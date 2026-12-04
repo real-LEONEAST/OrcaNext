@@ -1,0 +1,47 @@
+# HarmonyOS NEXT / DevEco Studio build artifacts & IDE state
+/.build/
+/.hvigor-user/
+/.native/
+/.verify/
+/local.properties
+**/.hvigor/
+**/.idea/
+**/.deveco/
+**/.cxx/
+**/build/
+**/oh_modules/
+**/node_modules/
+**/target/
+
+# Packages, signing credentials & local secrets
+*.hap
+*.hsp
+*.app
+*.p12
+*.pfx
+*.p7b
+*.csr
+*.cer
+*.crt
+*.key
+*.pem
+*.keystore
+*.jks
+.env
+.env.*
+
+# Logs, captures & local databases
+*.log
+*.pcap
+*.pcapng
+*.dmp
+*.sqlite
+*.db
+
+# OS & editor temporary files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*.tmp
