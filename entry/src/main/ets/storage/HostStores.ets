@@ -1,5 +1,6 @@
 import { FramingLatch } from '../crypto/ClientHandshake';
 import { HostDescriptor, RelayRoute } from '../protocol/PairingOffer';
+import { TransportPreference } from '../transport/Transport';
 
 export class LocalStorageError extends Error implements Error {
   constructor(message: string) {
@@ -16,11 +17,13 @@ export interface HostProfile {
   pairedDeviceId?: string;
   hostDescriptor?: HostDescriptor;
   relay?: RelayRoute;
+  transportPreference?: TransportPreference;
 }
 
 export interface StoredHost {
   profile: HostProfile;
   credentialSlot: string;
+  retiredCredentialSlots?: string[];
 }
 
 export interface HostStore extends FramingLatch {
@@ -33,4 +36,7 @@ export interface CredentialStore {
   get(slot: string): Promise<string | undefined>;
   put(slot: string, token: string): Promise<void>;
   remove(slot: string): Promise<void>;
+  getRelay(slot: string): Promise<string | undefined>;
+  putRelay(slot: string, record: string): Promise<void>;
+  removeRelay(slot: string): Promise<void>;
 }

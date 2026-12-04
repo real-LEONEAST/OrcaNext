@@ -53,16 +53,24 @@ function bounded(value: Object | undefined, max: number): boolean {
   return typeof value === 'string' && value.length > 0 && value.length <= max;
 }
 
-function httpsOrigin(value: string): boolean {
-  return bounded(value, 2048) && utf8(value).length <= 2048 &&
-    value.startsWith('https://') && url.URL.parseURL(value).origin === value;
+export function httpsOrigin(value: string): boolean {
+  try {
+    return bounded(value, 2048) && utf8(value).length <= 2048 &&
+      value.startsWith('https://') && url.URL.parseURL(value).origin === value;
+  } catch {
+    return false;
+  }
+}
+
+export function validRelayRoute(relay?: RelayRoute | null): boolean {
+  return !!relay && relay.v === 1 && relay.e2eeFraming === 2 &&
+    httpsOrigin(relay.directorUrl) && httpsOrigin(relay.cellUrl) &&
+    Number.isSafeInteger(relay.assignmentEpoch) && relay.assignmentEpoch >= 0 &&
+    bounded(relay.relayHostId, 16) && /^[A-Za-z0-9_-]{16}$/.test(relay.relayHostId);
 }
 
 function validRelay(relay: PairingRelay, now: number): boolean {
-  return relay !== null && relay.v === 1 && relay.e2eeFraming === 2 &&
-    httpsOrigin(relay.directorUrl) && httpsOrigin(relay.cellUrl) &&
-    Number.isSafeInteger(relay.assignmentEpoch) && relay.assignmentEpoch >= 0 &&
-    bounded(relay.relayHostId, 16) && /^[A-Za-z0-9_-]{16}$/.test(relay.relayHostId) &&
+  return validRelayRoute(relay) &&
     bounded(relay.inviteToken, 43) && /^[A-Za-z0-9_-]{43}$/.test(relay.inviteToken) &&
     Number.isSafeInteger(relay.inviteExpiresAt) && relay.inviteExpiresAt > now &&
     relay.inviteExpiresAt <= now + 630000;

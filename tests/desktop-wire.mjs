@@ -14,22 +14,26 @@ const field = (name, value) => Buffer.concat([u32(Buffer.byteLength(name)), Buff
   u32(value.length), value]);
 const fields = (prefix, entries) => entries.map(([name, value]) => field(prefix + '.' + name, Buffer.from(value)));
 
+function transcriptContext(context) {
+  return [['protocol', context.protocol], ['initiator', context.initiator], ['responder', context.responder],
+    ['transport', context.transport], ['relay-host-id', context.relayHostId ?? '']]
+    .map(([name, value]) => ['context.' + name, value]);
+}
+
 function transcript(hello, ready, desktopNonce) {
-  const context = [['protocol', 'orca-mobile-e2ee'], ['initiator', 'mobile'], ['responder', 'desktop'],
-    ['transport', 'direct'], ['relay-host-id', '']];
   const kinds = Buffer.concat([u32(2), u32(4), Buffer.from('text'), u32(6), Buffer.from('binary')]);
   return Buffer.concat([
     field('domain', Buffer.from('orca-mobile-e2ee/v2/transcript')),
     ...fields('mobile-to-desktop', [
       ['type', 'e2ee_hello'], ['version', u32(2)], ['client-public-key', bytes(hello.clientPublicKeyB64)],
       ['client-nonce', bytes(hello.clientNonceB64)], ['capabilities.framing', Buffer.concat([u32(1), u32(2)])],
-      ['capabilities.payload-kinds', kinds], ...context.map(([name, value]) => ['context.' + name, value])
+      ['capabilities.payload-kinds', kinds], ...transcriptContext(hello.context)
     ]),
     ...fields('desktop-to-mobile', [
       ['type', 'e2ee_ready'], ['version', u32(2)], ['desktop-public-key', bytes(ready.desktopPublicKeyB64)],
       ['client-nonce-echo', bytes(hello.clientNonceB64)], ['desktop-nonce', desktopNonce],
       ['selection.framing', u32(2)], ['selection.payload-kinds', kinds],
-      ...context.map(([name, value]) => ['context.' + name, value])
+      ...transcriptContext(ready.context)
     ])
   ]);
 }
@@ -60,7 +64,7 @@ function framing(key, sessionId, direction) {
   };
 }
 
-export function desktopSession(hello, keyPair) {
+export function desktopSession(hello, keyPair, relayHostId) {
   if (hello.v !== 2) {
     const key = nacl.box.before(bytes(hello.publicKeyB64), keyPair.secretKey);
     return {
@@ -78,7 +82,8 @@ export function desktopSession(hello, keyPair) {
   }
   assert.deepEqual(hello.capabilities, { framing: [2], payloadKinds: ['text', 'binary'] });
   assert.deepEqual(hello.context, {
-    protocol: 'orca-mobile-e2ee', initiator: 'mobile', responder: 'desktop', transport: 'direct'
+    protocol: 'orca-mobile-e2ee', initiator: 'mobile', responder: 'desktop',
+    ...(relayHostId ? { transport: 'relay', relayHostId } : { transport: 'direct' })
   });
   const nonce = randomBytes(32);
   const ready = {

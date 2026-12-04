@@ -117,6 +117,38 @@ const ASSET_BYTES = 1024;
 const MAX_PARTS = 192;
 
 export class AssetCredentialStore implements CredentialStore {
+  async getRelay(slot: string): Promise<string | undefined> {
+    const bytes = await this.read(slot + '/relay', 0);
+    if (!bytes) {
+      return undefined;
+    }
+    try {
+      return readUtf8(bytes);
+    } finally {
+      bytes.fill(0);
+    }
+  }
+
+  async putRelay(slot: string, record: string): Promise<void> {
+    const bytes = utf8(record);
+    try {
+      if (bytes.length === 0 || bytes.length > ASSET_BYTES) {
+        throw new Error('Relay record exceeds storage limits');
+      }
+      // A single atomic Asset overwrite retains the previous recovery state if the write fails.
+      const attributes = this.alias(slot + '/relay', 0);
+      attributes.set(asset.Tag.SECRET, bytes);
+      attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+      await asset.add(attributes);
+    } finally {
+      bytes.fill(0);
+    }
+  }
+
+  removeRelay(slot: string): Promise<void> {
+    return this.erase(slot + '/relay', 0);
+  }
+
   private alias(slot: string, part: number): asset.AssetMap {
     const query: asset.AssetMap = new Map();
     query.set(asset.Tag.ALIAS, utf8('orca-device/' + slot + '/' + part.toString()));

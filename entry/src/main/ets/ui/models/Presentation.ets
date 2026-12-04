@@ -3,6 +3,16 @@ import { RandomError } from '../../crypto/Random';
 import { RpcError } from '../../rpc/RpcConnection';
 import { ConnectionState } from '../../session/HostSession';
 import { LocalStorageError } from '../../storage/HostStores';
+import { TransportPreference } from '../../transport/Transport';
+import { RelayError } from '../../transport/relay/RelayProtocol';
+
+export function transportLabel(transport: TransportPreference): string {
+  switch (transport) {
+    case 'lan': return '局域网';
+    case 'relay': return '官方中转';
+    default: return '自动';
+  }
+}
 
 export function connectionLabel(state: ConnectionState): string {
   switch (state) {
@@ -15,6 +25,20 @@ export function connectionLabel(state: ConnectionState): string {
 }
 
 export function friendlyError(error: Error, fallback: string): string {
+  if (error instanceof RelayError) {
+    switch (error.kind) {
+      case 'offline':
+      case 'attach_timeout': return '中转暂时连不到电脑。请确认桌面 Orca 正在运行。';
+      case 'invite_expired': return '中转邀请码已过期或已使用。请从桌面 Orca 获取新配对码。';
+      case 'credential': return '官方中转凭证已失效。请连接局域网，或重新配对这台电脑。';
+      case 'rate_limit': return '官方中转请求过多，稍后会自动重试。';
+      case 'route':
+      case 'draining': return '官方中转路由暂时不可用，请稍后重试。';
+      case 'install':
+      case 'confirmation': return '暂时无法确认官方中转凭证，请稍后重新连接。';
+      default: return '无法通过官方中转连接电脑，请检查网络后重试。';
+    }
+  }
   if (error instanceof LocalStorageError) {
     return '手机无法保存配对资料。请确认手机已解锁，然后重试。\n诊断码 S01';
   }

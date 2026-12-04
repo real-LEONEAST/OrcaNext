@@ -50,13 +50,21 @@ export class ClientHandshake {
   private readonly version: number;
   private readonly latch: FramingLatch;
   private readonly random: RandomSource;
+  private readonly context: E2eeContext;
 
   constructor(pinnedKey: string, version: number,
-    latch: FramingLatch, random: RandomSource) {
+    latch: FramingLatch, random: RandomSource, relayHostId?: string) {
     this.pinnedKey = pinnedKey;
     this.version = version;
     this.latch = latch;
     this.random = random;
+    if (relayHostId !== undefined && !/^[A-Za-z0-9_-]{16}$/.test(relayHostId)) {
+      throw new HandshakeError('protocol', 'Invalid Relay host ID');
+    }
+    this.context = {
+      protocol: 'orca-mobile-e2ee', initiator: 'mobile', responder: 'desktop',
+      transport: relayHostId === undefined ? 'direct' : 'relay', relayHostId
+    };
     this.checkLegacy();
     let peer: Uint8Array;
     try {
@@ -79,7 +87,7 @@ export class ClientHandshake {
           type: 'e2ee_hello', v: 2, clientPublicKeyB64: publicKeyB64,
           clientNonceB64: toBase64(random.bytes(32)),
           capabilities: { framing: [2], payloadKinds: ['text', 'binary'] },
-          context: { protocol: 'orca-mobile-e2ee', initiator: 'mobile', responder: 'desktop', transport: 'direct' }
+          context: this.context
         };
         this.hello = hello;
       } else {
@@ -202,13 +210,15 @@ export class ClientHandshake {
   }
 
   private matchesContext(context: E2eeContext): boolean {
-    return !!context && Object.keys(context).length === 4 &&
-      context.protocol === 'orca-mobile-e2ee' && context.initiator === 'mobile' &&
-      context.responder === 'desktop' && context.transport === 'direct';
+    const expected = this.context;
+    return !!context && Object.keys(context).length === (expected.relayHostId === undefined ? 4 : 5) &&
+      context.protocol === expected.protocol && context.initiator === expected.initiator &&
+      context.responder === expected.responder && context.transport === expected.transport &&
+      context.relayHostId === expected.relayHostId;
   }
 
   private checkLegacy(): void {
-    if (this.version === 1 && this.latch.version(this.pinnedKey) >= 2) {
+    if (this.version !== 2 && (this.context.relayHostId !== undefined || this.latch.version(this.pinnedKey) >= 2)) {
       throw new HandshakeError('downgrade', 'Desktop key requires E2EE v2');
     }
   }

@@ -1,5 +1,6 @@
 import { ConnectionState } from '../session/HostSession';
-import { connectionLabel } from './models/Presentation';
+import { TransportType } from '../transport/Transport';
+import { connectionLabel, transportLabel } from './models/Presentation';
 
 export const BACKGROUND = '#F1F5F9';
 export const INK = '#10263F';
@@ -13,6 +14,7 @@ export const OUTLINE = '#D9E4EA';
 @Component
 export struct ConnectionBadge {
   @Prop state: ConnectionState = ConnectionState.Idle;
+  @Prop transport?: TransportType = undefined;
 
   build() {
     Row({ space: 6 }) {
@@ -20,7 +22,8 @@ export struct ConnectionBadge {
         this.state === ConnectionState.Connected ? ACCENT :
           this.state === ConnectionState.Failed ? DANGER :
             this.state === ConnectionState.Idle ? MUTED : '#93621B')
-      Text(connectionLabel(this.state))
+      Text(this.state === ConnectionState.Connected && this.transport
+        ? connectionLabel(this.state) + ' · ' + transportLabel(this.transport) : connectionLabel(this.state))
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
         .fontColor(INK)
