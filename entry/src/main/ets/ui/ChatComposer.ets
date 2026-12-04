@@ -167,10 +167,14 @@ export struct ChatComposer {
         }
         if (this.models.length || this.modelId || this.permissionLabel || this.contextText || this.canUsage) {
           Button({ type: ButtonType.Normal }) {
-            Row({ space: 4 }) {
-              Text(this.currentModelLabel() || '会话设置').fontSize(12).fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(11).fontColor([$r('app.color.orca_muted')])
+            if (this.showStop && this.queueSend) {
+              SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(17).fontColor([$r('app.color.orca_ink')])
+            } else {
+              Row({ space: 4 }) {
+                Text(this.currentModelLabel()).fontSize(12).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(11).fontColor([$r('app.color.orca_muted')])
+              }
             }
           }.height(40).constraintSize({ maxWidth: '47%' }).padding({ left: 8, right: 8 }).borderRadius(20)
             .backgroundColor($r('app.color.orca_raised'))
