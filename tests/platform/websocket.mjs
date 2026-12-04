@@ -1,14 +1,40 @@
 import WebSocket from 'ws';
 
+export const relayNetwork = {};
+
+export const http = {
+  RequestMethod: { POST: 'POST' },
+  HttpDataType: { STRING: 'string' },
+  createHttp() {
+    return {
+      async request(endpoint, options) {
+        return relayNetwork.resolve(endpoint, options);
+      },
+      destroy() {}
+    };
+  }
+};
+
 export const webSocket = {
   createWebSocket() {
     const listeners = new Map();
     let socket;
+    let peer;
     const emit = (type, ...args) => listeners.get(type)?.(...args);
     return {
       on(type, callback) { listeners.set(type, callback); },
       off(type) { listeners.delete(type); },
       async connect(endpoint, options) {
+        if (endpoint.startsWith('wss://') && relayNetwork.dial) {
+          queueMicrotask(() => {
+            peer = relayNetwork.dial(endpoint, options, {
+              send: frame => queueMicrotask(() => emit('message', null, frame)),
+              close: (code, reason) => queueMicrotask(() => emit('close', null, { code, reason }))
+            });
+            emit('open', null, {});
+          });
+          return true;
+        }
         if (options?.proxy !== 'no-proxy') throw new Error('LAN WebSocket must bypass the system HTTP proxy');
         socket = new WebSocket(endpoint);
         socket.on('open', () => emit('open', null, {}));
@@ -20,11 +46,15 @@ export const webSocket = {
         return true;
       },
       send(frame) {
+        if (peer) {
+          peer.receive(frame);
+          return Promise.resolve(true);
+        }
         return new Promise((resolve, reject) => {
           socket.send(frame, error => error ? reject(error) : resolve(true));
         });
       },
-      async close() { socket?.close(); return true; }
+      async close() { peer?.close?.(); socket?.close(); return true; }
     };
   }
 };

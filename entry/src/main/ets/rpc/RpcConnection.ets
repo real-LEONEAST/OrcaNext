@@ -1,7 +1,8 @@
 import { ClientHandshake, FramingLatch, HandshakeError, allowLegacyRetry } from '../crypto/ClientHandshake';
 import { FRAME_BINARY, FrameCipher } from '../crypto/FrameCipher';
 import { RandomSource } from '../crypto/Random';
-import { Transport, TransportFrame } from '../transport/Transport';
+import { Transport, TransportFrame, TransportType } from '../transport/Transport';
+import { RelayError } from '../transport/relay/RelayProtocol';
 
 export type TransportFactory = (endpoint: string) => Transport;
 export type StreamListener = (result: Object | undefined, error?: Error) => void;
@@ -75,11 +76,15 @@ export class RpcConnection {
     this.version = version;
     this.latch = latch;
     this.onDisconnected = onDisconnected;
-    this.handshake = new ClientHandshake(key, version, latch, random);
+    this.handshake = new ClientHandshake(key, version, latch, random, transport.relayHostId);
   }
 
   get isOpen(): boolean {
     return this.phase === 'open';
+  }
+
+  get transportType(): string {
+    return this.transport.type;
   }
 
   open(): Promise<void> {
@@ -92,13 +97,29 @@ export class RpcConnection {
           resolve();
         }
       };
-      this.dialTimer = setTimeout(() => this.openTimedOut(), 10000);
-      this.openTransport().catch((error: Error) => this.fail(error instanceof HandshakeError ? error :
+      this.dialTimer = setTimeout(() => this.openTimedOut(), this.transportType === TransportType.RELAY ? 35000 : 10000);
+      this.openTransport().catch((error: Error) => this.fail(error instanceof HandshakeError || error instanceof RelayError ? error :
         new RpcError('connect', 'Could not open the WebSocket or send the hello')));
     });
   }
 
   private async openTransport(): Promise<void> {
+    if (this.transportType === TransportType.RELAY) {
+      if (!this.transport.relayHostId) {
+        throw new RelayError('protocol');
+      }
+      await this.transport.connect({
+        onFrame: (frame: TransportFrame) => {
+          if (this.phase === 'opening') {
+            this.phase = 'ready';
+          }
+          this.receive(frame);
+        },
+        onError: (error: Error) => this.fail(error),
+        onClose: (code: number, _reason: string) => this.socketClosed(code)
+      }, this.handshake.helloText());
+      return;
+    }
     await this.transport.connect({
       onFrame: (frame: TransportFrame) => this.receive(frame),
       onClose: (code: number, _reason: string) => this.socketClosed(code)
@@ -112,6 +133,10 @@ export class RpcConnection {
   private openTimedOut(): void {
     if (this.phase === 'confirming') {
       this.fail(new HandshakeError('storage', 'Timed out saving the encryption version'));
+      return;
+    }
+    if (this.transportType === TransportType.RELAY) {
+      this.fail(new RelayError('timeout'));
       return;
     }
     const code = this.phase === 'opening' ? 'connect_timeout' : 'handshake_timeout';
@@ -266,7 +291,8 @@ export class RpcConnection {
     if (this.phase === 'closed') {
       return;
     }
-    if (allowLegacyRetry(this.version, this.phase === 'ready', code, this.latch.version(this.key))) {
+    if (this.transportType !== TransportType.RELAY &&
+      allowLegacyRetry(this.version, this.phase === 'ready', code, this.latch.version(this.key))) {
       this.fail(new HandshakeError('legacy_retry', 'Desktop declined the v2 hello'));
     } else if (this.phase === 'opening') {
       this.fail(new RpcError('connect', 'WebSocket closed before opening'));
@@ -301,10 +327,12 @@ export class RpcConnection {
       this.onDisconnected(error);
     }
     // A logical subscription stays registered across a transient socket loss.
+    const pendingError = error instanceof RelayError
+      ? new RpcError('disconnected', 'Relay closed. In-flight delivery is unknown.') : error;
     this.pending.forEach((pending) => {
       clearTimeout(pending.timer);
       if (!pending.stream) {
-        this.deliver(pending, undefined, error);
+        this.deliver(pending, undefined, pendingError);
       }
     });
     this.pending.clear();

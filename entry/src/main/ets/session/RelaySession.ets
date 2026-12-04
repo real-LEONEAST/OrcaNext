@@ -1,0 +1,327 @@
+import { RandomSource } from '../crypto/Random';
+import { sha256 } from '../crypto/vendor/noble/sha2';
+import { toBase64Url, utf8 } from '../protocol/Bytes';
+import { RelayRoute, validRelayRoute } from '../protocol/PairingOffer';
+import { RpcConnection, RpcError } from '../rpc/RpcConnection';
+import { CredentialStore, LocalStorageError } from '../storage/HostStores';
+import { TransportType } from '../transport/Transport';
+import { RelayDialCredential, RelayError, epochMs, positiveVersion } from '../transport/relay/RelayProtocol';
+import { RelayWebSocketTransport, SaveRelayRoute } from '../transport/relay/RelayWebSocketTransport';
+
+const ROTATION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface Invite {
+  token: string;
+  expiresAt: number;
+}
+
+interface Resume extends Invite {
+  version: number;
+}
+
+interface Pending {
+  token: string;
+  reqId: string;
+}
+
+interface Bundle {
+  v: number;
+  invite?: Invite;
+  current?: Resume;
+  grace?: Resume;
+  pending?: Pending;
+}
+
+interface ProvisionParams {
+  reqId: string;
+  newResumeTokenHash: string;
+  expectedCurrentHash?: string;
+}
+
+interface EndpointParams {
+  installReqId?: string;
+  resumeConfirmReqId?: string;
+}
+
+interface Receipt {
+  v: number;
+  reqId: string;
+  currentVersion: number;
+  resumeExpiresAt: number;
+  graceExpiresAt?: number;
+  authorizationMode: string;
+}
+
+interface InstallStatus {
+  v: number;
+  reqId: string;
+  state: string;
+  result?: Receipt;
+}
+
+interface ResumeConfirmation {
+  v: number;
+  reqId: string;
+  currentVersion: number;
+  acceptedAs: string;
+  renewed: boolean;
+  resumeExpiresAt: number;
+  graceExpiresAt?: number;
+}
+
+interface Endpoints {
+  v: number;
+  relay: RelayRoute | null;
+  installStatus?: InstallStatus;
+  resumeConfirmation?: ResumeConfirmation;
+}
+
+function tokenHash(token: string): string {
+  return toBase64Url(sha256(utf8(token)));
+}
+
+function validInvite(invite: Invite): boolean {
+  return /^[A-Za-z0-9_-]{43}$/.test(invite.token) && epochMs(invite.expiresAt);
+}
+
+function validResume(resume: Resume): boolean {
+  return validInvite(resume) && positiveVersion(resume.version);
+}
+
+function validReceipt(receipt: Receipt | undefined, reqId: string): boolean {
+  return !!receipt && receipt.v === 1 && receipt.reqId === reqId &&
+    (receipt.authorizationMode === 'authenticated-direct' || receipt.authorizationMode === 'relay-basis') &&
+    positiveVersion(receipt.currentVersion) && epochMs(receipt.resumeExpiresAt) &&
+    (receipt.graceExpiresAt === undefined || epochMs(receipt.graceExpiresAt));
+}
+
+function sameReceipt(left: Receipt, right: Receipt): boolean {
+  return left.currentVersion === right.currentVersion && left.authorizationMode === right.authorizationMode &&
+    left.resumeExpiresAt === right.resumeExpiresAt && left.graceExpiresAt === right.graceExpiresAt;
+}
+
+export function initialRelayRecord(token: string, expiresAt: number): string {
+  const bundle: Bundle = { v: 1, invite: { token, expiresAt } };
+  return JSON.stringify(bundle);
+}
+
+export class RelaySession {
+  private route: RelayRoute;
+  private readonly credentials: CredentialStore;
+  private readonly slot: string;
+  private readonly random: RandomSource;
+  private readonly saveRoute: SaveRelayRoute;
+
+  constructor(route: RelayRoute, credentials: CredentialStore, slot: string, random: RandomSource,
+    saveRoute: SaveRelayRoute) {
+    if (!validRelayRoute(route)) {
+      throw new RelayError('route');
+    }
+    this.route = route;
+    this.credentials = credentials;
+    this.slot = slot;
+    this.random = random;
+    this.saveRoute = saveRoute;
+  }
+
+  get endpoint(): RelayRoute {
+    return this.route;
+  }
+
+  transport(candidate: RelayDialCredential): RelayWebSocketTransport {
+    return new RelayWebSocketTransport(this.route, candidate, (route: RelayRoute) => this.move(route));
+  }
+
+  async candidates(invite?: RelayDialCredential): Promise<RelayDialCredential[]> {
+    if (invite) {
+      return [invite];
+    }
+    const bundle = await this.read();
+    const now = Date.now();
+    const result: RelayDialCredential[] = [];
+    for (const lease of [bundle.current, bundle.grace]) {
+      if (lease && lease.expiresAt > now) {
+        result.push({ kind: 'resume', token: lease.token, expiresAt: lease.expiresAt, version: lease.version });
+      }
+    }
+    if (bundle.pending) {
+      // After an uncertain install, the pending token may already be live at the Relay.
+      result.push({
+        kind: 'resume', token: bundle.pending.token, expiresAt: Number.MAX_SAFE_INTEGER,
+        version: bundle.current ? bundle.current.version + 1 : undefined
+      });
+    }
+    if (bundle.invite && bundle.invite.expiresAt > now) {
+      result.push({ kind: 'invite', token: bundle.invite.token, expiresAt: bundle.invite.expiresAt });
+    }
+    if (result.length === 0) {
+      throw new RelayError(bundle.invite ? 'invite_expired' : 'credential');
+    }
+    return result;
+  }
+
+  async prepare(connection: RpcConnection, candidate?: RelayDialCredential, outerVersion?: number): Promise<void> {
+    const bundle = await this.read();
+    if (candidate?.kind === 'resume') {
+      await this.confirmResume(connection, bundle, candidate, outerVersion);
+    } else if (connection.transportType === TransportType.LAN) {
+      try {
+        await this.install(connection, bundle);
+      } catch (error) {
+        if (!connection.isOpen || error instanceof LocalStorageError) {
+          throw error as Error;
+        }
+        // LAN remains usable while a transient Relay install or rotation is pending.
+      }
+    } else {
+      await this.install(connection, bundle);
+    }
+  }
+
+  private async install(connection: RpcConnection, bundle: Bundle): Promise<void> {
+    const current = bundle.current;
+    if (!bundle.pending && current && current.expiresAt - Date.now() > ROTATION_WINDOW_MS) {
+      return;
+    }
+    let pending = bundle.pending;
+    const recovering = pending !== undefined;
+    if (!pending) {
+      pending = {
+        token: toBase64Url(this.random.bytes(32)),
+        reqId: toBase64Url(this.random.bytes(16))
+      };
+      const staged: Bundle = { v: 1, invite: bundle.invite, current, grace: bundle.grace, pending };
+      await this.write(staged);
+    }
+    let endpoints: Endpoints | undefined;
+    if (recovering || (!bundle.invite && connection.transportType === TransportType.LAN)) {
+      endpoints = await this.getEndpoints(connection, { installReqId: pending.reqId });
+    }
+    let installed: Receipt | undefined;
+    if (endpoints?.installStatus?.state !== 'committed') {
+      if (endpoints && (endpoints.installStatus?.state !== 'not-found' ||
+        endpoints.installStatus.v !== 1 || endpoints.installStatus.reqId !== pending.reqId)) {
+        throw new RelayError('install');
+      }
+      const params: ProvisionParams = {
+        reqId: pending.reqId, newResumeTokenHash: tokenHash(pending.token),
+        expectedCurrentHash: current ? tokenHash(current.token) : undefined
+      };
+      try {
+        installed = await connection.call('pairing.provisionRelay', params) as Receipt;
+      } catch (error) {
+        if (error instanceof RpcError && error.code !== 'disconnected' && error.code !== 'timeout') {
+          throw new RelayError('install');
+        }
+        throw error as Error;
+      }
+      if (!validReceipt(installed, pending.reqId)) {
+        throw new RelayError('install');
+      }
+      endpoints = await this.getEndpoints(connection, { installReqId: pending.reqId });
+    }
+    await this.promote(bundle, pending, endpoints, installed);
+  }
+
+  private async promote(bundle: Bundle, pending: Pending, endpoints: Endpoints, first?: Receipt): Promise<Bundle> {
+    const status = endpoints.installStatus;
+    const receipt = status?.result;
+    if (!status || status.v !== 1 || status.state !== 'committed' || status.reqId !== pending.reqId ||
+      !receipt || !validReceipt(receipt, pending.reqId) ||
+      (first && !sameReceipt(first, receipt)) ||
+      (bundle.current && receipt.currentVersion !== bundle.current.version + 1)) {
+      throw new RelayError('install');
+    }
+    const next: Bundle = {
+      v: 1,
+      current: { token: pending.token, version: receipt.currentVersion, expiresAt: receipt.resumeExpiresAt },
+      grace: bundle.current && receipt.graceExpiresAt !== undefined
+        ? { token: bundle.current.token, version: bundle.current.version, expiresAt: receipt.graceExpiresAt } : undefined
+    };
+    await this.refreshRoute(endpoints);
+    await this.write(next);
+    return next;
+  }
+
+  private async confirmResume(connection: RpcConnection, bundle: Bundle, used: RelayDialCredential,
+    outerVersion?: number): Promise<void> {
+    const reqId = toBase64Url(this.random.bytes(16));
+    const pending = bundle.pending;
+    const endpoints = await this.getEndpoints(connection, { resumeConfirmReqId: reqId, installReqId: pending?.reqId });
+    const receipt = endpoints.resumeConfirmation;
+    if (!receipt || receipt.v !== 1 || receipt.reqId !== reqId ||
+      (receipt.acceptedAs !== 'current' && receipt.acceptedAs !== 'grace') ||
+      typeof receipt.renewed !== 'boolean' || !positiveVersion(receipt.currentVersion) ||
+      !epochMs(receipt.resumeExpiresAt) || (receipt.graceExpiresAt !== undefined && !epochMs(receipt.graceExpiresAt))) {
+      throw new RelayError('confirmation');
+    }
+    let next = bundle;
+    if (pending && endpoints.installStatus?.state === 'committed') {
+      if (endpoints.installStatus.result?.currentVersion !== receipt.currentVersion) {
+        throw new RelayError('confirmation');
+      }
+      next = await this.promote(bundle, pending, endpoints);
+    }
+    const current = next.current;
+    const lease = receipt.acceptedAs === 'current' ? current : next.grace;
+    if (!current || current.version !== receipt.currentVersion || lease?.token !== used.token ||
+      lease.version !== (outerVersion ?? used.version)) {
+      throw new RelayError('confirmation');
+    }
+    await this.refreshRoute(endpoints);
+    const expiry = receipt.acceptedAs === 'current' ? receipt.resumeExpiresAt : receipt.graceExpiresAt;
+    if (expiry !== undefined && expiry !== lease.expiresAt) {
+      lease.expiresAt = expiry;
+      await this.write(next);
+    }
+  }
+
+  private async getEndpoints(connection: RpcConnection, params: EndpointParams): Promise<Endpoints> {
+    const response = await connection.call('pairing.getEndpoints', params) as Endpoints;
+    if (!response || response.v !== 1 || !validRelayRoute(response.relay) ||
+      response.relay?.relayHostId !== this.route.relayHostId || response.relay.directorUrl !== this.route.directorUrl) {
+      throw new RelayError('route');
+    }
+    return response;
+  }
+
+  private async refreshRoute(endpoints: Endpoints): Promise<void> {
+    const route = endpoints.relay;
+    if (route && route.assignmentEpoch > this.route.assignmentEpoch) {
+      const next: RelayRoute = {
+        v: 1, directorUrl: route.directorUrl, cellUrl: route.cellUrl, assignmentEpoch: route.assignmentEpoch,
+        relayHostId: route.relayHostId, e2eeFraming: 2
+      };
+      await this.move(next);
+    }
+  }
+
+  private async move(route: RelayRoute): Promise<void> {
+    await this.saveRoute(route);
+    this.route = route;
+  }
+
+  private async read(): Promise<Bundle> {
+    try {
+      const record = await this.credentials.getRelay(this.slot);
+      const bundle: Bundle = record ? JSON.parse(record) as Bundle : { v: 1 };
+      if (!bundle || bundle.v !== 1 || (bundle.invite && !validInvite(bundle.invite)) ||
+        (bundle.current && !validResume(bundle.current)) || (bundle.grace && !validResume(bundle.grace)) ||
+        (bundle.pending && (!/^[A-Za-z0-9_-]{43}$/.test(bundle.pending.token) ||
+        !/^[A-Za-z0-9_-]{22}$/.test(bundle.pending.reqId)))) {
+        throw new Error('Invalid Relay credential record');
+      }
+      return bundle;
+    } catch {
+      throw new LocalStorageError('Could not read the Relay credentials');
+    }
+  }
+
+  private async write(bundle: Bundle): Promise<void> {
+    try {
+      await this.credentials.putRelay(this.slot, JSON.stringify(bundle));
+    } catch {
+      throw new LocalStorageError('Could not save the Relay credentials');
+    }
+  }
+}
