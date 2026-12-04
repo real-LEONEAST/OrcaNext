@@ -1,15 +1,19 @@
+import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { ConnectionState } from '../session/HostSession';
+import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
 import { connectionLabel, transportLabel } from './models/Presentation';
+import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 
-export const BACKGROUND = '#F1F5F9';
-export const INK = '#10263F';
-export const MUTED = '#4D6478';
-export const ACCENT = '#006B63';
-export const SOFT_ACCENT = '#DFF2ED';
-export const PANEL = '#FFFFFF';
-export const DANGER = '#A12835';
-export const OUTLINE = '#D9E4EA';
+export function connectionColor(state: ConnectionState): Resource {
+  switch (state) {
+    case ConnectionState.Connected: return $r('app.color.orca_online');
+    case ConnectionState.Connecting:
+    case ConnectionState.Reconnecting: return $r('app.color.orca_warning');
+    case ConnectionState.Failed: return $r('app.color.orca_danger');
+    default: return $r('app.color.orca_weak');
+  }
+}
 
 @Component
 export struct ConnectionBadge {
@@ -18,19 +22,64 @@ export struct ConnectionBadge {
 
   build() {
     Row({ space: 6 }) {
-      Circle().width(7).height(7).fill(
-        this.state === ConnectionState.Connected ? ACCENT :
-          this.state === ConnectionState.Failed ? DANGER :
-            this.state === ConnectionState.Idle ? MUTED : '#93621B')
-      Text(this.state === ConnectionState.Connected && this.transport
-        ? connectionLabel(this.state) + ' · ' + transportLabel(this.transport) : connectionLabel(this.state))
-        .fontSize(12)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(INK)
+      Row({ space: 5 }) {
+        Blank().width(7).height(7).borderRadius(4).backgroundColor(connectionColor(this.state))
+        Text(connectionLabel(this.state)).fontSize(12).fontWeight(FontWeight.Medium)
+          .fontColor(connectionColor(this.state)).maxLines(1)
+      }
+      if (this.transport && this.state === ConnectionState.Connected) {
+        Text(transportLabel(this.transport)).fontSize(12).fontWeight(FontWeight.Medium)
+          .fontColor(this.transport === 'relay' ? $r('app.color.orca_relay') : $r('app.color.orca_lan'))
+          .backgroundColor(this.transport === 'relay' ? $r('app.color.orca_relay_surface') :
+            $r('app.color.orca_lan_surface'))
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 }).borderRadius(CHIP_RADIUS).maxLines(1)
+      }
     }
-    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-    .borderRadius(16)
-    .backgroundColor(this.state === ConnectionState.Connected ? SOFT_ACCENT : '#E6EDF3')
+  }
+}
+
+@Component
+export struct HostSwitcher {
+  @Require service?: OrcaClientService = undefined;
+  @Prop hostId: string = '';
+  onSelect: (host: HostProfile) => void = () => {};
+  @State private hosts: HostSnapshot[] = [];
+  private stopObserving?: () => void;
+
+  aboutToAppear(): void {
+    this.stopObserving = this.service!.observeHosts(() => this.hosts = this.service!.listHostSnapshots());
+  }
+
+  aboutToDisappear(): void {
+    this.stopObserving?.();
+  }
+
+  build() {
+    Scroll() {
+      Row({ space: 8 }) {
+        ForEach(this.hosts, (host: HostSnapshot) => {
+          Button({ type: ButtonType.Capsule }) {
+            Row({ space: 6 }) {
+              Blank().width(7).height(7).borderRadius(4).backgroundColor(connectionColor(host.state))
+              Text(host.profile.name).fontSize(13).fontWeight(FontWeight.Medium)
+                .fontColor(this.hostId === host.profile.hostId ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.padding({ left: 12, right: 12 })
+          }
+          .height(40).constraintSize({ maxWidth: 184 })
+          .backgroundColor(this.hostId === host.profile.hostId ? $r('app.color.orca_soft_accent') :
+            $r('app.color.orca_panel'))
+          .accessibilityText(host.profile.name + '，' + connectionLabel(host.state) +
+            (this.hostId === host.profile.hostId ? '，当前电脑' : ''))
+          .onClick(() => {
+            if (this.hostId !== host.profile.hostId) {
+              this.onSelect(host.profile);
+            }
+          })
+        }, (host: HostSnapshot) => JSON.stringify([host.profile.hostId, host.profile.name, host.state]))
+      }
+    }
+    .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
   }
 }
 
@@ -41,19 +90,15 @@ export struct PageTitle {
 
   build() {
     Row({ space: 12 }) {
-      Button('‹ 返回', { type: ButtonType.Normal })
-        .fontColor(ACCENT)
-        .backgroundColor(SOFT_ACCENT)
-        .borderRadius(12)
-        .height(42)
+      Button('‹', { type: ButtonType.Normal })
+        .accessibilityText('返回')
+        .fontSize(27).fontColor($r('app.color.orca_ink'))
+        .backgroundColor($r('app.color.orca_panel'))
+        .borderRadius(CHIP_RADIUS).width(44).height(44)
         .onClick(() => this.onBack())
       Text(this.title)
-        .fontSize(23)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(INK)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
+        .fontSize(24).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_ink'))
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
     }
     .width('100%')
   }
@@ -68,20 +113,17 @@ export struct Notice {
 
   build() {
     Column({ space: 10 }) {
-      Text(this.title).fontSize(17).fontWeight(FontWeight.Bold).fontColor(INK)
+      Text(this.title).fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_ink'))
       if (this.detail) {
-        Text(this.detail).fontSize(14).fontColor(MUTED).lineHeight(22)
+        Text(this.detail).fontSize(14).fontColor($r('app.color.orca_muted')).lineHeight(22)
       }
       if (this.action) {
         Button(this.action)
-          .backgroundColor(SOFT_ACCENT).fontColor(ACCENT)
+          .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent'))
           .onClick(() => this.onAction())
       }
     }
-    .alignItems(HorizontalAlign.Start)
-    .padding(18)
-    .width('100%')
-    .borderRadius(18)
-    .backgroundColor(PANEL)
+    .alignItems(HorizontalAlign.Start).padding(CARD_PADDING).width('100%').borderRadius(CARD_RADIUS)
+    .backgroundColor($r('app.color.orca_panel')).border({ width: 1, color: $r('app.color.orca_outline') })
   }
 }

@@ -1,6 +1,6 @@
 import { ChatModelChoice, ChatPermissionChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment } from './ChatAttachmentPicker';
-import { ACCENT, INK, MUTED, PANEL, SOFT_ACCENT } from './Chrome';
+import { CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 
 @Component
 export struct ChatComposer {
@@ -50,62 +50,67 @@ export struct ChatComposer {
   }
 
   build() {
-    Column({ space: 6 }) {
-      Flex({ wrap: FlexWrap.Wrap }) {
-        Button('+').accessibilityText('添加附件').height(34).width(38)
-          .margin({ right: 6, bottom: 3 })
-          .fontSize(19).fontColor(ACCENT).backgroundColor(SOFT_ACCENT)
-          .enabled(this.canAttach && !this.sending && !this.picking)
-          .bindMenu(this.attachmentMenu())
-        Button(this.dictating ? '结束录音' : '语音').height(34)
-          .margin({ right: 6, bottom: 3 })
-          .fontSize(13).fontColor(ACCENT).backgroundColor(SOFT_ACCENT)
-          .enabled(!this.sending && !this.picking)
-          .onClick(() => this.onDictate())
-        Button(this.currentModelLabel()).height(34).constraintSize({ maxWidth: 128 })
-          .margin({ right: 6, bottom: 3 })
-          .accessibilityDescription('选择模型')
-          .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-          .fontSize(13).fontColor(INK).backgroundColor(PANEL)
-          .enabled(this.canConfigure && this.models.length > 0)
-          .bindMenu(this.modelMenu())
-        Button(this.permissionLabel || '权限').height(34).constraintSize({ maxWidth: 122 })
-          .margin({ bottom: 3 })
-          .accessibilityDescription('选择权限模式')
-          .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-          .fontSize(13).fontColor(INK).backgroundColor(PANEL)
-          .enabled(this.canConfigure && this.permissions.length > 0)
-          .bindMenu(this.permissionMenu())
-      }
-      .width('100%')
-      if (this.contextText) {
-        Text(this.contextText).fontSize(12).fontColor(MUTED).width('100%')
+    Column({ space: 8 }) {
+      if (this.models.length || this.modelId || this.permissionLabel || this.contextText) {
+        Scroll() {
+          Row({ space: 6 }) {
+            if (this.models.length || this.modelId) {
+              Button(this.currentModelLabel()).height(36).constraintSize({ maxWidth: 180 })
+                .accessibilityText('模型，' + this.currentModelLabel())
+                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
+                .fontSize(12).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
+                .enabled(this.canConfigure && this.models.length > 0).bindMenu(this.modelMenu())
+            }
+            if (this.permissionLabel || this.permissions.length) {
+              Button(this.permissionLabel || '权限').height(36).constraintSize({ maxWidth: 144 })
+                .accessibilityText('权限，' + this.permissionLabel)
+                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
+                .fontSize(12).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
+                .enabled(this.canConfigure && this.permissions.length > 0).bindMenu(this.permissionMenu())
+            }
+            if (this.contextText) {
+              Text(this.contextText).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+            }
+          }
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       }
       if (this.attachments.length > 0) {
         Scroll() {
           Row({ space: 6 }) {
             ForEach(this.attachments, (item: ChatDraftAttachment) => {
-              Button(item.name + ' ×').height(30).constraintSize({ maxWidth: 180 })
+              Button((item.image ? '图片 · ' : '') + item.name + ' ×').height(36).constraintSize({ maxWidth: 190 })
                 .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                .accessibilityDescription('移除附件 ' + item.name)
-                .fontSize(12).fontColor(ACCENT).backgroundColor(SOFT_ACCENT)
+                .accessibilityText('移除附件 ' + item.name)
+                .fontSize(12).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
                 .enabled(!this.sending).onClick(() => this.onRemove(item.uri))
             }, (item: ChatDraftAttachment) => item.uri)
           }
         }
         .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
       }
+      TextArea({ text: this.draft, placeholder: '输入消息' })
+        .accessibilityText('对话消息').height(58).width('100%').borderRadius(CHIP_RADIUS)
+        .backgroundColor($r('app.color.orca_background')).fontColor($r('app.color.orca_ink'))
+        .placeholderColor($r('app.color.orca_weak'))
+        .enabled(!this.sending).onChange((value: string) => this.draft = value)
       Row({ space: 8 }) {
-        TextArea({ text: this.draft, placeholder: '输入消息' })
-          .accessibilityText('对话消息').height(52).layoutWeight(1).backgroundColor(PANEL)
-          .enabled(!this.sending).onChange((value: string) => this.draft = value)
-        Button(this.sending ? '发送中' : '发送').height(46).backgroundColor(ACCENT)
+        Button('+').accessibilityText('添加附件').height(42).width(44)
+          .fontSize(20).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
+          .enabled(this.canAttach && !this.sending && !this.picking).bindMenu(this.attachmentMenu())
+        Button(this.dictating ? '结束录音' : '语音').height(42)
+          .accessibilityText(this.dictating ? '结束录音' : '离线中文语音输入')
+          .fontSize(13).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
+          .enabled(!this.sending && !this.picking).onClick(() => this.onDictate())
+        Blank()
+        Button(this.sending ? '发送中' : '发送').height(42).backgroundColor($r('app.color.orca_primary'))
+          .fontColor($r('app.color.orca_on_primary'))
           .enabled(this.canSend && !this.dictating && !this.picking &&
             (this.draft.trim().length > 0 || this.attachments.length > 0))
           .onClick(() => this.onSend())
       }
       .width('100%')
     }
-    .width('100%').alignItems(HorizontalAlign.Start)
+    .width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(CARD_RADIUS)
+    .border({ width: 1, color: $r('app.color.orca_outline') }).backgroundColor($r('app.color.orca_panel'))
   }
 }

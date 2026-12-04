@@ -2,10 +2,11 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { SessionTab, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { ChatPane } from './ChatPane';
-import { ACCENT, BACKGROUND, ConnectionBadge, DANGER, INK, MUTED, Notice, OUTLINE, PANEL, PageTitle,
-  SOFT_ACCENT } from './Chrome';
+import { TransportType } from '../transport/Transport';
+import { ConnectionBadge, Notice, PageTitle } from './Chrome';
 import { friendlyError } from './models/Presentation';
 import { TerminalPane } from './TerminalPane';
+import { CHIP_RADIUS } from './theme/Theme';
 
 interface SessionView {
   kind: string;
@@ -15,7 +16,7 @@ interface SessionView {
 
 function typeLabel(tab: SessionTab): string {
   if (tab.sessionId) {
-    return tab.terminal ? '对话 / 终端' : '对话';
+    return tab.terminal ? 'Agent / 终端' : 'Agent';
   }
   switch (tab.type) {
     case 'terminal': return '终端';
@@ -44,16 +45,16 @@ function tabState(tab: SessionTab): string {
   }
 }
 
-function tabColor(tab: SessionTab): string {
+function tabColor(tab: SessionTab): Resource {
   switch (tabState(tab)) {
-    case '运行中':
     case '已完成':
-    case '就绪': return ACCENT;
+    case '就绪': return $r('app.color.orca_online');
+    case '运行中':
     case '等待终端':
-    case '等待操作': return '#93621B';
+    case '等待操作': return $r('app.color.orca_warning');
     case '已中断':
-    case '出错': return DANGER;
-    default: return MUTED;
+    case '出错': return $r('app.color.orca_danger');
+    default: return $r('app.color.orca_muted');
   }
 }
 
@@ -68,6 +69,7 @@ export struct SessionDetailPage {
   @Prop hostId: string = '';
   onBack: () => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
+  @State private transport?: TransportType = undefined;
   @State private tabs: SessionTab[] = [];
   @State private selectedId: string = '';
   @State private selected?: SessionTab = undefined;
@@ -84,7 +86,9 @@ export struct SessionDetailPage {
   aboutToAppear(): void {
     this.stopObserving = this.service!.observeHosts(() => {
       const previous = this.state;
-      this.state = this.service!.getHostSnapshot(this.hostId)?.state ?? ConnectionState.Idle;
+      const host = this.service!.getHostSnapshot(this.hostId);
+      this.state = host?.state ?? ConnectionState.Idle;
+      this.transport = host?.activeTransport;
       if (this.state === ConnectionState.Connected && previous !== ConnectionState.Connected) {
         this.loadTabs();
       } else if (previous === ConnectionState.Connected && this.state !== ConnectionState.Connected) {
@@ -187,46 +191,49 @@ export struct SessionDetailPage {
   @Builder
   tabChip(tab: SessionTab) {
     Column({ space: 4 }) {
-      Text(tab.title || typeLabel(tab)).fontSize(14).fontColor(INK).fontWeight(FontWeight.Medium)
+      Text(tab.title || typeLabel(tab)).fontSize(14).fontColor($r('app.color.orca_ink')).fontWeight(FontWeight.Medium)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       Row({ space: 5 }) {
-        Circle().width(7).height(7).fill(tabColor(tab)).accessibilityText(tabState(tab))
+        Blank().width(7).height(7).backgroundColor(tabColor(tab)).borderRadius(4)
+          .accessibilityText(tabState(tab))
         Text(typeLabel(tab) + (tabAgent(tab) ? ' · ' + tabAgent(tab) : ''))
-          .fontSize(12).fontColor(MUTED).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
     }
     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
     .alignItems(HorizontalAlign.Start).constraintSize({ minWidth: 100, maxWidth: 180 })
-    .backgroundColor(this.selectedId === tab.id ? SOFT_ACCENT : PANEL)
-    .borderRadius(12).border({ width: 1, color: this.selectedId === tab.id ? ACCENT : OUTLINE })
+    .backgroundColor(this.selectedId === tab.id ? $r('app.color.orca_soft_accent') : $r('app.color.orca_panel'))
+    .borderRadius(CHIP_RADIUS)
+    .border({ width: 1, color: this.selectedId === tab.id ? $r('app.color.orca_accent') : $r('app.color.orca_outline') })
     .onClick(() => this.select(tab))
   }
 
   @Builder
   modeButton(kind: string, title: string) {
-    Button(title).height(34).layoutWeight(1)
-      .backgroundColor(this.mode === kind ? ACCENT : PANEL)
-      .fontColor(this.mode === kind ? PANEL : MUTED)
+    Button(title, { type: ButtonType.Normal }).height(38).layoutWeight(1).borderRadius(CHIP_RADIUS)
+      .backgroundColor(this.mode === kind ? $r('app.color.orca_panel') : $r('app.color.orca_raised'))
+      .fontColor(this.mode === kind ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
       .onClick(() => this.selectMode(kind))
   }
 
   build() {
     Column({ space: 10 }) {
+      PageTitle({ title: this.worktree!.displayName || this.worktree!.name || '工作区', onBack: () => this.onBack() })
       Row({ space: 8 }) {
-        Column() {
-          PageTitle({ title: this.worktree!.displayName || this.worktree!.name || '工作区', onBack: () => this.onBack() })
-        }.layoutWeight(1)
-        ConnectionBadge({ state: this.state })
+        Text(this.worktree!.branch?.replace(/^refs\/heads\//, '') || '未命名分支').fontSize(13).fontFamily('monospace')
+          .fontColor($r('app.color.orca_muted')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        ConnectionBadge({ state: this.state, transport: this.transport })
       }
       .width('100%')
       if (this.state !== ConnectionState.Connected) {
         Text(this.state === ConnectionState.Reconnecting ? '正在恢复连接…' : '连接已断开，可返回项目页重连。')
-          .fontSize(13).fontColor(DANGER)
+          .fontSize(13).fontColor($r('app.color.orca_danger'))
       }
       if (this.problem && this.state === ConnectionState.Connected) {
         Row({ space: 8 }) {
-          Text(this.problem).fontSize(13).fontColor(DANGER).layoutWeight(1)
-          Button('重试').height(34).backgroundColor(SOFT_ACCENT).fontColor(ACCENT).onClick(() => this.loadTabs())
+          Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).layoutWeight(1)
+          Button('重试').height(34).backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent')).onClick(() => this.loadTabs())
         }.width('100%')
       }
       if (this.tabs.length > 0) {
@@ -242,9 +249,9 @@ export struct SessionDetailPage {
         .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
         if (this.selected?.sessionId && this.selected?.terminal) {
           Row({ space: 8 }) {
-            this.modeButton('chat', '对话')
+            this.modeButton('chat', 'Agent 对话')
             this.modeButton('terminal', '终端')
-          }.width('100%')
+          }.width('100%').padding(3).backgroundColor($r('app.color.orca_raised')).borderRadius(CHIP_RADIUS)
         }
       }
       if (this.views.length > 0) {
@@ -265,7 +272,7 @@ export struct SessionDetailPage {
         }
         .width('100%').layoutWeight(1)
       } else if (this.loading) {
-        Text('正在读取会话标签…').fontSize(14).fontColor(MUTED)
+        Text('正在读取会话标签…').fontSize(14).fontColor($r('app.color.orca_muted'))
       } else if (this.selected) {
         Notice({ title: this.selected.type === 'terminal' ? '等待终端就绪' : '此标签暂不支持打开',
           detail: '可以切换到一个就绪的对话或终端标签。' })
@@ -274,6 +281,6 @@ export struct SessionDetailPage {
       }
     }
     .width('100%').height('100%').alignItems(HorizontalAlign.Start)
-    .padding({ left: 14, right: 14, top: 12, bottom: 8 }).backgroundColor(BACKGROUND)
+    .padding({ left: 14, right: 14, top: 12, bottom: 8 }).backgroundColor($r('app.color.orca_background'))
   }
 }

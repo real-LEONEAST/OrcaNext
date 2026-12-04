@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { OrcaClientService } from '../app/OrcaClientService';
-import { ChatEvent, ChatItem, ChatSendParams, ChatTextBlock } from '../rpc/RuntimeRpc';
+import { ChatEvent, ChatItem, ChatSendParams } from '../rpc/RuntimeRpc';
 import {
   ChatContextUsage, ChatOptions, chatContextLabel, chatPermissionLabel, chatPermissions, mergeChatContext
 } from '../rpc/ChatComposerOptions';
@@ -8,11 +8,18 @@ import { SessionSubscription } from '../session/HostSession';
 import { ChatDraftAttachment, pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatComposer } from './ChatComposer';
 import { ChatDictation } from './ChatDictation';
-import { ACCENT, DANGER, INK, MUTED, Notice, PANEL, SOFT_ACCENT } from './Chrome';
+import { ChatMessage } from './ChatMessage';
+import { Notice } from './Chrome';
+import { ChatSection, chatSections } from './models/ChatMarkdown';
 import { ChatTimeline } from './models/ChatTimeline';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
+
+interface TranscriptMessage {
+  item: ChatItem;
+  sections: ChatSection[];
+}
 
 @Component
 export struct ChatPane {
@@ -22,7 +29,8 @@ export struct ChatPane {
   @Prop agent: string = '';
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop readOnly: boolean = false;
-  @State private items: ChatItem[] = [];
+  @State private messageIds: string[] = [];
+  @State private messages: Map<string, TranscriptMessage> = new Map();
   @State private draft: string = '';
   @State private pending: boolean = false;
   @State private loading: boolean = false;
@@ -50,7 +58,7 @@ export struct ChatPane {
   private windowVersion = 0;
   private scrollTimer = -1;
   private visible = false;
-  private follow = true;
+  @State private follow: boolean = true;
 
   aboutToAppear(): void {
     this.visible = true;
@@ -141,9 +149,16 @@ export struct ChatPane {
 
   private renderTimeline(scroll: boolean): void {
     const ordered = this.timeline.ordered();
-    this.items = ordered.filter(item => item.body.kind === 'message' &&
-      !!item.body.blocks?.some(block => block.type === 'image-ref' ||
-        (typeof block.text === 'string' && block.text.length > 0)));
+    const next = new Map<string, TranscriptMessage>();
+    for (const item of ordered) {
+      const cached = this.messages.get(item.itemId);
+      const sections = cached?.item === item ? cached.sections : chatSections(item.body);
+      if (sections.length) {
+        next.set(item.itemId, { item, sections });
+      }
+    }
+    this.messages = next;
+    this.messageIds = Array.from(next.keys());
     this.updateContext(ordered);
     this.hasOlder = this.timeline.olderCursor !== undefined;
     this.canWrite = this.timeline.fence > 0;
@@ -291,6 +306,7 @@ export struct ChatPane {
     this.loadingOlder = true;
     this.follow = false;
     clearTimeout(this.scrollTimer);
+    this.scrollTimer = -1;
     try {
       const result = await this.service!.rpcFor(this.hostId).readChat({ sessionId: this.sessionId, direction: 'before', cursor, limit: 50 });
       if (generation !== this.generation || version !== this.windowVersion) {
@@ -312,12 +328,18 @@ export struct ChatPane {
     }
   }
 
-  private bottom(): void {
+  private bottom(smooth: boolean = false): void {
     this.follow = true;
-    clearTimeout(this.scrollTimer);
+    if (this.scrollTimer !== -1) {
+      if (!smooth) {
+        return;
+      }
+      clearTimeout(this.scrollTimer);
+    }
     this.scrollTimer = setTimeout(() => {
+      this.scrollTimer = -1;
       if (this.visible && this.follow) {
-        this.scroller.scrollEdge(Edge.Bottom);
+        this.scroller.scrollEdge(Edge.Bottom, { velocity: smooth ? 2300 : 0 });
       }
     }, 32);
   }
@@ -381,66 +403,53 @@ export struct ChatPane {
     }
   }
 
-  @Builder
-  bubble(item: ChatItem) {
-    Row() {
-      Column({ space: 6 }) {
-        Text(item.body.role === 'user' ? '你' : item.body.role === 'assistant' ? '助手' : '会话')
-          .fontSize(12).fontWeight(FontWeight.Medium).fontColor(MUTED)
-        ForEach(item.body.blocks ?? [], (block: ChatTextBlock) => {
-          if (typeof block.text === 'string' && block.text.length > 0) {
-            Text(block.text).fontSize(15).fontColor(INK).lineHeight(22).copyOption(CopyOptions.LocalDevice)
-          } else if (block.type === 'image-ref') {
-            Text('图片附件').fontSize(13).fontColor(MUTED)
-          }
-        }, (_block: ChatTextBlock, index?: number) => (index ?? 0).toString())
-      }
-      .alignItems(HorizontalAlign.Start)
-      .constraintSize({ maxWidth: '92%' })
-      .padding(12).borderRadius(14)
-      .backgroundColor(item.body.role === 'user' ? SOFT_ACCENT : PANEL)
-    }
-    .width('100%')
-    .justifyContent(item.body.role === 'user' ? FlexAlign.End : FlexAlign.Start)
-  }
-
   build() {
     Column({ space: 8 }) {
       if (this.problem && this.online) {
         Notice({ title: '对话同步失败', detail: this.problem, action: '重试', onAction: () => this.load() })
       }
       if (this.loading) {
-        Text('正在读取对话…').fontSize(14).fontColor(MUTED)
+        Text('正在读取对话…').fontSize(14).fontColor($r('app.color.orca_muted'))
       }
-      List({ space: 8, scroller: this.scroller }) {
-        if (this.hasOlder && this.online) {
-          ListItem() {
-            Button(this.loadingOlder ? '正在加载…' : '加载更早消息')
-              .height(36).fontColor(ACCENT).backgroundColor(SOFT_ACCENT)
-              .enabled(!this.loadingOlder).onClick(() => this.older())
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        List({ space: 10, scroller: this.scroller }) {
+          if (this.hasOlder && this.online) {
+            ListItem() {
+              Button(this.loadingOlder ? '正在加载…' : '加载更早消息')
+                .height(40).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
+                .enabled(!this.loadingOlder).onClick(() => this.older())
+            }
           }
+          if (this.historyProblem) {
+            ListItem() { Text(this.historyProblem).fontSize(13).fontColor($r('app.color.orca_danger')) }
+          }
+          if (this.messageIds.length === 0 && !this.loading && !this.problem) {
+            ListItem() { Text('暂无消息').fontSize(14).fontColor($r('app.color.orca_muted')).padding(10) }
+          }
+          ForEach(this.messageIds, (id: string) => {
+            ListItem() {
+              ChatMessage({ role: this.messages.get(id)?.item.body.role || '',
+                sections: this.messages.get(id)?.sections ?? [] })
+            }
+          }, (id: string) => id)
         }
-        if (this.historyProblem) {
-          ListItem() { Text(this.historyProblem).fontSize(13).fontColor(DANGER) }
+        .width('100%').height('100%').scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
+        .onScrollFrameBegin((offset: number, state: ScrollState) => {
+          if (state === ScrollState.Scroll) {
+            this.follow = false;
+          }
+          return { offsetRemain: offset };
+        })
+        .onScrollStop(() => this.follow = this.scroller.isAtEnd())
+        if (!this.follow) {
+          Button('↓ 回到底部').height(42).margin({ right: 8, bottom: 8 }).fontSize(13)
+            .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
+            .onClick(() => this.bottom(true))
         }
-        if (this.items.length === 0 && !this.loading && !this.problem) {
-          ListItem() { Text('暂无文字消息').fontSize(14).fontColor(MUTED).padding(10) }
-        }
-        ForEach(this.items, (item: ChatItem) => {
-          ListItem() { this.bubble(item) }
-        }, (item: ChatItem) => item.itemId + '/' + item.revision.toString())
       }
-      .width('100%').layoutWeight(1).scrollBar(BarState.Off)
-      .maintainVisibleContentPosition(true)
-      .onScrollStop(() => this.follow = this.scroller.isAtEnd())
-      .onWillStartDragging(() => this.follow = false)
-      Row() {
-        Button('回到底部').height(34).fontColor(ACCENT).backgroundColor(SOFT_ACCENT)
-          .onClick(() => this.bottom())
-      }
-      .width('100%').justifyContent(FlexAlign.End)
+      .width('100%').layoutWeight(1)
       if (this.sendProblem) {
-        Text(this.sendProblem).fontSize(13).fontColor(DANGER).width('100%')
+        Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
       }
       if (!this.readOnly) {
         ChatComposer({

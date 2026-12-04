@@ -33,6 +33,9 @@ export interface Worktree {
   displayName: string;
   path: string;
   branch?: string;
+  isMainWorktree?: boolean;
+  isArchived?: boolean;
+  isUnread?: boolean;
 }
 
 export interface WorktreeList {
@@ -164,9 +167,24 @@ export interface ChatHistoryParams {
   fromSequence?: number;
 }
 
-export interface ChatTextBlock {
+export interface ChatContentFields {
   text?: string;
   path?: string;
+  name?: string;
+  title?: string;
+  filename?: string;
+  alt?: string;
+  url?: string;
+  state?: string;
+  endedAs?: string;
+  isError?: boolean;
+  input?: Object | null;
+  output?: Object | string | null;
+  result?: Object | string | null;
+  patch?: Object;
+}
+
+export interface ChatTextBlock extends ChatContentFields {
   type: string;
 }
 
@@ -174,7 +192,7 @@ interface ChatTurnContext {
   contextUsage?: ChatContextUsage;
 }
 
-export interface ChatItemBody {
+export interface ChatItemBody extends ChatContentFields {
   kind: string;
   role?: string;
   blocks?: ChatTextBlock[];

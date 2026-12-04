@@ -1,9 +1,10 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { TerminalEvent, TerminalSendParams } from '../rpc/RuntimeRpc';
 import { SessionSubscription } from '../session/HostSession';
-import { ACCENT, DANGER, MUTED, Notice, PANEL, SOFT_ACCENT } from './Chrome';
+import { Notice } from './Chrome';
 import { friendlyError, sendError } from './models/Presentation';
 import { TerminalBuffer } from './models/TerminalBuffer';
+import { CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 
 const MAX_TERMINAL_LINES = 1500;
 const ROWS_PER_BLOCK = 25;
@@ -26,6 +27,7 @@ export struct TerminalPane {
   @State private loading: boolean = false;
   @State private problem: string = '';
   @State private sendProblem: string = '';
+  @State private fontSize: number = 14;
   private readonly buffer = new TerminalBuffer(MAX_TERMINAL_LINES);
   private readonly scroller = new Scroller();
   private stream?: SessionSubscription;
@@ -135,12 +137,12 @@ export struct TerminalPane {
     }, 32);
   }
 
-  private async send(interrupt: boolean): Promise<void> {
-    if (this.pending || !this.online || !this.ready || (!interrupt && !this.draft.trim())) {
+  private async send(shortcut?: string): Promise<void> {
+    if (this.pending || !this.online || !this.ready || (shortcut === undefined && !this.draft.trim())) {
       return;
     }
-    const params: TerminalSendParams = interrupt ? { terminal: this.terminal, interrupt: true } :
-      { terminal: this.terminal, text: this.draft, enter: true };
+    const params: TerminalSendParams = shortcut === '\u0003' ? { terminal: this.terminal, interrupt: true } :
+      { terminal: this.terminal, text: shortcut ?? this.draft, enter: shortcut === undefined };
     this.pending = true;
     this.sendProblem = '';
     try {
@@ -151,7 +153,7 @@ export struct TerminalPane {
       if (!result.send.accepted) {
         this.sendProblem = '电脑未接受输入。请确认终端仍在运行后重试。';
       } else {
-        if (!interrupt) {
+        if (shortcut === undefined) {
           this.draft = '';
         }
         this.bottom();
@@ -165,46 +167,88 @@ export struct TerminalPane {
     }
   }
 
+  @Builder
+  shortcut(title: string, text: string) {
+    Button(title).height(40).fontSize(13).fontFamily('monospace')
+      .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
+      .enabled(this.online && this.ready && !this.pending).onClick(() => this.send(text))
+  }
+
   build() {
     Column({ space: 8 }) {
       if (this.problem && this.online) {
         Notice({ title: '终端同步失败', detail: this.problem, action: '重试', onAction: () => this.load() })
       }
-      List({ scroller: this.scroller }) {
-        if (this.output.length === 0) {
-          ListItem() {
-            Text(this.loading ? '正在读取终端…' : '暂无终端输出').fontSize(14).fontColor('#B9C8D7')
+      Column() {
+        Row() {
+          Text('终端输出').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_console_text'))
+          Blank()
+          Button(this.fontSize === 12 ? '字号 · 小' : this.fontSize === 17 ? '字号 · 大' : '字号 · 中')
+            .height(40).fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
+            .bindMenu([
+              { value: '小', action: () => this.fontSize = 12 },
+              { value: '中', action: () => this.fontSize = 14 },
+              { value: '大', action: () => this.fontSize = 17 }
+            ])
+        }.width('100%').padding({ left: 12, right: 4 }).backgroundColor($r('app.color.orca_console_bar'))
+        List({ scroller: this.scroller }) {
+          if (this.output.length === 0) {
+            ListItem() {
+              Text(this.loading ? '正在读取终端…' : '暂无终端输出').fontSize(14)
+                .fontColor($r('app.color.orca_console_muted'))
+            }
           }
+          ForEach(this.output, (block: OutputBlock) => {
+            ListItem() {
+              Text(block.text || ' ').width('100%').fontFamily('monospace').fontSize(this.fontSize)
+                .fontColor($r('app.color.orca_console_text')).lineHeight(this.fontSize + 6)
+                .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+            }
+          }, (block: OutputBlock) => block.start.toString() + '/' + block.text)
         }
-        ForEach(this.output, (block: OutputBlock) => {
-          ListItem() {
-            Text(block.text || ' ').width('100%').fontFamily('monospace').fontSize(13)
-              .fontColor('#D5E7F0').lineHeight(19).wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+        .width('100%').layoutWeight(1).padding(12)
+        .onScrollStop(() => this.follow = this.scroller.isAtEnd())
+        .onScrollFrameBegin((offset: number, state: ScrollState) => {
+          if (state === ScrollState.Scroll) {
+            this.follow = false;
           }
-        }, (block: OutputBlock) => block.start.toString() + '/' + block.text)
+          return { offsetRemain: offset };
+        })
+        Scroll() {
+          Row({ space: 6 }) {
+            this.shortcut('Ctrl+C', '\u0003')
+            this.shortcut('Tab', '\t')
+            this.shortcut('Esc', '\u001B')
+            Button('清屏').height(40).fontSize(13).accessibilityText('清空本地终端输出')
+              .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
+              .onClick(() => {
+                this.buffer.replace([]);
+                this.follow = true;
+                this.renderOutput();
+              })
+            Button('↓ 底部').height(40).fontSize(13).accessibilityText('回到底部')
+              .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
+              .onClick(() => this.bottom())
+          }.padding({ left: 6, right: 6 })
+        }
+        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+        .backgroundColor($r('app.color.orca_console_bar'))
       }
-      .width('100%').layoutWeight(1).padding(12).borderRadius(14).backgroundColor('#101E2C')
-      .onScrollStop(() => this.follow = this.scroller.isAtEnd())
-      .onWillStartDragging(() => this.follow = false)
-      Row({ space: 8 }) {
-        Button('中断（Ctrl+C）').height(36).fontColor(DANGER).backgroundColor('#FCECEF')
-          .enabled(this.online && this.ready && !this.pending).onClick(() => this.send(true))
-        Button('回到底部').height(36).fontColor(ACCENT).backgroundColor(SOFT_ACCENT)
-          .onClick(() => this.bottom())
-      }
-      .width('100%').justifyContent(FlexAlign.SpaceBetween)
+      .width('100%').layoutWeight(1).borderRadius(CARD_RADIUS).clip(true).backgroundColor($r('app.color.orca_console'))
       if (this.sendProblem) {
-        Text(this.sendProblem).fontSize(13).fontColor(DANGER)
+        Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger'))
       }
       Row({ space: 8 }) {
         TextInput({ text: this.draft, placeholder: '输入终端命令' })
-          .accessibilityText('终端命令').height(46).layoutWeight(1).backgroundColor(PANEL)
+          .accessibilityText('终端命令').height(46).layoutWeight(1).borderRadius(CHIP_RADIUS)
+          .backgroundColor($r('app.color.orca_panel')).fontColor($r('app.color.orca_ink'))
+          .placeholderColor($r('app.color.orca_weak')).fontFamily('monospace')
           .enterKeyType(EnterKeyType.Send)
           .enabled(!this.pending).onChange((value: string) => this.draft = value)
-          .onSubmit(() => this.send(false))
-        Button(this.pending ? '发送中' : '发送').height(46).backgroundColor(ACCENT)
+          .onSubmit(() => this.send())
+        Button(this.pending ? '发送中' : '发送').height(46).backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
           .enabled(this.online && this.ready && !this.pending && this.draft.trim().length > 0)
-          .onClick(() => this.send(false))
+          .onClick(() => this.send())
       }
       .width('100%')
     }

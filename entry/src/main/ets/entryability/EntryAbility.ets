@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { parsePairingUri } from '../protocol/PairingUri';
+import { ThemeStore } from '../ui/theme/ThemeStore';
 
 export default class EntryAbility extends UIAbility {
   private client?: OrcaClientService;
@@ -36,9 +37,15 @@ export default class EntryAbility extends UIAbility {
       this.ui.setOrCreate('clientFailed', true);
       hilog.error(0x0000, 'OrcaNext', 'Host store initialization failed');
     });
+    const theme = new ThemeStore(this.context);
+    this.ui.setOrCreate('orcaThemeStore', theme);
     windowStage.loadContent('pages/Index', this.ui, (error) => {
       if (error.code) {
         hilog.error(0x0000, 'OrcaNext', 'Failed to load Index (%{public}d)', error.code);
+      } else if (!this.disposed) {
+        theme.open().catch(() => {
+          hilog.warn(0x0000, 'OrcaNext', 'Unable to restore theme preference');
+        });
       }
     });
   }

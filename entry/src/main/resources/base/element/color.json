@@ -1,8 +1,97 @@
 {
   "color": [
+    { "name": "start_window_background", "value": "#F4F6F9" },
     {
-      "name": "start_window_background",
-      "value": "#F4F7FC"
+      "name": "orca_background",
+      "value": "#F4F6F9"
+    },
+    {
+      "name": "orca_panel",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "orca_raised",
+      "value": "#E9EDF4"
+    },
+    {
+      "name": "orca_outline",
+      "value": "#D8DFE9"
+    },
+    {
+      "name": "orca_ink",
+      "value": "#182335"
+    },
+    {
+      "name": "orca_muted",
+      "value": "#495972"
+    },
+    {
+      "name": "orca_weak",
+      "value": "#596A83"
+    },
+    {
+      "name": "orca_accent",
+      "value": "#204FC2"
+    },
+    {
+      "name": "orca_soft_accent",
+      "value": "#E8EEFF"
+    },
+    {
+      "name": "orca_primary",
+      "value": "#244FC4"
+    },
+    {
+      "name": "orca_on_primary",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "orca_online",
+      "value": "#16704C"
+    },
+    {
+      "name": "orca_warning",
+      "value": "#865311"
+    },
+    {
+      "name": "orca_danger",
+      "value": "#9E2D3E"
+    },
+    {
+      "name": "orca_danger_surface",
+      "value": "#FCE9ED"
+    },
+    {
+      "name": "orca_lan",
+      "value": "#146149"
+    },
+    {
+      "name": "orca_lan_surface",
+      "value": "#E1F5EB"
+    },
+    {
+      "name": "orca_relay",
+      "value": "#5B449C"
+    },
+    {
+      "name": "orca_relay_surface",
+      "value": "#EFE9FD"
+    },
+    {
+      "name": "orca_console",
+      "value": "#111824"
+    },
+    {
+      "name": "orca_console_bar",
+      "value": "#202B3C"
+    },
+    {
+      "name": "orca_console_text",
+      "value": "#E1EAF7"
+    },
+    {
+      "name": "orca_console_muted",
+      "value": "#A9BAD0"
     }
   ]
 }
