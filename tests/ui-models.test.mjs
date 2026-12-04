@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { HandshakeError } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
+import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
+import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
+import { connectionLabel, friendlyError, pathSummary, sendError } from '../entry/src/main/ets/ui/models/Presentation.ets';
+import { TerminalBuffer } from '../entry/src/main/ets/ui/models/TerminalBuffer.ets';
+
+const cursor = (sequence, epoch = 'fixture-epoch') => ({ epoch, sequence });
+const message = (itemId, sequence, revision = 1, sequenceIndex = 0) => ({
+  itemId, sequence, revision, sequenceIndex, body: {
+    kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: 'fixture' }]
+  }
+});
+const page = (items, { newest = 9, oldest = 4, epoch = 'fixture-epoch', hasOlder = true, fence = 1 } = {}) => ({
+  items, epoch, fence, hasOlder, liveCursor: cursor(newest, epoch),
+  window: { oldest: cursor(oldest, epoch), nextCursor: cursor(oldest, epoch) }
+});
+
+test('chat timeline merges revisions, deletes by id, and sorts by journal position', () => {
+  const timeline = new ChatTimeline();
+  timeline.reset(page([message('b', 7), message('c', 4, 1, 1), message('a', 4, 1, 0)]));
+  timeline.apply({
+    cursor: cursor(10), items: [message('a', 4, 2), message('d', 10)], removedItemIds: ['b']
+  }, 3);
+  timeline.apply({
+    cursor: cursor(10), items: [message('a', 4, 1)], removedItemIds: []
+  }, 3);
+  timeline.apply({ cursor: cursor(8), items: [message('ignored', 8)], removedItemIds: ['a'] }, 3);
+  timeline.apply({ cursor: cursor(11), items: [], removedItemIds: ['a'] }, 2);
+  assert.deepEqual(timeline.ordered().map(item => [item.itemId, item.revision]), [['a', 2], ['c', 1], ['d', 1]]);
+  assert.deepEqual(timeline.liveCursor, cursor(10));
+  assert.equal(timeline.fence, 3);
+});
+
+test('older pages keep live revisions, tombstones and fence until the journal resets', () => {
+  const timeline = new ChatTimeline();
+  timeline.reset(page([message('live', 4, 5)]));
+  assert.deepEqual(timeline.olderCursor, cursor(4));
+  timeline.apply({ cursor: cursor(13), items: [], removedItemIds: ['deleted'] }, 7);
+  assert.ok(timeline.prepend(page([message('first', 1), message('deleted', 2), message('live', 4, 2)],
+    { hasOlder: false, oldest: 1, fence: 1 })));
+  assert.deepEqual(timeline.ordered().map(item => [item.itemId, item.revision]), [['first', 1], ['live', 5]]);
+  assert.equal(timeline.olderCursor, undefined);
+  assert.equal(timeline.fence, 7);
+  assert.equal(timeline.prepend(page([], { epoch: 'previous' })), false);
+  timeline.reset(page([message('replacement', 1)], { epoch: 'new', fence: 2 }));
+  assert.deepEqual(timeline.ordered().map(item => item.itemId), ['replacement']);
+  assert.equal(timeline.fence, 2);
+});
+
+test('terminal strips split CSI and OSC sequences while merging output fragments and CRLF', () => {
+  const terminal = new TerminalBuffer();
+  terminal.replace(['old', 'prompt> ']);
+  terminal.append('\x1b[3');
+  terminal.append('1m新');
+  terminal.append('内容\x1b[0m\r');
+  terminal.append('\n\x1b]0;title\x1b');
+  terminal.append('\\finish');
+  assert.deepEqual(terminal.lines(), ['old', 'prompt> 新内容', 'finish']);
+});
+
+test('terminal caps retained rows and width, and updates carriage-return output in place', () => {
+  const terminal = new TerminalBuffer(3);
+  terminal.replace(['discard', 'one', 'two', 'three']);
+  terminal.append('\rfinal\n' + 'x'.repeat(8000) + '\nend');
+  assert.deepEqual(terminal.lines(), ['final', 'x'.repeat(4096), 'end']);
+  terminal.append('\n\nnext');
+  assert.deepEqual(terminal.lines(), ['end', '', 'next']);
+  terminal.replace(['new']);
+  assert.deepEqual(terminal.lines(), ['new']);
+});
+
+test('connection and send messages use Chinese and hide raw desktop errors', () => {
+  assert.equal(connectionLabel(ConnectionState.Connected), '已连接');
+  assert.equal(connectionLabel(ConnectionState.Reconnecting), '重连中');
+  assert.match(friendlyError(new HandshakeError('auth', 'fixture data'), '通用失败'), /新的配对码/);
+  assert.match(friendlyError(new RpcError('timeout', 'fixture data'), '通用失败'), /响应超时/);
+  assert.match(friendlyError(new Error('Saved pairing credential is unavailable'), '通用失败'), /重新添加/);
+  assert.equal(friendlyError(new Error('fixture data'), '通用失败'), '通用失败');
+  assert.match(sendError(new RpcError('disconnected', 'fixture data'), '发送失败'), /检查会话中的发送结果/);
+  assert.equal(pathSummary('projects\\orca\\example'), '…/orca/example');
+});

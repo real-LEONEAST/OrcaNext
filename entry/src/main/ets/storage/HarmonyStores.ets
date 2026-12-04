@@ -81,6 +81,26 @@ export class PreferencesHostStore implements HostStore {
     });
   }
 
+  remove(hostId: string): Promise<void> {
+    return this.enqueue(async () => {
+      const hosts = this.catalog.hosts;
+      const index = hosts.findIndex(host => host.profile.hostId === hostId);
+      if (index < 0) {
+        return;
+      }
+      const previous = hosts[index];
+      // Retain the v2 latch even for removed profiles so re-pairing cannot downgrade the same key.
+      hosts.splice(index, 1);
+      try {
+        await this.persist();
+      } catch (error) {
+        hosts.splice(index, 0, previous);
+        await this.prefs.put(CATALOG_KEY, JSON.stringify(this.catalog));
+        throw error as Error;
+      }
+    });
+  }
+
   private enqueue(write: () => Promise<void>): Promise<void> {
     const result = this.pending.then(write);
     this.pending = result.catch(() => {});

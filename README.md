@@ -24,6 +24,14 @@
 - [x] 阶段 0：初始化本地 Git 仓库（`main` 分支）、基础规范与本机 HarmonyOS 工具链核验。
 - [x] 阶段 1：完成[最小协议清单](docs/protocol-checklist.md)与 HarmonyOS NEXT 空壳，已验证未签名 Debug HAP。
 - [x] 阶段 2 · 完成局域网配对、端到端加密、RPC 与主机凭证存储，已通过上游向量、本地 Mock 和 Debug HAP 构建。
+- [x] 阶段 3 · 完成电脑配对和管理、项目与工作区浏览、实时对话和终端界面。
+
+## 第一版试用说明
+
+1. 用 DevEco Studio 打开仓库根目录，等待依赖同步。选择 `entry` 运行配置和 API 26 的 HarmonyOS NEXT 模拟器或手机。
+2. 使用 DevEco Studio 的签名配置为目标准备本地调试签名，再点击运行。仓库中的签名配置为空，命令行生成的 `entry-default-unsigned.hap` 是未签名产物。个人证书、私钥和签名设置请保留在本地。
+3. 手机或模拟器需要能访问电脑 Orca 提供的局域网地址。打开桌面 Orca 的移动端配对界面，在 OrcaNext 点「+ 添加电脑」，扫描二维码或粘贴链接、裸配对码。检查显示的电脑地址，可填写备注名，然后点「配对并连接」。模拟器不支持扫码时可以手动粘贴。
+4. 进入电脑的「项目与工作区」，按仓库筛选并打开一个工作区。切换顶部会话标签可阅读和发送对话消息，或查看终端输出、发送命令和中断当前命令。
 
 ## 本地开发环境
 
@@ -46,9 +54,9 @@ $env:Path = "$devEco\tools\node;$env:JAVA_HOME\bin;$env:Path"
 
 构建产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。
 
-## 协议测试
+## 自动化测试
 
-在项目根目录使用 Node.js 22.15 或更新版本运行。测试直接加载参与 HAP 构建的 ArkTS 协议代码，使用本地 WebSocket 和系统 API 的测试替身。测试向量来自协议清单固定的上游提交。
+在项目根目录使用 Node.js 22.15 或更新版本运行。测试覆盖加密协议、配对与凭证删除、对话消息合并、终端输出缓冲和错误提示。测试直接加载参与 HAP 构建的 ArkTS 代码，使用本地 WebSocket 和系统 API 的测试替身。测试向量来自协议清单固定的上游提交。
 
 ```powershell
 npm --prefix tests ci

@@ -39,6 +39,12 @@ export interface WorktreeList {
   truncated: boolean;
 }
 
+interface TabAgentStatus {
+  state: string;
+  agentType?: string;
+  interrupted?: boolean;
+}
+
 export interface SessionTab {
   id: string;
   type: string;
@@ -47,6 +53,9 @@ export interface SessionTab {
   terminal?: string | null;
   sessionId?: string;
   agent?: string;
+  launchAgent?: string;
+  chatStatus?: TabAgentStatus;
+  agentStatus?: TabAgentStatus | null;
   status?: string;
 }
 
@@ -140,6 +149,7 @@ export interface ChatItemBody {
 export interface ChatItem {
   itemId: string;
   sequence: number;
+  sequenceIndex?: number;
   revision: number;
   body: ChatItemBody;
 }
@@ -230,7 +240,7 @@ interface WorktreeParams { worktree: string }
 interface TabUnsubscribe { worktree: string; subscriptionId: string }
 interface TerminalParams { terminal: string }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
-interface ChatParams { sessionId: string }
+interface ChatParams { sessionId: string; cursor?: JournalCursor }
 interface ChatUnsubscribe { sessionId: string; subscriptionId: string }
 
 export class RuntimeRpc {
@@ -288,8 +298,9 @@ export class RuntimeRpc {
     return await this.session.call('agentSession.history', params) as ChatHistoryResult;
   }
 
-  subscribeChat(sessionId: string, listener: (event?: ChatEvent, error?: Error) => void): SessionSubscription {
-    const params: ChatParams = { sessionId };
+  subscribeChat(sessionId: string, listener: (event?: ChatEvent, error?: Error) => void,
+    cursor?: JournalCursor): SessionSubscription {
+    const params: ChatParams = { sessionId, cursor };
     return this.session.subscribe('agentSession.subscribe', params, 'agentSession.unsubscribe',
       (id: string): ChatUnsubscribe => ({ sessionId, subscriptionId: id }),
       (value?: Object, error?: Error) => listener(value as ChatEvent | undefined, error));

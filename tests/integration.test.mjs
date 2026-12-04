@@ -8,6 +8,7 @@ import { WebSocketServer } from 'ws';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { LanWebSocketTransport } from '../entry/src/main/ets/transport/LanWebSocketTransport.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
+import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
 import { desktopSession } from './desktop-wire.mjs';
 
 const firstTicket = ['fixture', 'initial', 'ticket'].join('-');
@@ -31,6 +32,10 @@ function stores() {
         const index = hosts.findIndex(existing => existing.profile.hostId === host.profile.hostId);
         if (index < 0) hosts.push(host);
         else hosts[index] = host;
+      },
+      async remove(hostId) {
+        const index = hosts.findIndex(existing => existing.profile.hostId === hostId);
+        if (index >= 0) hosts.splice(index, 1);
       }
     },
     credentials: {
@@ -59,6 +64,7 @@ async function mock(t, options = {}) {
   const versions = [];
   const authenticating = [];
   const bySocket = new Map();
+  const subscriptions = new Map();
   const endStreams = new Map();
   let nextTicket;
   let initialValid = true;
@@ -137,11 +143,34 @@ async function mock(t, options = {}) {
           case 'terminal.read':
             assert.equal(params.terminal, 'mock-terminal');
             return ok({ terminal: { tail: ['mock output'], truncated: false, nextCursor: null } });
+          case 'terminal.subscribe':
+            assert.equal(params.terminal, 'mock-terminal');
+            subscriptions.set('terminal', request.id);
+            ok({ type: 'scrollback', lines: ['mock output'] }, true);
+            return ok({ type: 'data', chunk: '\r\nfixture' }, true);
+          case 'terminal.unsubscribe':
+            assert.equal(params.subscriptionId, 'mock-terminal');
+            assert.equal(params.requestId, subscriptions.get('terminal'));
+            return ok({ unsubscribed: true });
           case 'terminal.send':
-            return ok({ send: { handle: params.terminal, accepted: true, bytesWritten: params.text.length } });
+            return ok({ send: { handle: params.terminal, accepted: true, bytesWritten: params.text?.length ?? 1 } });
           case 'agentSession.history':
-            assert.equal(params.direction, 'tail');
-            return ok({ ok: true, page: { sessionId: params.sessionId, items: [], fence: 12 } });
+            assert.ok(params.direction === 'tail' || params.direction === 'before');
+            return ok({ ok: true, page: {
+              sessionId: params.sessionId, items: [], fence: 12, epoch: 'fixture-journal',
+              liveCursor: { epoch: 'fixture-journal', sequence: 7 }
+            } });
+          case 'agentSession.subscribe':
+            assert.deepEqual(params.cursor, { epoch: 'fixture-journal', sequence: 7 });
+            subscriptions.set('chat', request.id);
+            return ok({
+              type: 'batch', fence: 12,
+              batch: { cursor: { epoch: 'fixture-journal', sequence: 8 }, items: [], removedItemIds: [] }
+            }, true);
+          case 'agentSession.unsubscribe':
+            assert.equal(params.sessionId, 'fixture-chat');
+            assert.equal(params.subscriptionId, subscriptions.get('chat'));
+            return ok({ unsubscribed: true });
           case 'agentSession.send': {
             const sort = value => Array.isArray(value) ? value.map(sort)
               : value && typeof value === 'object'
@@ -263,4 +292,79 @@ test('wrong authenticated transcript is rejected before persisting a profile or 
   assert.equal(store.secrets.size, 0);
   assert.equal(store.pins.size, 0);
   assert.equal(desktop.requests.length, 0);
+});
+
+test('foreground probes the active host and removal disconnects it and erases both stores', async t => {
+  const desktop = await mock(t);
+  const hostStore = await PreferencesHostStore.open({});
+  const credentials = new AssetCredentialStore();
+  const client = new OrcaClientService(hostStore, credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  const host = await client.pair(desktop.url, '测试电脑');
+  const [{ credentialSlot }] = hostStore.list();
+  const states = [];
+  const dispose = client.observeConnection(state => states.push([state, client.activeHostId]));
+  assert.equal(client.activeHost.name, '测试电脑');
+  assert.ok(await credentials.get(credentialSlot));
+  client.onForeground();
+  await until(() => desktop.requests.some(request => request.method === 'status.get' && request.params.probe));
+  await client.removeHost(host.hostId);
+  assert.deepEqual(states, [['connected', host.hostId], ['idle', undefined]]);
+  assert.equal(client.activeHost, undefined);
+  assert.equal(await credentials.get(credentialSlot), undefined);
+  const restored = await PreferencesHostStore.open({});
+  assert.deepEqual(restored.list(), []);
+  assert.equal(restored.version(host.publicKeyB64), 2);
+  await client.removeHost(host.hostId);
+  dispose();
+});
+
+test('removing an inactive host leaves the active session usable and a failed removal can be retried', async t => {
+  const desktop = await mock(t);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  const active = await client.pair(desktop.url);
+  const spare = { ...active, hostId: 'fixture-spare-host', name: 'Spare' };
+  await store.profiles.put({ profile: spare, credentialSlot: 'fixture-spare-slot' });
+  await store.credentials.put('fixture-spare-slot', 'fixture-spare-credential');
+  const erase = store.credentials.remove;
+  store.credentials.remove = async () => { throw new Error('fixture storage failure'); };
+  await assert.rejects(client.removeHost(spare.hostId), /fixture storage failure/);
+  assert.equal(client.listHosts().length, 2);
+  store.credentials.remove = erase;
+  await client.removeHost(spare.hostId);
+  assert.deepEqual(client.listHosts(), [active]);
+  assert.equal(store.secrets.has('fixture-spare-slot'), false);
+  assert.equal(client.activeHostId, active.hostId);
+  assert.equal((await client.rpc.status()).runtimeId, 'mock');
+});
+
+test('session detail RPCs resume at the chat cursor and explicitly release chat and terminal streams', async t => {
+  const desktop = await mock(t);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  await client.pair(desktop.url);
+  const sessionId = 'fixture-chat';
+  const terminal = 'mock-terminal';
+  const { page } = await client.rpc.readChat({ sessionId, direction: 'tail' });
+  const events = [];
+  const chat = client.rpc.subscribeChat(sessionId, event => events.push(event), page.liveCursor);
+  const shell = client.rpc.subscribeTerminal(terminal, event => events.push(event));
+  await until(() => events.length === 3);
+  assert.equal(events.find(event => event.type === 'batch').batch.cursor.sequence, 8);
+  assert.equal(events.find(event => event.type === 'data').chunk, '\r\nfixture');
+  await client.rpc.readChat({ sessionId, direction: 'before', cursor: page.liveCursor });
+  await client.rpc.sendTerminal({ terminal, text: 'fixture', enter: true });
+  await client.rpc.sendTerminal({ terminal, interrupt: true });
+  assert.deepEqual(desktop.requests.filter(request => request.method === 'terminal.send').map(request => request.params),
+    [{ terminal, text: 'fixture', enter: true }, { terminal, interrupt: true }]);
+  await chat.unsubscribe();
+  await shell.unsubscribe();
+  assert.deepEqual(desktop.requests.slice(-2).map(request => request.method),
+    ['agentSession.unsubscribe', 'terminal.unsubscribe']);
 });

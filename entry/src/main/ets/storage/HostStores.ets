@@ -20,6 +20,7 @@ export interface StoredHost {
 export interface HostStore extends FramingLatch {
   list(): StoredHost[];
   put(host: StoredHost): Promise<void>;
+  remove(hostId: string): Promise<void>;
 }
 
 export interface CredentialStore {

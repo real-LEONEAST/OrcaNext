@@ -54,6 +54,7 @@ export class HostSession {
   private automatic = false;
   private retryTimer = -1;
   private probeTimer = -1;
+  private probing?: RpcConnection;
   private failures = 0;
   private version = 2;
   private current = ConnectionState.Idle;
@@ -102,6 +103,19 @@ export class HostSession {
       this.armProbe(this.connection);
     } else if (!this.stopped) {
       this.scheduleRetry();
+    }
+  }
+
+  onForeground(): void {
+    if (this.stopped || !this.automatic) {
+      return;
+    }
+    if (this.current === ConnectionState.Connected && this.connection?.isOpen) {
+      this.armProbe(this.connection, 0);
+    } else if (this.retryTimer !== -1) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = -1;
+      this.dial(true).catch(() => {});
     }
   }
 
@@ -238,22 +252,32 @@ export class HostSession {
     this.setState(ConnectionState.Reconnecting, error);
   }
 
-  private armProbe(connection: RpcConnection): void {
+  private armProbe(connection: RpcConnection, delay: number = 15000): void {
+    if (this.probing === connection) {
+      return;
+    }
     clearTimeout(this.probeTimer);
     this.probeTimer = setTimeout(async () => {
+      this.probing = connection;
       const params: Probe = { probe: true };
       try {
         await connection.call('status.get', params, 8000);
         if (this.connection === connection) {
           this.failures = 0;
-          this.armProbe(connection);
         }
       } catch {
         if (this.connection === connection) {
           connection.close();
         }
+      } finally {
+        if (this.probing === connection) {
+          this.probing = undefined;
+        }
+        if (this.connection === connection && connection.isOpen) {
+          this.armProbe(connection);
+        }
       }
-    }, 15000);
+    }, delay);
   }
 
   private attach(connection: RpcConnection, stream: Stream): void {

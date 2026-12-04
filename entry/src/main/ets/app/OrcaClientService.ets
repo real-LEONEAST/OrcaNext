@@ -26,6 +26,7 @@ function relayRoute(relay?: PairingRelay): RelayRoute | undefined {
 
 export class OrcaClientService {
   private session?: HostSession;
+  private selectedHost?: HostProfile;
   private runtime?: RuntimeRpc;
   private busy = false;
   private lifecycle = 0;
@@ -62,6 +63,14 @@ export class OrcaClientService {
 
   get state(): ConnectionState {
     return this.session?.state ?? this.incoming?.state ?? ConnectionState.Idle;
+  }
+
+  get activeHostId(): string | undefined {
+    return this.selectedHost?.hostId;
+  }
+
+  get activeHost(): Readonly<HostProfile> | undefined {
+    return this.selectedHost;
   }
 
   get rpc(): RuntimeRpc {
@@ -158,7 +167,7 @@ export class OrcaClientService {
       }
       if (this.lifecycle === lifecycle) {
         session.enableReconnect(token);
-        this.activate(session, rpc);
+        this.activate(session, rpc, host);
       }
       return host;
     } finally {
@@ -188,12 +197,35 @@ export class OrcaClientService {
       }
       const session = this.createSession(stored.profile.endpoint, stored.profile.publicKeyB64, token);
       const rpc = new RuntimeRpc(session, this.random);
-      this.activate(session, rpc);
+      this.activate(session, rpc, stored.profile);
       await session.start(true);
+      this.checkLifecycle(lifecycle);
       return rpc;
     } finally {
       this.busy = false;
     }
+  }
+
+  async removeHost(hostId: string): Promise<void> {
+    const stored = this.hosts.list().find(host => host.profile.hostId === hostId);
+    if (!stored) {
+      return;
+    }
+    this.begin();
+    try {
+      if (this.activeHostId === hostId) {
+        this.disconnect();
+      }
+      // Keep the catalog entry as a retry handle if secure storage fails partway through.
+      await this.credentials.remove(stored.credentialSlot);
+      await this.hosts.remove(hostId);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  onForeground(): void {
+    this.session?.onForeground();
   }
 
   disconnect(): void {
@@ -204,6 +236,7 @@ export class OrcaClientService {
     this.incoming?.disconnect();
     this.session = undefined;
     this.runtime = undefined;
+    this.selectedHost = undefined;
     this.publish(ConnectionState.Idle);
   }
 
@@ -226,11 +259,12 @@ export class OrcaClientService {
     return new HostSession(target, this.makeTransport, this.hosts, this.random);
   }
 
-  private activate(session: HostSession, rpc: RuntimeRpc): void {
+  private activate(session: HostSession, rpc: RuntimeRpc, host: HostProfile): void {
     this.unobserve?.();
     this.session?.disconnect();
     this.session = session;
     this.runtime = rpc;
+    this.selectedHost = host;
     this.unobserve = session.observe((state, error) => this.publish(state, error));
   }
 
