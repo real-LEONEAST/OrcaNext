@@ -23,6 +23,7 @@
 
 - [x] 阶段 0：初始化本地 Git 仓库（`main` 分支）、基础规范与本机 HarmonyOS 工具链核验。
 - [x] 阶段 1：完成[最小协议清单](docs/protocol-checklist.md)与 HarmonyOS NEXT 空壳，已验证未签名 Debug HAP。
+- [x] 阶段 2 · 完成局域网配对、端到端加密、RPC 与主机凭证存储，已通过上游向量、本地 Mock 和 Debug HAP 构建。
 
 ## 本地开发环境
 
@@ -45,6 +46,15 @@ $env:Path = "$devEco\tools\node;$env:JAVA_HOME\bin;$env:Path"
 
 构建产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。
 
+## 协议测试
+
+在项目根目录使用 Node.js 22.15 或更新版本运行。测试直接加载参与 HAP 构建的 ArkTS 协议代码，使用本地 WebSocket 和系统 API 的测试替身。测试向量来自协议清单固定的上游提交。
+
+```powershell
+npm --prefix tests ci
+npm --prefix tests test
+```
+
 ## 开源协议
 
-核心代码计划采用 **MIT License**（与上游 `stablyai/orca` 保持一致）。
+核心代码采用 [MIT License](LICENSE)。随附的 TweetNaCl.js 和 noble-hashes 保留各自的许可证。

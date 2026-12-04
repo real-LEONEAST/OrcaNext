@@ -1,0 +1,287 @@
+import { ClientHandshake, FramingLatch, HandshakeError, allowLegacyRetry } from '../crypto/ClientHandshake';
+import { FRAME_BINARY, FrameCipher } from '../crypto/FrameCipher';
+import { RandomSource } from '../crypto/Random';
+import { Transport, TransportFrame } from '../transport/Transport';
+
+export type TransportFactory = (endpoint: string) => Transport;
+export type StreamListener = (result: Object | undefined, error?: Error) => void;
+
+interface Envelope {
+  id?: string;
+  _keepalive?: boolean;
+  ok?: boolean;
+  streaming?: boolean;
+  result?: Object;
+  error?: RpcFailure;
+}
+
+interface RpcFailure {
+  code: string;
+  message: string;
+  data?: Object;
+}
+
+interface Request {
+  id: string;
+  deviceToken: string;
+  method: string;
+  params?: Object;
+}
+
+interface Pending {
+  timer: number;
+  timeout: number;
+  deadline: number;
+  listener: StreamListener;
+  stream: boolean;
+}
+
+interface StreamResult {
+  type?: string;
+}
+
+export class RpcError extends Error implements Error {
+  readonly code: string;
+  readonly data?: Object;
+
+  constructor(code: string, message: string, data?: Object) {
+    super(message);
+    this.code = code;
+    this.data = data;
+  }
+}
+
+export class RpcConnection {
+  private readonly handshake: ClientHandshake;
+  private phase = 'new';
+  private channel?: FrameCipher;
+  private settleOpen?: (error?: Error) => void;
+  private dialTimer = -1;
+  private sent = 0;
+  private outgoing: Promise<void> = Promise.resolve();
+  private readonly pending = new Map<string, Pending>();
+  private readonly transport: Transport;
+  private readonly key: string;
+  private readonly token: string;
+  readonly version: number;
+  private readonly latch: FramingLatch;
+  private readonly onDisconnected: (error: Error) => void;
+
+  constructor(transport: Transport, key: string, token: string, version: number, latch: FramingLatch,
+    random: RandomSource, onDisconnected: (error: Error) => void) {
+    this.transport = transport;
+    this.key = key;
+    this.token = token;
+    this.version = version;
+    this.latch = latch;
+    this.onDisconnected = onDisconnected;
+    this.handshake = new ClientHandshake(key, version, latch, random);
+  }
+
+  get isOpen(): boolean {
+    return this.phase === 'open';
+  }
+
+  open(): Promise<void> {
+    this.phase = 'opening';
+    return new Promise<void>((resolve, reject) => {
+      this.settleOpen = (error?: Error) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      this.dialTimer = setTimeout(() => this.fail(new Error('E2EE handshake timed out')), 10000);
+      this.transport.connect({
+        onFrame: (frame: TransportFrame) => this.receive(frame),
+        onClose: (code: number, _reason: string) => this.socketClosed(code)
+      }).then(async () => {
+        if (this.phase === 'opening') {
+          this.phase = 'ready';
+          await this.transport.send(this.handshake.helloText());
+        }
+      }).catch(() => this.fail(new Error('WebSocket hello failed')));
+    });
+  }
+
+  call(method: string, params?: Object, timeout: number = 15000): Promise<Object | undefined> {
+    return new Promise<Object | undefined>((resolve, reject) => {
+      this.start(method, params, false, timeout, (result: Object | undefined, error?: Error) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolve(result);
+        }
+      });
+    });
+  }
+
+  subscribe(method: string, params: Object, listener: StreamListener): string {
+    return this.start(method, params, true, 15000, listener);
+  }
+
+  forget(id: string): void {
+    const pending = this.pending.get(id);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pending.delete(id);
+    }
+  }
+
+  close(): void {
+    this.fail(new RpcError('disconnected', 'Connection closed. In-flight delivery is unknown.'));
+  }
+
+  private start(method: string, params: Object | undefined, stream: boolean, timeout: number,
+    listener: StreamListener): string {
+    if (!this.isOpen) {
+      throw new RpcError('disconnected', 'RPC connection is unavailable');
+    }
+    const id = (++this.sent).toString();
+    const request: Request = { id, deviceToken: this.token, method, params };
+    const pending: Pending = { timer: -1, timeout, deadline: Date.now() + 120000, listener, stream };
+    this.pending.set(id, pending);
+    this.arm(id, pending);
+    const send = this.outgoing.then(async () => {
+      const channel = this.channel;
+      if (this.isOpen && channel && this.pending.has(id)) {
+        await this.transport.send(channel.sealText(JSON.stringify(request)));
+      }
+    });
+    this.outgoing = send.catch(() => this.fail(new RpcError('disconnected', 'WebSocket send failed. Delivery is unknown.')));
+    return id;
+  }
+
+  private arm(id: string, pending: Pending): void {
+    clearTimeout(pending.timer);
+    const remaining = Math.min(pending.timeout, pending.deadline - Date.now());
+    pending.timer = setTimeout(() => {
+      this.forget(id);
+      pending.listener(undefined, new RpcError('timeout', 'RPC request timed out. Delivery is unknown.'));
+    }, Math.max(0, remaining));
+  }
+
+  private receive(frame: TransportFrame): void {
+    if (this.phase === 'closed') {
+      return;
+    }
+    try {
+      if (this.phase === 'ready' && typeof frame === 'string') {
+        const auth = this.handshake.acceptReady(frame, this.token);
+        this.phase = 'auth';
+        this.transport.send(auth).catch(() => this.fail(new Error('E2EE authentication send failed')));
+      } else if (this.phase === 'auth' && typeof frame === 'string') {
+        this.phase = 'confirming';
+        this.handshake.authenticate(frame).then((channel: FrameCipher) => {
+          if (this.phase !== 'confirming') {
+            channel.destroy();
+            return;
+          }
+          this.channel = channel;
+          this.phase = 'open';
+          clearTimeout(this.dialTimer);
+          this.settleOpen?.();
+          this.settleOpen = undefined;
+        }).catch((error: Error) => this.fail(error));
+      } else if (this.channel && this.isOpen) {
+        if (typeof frame === 'string') {
+          this.receiveEnvelope(this.channel.openText(frame));
+        } else {
+          // Binary and text share the receive counter, even when no binary RPC streams were requested.
+          this.channel.open(new Uint8Array(frame), FRAME_BINARY);
+        }
+      } else {
+        throw new HandshakeError('protocol', 'Unexpected frame during E2EE handshake');
+      }
+    } catch (error) {
+      this.fail(error instanceof HandshakeError ? error : new HandshakeError('protocol', 'Invalid desktop frame'));
+    }
+  }
+
+  private receiveEnvelope(plaintext: string): void {
+    const response = JSON.parse(plaintext) as Envelope;
+    if (!response || typeof response !== 'object') {
+      throw new Error('Invalid RPC response');
+    }
+    if (response._keepalive === true) {
+      this.pending.forEach((pending, id) => {
+        if (pending.timer !== -1 && pending.timeout > 8000) {
+          this.arm(id, pending);
+        }
+      });
+      return;
+    }
+    const id = response.id;
+    if (typeof id !== 'string' || typeof response.ok !== 'boolean') {
+      throw new Error('Invalid RPC response');
+    }
+    const pending = this.pending.get(id);
+    if (!pending) {
+      return;
+    }
+    if (!response.ok) {
+      this.forget(id);
+      const fault = response.error;
+      this.deliver(pending, undefined, new RpcError(fault?.code ?? 'rpc_error', fault?.message ?? 'RPC failed', fault?.data));
+      return;
+    }
+    if (pending.stream && response.streaming !== true) {
+      this.forget(id);
+      this.deliver(pending, undefined, new RpcError('protocol', 'Expected a streaming response'));
+      return;
+    }
+    const result = response.result as StreamResult | undefined;
+    if (!pending.stream || result?.type === 'end') {
+      this.forget(id);
+    } else {
+      clearTimeout(pending.timer);
+      pending.timer = -1;
+    }
+    this.deliver(pending, response.result);
+  }
+
+  private deliver(pending: Pending, result?: Object, error?: Error): void {
+    try {
+      pending.listener(result, error);
+    } catch {
+      // A UI callback cannot close the authenticated transport.
+    }
+  }
+
+  private socketClosed(code: number): void {
+    if (allowLegacyRetry(this.version, this.phase === 'ready', code, this.latch.version(this.key))) {
+      this.fail(new HandshakeError('legacy_retry', 'Desktop declined the v2 hello'));
+    } else if (code === 4001) {
+      this.fail(new HandshakeError('auth', 'Desktop refused the connection'));
+    } else {
+      this.fail(new RpcError('disconnected', 'WebSocket closed. In-flight delivery is unknown.'));
+    }
+  }
+
+  private fail(error: Error): void {
+    if (this.phase === 'closed') {
+      return;
+    }
+    const wasOpen = this.isOpen;
+    this.phase = 'closed';
+    clearTimeout(this.dialTimer);
+    this.handshake.destroy();
+    this.channel?.destroy();
+    this.channel = undefined;
+    this.transport.close().catch(() => {});
+    this.settleOpen?.(error);
+    this.settleOpen = undefined;
+    if (wasOpen) {
+      this.onDisconnected(error);
+    }
+    // A logical subscription stays registered across a transient socket loss.
+    this.pending.forEach((pending) => {
+      clearTimeout(pending.timer);
+      if (!pending.stream) {
+        this.deliver(pending, undefined, error);
+      }
+    });
+    this.pending.clear();
+  }
+}

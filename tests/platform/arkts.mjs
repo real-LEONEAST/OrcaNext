@@ -1,0 +1,11 @@
+export const url = { URL: { parseURL: (text) => new URL(text) } };
+export const util = {
+  TextEncoder: { create: () => ({ encodeInto: text => new TextEncoder().encode(text) }) },
+  TextDecoder: { create: (encoding, options) => ({
+    decodeToString: bytes => new TextDecoder(encoding, options).decode(bytes)
+  }) },
+  Base64Helper: class {
+    encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
+    decodeSync(text) { return Uint8Array.from(Buffer.from(text, 'base64')); }
+  }
+};

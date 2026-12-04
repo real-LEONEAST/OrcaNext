@@ -6,8 +6,9 @@ export enum TransportType {
 export type TransportFrame = string | ArrayBuffer;
 
 export interface TransportListener {
-  onFrame(frame: TransportFrame): void;
-  onClose(code: number, reason: string): void;
+  onFrame: (frame: TransportFrame) => void;
+  onClose: (code: number, reason: string) => void;
+  onError?: (error: Error) => void;
 }
 
 export interface Transport {

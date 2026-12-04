@@ -1,0 +1,29 @@
+import { FramingLatch } from '../crypto/ClientHandshake';
+import { HostDescriptor, RelayRoute } from '../protocol/PairingOffer';
+
+export interface HostProfile {
+  hostId: string;
+  name: string;
+  endpoint: string;
+  publicKeyB64: string;
+  e2eeVersion: number;
+  pairedDeviceId?: string;
+  hostDescriptor?: HostDescriptor;
+  relay?: RelayRoute;
+}
+
+export interface StoredHost {
+  profile: HostProfile;
+  credentialSlot: string;
+}
+
+export interface HostStore extends FramingLatch {
+  list(): StoredHost[];
+  put(host: StoredHost): Promise<void>;
+}
+
+export interface CredentialStore {
+  get(slot: string): Promise<string | undefined>;
+  put(slot: string, token: string): Promise<void>;
+  remove(slot: string): Promise<void>;
+}

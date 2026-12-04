@@ -1,0 +1,13 @@
+{
+  "name": "orcanext-protocol-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --import ./register.mjs --test *.test.mjs"
+  },
+  "engines": { "node": ">=22.15.0" },
+  "devDependencies": {
+    "tweetnacl": "1.0.3",
+    "typescript": "5.9.3",
+    "ws": "8.23.1"
+  }
+}

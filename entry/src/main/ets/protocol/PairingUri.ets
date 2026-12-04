@@ -1,19 +1,31 @@
-import { url } from '@kit.ArkTS';
+export const PAIRING_CODE_MAX = 128 * 1024;
+const PAIRING_INPUT_MAX = PAIRING_CODE_MAX + 1024;
 
 export interface PairingUri {
   code: string;
 }
 
-// 只提取显式 code 查询参数。配对载荷的解码和校验由后续协议层负责。
 export function parsePairingUri(input: string): PairingUri | null {
+  if (input.length > PAIRING_INPUT_MAX) {
+    return null;
+  }
   const value = input.trim();
-  if (!/^orca:\/\/pair\/?\?/i.test(value)) {
-    return null;
+  let code = value;
+  const uri = /^orca:\/\/pair\/?(?:\?([^#]*))?(?:#(.*))?$/i.exec(value);
+  if (uri) {
+    code = uri[2] ?? '';
+    try {
+      const params = (uri[1] ?? '').split('&');
+      for (const param of params) {
+        const index = param.indexOf('=');
+        if (index >= 0 && decodeURIComponent(param.slice(0, index)) === 'code') {
+          code = decodeURIComponent(param.slice(index + 1).replace(/\+/g, ' ')) || code;
+          break;
+        }
+      }
+    } catch {
+      return null;
+    }
   }
-  try {
-    const code = url.URL.parseURL(value).params.get('code');
-    return code ? { code } : null;
-  } catch {
-    return null;
-  }
+  return code.length <= PAIRING_CODE_MAX && /^[A-Za-z0-9+/_-]+={0,2}$/.test(code) ? { code } : null;
 }

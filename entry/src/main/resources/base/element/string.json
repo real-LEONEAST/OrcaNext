@@ -2,7 +2,11 @@
   "string": [
     {
       "name": "stage_status",
-      "value": "阶段 1 · 工程空壳"
+      "value": "局域网连接服务已就绪"
+    },
+    {
+      "name": "client_unavailable",
+      "value": "局域网连接服务尚未就绪"
     }
   ]
 }

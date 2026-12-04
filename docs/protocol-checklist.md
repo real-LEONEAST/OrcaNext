@@ -1,4 +1,4 @@
-# OrcaNext 阶段 1 协议清单
+# OrcaNext 协议清单
 
 ## 参考基线
 
@@ -7,7 +7,7 @@
 ## 1. 配对
 
 - 桌面生成 `orca://pair?code=<base64url>`。`orca` 是 scheme，`pair` 是 host，`code` 是 UTF-8 JSON 的无填充 Base64URL 编码。扫码、粘贴和深链接最终解析同一载荷。上游还接受 `orca://pair/#<code>` 等旧 fragment 形式和直接粘贴裸配对码。
-- 解码时限制输入与配对码长度，按查询规则取出 `code`，将 `-`、`_` 转回标准 Base64 字符并补足填充，解出字节后按 UTF-8 解析 JSON，再校验 `PairingOfferSchema`。配对码上限为 `128 * 1024` 字符，完整输入多留 `1024` 字符。阶段 1 的 `parsePairingUri` 只从显式查询参数中取出 `code`。
+- 解码时限制输入与配对码长度，按查询规则取出 `code`，将 `-`、`_` 转回标准 Base64 字符并补足填充，解出字节后按 UTF-8 解析 JSON，再校验配对载荷。配对码上限为 `128 * 1024` 字符，完整输入多留 `1024` 字符。`parsePairingUri` 兼容旧 fragment 和裸码。`parsePairingOffer` 保留经校验的 Relay 邀请及路由供后续使用。
 - 配对载荷的 `v` 固定为 `2`。`endpoint` 是桌面公告的直连地址，`deviceToken` 是首次桌面鉴权凭证，`publicKeyB64` 是要固定的桌面 Curve25519 公钥。可选字段为 `pairedDeviceId`、`scope`（`mobile` 或 `runtime`）和 `hostDescriptor`。LAN 应使用手机可达的 `ws://` 或 `wss://` 地址与实际端口。
 - 可选 `relay` 仅用于移动配对。字段为 `v: 1`、`directorUrl`、`cellUrl`、`assignmentEpoch`、`relayHostId`、`inviteToken`、`inviteExpiresAt`、`e2eeFraming: 2`。两个 URL 是规范 HTTPS origin。`relayHostId` 和 `inviteToken` 分别为 16 和 43 个 Base64URL 字符，`inviteExpiresAt` 是 Unix 毫秒时间戳。此分支要求 `publicKeyB64` 是规范标准 Base64，解码后恰为 32 字节。
 - 用户确认后，上游在可用候选通道上完成 E2EE 鉴权，再用 `status.get` 验证路径。桌面公告 `pairing.ticket-exchange.v1` 时，手机生成 24 个安全随机字节，编码为 48 位小写十六进制，通过 `pairing.exchangeTicket({ deviceToken })` 提交，成功返回 `{ deviceId }`。首次用新 token 鉴权成功后，桌面废弃旧票据。上游在能力缺失或交换失败时保留原 token。
@@ -41,7 +41,7 @@
 | 原生 Crypto Architecture Kit | 本机 SDK 声明提供 `createRandom`、`createKeyAgreement('X25519')`、`createKdf`（HKDF）和 `createCipher`（含 AES-GCM 所需的 `GcmParamsSpec`）。可用原生安全随机数，评估用原生 X25519 后补兼容的 HSalsa20，再做 HKDF。须验证 32 字节公钥导入导出、字节序、标签拆装和上游测试向量。该 SDK 声明未列出 NaCl 所需的 XSalsa20-Poly1305。 |
 | JS/TS 库与 ArkTS 封装 | 阶段 2 优先验证经过审计、许可证兼容的 NaCl 库（上游用 TweetNaCl）。使用原生安全随机数，封装 `box.before`、`secretbox` 和 Base64/UTF-8 处理。库应在 API 26 上实测编译、字节互操作和性能，尤其是第三方 JS 接入、`Uint8Array`/`ArrayBuffer` 边界与大端计数器。初期实现 XSalsa20 路径即可对齐默认套件。AES-GCM 可后续协商接入。 |
 
-本阶段只核对 API 声明与上游实现。参考本机 API 26 的 `ets/api/@ohos.security.cryptoFramework.d.ts` 及 [OpenHarmony HKDF 说明][hkdf-doc]。
+阶段 2 通过 Crypto Architecture Kit 获取随机数，用 TweetNaCl.js 1.0.3 的 Curve25519 和 XSalsa20-Poly1305，以及 noble-hashes 2.4.0 的 SHA-256 和 HKDF。TweetNaCl 的封装改为 ESM，并移除浏览器和 Node 的随机数初始化。noble-hashes 保留 ESM 发布包中 SHA-256 和 HKDF 使用的模块。两个库的原始许可证随源码保存。阶段 2 仅协商默认 XSalsa20 套件。
 
 ## 3. WebSocket RPC
 
@@ -79,15 +79,30 @@
 
 源码：[直连拨号与鉴权][direct-socket]、[Relay 接入][relay-link]、[外层 schema][relay-hello]、[Director 路由][director]、[Relay 关闭码][relay-close]、[RPC 帧类型][rpc-wire]、[桌面分发][dispatch]、[RPC 等待帧][rpc-envelope]、[桌面心跳][heartbeat]、[移动端探测][liveness]、[直连退避][retry]、[Relay 退避][relay-retry]、[status.get][status]、[repo.list][repo]、[worktree.list][worktree]、[会话标签接口][tabs]、[取消订阅][unsubscribe]。
 
+**阶段 3 会话内容与发送**
+
+| 用途 | 上游 RPC | 客户端接口 |
+| --- | --- | --- |
+| 读取结构化聊天历史 | `agentSession.history({ sessionId, direction, cursor?, limit? })`。结果内含 `ok` 和 `page`，重置时同样带一页历史。 | `readChat` |
+| 跟踪结构化聊天 | `agentSession.subscribe({ sessionId })`。事件包括 `snapshot`、`batch`、`reset`、`end`。取消用 `agentSession.unsubscribe({ sessionId, subscriptionId })`，其中 `subscriptionId` 为当前连接的订阅请求 ID。 | `subscribeChat`，返回带 `unsubscribe()` 的句柄 |
+| 发送结构化聊天文本 | `agentSession.send({ envelope, body })`。从历史页或订阅取运行代次 `fence`，用它生成包含 `expectedRuntimeFence`、操作 ID 和规范 JSON SHA-256 摘要的信封。 | `prepareChatMessage` 后调用 `sendChat`，保留操作 ID 便于核对结果 |
+| 读取 PTY 历史或屏幕 | `terminal.read({ terminal, cursor?, limit?, screen? })`。从标签取 `terminal` 句柄，结果在 `terminal` 字段内。 | `readTerminal` |
+| 跟踪 PTY 输出 | `terminal.subscribe({ terminal })` 兼容 JSON 输出，接收回放、`data` 和 `end`。取消用 `terminal.unsubscribe({ subscriptionId: terminal, requestId })`。设备视口绑定需实现上游二进制终端子协议。 | `subscribeTerminal`，返回带 `unsubscribe()` 的句柄 |
+| 写入 PTY | `terminal.send({ terminal, text?, enter?, interrupt? })`。将 `send.accepted` 与 `bytesWritten` 用于反馈。 | `sendTerminal` |
+
+标签用 `worktree` 选择器，优先传 `id:<工作区 ID>`，以便按当前物理连接的请求 ID 精确取消订阅。普通 RPC 的未确认写入在断线后由界面提示投递结果未知，重连只恢复订阅。结构化聊天使用 `agent-session.structured.v1` 和 `agent-session.structured.claude.v1`，首个标签请求前通过 `runtime.clientCapabilities.update` 公告。源码见 [结构化历史与发送][agent-session]、[聊天订阅][agent-subscribe]、[终端读取][terminal-read]、[终端订阅][terminal-subscribe] 和 [终端发送][terminal-send]。
+
+界面可从 UIAbility 的共享 LocalStorage 取得 `orcaClient`。调用 `parsePairing` 预览配对目标，确认后调用 `pair`；已保存的主机用 `listHosts` 与 `connect(hostId)`。使用 `observeConnection` 读连接状态，业务 RPC 从 `rpc` 属性取得。主机非凭证字段和按公钥记忆的 v2 鉴权版本存于 Preferences，设备 token 存于 Asset Store。超出单条 Asset 上限的凭证按字节分片。 [Asset Store 大小与属性][asset-add]
+
 ## 4. 可插拔通道
 
-阶段 1 的 `Transport.ets` 定义 `connect(listener)`、`send(frame)` 和 `close()`。`TransportListener` 接收文本或 `ArrayBuffer` 帧和关闭码。适配器应先注册监听，再打开连接，按顺序交付帧。`connect` 成功表示传输可用，协议层再确认 E2EE 与 RPC 就绪。组装处按 `TransportType.LAN`（`lan`）或 `TransportType.RELAY`（`relay`）选择适配器。扩展适配器可提供独立的类型标识。
+`Transport.ets` 定义 `connect(listener)`、`send(frame)` 和 `close()`。`TransportListener` 接收文本或 `ArrayBuffer` 帧、关闭码和可选错误通知。适配器先注册监听，再打开连接并按顺序交付帧。`connect` 成功表示传输可用，协议层再确认 E2EE 与 RPC 就绪。组装处注入通道工厂，默认使用 `TransportType.LAN`（`lan`）。
 
 - **LAN** 直接用 `@kit.NetworkKit` 的 `webSocket` 连接 `endpoint`，转发文本和二进制帧。阶段 2 在此处核对本地网络权限、实际桌面监听地址和防火墙。 [HarmonyOS WebSocket API][hmos-ws]
 - **官方 Relay** 由适配器处理外层鉴权、路由、关闭码和租约信号。配对/会话逻辑管理凭证的安装与轮换，E2EE 层接收经过校验的 Relay 路由上下文。LAN 与 Relay 共用 E2EE 和 RPC 编解码。
 - **UU P2P 扩展** 可以在独立可选模块里建立映射并返回可达端点，复用直连协议及 `transport: 'direct'` 上下文。由外部装配注入 `Transport` 实现或设置直连端点。隧道配置、鉴权、生命周期、专有依赖和资源归扩展模块，核心层保持 MIT。
 
-阶段 2 的首次互操作验证可从本地测试向量起步，覆盖配对 token 再登录、v2 两个方向的帧计数、二进制帧和降级拒绝。随后在授权的测试环境用 LAN 跑通 `status.get`，再连 Relay 并验证续连凭证的安装、重试和轮换。
+阶段 2 的测试覆盖配对 token 再登录、v2 两个方向的帧计数、二进制帧、降级拒绝、活跃探测和订阅重连。字节基准来自固定提交的 [v2 测试向量][fixtures] 与 [帧编码][frames]。联调通过本机回环 WebSocket 和 HarmonyOS API 测试替身执行，鸿蒙网络与凭证接口由 HAP 编译验证。
 
 [mobile-pair]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/pairing/pairing.ts
 [pair]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/pairing/pairing.ts
@@ -127,6 +142,12 @@
 [tabs]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/session-tabs/session-tabs.ts
 [unsubscribe]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/session-tabs/session-tabs-unsubscribe.ts
 [client-capabilities]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/connection/mobile-runtime-client-capabilities.ts
+[agent-session]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/structured-sessions/structured-agent-session.ts
+[agent-subscribe]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/structured-sessions/subscriptions/structured-agent-session-subscribe-method.ts
+[terminal-read]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/terminal/terminal-query-methods.ts
+[terminal-subscribe]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/terminal/terminal-subscribe-method.ts
+[terminal-send]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/terminal/terminal-send-method.ts
+[asset-add]: https://developer.huawei.com/consumer/en/doc/harmonyos-guides/asset-js-add/
 [upstream]: https://github.com/stablyai/orca/commit/643b8b30b85c68db339dcc29ae3f9a499c9ec527
 [hkdf-doc]: https://github.com/openharmony/docs/blob/master/en/release-notes/OpenHarmony-v5.0.0-release.md
 [hmos-ws]: https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-websocket/
