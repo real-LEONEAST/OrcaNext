@@ -15,6 +15,7 @@ export struct BotConversationsPage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop @Watch('syncHost') active: boolean = false;
+  @Prop wide: boolean = false;
   @Link botId: string;
   onOpen: (chat: BotConversation) => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
@@ -121,11 +122,21 @@ export struct BotConversationsPage {
   build() {
     Column() {
       Row() {
-        HostSwitcher({ service: this.service, hostId: this.hostId, placeholder: 'Bot', onSelect: this.onSwitchHost })
-          .constraintSize({ maxWidth: '75%' })
+        if (this.wide) {
+          Text('Bot').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .padding({ left: 16 })
+        } else {
+          HostSwitcher({ service: this.service, hostId: this.hostId, placeholder: 'Bot', onSelect: this.onSwitchHost })
+            .constraintSize({ maxWidth: '75%' })
+        }
         Blank()
         ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'), label: '刷新 Bot', action: () => this.refresh() })
       }.height(52).width('100%')
+      if (this.wide) {
+        Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+        HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
+          .constraintSize({ maxWidth: '100%' }).alignSelf(ItemAlign.Start).margin({ left: 8 })
+      }
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.hostId ? '等待连接电脑' : '配对电脑后可查看 Bot', detail: this.problem,
           action: this.hostId ? '重连' : '', onAction: () => this.refresh() })

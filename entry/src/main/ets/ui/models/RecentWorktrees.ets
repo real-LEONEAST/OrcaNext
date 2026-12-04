@@ -1,8 +1,10 @@
-import { Worktree } from '../../rpc/RuntimeRpc';
+import { Repo, Worktree } from '../../rpc/RuntimeRpc';
 
 export interface FeedCatalog {
   hostId: string;
   online: boolean;
+  hostName?: string;
+  repos?: Repo[];
   worktrees: Worktree[];
 }
 
@@ -10,6 +12,10 @@ export interface RecentWorktree {
   key: string;
   hostId: string;
   worktree: Worktree;
+  repoName: string;
+  title: string;
+  subtitle: string;
+  hostSuffix: string;
 }
 
 export function recentWorktrees(catalogs: FeedCatalog[]): RecentWorktree[] {
@@ -18,12 +24,20 @@ export function recentWorktrees(catalogs: FeedCatalog[]): RecentWorktree[] {
     if (!catalog.online) {
       continue;
     }
+    const repoNames = new Map(catalog.repos?.map((repo: Repo): [string, string] => [repo.id, repo.displayName]));
+    const hostName = catalogs.length > 1 ? catalog.hostName?.trim() : '';
     for (const tree of catalog.worktrees) {
       if (!tree.isArchived) {
         const key = JSON.stringify([catalog.hostId, tree.id]);
         const existing = unique.get(key);
         if (!existing || activity(tree) > activity(existing.worktree)) {
-          unique.set(key, { key, hostId: catalog.hostId, worktree: tree });
+          const repoName = repoNames.get(tree.repoId)?.trim() || repoNameFromPath(tree) || '未知仓库';
+          const title = tree.displayName?.trim() || tree.name?.trim() || '工作区';
+          const branch = tree.branch?.trim().replace(/^refs\/heads\//, '');
+          const subtitle = branch && branch !== title.replace(/^refs\/heads\//, '') ?
+            `${repoName} · ${branch}` : repoName;
+          unique.set(key, { key, hostId: catalog.hostId, worktree: tree, repoName, title, subtitle,
+            hostSuffix: hostName ? ` · ${hostName}` : '' });
         }
       }
     }
@@ -31,6 +45,12 @@ export function recentWorktrees(catalogs: FeedCatalog[]): RecentWorktree[] {
   return Array.from(unique.values()).sort((left, right) =>
     activity(right.worktree) - activity(left.worktree) ||
     Number(!!right.worktree.isUnread) - Number(!!left.worktree.isUnread)).slice(0, 5);
+}
+
+function repoNameFromPath(tree: Worktree): string {
+  const parts = (tree.path ?? '').split(/[\\/]+/).filter(part => part && !/^[a-z]:$/i.test(part));
+  // The primary checkout's path is the repository itself.
+  return parts[parts.length - (tree.isMainWorktree ? 1 : 2)] ?? '';
 }
 
 function activity(tree: Worktree): number {

@@ -21,6 +21,10 @@
     { "name": "orca_console_text", "value": "#F5F6F8" },
     { "name": "orca_console_muted", "value": "#9CA3AF" },
     { "name": "orca_grouped", "value": "#F1F3F5" },
-    { "name": "orca_sidebar", "value": "#F7F8FA" }
+    { "name": "orca_sidebar", "value": "#EEF1F5" },
+    { "name": "orca_list_surface", "value": "#F8F9FB" },
+    { "name": "orca_list_secondary", "value": "#454D5B" },
+    { "name": "orca_rail_selection", "value": "#E0EAFB" },
+    { "name": "orca_rail_active", "value": "#0A51D6" }
   ]
 }

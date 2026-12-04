@@ -7,6 +7,7 @@ import { ThemeStore } from './theme/ThemeStore';
 @Component
 export struct SettingsPage {
   @Require service?: OrcaClientService = undefined;
+  @Prop wide: boolean = false;
   onBack: () => void = () => {};
   @StorageProp('orcaThemeMode') private themeMode: ThemeMode = 'system';
   @State private hosts: HostSnapshot[] = [];
@@ -35,7 +36,10 @@ export struct SettingsPage {
 
   build() {
     Column() {
-      PageTitle({ title: '设置', onBack: this.onBack })
+      PageTitle({ title: '设置', showBack: !this.wide, onBack: this.onBack })
+      if (this.wide) {
+        Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+      }
       Scroll() {
         Column() {
           this.section('外观')
@@ -59,7 +63,8 @@ export struct SettingsPage {
             .fontSize(15).fontColor($r('app.color.orca_ink')).height(56).width('100%')
             .padding({ left: 16 }).backgroundColor($r('app.color.orca_panel'))
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      .backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
     }.width('100%').height('100%')
   }
 }

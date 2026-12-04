@@ -137,3 +137,42 @@ test('Feed ranks connected worktrees across computers, deduplicates within one h
     ['fixture-b', 'same'], ['fixture-a', 'same'], ['fixture-b', 'active'], ['fixture-a', 'other'], ['fixture-a', 'old']
   ]);
 });
+
+test('Feed distinguishes same-named main worktrees with repository names from the matching host', () => {
+  const main = (repoId, path) => ({
+    id: `${repoId}::${path}`, repoId, path, isMainWorktree: true, displayName: 'main', branch: 'refs/heads/main'
+  });
+  const primary = {
+    hostId: 'fixture-a', hostName: 'Fixture A', online: true,
+    worktrees: [main('repo-a', '/fixtures/a'), main('repo-b', '/fixtures/b')],
+    repos: [{ id: 'repo-a', displayName: 'Alpha' }]
+  };
+  const cached = { ...primary, repos: [...primary.repos, { id: 'repo-b', displayName: 'Beta' }] };
+  assert.deepEqual(recentWorktrees([primary]).map(row => [row.title, row.repoName, row.subtitle]), [
+    ['main', 'Alpha', 'Alpha'], ['main', 'b', 'b']
+  ]);
+  assert.deepEqual(recentWorktrees([cached]).map(row => row.subtitle), ['Alpha', 'Beta']);
+
+  const other = { ...primary, hostId: 'fixture-b', worktrees: [main('repo-a', '/fixtures/c')],
+    repos: [{ id: 'repo-a', displayName: 'Gamma' }] };
+  assert.deepEqual(recentWorktrees([cached, other]).map(row => row.repoName), ['Alpha', 'Beta', 'Gamma']);
+});
+
+test('Feed formats branches and shows the desktop suffix only when at least two computers are paired', () => {
+  const catalog = {
+    hostId: 'fixture-a', hostName: 'Fixture A', online: true,
+    worktrees: [
+      { id: 'same', path: 'X:\\fixtures\\Alpha\\port-mapping\\', displayName: 'feat/port-mapping',
+        branch: 'refs/heads/feat/port-mapping' },
+      { id: 'different', path: '/fixtures/Beta/release/', name: 'Release fix', branch: 'refs/heads/fix/release' },
+      { id: 'unbranched', path: '/fixtures/Gamma/scratch', displayName: 'Scratch' }
+    ]
+  };
+  const subtitles = rows => rows.map(row => row.subtitle + row.hostSuffix);
+  assert.deepEqual(subtitles(recentWorktrees([catalog])), ['Alpha', 'Beta · fix/release', 'Gamma']);
+
+  const offline = { hostId: 'fixture-b', hostName: 'Fixture B', online: false, worktrees: [] };
+  assert.deepEqual(subtitles(recentWorktrees([catalog, offline])), [
+    'Alpha · Fixture A', 'Beta · fix/release · Fixture A', 'Gamma · Fixture A'
+  ]);
+});

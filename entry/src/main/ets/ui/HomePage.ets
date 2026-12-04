@@ -1,5 +1,5 @@
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
-import { Worktree, WorktreeList } from '../rpc/RuntimeRpc';
+import { RepoList, Worktree, WorktreeList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, ConnectionBadge, Notice, ReadNotice } from './Chrome';
@@ -92,6 +92,7 @@ export struct HostRow {
 export struct HomePage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('syncFeed') shown: number = 0;
+  @Prop wide: boolean = false;
   onAdd: (scan: boolean) => void = () => {};
   onSettings: () => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
@@ -102,6 +103,7 @@ export struct HomePage {
   @State private failedReads: number = 0;
   private stopObserving?: () => void;
   private readonly reads = new Map<string, PageRead>();
+  private readonly repoReads = new Map<string, PageRead>();
   private readonly states = new Map<string, ReadState>();
   private readonly pageId = nextReadPage();
   private visible = false;
@@ -116,15 +118,19 @@ export struct HomePage {
     this.stopObserving?.();
     this.reads.forEach(read => read.cancel());
     this.reads.clear();
+    this.repoReads.forEach(read => read.cancel());
+    this.repoReads.clear();
     this.states.clear();
   }
 
   private refreshRecent(): void {
-    const catalogs: FeedCatalog[] = this.hosts.filter(host => host.state === ConnectionState.Connected)
-      .map((host: HostSnapshot): FeedCatalog => {
-        const hostId = host.profile.hostId;
-        return { hostId, online: true, worktrees: this.service!.rpcFor(hostId).cachedWorktrees()?.worktrees ?? [] };
-      });
+    const catalogs = this.hosts.map((host: HostSnapshot): FeedCatalog => {
+      const hostId = host.profile.hostId;
+      const online = host.state === ConnectionState.Connected;
+      const rpc = online ? this.service!.rpcFor(hostId) : undefined;
+      return { hostId, hostName: host.profile.name, online, repos: rpc?.cachedRepos()?.repos,
+        worktrees: rpc?.cachedWorktrees()?.worktrees ?? [] };
+    });
     this.recent = recentWorktrees(catalogs);
     const states = Array.from(this.states.values());
     this.slowReads = states.filter(state => state.phase === 'slow').length;
@@ -142,6 +148,8 @@ export struct HomePage {
       if (!online.has(id)) {
         read.cancel();
         this.reads.delete(id);
+        this.repoReads.get(id)?.cancel();
+        this.repoReads.delete(id);
         this.states.delete(id);
       }
     });
@@ -163,16 +171,26 @@ export struct HomePage {
         this.states.set(id, state);
         this.refreshRecent();
       }, () => '无法读取部分电脑上的工作区。');
+
+    const repoRead = this.repoReads.get(id) ?? new PageRead();
+    this.repoReads.set(id, repoRead);
+    repoRead.ensure<RepoList>(this.pageId, 'repo.list', host.connectionEpoch, true, force,
+      () => rpc.readRepos(), () => this.refreshRecent(), () => {}, () => '无法读取仓库名称。');
   }
 
   build() {
     Column() {
       Row() {
-        Text('OrcaNext').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Text(this.wide ? '首页' : 'OrcaNext').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: 16 })
-        ActionIcon({ glyph: $r('sys.symbol.gearshape'), label: '设置', action: this.onSettings })
+        if (!this.wide) {
+          ActionIcon({ glyph: $r('sys.symbol.gearshape'), label: '设置', action: this.onSettings })
+        }
         ActionIcon({ glyph: $r('sys.symbol.plus'), label: '添加电脑', action: () => this.onAdd(false) })
       }.height(52).width('100%')
+      if (this.wide) {
+        Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+      }
       if (this.hosts.length === 0) {
         Column({ space: 12 }) {
           Text('连接你的电脑').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
@@ -195,13 +213,13 @@ export struct HomePage {
                 .fontColor($r('app.color.orca_muted')).padding({ left: 16, top: 24, bottom: 6 })
               ForEach(this.recent, (item: RecentWorktree) => {
                 Column({ space: 4 }) {
-                  Text(item.worktree.displayName || item.worktree.name || '工作区')
+                  Text(item.title)
                     .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text((this.hosts.find(host => host.profile.hostId === item.hostId)?.profile.name ?? '') +
-                    (item.worktree.branch ? ' · ' + item.worktree.branch.replace(/^refs\/heads\//, '') : ''))
-                    .fontSize(13).fontColor($r('app.color.orca_muted')).maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text() {
+                    Span(item.subtitle).fontColor($r('app.color.orca_list_secondary'))
+                    Span(item.hostSuffix).fontColor($r('app.color.orca_muted'))
+                  }.fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                 }.height(64).width('100%').padding({ left: 16, right: 16 }).alignItems(HorizontalAlign.Start)
                 .justifyContent(FlexAlign.Center).focusable(true).onClick(() => {
                   const host = this.hosts.find(host => host.profile.hostId === item.hostId);
@@ -210,7 +228,7 @@ export struct HomePage {
                   }
                 })
                 Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 16, right: 16 })
-              }, (item: RecentWorktree) => item.key + JSON.stringify([item.worktree.displayName, item.worktree.branch]))
+              }, (item: RecentWorktree) => item.key + JSON.stringify([item.title, item.subtitle, item.hostSuffix]))
             }
             if (this.slowReads || this.failedReads) {
               ReadNotice({ read: new ReadState(this.slowReads ? 'slow' : 'failed', '无法读取部分电脑上的工作区。'),

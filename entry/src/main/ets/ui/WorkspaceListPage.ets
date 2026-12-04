@@ -73,6 +73,7 @@ export struct WorkspaceListPage {
   @Prop @Watch('hostChanged') hostId: string = '';
   @ObjectLink @Watch('filtersChanged') filters: WorkspaceFilters;
   @Prop showBack: boolean = true;
+  @Prop wide: boolean = false;
   @Prop @Watch('syncHost') shown: number = 0;
   @Prop selectedWorktree: string = '';
   onBack: () => void = () => {};
@@ -280,8 +281,13 @@ export struct WorkspaceListPage {
         if (this.showBack) {
           ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
         }
-        HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
-          .constraintSize({ maxWidth: '55%' })
+        if (this.wide) {
+          Text('工作区').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .padding({ left: 16 })
+        } else {
+          HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
+            .constraintSize({ maxWidth: '55%' })
+        }
         Blank()
         ActionIcon({ glyph: this.filters.searching ? $r('sys.symbol.xmark') : $r('sys.symbol.magnifyingglass'),
           label: this.filters.searching ? '关闭搜索' : '搜索工作区', action: () => {
@@ -299,6 +305,11 @@ export struct WorkspaceListPage {
           { value: this.state === ConnectionState.Connected ? '刷新' : '重连', action: () => this.refresh() }
         ])
       }.height(52).width('100%')
+      if (this.wide) {
+        Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+        HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
+          .constraintSize({ maxWidth: '100%' }).margin({ left: 8 })
+      }
       if (this.filters.searching) {
         TextInput({ text: this.filters.query, placeholder: '搜索工作区、分支或路径' })
           .accessibilityText('搜索工作区').height(44).fontSize(15).borderRadius(12)
