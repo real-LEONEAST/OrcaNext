@@ -7,6 +7,10 @@
     {
       "name": "client_unavailable",
       "value": "局域网连接服务尚未就绪"
+    },
+    {
+      "name": "voice_permission_reason",
+      "value": "将语音转换成对话草稿"
     }
   ]
 }

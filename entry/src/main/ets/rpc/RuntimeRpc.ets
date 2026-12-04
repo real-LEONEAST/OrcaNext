@@ -1,8 +1,10 @@
 import { RandomSource } from '../crypto/Random';
 import { sha256 } from '../crypto/vendor/noble/sha2';
-import { toHex, utf8 } from '../protocol/Bytes';
+import { toBase64, toHex, utf8 } from '../protocol/Bytes';
 import { HostDescriptor } from '../protocol/PairingOffer';
 import { HostSession, SessionSubscription } from '../session/HostSession';
+import { ChatContextUsage, ChatOptions, ChatOptionValues } from './ChatComposerOptions';
+import { RpcError } from './RpcConnection';
 
 export interface RuntimeStatus {
   runtimeId: string;
@@ -163,14 +165,22 @@ export interface ChatHistoryParams {
 }
 
 export interface ChatTextBlock {
-  text: string;
+  text?: string;
+  path?: string;
   type: string;
+}
+
+interface ChatTurnContext {
+  contextUsage?: ChatContextUsage;
 }
 
 export interface ChatItemBody {
   kind: string;
   role?: string;
   blocks?: ChatTextBlock[];
+  contextUsage?: ChatContextUsage;
+  contextClear?: Object;
+  turnLifecycle?: ChatTurnContext;
 }
 
 export interface ChatItem {
@@ -217,6 +227,7 @@ export interface ChatEvent {
   fence?: number;
   batch?: ChatBatch;
   reset?: string;
+  contextUsage?: ChatContextUsage | null;
 }
 
 interface ChatTextBody {
@@ -230,7 +241,7 @@ interface ChatFields {
 }
 
 interface ChatFingerprint {
-  fields: ChatFields;
+  fields: Object;
   method: string;
   sessionId: string;
 }
@@ -265,6 +276,50 @@ export interface ChatSendResult {
   cursor?: JournalCursor;
 }
 
+interface ChatOptionFields {
+  key: string;
+  value: string;
+}
+
+interface ChatOptionParams extends ChatOptionFields {
+  envelope: ChatSendEnvelope;
+}
+
+interface ChatOptionReceipt extends ChatOptionFields {
+  options?: ChatOptionValues;
+}
+
+export interface ChatOptionResult {
+  ok: boolean;
+  value?: ChatOptionReceipt;
+  refusal?: ChatSendRefusal;
+  fence?: number;
+}
+
+interface ChatAttachmentStartParams {
+  sessionId: string;
+  name: string;
+  byteLength: number;
+}
+interface ChatAttachmentUpload {
+  uploadId: string;
+}
+interface ChatAttachmentAppendParams extends ChatAttachmentUpload {
+  offset: number;
+  contentBase64: string;
+}
+interface ChatAttachmentAppendReceipt {
+  receivedBytes: number;
+}
+export interface UploadedChatAttachment {
+  path: string;
+  name: string;
+  byteLength: number;
+}
+
+export const CHAT_ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
+const CHAT_ATTACHMENT_CHUNK_BYTES = 384 * 1024;
+
 interface StatusParams { probe?: boolean }
 interface WorktreeListParams { repo?: string; limit?: number }
 interface WorktreeParams { worktree: string }
@@ -274,6 +329,19 @@ interface BotParams { botId: string }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
 interface ChatParams { sessionId: string; cursor?: JournalCursor }
 interface ChatUnsubscribe { sessionId: string; subscriptionId: string }
+
+function chatFileReference(path: string): string {
+  if (!/[\s@"']/.test(path)) {
+    return '@' + path;
+  }
+  if (!path.includes('"')) {
+    return '@"' + path + '"';
+  }
+  if (!path.includes("'")) {
+    return "@'" + path + "'";
+  }
+  return '@"' + path.replace(/"/g, '\\"') + '"';
+}
 
 export class RuntimeRpc {
   private readonly session: HostSession;
@@ -364,6 +432,62 @@ export class RuntimeRpc {
     return await this.session.call('agentSession.history', params) as ChatHistoryResult;
   }
 
+  async readChatOptions(sessionId: string): Promise<ChatOptions> {
+    const params: ChatParams = { sessionId };
+    return await this.session.call('agentSession.options', params) as ChatOptions;
+  }
+
+  async setChatOption(sessionId: string, fence: number, key: string, value: string): Promise<ChatOptionResult> {
+    const method = 'agentSession.setOption';
+    const fields: ChatOptionFields = { key, value };
+    const params: ChatOptionParams = { envelope: this.chatEnvelope(sessionId, fence, method, fields), key, value };
+    return await this.session.call(method, params) as ChatOptionResult;
+  }
+
+  async uploadChatAttachment(sessionId: string, name: string, byteLength: number,
+    read: (length: number) => Promise<Uint8Array>, active: () => boolean): Promise<UploadedChatAttachment> {
+    if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > CHAT_ATTACHMENT_MAX_BYTES) {
+      throw new Error('Chat attachment is too large');
+    }
+    const start: ChatAttachmentStartParams = { sessionId, name, byteLength };
+    const upload = await this.session.call('agentSessionAttachment.uploadStart', start) as ChatAttachmentUpload;
+    if (typeof upload?.uploadId !== 'string' || !upload.uploadId) {
+      throw new RpcError('protocol', 'Invalid attachment upload id');
+    }
+    try {
+      let offset = 0;
+      do {
+        if (!active()) {
+          throw new RpcError('disconnected', 'Attachment upload canceled');
+        }
+        const length = Math.min(byteLength - offset, CHAT_ATTACHMENT_CHUNK_BYTES);
+        const bytes = length === 0 ? new Uint8Array(0) : await read(length);
+        if ((length > 0 && bytes.length === 0) || bytes.length > length) {
+          throw new Error('Chat attachment file changed');
+        }
+        const params: ChatAttachmentAppendParams = {
+          uploadId: upload.uploadId, offset, contentBase64: bytes.length ? toBase64(bytes) : ''
+        };
+        const receipt = await this.session.call('agentSessionAttachment.uploadAppend', params) as ChatAttachmentAppendReceipt;
+        offset += bytes.length;
+        if (receipt?.receivedBytes !== offset) {
+          throw new RpcError('protocol', 'Invalid attachment upload offset');
+        }
+      } while (offset < byteLength);
+      if (!active()) {
+        throw new RpcError('disconnected', 'Attachment upload canceled');
+      }
+      const stored = await this.session.call('agentSessionAttachment.uploadCommit', upload) as UploadedChatAttachment;
+      if (typeof stored?.path !== 'string' || !stored.path || stored.byteLength !== byteLength) {
+        throw new RpcError('protocol', 'Invalid attachment upload receipt');
+      }
+      return stored;
+    } catch (error) {
+      await this.session.call('agentSessionAttachment.uploadAbort', upload).catch(() => undefined);
+      throw error as Error;
+    }
+  }
+
   subscribeChat(sessionId: string, listener: (event?: ChatEvent, error?: Error) => void,
     cursor?: JournalCursor): SessionSubscription {
     const params: ChatParams = { sessionId, cursor };
@@ -372,28 +496,38 @@ export class RuntimeRpc {
       (value?: Object, error?: Error) => listener(value as ChatEvent | undefined, error));
   }
 
-  prepareChatMessage(sessionId: string, fence: number, text: string): ChatSendParams {
-    if (text.trim().length === 0 || !Number.isSafeInteger(fence) || fence < 1) {
-      throw new Error('Chat text and a current runtime fence are required');
+  prepareChatMessage(sessionId: string, fence: number, text: string, imagePaths: string[] = [],
+    filePaths: string[] = []): ChatSendParams {
+    const content = [text.trimEnd(), ...filePaths.map(chatFileReference)].filter(part => part.length > 0).join('\n');
+    const blocks: ChatTextBlock[] = [];
+    if (content.trim()) {
+      blocks.push({ text: content, type: 'text' });
+    }
+    imagePaths.forEach(path => blocks.push({ path, type: 'image-ref' }));
+    if (blocks.length === 0) {
+      throw new Error('Chat text or an attachment is required');
     }
     // Fixed key order matches the upstream recursively sorted fingerprint for a plain text body.
-    const body: ChatTextBody = { blocks: [{ text: text.trimEnd(), type: 'text' }], kind: 'message', role: 'user' };
+    const body: ChatTextBody = { blocks, kind: 'message', role: 'user' };
     if (utf8(JSON.stringify(body.blocks)).length > 256 * 1024) {
       throw new Error('Chat message is too large');
     }
-    const fingerprint: ChatFingerprint = { fields: { body }, method: 'agentSession.send', sessionId };
-    return {
-      envelope: {
-        // Orca uses the timestamp to bound how long a send can be retried.
-        sessionId, clientOperationId: Date.now().toString() + '-' + toHex(this.random.bytes(16)),
-        expectedRuntimeFence: fence,
-        payloadFingerprint: toHex(sha256(utf8(JSON.stringify(fingerprint))))
-      },
-      body
-    };
+    const fields: ChatFields = { body };
+    return { envelope: this.chatEnvelope(sessionId, fence, 'agentSession.send', fields), body };
   }
 
   async sendChat(message: ChatSendParams): Promise<ChatSendResult> {
     return await this.session.call('agentSession.send', message, 90000) as ChatSendResult;
+  }
+
+  private chatEnvelope(sessionId: string, fence: number, method: string, fields: Object): ChatSendEnvelope {
+    if (!Number.isSafeInteger(fence) || fence < 1) {
+      throw new Error('A current runtime fence is required');
+    }
+    const fingerprint: ChatFingerprint = { fields, method, sessionId };
+    return {
+      sessionId, clientOperationId: Date.now().toString() + '-' + toHex(this.random.bytes(16)),
+      expectedRuntimeFence: fence, payloadFingerprint: toHex(sha256(utf8(JSON.stringify(fingerprint))))
+    };
   }
 }

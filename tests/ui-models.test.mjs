@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HandshakeError } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
+import { chatContextLabel, chatPermissions, mergeChatContext } from '../entry/src/main/ets/rpc/ChatComposerOptions.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
 import { chatRefusalMessage, connectionLabel, friendlyError, pathSummary, sendError } from '../entry/src/main/ets/ui/models/Presentation.ets';
@@ -16,6 +17,22 @@ const message = (itemId, sequence, revision = 1, sequenceIndex = 0) => ({
 const page = (items, { newest = 9, oldest = 4, epoch = 'fixture-epoch', hasOlder = true, fence = 1 } = {}) => ({
   items, epoch, fence, hasOlder, liveCursor: cursor(newest, epoch),
   window: { oldest: cursor(oldest, epoch), nextCursor: cursor(oldest, epoch) }
+});
+
+test('composer displays reported context and only current estimated token usage', () => {
+  const estimate = {
+    window: { tokens: 10000, capturedAt: 1 },
+    used: { kind: 'estimate', capturedAt: 2, usage: { inputTokens: 1000, cacheReadInputTokens: 500 } }
+  };
+  assert.equal(chatContextLabel(estimate), '上下文约 15% · 1.5k/10k');
+  assert.equal(chatContextLabel({ used: {
+    kind: 'report', capturedAt: 3, usedTokens: 2000, windowTokens: 8000, percentage: 25
+  } }), '上下文 25% · 2k/8k');
+  const reset = mergeChatContext(estimate, { used: { kind: 'unknown', capturedAt: 4 } });
+  assert.equal(chatContextLabel(mergeChatContext(reset, estimate)), '上下文暂无数据');
+  assert.deepEqual(chatPermissions('codex', undefined, true).map(option => option.value),
+    ['ask', 'auto', 'full-access', 'own']);
+  assert.equal(chatPermissions('claude').some(option => option.value === 'auto'), false);
 });
 
 test('chat timeline merges revisions, deletes by id, and sorts by journal position', () => {
