@@ -3,7 +3,19 @@ import test from 'node:test';
 import { nextAttachmentTransfer } from '../entry/src/main/ets/ui/models/AttachmentTransfer.ets';
 import { chatSections, parseDiffLines } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
-import { activeSection, BotListPosition, detailKey, DisclosureState, Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import {
+  activeSection, BotListPosition, detailKey, DisclosureState, Drafts, replaceTopDetail
+} from '../entry/src/main/ets/ui/models/DetailState.ets';
+
+test('a phone replaces consecutive notice sessions and retains ordinary back navigation', () => {
+  assert.equal(replaceTopDetail(true, 'session', true, true), true);
+  assert.equal(replaceTopDetail(true, 'session', true, false), false);
+  assert.equal(replaceTopDetail(true, 'session', false, true), false);
+  assert.equal(replaceTopDetail(true, 'workspace', true, false), false);
+  assert.equal(replaceTopDetail(true, '', true, false), false);
+  assert.equal(replaceTopDetail(false, 'session', false, false), true);
+  assert.equal(replaceTopDetail(false, 'workspace', true, false), false);
+});
 import { FollowTail } from '../entry/src/main/ets/ui/models/FollowTail.ets';
 import { KeyedDataSource } from '../entry/src/main/ets/ui/models/KeyedDataSource.ets';
 import { distinctWorktreeBranch } from '../entry/src/main/ets/ui/models/RecentWorktrees.ets';

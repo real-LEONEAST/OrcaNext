@@ -8,6 +8,7 @@ import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { distinctWorktreeBranch, worktreeTitle } from './models/RecentWorktrees';
 import { friendlyError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
+import { WorkspaceCreateDraft, WorkspaceCreateSheet, creatableRepo } from './WorkspaceCreateSheet';
 
 @Observed
 export class WorkspaceFilters {
@@ -100,6 +101,7 @@ export struct WorkspaceListPage {
   onBack: () => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
   onOpen: (worktree: Worktree) => void = () => {};
+  onCreated: (worktree: Worktree) => void = () => {};
   private readonly pageId = nextReadPage();
   private readonly repoRead = new PageRead();
   private readonly treeRead = new PageRead();
@@ -111,6 +113,9 @@ export struct WorkspaceListPage {
   @State private treeStatus: ReadState = new ReadState();
   @State private repos: Repo[] = [];
   @State private filterOpen: boolean = false;
+  @State private createOpen: boolean = false;
+  @State private createDraft: WorkspaceCreateDraft = new WorkspaceCreateDraft();
+  private readonly createDrafts = new Map<string, WorkspaceCreateDraft>();
   @State private rowCount: number = 0;
   @State private truncated: boolean = false;
   @State private hasWorktrees: boolean = false;
@@ -140,6 +145,7 @@ export struct WorkspaceListPage {
   }
 
   private hostChanged(): void {
+    this.createOpen = false;
     this.epoch = 0;
     this.scope = undefined;
     this.cancelReads();
@@ -276,6 +282,25 @@ export struct WorkspaceListPage {
       this.filters.collapsed.filter(key => key !== group) : [...this.filters.collapsed, group];
   }
 
+  private openCreate(): void {
+    this.createDraft = this.createDrafts.get(this.hostId) ?? new WorkspaceCreateDraft();
+    this.createDrafts.set(this.hostId, this.createDraft);
+    if (!this.createDraft.pending && this.repos.some(repo => repo.id === this.filters.repoId && creatableRepo(repo))) {
+      this.createDraft.repoId = this.filters.repoId;
+    }
+    this.createOpen = true;
+  }
+
+  @Builder
+  createSheet() {
+    WorkspaceCreateSheet({ service: this.service, hostId: this.hostId, repos: this.repos.filter(creatableRepo),
+      draft: this.createDraft, onCreated: (tree: Worktree) => {
+        this.createOpen = false;
+        this.loadWorktrees(true);
+        this.onCreated(tree);
+      } })
+  }
+
   @Builder
   filtersSheet() {
     Scroll() {
@@ -350,6 +375,11 @@ export struct WorkspaceListPage {
       } else {
         ReadNotice({ read: this.treeStatus, subject: '工作区', retry: () => this.loadWorktrees(true) })
         ReadNotice({ read: this.repoStatus, subject: '仓库', retry: () => this.loadRepos(true) })
+        if (this.repos.some(creatableRepo)) {
+          Button('新建工作区', { type: ButtonType.Normal }).height(42)
+            .margin({ left: 16, top: 4, bottom: 4 }).backgroundColor($r('app.color.orca_soft_accent'))
+            .fontColor($r('app.color.orca_accent')).focusBox(actionFocus()).onClick(() => this.openCreate())
+        }
         if (this.truncated) {
           Text('仅显示部分工作区，可按仓库缩小范围。').fontSize(12).fontColor($r('app.color.orca_muted'))
             .padding({ left: 16, right: 16, top: 4, bottom: 4 })
@@ -372,6 +402,15 @@ export struct WorkspaceListPage {
       }
       .width('100%').layoutWeight(1).cachedCount(3)
       .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
+      .bindSheet($$this.createOpen, this.createSheet(), {
+        title: { title: '新建工作区' }, height: SheetSize.MEDIUM, showClose: true,
+        backgroundColor: $r('app.color.orca_panel'),
+        onWillDismiss: (action: DismissSheetAction) => {
+          if (!this.createDraft.busy) {
+            action.dismiss();
+          }
+        }
+      })
     }
     .alignItems(HorizontalAlign.Start).width('100%').height('100%')
     .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.MEDIUM, showClose: true,

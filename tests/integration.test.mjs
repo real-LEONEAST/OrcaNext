@@ -5,7 +5,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import nacl from 'tweetnacl';
 import { WebSocketServer } from 'ws';
+import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
+import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
+import { interruptedTurnToContinue, latestChatTurn, sessionTabForPane } from '../entry/src/main/ets/ui/models/ChatActions.ets';
+import { canAnswerQuestions, legacyQuestionAnswer, questionFields } from '../entry/src/main/ets/rpc/AgentControl.ets';
 import { LanWebSocketTransport } from '../entry/src/main/ets/transport/LanWebSocketTransport.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
@@ -23,10 +27,13 @@ function stores() {
   const hosts = [];
   const secrets = new Map();
   const pins = new Set();
+  const cursors = new Map();
   return {
     profiles: {
       list: () => hosts.slice(),
       version: pin => pins.has(pin) ? 2 : 1,
+      notificationCursor: id => cursors.get(id),
+      async saveNotificationCursor(id, cursor) { cursors.set(id, cursor); },
       async latchV2(pin) { pins.add(pin); },
       async put(host) {
         const index = hosts.findIndex(existing => existing.profile.hostId === host.profile.hostId);
@@ -44,7 +51,7 @@ function stores() {
       async remove(slot) { secrets.delete(slot); },
       async removeRelay() {}
     },
-    secrets, pins
+    secrets, pins, cursors
   };
 }
 
@@ -52,6 +59,16 @@ async function until(predicate, timeout = 3000) {
   const deadline = Date.now() + timeout;
   while (!predicate() && Date.now() < deadline) await delay(10);
   assert.ok(predicate(), 'expected server or client event');
+}
+
+function verifyFingerprint(params, method, fence) {
+  const { envelope, ...fields } = params;
+  const ordered = value => Array.isArray(value) ? value.map(ordered) : value && typeof value === 'object'
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])])) : value;
+  const canonical = ordered({ method, sessionId: envelope.sessionId, fields });
+  assert.match(envelope.clientOperationId, /^\d{13}-[0-9a-f]{32}$/);
+  assert.equal(envelope.expectedRuntimeFence, fence);
+  assert.equal(envelope.payloadFingerprint, createHash('sha256').update(JSON.stringify(canonical)).digest('hex'));
 }
 
 async function mock(t, options = {}) {
@@ -115,10 +132,12 @@ async function mock(t, options = {}) {
         const runtimeId = options.runtimeId ?? 'mock';
         const ok = (result, streaming) => send({ id: request.id, ok: true, result, streaming, _meta: { runtimeId } });
         const fail = code => send({ id: request.id, ok: false, error: { code, message: 'Fixture refusal' } });
+        if (options.handle?.(request, ok, fail, socket)) return;
         switch (request.method) {
           case 'status.get':
             ok(params.probe ? { runtimeId, graphStatus: {} } : {
-              runtimeId, machineName: 'Mock desktop', capabilities: ['pairing.ticket-exchange.v1']
+              runtimeId, machineName: options.machineName ?? 'Mock desktop',
+              capabilities: ['pairing.ticket-exchange.v1', ...(options.capabilities ?? [])]
             });
             return;
           case 'pairing.exchangeTicket':
@@ -127,7 +146,11 @@ async function mock(t, options = {}) {
             nextTicket = params.deviceToken;
             return ok({ deviceId: 'fixture-device' });
           case 'runtime.clientCapabilities.update':
-            assert.deepEqual(params.clientCapabilities, ['agent-session.structured.v1', 'agent-session.structured.claude.v1']);
+            assert.deepEqual(params.clientCapabilities, [
+              'agent-session.structured.v1', 'agent-session.structured.claude.v1',
+              'agent-session.structured.registered-agents.v1', 'agent-session.current-requests.v1',
+              'agent-session.turn-item.v1', 'agent-session.structured.client-launch-mode.v1'
+            ]);
             return ok(params);
           case 'repo.list':
             if (options.failRepos) return fail('repo_unavailable');
@@ -281,6 +304,286 @@ async function mock(t, options = {}) {
     endTabs: () => endStreams.get(newest)()
   };
 }
+
+test('mobile launches a chat and creates a workspace with stable identities after lost responses', async t => {
+  let chat;
+  let workspaceRequest;
+  const desktop = await mock(t, {
+    handle(request, ok, _fail, socket) {
+      const { method, params } = request;
+      switch (method) {
+        case 'agentSession.agents':
+          ok({ agents: [{ agent: 'codex' }] });
+          return true;
+        case 'agentSession.createSupport':
+          assert.deepEqual(params, { agent: 'codex', worktree });
+          ok({ supported: true });
+          return true;
+        case 'agentSession.create':
+          verifyFingerprint(params, method, null);
+          assert.match(params.envelope.sessionId, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+          assert.deepEqual(Object.keys(params).sort(), ['agent', 'envelope', 'worktree']);
+          if (!chat) {
+            chat = params;
+            socket.close(1012, 'reconnect');
+          } else {
+            assert.deepEqual(params, chat);
+            ok({ ok: true, replayed: true, value: { sessionId: chat.envelope.sessionId } });
+          }
+          return true;
+        case 'session.tabs.list':
+          ok({ ...tabs, tabs: [{ ...tabs.tabs[0], sessionId: chat.envelope.sessionId }] });
+          return true;
+        case 'worktree.create':
+          assert.equal(params.repo, 'id:fixture-repo');
+          assert.equal(params.setupDecision, 'skip');
+          assert.equal(params.runHooks, false);
+          assert.equal(params.startupCommand, undefined);
+          if (!workspaceRequest) {
+            workspaceRequest = params;
+            socket.close(1012, 'reconnect');
+          } else {
+            assert.deepEqual(params, { ...workspaceRequest, clientMutationReplayOnly: true });
+            ok({ worktree: { id: 'new-tree', repoId: 'fixture-repo', displayName: 'New workspace' } });
+          }
+          return true;
+        default:
+          return false;
+      }
+    }
+  });
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnectAll());
+  await client.pair(desktop.url);
+  const rpc = client.rpc;
+  assert.deepEqual((await rpc.agentCatalog()).agents, [{ agent: 'codex' }]);
+  assert.equal((await rpc.readAgentCreateSupport(worktree, 'codex')).supported, true);
+  const prepared = rpc.prepareAgentCreate(worktree, 'codex');
+  await assert.rejects(rpc.createAgent(prepared), { code: 'disconnected' });
+  await until(() => client.state === 'connected');
+  const sessionId = prepared.envelope.sessionId;
+  assert.equal((await rpc.listTabs(worktree)).tabs[0].sessionId, sessionId);
+  assert.equal((await rpc.createAgent(prepared)).value.sessionId, sessionId);
+  const { page } = await rpc.readChat({ sessionId, direction: 'tail' });
+  assert.equal((await rpc.sendChat(rpc.prepareChatMessage(sessionId, page.fence, 'First task'))).ok, true);
+
+  const workspace = rpc.prepareWorktreeCreate('fixture-repo', '  New workspace  ');
+  await assert.rejects(rpc.createWorktree(workspace, false), { code: 'disconnected' });
+  await until(() => client.state === 'connected');
+  assert.equal((await rpc.createWorktree(workspace, true)).worktree.id, 'new-tree');
+});
+
+test('pending approval and grouped question RPCs use host revision and the current owner snapshot', async t => {
+  const marker = { contract: 'agent-session.current-requests.v1', sessionId: 'fixture-chat',
+    epoch: 'fixture-journal', publisher: 'publisher', owner: 'owner', revision: 1, version: 'first' };
+  const next = { ...marker, revision: 2, version: 'second' };
+  const approval = { itemId: 'approval', sequence: 3, revision: 4,
+    body: { kind: 'approval', resolution: { state: 'pending' } } };
+  const question = { itemId: 'question', sequence: 4, revision: 1,
+    body: { kind: 'question', resolution: { state: 'pending' } } };
+  let prompts = [approval, question];
+  let questionRefused = false;
+  let continueSupported = true;
+  const desktop = await mock(t, {
+    handle(request, ok, fail) {
+      const { method, params } = request;
+      switch (method) {
+        case 'agentSession.currentRequests': {
+          assert.equal(params.sessionId, marker.sessionId);
+          if (params.version === 'first') {
+            ok({ marker: next, restart: true, json: '', nextCursor: null });
+          } else {
+            const json = JSON.stringify(prompts);
+            ok(params.cursor === 0 ? { marker: next, json: json.slice(0, 10), nextCursor: 10 } :
+              { marker: next, json: json.slice(10), nextCursor: null });
+          }
+          return true;
+        }
+        case 'agentSession.respondToApproval':
+          verifyFingerprint(params, 'agentSession.respondTo:approval', 12);
+          assert.equal(params.expectedRevision, approval.revision);
+          assert.equal(params.optionId, 'reject-once');
+          prompts = [question];
+          ok({ ok: true, value: { itemId: 'approval', revision: 5, resolution: { state: 'resolved' } } });
+          return true;
+        case 'agentSession.respondToQuestion':
+          verifyFingerprint(params, 'agentSession.respondTo:question', 12);
+          assert.equal(params.expectedRevision, question.revision);
+          if (questionRefused) {
+            ok({ ok: false, refusal: { code: 'agent_session_operation_invalid' } });
+          } else {
+            assert.deepEqual(params.answers, [
+              { questionId: 'colors', optionIds: ['blue', 'green'] },
+              { questionId: 'details', optionIds: [], other: 'Unicode 回答 100%' }
+            ]);
+            assert.equal(params.optionId, undefined);
+            prompts = [];
+            questionRefused = true;
+            ok({ ok: true, value: { itemId: 'question', revision: 2, resolution: { state: 'resolved' } } });
+          }
+          return true;
+        case 'agentSession.cancel':
+          verifyFingerprint(params, method, 12);
+          assert.equal(params.turnId, 'current-turn');
+          ok({ ok: true, fence: 12 });
+          return true;
+        case 'agentSession.continueInterrupted':
+          assert.deepEqual(params, { sessionId: marker.sessionId, turnItemId: 'finished-turn-row' });
+          if (continueSupported) ok({ outcome: 'continued' });
+          else fail('method_not_found');
+          return true;
+        default:
+          return false;
+      }
+    }
+  });
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnectAll());
+  await client.pair(desktop.url);
+  const rpc = client.rpc;
+  const id = marker.sessionId;
+  assert.deepEqual((await rpc.readCurrentRequests(marker, () => true)).items, [approval, question]);
+  assert.equal((await rpc.respondToPrompt(id, 12, 'approval', 'approval', 4, 'reject-once')).ok, true);
+  assert.deepEqual((await rpc.readCurrentRequests(next, () => true)).items, [question]);
+  assert.equal((await rpc.respondToPrompt(id, 12, 'question', 'question', 1, undefined, [
+    { questionId: 'colors', optionIds: ['blue', 'green'] },
+    { questionId: 'details', optionIds: [], other: 'Unicode 回答 100%' }
+  ])).ok, true);
+  assert.equal((await rpc.respondToPrompt(id, 12, 'question', 'question', 1, 'already-resolved')).ok, false);
+  assert.deepEqual((await rpc.readCurrentRequests(next, () => true)).items, []);
+  assert.equal((await rpc.cancelChat(id, 12, 'current-turn')).ok, true);
+  assert.equal((await rpc.continueChat(id, 'finished-turn-row')).outcome, 'continued');
+  continueSupported = false;
+  await assert.rejects(rpc.continueChat(id, 'finished-turn-row'), { code: 'method_not_found' });
+});
+
+test('only a matching Orca interruption can be offered for continuation', () => {
+  const turn = { itemId: 'cut-turn', sequence: 1, revision: 2,
+    body: { kind: 'turn', turnId: 'turn-id', state: 'interrupted' } };
+  const cut = { itemId: 'cut-warning', sequence: 2, revision: 1,
+    turnScope: { kind: 'turn', turnItemId: turn.itemId }, body: { kind: 'status', orcaStop: { cause: 'quit' } } };
+  const newer = { itemId: 'next-message', sequence: 3, revision: 1,
+    body: { kind: 'message', role: 'user' } };
+  const latest = latestChatTurn([turn, cut], {});
+  assert.equal(interruptedTurnToContinue([turn, cut], latest, []), 'cut-turn');
+  assert.equal(interruptedTurnToContinue([turn], latest, []), '');
+  assert.equal(interruptedTurnToContinue([turn, cut, newer], latest, []), '');
+  assert.equal(interruptedTurnToContinue([turn, cut], latest, [{ dispatchState: 'pending' }]), '');
+  assert.equal(interruptedTurnToContinue([turn, cut], latestChatTurn([turn, cut], { latestTurn: null }), []), '');
+});
+
+test('question input validates single, multi, text and skippable answers and packs legacy replies', () => {
+  const question = { question: 'Details please', options: [{ id: 'preset', label: 'Preset' }],
+    freeTextQuestionId: 'details', freeTextInput: {} };
+  const text = { questionId: 'details', optionIds: [], other: '  中文 100%  ' };
+  const invalid = { ...text, optionIds: ['preset'] };
+  assert.equal(canAnswerQuestions(questionFields(question), [text]), true);
+  assert.equal(canAnswerQuestions(questionFields(question), [invalid]), false);
+  assert.equal(legacyQuestionAnswer(question, [text]), 'details:%E4%B8%AD%E6%96%87%20100%25');
+  const questions = [questionFields(question)[0],
+    { id: 'colors', question: 'Colors?', multiSelect: true, skippable: true,
+      options: [{ id: 'blue', label: 'Blue' }, { id: 'green', label: 'Green' }] }];
+  assert.equal(canAnswerQuestions(questions, [text]), true);
+  const answers = [text, { questionId: 'colors', optionIds: ['blue', 'green'] }];
+  assert.equal(canAnswerQuestions(questions, answers), true);
+  const packed = legacyQuestionAnswer({ questions }, answers).slice('question-group:'.length);
+  assert.deepEqual(JSON.parse(decodeURIComponent(packed)), answers);
+});
+
+test('agent feed reads two paired hosts and reconciles live, missed and dismissed notifications', async t => {
+  const paneKey = chatPaneKey('fixture-chat');
+  function host(name, state, sendLive) {
+    let snapshot = 0;
+    let unread = true;
+    let emit;
+    const now = Date.now();
+    const notice = { type: 'notification', source: 'agent-task-complete', title: name, body: 'Ready',
+      worktreeId: 'fixture-worktree', paneKey, notificationSeq: 1, notificationEpoch: 'epoch', emittedAt: now,
+      notificationId: 'same-id' };
+    return {
+      options: {
+        machineName: name,
+        handle(request, ok) {
+          const { method, params } = request;
+          switch (method) {
+            case 'worktree.ps':
+              if (params.afterSnapshotId === 'version-' + snapshot) {
+                ok({ unchanged: true, snapshotId: params.afterSnapshotId });
+              } else {
+                ok({ snapshotId: 'version-' + snapshot, worktrees: [{
+                  worktreeId: 'fixture-worktree', repoId: 'fixture-repo', displayName: 'Shared name', path: '/fixture',
+                  agents: [
+                    { paneKey, state, activity: { listed: true, unread, sortAt: now } },
+                    { paneKey: chatPaneKey('other-chat'), state: sendLive ? 'working' : 'done' }
+                  ]
+                }] });
+              }
+              return true;
+            case 'notifications.subscribe':
+              emit = event => ok(event, true);
+              emit({ type: 'ready', subscriptionId: 'host-stream-' + name, epoch: 'epoch' });
+              if (sendLive) emit(notice);
+              return true;
+            case 'notifications.getMissedSince':
+              ok({ epoch: 'epoch', notifications: [notice] });
+              return true;
+            case 'notifications.unsubscribe':
+              assert.equal(params.subscriptionId, 'host-stream-' + name);
+              ok({ unsubscribed: true });
+              return true;
+            case 'agentActivity.setRead':
+              assert.deepEqual(params, { paneKeys: [paneKey], read: true, upToTimestamp: now });
+              unread = false;
+              snapshot++;
+              ok({ applied: true });
+              return true;
+            default:
+              return false;
+          }
+        }
+      },
+      dismiss: () => emit({ type: 'dismiss', notificationId: 'same-id', notificationSeq: 2,
+        notificationEpoch: 'epoch' })
+    };
+  }
+  const hostA = host('Host A', 'blocked', false);
+  const hostB = host('Host B', 'waiting', true);
+  const a = await mock(t, hostA.options);
+  const b = await mock(t, hostB.options);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  const first = await client.pair(a.url);
+  const second = await client.pair(b.url);
+  let snapshot;
+  const feed = new AgentFeed(client, next => snapshot = next);
+  feed.start();
+  t.after(() => { feed.stop(); client.disconnectAll(); });
+  await until(() => snapshot.rows.length === 4 && snapshot.notices.length === 2);
+  assert.equal(new Set(snapshot.rows.map(row => row.key)).size, 4);
+  assert.deepEqual(snapshot.rows.filter(row => row.hostId === first.hostId).map(row => row.status), ['blocked', 'done']);
+  assert.deepEqual(snapshot.rows.filter(row => row.hostId === second.hostId).map(row => row.status), ['waiting', 'working']);
+  const ready = snapshot.rows.find(row => row.hostId === second.hostId);
+  assert.equal(ready.status, 'waiting');
+  const target = await client.rpcFor(second.hostId).listTabs('id:' + ready.worktreeId);
+  assert.equal(sessionTabForPane(target.tabs, ready.paneKey).sessionId, 'fixture-chat');
+  await feed.markRead(ready, ready.time);
+  await until(() => !snapshot.rows.find(row => row.hostId === second.hostId).unread);
+  assert.equal(snapshot.rows.find(row => row.hostId === first.hostId).unread, true);
+  assert.equal(snapshot.notices.length, 1);
+  assert.equal(a.requests.some(request => request.method === 'agentActivity.setRead'), false);
+  hostA.dismiss();
+  await until(() => snapshot.notices.length === 0);
+  assert.deepEqual(store.cursors.get(first.hostId), { epoch: 'epoch', sequence: 2 });
+  assert.deepEqual(store.cursors.get(second.hostId), { epoch: 'epoch', sequence: 1 });
+  feed.stop();
+  await until(() => a.requests.some(request => request.method === 'notifications.unsubscribe') &&
+    b.requests.some(request => request.method === 'notifications.unsubscribe'));
+});
 
 test('actual loopback WebSocket pairs, exchanges the ticket, restores a stream and never replays a write', async t => {
   const desktop = await mock(t);

@@ -3,11 +3,17 @@ import { preferences } from '@kit.ArkData';
 import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { concatBytes, readUtf8, utf8 } from '../protocol/Bytes';
+import type { NotificationCursor } from '../rpc/AgentActivity';
 import { CredentialStore, HostStore, StoredHost } from './HostStores';
 
 interface Catalog {
   hosts: StoredHost[];
   v2Keys: string[];
+  notificationCursors?: SavedNotificationCursor[];
+}
+
+interface SavedNotificationCursor extends NotificationCursor {
+  hostId: string;
 }
 
 const CATALOG_KEY = 'catalog';
@@ -39,6 +45,23 @@ export class PreferencesHostStore implements HostStore {
     return this.catalog.v2Keys.includes(publicKeyB64) ||
       this.catalog.hosts.some(host => host.profile.publicKeyB64 === publicKeyB64 && host.profile.e2eeVersion === 2)
       ? 2 : 1;
+  }
+
+  notificationCursor(hostId: string): NotificationCursor | undefined {
+    return this.catalog.notificationCursors?.find(entry => entry.hostId === hostId);
+  }
+
+  saveNotificationCursor(hostId: string, cursor: NotificationCursor): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.catalog.hosts.some(host => host.profile.hostId === hostId)) {
+        return;
+      }
+      const entry: SavedNotificationCursor = { hostId, epoch: cursor.epoch, sequence: cursor.sequence };
+      this.catalog.notificationCursors = [
+        ...(this.catalog.notificationCursors ?? []).filter(item => item.hostId !== hostId), entry
+      ];
+      await this.persist();
+    });
   }
 
   latchV2(publicKeyB64: string): Promise<void> {
@@ -89,12 +112,15 @@ export class PreferencesHostStore implements HostStore {
         return;
       }
       const previous = hosts[index];
+      const cursors = this.catalog.notificationCursors;
       // Retain the v2 latch even for removed profiles so re-pairing cannot downgrade the same key.
       hosts.splice(index, 1);
+      this.catalog.notificationCursors = cursors?.filter(entry => entry.hostId !== hostId);
       try {
         await this.persist();
       } catch (error) {
         hosts.splice(index, 0, previous);
+        this.catalog.notificationCursors = cursors;
         await this.prefs.put(CATALOG_KEY, JSON.stringify(this.catalog));
         throw error as Error;
       }

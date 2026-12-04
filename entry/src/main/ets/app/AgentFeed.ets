@@ -1,0 +1,304 @@
+import { ConnectionState, SessionSubscription } from '../session/HostSession';
+import {
+  activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget, agentActivityRows, agentNotice,
+  NotificationCursor
+} from '../rpc/AgentActivity';
+import { RpcError } from '../rpc/RpcConnection';
+import { RuntimeRpc } from '../rpc/RuntimeRpc';
+import { HostSnapshot, OrcaClientService } from './OrcaClientService';
+
+const POLL_INTERVAL = 12000;
+
+interface FeedSnapshot {
+  rows: AgentActivityRow[];
+  notices: AgentNotice[];
+  errors: number;
+  truncated: boolean;
+}
+
+class OnlineHost {
+  name: string;
+  readonly rpc: RuntimeRpc;
+  readonly epoch: number;
+  snapshotId: string | null = null;
+  rows: AgentActivityRow[] = [];
+  loading = false;
+  reload = false;
+  readVersion = 0;
+  unavailable = false;
+  error = false;
+  truncated = false;
+  stream?: SessionSubscription;
+  notificationsUnavailable = false;
+  noticeEpoch = '';
+  catchup = false;
+  caughtUp = false;
+  queued: AgentNotificationEvent[] = [];
+
+  constructor(host: HostSnapshot, rpc: RuntimeRpc) {
+    this.name = host.profile.name;
+    this.rpc = rpc;
+    this.epoch = host.connectionEpoch;
+  }
+}
+
+function isMissingMethod(error: Error): boolean {
+  return error instanceof RpcError &&
+    ['method_not_found', 'method_not_supported', 'unknown_method', 'permission_denied'].includes(error.code);
+}
+
+export class AgentFeed {
+  private readonly online = new Map<string, OnlineHost>();
+  private readonly cursors = new Map<string, NotificationCursor>();
+  private notices: AgentNotice[] = [];
+  private stopObserving?: () => void;
+  private timer = -1;
+  private readonly service: OrcaClientService;
+  private readonly publish: (snapshot: FeedSnapshot) => void;
+
+  constructor(service: OrcaClientService, publish: (snapshot: FeedSnapshot) => void) {
+    this.service = service;
+    this.publish = publish;
+  }
+
+  start(): void {
+    this.stopObserving = this.service.observeHosts(() => this.syncHosts());
+    this.timer = setInterval(() => this.refresh(), POLL_INTERVAL);
+  }
+
+  stop(): void {
+    this.stopObserving?.();
+    this.stopObserving = undefined;
+    clearInterval(this.timer);
+    this.online.forEach(host => host.stream?.unsubscribe().catch(() => {}));
+    this.online.clear();
+  }
+
+  refresh(): void {
+    this.online.forEach((host, id) => {
+      this.loadRows(id, host);
+      if (!host.stream && !host.notificationsUnavailable) {
+        this.subscribe(id, host);
+      } else if (host.noticeEpoch && !host.caughtUp) {
+        this.catchUp(id, host);
+      }
+    });
+  }
+
+  latestTime(target: AgentTarget): number | undefined {
+    return this.online.get(target.hostId)?.rows.find(row => row.key === activityKey(target))?.time;
+  }
+
+  async markRead(target: AgentTarget, through: number): Promise<void> {
+    const host = this.online.get(target.hostId);
+    if (!host || !Number.isFinite(through) || through <= 0) {
+      throw new RpcError('disconnected', 'No confirmed activity to mark read');
+    }
+    await host.rpc.markAgentRead(target.paneKey, through);
+    if (this.online.get(target.hostId) !== host) {
+      return;
+    }
+    // Keep newer turns unread and reconcile the host's verdict after the write.
+    const key = activityKey(target);
+    host.readVersion++;
+    host.rows = host.rows.map((row): AgentActivityRow =>
+      row.key === key && row.time <= through ?
+        { key: row.key, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
+          tree: row.tree, title: row.title, status: row.status, unread: false, time: row.time } : row);
+    this.notices = this.notices.filter(notice =>
+      activityKey(notice) !== key || (notice.time !== undefined && notice.time > through));
+    this.update();
+    this.refreshHost(target.hostId);
+  }
+
+  refreshHost(hostId: string): void {
+    const host = this.online.get(hostId);
+    if (host) {
+      host.reload = host.loading;
+      this.loadRows(hostId, host);
+    }
+  }
+
+  dismiss(key: string): void {
+    this.notices = this.notices.filter(notice => notice.key !== key);
+    this.update();
+  }
+
+  private syncHosts(): void {
+    const snapshots = this.service.listHostSnapshots();
+    const connected = snapshots.filter(host => host.state === ConnectionState.Connected);
+    this.online.forEach((host, id) => {
+      const next = connected.find(snapshot => snapshot.profile.hostId === id);
+      if (!next || next.connectionEpoch !== host.epoch || this.service.rpcFor(id) !== host.rpc) {
+        this.online.delete(id);
+        host.stream?.unsubscribe().catch(() => {});
+      }
+    });
+    connected.forEach(snapshot => {
+      const id = snapshot.profile.hostId;
+      const existing = this.online.get(id);
+      if (existing) {
+        existing.name = snapshot.profile.name;
+      } else {
+        const host = new OnlineHost(snapshot, this.service.rpcFor(id));
+        this.online.set(id, host);
+        this.loadRows(id, host);
+        this.subscribe(id, host);
+      }
+    });
+    const saved = new Set(snapshots.map(snapshot => snapshot.profile.hostId));
+    this.notices = this.notices.filter(notice => saved.has(notice.hostId));
+    this.cursors.forEach((_cursor, id) => {
+      if (!saved.has(id)) {
+        this.cursors.delete(id);
+      }
+    });
+    this.update();
+  }
+
+  private async loadRows(id: string, host: OnlineHost): Promise<void> {
+    if (host.loading || host.unavailable) {
+      return;
+    }
+    host.loading = true;
+    const readVersion = host.readVersion;
+    try {
+      const reply = await host.rpc.readAgentActivity(host.snapshotId);
+      if (this.online.get(id) !== host || readVersion !== host.readVersion) {
+        return;
+      }
+      if (reply?.unchanged !== true) {
+        if (!Array.isArray(reply?.worktrees)) {
+          throw new RpcError('protocol', 'Invalid agent activity reply');
+        }
+        const incoming = agentActivityRows(id, host.name, reply);
+        const cleared = new Map<string, number>();
+        incoming.forEach(row => {
+          if (!row.unread && row.status === 'done' && row.time > 0) {
+            cleared.set(row.key, row.time);
+          }
+        });
+        this.notices = this.notices.filter(notice =>
+          notice.hostId !== id || (notice.time ?? Number.MAX_SAFE_INTEGER) > (cleared.get(activityKey(notice)) ?? 0));
+        host.rows = incoming;
+        host.snapshotId = reply.snapshotId ?? null;
+        host.truncated = reply.truncated === true;
+      }
+      host.error = false;
+    } catch (error) {
+      host.error = true;
+      host.unavailable = isMissingMethod(error as Error);
+    } finally {
+      host.loading = false;
+      if (this.online.get(id) === host) {
+        this.update();
+        if (host.reload) {
+          host.reload = false;
+          this.loadRows(id, host);
+        }
+      }
+    }
+  }
+
+  private subscribe(id: string, host: OnlineHost): void {
+    host.caughtUp = false;
+    host.noticeEpoch = '';
+    host.queued = [];
+    try {
+      host.stream = host.rpc.subscribeNotifications((event, error) => {
+        if (this.online.get(id) !== host) {
+          return;
+        }
+        if (error || event?.type === 'end') {
+          host.stream = undefined;
+          host.notificationsUnavailable = !!error && isMissingMethod(error);
+        } else if (event?.type === 'ready') {
+          host.noticeEpoch = event.epoch ?? '';
+          this.catchUp(id, host);
+        } else if (event) {
+          if (host.caughtUp) {
+            this.acceptNotifications(id, host, [event]);
+          } else {
+            host.queued.push(event);
+            if (host.queued.length > 256) {
+              host.queued.shift();
+            }
+          }
+        }
+      });
+    } catch (error) {
+      host.notificationsUnavailable = isMissingMethod(error as Error);
+    }
+  }
+
+  private async catchUp(id: string, host: OnlineHost): Promise<void> {
+    if (host.catchup || host.caughtUp) {
+      return;
+    }
+    host.catchup = true;
+    const stream = host.stream;
+    const prior = this.cursors.get(id) ?? this.service.notificationCursor(id);
+    const cursor = prior && (!host.noticeEpoch || host.noticeEpoch === prior.epoch) ? prior : undefined;
+    try {
+      const reply = await host.rpc.missedNotifications(cursor);
+      if (this.online.get(id) !== host || host.stream !== stream || !Array.isArray(reply?.notifications)) {
+        return;
+      }
+      host.noticeEpoch = reply.epoch ?? host.noticeEpoch;
+      host.caughtUp = true;
+      this.acceptNotifications(id, host, [...reply.notifications, ...host.queued]);
+      host.queued = [];
+    } catch (error) {
+      if (isMissingMethod(error as Error) && this.online.get(id) === host && host.stream === stream) {
+        host.caughtUp = true;
+        this.acceptNotifications(id, host, host.queued);
+        host.queued = [];
+      }
+    } finally {
+      host.catchup = false;
+    }
+  }
+
+  private acceptNotifications(id: string, host: OnlineHost, events: AgentNotificationEvent[]): void {
+    let cursor = this.cursors.get(id) ?? this.service.notificationCursor(id);
+    let changed = false;
+    for (const event of events.sort((left, right) => (left.notificationSeq ?? 0) - (right.notificationSeq ?? 0))) {
+      const epoch = event.notificationEpoch;
+      const sequence = event.notificationSeq;
+      if (!epoch || (host.noticeEpoch && epoch !== host.noticeEpoch) ||
+        sequence === undefined || !Number.isSafeInteger(sequence) || sequence < 1 ||
+        (cursor?.epoch === epoch && sequence <= cursor.sequence)) {
+        continue;
+      }
+      host.noticeEpoch = epoch;
+      cursor = { epoch, sequence };
+      this.cursors.set(id, cursor);
+      changed = true;
+      if (event.type === 'dismiss' && event.notificationId) {
+        this.notices = this.notices.filter(notice =>
+          notice.hostId !== id || notice.notificationId !== event.notificationId);
+      } else {
+        const notice = agentNotice(id, host.name, event);
+        if (notice) {
+          this.notices = [notice, ...this.notices.filter(item =>
+            item.hostId !== id || !notice.notificationId || item.notificationId !== notice.notificationId)].slice(0, 20);
+        }
+      }
+    }
+    if (changed && cursor) {
+      this.service.saveNotificationCursor(id, cursor).catch(() => {});
+      this.refreshHost(id);
+      this.update();
+    }
+  }
+
+  private update(): void {
+    const hosts = Array.from(this.online.values());
+    this.publish({
+      rows: hosts.flatMap(host => host.rows).sort((left, right) => right.time - left.time),
+      notices: this.notices.filter(notice => this.online.has(notice.hostId)),
+      errors: hosts.filter(host => host.error).length,
+      truncated: hosts.some(host => host.truncated)
+    });
+  }
+}

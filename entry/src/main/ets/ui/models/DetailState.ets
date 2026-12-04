@@ -17,6 +17,13 @@ export function detailKey(host: string, target: string): string {
   return JSON.stringify([host, target]);
 }
 
+export function replaceTopDetail(compact: boolean, top: string, fromNotice: boolean, topFromNotice: boolean): boolean {
+  if (compact) {
+    return top === 'session' && fromNotice && topFromNotice;
+  }
+  return top !== '' && top !== 'workspace';
+}
+
 export class DisclosureState {
   private readonly expanded = new Set<string>();
 

@@ -18,6 +18,7 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want): void {
     this.ui.setOrCreate('pairingUri', '');
+    this.ui.setOrCreate('orcaForeground', 0);
     this.receivePairing(want);
   }
 
@@ -27,6 +28,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     this.client?.onForeground();
+    this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
     this.safeArea?.refresh();
     this.theme?.syncBars();
   }

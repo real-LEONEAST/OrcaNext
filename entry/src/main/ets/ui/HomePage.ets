@@ -1,4 +1,5 @@
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
+import { AgentActivityRow } from '../rpc/AgentActivity';
 import { RepoList, Worktree, WorktreeList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
@@ -7,6 +8,7 @@ import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
 import { FeedCatalog, RecentWorktree, recentWorktrees } from './models/RecentWorktrees';
 import { isDetailSelected } from './models/UiPolish';
+import { AgentFeedSection } from './AgentFeedSection';
 
 @Component
 export struct HostRow {
@@ -107,10 +109,15 @@ export struct HomePage {
   @Prop wide: boolean = false;
   @Prop selectedHost: string = '';
   @Prop selectedWorktree: string = '';
+  @Prop agentRows: AgentActivityRow[] = [];
+  @Prop agentErrors: number = 0;
+  @Prop agentTruncated: boolean = false;
   onAdd: (scan: boolean) => void = () => {};
   onSettings: () => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
   onRecent: (host: HostProfile, worktree: Worktree) => void = () => {};
+  onAgentOpen: (row: AgentActivityRow) => void = () => {};
+  onAgentRead: (row: AgentActivityRow) => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
   @State private recent: RecentWorktree[] = [];
@@ -231,6 +238,8 @@ export struct HomePage {
       } else {
         Scroll() {
           Column() {
+            AgentFeedSection({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
+              onOpen: this.onAgentOpen, onRead: this.onAgentRead })
             ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
               HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!, service: this.service,
                 onOpen: this.onOpen, onDiagnostics: this.onDiagnostics })

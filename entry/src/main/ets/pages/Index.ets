@@ -1,14 +1,19 @@
 import { OrcaClientService } from '../app/OrcaClientService';
-import { BotConversation, Worktree } from '../rpc/RuntimeRpc';
+import { AgentFeed } from '../app/AgentFeed';
+import { AgentActivityRow, AgentNotice, AgentTarget } from '../rpc/AgentActivity';
+import { BotConversation, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { BotConversationsPage, conversationTitle } from '../ui/BotConversationsPage';
+import { AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane } from '../ui/ChatPane';
 import { ActionIcon, Notice, actionFocus } from '../ui/Chrome';
 import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
-import { activeSection, BotListPosition, ChatDraft, DisclosureState, Drafts, PrimarySection, SessionSelection } from '../ui/models/DetailState';
+import {
+  activeSection, BotListPosition, ChatDraft, DisclosureState, Drafts, PrimarySection, replaceTopDetail, SessionSelection
+} from '../ui/models/DetailState';
 import { PairingSheet } from '../ui/PairingSheet';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
 import { SettingsPage } from '../ui/SettingsPage';
@@ -39,6 +44,10 @@ class SessionRoute {
   hostId: string;
   tree: Worktree;
   selection: SessionSelection = new SessionSelection();
+  launchOnOpen: boolean = false;
+  fromNotice: boolean = false;
+  target?: AgentTarget;
+  targetTime?: number;
 
   constructor(hostId: string, tree: Worktree) {
     this.hostId = hostId;
@@ -99,6 +108,7 @@ struct BotDetail {
 struct Index {
   @LocalStorageProp('clientReady') @Watch('clientAvailable') clientReady: boolean = false;
   @LocalStorageProp('clientFailed') clientFailed: boolean = false;
+  @LocalStorageProp('orcaForeground') @Watch('resumeAgentFeed') foreground: number = 0;
   @LocalStorageLink('pairingUri') @Watch('receivePairing') pairingUri: string = '';
   @LocalStorageProp('orcaWindow') private metrics: WindowMetrics = {
     width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0, bottomSafeArea: 0, keyboardVisible: false
@@ -121,12 +131,19 @@ struct Index {
   @State private autoScan: boolean = false;
   @State private pairingSeed: string = '';
   @State private shown: number = 0;
+  @State private agentRows: AgentActivityRow[] = [];
+  @State private agentNotices: AgentNotice[] = [];
+  @State private agentErrors: number = 0;
+  @State private agentTruncated: boolean = false;
+  @State private agentProblem: string = '';
   private readonly paths = new NavPathStack();
   private readonly drafts = new Drafts();
   private readonly disclosures = new DisclosureState();
   private readonly botScroll = new BotListPosition();
   private client?: OrcaClientService;
   private stopObserving?: () => void;
+  private agentFeed?: AgentFeed;
+  private navigationRequest = 0;
   private dragStartWidth: number = 0;
 
   aboutToAppear(): void {
@@ -135,6 +152,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.stopObserving?.();
+    this.agentFeed?.stop();
   }
 
   onPageShow(): void {
@@ -191,6 +209,15 @@ struct Index {
           this.botId = '';
         }
       });
+      if (this.client) {
+        this.agentFeed = new AgentFeed(this.client, snapshot => {
+          this.agentRows = snapshot.rows;
+          this.agentNotices = snapshot.notices;
+          this.agentErrors = snapshot.errors;
+          this.agentTruncated = snapshot.truncated;
+        });
+        this.agentFeed.start();
+      }
       this.receivePairing();
     }
   }
@@ -221,7 +248,12 @@ struct Index {
       this.section = this.phoneTab === 1 ? 'bot' : 'feed';
     }
     this.shown++;
+    this.agentFeed?.refresh();
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.syncBars();
+  }
+
+  private resumeAgentFeed(): void {
+    this.agentFeed?.refresh();
   }
 
   private selectHost(host: HostProfile): void {
@@ -238,6 +270,7 @@ struct Index {
   }
 
   private openHost(host: HostProfile): void {
+    this.navigationRequest++;
     this.selectHost(host);
     this.section = 'workspace';
     if (!this.compact()) {
@@ -247,19 +280,71 @@ struct Index {
     this.syncRoute();
   }
 
-  private openTree(tree: Worktree): void {
+  private openTree(tree: Worktree, launchOnOpen: boolean = false): void {
     const current = this.paths.getAllPathName().pop() === 'session' ?
       this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
-    if (current?.hostId === this.hostId && current.tree.id === tree.id) {
+    if (!launchOnOpen && current?.hostId === this.hostId && current.tree.id === tree.id) {
       return;
     }
-    this.openDetail('session', new SessionRoute(this.hostId, tree));
+    const route = new SessionRoute(this.hostId, tree);
+    route.launchOnOpen = launchOnOpen;
+    this.openDetail('session', route);
   }
 
-  private openDetail(name: string, param?: Object): void {
-    const top = this.paths.getAllPathName().pop();
-    if (!this.compact() && top && top !== 'workspace') {
-      this.paths.replacePath({ name, param }, false);
+  private async openAgent(target: AgentTarget, tree?: Worktree, time?: number, fromNotice: boolean = false): Promise<void> {
+    const request = ++this.navigationRequest;
+    const host = this.client!.getHostSnapshot(target.hostId);
+    if (host?.state !== ConnectionState.Connected) {
+      this.agentProblem = '目标电脑暂未连接。';
+      return;
+    }
+    try {
+      const workspace = tree ?? await this.client!.rpcFor(target.hostId).readWorktree(target.worktreeId);
+      if (request !== this.navigationRequest) {
+        return;
+      }
+      this.agentProblem = '';
+      this.selectHost(host.profile);
+      const route = new SessionRoute(target.hostId, workspace);
+      route.target = target;
+      route.targetTime = time;
+      route.fromNotice = fromNotice;
+      this.openDetail('session', route, fromNotice);
+    } catch {
+      if (request === this.navigationRequest) {
+        this.agentProblem = '无法打开目标工作区。请检查电脑连接和工作区状态。';
+      }
+    }
+  }
+
+  private async markRead(target: AgentTarget, time: number): Promise<void> {
+    this.agentProblem = '';
+    try {
+      await this.agentFeed?.markRead(target, time);
+    } catch {
+      this.agentProblem = '电脑未确认已读。请连接后重试。';
+    }
+  }
+
+  private agentOpened(route: SessionRoute, tab: SessionTab): void {
+    const current = this.topRoute === 'session' ?
+      this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
+    if (route.target && current?.hostId === route.hostId && current.tree.id === route.tree.id &&
+      current.target?.paneKey === route.target.paneKey) {
+      const time = route.targetTime ?? tab.unreadAt ?? this.agentFeed?.latestTime(route.target);
+      if (time && time > 0) {
+        this.markRead(route.target, time);
+      }
+    }
+  }
+
+  private openDetail(name: string, param?: Object, fromNotice: boolean = false): void {
+    this.navigationRequest++;
+    const top = this.paths.getAllPathName().pop() ?? '';
+    const current = fromNotice && top === 'session' ?
+      this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
+    if (replaceTopDetail(this.compact(), top, fromNotice, current?.fromNotice === true)) {
+      this.paths.replacePath({ name, param }, this.compact());
     } else if (top !== name || name === 'session' || name === 'bot-chat') {
       this.paths.pushPath({ name, param }, this.compact());
     }
@@ -267,6 +352,7 @@ struct Index {
   }
 
   private changeSection(section: PrimarySection): void {
+    this.navigationRequest++;
     if (section === 'settings') {
       this.openDetail('settings');
     } else {
@@ -313,6 +399,9 @@ struct Index {
   feed() {
     HomePage({ service: this.client, shown: this.shown, wide: !this.compact(),
       selectedHost: this.detailHost, selectedWorktree: this.selectedTree,
+      agentRows: this.agentRows, agentErrors: this.agentErrors, agentTruncated: this.agentTruncated,
+      onAgentOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
+      onAgentRead: (row: AgentActivityRow) => this.markRead(row, row.time),
       onDiagnostics: (id: string) => this.openDiagnostics(id),
       onAdd: (scan: boolean) => this.beginPairing(scan),
       onSettings: () => this.openDetail('settings'), onOpen: (host: HostProfile) => this.openHost(host),
@@ -349,7 +438,11 @@ struct Index {
           }
         }
       },
-      onOpen: (tree: Worktree) => this.openTree(tree)
+      onOpen: (tree: Worktree) => this.openTree(tree),
+      onCreated: (tree: Worktree) => {
+        this.agentFeed?.refreshHost(this.hostId);
+        this.openTree(tree, true);
+      }
     })
   }
 
@@ -464,6 +557,8 @@ struct Index {
         SessionDetailPage({ service: this.client, hostId: (param as SessionRoute).hostId,
           worktree: (param as SessionRoute).tree, selection: (param as SessionRoute).selection, drafts: this.drafts,
           showBack: this.compact(), disclosures: this.disclosures,
+          targetPane: (param as SessionRoute).target?.paneKey ?? '', launchOnOpen: (param as SessionRoute).launchOnOpen,
+          onTargetReady: (tab: SessionTab) => this.agentOpened(param as SessionRoute, tab),
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-chat') {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact(), disclosures: this.disclosures, onBack: () => { this.paths.pop(); } })
@@ -538,8 +633,21 @@ struct Index {
     })
   }
 
+  @Builder
+  agentFeedback() {
+    if (this.agentProblem) {
+      Notice({ title: this.agentProblem, action: '关闭', onAction: () => this.agentProblem = '' })
+        .constraintSize({ maxWidth: 460 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
+    } else if (this.agentNotices.length) {
+      AgentNoticeBanner({ notice: this.agentNotices[0],
+        onOpen: (notice: AgentNotice) => this.openAgent(notice, undefined, notice.time, true),
+        onDismiss: (notice: AgentNotice) => this.agentFeed?.dismiss(notice.key)
+      })
+    }
+  }
+
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.Top }) {
       Column().width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
         .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM,
           SafeAreaEdge.START, SafeAreaEdge.END])
@@ -548,8 +656,20 @@ struct Index {
           this.desktopTitle()
         }
         this.pageBody()
+        if (this.compact() && !this.metrics.keyboardVisible && !this.sheetOpen && !this.diagnosticsOpen &&
+          (this.agentProblem || this.agentNotices.length)) {
+          Column() {
+            this.agentFeedback()
+          }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
+        }
       }.width('100%').height('100%').padding({ top: this.metrics.top, bottom: this.metrics.bottomSafeArea,
         left: this.metrics.left, right: this.metrics.right })
+      if (!this.compact() && (this.agentProblem || (this.agentNotices.length && !this.sheetOpen && !this.diagnosticsOpen))) {
+        Column() {
+          this.agentFeedback()
+        }.constraintSize({ maxWidth: 460 })
+          .margin({ top: this.metrics.top + (this.metrics.desktopTitle?.height ?? 0) + 6, left: 12, right: 12 })
+      }
     }
     .width('100%').height('100%')
     .onSizeChange(() => this.windowSafeArea()?.contentResized())

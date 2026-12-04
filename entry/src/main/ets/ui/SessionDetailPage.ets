@@ -1,10 +1,12 @@
 import { OrcaClientService } from '../app/OrcaClientService';
+import { AgentLaunchDraft, AgentLaunchSheet } from './AgentLaunchSheet';
 import { SessionTab, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { ChatPane } from './ChatPane';
 import { Notice, actionFocus } from './Chrome';
 import { DetailHeader } from './DetailHeader';
 import { ChatDraft, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
+import { sessionTabForPane } from './models/ChatActions';
 import { worktreeTitle } from './models/RecentWorktrees';
 import { connectionLabel, friendlyError } from './models/Presentation';
 import { TerminalPane } from './TerminalPane';
@@ -59,9 +61,16 @@ export struct SessionDetailPage {
   @Require drafts: Drafts = new Drafts();
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop showBack: boolean = true;
+  @Prop launchOnOpen: boolean = false;
+  @Prop targetPane: string = '';
   onBack: () => void = () => {};
+  onTargetReady: (tab: SessionTab) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private tabsOpen: boolean = false;
+  @State private launchOpen: boolean = false;
+  @State private launchDraft: AgentLaunchDraft = new AgentLaunchDraft();
+  private launchAfterTabs: boolean = false;
+  @State private missingTarget: boolean = false;
   @State private activeDraft: ChatDraft = new ChatDraft();
   @State private tabs: SessionTab[] = [];
   @State private selectedId: string = '';
@@ -79,10 +88,14 @@ export struct SessionDetailPage {
   private generation = 0;
   private epoch = '';
   private version = -1;
+  private launchSuggested = false;
+  private seekingPane = '';
+  private created?: SessionTab;
 
   aboutToAppear(): void {
     this.selectedId = this.selection.tabId;
     this.mode = this.selection.mode;
+    this.seekingPane = this.targetPane;
     this.stopObserving = this.service!.observeHosts(() => this.ensureTabs());
   }
 
@@ -91,6 +104,10 @@ export struct SessionDetailPage {
     this.state = host?.state ?? ConnectionState.Idle;
     this.connectionEpoch = host?.connectionEpoch ?? 0;
     if (this.state === ConnectionState.Connected) {
+      if (this.launchOnOpen && !this.launchSuggested) {
+        this.launchSuggested = true;
+        this.launchOpen = true;
+      }
       if (this.startedEpoch !== this.connectionEpoch) {
         this.loadTabs();
       }
@@ -190,10 +207,63 @@ export struct SessionDetailPage {
     this.epoch = epoch;
     this.version = version;
     this.tabs = event.tabs ?? [];
+    if (this.seekingPane) {
+      const target = sessionTabForPane(this.tabs, this.seekingPane);
+      this.missingTarget = !target;
+      if (target) {
+        this.select(target, target.sessionId ? 'chat' : 'terminal');
+        if (!target.sessionId && target.terminal) {
+          this.targetReady();
+        }
+      }
+      return;
+    }
+    if (this.created) {
+      const target = this.tabs.find(tab => tab.sessionId === this.created?.sessionId);
+      this.select(target ?? this.created, 'chat');
+      if (target) {
+        this.created = undefined;
+      }
+      return;
+    }
     const next = this.tabs.find(tab => tab.id === this.selectedId) ??
       this.tabs.find(tab => tab.id === event.activeTabId) ??
       this.tabs.find(tab => tab.isActive) ?? this.tabs[0];
     this.select(next);
+  }
+
+  private targetReady(): void {
+    if (this.seekingPane && this.selected && sessionTabForPane(this.tabs, this.seekingPane)?.id === this.selected.id) {
+      this.onTargetReady(this.selected);
+      this.seekingPane = '';
+    }
+  }
+
+  private createdSession(sessionId: string, agent: string): void {
+    this.launchOpen = false;
+    this.seekingPane = '';
+    this.missingTarget = false;
+    const published = this.tabs.find(tab => tab.sessionId === sessionId);
+    this.created = published ? undefined : { id: sessionId, type: 'agent-session', title: '新会话', isActive: true,
+      sessionId, agent };
+    this.select(published ?? this.created, 'chat');
+    this.loadTabs();
+  }
+
+  private canLaunch(): boolean {
+    return this.state === ConnectionState.Connected && this.worktree?.isArchived !== true;
+  }
+
+  private closeTabsForLaunch(): void {
+    this.launchAfterTabs = true;
+    this.tabsOpen = false;
+  }
+
+  private tabsClosed(): void {
+    if (this.launchAfterTabs) {
+      this.launchAfterTabs = false;
+      this.launchOpen = this.canLaunch();
+    }
   }
 
   private select(tab?: SessionTab, mode?: string): void {
@@ -255,6 +325,9 @@ export struct SessionDetailPage {
       .accessibilityText((tab.title || typeLabel(tab)) + (mode === 'terminal' ? '，终端' : '') +
         '，' + tabState(tab) + (tab.id === this.selectedId && mode === this.mode ? '，当前标签' : ''))
       .onClick(() => {
+        this.seekingPane = '';
+        this.created = undefined;
+        this.missingTarget = false;
         this.select(tab, mode);
         this.tabsOpen = false;
       })
@@ -265,6 +338,18 @@ export struct SessionDetailPage {
   @Builder
   tabSheet() {
     List() {
+      if (this.canLaunch()) {
+        ListItem() {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 12 }) {
+              SymbolGlyph($r('sys.symbol.plus')).fontSize(19).fontColor([$r('app.color.orca_accent')])
+              Text('新建 Agent 会话').fontSize(15).fontColor($r('app.color.orca_accent'))
+            }.width('100%')
+          }.width('100%').height(48).padding({ left: 12, right: 12 }).backgroundColor(Color.Transparent)
+            .accessibilityText('新建 Agent 会话').focusBox(actionFocus())
+            .onClick(() => this.closeTabsForLaunch())
+        }
+      }
       ForEach(this.tabs, (tab: SessionTab) => {
         ListItem() {
           Column() {
@@ -276,6 +361,12 @@ export struct SessionDetailPage {
         }
       }, (tab: SessionTab) => JSON.stringify(tab))
     }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 })
+  }
+
+  @Builder
+  launchSheet() {
+    AgentLaunchSheet({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
+      draft: this.launchDraft, onCreated: (sessionId: string, agent: string) => this.createdSession(sessionId, agent) })
   }
 
   build() {
@@ -292,6 +383,15 @@ export struct SessionDetailPage {
         path: this.worktree!.path ?? '',
         onBack: this.onBack, onSwitch: () => this.tabsOpen = true, onRefresh: () => this.refresh()
       })
+      .bindSheet($$this.launchOpen, this.launchSheet(), {
+        title: { title: '新建 Agent 会话' }, height: SheetSize.MEDIUM, showClose: true,
+        backgroundColor: $r('app.color.orca_panel'),
+        onWillDismiss: (action: DismissSheetAction) => {
+          if (!this.launchDraft.busy) {
+            action.dismiss();
+          }
+        }
+      })
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Reconnecting ? '正在恢复连接…' : '连接已断开',
           action: '重连', onAction: () => this.refresh() })
@@ -306,6 +406,9 @@ export struct SessionDetailPage {
               ChatPane({ service: this.service, hostId: this.hostId, sessionId: view.target,
                 draft: this.activeDraft, disclosures: this.disclosures,
                 agent: this.selected ? tabAgent(this.selected) : '',
+                hostWorking: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.state === 'working',
+                hostInterrupted: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.interrupted === true,
+                onReady: () => this.targetReady(),
                 online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
             } else {
               TerminalPane({ service: this.service, hostId: this.hostId, terminal: view.target, drafts: this.drafts,
@@ -315,16 +418,26 @@ export struct SessionDetailPage {
         }.width('100%').layoutWeight(1)
       } else if (this.loading && !this.slow) {
         Notice({ title: '正在读取会话标签…' })
+      } else if (this.missingTarget) {
+        Notice({ title: '目标会话暂不可用', detail: '会话可能已在电脑上关闭。', action: '刷新',
+          onAction: () => this.refresh() })
       } else if (this.selected) {
         Notice({ title: this.selected.type === 'terminal' ? '等待终端就绪' : '此标签暂不支持打开' })
       } else if (this.state === ConnectionState.Connected && !this.problem && !this.slow) {
-        Notice({ title: '这个工作区还没有会话', detail: '在桌面 Orca 中打开一个对话或终端。' })
+        Column({ space: 12 }) {
+          Text('这个工作区还没有会话').fontSize(15).fontColor($r('app.color.orca_muted'))
+          if (this.canLaunch()) {
+            Button('新建 Agent 会话').height(48).padding({ left: 20, right: 20 })
+              .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
+              .focusBox(actionFocus(true)).onClick(() => this.launchOpen = true)
+          }
+        }.width('100%').layoutWeight(1).padding(16).justifyContent(FlexAlign.Center)
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
     .backgroundColor($r('app.color.orca_background'))
     .bindSheet($$this.tabsOpen, this.tabSheet(), {
       title: { title: '会话标签' }, height: SheetSize.MEDIUM, showClose: true,
-      backgroundColor: $r('app.color.orca_background')
+      backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.tabsClosed()
     })
   }
 }

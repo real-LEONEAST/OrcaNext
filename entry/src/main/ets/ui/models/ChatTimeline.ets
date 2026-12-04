@@ -61,11 +61,11 @@ export class ChatTimeline {
     return true;
   }
 
-  apply(batch: ChatBatch, fence?: number): void {
+  apply(batch: ChatBatch, fence?: number): boolean {
     if (batch.cursor.epoch !== this.epoch ||
       (this.live && batch.cursor.sequence < this.live.sequence) ||
       (fence !== undefined && fence < this.currentFence)) {
-      return;
+      return false;
     }
     this.trackFence(fence);
     this.live = batch.cursor;
@@ -78,6 +78,7 @@ export class ChatTimeline {
       this.items.delete(id);
       this.removed.add(id);
     });
+    return true;
   }
 
   trackFence(fence?: number): void {

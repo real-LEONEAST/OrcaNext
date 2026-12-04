@@ -1,6 +1,7 @@
 import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
 import { RandomSource } from '../crypto/Random';
 import { RpcConnection, RpcError, StreamListener, TransportFactory } from '../rpc/RpcConnection';
+import { CHAT_LAUNCH_CHOICE, CURRENT_REQUESTS, REGISTERED_AGENTS, TURN_ITEMS } from '../rpc/AgentControl';
 import { LocalStorageError } from '../storage/HostStores';
 import { Transport, TransportPreference, TransportType } from '../transport/Transport';
 import { RelayDialCredential, RelayError, relayRetryDelay } from '../transport/relay/RelayProtocol';
@@ -31,7 +32,7 @@ export interface SessionSubscription {
 }
 
 export type ConnectionListener = (state: ConnectionState, error?: Error) => void;
-export type UnsubscribeParams = (requestId: string) => Object;
+export type UnsubscribeParams = (requestId: string) => Object | undefined;
 export type VerifyPairing = (connection: RpcConnection) => Promise<void>;
 
 interface Stream {
@@ -213,7 +214,10 @@ export class HostSession {
 
   private async announceOn(connection: RpcConnection): Promise<void> {
     const params: ClientCapabilities = {
-      clientCapabilities: ['agent-session.structured.v1', 'agent-session.structured.claude.v1']
+      clientCapabilities: [
+        'agent-session.structured.v1', 'agent-session.structured.claude.v1',
+        REGISTERED_AGENTS, CURRENT_REQUESTS, TURN_ITEMS, CHAT_LAUNCH_CHOICE
+      ]
     };
     try {
       await connection.call('runtime.clientCapabilities.update', params);
@@ -562,7 +566,10 @@ export class HostSession {
     const id = stream.requestId;
     if (connection?.isOpen && id !== undefined) {
       connection.forget(id);
-      await connection.call(stream.unsubscribeMethod, stream.unsubscribeParams(id));
+      const params = stream.unsubscribeParams(id);
+      if (params !== undefined) {
+        await connection.call(stream.unsubscribeMethod, params);
+      }
     }
   }
 

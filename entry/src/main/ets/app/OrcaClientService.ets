@@ -5,6 +5,7 @@ import {
   PairingOffer, PairingRelay, RelayRoute, inspectPairingOffer, pairingAddress, parsePairingOffer
 } from '../protocol/PairingOffer';
 import { RpcConnection, RpcError, TransportFactory } from '../rpc/RpcConnection';
+import type { NotificationCursor } from '../rpc/AgentActivity';
 import { RuntimeRpc, RuntimeStatus } from '../rpc/RuntimeRpc';
 import { ConnectionListener, ConnectionState, HostSession, SessionTarget } from '../session/HostSession';
 import {
@@ -109,6 +110,14 @@ export class OrcaClientService {
 
   listHostSnapshots(): HostSnapshot[] {
     return this.hosts.list().map(host => this.snapshot(host.profile));
+  }
+
+  notificationCursor(hostId: string): NotificationCursor | undefined {
+    return this.hosts.notificationCursor?.(hostId);
+  }
+
+  async saveNotificationCursor(hostId: string, cursor: NotificationCursor): Promise<void> {
+    await this.hosts.saveNotificationCursor?.(hostId, cursor);
   }
 
   diagnosticsFor(hostId: string): ConnectionDiagnostics {

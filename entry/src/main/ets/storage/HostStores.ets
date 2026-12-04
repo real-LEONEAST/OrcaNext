@@ -1,6 +1,7 @@
 import { FramingLatch } from '../crypto/ClientHandshake';
 import { HostDescriptor, RelayRoute } from '../protocol/PairingOffer';
 import { TransportPreference } from '../transport/Transport';
+import type { NotificationCursor } from '../rpc/AgentActivity';
 
 export class LocalStorageError extends Error implements Error {
   constructor(message: string) {
@@ -30,6 +31,8 @@ export interface HostStore extends FramingLatch {
   list(): StoredHost[];
   put(host: StoredHost): Promise<void>;
   remove(hostId: string): Promise<void>;
+  notificationCursor?(hostId: string): NotificationCursor | undefined;
+  saveNotificationCursor?(hostId: string, cursor: NotificationCursor): Promise<void>;
 }
 
 export interface CredentialStore {

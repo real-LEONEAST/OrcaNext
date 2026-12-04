@@ -61,6 +61,8 @@ export struct ChatComposer {
   @Prop canAttachImage: boolean = false;
   @Prop canConfigure: boolean = false;
   @Prop canSend: boolean = false;
+  @Prop showStop: boolean = false;
+  @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
   @Prop dictating: boolean = false;
   onPick: (images: boolean) => void = () => {};
@@ -69,6 +71,7 @@ export struct ChatComposer {
   onPermission: (mode: string) => void = () => {};
   onDictate: () => void = () => {};
   onSend: () => void = () => {};
+  onStop: () => void = () => {};
 
   private attachmentMenu(): MenuElement[] {
     const menu: MenuElement[] = [{ value: '添加文件', action: () => this.onPick(false) }];
@@ -156,7 +159,11 @@ export struct ChatComposer {
           .enabled(!this.draft.busy && !this.picking).onClick(() => this.onDictate())
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-        if (canSendDraft(this.canSend, this.draft.busy || this.dictating || this.picking,
+        if (this.showStop) {
+          Button('停止', { type: ButtonType.Normal }).height(38).padding({ left: 9, right: 9 }).borderRadius(10)
+            .backgroundColor($r('app.color.orca_danger_surface')).fontColor($r('app.color.orca_danger'))
+            .accessibilityText('停止生成').enabled(this.canStop).onClick(() => this.onStop()).focusBox(actionFocus())
+        } else if (canSendDraft(this.canSend, this.draft.busy || this.dictating || this.picking,
           this.draft.text, this.draft.attachments.length)) {
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_ink')])

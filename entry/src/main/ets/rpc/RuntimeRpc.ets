@@ -5,6 +5,14 @@ import { HostDescriptor } from '../protocol/PairingOffer';
 import { ConnectionState, HostSession, SessionSubscription } from '../session/HostSession';
 import { TransportType } from '../transport/Transport';
 import { ChatContextUsage, ChatOptions, ChatOptionValues } from './ChatComposerOptions';
+import { AgentActivityReply, AgentNotificationEvent, NotificationCatchup, NotificationCursor } from './AgentActivity';
+import {
+  AgentCatalog, AgentCreateFields, AgentCreateParams, AgentCreateReceipt, AgentCreateSupport, AgentMutationResult,
+  CancelFields, CancelParams, ChatSubmissionState, ChatTurnScope, ChatWorkState, ContinueParams,
+  ContinueResult, CurrentRequests, CurrentRequestsMarker, CurrentRequestsPiece, CurrentRequestsRead, CURRENT_REQUESTS,
+  isPendingPrompt, MutationEnvelope, PromptFields, PromptOptionResponse, PromptParams, PromptReceipt, QuestionAnswer, QuestionResponse,
+  TurnState, WorktreeCreateParams
+} from './AgentControl';
 import { RpcError } from './RpcConnection';
 
 export interface RuntimeStatus {
@@ -21,6 +29,7 @@ export interface Repo {
   displayName: string;
   path: string;
   kind?: string;
+  hostId?: string;
 }
 
 export interface RepoList {
@@ -45,6 +54,10 @@ export interface WorktreeList {
   worktrees: Worktree[];
   totalCount: number;
   truncated: boolean;
+}
+
+export interface WorktreeCreateResult {
+  worktree: Worktree;
 }
 
 interface CatalogRequest<T> {
@@ -122,7 +135,11 @@ export interface SessionTab {
   title: string;
   isActive: boolean;
   terminal?: string | null;
+  parentTabId?: string;
+  leafId?: string;
   sessionId?: string;
+  replacesSessionId?: string;
+  unreadAt?: number;
   agent?: string;
   launchAgent?: string;
   chatStatus?: TabAgentStatus;
@@ -229,17 +246,24 @@ export interface ChatTextBlock extends ChatContentFields {
   type: string;
 }
 
-interface ChatTurnContext {
+interface ChatTurnContext extends TurnState {
   contextUsage?: ChatContextUsage;
 }
 
-export interface ChatItemBody extends ChatContentFields {
+interface ChatOrcaStop {
+  cause: string;
+}
+
+export interface ChatItemBody extends ChatContentFields, PromptFields {
   kind: string;
   role?: string;
   blocks?: ChatTextBlock[];
   contextUsage?: ChatContextUsage;
   contextClear?: Object;
   turnLifecycle?: ChatTurnContext;
+  turnId?: string;
+  outcome?: string;
+  orcaStop?: ChatOrcaStop;
 }
 
 export interface ChatItem {
@@ -248,6 +272,7 @@ export interface ChatItem {
   sequenceIndex?: number;
   revision: number;
   body: ChatItemBody;
+  turnScope?: ChatTurnScope;
 }
 
 export interface ChatWindow {
@@ -256,7 +281,7 @@ export interface ChatWindow {
   nextCursor: JournalCursor;
 }
 
-export interface ChatHistory {
+export interface ChatHistory extends ChatWorkState {
   sessionId: string;
   epoch: string;
   fence?: number;
@@ -265,6 +290,7 @@ export interface ChatHistory {
   liveCursor?: JournalCursor;
   hasOlder: boolean;
   hasNewer: boolean;
+  submissions?: ChatSubmissionState[];
 }
 
 export interface ChatHistoryResult {
@@ -278,15 +304,17 @@ export interface ChatBatch {
   cursor: JournalCursor;
   items: ChatItem[];
   removedItemIds: string[];
+  submissions?: ChatSubmissionState[];
 }
 
-export interface ChatEvent {
+export interface ChatEvent extends ChatWorkState {
   type: string;
   page?: ChatHistory;
   fence?: number;
   batch?: ChatBatch;
   reset?: string;
   contextUsage?: ChatContextUsage | null;
+  currentRequests?: CurrentRequestsMarker;
 }
 
 interface ChatTextBody {
@@ -305,15 +333,8 @@ interface ChatFingerprint {
   sessionId: string;
 }
 
-interface ChatSendEnvelope {
-  sessionId: string;
-  clientOperationId: string;
-  expectedRuntimeFence: number;
-  payloadFingerprint: string;
-}
-
 export interface ChatSendParams {
-  envelope: ChatSendEnvelope;
+  envelope: MutationEnvelope;
   body: ChatTextBody;
 }
 
@@ -341,7 +362,7 @@ interface ChatOptionFields {
 }
 
 interface ChatOptionParams extends ChatOptionFields {
-  envelope: ChatSendEnvelope;
+  envelope: MutationEnvelope;
 }
 
 interface ChatOptionReceipt extends ChatOptionFields {
@@ -388,6 +409,12 @@ interface BotParams { botId: string }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
 interface ChatParams { sessionId: string; cursor?: JournalCursor }
 interface ChatUnsubscribe { sessionId: string; subscriptionId: string }
+interface AgentActivityParams { limit: number; afterSnapshotId: string | null }
+interface AgentReadParams { paneKeys: string[]; read: boolean; upToTimestamp: number }
+interface AgentReadResult { applied: boolean }
+interface NotificationSubscribeParams { includeDesktopSuppressed: boolean }
+interface NotificationGetMissedParams extends NotificationSubscribeParams { lastSeenSeq: number; epoch?: string }
+interface NotificationUnsubscribeParams { subscriptionId: string }
 
 function chatFileReference(path: string): string {
   if (!/[\s@"']/.test(path)) {
@@ -461,6 +488,103 @@ export class RuntimeRpc {
     return await this.session.call('session.tabs.list', params, this.readTimeout, false) as SessionTabs;
   }
 
+  async agentCatalog(): Promise<AgentCatalog> {
+    return await this.session.call('agentSession.agents', undefined, this.readTimeout, false) as AgentCatalog;
+  }
+
+  async readAgentCreateSupport(worktree: string, agent: string): Promise<AgentCreateSupport> {
+    const fields: AgentCreateFields = { agent, worktree };
+    return await this.session.call('agentSession.createSupport', fields, this.readTimeout, false) as AgentCreateSupport;
+  }
+
+  prepareAgentCreate(worktree: string, agent: string): AgentCreateParams {
+    const bytes = this.random.bytes(16);
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = toHex(bytes);
+    const sessionId = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+    const fields: AgentCreateFields = { agent, worktree };
+    return { envelope: this.chatEnvelope(sessionId, null, 'agentSession.create', fields), agent, worktree };
+  }
+
+  async createAgent(params: AgentCreateParams): Promise<AgentMutationResult<AgentCreateReceipt>> {
+    return await this.session.call('agentSession.create', params, 35000, false) as AgentMutationResult<AgentCreateReceipt>;
+  }
+
+  prepareWorktreeCreate(repoId: string, name: string): WorktreeCreateParams {
+    return { repo: 'id:' + repoId, name: name.trim(), clientMutationId: this.operationId(),
+      setupDecision: 'skip', runHooks: false };
+  }
+
+  async createWorktree(params: WorktreeCreateParams, replayOnly: boolean): Promise<WorktreeCreateResult> {
+    const request: WorktreeCreateParams = {
+      repo: params.repo, name: params.name, clientMutationId: params.clientMutationId,
+      setupDecision: params.setupDecision, runHooks: params.runHooks,
+      clientMutationReplayOnly: replayOnly ? true : undefined
+    };
+    const result = await this.session.call('worktree.create', request, 180000, false) as WorktreeCreateResult;
+    if (!result?.worktree?.id || typeof result.worktree.displayName !== 'string') {
+      throw new RpcError('protocol', 'Invalid worktree creation receipt');
+    }
+    return result;
+  }
+
+  async readWorktree(worktreeId: string): Promise<Worktree> {
+    const params: WorktreeParams = { worktree: 'id:' + worktreeId };
+    const result = await this.session.call('worktree.show', params, this.readTimeout, false) as WorktreeCreateResult;
+    if (result?.worktree?.id !== worktreeId) {
+      throw new RpcError('protocol', 'Invalid worktree identity');
+    }
+    return result.worktree;
+  }
+
+  async readAgentActivity(afterSnapshotId: string | null): Promise<AgentActivityReply> {
+    const params: AgentActivityParams = { limit: 500, afterSnapshotId };
+    return await this.session.call('worktree.ps', params, this.readTimeout, false) as AgentActivityReply;
+  }
+
+  async markAgentRead(paneKey: string, through: number): Promise<void> {
+    const params: AgentReadParams = { paneKeys: [paneKey], read: true, upToTimestamp: through };
+    const result = await this.session.call('agentActivity.setRead', params, this.readTimeout, false) as AgentReadResult;
+    if (result?.applied !== true) {
+      throw new RpcError('protocol', 'Agent read was not confirmed');
+    }
+  }
+
+  async missedNotifications(cursor?: NotificationCursor): Promise<NotificationCatchup> {
+    const params: NotificationGetMissedParams = {
+      lastSeenSeq: cursor?.sequence ?? 0, epoch: cursor?.epoch, includeDesktopSuppressed: true
+    };
+    return await this.session.call('notifications.getMissedSince', params, this.readTimeout, false) as NotificationCatchup;
+  }
+
+  subscribeNotifications(listener: (event?: AgentNotificationEvent, error?: Error) => void): SessionSubscription {
+    const params: NotificationSubscribeParams = { includeDesktopSuppressed: true };
+    let subscriptionId = '';
+    let closing = false;
+    const stream = this.session.subscribe('notifications.subscribe', params, 'notifications.unsubscribe',
+      (_id: string): NotificationUnsubscribeParams | undefined => subscriptionId ? { subscriptionId } : undefined,
+      (value?: Object, error?: Error) => {
+        const event = value as AgentNotificationEvent | undefined;
+        if (event?.type === 'ready') {
+          subscriptionId = event.subscriptionId ?? '';
+        }
+        if (!closing) {
+          listener(event, error);
+        } else if (subscriptionId) {
+          stream.unsubscribe().catch(() => {});
+        }
+      }, this.readTimeout, false);
+    return {
+      unsubscribe: async (): Promise<void> => {
+        closing = true;
+        if (subscriptionId || this.session.state !== ConnectionState.Connected) {
+          await stream.unsubscribe();
+        }
+      }
+    };
+  }
+
   subscribeTabs(worktree: string, listener: (event?: SessionTabsEvent, error?: Error) => void): SessionSubscription {
     const params: WorktreeParams = { worktree };
     return this.session.subscribe('session.tabs.subscribe', params, 'session.tabs.unsubscribe',
@@ -491,6 +615,75 @@ export class RuntimeRpc {
   async readChatOptions(sessionId: string): Promise<ChatOptions> {
     const params: ChatParams = { sessionId };
     return await this.session.call('agentSession.options', params) as ChatOptions;
+  }
+
+  async readCurrentRequests(marker: CurrentRequestsMarker, active: () => boolean): Promise<CurrentRequests | undefined> {
+    let expected = marker;
+    let cursor = 0;
+    let restarts = 0;
+    const chunks: string[] = [];
+    while (active() && chunks.length < 256) {
+      const request: CurrentRequestsRead = { sessionId: marker.sessionId, version: expected.version, cursor };
+      const result = await this.session.call('agentSession.currentRequests', request, this.readTimeout, false);
+      const piece = result as CurrentRequestsPiece | undefined;
+      if (!active()) {
+        return undefined;
+      }
+      if (!piece || piece.marker?.sessionId !== marker.sessionId || piece.marker?.contract !== CURRENT_REQUESTS ||
+        !piece.marker?.version) {
+        break;
+      }
+      const next = piece.marker;
+      if (piece.restart && next.version !== expected.version && restarts++ < 3) {
+        expected = next;
+        cursor = 0;
+        chunks.length = 0;
+        continue;
+      }
+      if (next.version !== expected.version || next.epoch !== expected.epoch || next.owner !== expected.owner ||
+        next.publisher !== expected.publisher || typeof piece.json !== 'string') {
+        break;
+      }
+      chunks.push(piece.json);
+      if (piece.nextCursor === null) {
+        const items = JSON.parse(chunks.join('')) as ChatItem[];
+        if (Array.isArray(items) && items.every(isPendingPrompt)) {
+          return { marker: next, items };
+        }
+        break;
+      }
+      if (!Number.isSafeInteger(piece.nextCursor) || piece.nextCursor <= cursor) {
+        break;
+      }
+      cursor = piece.nextCursor;
+    }
+    throw new RpcError('protocol', 'Invalid current requests reply');
+  }
+
+  async respondToPrompt(sessionId: string, fence: number, kind: string, itemId: string, expectedRevision: number,
+    optionId?: string, answers?: QuestionAnswer[]): Promise<AgentMutationResult<PromptReceipt>> {
+    const orderedAnswers = answers?.map((answer): QuestionAnswer =>
+      ({ optionIds: answer.optionIds, other: answer.other, questionId: answer.questionId }));
+    // The host hashes sorted keys and distinguishes the two prompt kinds in the ledger.
+    const choice: PromptOptionResponse = { expectedRevision, itemId, optionId: optionId ?? '' };
+    const question: QuestionResponse = { answers: orderedAnswers ?? [], expectedRevision, itemId };
+    const envelope = this.chatEnvelope(sessionId, fence, 'agentSession.respondTo:' + kind,
+      orderedAnswers ? question : choice);
+    const params: PromptParams = { envelope, itemId, expectedRevision, optionId, answers: orderedAnswers };
+    const method = kind === 'approval' ? 'agentSession.respondToApproval' : 'agentSession.respondToQuestion';
+    return await this.session.call(method, params, this.readTimeout, false) as AgentMutationResult<PromptReceipt>;
+  }
+
+  async cancelChat(sessionId: string, fence: number, turnId?: string): Promise<AgentMutationResult<Object>> {
+    const method = 'agentSession.cancel';
+    const fields: CancelFields = { turnId };
+    const params: CancelParams = { envelope: this.chatEnvelope(sessionId, fence, method, fields), turnId };
+    return await this.session.call(method, params, this.readTimeout, false) as AgentMutationResult<Object>;
+  }
+
+  async continueChat(sessionId: string, turnItemId: string): Promise<ContinueResult> {
+    const params: ContinueParams = { sessionId, turnItemId };
+    return await this.session.call('agentSession.continueInterrupted', params, this.readTimeout, false) as ContinueResult;
   }
 
   async setChatOption(sessionId: string, fence: number, key: string, value: string): Promise<ChatOptionResult> {
@@ -581,13 +774,17 @@ export class RuntimeRpc {
     return await this.session.call('agentSession.send', message, 90000) as ChatSendResult;
   }
 
-  private chatEnvelope(sessionId: string, fence: number, method: string, fields: Object): ChatSendEnvelope {
-    if (!Number.isSafeInteger(fence) || fence < 1) {
+  private operationId(): string {
+    return Date.now().toString() + '-' + toHex(this.random.bytes(16));
+  }
+
+  private chatEnvelope(sessionId: string, fence: number | null, method: string, fields: Object): MutationEnvelope {
+    if (fence !== null && (!Number.isSafeInteger(fence) || fence < 1)) {
       throw new Error('A current runtime fence is required');
     }
     const fingerprint: ChatFingerprint = { fields, method, sessionId };
     return {
-      sessionId, clientOperationId: Date.now().toString() + '-' + toHex(this.random.bytes(16)),
+      sessionId, clientOperationId: this.operationId(),
       expectedRuntimeFence: fence, payloadFingerprint: toHex(sha256(utf8(JSON.stringify(fingerprint))))
     };
   }
