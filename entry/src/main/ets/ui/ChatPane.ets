@@ -9,7 +9,8 @@ import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmen
 import { ChatComposer } from './ChatComposer';
 import { ChatDictation } from './ChatDictation';
 import { ChatMessage, TranscriptMessage } from './ChatMessage';
-import { ActionIcon, Notice } from './Chrome';
+import { transcriptGap } from './models/UiPolish';
+import { ActionIcon, LoadingSkeleton, Notice, actionFocus } from './Chrome';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { FollowTail, isUserScroll } from './models/FollowTail';
@@ -179,11 +180,14 @@ export struct ChatPane {
   private renderTimeline(scroll: boolean): void {
     const ordered = this.timeline.ordered();
     const next = new Map<string, TranscriptMessage>();
+    let previousKind = '';
     for (const item of ordered) {
       const cached = this.messages.get(item.itemId);
       const sections = cached?.item === item ? cached.sections : chatSections(item.body);
       if (sections.length) {
-        next.set(item.itemId, cached?.item === item ? cached : { item, sections });
+        const gap = transcriptGap(previousKind, sections[0].kind);
+        next.set(item.itemId, cached?.item === item && cached.gap === gap ? cached : { item, sections, gap });
+        previousKind = sections[sections.length - 1].kind;
       }
     }
     this.messages = next;
@@ -479,16 +483,19 @@ export struct ChatPane {
       }
       if (this.slow) {
         Notice({ title: '电脑响应较慢', action: '重试对话', onAction: () => this.load() })
-      } else if (this.loading) {
-        Text('正在读取对话…').fontSize(14).fontColor($r('app.color.orca_muted'))
       }
       Stack({ alignContent: Alignment.BottomEnd }) {
-        List({ space: 16, scroller: this.scroller }) {
+        List({ scroller: this.scroller }) {
+          if (this.loading && this.messageCount === 0) {
+            ListItem() { LoadingSkeleton({ label: '正在读取对话', chat: true }) }
+          }
           if (this.hasOlder && this.online) {
             ListItem() {
               Button(this.loadingOlder ? '正在加载…' : this.historyProblem ? '重试读取历史' : '加载更早消息')
                 .height(40).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
                 .enabled(!this.loadingOlder).onClick(() => this.historyExpired ? this.load() : this.older())
+                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
             }
           }
           if (this.historyProblem) {

@@ -70,15 +70,17 @@ export class RpcConnection {
   readonly version: number;
   private readonly latch: FramingLatch;
   private readonly onDisconnected: (error: Error) => void;
+  private readonly onHandshake?: () => void;
 
   constructor(transport: Transport, key: string, token: string, version: number, latch: FramingLatch,
-    random: RandomSource, onDisconnected: (error: Error) => void) {
+    random: RandomSource, onDisconnected: (error: Error) => void, onHandshake?: () => void) {
     this.transport = transport;
     this.key = key;
     this.token = token;
     this.version = version;
     this.latch = latch;
     this.onDisconnected = onDisconnected;
+    this.onHandshake = onHandshake;
     this.handshake = new ClientHandshake(key, version, latch, random, transport.relayHostId);
   }
 
@@ -130,6 +132,7 @@ export class RpcConnection {
     });
     if (this.phase === 'opening') {
       this.phase = 'ready';
+      this.onHandshake?.();
       await this.transport.send(this.handshake.helloText());
     }
   }
@@ -137,6 +140,7 @@ export class RpcConnection {
   private startRelayHandshake(): void {
     if (this.phase === 'opening') {
       this.phase = 'ready';
+      this.onHandshake?.();
       this.dialTimer = setTimeout(() => this.openTimedOut(), RELAY_HANDSHAKE_TIMEOUT_MS);
     }
   }

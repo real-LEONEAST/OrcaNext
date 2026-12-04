@@ -72,7 +72,7 @@ export function validRelayRoute(relay?: RelayRoute | null): boolean {
 function validRelay(relay: PairingRelay, now: number): boolean {
   return validRelayRoute(relay) &&
     bounded(relay.inviteToken, 43) && /^[A-Za-z0-9_-]{43}$/.test(relay.inviteToken) &&
-    Number.isSafeInteger(relay.inviteExpiresAt) && relay.inviteExpiresAt > now &&
+    Number.isSafeInteger(relay.inviteExpiresAt) && relay.inviteExpiresAt > 0 &&
     relay.inviteExpiresAt <= now + 630000;
 }
 
@@ -86,10 +86,28 @@ function parseDescriptor(value?: HostDescriptor): HostDescriptor | undefined {
   return { installationId: value.installationId, machineBinding: value.machineBinding };
 }
 
-export function parsePairingOffer(input: string, now: number = Date.now()): PairingOffer | null {
+export interface PairingOfferResult {
+  offer?: PairingOffer;
+  expired?: boolean;
+}
+
+export function pairingAddress(endpoint: string): string {
+  try {
+    const address = url.URL.parseURL(endpoint);
+    if ((address.protocol === 'ws:' || address.protocol === 'wss:') && address.hostname.length > 0 &&
+      !address.username && !address.password && !address.hash) {
+      return address.host;
+    }
+  } catch {
+    // A malformed address has no preview.
+  }
+  return '';
+}
+
+export function inspectPairingOffer(input: string, now: number = Date.now()): PairingOfferResult {
   const uri = parsePairingUri(input);
   if (!uri) {
-    return null;
+    return {};
   }
   try {
     const offer = JSON.parse(readUtf8(decodePairingBytes(uri.code))) as PairingOffer;
@@ -97,18 +115,25 @@ export function parsePairingOffer(input: string, now: number = Date.now()): Pair
       !bounded(offer.deviceToken, 64 * 1024) || !bounded(offer.publicKeyB64, 4096) ||
       (offer.pairedDeviceId !== undefined && !bounded(offer.pairedDeviceId, 128)) ||
       (offer.scope !== undefined && offer.scope !== 'mobile' && offer.scope !== 'runtime')) {
-      return null;
+      return {};
     }
     if (offer.relay !== undefined && (offer.scope === 'runtime' ||
       fromBase64(offer.publicKeyB64).length !== 32 || !validRelay(offer.relay, now))) {
-      return null;
+      return {};
     }
-    return {
+    if (offer.relay && offer.relay.inviteExpiresAt <= now) {
+      return { expired: true };
+    }
+    return { offer: {
       v: 2, endpoint: offer.endpoint, deviceToken: offer.deviceToken, publicKeyB64: offer.publicKeyB64,
       pairedDeviceId: offer.pairedDeviceId, scope: offer.scope, hostDescriptor: parseDescriptor(offer.hostDescriptor),
       relay: offer.relay
-    };
+    } };
   } catch {
-    return null;
+    return {};
   }
+}
+
+export function parsePairingOffer(input: string, now: number = Date.now()): PairingOffer | null {
+  return inspectPairingOffer(input, now).offer ?? null;
 }

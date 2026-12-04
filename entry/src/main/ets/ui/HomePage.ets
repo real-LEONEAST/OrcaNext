@@ -2,10 +2,11 @@ import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { RepoList, Worktree, WorktreeList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { ActionIcon, ConnectionBadge, Notice, ReadNotice } from './Chrome';
+import { ActionIcon, ConnectionBadge, ReadNotice, actionFocus } from './Chrome';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
-import { friendlyError, transportLabel } from './models/Presentation';
+import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
 import { FeedCatalog, RecentWorktree, recentWorktrees } from './models/RecentWorktrees';
+import { isDetailSelected } from './models/UiPolish';
 
 @Component
 export struct HostRow {
@@ -13,6 +14,7 @@ export struct HostRow {
   @Require @Prop host: HostSnapshot;
   @Prop settings: boolean = false;
   onOpen: (profile: HostProfile) => void = () => {};
+  onDiagnostics: (id: string) => void = () => {};
   @State private problem: string = '';
 
   private async manage(action: () => Promise<Object | void>): Promise<void> {
@@ -47,10 +49,8 @@ export struct HostRow {
       actions.push({ value: '连接方式 · 仅中转', action: () =>
         this.manage(() => this.service!.setTransportPreference(id, 'relay')) });
     }
-    actions.push({ value: '重连', action: () => {
-      this.service!.disconnectHost(id);
-      this.manage(() => this.service!.connect(id));
-    } });
+    actions.push({ value: '连接诊断', action: () => this.onDiagnostics(id) });
+    actions.push({ value: '重新连接', action: () => this.manage(() => this.service!.reconnectHost(id)) });
     if (this.host.state !== ConnectionState.Idle) {
       actions.push({ value: '断开', action: () => this.service!.disconnectHost(id) });
     }
@@ -58,27 +58,39 @@ export struct HostRow {
     return actions;
   }
 
+  @Builder
+  hostName() {
+    Text(this.host.profile.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+  }
+
   build() {
     Column() {
       Row() {
-        Row({ space: 8 }) {
-          Text(this.host.profile.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-          if (this.settings) {
+        if (this.settings) {
+          Row({ space: 8 }) {
+            this.hostName()
             Text(transportLabel(this.host.transportPreference)).fontSize(13).fontColor($r('app.color.orca_muted'))
-          } else {
-            ConnectionBadge({ state: this.host.state, transport: this.host.activeTransport })
-          }
-        }.height(56).layoutWeight(1).padding({ left: 16 }).focusable(!this.settings)
-        .onClick(() => {
-          if (!this.settings) {
-            this.onOpen(this.host.profile);
-          }
-        })
+          }.constraintSize({ minHeight: 56 }).layoutWeight(1).padding({ left: 16, top: 8, bottom: 8 })
+        } else {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 8 }) {
+              this.hostName()
+              ConnectionBadge({ state: this.host.state, transport: this.host.activeTransport })
+            }.width('100%')
+          }.constraintSize({ minHeight: 56 }).layoutWeight(1).padding({ left: 16, top: 8, bottom: 8 })
+            .backgroundColor(Color.Transparent)
+            .accessibilityText(this.host.profile.name + '，' + connectionLabel(this.host.state) + '，打开工作区')
+            .onClick(() => this.onOpen(this.host.profile))
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        }
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(22).fontColor([$r('app.color.orca_ink')])
         }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText(this.host.profile.name + '，电脑操作').bindMenu(this.actions())
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       }.width('100%')
       if (this.problem) {
         Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 16, bottom: 8 })
@@ -93,10 +105,13 @@ export struct HomePage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('syncFeed') shown: number = 0;
   @Prop wide: boolean = false;
+  @Prop selectedHost: string = '';
+  @Prop selectedWorktree: string = '';
   onAdd: (scan: boolean) => void = () => {};
   onSettings: () => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
   onRecent: (host: HostProfile, worktree: Worktree) => void = () => {};
+  onDiagnostics: (id: string) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
   @State private recent: RecentWorktree[] = [];
   @State private slowReads: number = 0;
@@ -178,6 +193,10 @@ export struct HomePage {
       () => rpc.readRepos(), () => this.refreshRecent(), () => {}, () => '无法读取仓库名称。');
   }
 
+  private isSelected(item: RecentWorktree): boolean {
+    return isDetailSelected(this.wide, item.hostId, this.selectedHost, item.worktree.id, this.selectedWorktree);
+  }
+
   build() {
     Column() {
       Row() {
@@ -192,41 +211,57 @@ export struct HomePage {
         Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
       }
       if (this.hosts.length === 0) {
-        Column({ space: 12 }) {
-          Text('连接你的电脑').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-          Text('在电脑上打开 Orca 的移动端配对页面。').fontSize(13).fontColor($r('app.color.orca_muted'))
-            .textAlign(TextAlign.Center)
-          Button('扫码配对').height(48).backgroundColor($r('app.color.orca_primary'))
-            .fontColor($r('app.color.orca_on_primary')).onClick(() => this.onAdd(true))
-          Button('粘贴配对码', { type: ButtonType.Normal }).height(48).backgroundColor(Color.Transparent)
-            .fontColor($r('app.color.orca_accent')).onClick(() => this.onAdd(false))
-        }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(16)
+        Scroll() {
+          Column({ space: 12 }) {
+            Image($r('app.media.app_icon')).width(56).height(56).borderRadius(14).accessibilityLevel('no')
+            Text('连接你的电脑').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            Text('在电脑的 Orca 设置中打开移动端配对。扫码，或复制配对码后在这里粘贴。')
+              .fontSize(14).fontColor($r('app.color.orca_muted')).textAlign(TextAlign.Center)
+              .constraintSize({ maxWidth: 280 })
+            Button('扫码配对').constraintSize({ minHeight: 48 }).backgroundColor($r('app.color.orca_primary'))
+              .fontColor($r('app.color.orca_on_primary')).onClick(() => this.onAdd(true))
+              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+              .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+            Button('粘贴配对码', { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
+              .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).onClick(() => this.onAdd(false))
+              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+              .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+          }.width('100%').padding(24)
+        }.width('100%').layoutWeight(1).align(Alignment.Center)
       } else {
         Scroll() {
           Column() {
             ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
               HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!, service: this.service,
-                onOpen: this.onOpen })
+                onOpen: this.onOpen, onDiagnostics: this.onDiagnostics })
             }, (id: string) => id)
             if (this.recent.length > 0) {
               Text('最近活跃工作区').fontSize(13).fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.orca_muted')).padding({ left: 16, top: 24, bottom: 6 })
               ForEach(this.recent, (item: RecentWorktree) => {
-                Column({ space: 4 }) {
-                  Text(item.title)
-                    .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text() {
-                    Span(item.subtitle).fontColor($r('app.color.orca_list_secondary'))
-                    Span(item.hostSuffix).fontColor($r('app.color.orca_muted'))
-                  }.fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                }.height(64).width('100%').padding({ left: 16, right: 16 }).alignItems(HorizontalAlign.Start)
-                .justifyContent(FlexAlign.Center).focusable(true).onClick(() => {
-                  const host = this.hosts.find(host => host.profile.hostId === item.hostId);
-                  if (host?.state === ConnectionState.Connected) {
-                    this.onRecent(host.profile, item.worktree);
-                  }
-                })
+                Button({ type: ButtonType.Normal }) {
+                  Column({ space: 4 }) {
+                    Text(item.title).fontSize(15)
+                      .fontWeight(this.isSelected(item) ? FontWeight.Medium : FontWeight.Regular)
+                      .fontColor(this.isSelected(item) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
+                      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text() {
+                      Span(item.subtitle).fontColor($r('app.color.orca_list_secondary'))
+                      Span(item.hostSuffix).fontColor($r('app.color.orca_muted'))
+                    }.fontSize(13).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }.width('100%').alignItems(HorizontalAlign.Start)
+                }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .backgroundColor(this.isSelected(item) ? $r('app.color.orca_list_selected') : Color.Transparent)
+                  .accessibilityText(item.title + '，' + item.subtitle + item.hostSuffix +
+                    (this.isSelected(item) ? '，当前工作区' : ''))
+                  .onClick(() => {
+                    const host = this.hosts.find(host => host.profile.hostId === item.hostId);
+                    if (host?.state === ConnectionState.Connected) {
+                      this.onRecent(host.profile, item.worktree);
+                    }
+                  })
+                  .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                  .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
                 Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 16, right: 16 })
               }, (item: RecentWorktree) => item.key + JSON.stringify([item.title, item.subtitle, item.hostSuffix]))
             }

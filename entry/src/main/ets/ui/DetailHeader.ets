@@ -1,5 +1,5 @@
 import { ConnectionState } from '../session/HostSession';
-import { ActionIcon, connectionColor } from './Chrome';
+import { ActionIcon, connectionColor, actionFocus } from './Chrome';
 import { connectionLabel } from './models/Presentation';
 
 @Component
@@ -64,6 +64,8 @@ export struct DetailHeader {
           this.infoOpen = false;
           this.onRefresh();
         })
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
     }.width(272).padding(16).alignItems(HorizontalAlign.Start)
   }
 
@@ -78,6 +80,8 @@ export struct DetailHeader {
         }.layoutWeight(1).height(48).padding({ left: this.showBack ? 0 : 16, right: 8 })
           .backgroundColor(Color.Transparent).onClick(() => this.onSwitch())
           .accessibilityText(this.title + '，' + this.status + '，切换会话标签')
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       } else {
         Row() {
           this.titleContent()

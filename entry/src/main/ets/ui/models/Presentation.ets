@@ -81,7 +81,7 @@ export function friendlyError(error: Error, fallback: string): string {
     }
   }
   switch (error.message) {
-    case 'Invalid Orca pairing offer': return '配对码无效或已过期，请从电脑重新获取。';
+    case 'Invalid Orca pairing offer': return '配对码无效，请从电脑重新获取。';
     case 'Invalid direct WebSocket endpoint': return '配对码里的电脑地址无效，请重新获取配对码。';
     case 'Saved pairing credential is unavailable':
     case 'Missing credential asset': return '配对凭证不可用，请重新添加这台电脑。';

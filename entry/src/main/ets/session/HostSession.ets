@@ -5,6 +5,9 @@ import { LocalStorageError } from '../storage/HostStores';
 import { Transport, TransportPreference, TransportType } from '../transport/Transport';
 import { RelayDialCredential, RelayError, relayRetryDelay } from '../transport/relay/RelayProtocol';
 import { RelaySession } from './RelaySession';
+import {
+  ConnectionDiagnostics, DiagnosticChannel, DiagnosticCode, DiagnosticStage, diagnosticChannel
+} from './ConnectionDiagnostics';
 
 export enum ConnectionState {
   Idle = 'idle',
@@ -86,13 +89,36 @@ export class HostSession {
   private readonly makeTransport: TransportFactory;
   private readonly latch: FramingLatch;
   private readonly random: RandomSource;
+  private diagnostics: ConnectionDiagnostics;
+  private diagnosticRoute = DiagnosticChannel.Lan;
+  private attemptStarted = 0;
 
   constructor(target: SessionTarget, makeTransport: TransportFactory,
-    latch: FramingLatch, random: RandomSource) {
+    latch: FramingLatch, random: RandomSource, diagnostics: ConnectionDiagnostics = new ConnectionDiagnostics()) {
     this.target = target;
     this.makeTransport = makeTransport;
     this.latch = latch;
     this.random = random;
+    this.diagnostics = diagnostics;
+  }
+
+  adoptDiagnostics(log: ConnectionDiagnostics): void {
+    log.merge(this.diagnostics);
+    this.diagnostics = log;
+  }
+
+  private diagnostic(stage: DiagnosticStage, code: DiagnosticCode, since: number = this.attemptStarted): void {
+    if (!this.stopped) {
+      this.diagnostics.record(this.diagnosticRoute, stage, code, since);
+    }
+  }
+
+  private diagnosticError(error: Error): void {
+    const code = error instanceof LocalStorageError ? DiagnosticCode.Storage :
+      error instanceof HandshakeError ? DiagnosticCode.Authentication :
+        error instanceof RelayError && error.kind === 'invite_expired' ? DiagnosticCode.Expired :
+          this.diagnosticRoute === DiagnosticChannel.Relay ? DiagnosticCode.Relay : DiagnosticCode.Network;
+    this.diagnostic(DiagnosticStage.Error, code);
   }
 
   get state(): ConnectionState {
@@ -250,6 +276,7 @@ export class HostSession {
         throw new RpcError('disconnected', 'Connection closed during setup');
       }
       this.streams.forEach(stream => this.attach(connection, stream));
+      this.diagnostic(DiagnosticStage.Ready, DiagnosticCode.Connected);
       this.setState(ConnectionState.Connected);
       if (this.automatic && this.connection === connection) {
         this.armProbe(connection);
@@ -275,6 +302,8 @@ export class HostSession {
     const preference = this.target.preference ?? 'auto';
     this.retryingRelay = preference === 'relay';
     if (preference !== 'relay') {
+      this.diagnosticRoute = DiagnosticChannel.Lan;
+      this.attemptStarted = Date.now();
       try {
         let connection: RpcConnection;
         try {
@@ -292,6 +321,7 @@ export class HostSession {
         throw new RpcError('disconnected', 'LAN connection closed during setup');
       } catch (error) {
         this.closeAttempt();
+        this.diagnosticError(error as Error);
         if (this.stopped || !relay || preference === 'lan' || error instanceof LocalStorageError ||
           (error instanceof HandshakeError && (error.kind === 'auth' || error.kind === 'storage' ||
             error.kind === 'crypto'))) {
@@ -299,8 +329,12 @@ export class HostSession {
         }
       }
     }
+    this.diagnosticRoute = DiagnosticChannel.Relay;
     if (!relay) {
-      throw new RelayError('credential');
+      this.attemptStarted = Date.now();
+      const error = new RelayError('credential');
+      this.diagnosticError(error);
+      throw error;
     }
     this.retryingRelay = true;
     const retries = verify ? 2 : this.failures === 0 ? 1 : 0;
@@ -309,9 +343,11 @@ export class HostSession {
         return await this.openRelayPath(relay, announce, verify);
       } catch (error) {
         const problem = error as Error;
+        this.diagnosticError(problem);
         if (this.stopped || attempt >= retries || !this.canRetryRelaySetup(problem)) {
           throw problem;
         }
+        this.diagnostic(DiagnosticStage.Reconnect, DiagnosticCode.Scheduled, Date.now());
         await this.waitForRelayRetry(problem, attempt);
         if (this.stopped) {
           throw new RpcError('disconnected', 'RPC session is closed');
@@ -321,6 +357,8 @@ export class HostSession {
   }
 
   private async openRelayPath(relay: RelaySession, announce: boolean, verify?: VerifyPairing): Promise<RpcConnection> {
+    this.attemptStarted = Date.now();
+    this.diagnostic(DiagnosticStage.Route, DiagnosticCode.Started);
     const candidates = await relay.candidates(this.target.invite);
     let refusal: Error = new RelayError('credential');
     for (const candidate of candidates) {
@@ -410,12 +448,15 @@ export class HostSession {
     if (this.stopped) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
+    this.diagnosticRoute = diagnosticChannel(transport.type);
+    this.attemptStarted = Date.now();
+    this.diagnostic(DiagnosticStage.Dial, DiagnosticCode.Started);
     const connection: RpcConnection = new RpcConnection(transport, this.target.publicKeyB64, this.target.deviceToken,
       version, this.latch, this.random, (error: Error) => {
         if (this.connection === connection) {
           this.lost(error);
         }
-      });
+      }, () => this.diagnostic(DiagnosticStage.Handshake, DiagnosticCode.Started));
     this.connection = connection;
     await connection.open();
     if (this.connection === connection && connection.isOpen) {
@@ -436,6 +477,7 @@ export class HostSession {
     if (this.current !== ConnectionState.Connected) {
       return;
     }
+    this.diagnosticError(error);
     const tryOtherCredentials = error instanceof RelayError && error.kind === 'credential';
     if (this.automatic && (!this.isTerminal(error) || tryOtherCredentials)) {
       this.scheduleRetry(error);
@@ -464,6 +506,7 @@ export class HostSession {
       this.retryTimer = -1;
       this.runDial(true).catch(() => {});
     }, delay);
+    this.diagnostic(DiagnosticStage.Reconnect, DiagnosticCode.Scheduled, Date.now());
     this.setState(ConnectionState.Reconnecting, error);
   }
 

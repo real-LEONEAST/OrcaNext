@@ -6,6 +6,8 @@ import nacl from 'tweetnacl';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { ClientHandshake } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
+import { DiagnosticChannel, DiagnosticCode, DiagnosticPreference, DiagnosticStage, DiagnosticStatus } from
+  '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
 import { resolveRelayResume } from '../entry/src/main/ets/transport/relay/RelayDirector.ets';
@@ -300,6 +302,33 @@ test('LAN failure pairs through Relay with forwarded v2 hello, installs durably,
   assert.equal(await mock.credentials.get(slot), undefined);
   assert.equal(await mock.credentials.getRelay(slot), undefined);
   assert.equal(second.listHosts().some(host => host.hostId === paired.hostId), false);
+});
+
+test('live connection diagnostics capture LAN fallback through Relay and survive a manual reconnect', async t => {
+  const mock = await fixture(t, { endpoint: 'ws://192.0.2.18:6768/fixture?key=synthetic' });
+  const client = mock.client();
+  const host = await client.pair(mock.pairingCode, 'Q:\\fixture\\private.txt');
+  const log = client.diagnosticsFor(host.hostId);
+  assert.deepEqual(log.entries.map(event => [event.channel, event.stage]), [
+    [DiagnosticChannel.Lan, DiagnosticStage.Dial],
+    [DiagnosticChannel.Lan, DiagnosticStage.Error],
+    [DiagnosticChannel.Relay, DiagnosticStage.Route],
+    [DiagnosticChannel.Relay, DiagnosticStage.Dial],
+    [DiagnosticChannel.Relay, DiagnosticStage.Handshake],
+    [DiagnosticChannel.Relay, DiagnosticStage.Ready]
+  ]);
+  const stored = JSON.parse(await mock.credentials.getRelay(mock.row().credentialSlot));
+  await client.reconnectHost(host.hostId);
+  assert.equal(client.diagnosticsFor(host.hostId), log);
+  assert.ok(log.entries.some(event => event.stage === DiagnosticStage.Reconnect && event.code === DiagnosticCode.Manual));
+  assert.equal(log.entries.at(-1).stage, DiagnosticStage.Ready);
+  const report = log.report(DiagnosticStatus.Ready, DiagnosticPreference.Auto, DiagnosticChannel.Relay);
+  for (const marker of [mock.pairingCode, host.name, host.endpoint, '192.0.2.18', inviteToken, deviceToken,
+    stored.current.token, mock.publicKeyB64, directorUrl, relayHostId]) {
+    assert.ok(!report.includes(marker));
+  }
+  await client.removeHost(host.hostId);
+  assert.throws(() => client.diagnosticsFor(host.hostId), /Unknown paired host/);
 });
 
 test('LAN-first pairing installs Relay, manual preferences switch, and LAN loss triggers automatic fallback', async t => {

@@ -2,7 +2,7 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { SessionTab, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { ChatPane } from './ChatPane';
-import { Notice } from './Chrome';
+import { Notice, actionFocus } from './Chrome';
 import { DetailHeader } from './DetailHeader';
 import { ChatDraft, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
 import { worktreeTitle } from './models/RecentWorktrees';
@@ -238,7 +238,7 @@ export struct SessionDetailPage {
           .fontSize(21).fontColor([$r('app.color.orca_muted')])
         Column({ space: 3 }) {
           Text((tab.title || typeLabel(tab)) + (mode === 'terminal' && tab.sessionId ? ' · 终端' : ''))
-            .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+            .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
           Text([tabAgent(tab), tabState(tab), tab.isActive && tabState(tab) !== '桌面当前标签' ?
             '桌面当前标签' : ''].filter(part => part).join(' · '))
@@ -249,13 +249,17 @@ export struct SessionDetailPage {
           SymbolGlyph($r('sys.symbol.checkmark')).fontSize(20).fontColor([$r('app.color.orca_accent')])
         }
       }.width('100%')
-    }.width('100%').height(56).padding({ left: 12, right: 12 })
-    .backgroundColor(tab.id === this.selectedId && mode === this.mode ?
-      $r('app.color.orca_soft_accent') : Color.Transparent)
-    .onClick(() => {
-      this.select(tab, mode);
-      this.tabsOpen = false;
-    })
+    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .backgroundColor(tab.id === this.selectedId && mode === this.mode ?
+        $r('app.color.orca_soft_accent') : Color.Transparent)
+      .accessibilityText((tab.title || typeLabel(tab)) + (mode === 'terminal' ? '，终端' : '') +
+        '，' + tabState(tab) + (tab.id === this.selectedId && mode === this.mode ? '，当前标签' : ''))
+      .onClick(() => {
+        this.select(tab, mode);
+        this.tabsOpen = false;
+      })
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
   }
 
   @Builder

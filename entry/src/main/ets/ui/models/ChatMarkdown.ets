@@ -286,7 +286,7 @@ function sectionsFor(kind: string, fields: ChatContentFields, role: string): Cha
     return [{ kind: 'permission', title: '权限请求', summary: [name, '只读'].filter(part => part).join(' · '),
       detail: text || detailText(fields) }];
   }
-  return [{ kind: 'other', title: '消息详情', summary: kind || '未知类型', detail: text || detailText(fields) }];
+  return [{ kind: 'other', title: '消息详情', summary: '未知类型', detail: text || detailText(fields) }];
 }
 
 export function chatSections(body: ChatItemBody): ChatSection[] {

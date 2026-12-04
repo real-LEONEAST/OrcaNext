@@ -1,6 +1,8 @@
+import { actionFocus } from './Chrome';
 import { ChatModelChoice, ChatPermissionChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { ChatDraft } from './models/DetailState';
+import { canSendDraft } from './models/UiPolish';
 
 @Component
 struct AttachmentChip {
@@ -34,11 +36,15 @@ struct AttachmentChip {
           SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(16).fontColor([$r('app.color.orca_accent')])
         }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
           .accessibilityText('重试上传 ' + this.item.name).enabled(this.canRetry).onClick(() => this.onRetry(this.item))
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       }
       Button({ type: ButtonType.Normal }) {
         SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([$r('app.color.orca_muted')])
       }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText('撤销附件 ' + this.item.name).enabled(this.canRemove).onClick(() => this.onRemove(this.item.uri))
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
     }.height(40).padding({ left: 8, right: 3 }).borderRadius(9).backgroundColor($r('app.color.orca_raised'))
   }
 }
@@ -122,6 +128,8 @@ export struct ChatComposer {
           }.width(34).height(38).padding(0).backgroundColor(Color.Transparent)
             .accessibilityText(['会话设置', this.currentModelLabel(), this.permissionLabel, this.contextText]
               .filter(part => part).join('，')).bindMenu(this.sessionMenu)
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }
         if (this.canAttach || this.picking) {
           Button({ type: ButtonType.Normal }) {
@@ -129,10 +137,13 @@ export struct ChatComposer {
           }.width(36).height(38).padding(0).backgroundColor(Color.Transparent)
             .accessibilityText('添加附件').enabled(this.canAttach && !this.draft.busy && !this.picking)
             .bindMenu(this.attachmentMenu())
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }
         TextArea({ text: this.draft.text, placeholder: '输入消息' })
           .accessibilityText('对话消息').layoutWeight(1).constraintSize({ minHeight: 38, maxHeight: 114 })
-          .padding({ left: 8, right: 8, top: 8, bottom: 8 }).fontSize(15).lineHeight(20)
+          .padding({ left: 8, right: 8, top: 8, bottom: 8 }).fontSize(15).lineHeight('20fp')
+          .focusBox(actionFocus())
           .borderRadius(9).backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
           .placeholderColor($r('app.color.orca_weak'))
           .enabled(!this.draft.busy).onChange((value: string) => this.draft.text = value)
@@ -143,17 +154,26 @@ export struct ChatComposer {
           $r('app.color.orca_danger_surface') : Color.Transparent)
           .accessibilityText(this.dictating ? '结束录音' : '离线中文语音输入')
           .enabled(!this.draft.busy && !this.picking).onClick(() => this.onDictate())
-        Button({ type: ButtonType.Normal }) {
-          if (this.draft.sending) {
-            LoadingProgress().width(18).height(18).color($r('app.color.orca_on_primary'))
-          } else {
-            SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_on_primary')])
-          }
-        }.width(38).height(38).padding(0).borderRadius(10).backgroundColor($r('app.color.orca_primary'))
-          .accessibilityText(this.draft.sending ? '发送中' : '发送')
-          .enabled(this.canSend && !this.draft.busy && !this.dictating && !this.picking &&
-            (this.draft.text.trim().length > 0 || this.draft.attachments.length > 0))
-          .onClick(() => this.onSend())
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        if (canSendDraft(this.canSend, this.draft.busy || this.dictating || this.picking,
+          this.draft.text, this.draft.attachments.length)) {
+          Button({ type: ButtonType.Normal }) {
+            SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_ink')])
+          }.width(38).height(38).padding(0).borderRadius(10).backgroundColor($r('app.color.orca_primary'))
+            .accessibilityText('发送').onClick(() => this.onSend())
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        } else {
+          Stack() {
+            if (this.draft.sending) {
+              LoadingProgress().width(18).height(18).color($r('app.color.orca_send_disabled_ink'))
+            } else {
+              SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_disabled_ink')])
+            }
+          }.width(38).height(38).borderRadius(10).backgroundColor($r('app.color.orca_send_disabled'))
+            .accessibilityGroup(true).accessibilityText(this.draft.sending ? '发送中' : '发送不可用')
+        }
       }.width('100%').alignItems(VerticalAlign.Bottom)
     }
     .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)

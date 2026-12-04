@@ -189,6 +189,24 @@ DevEco Studio 的 `sdk/default/sdk-pkg.json` 标明 API 26 / `26.0.0.105`。项�
 | 视觉与列表性能 | 普通行使用通栏布局和 0.5 vp 分隔线。工作区、聊天、终端用 `LazyForEach`，按稳定标识增删改行。15 个系统符号逐项核对了本机 `sysResource.js` 和 OpenHarmony 5.0.1 符号表。 [API 13 系统符号表](https://github.com/openharmony/global_system_resources/blob/OpenHarmony-v5.0.1-Release/systemres/main/resources/base/element/symbol.json) |
 | 构建与真机验收 | Windows 单线程依赖安装和无签名 HAP 构建成功，55 项自动化测试通过。编译无高版本 API 告警，SDK 提示 2-in-1 不提供自定义系统栏色，应用已处理不支持的模式。电脑端窗框三键间距、跨断点草稿与原生返回、浅深色和键盘回弹、390×844 vp 首屏可见行数留待签装后的真机验收。 [官方窗口 API][hw-window] |
 
+## Round 2 落地
+
+工作区详情共用一行顶栏和原生标签选择面板。Agent、Bot 和终端沿用同一套详情入口，保留会话草稿、消息分页和跟随底部。聊天增加分文件变更、思考与工具卡、附件状态和 Markdown 排版。终端收紧工具区并保持快捷键和三档字号。Round 2 提交 `fb310ae` 的 66 项自动化测试作为 Round 3 的回归基线。
+
+## Round 3 实现与验收
+
+| 验收项 | 实现和证据 |
+| --- | --- |
+| 折叠卡 | 思考、工具调用、文件变更、附件和其他折叠卡统一使用原生右箭头与下箭头。资源名在本机 `sysResource.js` 和 OpenHarmony 5.0.1 符号表均存在。连续折叠卡的间距为 5 vp，普通消息间距仍为 16 vp。 [API 13 系统符号表](https://github.com/openharmony/global_system_resources/blob/OpenHarmony-v5.0.1-Release/systemres/main/resources/base/element/symbol.json) |
+| 发送按钮和行内代码 | 禁用发送箭头的对比度浅色 3.90∶1、深色 4.77∶1。可发送时白色箭头在浅、深底色分别为 5.55∶1 和 3.99∶1。行内代码前景在浅、深专用底块上分别为 8.21∶1 和 8.11∶1，在用户气泡和画布上也超过 4.5∶1。 |
+| 宽屏中列 | 首页最近工作区、工作区列表和 Bot 对话按右侧实际打开的电脑和条目同步高亮。浅色选中底为 `#EAF2FF`，深色为 `#232730`，标题对比度分别为 5.90∶1 和 7.17∶1。 |
+| 首次配对 | 首页保留扫码和粘贴两条入口。扫码取消可重扫，设备不支持扫码或权限不可用时可直接粘贴。粘贴与深链进入同一确认页，显示电脑主机和端口、官方中转能力和备注输入。无效码、过期邀请码、局域网不可达和中转错误有不同提示与恢复操作。 [ScanKit API 13](https://developer.huawei.com/consumer/en/doc/harmonyos-references-V13/scan-scanbarcode-api-V13/) |
+| 加载和交互 | 工作区、Bot 列表、Bot 对话和聊天首读使用静态骨架。原生按钮统一按压、悬停和键盘焦点样式，可操作入口使用中文读屏名称。消息行高随字号缩放，常用列表支持多行。应用自带的业务状态与操作文案使用中文。电脑、模型、文件名和会话内容按原文显示。 |
+| 连接诊断 | 在设置和电脑更多菜单中打开指定电脑的诊断，查看连接状态、通道、偏好及拨号、路由、握手、就绪、重连、错误事件。每台电脑在内存中最多保留 30 条，复制文本按时间倒序列出固定字段。日志接口只接收固定枚举和时间数值，报告省略电脑名称、真实地址、完整 URL、配对与中转凭证、密钥、绝对路径和对话正文。 |
+| 开发验证 | 74 项自动化测试通过，包含 LAN 失败后转中转、手动重连、诊断上限和脱敏、配对预览、两套色板和宽屏选中判定。单线程构建未签名 HAP 成功，高版本 API 兼容告警为 0。 |
+
+真机终验由协调者签装后执行，覆盖手机和平板浅深色，2-in-1 两栏和三栏，扫码取消与权限拒绝、深链和过期邀请、LAN/官方中转诊断复制、大字体与读屏、鼠标及键盘焦点，以及 Round 2 的四项截图复核。
+
 [up-commit]: https://github.com/stablyai/orca/commit/5750a0949f70cc6571123ff0de04af830b0e61a4
 [up-mobile]: https://github.com/stablyai/orca/tree/5750a0949f70cc6571123ff0de04af830b0e61a4/mobile
 [up-index]: https://github.com/stablyai/orca/blob/5750a0949f70cc6571123ff0de04af830b0e61a4/mobile/app/index.tsx

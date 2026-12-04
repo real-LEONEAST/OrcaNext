@@ -4,7 +4,8 @@ import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { BotConversationsPage, conversationTitle } from '../ui/BotConversationsPage';
 import { ChatPane } from '../ui/ChatPane';
-import { ActionIcon, Notice } from '../ui/Chrome';
+import { ActionIcon, Notice, actionFocus } from '../ui/Chrome';
+import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
 import { activeSection, BotListPosition, ChatDraft, DisclosureState, Drafts, PrimarySection, SessionSelection } from '../ui/models/DetailState';
@@ -103,6 +104,7 @@ struct Index {
   };
   @State private hostId: string = '';
   @State private selectedTree: string = '';
+  @State private detailHost: string = '';
   @State private filters: WorkspaceFilters = new WorkspaceFilters();
   @State private botId: string = '';
   @State private phoneTab: number = 0;
@@ -112,6 +114,8 @@ struct Index {
   @State private railExpanded: boolean = false;
   @State private preferredListWidth?: number = undefined;
   @State private sheetOpen: boolean = false;
+  @State private diagnosticsOpen: boolean = false;
+  @State private diagnosticHost: string = '';
   @State private pairing: boolean = false;
   @State private autoScan: boolean = false;
   @State private pairingSeed: string = '';
@@ -137,6 +141,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.diagnosticsOpen) {
+      this.diagnosticsOpen = false;
+      return true;
+    }
     if (this.sheetOpen) {
       if (!this.pairing) {
         this.sheetOpen = false;
@@ -176,7 +184,6 @@ struct Index {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
           this.filters = new WorkspaceFilters();
           this.botId = '';
-          this.selectedBotChat = '';
         }
       });
       this.receivePairing();
@@ -194,6 +201,13 @@ struct Index {
 
   private syncRoute(): void {
     this.topRoute = this.paths.getAllPathName().pop() ?? '';
+    const session = this.topRoute === 'session' ?
+      this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
+    const bot = this.topRoute === 'bot-chat' ?
+      this.paths.getParamByIndex(this.paths.size() - 1) as BotRoute : undefined;
+    this.detailHost = session?.hostId ?? bot?.hostId ?? '';
+    this.selectedTree = session?.tree.id ?? '';
+    this.selectedBotChat = bot?.chat.id ?? '';
   }
 
   private pageReturned(): void {
@@ -210,7 +224,6 @@ struct Index {
       this.hostId = host.hostId;
       this.filters = new WorkspaceFilters();
       this.botId = '';
-      this.selectedBotChat = '';
     }
     this.client!.selectHost(host.hostId);
     const state = this.client!.getHostSnapshot(host.hostId)?.state;
@@ -221,7 +234,6 @@ struct Index {
 
   private openHost(host: HostProfile): void {
     this.selectHost(host);
-    this.selectedTree = '';
     this.section = 'workspace';
     if (!this.compact()) {
       this.paths.clear(false);
@@ -236,7 +248,6 @@ struct Index {
     if (current?.hostId === this.hostId && current.tree.id === tree.id) {
       return;
     }
-    this.selectedTree = tree.id;
     this.openDetail('session', new SessionRoute(this.hostId, tree));
   }
 
@@ -254,7 +265,6 @@ struct Index {
     if (section === 'settings') {
       this.openDetail('settings');
     } else {
-      this.selectedTree = '';
       this.paths.clear(false);
       if (section === 'workspace') {
         this.paths.pushPath({ name: 'workspace' }, false);
@@ -272,6 +282,16 @@ struct Index {
     this.sheetOpen = true;
   }
 
+  private openDiagnostics(hostId: string): void {
+    this.diagnosticHost = hostId;
+    this.diagnosticsOpen = true;
+  }
+
+  @Builder
+  diagnosticsContent() {
+    ConnectionDiagnosticsSheet({ service: this.client, hostId: this.diagnosticHost })
+  }
+
   @Builder
   pairingContent() {
     if (this.client) {
@@ -287,6 +307,8 @@ struct Index {
   @Builder
   feed() {
     HomePage({ service: this.client, shown: this.shown, wide: !this.compact(),
+      selectedHost: this.detailHost, selectedWorktree: this.selectedTree,
+      onDiagnostics: (id: string) => this.openDiagnostics(id),
       onAdd: (scan: boolean) => this.beginPairing(scan),
       onSettings: () => this.openDetail('settings'), onOpen: (host: HostProfile) => this.openHost(host),
       onRecent: (host: HostProfile, tree: Worktree) => {
@@ -299,10 +321,9 @@ struct Index {
   @Builder
   bots(active: boolean) {
     BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(), botId: this.$botId,
-      selectedChat: this.selectedBotChat, scrollPosition: this.botScroll,
+      selectedChat: this.selectedBotChat, selectedHost: this.detailHost, scrollPosition: this.botScroll,
       onSwitchHost: (host: HostProfile) => this.selectHost(host),
       onOpen: (chat: BotConversation) => {
-        this.selectedBotChat = chat.id;
         this.openDetail('bot-chat', new BotRoute(this.hostId, chat));
       }
     })
@@ -311,15 +332,15 @@ struct Index {
   @Builder
   workspace(back: boolean) {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
-      showBack: back, selectedWorktree: this.selectedTree, onBack: () => { this.paths.pop(); },
+      showBack: back, selectedHost: this.detailHost, selectedWorktree: this.selectedTree,
+      onBack: () => { this.paths.pop(); },
       wide: !this.compact(),
       onSwitchHost: (host: HostProfile) => {
         if (this.hostId !== host.hostId) {
           this.selectHost(host);
-          this.selectedTree = '';
           if (!back) {
             this.paths.popToName('workspace', false);
-          this.syncRoute();
+            this.syncRoute();
           }
         }
       },
@@ -357,6 +378,8 @@ struct Index {
     .width('100%').height(this.railExpanded ? 48 : 54).padding(8).borderRadius(10).accessibilityText(title)
     .backgroundColor(this.isSectionActive(section) ? $r('app.color.orca_rail_selection') : Color.Transparent)
     .onClick(() => this.changeSection(section))
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
   }
 
   @Builder
@@ -365,6 +388,8 @@ struct Index {
       .padding(0).fontColor(this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted'))
       .backgroundColor(this.isSectionActive(section) ? $r('app.color.orca_rail_selection') : Color.Transparent)
       .onClick(() => this.changeSection(section))
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
   }
 
   private isSectionActive(section: PrimarySection): boolean {
@@ -404,7 +429,7 @@ struct Index {
       }
       Column() {
         if (activeSection(this.section, this.topRoute) === 'settings') {
-          SettingsPage({ service: this.client, wide: true })
+          SettingsPage({ service: this.client, wide: true, onDiagnostics: (id: string) => this.openDiagnostics(id) })
         } else if (activeSection(this.section, this.topRoute) === 'workspace') {
           this.workspace(false)
         } else if (activeSection(this.section, this.topRoute) === 'bot') {
@@ -438,19 +463,15 @@ struct Index {
       } else if (name === 'bot-chat') {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact(), disclosures: this.disclosures, onBack: () => { this.paths.pop(); } })
       } else if (name === 'settings' && this.compact()) {
-        SettingsPage({ service: this.client, onBack: () => { this.paths.pop(); } })
+        SettingsPage({ service: this.client, onBack: () => { this.paths.pop(); },
+          onDiagnostics: (id: string) => this.openDiagnostics(id) })
       } else if (this.compact()) {
         this.workspace(true)
       } else {
         DetailPlaceholder()
       }
     }.hideTitleBar(true).backgroundColor($r('app.color.orca_background'))
-    .onShown(() => {
-      if (name === 'workspace') {
-        this.selectedTree = '';
-      }
-      this.pageReturned();
-    })
+    .onShown(() => this.pageReturned())
   }
 
   build() {
@@ -495,6 +516,9 @@ struct Index {
       .width('100%').height('100%')
       .padding({ top: this.metrics.top, bottom: this.metrics.bottomSafeArea,
         left: this.metrics.left, right: this.metrics.right })
+      .bindSheet($$this.diagnosticsOpen, this.diagnosticsContent(), {
+        height: SheetSize.LARGE, showClose: true, backgroundColor: $r('app.color.orca_grouped')
+      })
     }
     .width('100%').height('100%')
     .bindSheet($$this.sheetOpen, this.pairingContent(), {

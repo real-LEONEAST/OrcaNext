@@ -2,10 +2,11 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { BotConversation, BotConversationList, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { ActionIcon, HostSwitcher, Notice, ReadNotice } from './Chrome';
+import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
 import { BotListPosition } from './models/DetailState';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { friendlyError } from './models/Presentation';
+import { isDetailSelected } from './models/UiPolish';
 
 export function conversationTitle(chat: BotConversation): string {
   return chat.title || (chat.home ? '主对话' : '未命名对话');
@@ -19,6 +20,7 @@ export struct BotConversationsPage {
   @Prop wide: boolean = false;
   @Link botId: string;
   @Prop selectedChat: string = '';
+  @Prop selectedHost: string = '';
   @Require scrollPosition: BotListPosition = new BotListPosition();
   onOpen: (chat: BotConversation) => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
@@ -148,6 +150,10 @@ export struct BotConversationsPage {
     }
   }
 
+  private isSelected(chat: BotConversation): boolean {
+    return isDetailSelected(this.wide, this.hostId, this.selectedHost, chat.id, this.selectedChat);
+  }
+
   build() {
     Column() {
       Row() {
@@ -174,8 +180,8 @@ export struct BotConversationsPage {
         if (!this.botsEnabled) {
           Notice({ title: '电脑上的 Bot 已关闭' })
         } else if (this.bots.length === 0) {
-          if (this.botStatus.phase === 'loading') {
-            Notice({ title: '正在读取 Bot…' })
+          if (this.botStatus.phase === 'loading' || this.botStatus.phase === 'slow') {
+            LoadingSkeleton({ label: '正在读取 Bot' })
           } else if (this.botStatus.phase === 'ready') {
             Notice({ title: '还没有 Bot' })
           }
@@ -186,21 +192,23 @@ export struct BotConversationsPage {
                 Button({ type: ButtonType.Normal }) {
                   Row({ space: 10 }) {
                     SymbolGlyph($r('sys.symbol.message')).fontSize(20).fontColor([$r('app.color.orca_muted')])
-                    Text(bot.name).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+                    Text(bot.name).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
                       .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                    SymbolGlyph(bot.id === this.botId ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
-                      .fontSize(20).fontColor([$r('app.color.orca_muted')])
+                    DisclosureArrow({ expanded: bot.id === this.botId })
                   }
-                }.width('100%').height(52).padding({ left: 16, right: 16 })
+                }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
                 .backgroundColor(bot.id === this.botId ? $r('app.color.orca_soft_accent') : Color.Transparent)
+                .accessibilityText(bot.name + (bot.id === this.botId ? '，正在显示对话' : '，查看对话'))
                 .onClick(() => this.selectBot(bot.id))
+                  .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                  .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
               }
               if (bot.id === this.botId) {
                 ListItem() {
                   Column() {
                     ReadNotice({ read: this.chatStatus, subject: 'Bot 对话', retry: () => this.loadChats(true) })
-                    if (this.chatStatus.phase === 'loading' && !this.chats.length) {
-                      Notice({ title: '正在读取对话…' })
+                    if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
+                      LoadingSkeleton({ label: '正在读取 Bot 对话', rows: [0, 1] })
                     } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
                       Notice({ title: '还没有对话' })
                     }
@@ -208,18 +216,27 @@ export struct BotConversationsPage {
                 }
                 ForEach(this.chats, (chat: BotConversation) => {
                   ListItem() {
-                    Row({ space: 8 }) {
-                      Text(conversationTitle(chat)).fontSize(15).fontColor($r('app.color.orca_ink'))
-                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                      if (chat.closed || chat.home) {
-                        Text(chat.closed ? '已关闭' : '主对话').fontSize(13).fontColor($r('app.color.orca_muted'))
-                      }
-                    }.height(52).width('100%').padding({ left: 44, right: 16 }).focusable(true)
-                    .backgroundColor(chat.id === this.selectedChat ? $r('app.color.orca_soft_accent') : Color.Transparent)
+                    Button({ type: ButtonType.Normal }) {
+                      Row({ space: 8 }) {
+                        Text(conversationTitle(chat)).fontSize(15)
+                          .fontWeight(this.isSelected(chat) ? FontWeight.Medium : FontWeight.Regular)
+                          .fontColor(this.isSelected(chat) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
+                          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                        if (chat.closed || (chat.home && chat.title)) {
+                          Text(chat.closed ? '已关闭' : '主对话').fontSize(13).fontColor($r('app.color.orca_muted'))
+                        }
+                      }.width('100%')
+                    }.constraintSize({ minHeight: 52 }).width('100%')
+                    .padding({ left: 44, right: 16, top: 8, bottom: 8 })
+                    .backgroundColor(this.isSelected(chat) ? $r('app.color.orca_list_selected') : Color.Transparent)
+                    .accessibilityText(conversationTitle(chat) + (chat.closed ? '，已关闭' : '') +
+                      (this.isSelected(chat) ? '，当前对话' : ''))
                     .onClick(() => {
                       this.scrollPosition.save(this.hostId, this.botId, this.listScroller.currentOffset().yOffset);
                       this.onOpen(chat);
                     })
+                      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
                   }
                 }, (chat: BotConversation) => JSON.stringify([chat.id, chat.title, chat.home, chat.closed]))
               }

@@ -1,11 +1,15 @@
 import { common } from '@kit.AbilityKit';
-import { url } from '@kit.ArkTS';
 import { RandomSource, SystemRandom } from '../crypto/Random';
 import { toHex } from '../protocol/Bytes';
-import { PairingOffer, PairingRelay, RelayRoute, parsePairingOffer } from '../protocol/PairingOffer';
+import {
+  PairingOffer, PairingRelay, RelayRoute, inspectPairingOffer, pairingAddress, parsePairingOffer
+} from '../protocol/PairingOffer';
 import { RpcConnection, RpcError, TransportFactory } from '../rpc/RpcConnection';
 import { RuntimeRpc, RuntimeStatus } from '../rpc/RuntimeRpc';
 import { ConnectionListener, ConnectionState, HostSession, SessionTarget } from '../session/HostSession';
+import {
+  ConnectionDiagnostics, DiagnosticCode, DiagnosticStage, diagnosticChannel
+} from '../session/ConnectionDiagnostics';
 import { RelaySession, initialRelayRecord } from '../session/RelaySession';
 import { AssetCredentialStore, PreferencesHostStore } from '../storage/HarmonyStores';
 import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost } from '../storage/HostStores';
@@ -65,6 +69,7 @@ export class OrcaClientService {
   private selectedId?: string;
   private selection = 0;
   private readonly connections = new Map<string, HostConnection>();
+  private readonly diagnostics = new Map<string, ConnectionDiagnostics>();
   private readonly operations = new Map<string, HostOperation>();
   private readonly pairingKeys = new Set<string>();
   private readonly retiring = new Map<string, Promise<void>>();
@@ -104,6 +109,33 @@ export class OrcaClientService {
 
   listHostSnapshots(): HostSnapshot[] {
     return this.hosts.list().map(host => this.snapshot(host.profile));
+  }
+
+  diagnosticsFor(hostId: string): ConnectionDiagnostics {
+    this.findHost(hostId);
+    let log = this.diagnostics.get(hostId);
+    if (!log) {
+      log = new ConnectionDiagnostics();
+      this.diagnostics.set(hostId, log);
+    }
+    return log;
+  }
+
+  async reconnectHost(hostId: string): Promise<void> {
+    const stored = this.findHost(hostId);
+    if (this.operations.has(hostId)) {
+      throw new Error('A host operation is in progress');
+    }
+    const current = this.connections.get(hostId);
+    if (current?.ready) {
+      await current.ready;
+      return;
+    }
+    const channel = current?.session?.activeTransport ?? stored.profile.transportPreference ?? 'lan';
+    this.diagnosticsFor(hostId).record(diagnosticChannel(channel), DiagnosticStage.Reconnect, DiagnosticCode.Manual,
+      Date.now());
+    this.release(hostId);
+    await this.ensureConnection(stored);
   }
 
   private snapshot(profile: HostProfile): HostSnapshot {
@@ -226,11 +258,17 @@ export class OrcaClientService {
   }
 
   async pair(input: string, name?: string): Promise<HostProfile> {
-    const offer = this.parsePairing(input);
+    const inspected = inspectPairingOffer(input);
+    if (inspected.expired) {
+      throw new RelayError('invite_expired');
+    }
+    const offer = inspected.offer;
     if (!offer) {
       throw new Error('Invalid Orca pairing offer');
     }
-    this.validateEndpoint(offer.endpoint);
+    if (!pairingAddress(offer.endpoint)) {
+      throw new Error('Invalid direct WebSocket endpoint');
+    }
     const previous = this.hosts.list().find(host => host.profile.publicKeyB64 === offer.publicKeyB64);
     const slot = toHex(this.random.bytes(16));
     const hostId = previous?.profile.hostId ?? toHex(this.random.bytes(16));
@@ -336,6 +374,7 @@ export class OrcaClientService {
         throw new LocalStorageError('Could not save the paired host');
       }
       committed = true;
+      session.adoptDiagnostics(this.diagnosticsFor(hostId));
       this.publish();
       this.checkOperation(operation);
       if (relay && session.state === ConnectionState.Connected) {
@@ -421,6 +460,7 @@ export class OrcaClientService {
         await this.removeCredentials(slot);
       }
       await this.hosts.remove(hostId);
+      this.diagnostics.delete(hostId);
       if (this.selectedId === hostId) {
         this.selectedId = undefined;
       }
@@ -518,6 +558,8 @@ export class OrcaClientService {
     this.connections.set(hostId, entry);
     entry.ready = this.connectStored(hostId, entry, settling).catch((error: Error) => {
       if (this.connections.get(hostId) === entry && !entry.session) {
+        const channel = diagnosticChannel(stored.profile.transportPreference ?? 'lan');
+        this.diagnosticsFor(hostId).record(channel, DiagnosticStage.Error, DiagnosticCode.Storage, Date.now());
         entry.state = ConnectionState.Failed;
         entry.lastError = error;
         this.publish();
@@ -544,7 +586,7 @@ export class OrcaClientService {
       endpoint: host.endpoint, publicKeyB64: host.publicKeyB64, deviceToken: token,
       relay: this.createRelay(host.hostId, stored.credentialSlot, host.relay), preference: host.transportPreference
     };
-    const session = new HostSession(target, this.makeTransport, this.hosts, this.random);
+    const session = new HostSession(target, this.makeTransport, this.hosts, this.random, this.diagnosticsFor(hostId));
     const started = session.start(true);
     const rpc = this.attach(hostId, entry, session);
     await started;
@@ -616,18 +658,5 @@ export class OrcaClientService {
         // Independent consumers still receive updates.
       }
     });
-  }
-
-  private validateEndpoint(endpoint: string): void {
-    try {
-      const address = url.URL.parseURL(endpoint);
-      if ((address.protocol === 'ws:' || address.protocol === 'wss:') && address.hostname.length > 0 &&
-        !address.username && !address.password && !address.hash) {
-        return;
-      }
-    } catch {
-      // Normalize platform URL errors so they never include pairing data.
-    }
-    throw new Error('Invalid direct WebSocket endpoint');
   }
 }

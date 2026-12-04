@@ -3,6 +3,8 @@ import { CopyTextButton, DiffText, MarkdownText } from './ChatMarkdown';
 import { DisclosureState } from './models/DetailState';
 import { DataRow } from './models/KeyedDataSource';
 import { ChatSection } from './models/ChatMarkdown';
+import { DisclosureArrow, actionFocus } from './Chrome';
+import { DISCLOSURE_GAP } from './models/UiPolish';
 
 @Component
 struct ChatDisclosure {
@@ -35,10 +37,12 @@ struct ChatDisclosure {
           Text(this.section.title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           Text(this.section.summary).fontSize(12).fontColor($r('app.color.orca_muted'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-          SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
-            .fontSize(15).fontColor([$r('app.color.orca_muted')])
+          DisclosureArrow({ expanded: this.expanded })
         }.width('100%')
-      }.width('100%').height(40).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
+      }.width('100%').constraintSize({ minHeight: 40 }).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .backgroundColor(Color.Transparent)
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         .accessibilityText(this.section.title + '，' + this.section.summary + (this.expanded ? '，收起' : '，展开'))
         .onClick(() => {
           this.expanded = !this.expanded;
@@ -53,7 +57,7 @@ struct ChatDisclosure {
           }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
         } else {
           Text(this.section.detail.trim() || '暂无更多详情')
-            .fontSize(13).lineHeight(20).fontColor($r('app.color.orca_muted'))
+            .fontSize(13).lineHeight('20fp').fontColor($r('app.color.orca_muted'))
             .fontFamily(this.section.kind === 'tool' ? 'monospace' : 'sans-serif')
             .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL).width('100%')
             .padding({ left: 12, right: 12, bottom: 12 })
@@ -67,6 +71,7 @@ struct ChatDisclosure {
 export interface TranscriptMessage {
   item: ChatItem;
   sections: ChatSection[];
+  gap: number;
 }
 
 @Component
@@ -82,7 +87,7 @@ export struct ChatMessage {
 
   build() {
     Row() {
-      Column({ space: 8 }) {
+      Column({ space: DISCLOSURE_GAP }) {
         ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
           if (this.row.value.sections[index].kind === 'markdown') {
             MarkdownText({ source: this.row.value.sections[index].detail })
@@ -101,6 +106,7 @@ export struct ChatMessage {
         .borderRadius(14)
         .backgroundColor(this.row.value.item.body.role === 'user' ? $r('app.color.orca_soft_accent') : Color.Transparent)
     }.width('100%').constraintSize({ maxWidth: 780 })
+      .margin({ top: this.row.value.gap })
       .justifyContent(this.row.value.item.body.role === 'user' ? FlexAlign.End : FlexAlign.Start)
   }
 }

@@ -1,7 +1,7 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { TerminalEvent, TerminalSendParams } from '../rpc/RuntimeRpc';
 import { SessionSubscription } from '../session/HostSession';
-import { Notice } from './Chrome';
+import { Notice, actionFocus } from './Chrome';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { FollowTail, isUserScroll } from './models/FollowTail';
 import { Drafts } from './models/DetailState';
@@ -197,9 +197,11 @@ export struct TerminalPane {
 
   @Builder
   shortcut(title: string, text: string) {
-    Button(title, { type: ButtonType.Normal }).height(34).fontSize(12).fontFamily('monospace')
+    Button(title, { type: ButtonType.Normal }).constraintSize({ minHeight: 34 }).fontSize(12).fontFamily('monospace')
       .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
-      .enabled(this.online && this.ready && !this.pending).onClick(() => this.send(text))
+      .accessibilityText('发送按键 ' + title).enabled(this.online && this.ready && !this.pending).onClick(() => this.send(text))
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
   }
 
   build() {
@@ -242,6 +244,8 @@ export struct TerminalPane {
               { value: '中', action: () => this.fontSize = 14 },
               { value: '大', action: () => this.fontSize = 17 }
             ])
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           this.shortcut('Ctrl+C', '\u0003')
           this.shortcut('Tab', '\t')
           this.shortcut('Esc', '\u001B')
@@ -252,11 +256,15 @@ export struct TerminalPane {
               this.bottom();
               this.renderOutput();
             })
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([this.follow ?
               $r('app.color.orca_console_muted') : $r('app.color.orca_console_text')])
           }.width(34).height(34).padding(0).backgroundColor(Color.Transparent)
             .accessibilityText('回到底部').onClick(() => this.bottom())
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }.padding({ left: 6, right: 6 })
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
         .backgroundColor($r('app.color.orca_console_bar'))
@@ -265,7 +273,8 @@ export struct TerminalPane {
       }
       Row({ space: 6 }) {
         TextInput({ text: this.draft, placeholder: '输入终端命令' })
-          .accessibilityText('终端命令').height(38).layoutWeight(1).borderRadius(8)
+          .accessibilityText('终端命令').constraintSize({ minHeight: 38 }).layoutWeight(1).borderRadius(8)
+          .focusBox(actionFocus())
           .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
           .placeholderColor($r('app.color.orca_weak')).fontFamily('monospace')
           .enterKeyType(EnterKeyType.Send)
@@ -275,6 +284,8 @@ export struct TerminalPane {
           .fontColor($r('app.color.orca_on_primary'))
           .enabled(this.online && this.ready && !this.pending && this.draft.trim().length > 0)
           .onClick(() => this.send())
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
       .backgroundColor($r('app.color.orca_background'))
