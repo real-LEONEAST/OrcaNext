@@ -10,7 +10,7 @@ import {
   AgentCatalog, AgentCreateFields, AgentCreateParams, AgentCreateReceipt, AgentCreateSupport, AgentMutationResult,
   CancelFields, CancelParams, ChatSubmissionState, ChatTurnScope, ChatWorkState, ContinueParams,
   ContinueResult, CurrentRequests, CurrentRequestsMarker, CurrentRequestsPiece, CurrentRequestsRead, CURRENT_REQUESTS,
-  isPendingPrompt, MutationEnvelope, PromptFields, PromptOptionResponse, PromptParams, PromptReceipt, QuestionAnswer, QuestionResponse,
+  isPendingPrompt, MutationEnvelope, MutationRefusal, PromptFields, PromptOptionResponse, PromptParams, PromptReceipt, QuestionAnswer, QuestionResponse,
   TurnState, WorktreeCreateParams
 } from './AgentControl';
 import { RpcError } from './RpcConnection';
