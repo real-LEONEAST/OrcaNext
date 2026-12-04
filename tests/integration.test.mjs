@@ -65,6 +65,7 @@ async function mock(t, options = {}) {
   const authenticating = [];
   const bySocket = new Map();
   const subscriptions = new Map();
+  const uploads = new Map();
   const endStreams = new Map();
   let nextTicket;
   let initialValid = true;
@@ -175,6 +176,44 @@ async function mock(t, options = {}) {
               sessionId: params.sessionId, items: [], fence: 12, epoch: 'fixture-journal',
               liveCursor: { epoch: 'fixture-journal', sequence: 7 }
             } });
+          case 'agentSession.options':
+            assert.equal(params.sessionId, 'fixture-chat');
+            return ok({
+              models: [{ id: 'fixture-model', label: 'Fixture model' }],
+              current: { model: 'fixture-model', permissionMode: 'ask' }, acceptsImages: true
+            });
+          case 'agentSession.setOption': {
+            assert.match(params.envelope.clientOperationId, /^\d{13}-[0-9a-f]{32}$/);
+            assert.equal(params.envelope.expectedRuntimeFence, 12);
+            const expected = JSON.stringify({
+              fields: { key: params.key, value: params.value }, method: request.method, sessionId: params.envelope.sessionId
+            });
+            assert.equal(params.envelope.payloadFingerprint, createHash('sha256').update(expected).digest('hex'));
+            return ok({ ok: true, value: { key: params.key, value: params.value }, fence: 12 });
+          }
+          case 'agentSessionAttachment.uploadStart': {
+            assert.equal(params.sessionId, 'fixture-chat');
+            const uploadId = 'upload-' + request.id;
+            uploads.set(uploadId, { ...params, received: 0 });
+            return ok({ uploadId });
+          }
+          case 'agentSessionAttachment.uploadAppend': {
+            const upload = uploads.get(params.uploadId);
+            assert.equal(params.offset, upload.received);
+            const chunk = Buffer.from(params.contentBase64, 'base64');
+            assert.ok(chunk.length <= 384 * 1024 && chunk.every(byte => byte === 0x61));
+            upload.received += chunk.length;
+            return ok({ receivedBytes: upload.received });
+          }
+          case 'agentSessionAttachment.uploadCommit': {
+            const upload = uploads.get(params.uploadId);
+            assert.equal(upload.received, upload.byteLength);
+            uploads.delete(params.uploadId);
+            return ok({ name: upload.name, byteLength: upload.byteLength, path: '/fixture/' + upload.name });
+          }
+          case 'agentSessionAttachment.uploadAbort':
+            assert.ok(uploads.delete(params.uploadId));
+            return ok({ ok: true });
           case 'agentSession.subscribe':
             assert.deepEqual(params.cursor, { epoch: 'fixture-journal', sequence: 7 });
             subscriptions.set('chat', request.id);
@@ -333,6 +372,36 @@ test('local Bots conversations open by session id without a workspace tab', asyn
   const history = await client.rpc.readChat({ sessionId: threads.chats[0].id, direction: 'tail' });
   assert.equal(history.page.sessionId, threads.chats[0].id);
   assert.ok(!desktop.requests.some(request => request.method.startsWith('session.tabs.')));
+});
+
+test('chat composer uses scoped options and uploads ordered attachment chunks before sending', async t => {
+  const desktop = await mock(t);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  await client.pair(desktop.url);
+  const sessionId = 'fixture-chat';
+  const catalog = await client.rpc.readChatOptions(sessionId);
+  assert.equal(catalog.acceptsImages, true);
+  assert.equal((await client.rpc.setChatOption(sessionId, 12, 'model', catalog.models[0].id)).ok, true);
+  assert.equal((await client.rpc.setChatOption(sessionId, 12, 'permissionMode', 'ask')).ok, true);
+
+  const image = await client.rpc.uploadChatAttachment(sessionId, 'fixture.png', 400000,
+    async length => new Uint8Array(length).fill(0x61), () => true);
+  const chunks = desktop.requests.filter(request => request.method === 'agentSessionAttachment.uploadAppend');
+  assert.deepEqual(chunks.map(request => request.params.offset), [0, 384 * 1024]);
+  const message = client.rpc.prepareChatMessage(sessionId, 12, '附件测试', [image.path], ['/fixture/setup notes.txt']);
+  assert.deepEqual(message.body.blocks, [
+    { text: '附件测试\n@"/fixture/setup notes.txt"', type: 'text' },
+    { path: '/fixture/fixture.png', type: 'image-ref' }
+  ]);
+  assert.equal((await client.rpc.sendChat(message)).ok, true);
+
+  await assert.rejects(client.rpc.uploadChatAttachment(sessionId, 'unreadable.txt', 15, async () => {
+    throw new Error('fixture read failure');
+  }, () => true), /fixture read failure/);
+  assert.equal(desktop.requests.at(-1).method, 'agentSessionAttachment.uploadAbort');
 });
 
 test('legacy 4001 fallback is allowed only before ready and token exchange errors preserve the ticket', async t => {

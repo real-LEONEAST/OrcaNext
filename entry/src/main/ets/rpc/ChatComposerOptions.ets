@@ -1,0 +1,129 @@
+export interface ChatModelChoice {
+  id: string;
+  label: string;
+  supportsAutoMode?: boolean;
+}
+
+export interface ChatOptionValues {
+  model?: string;
+  permissionMode?: string;
+}
+
+interface ChatContextWindow {
+  tokens: number;
+  capturedAt: number;
+}
+
+interface ChatContextTokenUsage {
+  inputTokens: number;
+  cacheCreationInputTokens?: number;
+  cacheReadInputTokens?: number;
+}
+
+interface ChatContextUsed {
+  kind: string;
+  capturedAt: number;
+  usedTokens?: number;
+  windowTokens?: number;
+  percentage?: number;
+  usage?: ChatContextTokenUsage;
+}
+
+export interface ChatContextUsage {
+  used?: ChatContextUsed;
+  window?: ChatContextWindow;
+}
+
+export interface ChatOptions {
+  models: ChatModelChoice[];
+  current: ChatOptionValues;
+  acceptsImages?: boolean;
+  contextUsage?: ChatContextSnapshot;
+}
+
+export interface ChatContextSnapshot {
+  current: ChatContextUsage;
+}
+
+export interface ChatPermissionChoice {
+  value: string;
+  label: string;
+}
+
+export function chatPermissionLabel(mode: string): string {
+  switch (mode) {
+    case 'ask': return '先询问';
+    case 'accept-edits': return '允许文件编辑';
+    case 'auto': return '自动审批';
+    case 'full-access': return '完全访问（不询问）';
+    case 'own': return '使用代理自身设置';
+    default: return '权限';
+  }
+}
+
+export function chatPermissions(agent: string, model?: ChatModelChoice, supportsOwn: boolean = false):
+  ChatPermissionChoice[] {
+  let modes: string[];
+  switch (agent) {
+    case 'claude':
+      modes = model?.supportsAutoMode === true ? ['ask', 'accept-edits', 'auto', 'full-access'] :
+        ['ask', 'accept-edits', 'full-access'];
+      break;
+    case 'antigravity':
+      modes = ['ask', 'accept-edits', 'full-access'];
+      break;
+    case 'codex':
+    case 'kimi':
+    case 'goose':
+    case 'droid':
+      modes = ['ask', 'auto', 'full-access'];
+      break;
+    case 'grok':
+    case 'opencode':
+    case 'opencode2':
+    case 'omp':
+    case 'copilot':
+    case 'cursor':
+    case 'kiro':
+      modes = ['ask', 'full-access'];
+      break;
+    default:
+      return [];
+  }
+  if (supportsOwn) {
+    modes.push('own');
+  }
+  return modes.map((value: string): ChatPermissionChoice => ({ value, label: chatPermissionLabel(value) }));
+}
+
+export function mergeChatContext(previous: ChatContextUsage | undefined, next: ChatContextUsage): ChatContextUsage {
+  const used = next.used && (!previous?.used || next.used.capturedAt >= previous.used.capturedAt)
+    ? next.used : previous?.used;
+  const window = next.window && (!previous?.window || next.window.capturedAt >= previous.window.capturedAt)
+    ? next.window : previous?.window;
+  return { used, window };
+}
+
+function tokenLabel(value: number): string {
+  return value >= 1000 ? (value / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : value.toString();
+}
+
+export function chatContextLabel(usage?: ChatContextUsage): string {
+  const used = usage?.used;
+  if (!used || used.kind === 'unknown') {
+    return '上下文暂无数据';
+  }
+  const count = used.kind === 'estimate' && used.usage
+    ? used.usage.inputTokens + (used.usage.cacheCreationInputTokens ?? 0) + (used.usage.cacheReadInputTokens ?? 0)
+    : used.usedTokens;
+  const limit = used.windowTokens ?? usage?.window?.tokens;
+  if (count === undefined || !Number.isFinite(count) || count < 0) {
+    return '上下文暂无数据';
+  }
+  const prefix = used.kind === 'estimate' ? '上下文约 ' : '上下文 ';
+  if (limit === undefined || !Number.isFinite(limit) || limit <= 0) {
+    return prefix + tokenLabel(count) + ' tokens';
+  }
+  const percent = used.percentage ?? Math.round(100 * count / limit);
+  return prefix + percent.toString() + '% · ' + tokenLabel(count) + '/' + tokenLabel(limit);
+}

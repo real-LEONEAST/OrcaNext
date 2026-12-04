@@ -1,14 +1,24 @@
+import { common } from '@kit.AbilityKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { ChatEvent, ChatItem, ChatSendParams, ChatTextBlock } from '../rpc/RuntimeRpc';
+import {
+  ChatContextUsage, ChatOptions, chatContextLabel, chatPermissionLabel, chatPermissions, mergeChatContext
+} from '../rpc/ChatComposerOptions';
 import { SessionSubscription } from '../session/HostSession';
+import { ChatDraftAttachment, pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
+import { ChatComposer } from './ChatComposer';
+import { ChatDictation } from './ChatDictation';
 import { ACCENT, DANGER, INK, MUTED, Notice, PANEL, SOFT_ACCENT } from './Chrome';
 import { ChatTimeline } from './models/ChatTimeline';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
+
+const MAX_DRAFT_ATTACHMENTS = 20;
 
 @Component
 export struct ChatPane {
   @Require service?: OrcaClientService = undefined;
   sessionId: string = '';
+  @Prop agent: string = '';
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop readOnly: boolean = false;
   @State private items: ChatItem[] = [];
@@ -21,7 +31,18 @@ export struct ChatPane {
   @State private problem: string = '';
   @State private sendProblem: string = '';
   @State private historyProblem: string = '';
+  @State private chatOptions?: ChatOptions = undefined;
+  @State private phoneAttachments: boolean = false;
+  @State private permissionModes: boolean = false;
+  @State private permissionOwn: boolean = false;
+  @State private contextText: string = '';
+  @State private changingOption: boolean = false;
+  @State private attachments: ChatDraftAttachment[] = [];
+  @State private picking: boolean = false;
+  @State private dictating: boolean = false;
   private readonly timeline = new ChatTimeline();
+  private readonly dictation = new ChatDictation();
+  private liveContext?: ChatContextUsage;
   private readonly scroller = new Scroller();
   private stream?: SessionSubscription;
   private generation = 0;
@@ -38,6 +59,7 @@ export struct ChatPane {
   aboutToDisappear(): void {
     this.visible = false;
     this.stopStream();
+    this.dictation.cancel();
     clearTimeout(this.scrollTimer);
   }
 
@@ -66,6 +88,7 @@ export struct ChatPane {
     this.canWrite = false;
     this.problem = '';
     this.historyProblem = '';
+    this.liveContext = undefined;
     try {
       const rpc = this.service!.rpc;
       const result = await rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: 50 });
@@ -75,6 +98,9 @@ export struct ChatPane {
       this.windowVersion++;
       this.timeline.reset(result.page, result.fence);
       this.renderTimeline(true);
+      if (!this.readOnly) {
+        this.loadChatOptions(generation).catch(() => {});
+      }
       this.stream = rpc.subscribeChat(this.sessionId, (event, error) => {
         if (generation === this.generation) {
           this.receive(event, error);
@@ -97,6 +123,9 @@ export struct ChatPane {
       this.canWrite = false;
       return;
     }
+    if (event?.contextUsage !== undefined) {
+      this.liveContext = event.contextUsage ?? undefined;
+    }
     if (event?.page) {
       this.windowVersion++;
       this.loadingOlder = false;
@@ -110,13 +139,144 @@ export struct ChatPane {
   }
 
   private renderTimeline(scroll: boolean): void {
-    this.items = this.timeline.ordered().filter(item => item.body.kind === 'message' &&
-      !!item.body.blocks?.some(block => typeof block.text === 'string' && block.text.length > 0));
+    const ordered = this.timeline.ordered();
+    this.items = ordered.filter(item => item.body.kind === 'message' &&
+      !!item.body.blocks?.some(block => block.type === 'image-ref' ||
+        (typeof block.text === 'string' && block.text.length > 0)));
+    this.updateContext(ordered);
     this.hasOlder = this.timeline.olderCursor !== undefined;
     this.canWrite = this.timeline.fence > 0;
     if (scroll && this.follow) {
       this.bottom();
     }
+  }
+
+  private updateContext(items: ChatItem[] = this.timeline.ordered()): void {
+    let usage = this.chatOptions?.contextUsage?.current;
+    for (const item of items) {
+      if (item.body.kind === 'status' && item.body.contextClear) {
+        usage = undefined;
+      }
+      const next = item.body.kind === 'turn' ? item.body.contextUsage : item.body.turnLifecycle?.contextUsage;
+      if (next) {
+        usage = mergeChatContext(usage, next);
+      }
+    }
+    if (this.liveContext) {
+      usage = mergeChatContext(usage, this.liveContext);
+    }
+    this.contextText = chatContextLabel(usage);
+  }
+
+  private async loadChatOptions(generation: number): Promise<void> {
+    const rpc = this.service!.rpc;
+    const replies = await Promise.all([
+      rpc.readChatOptions(this.sessionId).catch(() => undefined),
+      rpc.status().catch(() => undefined)
+    ]);
+    if (generation !== this.generation) {
+      return;
+    }
+    if (replies[0]) {
+      this.chatOptions = replies[0];
+    }
+    if (replies[1]) {
+      const capabilities = replies[1].capabilities ?? [];
+      this.phoneAttachments = capabilities.includes('agent-session.attachments.phone.v1');
+      this.permissionModes = capabilities.includes('agent-session.permission-modes.v1');
+      this.permissionOwn = capabilities.includes('agent-session.permission-own.v1');
+    }
+    this.updateContext();
+  }
+
+  private async setChatOption(key: string, value: string): Promise<void> {
+    if (!this.online || !this.canWrite || this.pending || this.changingOption) {
+      return;
+    }
+    const generation = this.generation;
+    const version = this.windowVersion;
+    this.changingOption = true;
+    this.sendProblem = '';
+    try {
+      const result = await this.service!.rpc.setChatOption(this.sessionId, this.timeline.fence, key, value);
+      if (generation !== this.generation) {
+        return;
+      }
+      if (version === this.windowVersion) {
+        this.timeline.trackFence(result.fence);
+      }
+      if (result.ok) {
+        await this.loadChatOptions(generation);
+      } else {
+        this.sendProblem = chatRefusalMessage(result.refusal?.code);
+        if (result.refusal?.code === 'agent_session_checkpoint_stale') {
+          await this.load();
+        }
+      }
+    } catch (error) {
+      if (this.visible) {
+        this.sendProblem = friendlyError(error as Error, '切换失败，请重试。');
+      }
+    } finally {
+      this.changingOption = false;
+    }
+  }
+
+  private async pickAttachments(images: boolean): Promise<void> {
+    if (!this.online || !this.phoneAttachments || this.pending || this.picking || this.dictating ||
+      (images && this.chatOptions?.acceptsImages === false)) {
+      return;
+    }
+    const limit = MAX_DRAFT_ATTACHMENTS - this.attachments.length;
+    if (limit <= 0) {
+      this.sendProblem = '最多可添加 20 个附件。';
+      return;
+    }
+    this.picking = true;
+    this.sendProblem = '';
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const picked = await pickChatAttachments(context, images, limit);
+      if (this.visible) {
+        const existing = new Set(this.attachments.map(item => item.uri));
+        picked.forEach(item => {
+          if (!existing.has(item.uri)) {
+            this.attachments = [...this.attachments, item];
+            existing.add(item.uri);
+          }
+        });
+      }
+    } catch {
+      if (this.visible) {
+        this.sendProblem = '无法打开附件选择器，请重试。';
+      }
+    } finally {
+      this.picking = false;
+    }
+  }
+
+  private toggleDictation(): void {
+    if (this.dictating) {
+      this.dictation.finish();
+      return;
+    }
+    this.dictating = true;
+    this.sendProblem = '';
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.dictation.start(context, (text: string) => {
+      if (this.visible) {
+        this.draft = this.draft.trimEnd() ? this.draft.trimEnd() + ' ' + text : text;
+      }
+    }, () => {
+      this.dictating = false;
+    }, (message: string) => {
+      if (this.visible) {
+        this.dictating = false;
+        this.sendProblem = message;
+      }
+    }).catch(() => {
+      this.dictating = false;
+    });
   }
 
   private async older(): Promise<void> {
@@ -162,16 +322,37 @@ export struct ChatPane {
   }
 
   private async send(): Promise<void> {
-    if (this.readOnly || !this.online || !this.canWrite || this.pending || !this.draft.trim()) {
+    if (this.readOnly || !this.online || !this.canWrite || this.pending || this.picking || this.dictating ||
+      this.changingOption || (!this.draft.trim() && this.attachments.length === 0)) {
       return;
     }
     const text = this.draft;
     const version = this.windowVersion;
     this.pending = true;
     this.sendProblem = '';
+    let submitted = false;
     try {
       const rpc = this.service!.rpc;
-      const message: ChatSendParams = rpc.prepareChatMessage(this.sessionId, this.timeline.fence, text);
+      const active = () => this.visible && this.online;
+      const images: string[] = [];
+      const files: string[] = [];
+      for (const item of this.attachments) {
+        if (!active()) {
+          return;
+        }
+        const stored = item.uploaded ?? await uploadPickedChatAttachment(rpc, this.sessionId, item, active);
+        item.uploaded = stored;
+        if (item.image) {
+          images.push(stored.path);
+        } else {
+          files.push(stored.path);
+        }
+      }
+      if (!active()) {
+        return;
+      }
+      const message: ChatSendParams = rpc.prepareChatMessage(this.sessionId, this.timeline.fence, text, images, files);
+      submitted = true;
       const result = await rpc.sendChat(message);
       if (!this.visible) {
         return;
@@ -181,6 +362,7 @@ export struct ChatPane {
       }
       if (result.ok) {
         this.draft = '';
+        this.attachments = [];
         this.bottom();
       } else {
         this.sendProblem = chatRefusalMessage(result.refusal?.code);
@@ -190,7 +372,8 @@ export struct ChatPane {
       }
     } catch (error) {
       if (this.visible) {
-        this.sendProblem = sendError(error as Error, '发送失败，内容已保留，请重试。');
+        this.sendProblem = submitted ? sendError(error as Error, '发送失败，内容已保留，请重试。') :
+          friendlyError(error as Error, '未能准备好消息或附件，草稿已保留。');
       }
     } finally {
       this.pending = false;
@@ -206,6 +389,8 @@ export struct ChatPane {
         ForEach(item.body.blocks ?? [], (block: ChatTextBlock) => {
           if (typeof block.text === 'string' && block.text.length > 0) {
             Text(block.text).fontSize(15).fontColor(INK).lineHeight(22).copyOption(CopyOptions.LocalDevice)
+          } else if (block.type === 'image-ref') {
+            Text('图片附件').fontSize(13).fontColor(MUTED)
           }
         }, (_block: ChatTextBlock, index?: number) => (index ?? 0).toString())
       }
@@ -257,15 +442,25 @@ export struct ChatPane {
         Text(this.sendProblem).fontSize(13).fontColor(DANGER).width('100%')
       }
       if (!this.readOnly) {
-        Row({ space: 8 }) {
-          TextArea({ text: this.draft, placeholder: '输入消息' })
-            .accessibilityText('对话消息').height(52).layoutWeight(1).backgroundColor(PANEL)
-            .enabled(!this.pending).onChange((value: string) => this.draft = value)
-          Button(this.pending ? '发送中' : '发送').height(46).backgroundColor(ACCENT)
-            .enabled(this.online && this.canWrite && !this.pending && this.draft.trim().length > 0)
-            .onClick(() => this.send())
-        }
-        .width('100%')
+        ChatComposer({
+          draft: this.$draft, attachments: this.attachments, models: this.chatOptions?.models ?? [],
+          modelId: this.chatOptions?.current?.model ?? '',
+          permissions: this.permissionModes && this.chatOptions?.current?.permissionMode
+            ? chatPermissions(this.agent, this.chatOptions?.models.find(model =>
+              model.id === this.chatOptions?.current?.model), this.permissionOwn) : [],
+          permissionLabel: chatPermissionLabel(this.chatOptions?.current?.permissionMode ?? ''),
+          contextText: this.contextText,
+          canAttach: this.online && this.phoneAttachments && !this.dictating,
+          canAttachImage: this.chatOptions?.acceptsImages !== false,
+          canConfigure: this.online && this.canWrite && !this.pending && !this.changingOption,
+          canSend: this.online && this.canWrite && !this.pending && !this.changingOption,
+          picking: this.picking, sending: this.pending, dictating: this.dictating,
+          onPick: (images: boolean) => this.pickAttachments(images),
+          onRemove: (uri: string) => this.attachments = this.attachments.filter(item => item.uri !== uri),
+          onModel: (id: string) => this.setChatOption('model', id),
+          onPermission: (value: string) => this.setChatOption('permissionMode', value),
+          onDictate: () => this.toggleDictation(), onSend: () => this.send()
+        })
       }
     }
     .width('100%').height('100%').alignItems(HorizontalAlign.Start)

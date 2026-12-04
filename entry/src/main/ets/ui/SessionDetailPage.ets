@@ -252,7 +252,10 @@ export struct SessionDetailPage {
           // Keeping each target keyed makes tab changes dispose the previous pane and its stream.
           ForEach(this.views, (view: SessionView) => {
             if (view.kind === 'chat') {
-              ChatPane({ service: this.service, sessionId: view.target, online: this.state === ConnectionState.Connected })
+              ChatPane({
+                service: this.service, sessionId: view.target, agent: this.selected ? tabAgent(this.selected) : '',
+                online: this.state === ConnectionState.Connected
+              })
             } else {
               TerminalPane({ service: this.service, terminal: view.target, online: this.state === ConnectionState.Connected })
             }
