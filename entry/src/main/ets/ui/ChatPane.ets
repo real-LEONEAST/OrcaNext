@@ -1423,12 +1423,20 @@ export struct ChatPane {
           this.tail.scrollStopped(this.scroller.isAtEnd());
           this.follow = this.tail.enabled;
         })
+        .bindSheet($$this.queueOpen, this.queueSheet(), {
+          title: { title: '待发队列' }, height: SheetSize.LARGE, showClose: true,
+          backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.closeQueueEdit()
+        })
         if (!this.follow) {
           ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: '回到底部', action: () => this.bottom() })
             .margin({ right: 8, bottom: 8 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
         }
       }
       .width('100%').layoutWeight(1)
+      .bindSheet($$this.promptOpen, this.promptSheet(), {
+        title: { title: '待处理请求' }, height: SheetSize.LARGE, showClose: true,
+        backgroundColor: $r('app.color.orca_background')
+      })
       if (this.sendProblem) {
         Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
           .constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 16 })
@@ -1494,20 +1502,13 @@ export struct ChatPane {
           onDictate: () => this.toggleDictation(), onSend: () => this.send(),
           onInput: (value: string) => this.composerChanged(value)
         })
+        .bindSheet($$this.optionOpen, this.optionSheet(), {
+          title: { title: this.optionKind === 'model' ? '选择模型' : '选择思考强度' },
+          height: SheetSize.MEDIUM, showClose: true
+        })
       }
     }
     .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor($r('app.color.orca_background'))
-    .bindSheet($$this.promptOpen, this.promptSheet(), {
-      title: { title: '待处理请求' }, height: SheetSize.LARGE, showClose: true,
-      backgroundColor: $r('app.color.orca_background')
-    })
-    .bindSheet($$this.queueOpen, this.queueSheet(), {
-      title: { title: '待发队列' }, height: SheetSize.LARGE, showClose: true,
-      backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.closeQueueEdit()
-    })
-    .bindSheet($$this.optionOpen, this.optionSheet(), {
-      title: { title: this.optionKind === 'model' ? '选择模型' : '选择思考强度' }, height: SheetSize.MEDIUM, showClose: true
-    })
     .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
       title: { title: '会话用量' }, height: SheetSize.LARGE, showClose: true
     })

@@ -488,6 +488,8 @@ export struct WorkspaceListPage {
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       }.height(52).width('100%')
+        .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.MEDIUM, showClose: true,
+          backgroundColor: $r('app.color.orca_panel') })
       if (this.wide) {
         Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
         HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
@@ -550,8 +552,6 @@ export struct WorkspaceListPage {
       })
     }
     .alignItems(HorizontalAlign.Start).width('100%').height('100%')
-    .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.MEDIUM, showClose: true,
-      backgroundColor: $r('app.color.orca_panel') })
     .bindSheet($$this.organizeOpen, this.organizeSheet(), { title: { title: '整理工作区' }, height: SheetSize.MEDIUM,
       showClose: true, backgroundColor: $r('app.color.orca_panel') })
   }

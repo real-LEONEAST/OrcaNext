@@ -507,9 +507,9 @@ export struct SessionDetailPage {
   }
 
   @Builder
-  terminalEditSheet() {
+  terminalEditSheet(close: boolean) {
     Column({ space: 12 }) {
-      if (this.closeTerminalOpen) {
+      if (close) {
         Text('关闭会结束这个终端及其中正在运行的程序。').fontColor($r('app.color.orca_ink'))
         Button('确认关闭终端').enabled(this.canLaunch() && !this.terminalBusy)
           .onClick(() => this.writeTerminal(true))
@@ -533,26 +533,32 @@ export struct SessionDetailPage {
 
   build() {
     Column() {
-      DetailHeader({
-        title: this.selected ? (this.selected.title || typeLabel(this.selected)) +
-          (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : worktreeTitle(this.worktree!),
-        state: this.state, status: this.selected ? tabState(this.selected) : connectionLabel(this.state),
-        tabState: this.selected?.chatStatus?.interrupted || this.selected?.agentStatus?.interrupted ? 'interrupted' :
-          this.selected?.chatStatus?.state ?? this.selected?.agentStatus?.state ?? this.selected?.status ?? '',
-        showBack: this.showBack, canSwitch: this.tabs.length > 0,
-        infoTitle: worktreeTitle(this.worktree!),
-        branch: this.worktree!.branch?.replace(/^refs\/heads\//, '') ?? '',
-        path: this.worktree!.path ?? '',
-        onBack: this.onBack, onSwitch: () => this.tabsOpen = true, onRefresh: () => this.refresh()
-      })
-      .bindSheet($$this.launchOpen, this.launchSheet(), {
-        title: { title: '新建 Agent 会话' }, height: SheetSize.MEDIUM, showClose: true,
-        backgroundColor: $r('app.color.orca_panel'),
-        onWillDismiss: (action: DismissSheetAction) => {
-          if (!this.launchDraft.busy) {
-            action.dismiss();
+      Column() {
+        DetailHeader({
+          title: this.selected ? (this.selected.title || typeLabel(this.selected)) +
+            (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : worktreeTitle(this.worktree!),
+          state: this.state, status: this.selected ? tabState(this.selected) : connectionLabel(this.state),
+          tabState: this.selected?.chatStatus?.interrupted || this.selected?.agentStatus?.interrupted ? 'interrupted' :
+            this.selected?.chatStatus?.state ?? this.selected?.agentStatus?.state ?? this.selected?.status ?? '',
+          showBack: this.showBack, canSwitch: this.tabs.length > 0,
+          infoTitle: worktreeTitle(this.worktree!),
+          branch: this.worktree!.branch?.replace(/^refs\/heads\//, '') ?? '',
+          path: this.worktree!.path ?? '',
+          onBack: this.onBack, onSwitch: () => this.tabsOpen = true, onRefresh: () => this.refresh()
+        })
+        .bindSheet($$this.launchOpen, this.launchSheet(), {
+          title: { title: '新建 Agent 会话' }, height: SheetSize.MEDIUM, showClose: true,
+          backgroundColor: $r('app.color.orca_panel'),
+          onWillDismiss: (action: DismissSheetAction) => {
+            if (!this.launchDraft.busy) {
+              action.dismiss();
+            }
           }
-        }
+        })
+      }.width('100%')
+      .bindSheet($$this.tabsOpen, this.tabSheet(), {
+        title: { title: '会话标签' }, height: SheetSize.MEDIUM, showClose: true,
+        backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.tabsClosed()
       })
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Reconnecting ? '正在恢复连接…' : '连接已断开',
@@ -575,8 +581,14 @@ export struct SessionDetailPage {
         Row({ space: 8 }) {
           Button('重命名终端', { type: ButtonType.Normal }).enabled(!this.terminalBusy)
             .onClick(() => this.editTerminal(false))
+            .bindSheet($$this.terminalEditOpen, this.terminalEditSheet(false), {
+              title: { title: '重命名终端' }, height: SheetSize.MEDIUM, showClose: true
+            })
           Button('关闭终端', { type: ButtonType.Normal }).enabled(!this.terminalBusy)
             .onClick(() => this.editTerminal(true))
+            .bindSheet($$this.closeTerminalOpen, this.terminalEditSheet(true), {
+              title: { title: '关闭终端' }, height: SheetSize.MEDIUM, showClose: true
+            })
         }.width('100%').justifyContent(FlexAlign.End).padding({ right: 8, top: 4, bottom: 4 })
       }
       if (this.views.length > 0) {
@@ -623,16 +635,6 @@ export struct SessionDetailPage {
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
     .backgroundColor($r('app.color.orca_background'))
-    .bindSheet($$this.tabsOpen, this.tabSheet(), {
-      title: { title: '会话标签' }, height: SheetSize.MEDIUM, showClose: true,
-      backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.tabsClosed()
-    })
-    .bindSheet($$this.terminalEditOpen, this.terminalEditSheet(), {
-      title: { title: '重命名终端' }, height: SheetSize.MEDIUM, showClose: true
-    })
-    .bindSheet($$this.closeTerminalOpen, this.terminalEditSheet(), {
-      title: { title: '关闭终端' }, height: SheetSize.MEDIUM, showClose: true
-    })
     .bindSheet($$this.toolsOpen, this.toolsSheet(), {
       title: { title: '工作区' }, height: SheetSize.LARGE, showClose: true,
       backgroundColor: $r('app.color.orca_background')
