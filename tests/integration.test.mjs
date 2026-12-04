@@ -80,6 +80,7 @@ async function mock(t, options = {}) {
           const hello = JSON.parse(raw);
           versions.push(hello.v ?? 1);
           if (hello.v === 2 && options.legacy) return socket.close(4001, 'unsupported hello');
+          if (options.handshakeTimeout) return socket.close(4002, 'E2EE handshake timeout');
           channel = desktopSession(hello, pair);
           socket.send(JSON.stringify(channel.ready));
           return;
@@ -90,6 +91,11 @@ async function mock(t, options = {}) {
           if (channel.ready.v === 2) {
             assert.equal(request.v, 2);
             assert.equal(request.transcriptHashB64, channel.authenticated.transcriptHashB64);
+          }
+          if (options.closeDuringAuth) return socket.close(4001, 'Unauthorized');
+          if (options.authError) {
+            send({ type: 'e2ee_error', error: { code: options.authError } });
+            return socket.close(4001, 'Unauthorized');
           }
           assert.ok(request.deviceToken === firstTicket && initialValid || request.deviceToken === nextTicket);
           socketToken = request.deviceToken;
@@ -125,8 +131,17 @@ async function mock(t, options = {}) {
             if (channel.sealBinary) socket.send(channel.sealBinary([0, 255, 42]));
             return ok({ repos: [{ id: 'fixture-repo', path: '/fixture/repo', displayName: 'Mock repo' }] });
           case 'worktree.list':
-            assert.equal(params.repo, 'id:fixture-repo');
-            return ok({ worktrees: [{ id: 'fixture-worktree' }], totalCount: 1, truncated: false });
+            assert.ok(params.repo === undefined || params.repo === 'id:fixture-repo');
+            if (options.failWorktrees) return fail('fixture_unavailable');
+            return ok({
+              worktrees: options.worktrees ?? [{ id: 'fixture-worktree' }],
+              totalCount: options.worktrees?.length ?? 1, truncated: false
+            });
+          case 'bots.list':
+            return ok({ botsEnabled: true, bots: [{ id: 'fixture-bot', name: 'Fixture bot' }] });
+          case 'bots.chats':
+            assert.equal(params.botId, 'fixture-bot');
+            return ok({ chats: [{ id: 'fixture-chat', title: 'Fixture bot chat', home: true }] });
           case 'session.tabs.list':
             assert.equal(params.worktree, worktree);
             return ok(tabs);
@@ -172,6 +187,7 @@ async function mock(t, options = {}) {
             assert.equal(params.subscriptionId, subscriptions.get('chat'));
             return ok({ unsubscribed: true });
           case 'agentSession.send': {
+            assert.match(params.envelope.clientOperationId, /^\d{13}-[0-9a-f]{32}$/);
             const sort = value => Array.isArray(value) ? value.map(sort)
               : value && typeof value === 'object'
                 ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sort(value[key])]))
@@ -182,7 +198,19 @@ async function mock(t, options = {}) {
             assert.equal(fingerprint, params.envelope.payloadFingerprint);
             assert.equal(params.envelope.expectedRuntimeFence, 12);
             if (params.body.blocks[0].text === 'pending') return socket.close(1012, 'restart');
-            return ok({ ok: true, value: { clientMessageId: 'mock-message' } });
+            ok({ ok: true, value: { clientMessageId: 'mock-message' } });
+            if (options.publishSentChat) {
+              send({
+                id: subscriptions.get('chat'), ok: true, streaming: true, result: {
+                  type: 'batch', fence: 12, batch: {
+                    cursor: { epoch: 'fixture-journal', sequence: 9 },
+                    items: [{ itemId: 'sent-message', sequence: 9, revision: 1, body: params.body }],
+                    removedItemIds: []
+                  }
+                }
+              });
+            }
+            return;
           }
           default:
             return fail('method_not_found');
@@ -264,6 +292,49 @@ test('actual loopback WebSocket pairs, exchanges the ticket, restores a stream a
     request.method === 'status.get' && request.params?.probe === true), 18000);
 });
 
+test('workspace catalog is available while refreshing and keeps its last snapshot after a failed read', async t => {
+  const options = {};
+  const desktop = await mock(t, options);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  await client.pair(desktop.url);
+  const repo = 'id:fixture-repo';
+  const firstRead = client.rpc.readWorkspaceCatalog(repo);
+  assert.equal(client.rpc.readWorkspaceCatalog(repo), firstRead);
+  const first = await firstRead;
+  assert.equal(client.rpc.cachedWorkspaceCatalog(repo), first);
+  assert.equal(client.rpc.cachedWorkspaceCatalog(), undefined);
+  assert.equal(desktop.requests.filter(request => request.method === 'worktree.list').length, 1);
+
+  options.worktrees = [{ id: 'fixture-new-worktree' }];
+  const refresh = client.rpc.readWorkspaceCatalog(repo);
+  assert.equal(client.rpc.cachedWorkspaceCatalog(repo), first);
+  const latest = await refresh;
+  assert.equal(latest.worktrees[0].id, 'fixture-new-worktree');
+  assert.equal(client.rpc.cachedWorkspaceCatalog(repo), latest);
+
+  options.failWorktrees = true;
+  await assert.rejects(client.rpc.readWorkspaceCatalog(repo), { code: 'fixture_unavailable' });
+  assert.equal(client.rpc.cachedWorkspaceCatalog(repo), latest);
+});
+
+test('local Bots conversations open by session id without a workspace tab', async t => {
+  const desktop = await mock(t);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  await client.pair(desktop.url);
+  const listing = await client.rpc.listBots();
+  assert.equal(listing.botsEnabled, true);
+  const threads = await client.rpc.listBotConversations(listing.bots[0].id);
+  const history = await client.rpc.readChat({ sessionId: threads.chats[0].id, direction: 'tail' });
+  assert.equal(history.page.sessionId, threads.chats[0].id);
+  assert.ok(!desktop.requests.some(request => request.method.startsWith('session.tabs.')));
+});
+
 test('legacy 4001 fallback is allowed only before ready and token exchange errors preserve the ticket', async t => {
   const desktop = await mock(t, { legacy: true, failExchange: true });
   const store = stores();
@@ -276,7 +347,7 @@ test('legacy 4001 fallback is allowed only before ready and token exchange error
   assert.deepEqual(Array.from(store.secrets.values()), [firstTicket]);
   client.disconnect();
   await store.profiles.latchV2(profile.publicKeyB64);
-  await assert.rejects(client.connect(profile.hostId), { kind: 'auth' });
+  await assert.rejects(client.connect(profile.hostId), { kind: 'downgrade' });
   assert.deepEqual(desktop.versions, [2, 1, 2]);
   assert.equal(client.state, 'failed');
 });
@@ -292,6 +363,65 @@ test('wrong authenticated transcript is rejected before persisting a profile or 
   assert.equal(store.secrets.size, 0);
   assert.equal(store.pins.size, 0);
   assert.equal(desktop.requests.length, 0);
+});
+
+test('only an encrypted credential rejection identifies a refused ticket', async t => {
+  for (const [options, kind] of [
+    [{ authError: 'unauthorized' }, 'auth'],
+    [{ authError: 'bad_auth' }, 'protocol'],
+    [{ authError: 'registry_unavailable' }, 'desktop_storage'],
+    [{ closeDuringAuth: true }, 'auth_unconfirmed']
+  ]) {
+    const desktop = await mock(t, options);
+    const store = stores();
+    const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+      endpoint => new LanWebSocketTransport(endpoint));
+    await assert.rejects(client.pair(desktop.url), { kind });
+    assert.deepEqual(desktop.versions, [2]);
+    assert.deepEqual(client.listHosts(), []);
+    assert.equal(store.secrets.size, 0);
+  }
+});
+
+test('failure to open a WebSocket is distinct from a desktop handshake timeout', async t => {
+  const desktop = await mock(t, { handshakeTimeout: true });
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  await assert.rejects(client.pair(desktop.url), { code: 'handshake_timeout' });
+
+  const inactive = new WebSocketServer({ host: 'localhost', port: 0 });
+  await once(inactive, 'listening');
+  const endpoint = 'ws://localhost:' + inactive.address().port;
+  await new Promise(resolve => inactive.close(resolve));
+  const code = Buffer.from(JSON.stringify({ ...desktop.offer, endpoint })).toString('base64url');
+  await assert.rejects(client.pair(code), { code: 'connect' });
+});
+
+test('local key generation and writes are reported separately and failed pairing leaves no profile', async t => {
+  const desktop = await mock(t);
+  const store = stores();
+  const connect = endpoint => new LanWebSocketTransport(endpoint);
+  const random = new SystemRandom();
+  const unavailableRandom = { bytes: size => {
+    if (size === 32) throw new Error('fixture secure random failure');
+    return random.bytes(size);
+  } };
+  const cryptoClient = new OrcaClientService(store.profiles, store.credentials, unavailableRandom, connect);
+  await assert.rejects(cryptoClient.pair(desktop.url), { kind: 'crypto' });
+  assert.deepEqual(desktop.versions, []);
+
+  const client = new OrcaClientService(store.profiles, store.credentials, random, connect);
+  const latchV2 = store.profiles.latchV2;
+  store.profiles.latchV2 = async () => { throw new Error('fixture disk write failure'); };
+  await assert.rejects(client.pair(desktop.url), { kind: 'storage' });
+  assert.equal(desktop.requests.length, 0);
+
+  store.profiles.latchV2 = latchV2;
+  store.profiles.put = async () => { throw new Error('fixture catalog write failure'); };
+  await assert.rejects(client.pair(desktop.url), { message: 'Could not save the paired host' });
+  assert.deepEqual(client.listHosts(), []);
+  assert.equal(store.secrets.size, 0);
 });
 
 test('foreground probes the active host and removal disconnects it and erases both stores', async t => {
@@ -343,7 +473,7 @@ test('removing an inactive host leaves the active session usable and a failed re
 });
 
 test('session detail RPCs resume at the chat cursor and explicitly release chat and terminal streams', async t => {
-  const desktop = await mock(t);
+  const desktop = await mock(t, { publishSentChat: true });
   const store = stores();
   const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
     endpoint => new LanWebSocketTransport(endpoint));
@@ -358,6 +488,9 @@ test('session detail RPCs resume at the chat cursor and explicitly release chat 
   await until(() => events.length === 3);
   assert.equal(events.find(event => event.type === 'batch').batch.cursor.sequence, 8);
   assert.equal(events.find(event => event.type === 'data').chunk, '\r\nfixture');
+  const draft = client.rpc.prepareChatMessage(sessionId, page.fence, '手机发出的测试消息');
+  assert.equal((await client.rpc.sendChat(draft)).ok, true);
+  await until(() => events.some(event => event.batch?.items[0]?.body.blocks[0].text === '手机发出的测试消息'));
   await client.rpc.readChat({ sessionId, direction: 'before', cursor: page.liveCursor });
   await client.rpc.sendTerminal({ terminal, text: 'fixture', enter: true });
   await client.rpc.sendTerminal({ terminal, interrupt: true });

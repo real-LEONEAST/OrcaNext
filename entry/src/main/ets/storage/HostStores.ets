@@ -1,6 +1,12 @@
 import { FramingLatch } from '../crypto/ClientHandshake';
 import { HostDescriptor, RelayRoute } from '../protocol/PairingOffer';
 
+export class LocalStorageError extends Error implements Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 export interface HostProfile {
   hostId: string;
   name: string;

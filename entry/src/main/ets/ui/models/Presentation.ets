@@ -1,6 +1,8 @@
 import { HandshakeError } from '../../crypto/ClientHandshake';
+import { RandomError } from '../../crypto/Random';
 import { RpcError } from '../../rpc/RpcConnection';
 import { ConnectionState } from '../../session/HostSession';
+import { LocalStorageError } from '../../storage/HostStores';
 
 export function connectionLabel(state: ConnectionState): string {
   switch (state) {
@@ -13,13 +15,34 @@ export function connectionLabel(state: ConnectionState): string {
 }
 
 export function friendlyError(error: Error, fallback: string): string {
+  if (error instanceof LocalStorageError) {
+    return '手机无法保存配对资料。请确认手机已解锁，然后重试。\n诊断码 S01';
+  }
+  if (error instanceof RandomError) {
+    return '手机加密功能出错。请重新打开应用后重试。\n诊断码 H04';
+  }
   if (error instanceof HandshakeError) {
-    return '电脑未能验证配对。请打开桌面 Orca，获取新的配对码后重试。';
+    switch (error.kind) {
+      case 'auth': return '电脑拒绝了配对凭证。请从桌面 Orca 获取新的配对码。\n诊断码 A01';
+      case 'auth_unconfirmed': return '电脑中断了配对验证。请用新配对码重试，仍失败时反馈诊断码。\n诊断码 A02';
+      case 'desktop_storage': return '电脑暂时无法读取配对记录。请重新打开桌面 Orca 后重试。\n诊断码 A03';
+      case 'desktop_key': return '配对码中的电脑密钥无效或已变更。请从目标电脑获取新的配对码。\n诊断码 H01';
+      case 'downgrade': return '电脑未能使用之前确认过的加密方式。请更新桌面 Orca 后重试。\n诊断码 H02';
+      case 'decrypt': return '加密数据校验失败。请确认连接的是生成配对码的电脑，并反馈诊断码。\n诊断码 H03';
+      case 'crypto': return '手机加密功能出错。请重新打开应用后重试。\n诊断码 H04';
+      case 'storage': return '手机无法保存加密设置。请确认手机已解锁，然后重试。\n诊断码 S02';
+      case 'protocol': return '电脑返回的配对信息无法识别。请检查桌面 Orca 版本，并反馈诊断码。\n诊断码 H05';
+      default: return fallback;
+    }
   }
   if (error instanceof RpcError) {
     switch (error.code) {
+      case 'connect': return '连不上电脑。请确认桌面 Orca 正在运行、手机和电脑在同一局域网，并检查防火墙。\n诊断码 N01';
+      case 'connect_timeout': return '连接电脑超时。请检查手机和电脑能否在局域网互通，以及电脑防火墙。\n诊断码 N02';
+      case 'handshake_timeout': return '已连上电脑，但配对验证超时。请重新打开桌面 Orca 后重试。\n诊断码 N03';
       case 'timeout': return '电脑响应超时。请检查局域网连接后重试。';
       case 'disconnected': return '连接已断开。请让手机和电脑接入互通的局域网。';
+      case 'protocol': return '电脑返回了无法识别的信息。请检查桌面 Orca 版本。\n诊断码 H05';
       case 'method_not_found':
       case 'unknown_method': return '桌面 Orca 暂不支持此操作，请更新后重试。';
       default: return fallback;
@@ -42,6 +65,22 @@ export function sendError(error: Error, fallback: string): string {
     return '未收到电脑的确认。请检查会话中的发送结果，再决定是否重试。';
   }
   return friendlyError(error, fallback);
+}
+
+export function chatRefusalMessage(code?: string): string {
+  switch (code) {
+    case 'agent_session_operation_invalid':
+    case 'agent_session_operation_expired':
+      return '电脑无法验证这次发送。请检查手机和电脑的系统时间，然后重试。\n诊断码 C01';
+    case 'agent_session_checkpoint_stale':
+      return '对话状态已变化，草稿已保留。对话刷新后可以重试。\n诊断码 C02';
+    case 'agent_session_ownership_unknown':
+      return '电脑暂时无法接收这个对话的消息。请在桌面 Orca 打开对应对话后重试。\n诊断码 C03';
+    case 'agent_session_operation_unknown':
+      return '电脑未能确认发送结果。请先在对话里查看是否已发送。\n诊断码 C04';
+    default:
+      return '电脑拒绝了这次发送。草稿已保留。\n诊断码 C05';
+  }
 }
 
 export function pathSummary(path: string): string {

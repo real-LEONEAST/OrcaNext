@@ -4,7 +4,8 @@ const encoder = util.TextEncoder.create('utf-8');
 const base64 = new util.Base64Helper();
 
 export function utf8(text: string): Uint8Array {
-  return encoder.encodeInto(text);
+  // HarmonyOS TextEncoder.encodeInto can return undefined for an empty string.
+  return text.length === 0 ? new Uint8Array(0) : encoder.encodeInto(text);
 }
 
 export function readUtf8(bytes: Uint8Array): string {

@@ -1,5 +1,5 @@
 import { OrcaClientService } from '../app/OrcaClientService';
-import { Repo, Worktree } from '../rpc/RuntimeRpc';
+import { Repo, WorkspaceCatalog, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { ACCENT, BACKGROUND, ConnectionBadge, DANGER, INK, MUTED, Notice, OUTLINE, PANEL,
   PageTitle, SOFT_ACCENT } from './Chrome';
@@ -13,12 +13,13 @@ export struct WorkspaceListPage {
   @Link repoId: string;
   onBack: () => void = () => {};
   onOpen: (worktree: Worktree) => void = () => {};
+  onBots: () => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
-  @State private desktopName: string = '';
   @State private repos: Repo[] = [];
   @State private worktrees: Worktree[] = [];
   @State private truncated: boolean = false;
-  @State private loading: boolean = false;
+  @State private refreshing: boolean = false;
+  @State private hasCatalog: boolean = false;
   @State private reconnecting: boolean = false;
   @State private problem: string = '';
   private stopObserving?: () => void;
@@ -36,7 +37,7 @@ export struct WorkspaceListPage {
         }
       } else {
         this.generation++;
-        this.loading = false;
+        this.refreshing = false;
         if (error && this.state === ConnectionState.Failed) {
           this.problem = friendlyError(error, '电脑连接失败，请确认桌面 Orca 正在运行后重连。');
         }
@@ -56,40 +57,47 @@ export struct WorkspaceListPage {
     }
     const generation = ++this.generation;
     const repoId = this.repoId;
-    this.loading = true;
+    const repo = repoId ? 'id:' + repoId : undefined;
+    this.refreshing = true;
     this.problem = '';
-    this.truncated = false;
     try {
       const rpc = this.service!.rpc;
-      const replies = await Promise.all([
-        rpc.status(), rpc.listRepos(), rpc.listWorktrees(repoId ? 'id:' + repoId : undefined)
-      ]);
+      const cached = rpc.cachedWorkspaceCatalog(repo);
+      if (cached) {
+        this.showCatalog(cached);
+      }
+      const catalog = await rpc.readWorkspaceCatalog(repo);
       if (generation !== this.generation) {
         return;
       }
-      this.desktopName = replies[0].machineName ?? '';
-      this.repos = replies[1].repos;
-      if (repoId && !this.repos.some(repo => repo.id === repoId)) {
+      if (repoId && !catalog.repos.some(item => item.id === repoId)) {
         this.selectRepo('');
         return;
       }
-      this.worktrees = replies[2].worktrees;
-      this.truncated = replies[2].truncated;
+      this.showCatalog(catalog);
     } catch (error) {
       if (generation === this.generation) {
         this.problem = friendlyError(error as Error, '读取项目失败，请稍后刷新。');
       }
     } finally {
       if (generation === this.generation) {
-        this.loading = false;
+        this.refreshing = false;
       }
     }
+  }
+
+  private showCatalog(catalog: WorkspaceCatalog): void {
+    this.repos = catalog.repos;
+    this.worktrees = catalog.worktrees;
+    this.truncated = catalog.truncated;
+    this.hasCatalog = true;
   }
 
   private selectRepo(repoId: string): void {
     if (this.repoId !== repoId) {
       this.repoId = repoId;
       this.worktrees = [];
+      this.hasCatalog = false;
       this.refresh();
     }
   }
@@ -153,7 +161,7 @@ export struct WorkspaceListPage {
       PageTitle({ title: '项目与工作区', onBack: () => this.onBack() })
       Column({ space: 12 }) {
         Row({ space: 10 }) {
-          Text(this.hostName || this.desktopName)
+          Text(this.hostName)
             .fontSize(17).fontWeight(FontWeight.Medium).fontColor(INK)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           ConnectionBadge({ state: this.state })
@@ -161,11 +169,14 @@ export struct WorkspaceListPage {
         .width('100%')
         Row({ space: 8 }) {
           Button('刷新').height(36).backgroundColor(BACKGROUND).fontColor(INK)
-            .enabled(this.state === ConnectionState.Connected && !this.loading)
+            .enabled(this.state === ConnectionState.Connected && !this.refreshing)
             .onClick(() => this.refresh())
           Button('重连').height(36).backgroundColor(SOFT_ACCENT).fontColor(ACCENT)
             .enabled(!this.reconnecting && this.state !== ConnectionState.Connecting)
             .onClick(() => this.reconnect())
+          Button('Bots').height(36).backgroundColor(SOFT_ACCENT).fontColor(ACCENT)
+            .enabled(this.state === ConnectionState.Connected)
+            .onClick(() => this.onBots())
         }
         .width('100%')
       }
@@ -174,7 +185,7 @@ export struct WorkspaceListPage {
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Reconnecting ? '正在重连' : '等待连接电脑',
           detail: this.problem || '连接后可以查看这台电脑的工作区。' })
-      } else if (this.problem) {
+      } else if (this.problem && !this.hasCatalog) {
         Notice({ title: '读取失败', detail: this.problem, action: '重试', onAction: () => this.refresh() })
       } else {
         Scroll() {
@@ -182,11 +193,14 @@ export struct WorkspaceListPage {
             this.repoChip('', '全部')
             ForEach(this.repos, (repo: Repo) => {
               this.repoChip(repo.id, repo.displayName)
-            }, (repo: Repo) => repo.id)
+            }, (repo: Repo) => JSON.stringify([repo.id, repo.displayName]))
           }
         }
         .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
-        if (this.loading) {
+        if (this.problem) {
+          Text(this.problem).fontSize(13).fontColor(DANGER)
+        }
+        if (this.refreshing && !this.hasCatalog) {
           Row({ space: 10 }) {
             LoadingProgress().width(22).height(22).color(ACCENT)
             Text('正在读取工作区…').fontSize(14).fontColor(MUTED)
@@ -200,7 +214,9 @@ export struct WorkspaceListPage {
           List({ space: 10 }) {
             ForEach(this.worktrees, (worktree: Worktree) => {
               ListItem() { this.workspaceCard(worktree) }
-            }, (worktree: Worktree) => worktree.id)
+            }, (worktree: Worktree) => JSON.stringify([
+              worktree.id, worktree.displayName, worktree.name, worktree.repoId, worktree.branch, worktree.path
+            ]))
           }
           .width('100%').layoutWeight(1).scrollBar(BarState.Off)
         }

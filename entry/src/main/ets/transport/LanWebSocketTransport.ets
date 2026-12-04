@@ -31,10 +31,16 @@ export class LanWebSocketTransport implements Transport {
           listener.onError?.(new Error(reason));
         }
       };
+      const abort = (reason: string): void => {
+        if (this.socket === socket) {
+          fail(1006, reason);
+          socket.close().catch(() => false);
+        }
+      };
       this.stop = () => fail(1000, 'Closed');
       socket.on('open', (error) => {
         if (error?.code) {
-          fail(1006, 'WebSocket open failed');
+          abort('WebSocket open failed');
         } else if (this.socket === socket) {
           this.opened = true;
           resolve();
@@ -42,22 +48,19 @@ export class LanWebSocketTransport implements Transport {
       });
       socket.on('message', (error, frame) => {
         if (error?.code) {
-          fail(1006, 'WebSocket receive failed');
-          socket.close().catch(() => false);
+          abort('WebSocket receive failed');
         } else if (this.socket === socket && this.opened) {
           listener.onFrame(frame);
         }
       });
       socket.on('close', (_error, result) => fail(result?.code ?? 1006, result?.reason ?? 'Closed'));
-      socket.on('error', () => {
-        fail(1006, 'WebSocket network error');
-        socket.close().catch(() => false);
-      });
-      socket.connect(this.endpoint).then((started: boolean) => {
+      socket.on('error', () => abort('WebSocket network error'));
+      // LAN endpoints are reachable directly and should not use the system HTTP proxy.
+      socket.connect(this.endpoint, { proxy: 'no-proxy' }).then((started: boolean) => {
         if (!started) {
-          fail(1006, 'WebSocket connection failed');
+          abort('WebSocket connection failed');
         }
-      }).catch(() => fail(1006, 'WebSocket connection failed'));
+      }).catch(() => abort('WebSocket connection failed'));
     });
   }
 

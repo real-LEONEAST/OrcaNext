@@ -96,7 +96,7 @@ export struct PairingSheet {
         this.onPaired(host);
       }
     } catch (error) {
-      this.problem = friendlyError(error as Error, '配对没有完成，请检查电脑和手机之间的局域网连接后重试。');
+      this.problem = friendlyError(error as Error, '配对没有完成。请重试，若仍失败可反馈此提示。');
     } finally {
       this.pairing = false;
     }

@@ -4,7 +4,7 @@ import { HandshakeError } from '../entry/src/main/ets/crypto/ClientHandshake.ets
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
-import { connectionLabel, friendlyError, pathSummary, sendError } from '../entry/src/main/ets/ui/models/Presentation.ets';
+import { chatRefusalMessage, connectionLabel, friendlyError, pathSummary, sendError } from '../entry/src/main/ets/ui/models/Presentation.ets';
 import { TerminalBuffer } from '../entry/src/main/ets/ui/models/TerminalBuffer.ets';
 
 const cursor = (sequence, epoch = 'fixture-epoch') => ({ epoch, sequence });
@@ -75,10 +75,25 @@ test('terminal caps retained rows and width, and updates carriage-return output 
 test('connection and send messages use Chinese and hide raw desktop errors', () => {
   assert.equal(connectionLabel(ConnectionState.Connected), '已连接');
   assert.equal(connectionLabel(ConnectionState.Reconnecting), '重连中');
-  assert.match(friendlyError(new HandshakeError('auth', 'fixture data'), '通用失败'), /新的配对码/);
+  for (const [error, code] of [
+    [new HandshakeError('auth', 'fixture data'), 'A01'],
+    [new HandshakeError('auth_unconfirmed', 'fixture data'), 'A02'],
+    [new HandshakeError('protocol', 'fixture data'), 'H05'],
+    [new HandshakeError('crypto', 'fixture data'), 'H04'],
+    [new HandshakeError('storage', 'fixture data'), 'S02'],
+    [new RpcError('connect', 'fixture data'), 'N01'],
+    [new RpcError('connect_timeout', 'fixture data'), 'N02'],
+    [new RpcError('handshake_timeout', 'fixture data'), 'N03']
+  ]) {
+    const message = friendlyError(error, '通用失败');
+    assert.ok(message.endsWith(`\n诊断码 ${code}`));
+    assert.ok(!message.includes('fixture data'));
+  }
   assert.match(friendlyError(new RpcError('timeout', 'fixture data'), '通用失败'), /响应超时/);
   assert.match(friendlyError(new Error('Saved pairing credential is unavailable'), '通用失败'), /重新添加/);
   assert.equal(friendlyError(new Error('fixture data'), '通用失败'), '通用失败');
   assert.match(sendError(new RpcError('disconnected', 'fixture data'), '发送失败'), /检查会话中的发送结果/);
+  assert.match(chatRefusalMessage('agent_session_checkpoint_stale'), /草稿已保留.*\n诊断码 C02/);
+  assert.match(chatRefusalMessage('agent_session_operation_unknown'), /查看是否已发送/);
   assert.equal(pathSummary('projects\\orca\\example'), '…/orca/example');
 });

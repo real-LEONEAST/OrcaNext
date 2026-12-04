@@ -1,6 +1,7 @@
 export const url = { URL: { parseURL: (text) => new URL(text) } };
 export const util = {
-  TextEncoder: { create: () => ({ encodeInto: text => new TextEncoder().encode(text) }) },
+  // HarmonyOS encodeInto returns undefined for an empty input.
+  TextEncoder: { create: () => ({ encodeInto: text => text === '' ? undefined : new TextEncoder().encode(text) }) },
   TextDecoder: { create: (encoding, options) => ({
     decodeToString: bytes => new TextDecoder(encoding, options).decode(bytes)
   }) },

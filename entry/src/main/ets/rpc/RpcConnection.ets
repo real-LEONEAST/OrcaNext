@@ -92,17 +92,30 @@ export class RpcConnection {
           resolve();
         }
       };
-      this.dialTimer = setTimeout(() => this.fail(new Error('E2EE handshake timed out')), 10000);
-      this.transport.connect({
-        onFrame: (frame: TransportFrame) => this.receive(frame),
-        onClose: (code: number, _reason: string) => this.socketClosed(code)
-      }).then(async () => {
-        if (this.phase === 'opening') {
-          this.phase = 'ready';
-          await this.transport.send(this.handshake.helloText());
-        }
-      }).catch(() => this.fail(new Error('WebSocket hello failed')));
+      this.dialTimer = setTimeout(() => this.openTimedOut(), 10000);
+      this.openTransport().catch((error: Error) => this.fail(error instanceof HandshakeError ? error :
+        new RpcError('connect', 'Could not open the WebSocket or send the hello')));
     });
+  }
+
+  private async openTransport(): Promise<void> {
+    await this.transport.connect({
+      onFrame: (frame: TransportFrame) => this.receive(frame),
+      onClose: (code: number, _reason: string) => this.socketClosed(code)
+    });
+    if (this.phase === 'opening') {
+      this.phase = 'ready';
+      await this.transport.send(this.handshake.helloText());
+    }
+  }
+
+  private openTimedOut(): void {
+    if (this.phase === 'confirming') {
+      this.fail(new HandshakeError('storage', 'Timed out saving the encryption version'));
+      return;
+    }
+    const code = this.phase === 'opening' ? 'connect_timeout' : 'handshake_timeout';
+    this.fail(new RpcError(code, 'Timed out opening the authenticated connection'));
   }
 
   call(method: string, params?: Object, timeout: number = 15000): Promise<Object | undefined> {
@@ -170,7 +183,7 @@ export class RpcConnection {
       if (this.phase === 'ready' && typeof frame === 'string') {
         const auth = this.handshake.acceptReady(frame, this.token);
         this.phase = 'auth';
-        this.transport.send(auth).catch(() => this.fail(new Error('E2EE authentication send failed')));
+        this.transport.send(auth).catch(() => this.fail(new RpcError('disconnected', 'Authentication send failed')));
       } else if (this.phase === 'auth' && typeof frame === 'string') {
         this.phase = 'confirming';
         this.handshake.authenticate(frame).then((channel: FrameCipher) => {
@@ -250,10 +263,22 @@ export class RpcConnection {
   }
 
   private socketClosed(code: number): void {
+    if (this.phase === 'closed') {
+      return;
+    }
     if (allowLegacyRetry(this.version, this.phase === 'ready', code, this.latch.version(this.key))) {
       this.fail(new HandshakeError('legacy_retry', 'Desktop declined the v2 hello'));
+    } else if (this.phase === 'opening') {
+      this.fail(new RpcError('connect', 'WebSocket closed before opening'));
+    } else if (code === 4001 && this.phase === 'ready') {
+      this.fail(new HandshakeError(this.version === 2 ? 'downgrade' : 'protocol', 'Desktop declined the E2EE hello'));
     } else if (code === 4001) {
-      this.fail(new HandshakeError('auth', 'Desktop refused the connection'));
+      // Orca uses this code for both failed decryption and credential rejection.
+      this.fail(new HandshakeError('auth_unconfirmed', 'Desktop ended authentication without a verified reply'));
+    } else if (code === 4002 && !this.isOpen) {
+      this.fail(new RpcError('handshake_timeout', 'Desktop timed out during the E2EE handshake'));
+    } else if (code === 4003) {
+      this.fail(new HandshakeError('decrypt', 'Desktop reported repeated decryption failures'));
     } else {
       this.fail(new RpcError('disconnected', 'WebSocket closed. In-flight delivery is unknown.'));
     }

@@ -39,6 +39,33 @@ export interface WorktreeList {
   truncated: boolean;
 }
 
+export interface WorkspaceCatalog {
+  repos: Repo[];
+  worktrees: Worktree[];
+  truncated: boolean;
+}
+
+export interface DesktopBot {
+  id: string;
+  name: string;
+}
+
+export interface DesktopBotList {
+  bots: DesktopBot[];
+  botsEnabled?: boolean;
+}
+
+export interface BotConversation {
+  id: string;
+  title: string | null;
+  home: boolean;
+  closed?: boolean;
+}
+
+export interface BotConversationList {
+  chats: BotConversation[];
+}
+
 interface TabAgentStatus {
   state: string;
   agentType?: string;
@@ -225,10 +252,14 @@ export interface ChatSendReceipt {
   submission?: Object;
 }
 
+export interface ChatSendRefusal {
+  code: string;
+}
+
 export interface ChatSendResult {
   ok: boolean;
   value?: ChatSendReceipt;
-  refusal?: Object;
+  refusal?: ChatSendRefusal;
   replayed?: boolean;
   fence?: number;
   cursor?: JournalCursor;
@@ -239,6 +270,7 @@ interface WorktreeListParams { repo?: string; limit?: number }
 interface WorktreeParams { worktree: string }
 interface TabUnsubscribe { worktree: string; subscriptionId: string }
 interface TerminalParams { terminal: string }
+interface BotParams { botId: string }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
 interface ChatParams { sessionId: string; cursor?: JournalCursor }
 interface ChatUnsubscribe { sessionId: string; subscriptionId: string }
@@ -246,6 +278,8 @@ interface ChatUnsubscribe { sessionId: string; subscriptionId: string }
 export class RuntimeRpc {
   private readonly session: HostSession;
   private readonly random: RandomSource;
+  private readonly catalogs = new Map<string, WorkspaceCatalog>();
+  private readonly catalogReads = new Map<string, Promise<WorkspaceCatalog>>();
 
   constructor(session: HostSession, random: RandomSource) {
     this.session = session;
@@ -264,6 +298,38 @@ export class RuntimeRpc {
   async listWorktrees(repo?: string, limit?: number): Promise<WorktreeList> {
     const params: WorktreeListParams = { repo, limit };
     return await this.session.call('worktree.list', params) as WorktreeList;
+  }
+
+  cachedWorkspaceCatalog(repo?: string): WorkspaceCatalog | undefined {
+    return this.catalogs.get(repo ?? '');
+  }
+
+  readWorkspaceCatalog(repo?: string): Promise<WorkspaceCatalog> {
+    const key = repo ?? '';
+    const pending = this.catalogReads.get(key);
+    if (pending) {
+      return pending;
+    }
+    const read = Promise.all([this.listRepos(), this.listWorktrees(repo)]).then(replies => {
+      const catalog: WorkspaceCatalog = {
+        repos: replies[0].repos, worktrees: replies[1].worktrees, truncated: replies[1].truncated
+      };
+      this.catalogs.set(key, catalog);
+      return catalog;
+    }).finally(() => {
+      this.catalogReads.delete(key);
+    });
+    this.catalogReads.set(key, read);
+    return read;
+  }
+
+  async listBots(): Promise<DesktopBotList> {
+    return await this.session.call('bots.list') as DesktopBotList;
+  }
+
+  async listBotConversations(botId: string): Promise<BotConversationList> {
+    const params: BotParams = { botId };
+    return await this.session.call('bots.chats', params) as BotConversationList;
   }
 
   async listTabs(worktree: string): Promise<SessionTabs> {
@@ -318,7 +384,9 @@ export class RuntimeRpc {
     const fingerprint: ChatFingerprint = { fields: { body }, method: 'agentSession.send', sessionId };
     return {
       envelope: {
-        sessionId, clientOperationId: toHex(this.random.bytes(16)), expectedRuntimeFence: fence,
+        // Orca uses the timestamp to bound how long a send can be retried.
+        sessionId, clientOperationId: Date.now().toString() + '-' + toHex(this.random.bytes(16)),
+        expectedRuntimeFence: fence,
         payloadFingerprint: toHex(sha256(utf8(JSON.stringify(fingerprint))))
       },
       body

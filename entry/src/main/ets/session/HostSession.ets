@@ -237,7 +237,8 @@ export class HostSession {
   }
 
   private isTerminal(error: Error): boolean {
-    return error instanceof HandshakeError && (error.kind === 'auth' || error.kind === 'downgrade');
+    return error instanceof HandshakeError &&
+      (error.kind === 'auth' || error.kind === 'auth_unconfirmed' || error.kind === 'downgrade');
   }
 
   private scheduleRetry(error?: Error): void {

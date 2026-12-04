@@ -1,7 +1,8 @@
 import { OrcaClientService } from '../app/OrcaClientService';
-import { Worktree } from '../rpc/RuntimeRpc';
+import { BotConversation, Worktree } from '../rpc/RuntimeRpc';
 import { HostProfile } from '../storage/HostStores';
 import { BACKGROUND, INK, Notice } from '../ui/Chrome';
+import { BotConversationsPage } from '../ui/BotConversationsPage';
 import { HomePage } from '../ui/HomePage';
 import { PairingSheet } from '../ui/PairingSheet';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
@@ -15,6 +16,8 @@ struct Index {
   @LocalStorageLink('pairingUri') @Watch('receivePairing') pairingUri: string = '';
   @State private host?: HostProfile = undefined;
   @State private worktree?: Worktree = undefined;
+  @State private showingBots: boolean = false;
+  @State private botChat?: BotConversation = undefined;
   @State private repoId: string = '';
   @State private sheetOpen: boolean = false;
   @State private pairing: boolean = false;
@@ -34,6 +37,14 @@ struct Index {
     }
     if (this.worktree) {
       this.worktree = undefined;
+      return true;
+    }
+    if (this.botChat) {
+      this.botChat = undefined;
+      return true;
+    }
+    if (this.showingBots) {
+      this.showingBots = false;
       return true;
     }
     if (this.host) {
@@ -61,6 +72,8 @@ struct Index {
   private openHost(host: HostProfile): void {
     this.worktree = undefined;
     this.repoId = '';
+    this.showingBots = false;
+    this.botChat = undefined;
     this.host = host;
   }
 
@@ -85,10 +98,16 @@ struct Index {
             service: this.client, hostId: this.host.hostId, worktree: this.worktree,
             onBack: () => this.worktree = undefined
           })
+        } else if (this.host && this.showingBots) {
+          BotConversationsPage({
+            service: this.client, hostId: this.host.hostId, openChat: this.$botChat,
+            onBack: () => this.showingBots = false
+          })
         } else if (this.host) {
           WorkspaceListPage({
             service: this.client, hostId: this.host.hostId, hostName: this.host.name, repoId: this.$repoId,
             onBack: () => this.host = undefined,
+            onBots: () => this.showingBots = true,
             onOpen: (worktree: Worktree) => this.worktree = worktree
           })
         } else {

@@ -3,13 +3,14 @@ import { ChatEvent, ChatItem, ChatSendParams, ChatTextBlock } from '../rpc/Runti
 import { SessionSubscription } from '../session/HostSession';
 import { ACCENT, DANGER, INK, MUTED, Notice, PANEL, SOFT_ACCENT } from './Chrome';
 import { ChatTimeline } from './models/ChatTimeline';
-import { friendlyError, sendError } from './models/Presentation';
+import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 
 @Component
 export struct ChatPane {
   @Require service?: OrcaClientService = undefined;
   sessionId: string = '';
   @Prop @Watch('syncConnection') online: boolean = false;
+  @Prop readOnly: boolean = false;
   @State private items: ChatItem[] = [];
   @State private draft: string = '';
   @State private pending: boolean = false;
@@ -161,7 +162,7 @@ export struct ChatPane {
   }
 
   private async send(): Promise<void> {
-    if (!this.online || !this.canWrite || this.pending || !this.draft.trim()) {
+    if (this.readOnly || !this.online || !this.canWrite || this.pending || !this.draft.trim()) {
       return;
     }
     const text = this.draft;
@@ -182,7 +183,10 @@ export struct ChatPane {
         this.draft = '';
         this.bottom();
       } else {
-        this.sendProblem = '电脑未接受这条消息，内容已保留。请刷新对话后重试。';
+        this.sendProblem = chatRefusalMessage(result.refusal?.code);
+        if (result.refusal?.code === 'agent_session_checkpoint_stale') {
+          await this.load();
+        }
       }
     } catch (error) {
       if (this.visible) {
@@ -252,15 +256,17 @@ export struct ChatPane {
       if (this.sendProblem) {
         Text(this.sendProblem).fontSize(13).fontColor(DANGER).width('100%')
       }
-      Row({ space: 8 }) {
-        TextArea({ text: this.draft, placeholder: '输入消息' })
-          .accessibilityText('对话消息').height(52).layoutWeight(1).backgroundColor(PANEL)
-          .enabled(!this.pending).onChange((value: string) => this.draft = value)
-        Button(this.pending ? '发送中' : '发送').height(46).backgroundColor(ACCENT)
-          .enabled(this.online && this.canWrite && !this.pending && this.draft.trim().length > 0)
-          .onClick(() => this.send())
+      if (!this.readOnly) {
+        Row({ space: 8 }) {
+          TextArea({ text: this.draft, placeholder: '输入消息' })
+            .accessibilityText('对话消息').height(52).layoutWeight(1).backgroundColor(PANEL)
+            .enabled(!this.pending).onChange((value: string) => this.draft = value)
+          Button(this.pending ? '发送中' : '发送').height(46).backgroundColor(ACCENT)
+            .enabled(this.online && this.canWrite && !this.pending && this.draft.trim().length > 0)
+            .onClick(() => this.send())
+        }
+        .width('100%')
       }
-      .width('100%')
     }
     .width('100%').height('100%').alignItems(HorizontalAlign.Start)
   }

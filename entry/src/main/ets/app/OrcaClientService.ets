@@ -1,6 +1,5 @@
 import { common } from '@kit.AbilityKit';
 import { url } from '@kit.ArkTS';
-import { decodeKey } from '../crypto/KeySchedule';
 import { RandomSource, SystemRandom } from '../crypto/Random';
 import { toHex } from '../protocol/Bytes';
 import { PairingOffer, PairingRelay, RelayRoute, parsePairingOffer } from '../protocol/PairingOffer';
@@ -8,7 +7,7 @@ import { RpcError, TransportFactory } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { ConnectionListener, ConnectionState, HostSession, SessionTarget } from '../session/HostSession';
 import { AssetCredentialStore, PreferencesHostStore } from '../storage/HarmonyStores';
-import { CredentialStore, HostProfile, HostStore } from '../storage/HostStores';
+import { CredentialStore, HostProfile, HostStore, LocalStorageError } from '../storage/HostStores';
 import { LanWebSocketTransport } from '../transport/LanWebSocketTransport';
 
 interface ExchangeParams { deviceToken: string }
@@ -94,7 +93,6 @@ export class OrcaClientService {
       throw new Error('Invalid Orca pairing offer');
     }
     this.validateEndpoint(offer.endpoint);
-    decodeKey(offer.publicKeyB64);
     const previous = this.hosts.list().find(host => host.profile.publicKeyB64 === offer.publicKeyB64);
     const session = this.createSession(offer.endpoint, offer.publicKeyB64, offer.deviceToken);
     const rpc = new RuntimeRpc(session, this.random);
@@ -112,7 +110,7 @@ export class OrcaClientService {
       await session.start(false);
       const status = await rpc.status();
       if (!status || typeof status.runtimeId !== 'string' || status.runtimeId.length === 0) {
-        throw new Error('Invalid desktop status response');
+        throw new RpcError('protocol', 'Invalid desktop status response');
       }
       let token = offer.deviceToken;
       const originalDeviceId = status.pairedDeviceId ?? offer.pairedDeviceId;
@@ -142,13 +140,17 @@ export class OrcaClientService {
       this.checkLifecycle(lifecycle);
       try {
         await this.credentials.put(slot, token);
-      } catch (error) {
+      } catch {
         if (token === offer.deviceToken) {
-          throw error as Error;
+          throw new LocalStorageError('Could not save the pairing credential');
         }
         token = offer.deviceToken;
         pairedDeviceId = originalDeviceId;
-        await this.credentials.put(slot, token);
+        try {
+          await this.credentials.put(slot, token);
+        } catch {
+          throw new LocalStorageError('Could not save the pairing credential');
+        }
       }
       stored = true;
       this.checkLifecycle(lifecycle);
@@ -160,7 +162,11 @@ export class OrcaClientService {
         hostDescriptor: status.hostDescriptor ?? offer.hostDescriptor,
         relay: relayRoute(offer.relay)
       };
-      await this.hosts.put({ profile: host, credentialSlot: slot });
+      try {
+        await this.hosts.put({ profile: host, credentialSlot: slot });
+      } catch {
+        throw new LocalStorageError('Could not save the paired host');
+      }
       committed = true;
       if (previous) {
         await this.credentials.remove(previous.credentialSlot).catch(() => {});

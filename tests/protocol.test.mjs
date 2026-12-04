@@ -5,6 +5,7 @@ import nacl from 'tweetnacl';
 import { FrameCipher, LegacyCipher, V2Cipher, FRAME_TEXT, FRAME_BINARY } from '../entry/src/main/ets/crypto/FrameCipher.ets';
 import { ClientHandshake, allowLegacyRetry } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { encodeTranscript, deriveKeys } from '../entry/src/main/ets/crypto/KeySchedule.ets';
+import { utf8 } from '../entry/src/main/ets/protocol/Bytes.ets';
 import { parsePairingUri } from '../entry/src/main/ets/protocol/PairingUri.ets';
 import { parsePairingOffer } from '../entry/src/main/ets/protocol/PairingOffer.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
@@ -60,6 +61,10 @@ test('pairing accepts URI, old fragment and bare UTF-8 offer and preserves valid
   assert.equal(parsePairingUri('orca://pair?code=%'), null);
   assert.equal(parsePairingUri('orca://pair/unexpected?code=' + value), null);
   assert.equal(parsePairingUri('A'.repeat(131073)), null);
+});
+
+test('encodes an empty text field as zero bytes on HarmonyOS', () => {
+  assert.deepEqual(utf8(''), new Uint8Array(0));
 });
 
 test('matches fixed upstream transcript, HKDF and four directional XSalsa20 frames byte for byte', () => {

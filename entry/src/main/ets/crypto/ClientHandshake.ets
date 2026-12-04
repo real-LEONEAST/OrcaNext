@@ -58,14 +58,20 @@ export class ClientHandshake {
     this.latch = latch;
     this.random = random;
     this.checkLegacy();
-    const secret = random.bytes(32);
+    let peer: Uint8Array;
     try {
-      const peer = decodeKey(pinnedKey);
+      peer = decodeKey(pinnedKey);
+    } catch {
+      throw new HandshakeError('desktop_key', 'Invalid desktop public key');
+    }
+    let secret: Uint8Array | undefined;
+    try {
+      secret = random.bytes(32);
       const rawShared = nacl.scalarMult(secret, peer);
       const degenerate = equalBytes(rawShared, new Uint8Array(32));
       rawShared.fill(0);
       if (degenerate) {
-        throw new HandshakeError('protocol', 'Invalid desktop Curve25519 key');
+        throw new HandshakeError('desktop_key', 'Invalid desktop Curve25519 key');
       }
       const publicKeyB64 = toBase64(nacl.scalarMult.base(secret));
       if (version === 2) {
@@ -81,8 +87,10 @@ export class ClientHandshake {
         this.hello = hello;
       }
       this.sharedKey = nacl.box.before(peer, secret);
+    } catch (error) {
+      throw error instanceof HandshakeError ? error : new HandshakeError('crypto', 'Could not initialize client encryption');
     } finally {
-      secret.fill(0);
+      secret?.fill(0);
     }
   }
 
@@ -92,7 +100,12 @@ export class ClientHandshake {
   }
 
   acceptReady(text: string, token: string): string {
-    const ready = JSON.parse(text) as V2Ready;
+    let ready: V2Ready;
+    try {
+      ready = JSON.parse(text) as V2Ready;
+    } catch {
+      throw new HandshakeError('protocol', 'Invalid E2EE ready JSON');
+    }
     if (!ready || ready.type !== 'e2ee_ready') {
       throw new HandshakeError('protocol', 'Expected E2EE ready');
     }
@@ -100,6 +113,9 @@ export class ClientHandshake {
       const hello = this.hello as V2Hello;
       if (ready.v === undefined) {
         throw new HandshakeError('downgrade', 'Unexpected legacy E2EE ready');
+      }
+      if (typeof ready.desktopPublicKeyB64 === 'string' && ready.desktopPublicKeyB64 !== this.pinnedKey) {
+        throw new HandshakeError('desktop_key', 'Desktop public key differs from the pairing offer');
       }
       if (Object.keys(ready).length !== 7 || ready.v !== 2 || ready.desktopPublicKeyB64 !== this.pinnedKey ||
         ready.clientNonceB64 !== hello.clientNonceB64 || !ready.selection || Object.keys(ready.selection).length !== 2 ||
@@ -109,10 +125,19 @@ export class ClientHandshake {
         !this.matchesContext(ready.context)) {
         throw new HandshakeError('protocol', 'Invalid E2EE v2 ready');
       }
-      const keys = deriveKeys(this.sharedKey, hello, ready);
-      this.digest = toBase64(keys.transcriptHash);
-      this.channel = new V2Cipher(keys);
-      this.sharedKey.fill(0);
+      try {
+        decodeKey(ready.desktopNonceB64);
+      } catch {
+        throw new HandshakeError('protocol', 'Invalid desktop nonce');
+      }
+      try {
+        const keys = deriveKeys(this.sharedKey, hello, ready);
+        this.channel = new V2Cipher(keys);
+        this.digest = toBase64(keys.transcriptHash);
+        this.sharedKey.fill(0);
+      } catch {
+        throw new HandshakeError('crypto', 'Could not derive client encryption keys');
+      }
     } else {
       this.checkLegacy();
       if (ready.v !== undefined || Object.keys(ready).length !== 1) {
@@ -124,7 +149,11 @@ export class ClientHandshake {
       type: 'e2ee_auth', deviceToken: token,
       v: this.version === 2 ? 2 : undefined, transcriptHashB64: this.digest
     };
-    return this.channel.sealText(JSON.stringify(auth));
+    try {
+      return this.channel.sealText(JSON.stringify(auth));
+    } catch {
+      throw new HandshakeError('crypto', 'Could not encrypt the authentication request');
+    }
   }
 
   async authenticate(text: string): Promise<FrameCipher> {
@@ -133,15 +162,35 @@ export class ClientHandshake {
     if (!channel) {
       throw new HandshakeError('protocol', 'E2EE channel is missing');
     }
-    const reply = JSON.parse(channel.openText(text)) as AuthMessage;
+    let reply: AuthMessage;
+    try {
+      reply = JSON.parse(channel.openText(text)) as AuthMessage;
+    } catch {
+      throw new HandshakeError('decrypt', 'Could not read the encrypted authentication reply');
+    }
+    if (reply?.type === 'e2ee_error') {
+      switch (reply.error?.code) {
+        case 'unauthorized':
+        case 'device_revoked':
+          throw new HandshakeError('auth', 'Desktop rejected the pairing credential');
+        case 'registry_unavailable':
+          throw new HandshakeError('desktop_storage', 'Desktop device registry is unavailable');
+        default:
+          throw new HandshakeError('protocol', 'Desktop rejected the authentication message');
+      }
+    }
     if (!reply || reply.type !== 'e2ee_authenticated') {
-      throw new HandshakeError('auth', 'Desktop refused authentication');
+      throw new HandshakeError('protocol', 'Unexpected authentication reply');
     }
     if (this.version === 2) {
       if (reply.v !== 2 || reply.transcriptHashB64 !== this.digest || Object.keys(reply).length !== 3) {
         throw new HandshakeError('protocol', 'E2EE transcript confirmation mismatch');
       }
-      await this.latch.latchV2(this.pinnedKey);
+      try {
+        await this.latch.latchV2(this.pinnedKey);
+      } catch {
+        throw new HandshakeError('storage', 'Could not save the negotiated encryption version');
+      }
     }
     this.channel = undefined;
     return channel;
