@@ -483,7 +483,7 @@ struct Index {
   desktopTitle() {
     Row() {
       Row() {
-        Image($r('app.media.app_icon')).width(20).height(20).objectFit(ImageFit.Contain).accessibilityLevel('no')
+        Image($r('app.media.desktop_title_icon')).width(20).height(20).objectFit(ImageFit.Contain).accessibilityLevel('no')
         Text($r('app.string.app_name')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).margin({ left: 8 })
       }.height('100%').layoutWeight(1).padding({ left: 16, right: 12 })
