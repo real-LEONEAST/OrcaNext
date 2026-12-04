@@ -52,9 +52,15 @@ export function positiveVersion(value?: number): boolean {
   return value !== undefined && Number.isSafeInteger(value) && value > 0;
 }
 
-export function updatedRoute(route: RelayRoute, next: RelayAssignment): RelayRoute {
+export function updatedRoute(route: RelayRoute, next: RelayAssignment, allowUnchanged: boolean = false): RelayRoute {
   if (!next || next.v !== 1 || !httpsOrigin(next.cellUrl) ||
-    !epochMs(next.assignmentEpoch) || next.assignmentEpoch <= route.assignmentEpoch) {
+    !epochMs(next.assignmentEpoch) || next.assignmentEpoch < route.assignmentEpoch) {
+    throw new RelayError('route');
+  }
+  if (next.assignmentEpoch === route.assignmentEpoch) {
+    if (allowUnchanged && next.cellUrl === route.cellUrl) {
+      return route;
+    }
     throw new RelayError('route');
   }
   return {
@@ -67,7 +73,7 @@ export function relayCloseError(code: number, kind: string, reason: string = '')
   switch (code) {
     case BAD_CREDENTIAL: return new RelayError(kind === 'invite' ? 'invite_expired' : 'credential');
     case HOST_OFFLINE: return new RelayError(reason === 'attach-timeout' ? 'attach_timeout' : 'offline');
-    case WRONG_CELL: return new RelayError('route');
+    case WRONG_CELL: return new RelayError('wrong_cell');
     case RATE_LIMIT: return new RelayError('rate_limit');
     case DRAINING: return new RelayError('draining');
     case PEER_DROPPED: return new RelayError('peer_dropped');

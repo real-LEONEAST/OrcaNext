@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import nacl from 'tweetnacl';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { ClientHandshake } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
+import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
+import { resolveRelayResume } from '../entry/src/main/ets/transport/relay/RelayDirector.ets';
 import { RelayWebSocketTransport } from '../entry/src/main/ets/transport/relay/RelayWebSocketTransport.ets';
 import { relayCloseError, relayRetryDelay, updatedRoute } from '../entry/src/main/ets/transport/relay/RelayProtocol.ets';
+import { friendlyError } from '../entry/src/main/ets/ui/models/Presentation.ets';
 import { desktopSession } from './desktop-wire.mjs';
 import { relayNetwork } from './platform/websocket.mjs';
 
@@ -69,9 +72,15 @@ async function fixture(t, options = {}) {
       const respond = result => peer.send(channel.seal({ id: request.id, ok: true, result }));
       state.events.push([mode, request.method]);
       switch (request.method) {
-        case 'status.get':
-          respond({ runtimeId: 'fixture', machineName: '测试电脑' });
+        case 'status.get': {
+          const status = { runtimeId: 'fixture', machineName: '测试电脑' };
+          if (request.params?.probe && state.probeDelay && mode !== 'lan') {
+            setTimeout(() => respond(status), state.probeDelay);
+          } else {
+            respond(status);
+          }
           break;
+        }
         case 'runtime.clientCapabilities.update':
           respond({});
           break;
@@ -138,7 +147,7 @@ async function fixture(t, options = {}) {
   relayNetwork.dial = (endpoint, options, peer) => {
     const address = new URL(endpoint);
     const origin = 'https://' + address.host;
-    const token = options.header.Authorization.slice('Bearer '.length);
+    const token = options.header.Authorization?.slice('Bearer '.length);
     assert.equal(address.pathname, '/v1/connect/' + relayHostId);
     assert.equal(options.proxy, undefined);
     const header = options.header['x-orca-e2ee-hello'];
@@ -150,13 +159,23 @@ async function fixture(t, options = {}) {
           receive(frame);
           return;
         }
-        assert.deepEqual(JSON.parse(frame), { type: 'relay-auth', v: 1, mode: 'connect', credential: token });
+        assert.deepEqual(JSON.parse(frame), {
+          type: 'relay-auth', v: 1, mode: 'connect', credential: origin === directorUrl ? inviteToken : token
+        });
         if (origin !== state.endpoint.cellUrl) {
           if (origin !== directorUrl && state.wrongCell) {
             peer.close(4409, 'wrong cell');
+          } else if (state.directorDelay && origin === directorUrl) {
+            setTimeout(() => peer.send(wire(state.endpoint)), state.directorDelay);
           } else {
             peer.send(wire(state.endpoint));
           }
+          return;
+        }
+        if (state.failCellOnce) {
+          const failure = state.failCellOnce;
+          state.failCellOnce = undefined;
+          if (failure === 'close') peer.close(1006, '');
           return;
         }
         if (state.refusal) {
@@ -179,14 +198,18 @@ async function fixture(t, options = {}) {
           hello.graceExpiresAt = state.grace?.expiresAt;
         }
         if (header) assert.match(header, /^[A-Za-z0-9_-]+$/);
-        receive = makeDesktop(peer, hello.credentialKind, lease);
-        if (state.forwardHello) hello.e2eeHelloForwarded = true;
-        peer.send(JSON.stringify(hello));
-        if (hello.e2eeHelloForwarded) receive(Buffer.from(header, 'base64url').toString('utf8'));
+        const attach = () => {
+          receive = makeDesktop(peer, hello.credentialKind, lease);
+          if (state.forwardHello) hello.e2eeHelloForwarded = true;
+          peer.send(JSON.stringify(hello));
+          if (hello.e2eeHelloForwarded) receive(Buffer.from(header, 'base64url').toString('utf8'));
+        };
+        if (state.cellDelay) setTimeout(attach, state.cellDelay);
+        else attach();
       }
     };
   };
-  relayNetwork.resolve = (endpoint, options) => {
+  relayNetwork.resolve = async (endpoint, options) => {
     state.resolveCalls++;
     assert.equal(endpoint, directorUrl + '/v1/resolve');
     assert.equal(options.method, 'POST');
@@ -194,6 +217,10 @@ async function fixture(t, options = {}) {
     assert.deepEqual(JSON.parse(options.extraData), {
       v: 1, relayHostId, resumeToken: state.dials.at(-1).token
     });
+    if (state.failResolveOnce) {
+      state.failResolveOnce = false;
+      throw { code: 2300028, message: 'synthetic diagnostic data' };
+    }
     return {
       responseCode: 200, header: {}, result: JSON.stringify({
         v: 1, cellUrl: state.endpoint.cellUrl, assignmentEpoch: state.endpoint.assignmentEpoch, leaseExpiresAt: expiry()
@@ -209,6 +236,7 @@ async function fixture(t, options = {}) {
       return {
         type: 'lan',
         async connect(listener) {
+          if (state.lanHang) return new Promise(() => {});
           if (!state.lan) throw new Error('LAN unavailable');
           state.dropLan = () => listener.onClose(1006, '');
           desktop = makeDesktop({
@@ -375,7 +403,128 @@ test('looks up a wrong-cell invitation through the Director using first-frame au
   const host = await mock.client().pair(mock.pairingCode);
   assert.deepEqual(mock.state.dials.map(dial => dial.origin), [initialCell, directorUrl, nextCell]);
   assert.equal(mock.state.dials[1].header, undefined);
+  assert.equal(mock.state.dials[1].token, undefined);
   assert.equal(host.relay.cellUrl, nextCell);
+});
+
+test('retries the saved cell after its first timeout and a Director confirmation of the same assignment', async t => {
+  const mock = await fixture(t);
+  const client = mock.client();
+  const host = await client.pair(mock.pairingCode);
+  client.disconnect();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mock.state.failCellOnce = 'silent';
+  const resumed = mock.client();
+  const connecting = resumed.connect(host.hostId);
+  await flush();
+  t.mock.timers.tick(25000);
+  await flush();
+  assert.equal(mock.state.resolveCalls, 1);
+  t.mock.timers.tick(500);
+  await connecting;
+  assert.equal(resumed.state, ConnectionState.Connected);
+  assert.equal(resumed.activeTransport, 'relay');
+  assert.deepEqual(mock.state.dials.map(dial => dial.origin), [initialCell, initialCell, initialCell]);
+  assert.deepEqual(mock.row().profile.relay, route);
+});
+
+test('Director distinguishes native failures, deadlines and invalid assignments without exposing credentials', async t => {
+  let respond = () => {};
+  relayNetwork.resolve = () => respond();
+  t.after(() => { delete relayNetwork.resolve; });
+  for (const [code, kind, diagnostic] of [
+    [2300028, 'director_timeout', 'R03'],
+    [2300006, 'director_connect', 'R07'],
+    [2300060, 'director_connect', 'R07'],
+    [2300047, 'route', 'R04']
+  ]) {
+    respond = () => { throw { code, message: inviteToken }; };
+    await assert.rejects(resolveRelayResume(route, inviteToken), error => {
+      assert.equal(error.kind, kind);
+      assert.ok(!error.message.includes(inviteToken));
+      const message = friendlyError(error, '');
+      assert.match(message, new RegExp(diagnostic + '$'));
+      assert.ok(!message.includes(inviteToken));
+      return true;
+    });
+  }
+  respond = () => ({ responseCode: 200, header: {}, result: '<portal>' });
+  await assert.rejects(resolveRelayResume(route, inviteToken), { kind: 'route' });
+  respond = () => ({ responseCode: 429, header: { 'Retry-After': '12' }, result: '' });
+  await assert.rejects(resolveRelayResume(route, inviteToken), { kind: 'rate_limit', retryAfterMs: 12000 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  respond = () => new Promise(() => {});
+  const pending = assert.rejects(resolveRelayResume(route, inviteToken), { kind: 'director_timeout' });
+  t.mock.timers.tick(15000);
+  await pending;
+});
+
+test('isolated LAN falls back to slow Relay for pairing and retries a transient Director failure on connect', async t => {
+  const mock = await fixture(t);
+  const first = mock.client();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    await flush();
+  };
+  mock.state.lanHang = true;
+  mock.state.failCellOnce = 'silent';
+  mock.state.directorDelay = 8000;
+  mock.state.cellDelay = 13000;
+  const paired = first.pair(mock.pairingCode);
+  const pairedResult = assert.doesNotReject(paired);
+  await advance(10000);
+  await advance(25000);
+  await advance(8000);
+  await advance(500);
+  await advance(13000);
+  await pairedResult;
+  const host = await paired;
+  assert.equal(first.activeTransport, 'relay');
+  assert.equal(mock.state.installCalls.length, 1);
+  assert.deepEqual(mock.state.dials.map(dial => dial.origin), [initialCell, directorUrl, initialCell]);
+  assert.equal(host.relay.assignmentEpoch, 1);
+  first.disconnect();
+
+  mock.state.failCellOnce = 'close';
+  mock.state.failResolveOnce = true;
+  const resumed = mock.client();
+  const connected = assert.doesNotReject(resumed.connect(host.hostId));
+  await flush();
+  await advance(10000);
+  await advance(500);
+  await advance(13000);
+  await connected;
+  assert.equal(mock.state.resolveCalls, 1);
+  assert.equal(mock.state.lanDials, 2);
+  assert.equal(resumed.activeTransport, 'relay');
+  mock.state.probeDelay = 9000;
+  await advance(15000);
+  await advance(9000);
+  assert.equal(resumed.state, ConnectionState.Connected);
+  assert.equal(mock.state.lanDials, 2);
+});
+
+test('saved Relay session keeps reconnecting after the initial attempt reports the desktop offline', async t => {
+  const mock = await fixture(t);
+  const first = mock.client();
+  const host = await first.pair(mock.pairingCode);
+  first.disconnect();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mock.state.refusal = 4404;
+  const client = mock.client();
+  await assert.rejects(client.connect(host.hostId), { kind: 'offline' });
+  assert.equal(client.state, ConnectionState.Reconnecting);
+  const unobserve = client.observeConnection((state, error) => {
+    assert.equal(state, ConnectionState.Reconnecting);
+    assert.match(friendlyError(error, ''), /R05$/);
+  });
+  unobserve();
+  mock.state.refusal = undefined;
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(client.state, ConnectionState.Connected);
+  assert.equal(client.activeTransport, 'relay');
 });
 
 test('rejects older and unsafe routes, distinguishes close codes, and bounds jittered backoff', async t => {
@@ -383,6 +532,10 @@ test('rejects older and unsafe routes, distinguishes close codes, and bounds jit
     assert.throws(() => updatedRoute(route, { ...route, cellUrl, assignmentEpoch: 2 }), { kind: 'route' });
   }
   assert.throws(() => updatedRoute(route, { ...route, cellUrl: nextCell }), { kind: 'route' });
+  assert.throws(() => updatedRoute(route, { ...route, cellUrl: nextCell }, true), { kind: 'route' });
+  assert.throws(() => updatedRoute(route, { ...route, assignmentEpoch: 0 }, true), { kind: 'route' });
+  assert.throws(() => updatedRoute(route, route), { kind: 'route' });
+  assert.equal(updatedRoute(route, { ...route }, true), route);
 
   const mock = await fixture(t);
   const credential = { kind: 'invite', token: inviteToken, expiresAt: Date.now() + 10000 };

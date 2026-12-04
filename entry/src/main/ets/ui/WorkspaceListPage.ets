@@ -38,7 +38,7 @@ export struct WorkspaceListPage {
       } else {
         this.generation++;
         this.refreshing = false;
-        if (error && this.state === ConnectionState.Failed) {
+        if (error && (this.state === ConnectionState.Failed || this.state === ConnectionState.Reconnecting)) {
           this.problem = friendlyError(error, '电脑连接失败，请确认桌面 Orca 正在运行后重连。');
         }
       }
@@ -106,11 +106,11 @@ export struct WorkspaceListPage {
     if (this.reconnecting) {
       return;
     }
-    this.problem = '';
     if (this.state === ConnectionState.Reconnecting) {
       this.service!.onForeground();
       return;
     }
+    this.problem = '';
     this.reconnecting = true;
     try {
       await this.service!.connect(this.hostId);

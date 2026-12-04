@@ -2,7 +2,7 @@ import { webSocket } from '@kit.NetworkKit';
 import { toBase64Url, utf8 } from '../../protocol/Bytes';
 import { RelayRoute, validRelayRoute } from '../../protocol/PairingOffer';
 import { Transport, TransportFrame, TransportListener, TransportType } from '../Transport';
-import { resolveRelayResume } from './RelayDirector';
+import { DIRECTOR_TIMEOUT_MS, resolveRelayResume } from './RelayDirector';
 import {
   BAD_CREDENTIAL, RelayAssignment, RelayDialCredential, RelayError, RelayHello, relayCloseError, updatedRoute, validateHello
 } from './RelayProtocol';
@@ -15,6 +15,9 @@ interface RelayAuthFrame {
 }
 
 interface RelayControlFrame extends RelayHello, RelayAssignment {}
+
+const CELL_TIMEOUT_MS = 25000;
+const MAX_CELL_DIALS = 4;
 
 export type SaveRelayRoute = (route: RelayRoute) => Promise<void>;
 
@@ -46,13 +49,10 @@ export class RelayWebSocketTransport implements Transport {
     if (this.started || this.closed || !e2eeHello || !validRelayRoute(this.currentRoute)) {
       throw new RelayError('protocol');
     }
-    if (this.credential.expiresAt <= Date.now()) {
-      throw relayCloseError(BAD_CREDENTIAL, this.credential.kind);
-    }
     this.started = true;
     let queried = false;
-    for (let moves = 0; moves < 4; moves++) {
-      let next: RelayRoute | undefined;
+    for (let attempt = 1; ; attempt++) {
+      let next: RelayRoute;
       try {
         const moved = await this.dial(this.currentRoute.cellUrl, listener, e2eeHello);
         if (!moved) {
@@ -60,25 +60,38 @@ export class RelayWebSocketTransport implements Transport {
         }
         next = updatedRoute(this.currentRoute, moved);
       } catch (error) {
-        if (this.closed || queried || !(error instanceof RelayError) ||
-          (error.kind !== 'route' && error.kind !== 'connect' && error.kind !== 'draining')) {
+        if (this.closed || queried || attempt >= MAX_CELL_DIALS || !(error instanceof RelayError) ||
+          (error.kind !== 'wrong_cell' && error.kind !== 'connect' && error.kind !== 'timeout' && error.kind !== 'draining')) {
           throw error as Error;
         }
         queried = true;
         if (this.credential.kind === 'resume') {
-          next = await resolveRelayResume(this.currentRoute, this.credential.token);
+          try {
+            next = await resolveRelayResume(this.currentRoute, this.credential.token, stop => {
+              this.stop = stop;
+            });
+          } finally {
+            this.stop = undefined;
+          }
         } else {
-          const moved = await this.dial(this.currentRoute.directorUrl, listener);
-          next = updatedRoute(this.currentRoute, moved as RelayAssignment);
+          const assignment = await this.dial(this.currentRoute.directorUrl, listener);
+          next = updatedRoute(this.currentRoute, assignment as RelayAssignment, true);
         }
       }
       if (this.closed) {
         throw new RelayError('connect');
       }
-      await this.saveRoute(next);
-      this.currentRoute = next;
+      if (attempt >= MAX_CELL_DIALS) {
+        throw new RelayError('route');
+      }
+      if (next === this.currentRoute) {
+        // A Director can confirm the existing assignment after a transient cell failure.
+        await this.pauseBeforeRedial();
+      } else {
+        await this.saveRoute(next);
+        this.currentRoute = next;
+      }
     }
-    throw new RelayError('route');
   }
 
   async send(frame: TransportFrame): Promise<void> {
@@ -101,10 +114,25 @@ export class RelayWebSocketTransport implements Transport {
     this.stop?.();
   }
 
+  private async pauseBeforeRedial(): Promise<void> {
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 250 + Math.floor(Math.random() * 250));
+      this.stop = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    this.stop = undefined;
+  }
+
   private dial(origin: string, listener: TransportListener, e2eeHello?: string): Promise<RelayAssignment | undefined> {
     if (this.closed) {
       return Promise.reject(new RelayError('connect'));
     }
+    if (this.credential.expiresAt <= Date.now()) {
+      return Promise.reject(relayCloseError(BAD_CREDENTIAL, this.credential.kind));
+    }
+    const networkFailure = new RelayError(e2eeHello ? 'connect' : 'director_connect');
     const socket = webSocket.createWebSocket();
     this.socket = socket;
     return new Promise<RelayAssignment | undefined>((resolve, reject) => {
@@ -130,17 +158,21 @@ export class RelayWebSocketTransport implements Transport {
         detach();
         reject(error);
         if (ready && !this.closed) {
-          listener.onError?.(error);
+          if (code !== 4001 && code !== 4002 && code !== 4003) {
+            listener.onError?.(error);
+          }
           listener.onClose(code, error.kind);
         }
       };
       const waitForClose = (): void => {
         if (grace === -1) {
-          grace = setTimeout(() => fail(relayCloseError(rejectedCode ?? 1006, this.credential.kind)), 250);
+          grace = setTimeout(() => fail(rejectedCode === undefined
+            ? networkFailure : relayCloseError(rejectedCode, this.credential.kind)), 250);
         }
       };
-      const deadline = setTimeout(() => fail(new RelayError('connect')), e2eeHello ? 12000 : 5000);
-      this.stop = (): void => fail(new RelayError('connect'));
+      const deadline = setTimeout(() => fail(new RelayError(e2eeHello ? 'timeout' : 'director_timeout')),
+        e2eeHello ? CELL_TIMEOUT_MS : DIRECTOR_TIMEOUT_MS);
+      this.stop = (): void => fail(networkFailure);
       const sendControl = (text: string): void => {
         socket.send(text).then(sent => {
           if (!sent) {
@@ -167,7 +199,7 @@ export class RelayWebSocketTransport implements Transport {
         } else if (rejectedCode === undefined) {
           try {
             if (typeof frame !== 'string' || frame.length > 8192) {
-              throw new RelayError('protocol');
+              throw new RelayError(e2eeHello ? 'protocol' : 'route');
             }
             const control = JSON.parse(frame) as RelayControlFrame;
             if (control.type === 'relay-moved') {
@@ -182,7 +214,7 @@ export class RelayWebSocketTransport implements Transport {
               return;
             }
             if (!e2eeHello) {
-              throw new RelayError('protocol');
+              throw new RelayError('route');
             }
             validateHello(control, this.credential);
             clearTimeout(deadline);
@@ -193,18 +225,20 @@ export class RelayWebSocketTransport implements Transport {
               sendControl(e2eeHello);
             }
             resolve(undefined);
-          } catch {
-            fail(new RelayError('protocol'));
+          } catch (error) {
+            fail(error instanceof RelayError ? error : new RelayError(e2eeHello ? 'protocol' : 'route'));
           }
         }
       });
       socket.on('error', () => waitForClose());
       socket.on('close', (_error, result) => {
         const code = rejectedCode ?? result?.code ?? 1006;
-        fail(relayCloseError(code, this.credential.kind, result?.reason), code);
+        const error = relayCloseError(code, this.credential.kind, result?.reason);
+        fail(error.kind === 'connect' ? networkFailure : error, code);
       });
-      const headers: Record<string, string> = { 'Authorization': 'Bearer ' + this.credential.token };
+      const headers: Record<string, string> = {};
       if (e2eeHello) {
+        headers['Authorization'] = 'Bearer ' + this.credential.token;
         headers['x-orca-e2ee-hello'] = toBase64Url(utf8(e2eeHello));
       }
       const endpoint = 'wss://' + origin.slice('https://'.length) + '/v1/connect/' + this.relayHostId;

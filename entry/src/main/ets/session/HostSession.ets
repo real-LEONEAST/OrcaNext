@@ -65,6 +65,7 @@ export class HostSession {
   private stopped = false;
   private automatic = false;
   private retryTimer = -1;
+  private stopRelayBackoff?: () => void;
   private probeTimer = -1;
   private probing?: RpcConnection;
   private failures = 0;
@@ -73,6 +74,7 @@ export class HostSession {
   private dialWork?: Promise<void>;
   private version = 2;
   private current = ConnectionState.Idle;
+  private connectionError?: Error;
   private readonly streams = new Set<Stream>();
   private readonly listeners = new Set<ConnectionListener>();
 
@@ -97,6 +99,10 @@ export class HostSession {
     return this.version;
   }
 
+  get error(): Error | undefined {
+    return this.connectionError;
+  }
+
   get activeTransport(): TransportType | undefined {
     if (this.current !== ConnectionState.Connected || !this.connection?.isOpen) {
       return undefined;
@@ -106,13 +112,13 @@ export class HostSession {
 
   observe(listener: ConnectionListener): () => void {
     this.listeners.add(listener);
-    listener(this.current);
+    listener(this.current, this.connectionError);
     return () => {
       this.listeners.delete(listener);
     };
   }
 
-  // Pairing dials once. Saved profiles opt into retry and announce before restoring subscriptions.
+  // Pairing has bounded Relay retries. Saved profiles also keep retrying in the background.
   start(automatic: boolean, verify?: VerifyPairing): Promise<void> {
     this.automatic = automatic;
     return this.runDial(automatic, verify);
@@ -200,6 +206,7 @@ export class HostSession {
 
   disconnect(): void {
     this.stopped = true;
+    this.stopRelayBackoff?.();
     clearTimeout(this.retryTimer);
     clearTimeout(this.probeTimer);
     const connection = this.connection;
@@ -222,7 +229,7 @@ export class HostSession {
     if (this.stopped) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
-    this.setState(this.failures === 0 ? ConnectionState.Connecting : ConnectionState.Reconnecting);
+    this.setState(this.failures === 0 ? ConnectionState.Connecting : ConnectionState.Reconnecting, this.connectionError);
     if (this.stopped) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
@@ -286,6 +293,24 @@ export class HostSession {
       throw new RelayError('credential');
     }
     this.retryingRelay = true;
+    const retries = verify ? 2 : this.failures === 0 ? 1 : 0;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.openRelayPath(relay, announce, verify);
+      } catch (error) {
+        const problem = error as Error;
+        if (this.stopped || attempt >= retries || !this.canRetryRelaySetup(problem)) {
+          throw problem;
+        }
+        await this.waitForRelayRetry(problem, attempt);
+        if (this.stopped) {
+          throw new RpcError('disconnected', 'RPC session is closed');
+        }
+      }
+    }
+  }
+
+  private async openRelayPath(relay: RelaySession, announce: boolean, verify?: VerifyPairing): Promise<RpcConnection> {
     const candidates = await relay.candidates(this.target.invite);
     let refusal: Error = new RelayError('credential');
     for (const candidate of candidates) {
@@ -299,6 +324,14 @@ export class HostSession {
         throw new RelayError('peer_dropped');
       } catch (error) {
         this.closeAttempt();
+        if (error instanceof RpcError) {
+          if (error.code === 'timeout') {
+            throw new RelayError('response_timeout');
+          }
+          if (error.code === 'disconnected') {
+            throw new RelayError('peer_dropped');
+          }
+        }
         if (this.stopped || !(error instanceof RelayError) || error.kind !== 'credential') {
           throw error as Error;
         }
@@ -306,6 +339,37 @@ export class HostSession {
       }
     }
     throw refusal;
+  }
+
+  private canRetryRelaySetup(error: Error): boolean {
+    if (!(error instanceof RelayError)) {
+      return false;
+    }
+    switch (error.kind) {
+      case 'connect':
+      case 'timeout':
+      case 'director_connect':
+      case 'director_timeout':
+      case 'handshake_timeout':
+      case 'response_timeout':
+      case 'wrong_cell':
+      case 'draining':
+      case 'peer_dropped':
+      case 'attach_timeout': return true;
+      default: return false;
+    }
+  }
+
+  private async waitForRelayRetry(error: Error, attempt: number): Promise<void> {
+    const delay = relayRetryDelay(error, attempt, Math.random());
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, delay);
+      this.stopRelayBackoff = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    this.stopRelayBackoff = undefined;
   }
 
   private async preparePath(connection: RpcConnection, announce: boolean, verify?: VerifyPairing,
@@ -395,7 +459,8 @@ export class HostSession {
       this.probing = connection;
       const params: Probe = { probe: true };
       try {
-        await connection.call('status.get', params, 8000);
+        const timeout = connection.transportType === TransportType.RELAY ? 20000 : 8000;
+        await connection.call('status.get', params, timeout);
         if (this.connection === connection) {
           this.failures = 0;
         }
@@ -440,6 +505,7 @@ export class HostSession {
 
   private setState(state: ConnectionState, error?: Error): void {
     this.current = state;
+    this.connectionError = error;
     this.listeners.forEach((listener) => {
       try {
         listener(state, error);

@@ -134,7 +134,7 @@ export class OrcaClientService {
 
   observeConnection(listener: ConnectionListener): () => void {
     this.listeners.add(listener);
-    listener(this.state);
+    listener(this.state, (this.session ?? this.incoming)?.error);
     return () => {
       this.listeners.delete(listener);
     };
@@ -172,7 +172,8 @@ export class OrcaClientService {
       let verified: RuntimeStatus | undefined;
       await session.start(false, async (connection: RpcConnection) => {
         const params: Record<string, boolean> = {};
-        const status = await connection.call('status.get', params, 8000) as RuntimeStatus;
+        const timeout = connection.transportType === TransportType.RELAY ? 30000 : 8000;
+        const status = await connection.call('status.get', params, timeout) as RuntimeStatus;
         if (!status || typeof status.runtimeId !== 'string' || status.runtimeId.length === 0) {
           throw new RpcError('protocol', 'Invalid desktop status response');
         }

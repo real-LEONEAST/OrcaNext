@@ -49,7 +49,11 @@
 
 - LAN 连接配对载荷中的 `endpoint`，随后开始上述 E2EE 握手。只有收到经解密和验证的 `e2ee_authenticated` 才发布 RPC 已连接状态。遇到认证拒绝需区分凭证失效和旧桌面拒绝 v2 hello。直连的 `4001` 要结合握手阶段判断。
 - 官方 Relay 连接 `wss://<cell-host>/v1/connect/<relayHostId>`。外层使用 `Authorization: Bearer <invite 或 resume token>`，并兼容首帧 `{ type: 'relay-auth', v: 1, mode: 'connect', credential }`。native WebSocket 可同时携带 `x-orca-e2ee-hello`（v2 hello 的 UTF-8 JSON 经 Base64URL 编码）。收到成功的 `relay-hello` 后确认 `credentialKind` 为 `invite` 或 `resume`，读取 `leaseExpiresAt`。仅当 `e2eeHelloForwarded` 未置位时补发 `e2ee_hello`。收到了外层 hello 后仍需要完成桌面 E2EE 鉴权。
-- Relay 路由失效时，向 `directorUrl` 的同一路径查询。`{ type: 'relay-moved', v: 1, cellUrl, assignmentEpoch }` 指示新分配，校验 HTTPS origin 和更新的 epoch 后再切换。恢复时处理凭证失效、桌面离线、错误 cell 和短时限流等不同关闭码。
+- Relay 拨号失败时，邀请使用 `directorUrl` 的 WebSocket，通过首帧 `relay-auth` 查询。续连使用 HTTPS `POST /v1/resolve`。Director 返回同一 HTTPS origin 和同一 `assignmentEpoch` 时，可以沿用原分配重拨。节点主动发来的 `relay-moved` 需要提高 epoch，同 epoch 换地址与旧 epoch 都应拒绝。更新后的路由会在拨号前保存。恢复时按关闭码区分凭证失效、桌面离线、节点切换和短时限流。
+
+上游固定提交与当前 `main`（`fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2`）均同时尝试 LAN 与 Relay，配对总限时为 25 秒，邀请路由查询单次为 5 秒。已配对的续连验证单次为 12 秒，HTTPS 路由查询在超时后从 5 秒延长到 10 秒。Director 确认原分配时，配对停顿至少 250 毫秒再重拨，续连通常也会重拨原节点。 [上游配对限时][pair-timeout]、[候选恢复][pair-relay-recovery]、[续连查询][resume-director]、[续连验证][relay-establish]、[路由回退][route-fallback]
+
+OrcaNext 的自动模式先试 LAN，失败后转入 Relay。为慢网分别预留节点拨号 25 秒、Director 查询 15 秒和桌面握手 20 秒。配对时验证桌面状态最多等 30 秒，遇到短时故障最多再试两轮，已配对主机在短时故障后继续后台重连。公网中转沿用系统代理和证书验证。HTTPS 查询禁止重定向，界面使用固定文案和诊断码。
 
 **加密前的 JSON 帧**
 
@@ -149,5 +153,10 @@
 [terminal-send]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/terminal/terminal-send-method.ts
 [asset-add]: https://developer.huawei.com/consumer/en/doc/harmonyos-guides/asset-js-add/
 [upstream]: https://github.com/stablyai/orca/commit/643b8b30b85c68db339dcc29ae3f9a499c9ec527
+[pair-timeout]: https://github.com/stablyai/orca/blob/fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2/mobile/app/pair-confirm.tsx
+[pair-relay-recovery]: https://github.com/stablyai/orca/blob/fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2/mobile/src/pairing/pairing-relay-candidate.ts
+[resume-director]: https://github.com/stablyai/orca/blob/fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2/mobile/src/transport/relay/mobile-relay-resume-director.ts
+[relay-establish]: https://github.com/stablyai/orca/blob/fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2/mobile/src/transport/relay/mobile-relay-session-establisher.ts
+[route-fallback]: https://github.com/stablyai/orca/blob/fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2/mobile/src/transport/relay/mobile-relay-director-fallback.ts
 [hkdf-doc]: https://github.com/openharmony/docs/blob/master/en/release-notes/OpenHarmony-v5.0.0-release.md
 [hmos-ws]: https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-websocket/

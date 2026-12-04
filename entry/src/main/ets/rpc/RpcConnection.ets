@@ -4,6 +4,8 @@ import { RandomSource } from '../crypto/Random';
 import { Transport, TransportFrame, TransportType } from '../transport/Transport';
 import { RelayError } from '../transport/relay/RelayProtocol';
 
+const RELAY_HANDSHAKE_TIMEOUT_MS = 20000;
+
 export type TransportFactory = (endpoint: string) => Transport;
 export type StreamListener = (result: Object | undefined, error?: Error) => void;
 
@@ -97,7 +99,9 @@ export class RpcConnection {
           resolve();
         }
       };
-      this.dialTimer = setTimeout(() => this.openTimedOut(), this.transportType === TransportType.RELAY ? 35000 : 10000);
+      if (this.transportType !== TransportType.RELAY) {
+        this.dialTimer = setTimeout(() => this.openTimedOut(), 10000);
+      }
       this.openTransport().catch((error: Error) => this.fail(error instanceof HandshakeError || error instanceof RelayError ? error :
         new RpcError('connect', 'Could not open the WebSocket or send the hello')));
     });
@@ -110,14 +114,13 @@ export class RpcConnection {
       }
       await this.transport.connect({
         onFrame: (frame: TransportFrame) => {
-          if (this.phase === 'opening') {
-            this.phase = 'ready';
-          }
+          this.startRelayHandshake();
           this.receive(frame);
         },
         onError: (error: Error) => this.fail(error),
         onClose: (code: number, _reason: string) => this.socketClosed(code)
       }, this.handshake.helloText());
+      this.startRelayHandshake();
       return;
     }
     await this.transport.connect({
@@ -130,13 +133,20 @@ export class RpcConnection {
     }
   }
 
+  private startRelayHandshake(): void {
+    if (this.phase === 'opening') {
+      this.phase = 'ready';
+      this.dialTimer = setTimeout(() => this.openTimedOut(), RELAY_HANDSHAKE_TIMEOUT_MS);
+    }
+  }
+
   private openTimedOut(): void {
     if (this.phase === 'confirming') {
       this.fail(new HandshakeError('storage', 'Timed out saving the encryption version'));
       return;
     }
     if (this.transportType === TransportType.RELAY) {
-      this.fail(new RelayError('timeout'));
+      this.fail(new RelayError('handshake_timeout'));
       return;
     }
     const code = this.phase === 'opening' ? 'connect_timeout' : 'handshake_timeout';
@@ -302,7 +312,8 @@ export class RpcConnection {
       // Orca uses this code for both failed decryption and credential rejection.
       this.fail(new HandshakeError('auth_unconfirmed', 'Desktop ended authentication without a verified reply'));
     } else if (code === 4002 && !this.isOpen) {
-      this.fail(new RpcError('handshake_timeout', 'Desktop timed out during the E2EE handshake'));
+      this.fail(this.transportType === TransportType.RELAY ? new RelayError('handshake_timeout') :
+        new RpcError('handshake_timeout', 'Desktop timed out during the E2EE handshake'));
     } else if (code === 4003) {
       this.fail(new HandshakeError('decrypt', 'Desktop reported repeated decryption failures'));
     } else {

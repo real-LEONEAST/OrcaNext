@@ -27,16 +27,24 @@ export function connectionLabel(state: ConnectionState): string {
 export function friendlyError(error: Error, fallback: string): string {
   if (error instanceof RelayError) {
     switch (error.kind) {
-      case 'offline':
-      case 'attach_timeout': return '中转暂时连不到电脑。请确认桌面 Orca 正在运行。';
-      case 'invite_expired': return '中转邀请码已过期或已使用。请从桌面 Orca 获取新配对码。';
-      case 'credential': return '官方中转凭证已失效。请连接局域网，或重新配对这台电脑。';
-      case 'rate_limit': return '官方中转请求过多，稍后会自动重试。';
-      case 'route':
-      case 'draining': return '官方中转路由暂时不可用，请稍后重试。';
-      case 'install':
-      case 'confirmation': return '暂时无法确认官方中转凭证，请稍后重新连接。';
-      default: return '无法通过官方中转连接电脑，请检查网络后重试。';
+      case 'connect': return '无法连接官方中转节点，请检查网络。\n诊断码 R01';
+      case 'timeout': return '连接官方中转节点超时，请检查网络。\n诊断码 R02';
+      case 'director_timeout': return '查询官方中转路由超时，请检查网络。\n诊断码 R03';
+      case 'route': return '官方中转返回的路由信息无效，请反馈诊断码。\n诊断码 R04';
+      case 'offline': return '电脑暂未接入官方中转，请确认桌面 Orca 正在运行。\n诊断码 R05';
+      case 'invite_expired': return '中转邀请码已过期或已使用。请从桌面 Orca 获取新配对码。\n诊断码 R06';
+      case 'director_connect': return '无法访问官方中转路由服务，请检查网络。\n诊断码 R07';
+      case 'credential': return '官方中转凭证已失效。请连接局域网，或重新配对这台电脑。\n诊断码 R08';
+      case 'rate_limit': return '官方中转正在限流，请稍后重试。\n诊断码 R09';
+      case 'wrong_cell': return '官方中转节点与电脑分配的节点不一致，请稍后重试。\n诊断码 R10';
+      case 'draining': return '官方中转节点正在切换，请稍后重试。\n诊断码 R11';
+      case 'attach_timeout': return '官方中转等待电脑接入超时，请确认桌面 Orca 正在运行。\n诊断码 R12';
+      case 'peer_dropped': return '官方中转与电脑的连接已中断。\n诊断码 R13';
+      case 'handshake_timeout': return '通过官方中转验证电脑身份超时。\n诊断码 R14';
+      case 'response_timeout': return '通过官方中转等待电脑响应超时。\n诊断码 R15';
+      case 'install': return '暂时无法设置官方中转凭证，请稍后重新连接。\n诊断码 R16';
+      case 'confirmation': return '暂时无法确认官方中转凭证，请稍后重新连接。\n诊断码 R17';
+      default: return '官方中转响应无法识别，请反馈诊断码。\n诊断码 R18';
     }
   }
   if (error instanceof LocalStorageError) {
