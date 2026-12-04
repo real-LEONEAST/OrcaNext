@@ -2,7 +2,11 @@ import { readFileSync, existsSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import ts from 'typescript';
 
+// ArkUI provides this decorator at runtime on the device.
+globalThis.Observed = target => target;
+
 const shims = new Map([
+  ['@kit.PerformanceAnalysisKit', 'hilog'],
   ['@kit.ArkTS', 'arkts'],
   ['@kit.ArkData', 'storage'],
   ['@kit.AssetStoreKit', 'storage'],

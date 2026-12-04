@@ -1,7 +1,7 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export const PAGE_GAP = 14;
-export const CARD_RADIUS = 18;
+export const CARD_RADIUS = 14;
 export const CHIP_RADIUS = 12;
 export const CARD_PADDING = 16;
 
@@ -15,8 +15,4 @@ export function themeLabel(mode: ThemeMode): string {
     case 'dark': return '深色';
     default: return '跟随系统';
   }
-}
-
-export function contentMaxWidth(viewport: number): number | string {
-  return viewport >= 840 ? 800 : '100%';
 }

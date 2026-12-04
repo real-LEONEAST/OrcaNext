@@ -130,6 +130,11 @@ async function mock(t, options = {}) {
             assert.deepEqual(params.clientCapabilities, ['agent-session.structured.v1', 'agent-session.structured.claude.v1']);
             return ok(params);
           case 'repo.list':
+            if (options.failRepos) return fail('repo_unavailable');
+            if (options.deferRepos) {
+              options.finishRepos = () => ok({ repos: [{ id: 'fixture-repo', path: '/fixture/repo', displayName: 'Mock repo' }] });
+              return;
+            }
             send({ _keepalive: true });
             if (channel.sealBinary) socket.send(channel.sealBinary([0, 255, 42]));
             return ok({ repos: [{ id: options.repoId ?? 'fixture-repo', path: '/fixture/repo', displayName: 'Mock repo' }] });
@@ -342,23 +347,53 @@ test('workspace catalog is available while refreshing and keeps its last snapsho
   t.after(() => client.disconnect());
   await client.pair(desktop.url);
   const repo = 'id:fixture-repo';
-  const firstRead = client.rpc.readWorkspaceCatalog(repo);
-  assert.equal(client.rpc.readWorkspaceCatalog(repo), firstRead);
+  const firstRead = client.rpc.readWorktrees(repo);
+  assert.equal(client.rpc.readWorktrees(repo), firstRead);
   const first = await firstRead;
-  assert.equal(client.rpc.cachedWorkspaceCatalog(repo), first);
-  assert.equal(client.rpc.cachedWorkspaceCatalog(), undefined);
+  assert.equal(client.rpc.cachedWorktrees(repo), first);
+  assert.equal(client.rpc.cachedWorktrees(), undefined);
   assert.equal(desktop.requests.filter(request => request.method === 'worktree.list').length, 1);
 
   options.worktrees = [{ id: 'fixture-new-worktree' }];
-  const refresh = client.rpc.readWorkspaceCatalog(repo);
-  assert.equal(client.rpc.cachedWorkspaceCatalog(repo), first);
+  const refresh = client.rpc.readWorktrees(repo);
+  assert.equal(client.rpc.cachedWorktrees(repo), first);
   const latest = await refresh;
   assert.equal(latest.worktrees[0].id, 'fixture-new-worktree');
-  assert.equal(client.rpc.cachedWorkspaceCatalog(repo), latest);
+  assert.equal(client.rpc.cachedWorktrees(repo), latest);
 
   options.failWorktrees = true;
-  await assert.rejects(client.rpc.readWorkspaceCatalog(repo), { code: 'fixture_unavailable' });
-  assert.equal(client.rpc.cachedWorkspaceCatalog(repo), latest);
+  await assert.rejects(client.rpc.readWorktrees(repo), { code: 'fixture_unavailable' });
+  assert.equal(client.rpc.cachedWorktrees(repo), latest);
+});
+
+test('worktree list arrives while the encrypted repo request is pending and survives a repo failure', async t => {
+  const options = { deferRepos: true };
+  const desktop = await mock(t, options);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  await client.pair(desktop.url);
+  const initialEpoch = client.getHostSnapshot(client.activeHostId).connectionEpoch;
+  assert.ok(initialEpoch > 0);
+  const repos = client.rpc.readRepos();
+  const worktrees = await client.rpc.readWorktrees();
+  assert.equal(worktrees.worktrees[0].id, 'fixture-worktree');
+  assert.equal(client.rpc.cachedWorktrees(), worktrees);
+  assert.equal(client.rpc.cachedRepos(), undefined);
+  await until(() => !!options.finishRepos);
+  options.finishRepos();
+  assert.equal((await repos).repos[0].displayName, 'Mock repo');
+
+  options.failRepos = true;
+  await assert.rejects(client.rpc.readRepos(), { code: 'repo_unavailable' });
+  assert.equal(client.rpc.cachedRepos().repos.length, 1);
+  assert.equal(client.rpc.cachedWorktrees(), worktrees);
+  assert.equal((await client.rpc.readWorktrees()).worktrees.length, 1);
+  const host = client.activeHostId;
+  client.disconnectHost(host);
+  await client.connect(host);
+  assert.ok(client.getHostSnapshot(host).connectionEpoch > initialEpoch);
 });
 
 test('local Bots conversations open by session id without a workspace tab', async t => {

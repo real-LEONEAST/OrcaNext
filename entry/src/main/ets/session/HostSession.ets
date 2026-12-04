@@ -37,6 +37,8 @@ interface Stream {
   unsubscribeMethod: string;
   unsubscribeParams: UnsubscribeParams;
   listener: StreamListener;
+  timeout?: number;
+  extendOnKeepalive: boolean;
   requestId?: string;
 }
 
@@ -61,6 +63,8 @@ export function reconnectDelay(failures: number): number {
 }
 
 export class HostSession {
+  private static lastConnectionEpoch = 0;
+  private authenticatedEpoch = 0;
   private connection?: RpcConnection;
   private stopped = false;
   private automatic = false;
@@ -93,6 +97,10 @@ export class HostSession {
 
   get state(): ConnectionState {
     return this.current;
+  }
+
+  get connectionEpoch(): number {
+    return this.authenticatedEpoch;
   }
 
   get e2eeVersion(): number {
@@ -162,11 +170,12 @@ export class HostSession {
     }
   }
 
-  call(method: string, params?: Object, timeout: number = 15000): Promise<Object | undefined> {
+  call(method: string, params?: Object, timeout: number = 15000,
+    extendOnKeepalive: boolean = true): Promise<Object | undefined> {
     if (!this.connection?.isOpen) {
       return Promise.reject(new RpcError('disconnected', 'RPC connection is unavailable'));
     }
-    return this.connection.call(method, params, timeout);
+    return this.connection.call(method, params, timeout, extendOnKeepalive);
   }
 
   async announceCapabilities(): Promise<void> {
@@ -190,11 +199,11 @@ export class HostSession {
   }
 
   subscribe(method: string, params: Object, unsubscribeMethod: string, unsubscribeParams: UnsubscribeParams,
-    listener: StreamListener): SessionSubscription {
+    listener: StreamListener, timeout?: number, extendOnKeepalive: boolean = true): SessionSubscription {
     if (this.stopped || this.current === ConnectionState.Failed) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
-    const stream: Stream = { method, params, unsubscribeMethod, unsubscribeParams, listener };
+    const stream: Stream = { method, params, unsubscribeMethod, unsubscribeParams, listener, timeout, extendOnKeepalive };
     this.streams.add(stream);
     if (this.connection?.isOpen && this.current === ConnectionState.Connected) {
       this.attach(this.connection, stream);
@@ -401,10 +410,17 @@ export class HostSession {
     if (this.stopped) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
-    const connection = new RpcConnection(transport, this.target.publicKeyB64, this.target.deviceToken, version,
-      this.latch, this.random, (error: Error) => this.lost(error));
+    const connection: RpcConnection = new RpcConnection(transport, this.target.publicKeyB64, this.target.deviceToken,
+      version, this.latch, this.random, (error: Error) => {
+        if (this.connection === connection) {
+          this.lost(error);
+        }
+      });
     this.connection = connection;
     await connection.open();
+    if (this.connection === connection && connection.isOpen) {
+      this.authenticatedEpoch = ++HostSession.lastConnectionEpoch;
+    }
     return connection;
   }
 
@@ -482,6 +498,9 @@ export class HostSession {
 
   private attach(connection: RpcConnection, stream: Stream): void {
     stream.requestId = connection.subscribe(stream.method, stream.params, (value: Object | undefined, error?: Error) => {
+      if (this.connection !== connection || !this.streams.has(stream)) {
+        return;
+      }
       if (error instanceof RpcError && error.code === 'timeout') {
         // The server could have registered the stream before its first response timed out.
         this.unsubscribe(stream).catch(() => {});
@@ -489,7 +508,7 @@ export class HostSession {
         this.streams.delete(stream);
       }
       stream.listener(value, error);
-    });
+    }, stream.timeout, stream.extendOnKeepalive);
   }
 
   private async unsubscribe(stream: Stream): Promise<void> {

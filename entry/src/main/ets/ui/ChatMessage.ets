@@ -1,4 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { ChatItem } from '../rpc/RuntimeRpc';
+import { DataRow } from './models/KeyedDataSource';
 import { ChatSection, MarkdownBlock, MarkdownSpan, parseMarkdown } from './models/ChatMarkdown';
 import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 
@@ -47,7 +49,7 @@ struct MarkdownText {
         Text(block.language || '代码').fontSize(12).fontFamily('monospace').fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_console_muted')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        Button('复制').height(36).fontSize(12).accessibilityText('复制代码')
+        Button('复制').height(44).fontSize(12).accessibilityText('复制代码')
           .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
           .enabled(!!block.text).onClick(() => copyChatText(this.getUIContext(), block.text))
       }
@@ -105,7 +107,8 @@ struct ChatDisclosure {
             }
           }
           .alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Text(this.expanded ? '⌄' : '›').fontSize(19).fontColor($r('app.color.orca_weak'))
+          SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+            .fontSize(20).fontColor([$r('app.color.orca_muted')])
         }.width('100%').padding({ left: 12, right: 12, top: 7, bottom: 7 })
       }
       .width('100%').constraintSize({ minHeight: 44 }).padding(0)
@@ -130,13 +133,17 @@ struct ChatDisclosure {
   }
 }
 
+export interface TranscriptMessage {
+  item: ChatItem;
+  sections: ChatSection[];
+}
+
 @Component
 export struct ChatMessage {
-  @Prop role: string = '';
-  @Prop sections: ChatSection[] = [];
+  @ObjectLink row: DataRow<TranscriptMessage>;
 
   private label(): string {
-    switch (this.role) {
+    switch (this.row.value.item.body.role) {
       case 'user': return '你';
       case 'assistant': return '助手';
       case 'tool': return '工具';
@@ -146,8 +153,8 @@ export struct ChatMessage {
   }
 
   private copy(): void {
-    const prose = this.sections.filter(section => section.kind === 'markdown');
-    const text = (prose.length ? prose : this.sections).map(section =>
+    const prose = this.row.value.sections.filter(section => section.kind === 'markdown');
+    const text = (prose.length ? prose : this.row.value.sections).map(section =>
       section.detail || section.summary || section.title).join('\n\n');
     copyChatText(this.getUIContext(), text);
   }
@@ -158,22 +165,22 @@ export struct ChatMessage {
         Row() {
           Text(this.label()).fontSize(13).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_muted'))
           Blank()
-          Button('复制').height(34).fontSize(12).accessibilityText('复制消息正文')
+          Button('复制').height(44).fontSize(12).accessibilityText('复制消息正文')
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).onClick(() => this.copy())
         }.width('100%')
-        ForEach(this.sections.map((_section, index) => index), (index: number) => {
-          if (this.sections[index].kind === 'markdown') {
-            MarkdownText({ source: this.sections[index].detail })
+        ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
+          if (this.row.value.sections[index].kind === 'markdown') {
+            MarkdownText({ source: this.row.value.sections[index].detail })
           } else {
-            ChatDisclosure({ section: this.sections[index] })
+            ChatDisclosure({ section: this.row.value.sections[index] })
           }
         }, (index: number) => index.toString())
       }
-      .alignItems(HorizontalAlign.Start).width(this.role === 'user' ? '92%' : '100%')
-      .padding({ left: CARD_PADDING, right: CARD_PADDING, top: 6, bottom: 12 }).borderRadius(CARD_RADIUS)
-      .border({ width: 1, color: $r('app.color.orca_outline') })
-      .backgroundColor(this.role === 'user' ? $r('app.color.orca_soft_accent') : $r('app.color.orca_panel'))
+      .alignItems(HorizontalAlign.Start).width(this.row.value.item.body.role === 'user' ? '92%' : '100%')
+      .padding({ left: CARD_PADDING, right: CARD_PADDING, top: 6, bottom: 12 })
+      .borderRadius(this.row.value.item.body.role === 'user' ? CARD_RADIUS : 0)
+      .backgroundColor(this.row.value.item.body.role === 'user' ? $r('app.color.orca_soft_accent') : Color.Transparent)
     }
-    .width('100%').justifyContent(this.role === 'user' ? FlexAlign.End : FlexAlign.Start)
+    .width('100%').justifyContent(this.row.value.item.body.role === 'user' ? FlexAlign.End : FlexAlign.Start)
   }
 }

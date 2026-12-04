@@ -11,6 +11,7 @@ import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 export struct PairingSheet {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('receiveSeed') seed: string = '';
+  @Prop startScan: boolean = false;
   @Link pairing: boolean;
   onPaired: (host: HostProfile) => void = () => {};
   @State private code: string = '';
@@ -24,6 +25,9 @@ export struct PairingSheet {
   aboutToAppear(): void {
     this.visible = true;
     this.receiveSeed();
+    if (this.startScan) {
+      this.scan();
+    }
   }
 
   aboutToDisappear(): void {
@@ -148,7 +152,7 @@ export struct PairingSheet {
             Text(this.endpoint).fontSize(15).fontColor($r('app.color.orca_ink'))
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(this.hasRelay ? '支持官方中转' : '仅支持局域网').fontSize(13)
-              .fontColor(this.hasRelay ? $r('app.color.orca_relay') : $r('app.color.orca_lan'))
+              .fontColor($r('app.color.orca_muted'))
             TextInput({ text: this.name, placeholder: '备注名（可选）' })
               .accessibilityText('电脑备注名').height(46).fontSize(15).maxLength(80)
               .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))

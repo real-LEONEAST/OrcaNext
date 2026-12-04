@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { chatSections, parseInline, parseMarkdown } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
-import { contentMaxWidth, parseThemeMode, themeLabel } from '../entry/src/main/ets/ui/theme/Theme.ets';
+import { parseThemeMode, themeLabel } from '../entry/src/main/ets/ui/theme/Theme.ets';
+import { widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 
 test('Markdown identifies title levels, lists, quotes and blank-line-separated paragraphs', () => {
   const blocks = parseMarkdown('# 大标题\r\n正文\r\n\r\n### 子标题 ###\r\n- 一\r\n  + 二\r\n3. 三\r\n> 甲\r\n> 乙');
@@ -89,16 +90,17 @@ test('the native light and dark palettes cover the same color resources', () => 
   const dark = readColors('dark');
   assert.deepEqual([...dark.keys()].sort(), [...light.keys()].sort());
   for (const colors of [light, dark]) {
-    assert.ok([...colors.values()].every(color => /^#[0-9A-F]{6}$/i.test(color)));
+    assert.ok([...colors.values()].every(color => /^#(?:[0-9A-F]{6}|[0-9A-F]{8})$/i.test(color)));
   }
   assert.notEqual(light.get('orca_ink'), dark.get('orca_ink'));
   assert.notEqual(light.get('orca_background'), dark.get('orca_background'));
 });
 
-test('responsive layout fits phone widths and caps wide windows at the 840 vp breakpoint', () => {
-  assert.equal(contentMaxWidth(0), '100%');
-  assert.equal(contentMaxWidth(360), '100%');
-  assert.equal(contentMaxWidth(839), '100%');
-  assert.equal(contentMaxWidth(840), 800);
-  assert.equal(contentMaxWidth(1920), 800);
+test('responsive layout uses the available width and short edge', () => {
+  assert.equal(widthClass(390, 844), 'compact');
+  assert.equal(widthClass(719, 720), 'compact');
+  assert.equal(widthClass(720, 480), 'medium');
+  assert.equal(widthClass(1039, 600), 'medium');
+  assert.equal(widthClass(1040, 480), 'expanded');
+  assert.equal(widthClass(1200, 479), 'compact');
 });

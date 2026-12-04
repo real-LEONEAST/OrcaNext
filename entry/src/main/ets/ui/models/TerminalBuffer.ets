@@ -7,6 +7,7 @@ const LINE_WIDTH_LIMIT = 4096;
 export class TerminalBuffer {
   private readonly history: string[] = [];
   private partial = '';
+  private start = 0;
   private escape = EscapeState.Plain;
   private carriageReturn = false;
   private readonly capacity: number;
@@ -15,7 +16,12 @@ export class TerminalBuffer {
     this.capacity = Math.max(1, capacity);
   }
 
+  get firstLine(): number {
+    return this.start;
+  }
+
   replace(lines: string[]): void {
+    this.start += this.history.length + (this.partial ? 1 : 0);
     this.history.length = 0;
     this.partial = '';
     this.escape = EscapeState.Plain;
@@ -64,6 +70,7 @@ export class TerminalBuffer {
     const overflow = this.history.length - this.capacity + (this.partial.length ? 1 : 0);
     if (overflow > 0) {
       this.history.splice(0, overflow);
+      this.start += overflow;
     }
   }
 

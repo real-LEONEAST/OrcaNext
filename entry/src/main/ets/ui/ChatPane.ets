@@ -8,18 +8,15 @@ import { SessionSubscription } from '../session/HostSession';
 import { ChatDraftAttachment, pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatComposer } from './ChatComposer';
 import { ChatDictation } from './ChatDictation';
-import { ChatMessage } from './ChatMessage';
-import { Notice } from './Chrome';
-import { ChatSection, chatSections } from './models/ChatMarkdown';
+import { ChatMessage, TranscriptMessage } from './ChatMessage';
+import { ActionIcon, Notice } from './Chrome';
+import { Drafts } from './models/DetailState';
+import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
+import { chatSections } from './models/ChatMarkdown';
 import { ChatTimeline } from './models/ChatTimeline';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
-
-interface TranscriptMessage {
-  item: ChatItem;
-  sections: ChatSection[];
-}
 
 @Component
 export struct ChatPane {
@@ -28,10 +25,13 @@ export struct ChatPane {
   sessionId: string = '';
   @Prop agent: string = '';
   @Prop @Watch('syncConnection') online: boolean = false;
+  @Prop @Watch('syncConnection') connectionEpoch: number = 0;
+  drafts?: Drafts;
   @Prop readOnly: boolean = false;
-  @State private messageIds: string[] = [];
-  @State private messages: Map<string, TranscriptMessage> = new Map();
-  @State private draft: string = '';
+  @State private messageCount: number = 0;
+  private messages = new Map<string, TranscriptMessage>();
+  private readonly rows = new KeyedDataSource<TranscriptMessage>(message => message.item.itemId);
+  @State @Watch('saveDraft') private draft: string = '';
   @State private pending: boolean = false;
   @State private loading: boolean = false;
   @State private loadingOlder: boolean = false;
@@ -46,7 +46,7 @@ export struct ChatPane {
   @State private permissionOwn: boolean = false;
   @State private contextText: string = '';
   @State private changingOption: boolean = false;
-  @State private attachments: ChatDraftAttachment[] = [];
+  @State @Watch('saveDraft') private attachments: ChatDraftAttachment[] = [];
   @State private picking: boolean = false;
   @State private dictating: boolean = false;
   private readonly timeline = new ChatTimeline();
@@ -58,9 +58,15 @@ export struct ChatPane {
   private windowVersion = 0;
   private scrollTimer = -1;
   private visible = false;
+  private activeEpoch = 0;
+  private slowTimer = -1;
+  @State private slow: boolean = false;
   @State private follow: boolean = true;
 
   aboutToAppear(): void {
+    const draft = this.drafts?.chat(this.hostId, this.sessionId);
+    this.draft = draft?.text ?? '';
+    this.attachments = draft?.attachments ?? [];
     this.visible = true;
     this.syncConnection();
   }
@@ -72,16 +78,28 @@ export struct ChatPane {
     clearTimeout(this.scrollTimer);
   }
 
+  private saveDraft(): void {
+    if (this.visible) {
+      this.drafts?.saveChat(this.hostId, this.sessionId, { text: this.draft, attachments: this.attachments });
+    }
+  }
+
   private stopStream(): void {
     this.generation++;
+    clearTimeout(this.slowTimer);
+    this.slow = false;
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
   }
 
   private syncConnection(): void {
     if (this.visible && this.online) {
-      this.load();
+      if (this.connectionEpoch !== 0 && this.activeEpoch !== this.connectionEpoch) {
+        this.activeEpoch = this.connectionEpoch;
+        this.load();
+      }
     } else {
+      this.activeEpoch = 0;
       this.stopStream();
       this.loading = false;
       this.loadingOlder = false;
@@ -93,6 +111,11 @@ export struct ChatPane {
     this.stopStream();
     const generation = this.generation;
     this.loading = true;
+    this.slowTimer = setTimeout(() => {
+      if (generation === this.generation) {
+        this.slow = true;
+      }
+    }, 4000);
     this.loadingOlder = false;
     this.canWrite = false;
     this.problem = '';
@@ -121,6 +144,8 @@ export struct ChatPane {
       }
     } finally {
       if (generation === this.generation) {
+        clearTimeout(this.slowTimer);
+        this.slow = false;
         this.loading = false;
       }
     }
@@ -154,11 +179,12 @@ export struct ChatPane {
       const cached = this.messages.get(item.itemId);
       const sections = cached?.item === item ? cached.sections : chatSections(item.body);
       if (sections.length) {
-        next.set(item.itemId, { item, sections });
+        next.set(item.itemId, cached?.item === item ? cached : { item, sections });
       }
     }
     this.messages = next;
-    this.messageIds = Array.from(next.keys());
+    this.rows.replace(Array.from(next.values()));
+    this.messageCount = next.size;
     this.updateContext(ordered);
     this.hasOlder = this.timeline.olderCursor !== undefined;
     this.canWrite = this.timeline.fence > 0;
@@ -408,7 +434,9 @@ export struct ChatPane {
       if (this.problem && this.online) {
         Notice({ title: '对话同步失败', detail: this.problem, action: '重试', onAction: () => this.load() })
       }
-      if (this.loading) {
+      if (this.slow) {
+        Notice({ title: '电脑响应较慢', action: '重试对话', onAction: () => this.load() })
+      } else if (this.loading) {
         Text('正在读取对话…').fontSize(14).fontColor($r('app.color.orca_muted'))
       }
       Stack({ alignContent: Alignment.BottomEnd }) {
@@ -423,15 +451,14 @@ export struct ChatPane {
           if (this.historyProblem) {
             ListItem() { Text(this.historyProblem).fontSize(13).fontColor($r('app.color.orca_danger')) }
           }
-          if (this.messageIds.length === 0 && !this.loading && !this.problem) {
+          if (this.messageCount === 0 && !this.loading && !this.problem) {
             ListItem() { Text('暂无消息').fontSize(14).fontColor($r('app.color.orca_muted')).padding(10) }
           }
-          ForEach(this.messageIds, (id: string) => {
+          LazyForEach(this.rows, (message: DataRow<TranscriptMessage>) => {
             ListItem() {
-              ChatMessage({ role: this.messages.get(id)?.item.body.role || '',
-                sections: this.messages.get(id)?.sections ?? [] })
+              ChatMessage({ row: message })
             }
-          }, (id: string) => id)
+          }, (message: DataRow<TranscriptMessage>) => message.key)
         }
         .width('100%').height('100%').scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
         .onScrollFrameBegin((offset: number, state: ScrollState) => {
@@ -442,9 +469,8 @@ export struct ChatPane {
         })
         .onScrollStop(() => this.follow = this.scroller.isAtEnd())
         if (!this.follow) {
-          Button('↓ 回到底部').height(42).margin({ right: 8, bottom: 8 }).fontSize(13)
-            .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
-            .onClick(() => this.bottom(true))
+          ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: '回到底部', action: () => this.bottom(true) })
+            .margin({ right: 8, bottom: 8 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
         }
       }
       .width('100%').layoutWeight(1)

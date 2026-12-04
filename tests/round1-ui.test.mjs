@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
+import { KeyedDataSource } from '../entry/src/main/ets/ui/models/KeyedDataSource.ets';
+import { PageRead } from '../entry/src/main/ets/ui/models/PageRead.ets';
+import { recentWorktrees } from '../entry/src/main/ets/ui/models/RecentWorktrees.ets';
+import { safeWindow } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
+
+function deferred() {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  return { promise, resolve, reject };
+}
+
+test('catalog reads are scoped by computer, repository, connection epoch and request', async () => {
+  const calls = [];
+  const desktop = {
+    state: 'connected', connectionEpoch: 1, activeTransport: 'lan',
+    call(method, params, timeout) {
+      const read = deferred();
+      calls.push({ method, params, timeout, ...read });
+      return read.promise;
+    }
+  };
+  const rpc = new RuntimeRpc(desktop, {});
+  const otherDesktop = new RuntimeRpc(desktop, {});
+  const old = rpc.readWorktrees();
+  const oldFailure = assert.rejects(old, /previous socket/);
+  assert.equal(rpc.readWorktrees(), old);
+  const scoped = rpc.readWorktrees('id:fixture-repo');
+  const other = otherDesktop.readWorktrees();
+  assert.notEqual(other, old);
+  assert.equal(calls[0].timeout, 20_000);
+
+  desktop.connectionEpoch++;
+  desktop.activeTransport = 'relay';
+  const current = rpc.readWorktrees();
+  assert.notEqual(current, old);
+  assert.equal(calls[3].timeout, 35_000);
+  calls[0].reject(new Error('previous socket'));
+  await oldFailure;
+  assert.equal(rpc.readWorktrees(), current);
+  const replaced = assert.rejects(current, /superseded/);
+  const retry = rpc.readWorktrees(undefined, true);
+  const value = { worktrees: [{ id: 'new' }], truncated: false };
+  calls[4].resolve(value);
+  assert.equal(await retry, value);
+  calls[3].resolve({ worktrees: [{ id: 'old' }] });
+  await replaced;
+  calls[1].resolve({ worktrees: [] });
+  calls[2].resolve({ worktrees: [] });
+  await assert.rejects(scoped, /superseded/);
+  await assert.rejects(other, /superseded/);
+  assert.equal(rpc.cachedWorktrees(), value);
+  assert.equal(rpc.cachedWorktrees('id:fixture-repo'), undefined);
+  assert.equal(otherDesktop.cachedWorktrees(), undefined);
+});
+
+test('catalog controller commits worktrees before repo and exposes a four-second independent retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const trees = new PageRead();
+  const repos = new PageRead();
+  const delayed = deferred();
+  const phases = [];
+  const results = [];
+  const run = (read, operation, fetch, force = false) => read.ensure(1, operation, 7, true, force,
+    fetch, value => results.push(value), state => phases.push([operation, state.phase]), () => 'retry');
+  const repoTask = run(repos, 'repo.list', () => delayed.promise);
+  await run(trees, 'worktree.list', async () => 'worktree');
+  assert.deepEqual(results, ['worktree']);
+  t.mock.timers.tick(3999);
+  assert.equal(phases.at(-1)[1], 'ready');
+  t.mock.timers.tick(1);
+  assert.deepEqual(phases.at(-1), ['repo.list', 'slow']);
+
+  const rejected = run(repos, 'repo.list', async () => { throw Error('fixture'); }, true);
+  await rejected;
+  assert.deepEqual(phases.at(-1), ['repo.list', 'failed']);
+  await run(repos, 'repo.list', async () => 'repo', true);
+  delayed.reject(Error('old attempt'));
+  await repoTask;
+  assert.deepEqual(results, ['worktree', 'repo']);
+  assert.deepEqual(phases.at(-1), ['repo.list', 'ready']);
+});
+
+test('safe area combines edges and restores the bottom inset after a covering keyboard exits', () => {
+  const system = { top: 30, bottom: 24, left: 2, right: 2 };
+  const cutout = { top: 37, bottom: 0, left: 10, right: 3 };
+  const navigation = { top: 0, bottom: 32, left: 0, right: 0 };
+  const empty = { left: 0, top: 0, width: 0, height: 0 };
+  const base = safeWindow(1060, 800, system, cutout, navigation, empty, 50);
+  assert.deepEqual(base, {
+    top: 50, bottom: 32, left: 10, right: 3, width: 1047, height: 718, bottomSafeArea: 32, keyboardVisible: false
+  });
+  const keyboard = { left: 0, top: 500, width: 1060, height: 300 };
+  assert.equal(safeWindow(1060, 800, system, cutout, navigation, keyboard, 50).bottomSafeArea, 0);
+  assert.equal(safeWindow(1060, 800, system, cutout, navigation, { ...keyboard, height: 200 }, 50).bottomSafeArea, 32);
+  assert.equal(safeWindow(1060, 800, system, cutout, navigation, empty, 50).bottomSafeArea, 32);
+  const fold = { left: 480, top: 0, width: 24, height: 800 };
+  assert.equal(safeWindow(1060, 800, system, cutout, navigation, empty, 0, fold).left, 504);
+});
+
+test('lazy list keeps row identity across inserts, removals, moves and content revisions', () => {
+  const source = new KeyedDataSource(row => row.id);
+  const a = { id: 'a', text: 'one' };
+  const b = { id: 'b', text: 'two' };
+  source.replace([a, b]);
+  const stable = source.getData(0);
+  const events = [];
+  const listener = {
+    onDataAdd: i => events.push(['add', i, source.getData(i).key]),
+    onDataDelete: i => events.push(['delete', i, source.totalCount()]),
+    onDataChange: i => events.push(['change', i, source.getData(i).value.text]),
+    onDataMove: (from, to) => events.push(['move', from, to])
+  };
+  source.registerDataChangeListener(listener);
+  source.registerDataChangeListener(listener);
+  source.replace([b, { ...a, text: 'new' }, { id: 'c' }]);
+  assert.equal(source.getData(1), stable);
+  assert.deepEqual(events, [['move', 1, 0], ['change', 1, 'new'], ['add', 2, 'c']]);
+  source.replace([stable.value]);
+  assert.deepEqual(events.slice(3), [['delete', 2, 2], ['delete', 0, 1]]);
+  assert.equal(source.getData(0), stable);
+  source.unregisterDataChangeListener(listener);
+  source.replace([]);
+  assert.equal(events.length, 5);
+});
+
+test('Feed ranks connected worktrees across computers, deduplicates within one host and limits output', () => {
+  const tree = (id, lastActivityAt, isArchived = false) => ({ id, lastActivityAt, isArchived });
+  const recent = recentWorktrees([
+    { hostId: 'fixture-a', online: true, worktrees: [tree('same', 8), tree('same', 12), tree('archived', 100, true),
+      tree('other', 5), tree('old', 2), tree('oldest', 1)] },
+    { hostId: 'fixture-b', online: true, worktrees: [tree('same', 15), tree('active', 10)] },
+    { hostId: 'fixture-c', online: false, worktrees: [tree('offline', 99)] }
+  ]);
+  assert.deepEqual(recent.map(row => [row.hostId, row.worktree.id]), [
+    ['fixture-b', 'same'], ['fixture-a', 'same'], ['fixture-b', 'active'], ['fixture-a', 'other'], ['fixture-a', 'old']
+  ]);
+});

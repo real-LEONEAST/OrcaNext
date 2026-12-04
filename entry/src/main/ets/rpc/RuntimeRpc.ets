@@ -2,7 +2,8 @@ import { RandomSource } from '../crypto/Random';
 import { sha256 } from '../crypto/vendor/noble/sha2';
 import { toBase64, toHex, utf8 } from '../protocol/Bytes';
 import { HostDescriptor } from '../protocol/PairingOffer';
-import { HostSession, SessionSubscription } from '../session/HostSession';
+import { ConnectionState, HostSession, SessionSubscription } from '../session/HostSession';
+import { TransportType } from '../transport/Transport';
 import { ChatContextUsage, ChatOptions, ChatOptionValues } from './ChatComposerOptions';
 import { RpcError } from './RpcConnection';
 
@@ -36,6 +37,8 @@ export interface Worktree {
   isMainWorktree?: boolean;
   isArchived?: boolean;
   isUnread?: boolean;
+  lastActivityAt?: number;
+  createdAt?: number;
 }
 
 export interface WorktreeList {
@@ -44,10 +47,46 @@ export interface WorktreeList {
   truncated: boolean;
 }
 
-export interface WorkspaceCatalog {
-  repos: Repo[];
-  worktrees: Worktree[];
-  truncated: boolean;
+interface CatalogRequest<T> {
+  epoch: number;
+  requestId: number;
+  result: Promise<T>;
+}
+
+class CatalogReads<T> {
+  private readonly pending = new Map<string, CatalogRequest<T>>();
+  private readonly cache = new Map<string, T>();
+  private nextRequestId = 0;
+
+  cached(key: string): T | undefined {
+    return this.cache.get(key);
+  }
+
+  read(key: string, session: HostSession, force: boolean, fetch: () => Promise<T>): Promise<T> {
+    const epoch = session.connectionEpoch;
+    if (session.state !== ConnectionState.Connected) {
+      return Promise.reject(new RpcError('disconnected', 'RPC connection is unavailable'));
+    }
+    const previous = this.pending.get(key);
+    if (!force && previous?.epoch === epoch) {
+      return previous.result;
+    }
+    const requestId = ++this.nextRequestId;
+    const current = (): boolean => this.pending.get(key)?.requestId === requestId;
+    const result = fetch().then(value => {
+      if (!current() || session.connectionEpoch !== epoch || session.state !== ConnectionState.Connected) {
+        throw new RpcError('disconnected', 'Catalog read was superseded');
+      }
+      this.cache.set(key, value);
+      return value;
+    }).finally(() => {
+      if (current()) {
+        this.pending.delete(key);
+      }
+    });
+    this.pending.set(key, { epoch, requestId, result });
+    return result;
+  }
 }
 
 export interface DesktopBot {
@@ -364,8 +403,8 @@ function chatFileReference(path: string): string {
 export class RuntimeRpc {
   private readonly session: HostSession;
   private readonly random: RandomSource;
-  private readonly catalogs = new Map<string, WorkspaceCatalog>();
-  private readonly catalogReads = new Map<string, Promise<WorkspaceCatalog>>();
+  private readonly repoReads = new CatalogReads<RepoList>();
+  private readonly worktreeReads = new CatalogReads<WorktreeList>();
 
   constructor(session: HostSession, random: RandomSource) {
     this.session = session;
@@ -378,56 +417,53 @@ export class RuntimeRpc {
   }
 
   async listRepos(): Promise<RepoList> {
-    return await this.session.call('repo.list') as RepoList;
+    return await this.session.call('repo.list', undefined, this.readTimeout, false) as RepoList;
   }
 
   async listWorktrees(repo?: string, limit?: number): Promise<WorktreeList> {
     const params: WorktreeListParams = { repo, limit };
-    return await this.session.call('worktree.list', params) as WorktreeList;
+    return await this.session.call('worktree.list', params, this.readTimeout, false) as WorktreeList;
   }
 
-  cachedWorkspaceCatalog(repo?: string): WorkspaceCatalog | undefined {
-    return this.catalogs.get(repo ?? '');
+  private get readTimeout(): number {
+    return this.session.activeTransport === TransportType.RELAY ? 35000 : 20000;
   }
 
-  readWorkspaceCatalog(repo?: string): Promise<WorkspaceCatalog> {
-    const key = repo ?? '';
-    const pending = this.catalogReads.get(key);
-    if (pending) {
-      return pending;
-    }
-    const read = Promise.all([this.listRepos(), this.listWorktrees(repo)]).then(replies => {
-      const catalog: WorkspaceCatalog = {
-        repos: replies[0].repos, worktrees: replies[1].worktrees, truncated: replies[1].truncated
-      };
-      this.catalogs.set(key, catalog);
-      return catalog;
-    }).finally(() => {
-      this.catalogReads.delete(key);
-    });
-    this.catalogReads.set(key, read);
-    return read;
+  cachedRepos(): RepoList | undefined {
+    return this.repoReads.cached('');
+  }
+
+  cachedWorktrees(repo?: string): WorktreeList | undefined {
+    return this.worktreeReads.cached(repo ?? '');
+  }
+
+  readRepos(force: boolean = false): Promise<RepoList> {
+    return this.repoReads.read('', this.session, force, () => this.listRepos());
+  }
+
+  readWorktrees(repo?: string, force: boolean = false): Promise<WorktreeList> {
+    return this.worktreeReads.read(repo ?? '', this.session, force, () => this.listWorktrees(repo));
   }
 
   async listBots(): Promise<DesktopBotList> {
-    return await this.session.call('bots.list') as DesktopBotList;
+    return await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
   }
 
   async listBotConversations(botId: string): Promise<BotConversationList> {
     const params: BotParams = { botId };
-    return await this.session.call('bots.chats', params) as BotConversationList;
+    return await this.session.call('bots.chats', params, this.readTimeout, false) as BotConversationList;
   }
 
   async listTabs(worktree: string): Promise<SessionTabs> {
     const params: WorktreeParams = { worktree };
-    return await this.session.call('session.tabs.list', params) as SessionTabs;
+    return await this.session.call('session.tabs.list', params, this.readTimeout, false) as SessionTabs;
   }
 
   subscribeTabs(worktree: string, listener: (event?: SessionTabsEvent, error?: Error) => void): SessionSubscription {
     const params: WorktreeParams = { worktree };
     return this.session.subscribe('session.tabs.subscribe', params, 'session.tabs.unsubscribe',
       (id: string): TabUnsubscribe => ({ worktree, subscriptionId: id }),
-      (value?: Object, error?: Error) => listener(value as SessionTabsEvent | undefined, error));
+      (value?: Object, error?: Error) => listener(value as SessionTabsEvent | undefined, error), this.readTimeout, false);
   }
 
   async readTerminal(params: TerminalReadParams): Promise<TerminalReadResult> {
@@ -447,7 +483,7 @@ export class RuntimeRpc {
   }
 
   async readChat(params: ChatHistoryParams): Promise<ChatHistoryResult> {
-    return await this.session.call('agentSession.history', params) as ChatHistoryResult;
+    return await this.session.call('agentSession.history', params, this.readTimeout, false) as ChatHistoryResult;
   }
 
   async readChatOptions(sessionId: string): Promise<ChatOptions> {

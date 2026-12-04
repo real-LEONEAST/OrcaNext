@@ -1,173 +1,189 @@
 import { OrcaClientService } from '../app/OrcaClientService';
-import { BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
+import { BotConversation, BotConversationList, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { TransportType } from '../transport/Transport';
-import { ChatPane } from './ChatPane';
-import { ConnectionBadge, HostSwitcher, Notice, PageTitle } from './Chrome';
+import { ActionIcon, HostSwitcher, Notice, ReadNotice } from './Chrome';
+import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { friendlyError } from './models/Presentation';
-import { CARD_PADDING, CARD_RADIUS } from './theme/Theme';
 
-function conversationTitle(chat: BotConversation): string {
+export function conversationTitle(chat: BotConversation): string {
   return chat.title || (chat.home ? '主对话' : '未命名对话');
 }
 
 @Component
 export struct BotConversationsPage {
   @Require service?: OrcaClientService = undefined;
-  @Prop hostId: string = '';
-  @Link openChat: BotConversation | undefined;
-  onBack: () => void = () => {};
+  @Prop @Watch('hostChanged') hostId: string = '';
+  @Prop @Watch('syncHost') active: boolean = false;
+  @Link botId: string;
+  onOpen: (chat: BotConversation) => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
-  @State private transport?: TransportType = undefined;
   @State private bots: DesktopBot[] = [];
-  @State private botId: string = '';
   @State private chats: BotConversation[] = [];
   @State private botsEnabled: boolean = true;
-  @State private loading: boolean = false;
+  @State private botStatus: ReadState = new ReadState();
+  @State private chatStatus: ReadState = new ReadState();
   @State private problem: string = '';
+  private readonly pageId = nextReadPage();
+  private readonly botRead = new PageRead();
+  private readonly chatRead = new PageRead();
   private stopObserving?: () => void;
-  private generation = 0;
+  private visible = false;
+  private epoch = 0;
 
   aboutToAppear(): void {
-    this.stopObserving = this.service!.observeHosts(() => {
-      const previous = this.state;
-      const host = this.service!.getHostSnapshot(this.hostId);
-      this.state = host?.state ?? ConnectionState.Idle;
-      this.transport = host?.activeTransport;
-      if (this.state === ConnectionState.Connected) {
-        if (previous !== ConnectionState.Connected) {
-          this.load();
-        }
-      } else if (previous === ConnectionState.Connected) {
-        this.generation++;
-        this.loading = false;
-      }
-      if (host?.lastError && this.state !== ConnectionState.Connected) {
-        this.problem = friendlyError(host.lastError, '重连失败，请确认桌面 Orca 正在运行。');
-      }
-    });
+    this.visible = true;
+    this.stopObserving = this.service!.observeHosts(() => this.syncHost());
   }
 
   aboutToDisappear(): void {
-    this.generation++;
+    this.visible = false;
     this.stopObserving?.();
+    this.cancelReads();
   }
 
-  private async load(botId?: string): Promise<void> {
-    const generation = ++this.generation;
-    this.loading = true;
-    this.problem = '';
-    try {
-      const rpc = this.service!.rpcFor(this.hostId);
-      if (botId === undefined) {
-        const listing = await rpc.listBots();
-        if (generation !== this.generation) {
-          return;
-        }
+  private cancelReads(): void {
+    this.botRead.cancel();
+    this.chatRead.cancel();
+    this.botStatus = new ReadState();
+    this.chatStatus = new ReadState();
+  }
+
+  private hostChanged(): void {
+    this.bots = [];
+    this.chats = [];
+    this.botsEnabled = true;
+    this.cancelReads();
+    this.syncHost();
+  }
+
+  private syncHost(): void {
+    if (!this.visible || !this.active) {
+      return;
+    }
+    const host = this.service!.getHostSnapshot(this.hostId);
+    this.state = host?.state ?? ConnectionState.Idle;
+    if (this.state === ConnectionState.Connected) {
+      this.epoch = host?.connectionEpoch ?? 0;
+      this.problem = '';
+      this.loadBots(false);
+    } else {
+      this.cancelReads();
+      this.problem = host?.lastError ? friendlyError(host.lastError, '无法连接电脑。') : '';
+    }
+  }
+
+  private loadBots(force: boolean): void {
+    const rpc = this.service!.rpcFor(this.hostId);
+    this.botRead.ensure<DesktopBotList>(this.pageId, 'bots.list', this.epoch, true, force,
+      () => rpc.listBots(), listing => {
         this.botsEnabled = listing.botsEnabled !== false;
         this.bots = listing.bots;
-        botId = this.bots.find(bot => bot.id === this.botId)?.id ?? this.bots[0]?.id;
-      }
-      this.botId = botId ?? '';
-      if (botId && this.botsEnabled) {
-        const listing = await rpc.listBotConversations(botId);
-        if (generation === this.generation) {
-          this.chats = listing.chats;
+        const selected = this.bots.find(bot => bot.id === this.botId)?.id ?? this.bots[0]?.id ?? '';
+        if (selected !== this.botId || !this.botsEnabled) {
+          this.chatRead.cancel();
+          this.chats = [];
+          this.chatStatus = new ReadState();
         }
-      } else {
-        this.chats = [];
-      }
-    } catch (error) {
-      if (generation === this.generation) {
-        this.problem = friendlyError(error as Error, '无法读取 Bots 对话。请稍后重试。');
-      }
-    } finally {
-      if (generation === this.generation) {
-        this.loading = false;
-      }
+        this.botId = selected;
+        if (selected && this.botsEnabled) {
+          this.loadChats(force);
+        }
+      }, status => this.botStatus = status, error => friendlyError(error, '无法读取 Bot。'));
+  }
+
+  private loadChats(force: boolean): void {
+    const rpc = this.service!.rpcFor(this.hostId);
+    const target = this.botId;
+    this.chatRead.ensure<BotConversationList>(this.pageId, 'bots.chats', this.epoch, true, force,
+      () => rpc.listBotConversations(target), listing => this.chats = listing.chats,
+      status => this.chatStatus = status, error => friendlyError(error, '无法读取 Bot 对话。'));
+  }
+
+  private refresh(): void {
+    if (this.state === ConnectionState.Connected) {
+      this.loadBots(true);
+    } else if (this.hostId) {
+      this.service!.connect(this.hostId).catch(() => {});
     }
   }
 
-  private selectBot(botId: string): void {
-    if (botId !== this.botId) {
+  private selectBot(id: string): void {
+    if (this.botId !== id && this.state === ConnectionState.Connected) {
+      this.chatRead.cancel();
       this.chats = [];
-      this.load(botId);
-    }
-  }
-
-  private back(): void {
-    if (this.openChat) {
-      this.openChat = undefined;
-    } else {
-      this.onBack();
+      this.botId = id;
+      this.loadChats(false);
     }
   }
 
   build() {
-    Column({ space: 12 }) {
-      PageTitle({ title: this.openChat ? conversationTitle(this.openChat) : 'Bot 对话', onBack: () => this.back() })
-      HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
-      ConnectionBadge({ state: this.state, transport: this.transport })
-      if (this.openChat) {
-        ChatPane({
-          service: this.service, hostId: this.hostId, sessionId: this.openChat.id, readOnly: true,
-          online: this.state === ConnectionState.Connected
-        }).layoutWeight(1)
-      } else if (this.state !== ConnectionState.Connected) {
-        Notice({ title: '等待连接电脑', detail: this.problem,
-          action: this.state === ConnectionState.Idle || this.state === ConnectionState.Failed ? '重连' : '',
-          onAction: () => this.service!.connect(this.hostId).catch(() => {})
-        })
+    Column() {
+      Row() {
+        HostSwitcher({ service: this.service, hostId: this.hostId, placeholder: 'Bot', onSelect: this.onSwitchHost })
+          .constraintSize({ maxWidth: '75%' })
+        Blank()
+        ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'), label: '刷新 Bot', action: () => this.refresh() })
+      }.height(52).width('100%')
+      if (this.state !== ConnectionState.Connected) {
+        Notice({ title: this.hostId ? '等待连接电脑' : '配对电脑后可查看 Bot', detail: this.problem,
+          action: this.hostId ? '重连' : '', onAction: () => this.refresh() })
       } else {
-        Scroll() {
-          Row({ space: 8 }) {
-            ForEach(this.bots, (bot: DesktopBot) => {
-              Button(bot.name).height(40).constraintSize({ maxWidth: 200 })
-                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                .fontColor(bot.id === this.botId ? $r('app.color.orca_on_primary') : $r('app.color.orca_ink'))
-                .backgroundColor(bot.id === this.botId ? $r('app.color.orca_primary') : $r('app.color.orca_panel'))
-                .onClick(() => this.selectBot(bot.id))
-            }, (bot: DesktopBot) => bot.id + '/' + bot.name)
+        ReadNotice({ read: this.botStatus, subject: 'Bot', retry: () => this.loadBots(true) })
+        if (!this.botsEnabled) {
+          Notice({ title: '电脑上的 Bot 已关闭' })
+        } else if (this.bots.length === 0) {
+          if (this.botStatus.phase === 'loading') {
+            Notice({ title: '正在读取 Bot…' })
+          } else if (this.botStatus.phase === 'ready') {
+            Notice({ title: '还没有 Bot' })
           }
-        }
-        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
-        if (this.problem) {
-          Notice({ title: '读取失败', detail: this.problem, action: '重试', onAction: () => this.load() })
-        } else if (this.loading && this.chats.length === 0) {
-          Text('正在读取 Bots 对话…').fontSize(14).fontColor($r('app.color.orca_muted'))
-        } else if (!this.botsEnabled) {
-          Notice({ title: '电脑上的 Bots 已关闭' })
-        } else if (this.chats.length === 0) {
-          Notice({ title: this.bots.length === 0 ? '还没有 Bot' : '还没有对话' })
         } else {
-          List({ space: 8 }) {
-            ForEach(this.chats, (chat: BotConversation) => {
+          List() {
+            ForEach(this.bots, (bot: DesktopBot) => {
               ListItem() {
-                Row({ space: 10 }) {
-                  Column({ space: 4 }) {
-                    Text(conversationTitle(chat)).fontColor($r('app.color.orca_ink'))
-                      .fontSize(16).fontWeight(FontWeight.Medium)
-                      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                    if (chat.closed || chat.home) {
-                      Text(chat.closed ? '已关闭' : '主对话').fontSize(12).fontColor($r('app.color.orca_weak'))
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 10 }) {
+                    SymbolGlyph($r('sys.symbol.message')).fontSize(20).fontColor([$r('app.color.orca_muted')])
+                    Text(bot.name).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                    SymbolGlyph(bot.id === this.botId ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+                      .fontSize(20).fontColor([$r('app.color.orca_muted')])
+                  }
+                }.width('100%').height(52).padding({ left: 16, right: 16 })
+                .backgroundColor(bot.id === this.botId ? $r('app.color.orca_soft_accent') : Color.Transparent)
+                .onClick(() => this.selectBot(bot.id))
+              }
+              if (bot.id === this.botId) {
+                ListItem() {
+                  Column() {
+                    ReadNotice({ read: this.chatStatus, subject: 'Bot 对话', retry: () => this.loadChats(true) })
+                    if (this.chatStatus.phase === 'loading' && !this.chats.length) {
+                      Notice({ title: '正在读取对话…' })
+                    } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
+                      Notice({ title: '还没有对话' })
                     }
                   }
-                  .alignItems(HorizontalAlign.Start).layoutWeight(1)
-                  Text('›').fontSize(22).fontColor($r('app.color.orca_weak'))
                 }
-                .width('100%').padding(CARD_PADDING).backgroundColor($r('app.color.orca_panel'))
-                .borderRadius(CARD_RADIUS).border({ width: 1, color: $r('app.color.orca_outline') })
-                .onClick(() => this.openChat = chat)
+                ForEach(this.chats, (chat: BotConversation) => {
+                  ListItem() {
+                    Row({ space: 8 }) {
+                      Text(conversationTitle(chat)).fontSize(15).fontColor($r('app.color.orca_ink'))
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                      if (chat.closed || chat.home) {
+                        Text(chat.closed ? '已关闭' : '主对话').fontSize(13).fontColor($r('app.color.orca_muted'))
+                      }
+                    }.height(52).width('100%').padding({ left: 44, right: 16 }).focusable(true)
+                    .onClick(() => this.onOpen(chat))
+                  }
+                }, (chat: BotConversation) => JSON.stringify([chat.id, chat.title, chat.home, chat.closed]))
               }
-            }, (chat: BotConversation) => JSON.stringify([chat.id, chat.title, chat.closed, chat.home]))
-          }
-          .width('100%').layoutWeight(1).scrollBar(BarState.Off)
+            }, (bot: DesktopBot) => bot.id + '/' + bot.name)
+          }.width('100%').layoutWeight(1)
+          .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
         }
       }
-    }
-    .alignItems(HorizontalAlign.Start).width('100%').height('100%')
-    .padding({ left: 20, right: 20, top: 16, bottom: 12 }).backgroundColor($r('app.color.orca_background'))
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
   }
 }

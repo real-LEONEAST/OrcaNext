@@ -35,6 +35,7 @@ interface Pending {
   timer: number;
   timeout: number;
   deadline: number;
+  extendOnKeepalive: boolean;
   listener: StreamListener;
   stream: boolean;
 }
@@ -153,7 +154,8 @@ export class RpcConnection {
     this.fail(new RpcError(code, 'Timed out opening the authenticated connection'));
   }
 
-  call(method: string, params?: Object, timeout: number = 15000): Promise<Object | undefined> {
+  call(method: string, params?: Object, timeout: number = 15000,
+    extendOnKeepalive: boolean = true): Promise<Object | undefined> {
     return new Promise<Object | undefined>((resolve, reject) => {
       this.start(method, params, false, timeout, (result: Object | undefined, error?: Error) => {
         if (error) {
@@ -161,12 +163,13 @@ export class RpcConnection {
         } else {
           resolve(result);
         }
-      });
+      }, extendOnKeepalive);
     });
   }
 
-  subscribe(method: string, params: Object, listener: StreamListener): string {
-    return this.start(method, params, true, 15000, listener);
+  subscribe(method: string, params: Object, listener: StreamListener, timeout: number = 15000,
+    extendOnKeepalive: boolean = true): string {
+    return this.start(method, params, true, timeout, listener, extendOnKeepalive);
   }
 
   forget(id: string): void {
@@ -182,13 +185,13 @@ export class RpcConnection {
   }
 
   private start(method: string, params: Object | undefined, stream: boolean, timeout: number,
-    listener: StreamListener): string {
+    listener: StreamListener, extendOnKeepalive: boolean = true): string {
     if (!this.isOpen) {
       throw new RpcError('disconnected', 'RPC connection is unavailable');
     }
     const id = (++this.sent).toString();
     const request: Request = { id, deviceToken: this.token, method, params };
-    const pending: Pending = { timer: -1, timeout, deadline: Date.now() + 120000, listener, stream };
+    const pending: Pending = { timer: -1, timeout, deadline: Date.now() + 120000, listener, stream, extendOnKeepalive };
     this.pending.set(id, pending);
     this.arm(id, pending);
     const send = this.outgoing.then(async () => {
@@ -254,7 +257,7 @@ export class RpcConnection {
     }
     if (response._keepalive === true) {
       this.pending.forEach((pending, id) => {
-        if (pending.timer !== -1 && pending.timeout > 8000) {
+        if (pending.extendOnKeepalive && pending.timer !== -1 && pending.timeout > 8000) {
           this.arm(id, pending);
         }
       });

@@ -19,6 +19,7 @@ interface ExchangeReceipt { deviceId: string }
 export interface HostSnapshot {
   profile: HostProfile;
   state: ConnectionState;
+  connectionEpoch: number;
   activeTransport?: TransportType;
   lastError?: Error;
   transportPreference: TransportPreference;
@@ -109,6 +110,7 @@ export class OrcaClientService {
     const entry = this.connections.get(profile.hostId);
     return {
       profile, state: entry?.session?.state ?? entry?.state ?? ConnectionState.Idle,
+      connectionEpoch: entry?.session?.connectionEpoch ?? 0,
       activeTransport: entry?.session?.activeTransport, lastError: entry?.session?.error ?? entry?.lastError,
       transportPreference: profile.transportPreference ?? 'auto'
     };

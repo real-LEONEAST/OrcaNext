@@ -1,14 +1,73 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { BotConversation, Worktree } from '../rpc/RuntimeRpc';
-import { HostProfile } from '../storage/HostStores';
 import { ConnectionState } from '../session/HostSession';
-import { Notice } from '../ui/Chrome';
-import { BotConversationsPage } from '../ui/BotConversationsPage';
+import { HostProfile } from '../storage/HostStores';
+import { BotConversationsPage, conversationTitle } from '../ui/BotConversationsPage';
+import { ChatPane } from '../ui/ChatPane';
+import { ActionIcon, Notice, PageTitle } from '../ui/Chrome';
 import { HomePage } from '../ui/HomePage';
+import { Drafts, SessionSelection } from '../ui/models/DetailState';
 import { PairingSheet } from '../ui/PairingSheet';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
-import { WorkspaceListPage } from '../ui/WorkspaceListPage';
-import { contentMaxWidth } from '../ui/theme/Theme';
+import { SettingsPage } from '../ui/SettingsPage';
+import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
+import { ThemeStore } from '../ui/theme/ThemeStore';
+import { WindowMetrics, widthClass } from '../ui/theme/WindowLayout';
+
+class SessionRoute {
+  hostId: string;
+  tree: Worktree;
+  selection: SessionSelection = new SessionSelection();
+
+  constructor(hostId: string, tree: Worktree) {
+    this.hostId = hostId;
+    this.tree = tree;
+  }
+}
+
+class BotRoute {
+  hostId: string;
+  chat: BotConversation;
+
+  constructor(hostId: string, chat: BotConversation) {
+    this.hostId = hostId;
+    this.chat = chat;
+  }
+}
+
+@Component
+struct BotDetail {
+  @Require service?: OrcaClientService = undefined;
+  @Require route?: BotRoute = undefined;
+  onBack: () => void = () => {};
+  @State private online: boolean = false;
+  @State private epoch: number = 0;
+  private stopObserving?: () => void;
+
+  aboutToAppear(): void {
+    this.stopObserving = this.service!.observeHosts(() => {
+      const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
+      this.epoch = snapshot?.connectionEpoch ?? 0;
+      this.online = snapshot?.state === ConnectionState.Connected;
+    });
+  }
+
+  aboutToDisappear(): void {
+    this.stopObserving?.();
+  }
+
+  build() {
+    Column() {
+      PageTitle({ title: conversationTitle(this.route!.chat), onBack: this.onBack })
+      if (!this.online) {
+        Notice({ title: '等待电脑连接', action: '重连',
+          onAction: () => this.service!.connect(this.route!.hostId).catch(() => {}) })
+      }
+      ChatPane({ service: this.service, hostId: this.route!.hostId, sessionId: this.route!.chat.id, readOnly: true,
+        online: this.online, connectionEpoch: this.epoch }).layoutWeight(1)
+    }.width('100%').height('100%')
+  }
+}
 
 @Entry({ useSharedStorage: true })
 @Component
@@ -16,19 +75,36 @@ struct Index {
   @LocalStorageProp('clientReady') @Watch('clientAvailable') clientReady: boolean = false;
   @LocalStorageProp('clientFailed') clientFailed: boolean = false;
   @LocalStorageLink('pairingUri') @Watch('receivePairing') pairingUri: string = '';
-  @State private host?: HostProfile = undefined;
-  @State private worktree?: Worktree = undefined;
-  @State private showingBots: boolean = false;
-  @State private botChat?: BotConversation = undefined;
-  @State private repoId: string = '';
+  @LocalStorageProp('orcaWindow') private metrics: WindowMetrics = {
+    width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0, bottomSafeArea: 0, keyboardVisible: false
+  };
+  @State private hostId: string = '';
+  @State private selectedTree: string = '';
+  @State private filters: WorkspaceFilters = new WorkspaceFilters();
+  @State private botId: string = '';
+  @State private phoneTab: number = 0;
+  @State private section: string = 'feed';
+  @State private railExpanded: boolean = false;
   @State private sheetOpen: boolean = false;
   @State private pairing: boolean = false;
+  @State private autoScan: boolean = false;
   @State private pairingSeed: string = '';
-  @State private contentWidth: number | string = '100%';
+  @State private shown: number = 0;
+  private readonly paths = new NavPathStack();
+  private readonly drafts = new Drafts();
   private client?: OrcaClientService;
+  private stopObserving?: () => void;
 
   aboutToAppear(): void {
     this.clientAvailable();
+  }
+
+  aboutToDisappear(): void {
+    this.stopObserving?.();
+  }
+
+  onPageShow(): void {
+    this.pageReturned();
   }
 
   onBackPress(): boolean {
@@ -38,28 +114,31 @@ struct Index {
       }
       return true;
     }
-    if (this.worktree) {
-      this.worktree = undefined;
-      return true;
-    }
-    if (this.botChat) {
-      this.botChat = undefined;
-      return true;
-    }
-    if (this.showingBots) {
-      this.showingBots = false;
-      return true;
-    }
-    if (this.host) {
-      this.host = undefined;
+    if (!this.paths.size() && this.compact() && this.phoneTab !== 0) {
+      this.phoneTab = 0;
       return true;
     }
     return false;
   }
 
+  private compact(): boolean {
+    return widthClass(this.metrics.width, this.metrics.height) === 'compact';
+  }
+
+  private expanded(): boolean {
+    return widthClass(this.metrics.width, this.metrics.height) === 'expanded';
+  }
+
   private clientAvailable(): void {
-    if (this.clientReady) {
+    if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
+      this.stopObserving = this.client?.observeHosts(() => {
+        if (!this.client!.getHostSnapshot(this.hostId)) {
+          this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
+          this.filters = new WorkspaceFilters();
+          this.botId = '';
+        }
+      });
       this.receivePairing();
     }
   }
@@ -68,103 +147,275 @@ struct Index {
     if (this.client && this.pairingUri && !this.pairing) {
       this.pairingSeed = this.pairingUri;
       this.pairingUri = '';
+      this.autoScan = false;
       this.sheetOpen = true;
     }
   }
 
-  private openHost(host: HostProfile, bots: boolean = false): void {
+  private pageReturned(): void {
+    this.shown++;
+    this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.syncBars();
+  }
+
+  private selectHost(host: HostProfile): void {
+    if (host.hostId !== this.hostId) {
+      this.hostId = host.hostId;
+      this.filters = new WorkspaceFilters();
+      this.botId = '';
+    }
     this.client!.selectHost(host.hostId);
-    this.worktree = undefined;
-    this.repoId = '';
-    this.showingBots = bots;
-    this.botChat = undefined;
-    this.host = host;
     const state = this.client!.getHostSnapshot(host.hostId)?.state;
     if (state === ConnectionState.Idle || state === ConnectionState.Failed) {
       this.client!.connect(host.hostId).catch(() => {});
     }
   }
 
+  private openHost(host: HostProfile): void {
+    this.selectHost(host);
+    this.selectedTree = '';
+    this.section = 'workspace';
+    if (!this.compact()) {
+      this.paths.clear(false);
+    }
+    this.paths.pushPath({ name: 'workspace' }, this.compact());
+  }
+
+  private openTree(tree: Worktree): void {
+    const current = this.paths.getAllPathName().pop() === 'session' ?
+      this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
+    if (current?.hostId === this.hostId && current.tree.id === tree.id) {
+      return;
+    }
+    this.selectedTree = tree.id;
+    this.openDetail('session', new SessionRoute(this.hostId, tree));
+  }
+
+  private openDetail(name: string, param?: Object): void {
+    const top = this.paths.getAllPathName().pop();
+    if (!this.compact() && top && top !== 'workspace') {
+      this.paths.replacePath({ name, param }, false);
+    } else if (top !== name || name === 'session' || name === 'bot-chat') {
+      this.paths.pushPath({ name, param });
+    }
+  }
+
+  private changeSection(section: string): void {
+    if (section === 'settings') {
+      this.openDetail('settings');
+    } else {
+      this.section = section;
+      this.selectedTree = '';
+      this.paths.clear(false);
+      if (section === 'workspace') {
+        this.paths.pushPath({ name: 'workspace' }, false);
+      }
+    }
+  }
+
+  private beginPairing(scan: boolean): void {
+    this.autoScan = scan;
+    this.sheetOpen = true;
+  }
+
   @Builder
   pairingContent() {
     if (this.client) {
-      PairingSheet({
-        service: this.client, seed: this.pairingSeed, pairing: this.$pairing,
+      PairingSheet({ service: this.client, seed: this.pairingSeed, startScan: this.autoScan, pairing: this.$pairing,
         onPaired: (host: HostProfile) => {
-          this.openHost(host);
           this.sheetOpen = false;
+          this.openHost(host);
         }
       })
     }
   }
 
   @Builder
-  page() {
-    Column() {
-      if (this.clientReady && this.client) {
-        if (this.host) {
-          ForEach([this.host], (host: HostProfile) => {
-            if (this.worktree) {
-              SessionDetailPage({
-                service: this.client, hostId: host.hostId, worktree: this.worktree,
-                onBack: () => this.worktree = undefined
-              })
-            } else if (this.showingBots) {
-              BotConversationsPage({
-                service: this.client, hostId: host.hostId, openChat: this.$botChat,
-                onSwitchHost: (profile: HostProfile) => this.openHost(profile, true),
-                onBack: () => this.showingBots = false
-              })
-            } else {
-              WorkspaceListPage({
-                service: this.client, hostId: host.hostId, repoId: this.$repoId,
-                onSwitchHost: (profile: HostProfile) => this.openHost(profile),
-                onBack: () => this.host = undefined,
-                onBots: () => this.showingBots = true,
-                onOpen: (worktree: Worktree) => this.worktree = worktree
-              })
-            }
-          }, (host: HostProfile) => host.hostId)
-        } else {
-          HomePage({
-            service: this.client,
-            onAdd: () => this.sheetOpen = true,
-            onOpen: (host: HostProfile, bots: boolean) => this.openHost(host, bots)
-          })
+  feed() {
+    HomePage({ service: this.client, shown: this.shown, onAdd: (scan: boolean) => this.beginPairing(scan),
+      onSettings: () => this.openDetail('settings'), onOpen: (host: HostProfile) => this.openHost(host),
+      onRecent: (host: HostProfile, tree: Worktree) => {
+        this.selectHost(host);
+        this.openTree(tree);
+      }
+    })
+  }
+
+  @Builder
+  bots(active: boolean) {
+    BotConversationsPage({ service: this.client, hostId: this.hostId, active, botId: this.$botId,
+      onSwitchHost: (host: HostProfile) => this.selectHost(host),
+      onOpen: (chat: BotConversation) => this.openDetail('bot-chat', new BotRoute(this.hostId, chat))
+    })
+  }
+
+  @Builder
+  workspace(back: boolean) {
+    WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
+      showBack: back, selectedWorktree: this.selectedTree, onBack: () => { this.paths.pop(); },
+      onSwitchHost: (host: HostProfile) => {
+        if (this.hostId !== host.hostId) {
+          this.selectHost(host);
+          this.selectedTree = '';
+          if (!back) {
+              this.paths.popToName('workspace', false);
+          }
         }
-      } else {
-        Column({ space: 14 }) {
-          Text('OrcaNext').fontSize(32).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_ink'))
-          Notice({ title: this.clientFailed ? '无法读取电脑列表' : '正在读取电脑列表…',
-            detail: this.clientFailed ? '请退出并重新打开应用。' : '' })
+      },
+      onOpen: (tree: Worktree) => this.openTree(tree)
+    })
+  }
+
+  @Builder
+  phoneTabIcon(title: string, glyph: Resource, selected: boolean) {
+    Column({ space: 2 }) {
+      SymbolGlyph(glyph).fontSize(22)
+        .fontColor([selected ? $r('app.color.orca_accent') : $r('app.color.orca_muted')])
+      Text(title).fontSize(12).fontColor(selected ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
+    }.width('100%').height(52).justifyContent(FlexAlign.Center).accessibilityText(title)
+  }
+
+  @Builder
+  sideNavButton(title: string, section: string, glyph: Resource) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        SymbolGlyph(glyph).fontSize(22)
+          .fontColor([this.section === section ? $r('app.color.orca_accent') : $r('app.color.orca_ink')])
+        if (this.railExpanded) {
+          Text(title).fontSize(15).fontColor($r('app.color.orca_ink'))
         }
-        .alignItems(HorizontalAlign.Start).width('100%').padding(20)
       }
     }
-    .width('100%').height('100%').constraintSize({ maxWidth: this.contentWidth })
+    .width(this.railExpanded ? '100%' : 48).height(48).padding(8).accessibilityText(title)
+    .backgroundColor(this.section === section ? $r('app.color.orca_soft_accent') : Color.Transparent)
+    .onClick(() => this.changeSection(section))
+  }
+
+  @Builder
+  smallNavButton(title: string, section: string) {
+    Button(title, { type: ButtonType.Normal }).height(48).layoutWeight(1).fontSize(13)
+      .padding(0).fontColor(this.section === section ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
+      .backgroundColor(this.section === section ? $r('app.color.orca_soft_accent') : Color.Transparent)
+      .onClick(() => this.changeSection(section))
+  }
+
+  @Builder
+  nativeRoot() {
+    if (this.compact()) {
+      Tabs({ barPosition: BarPosition.End, index: this.phoneTab }) {
+        TabContent() { this.feed() }
+          .tabBar(this.phoneTabIcon('首页', $r('sys.symbol.house'), this.phoneTab === 0))
+        TabContent() { this.bots(this.phoneTab === 1) }
+          .tabBar(this.phoneTabIcon('Bot', $r('sys.symbol.message'), this.phoneTab === 1))
+      }.barHeight(52).barBackgroundColor($r('app.color.orca_background')).scrollable(false)
+      .height('100%').width('100%').onChange(index => {
+        this.phoneTab = index;
+        this.section = index === 1 ? 'bot' : 'feed';
+      })
+    } else {
+      Column() {
+        if (!this.expanded()) {
+          Row() {
+            this.smallNavButton('首页', 'feed')
+            this.smallNavButton('工作区', 'workspace')
+            this.smallNavButton('Bot', 'bot')
+            this.smallNavButton('设置', 'settings')
+          }.width('100%').height(48)
+        }
+        Column() {
+          if (this.section === 'workspace') {
+            this.workspace(false)
+          } else if (this.section === 'bot') {
+            this.bots(true)
+          } else {
+            this.feed()
+          }
+        }.width('100%').layoutWeight(1)
+      }.width('100%').height('100%').backgroundColor($r('app.color.orca_sidebar'))
+    }
+  }
+
+  @Builder
+  destination(name: string, param: Object) {
+    NavDestination() {
+      if (name === 'session') {
+        SessionDetailPage({ service: this.client, hostId: (param as SessionRoute).hostId,
+          worktree: (param as SessionRoute).tree, selection: (param as SessionRoute).selection, drafts: this.drafts,
+          onBack: () => { this.paths.pop(); } })
+      } else if (name === 'bot-chat') {
+        BotDetail({ service: this.client, route: param as BotRoute, onBack: () => { this.paths.pop(); } })
+      } else if (name === 'settings') {
+        SettingsPage({ service: this.client, onBack: () => { this.paths.pop(); } })
+      } else if (this.compact()) {
+        this.workspace(true)
+      } else {
+        Column() {
+          Notice({ title: '选择一个工作区' })
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+      }
+    }.hideTitleBar(true).backgroundColor($r('app.color.orca_background'))
+    .onShown(() => {
+      if (name === 'workspace') {
+        this.selectedTree = '';
+      }
+      this.pageReturned();
+    })
   }
 
   build() {
-    Row() {
-      this.page()
+    Stack() {
+      Column().width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
+        .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM,
+          SafeAreaEdge.START, SafeAreaEdge.END])
+      Row() {
+        if (this.clientReady && this.client) {
+          if (this.expanded()) {
+            Column({ space: 4 }) {
+              ActionIcon({ glyph: $r('sys.symbol.line_3_horizontal'), label: this.railExpanded ? '收起导航' : '展开导航',
+                action: () => this.railExpanded = !this.railExpanded })
+              this.sideNavButton('首页', 'feed', $r('sys.symbol.house'))
+              this.sideNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
+              this.sideNavButton('Bot', 'bot', $r('sys.symbol.message'))
+              Blank()
+              this.sideNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
+            }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)
+              .backgroundColor($r('app.color.orca_sidebar'))
+              .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })
+          }
+          Navigation(this.paths) {
+            this.nativeRoot()
+          }
+          .hideTitleBar(true).mode(this.compact() ? NavigationMode.Stack : NavigationMode.Split)
+          .navBarWidth(this.expanded() ? 320 : 280)
+          .navBarWidthRange(this.expanded() ? [256, 340] : [248, 320])
+          .minContentWidth(this.expanded() ? 440 : 400)
+          .navDestination(this.destination).height('100%').layoutWeight(1)
+          .onNavBarStateChange(visible => {
+            if (visible) {
+              this.pageReturned();
+            }
+          })
+        } else {
+          Notice({ title: this.clientFailed ? '无法读取电脑列表' : '正在读取电脑列表…',
+            detail: this.clientFailed ? '请退出并重新打开应用。' : '' })
+        }
+      }
+      .width('100%').height('100%')
+      .padding({ top: this.metrics.top, bottom: this.metrics.bottomSafeArea,
+        left: this.metrics.left, right: this.metrics.right })
     }
-    .justifyContent(FlexAlign.Center)
-    .width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
-    .onAreaChange((_previous: Area, next: Area) => {
-      this.contentWidth = contentMaxWidth(Number(next.width));
-    })
+    .width('100%').height('100%')
     .bindSheet($$this.sheetOpen, this.pairingContent(), {
-      height: SheetSize.LARGE,
-      showClose: true,
-      backgroundColor: $r('app.color.orca_background'),
+      height: SheetSize.LARGE, showClose: true, backgroundColor: $r('app.color.orca_grouped'),
       onWillDismiss: (action: DismissSheetAction) => {
         if (!this.pairing) {
           action.dismiss();
         }
       },
       onDisappear: () => {
+        this.autoScan = false;
         this.pairingSeed = '';
         this.receivePairing();
+        this.pageReturned();
       }
     })
   }

@@ -2,6 +2,8 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { TerminalEvent, TerminalSendParams } from '../rpc/RuntimeRpc';
 import { SessionSubscription } from '../session/HostSession';
 import { Notice } from './Chrome';
+import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
+import { Drafts } from './models/DetailState';
 import { friendlyError, sendError } from './models/Presentation';
 import { TerminalBuffer } from './models/TerminalBuffer';
 import { CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
@@ -15,13 +17,29 @@ interface OutputBlock {
 }
 
 @Component
+struct TerminalOutput {
+  @ObjectLink block: DataRow<OutputBlock>;
+  @Prop fontSize: number = 14;
+
+  build() {
+    Text(this.block.value.text || ' ').width('100%').fontFamily('monospace').fontSize(this.fontSize)
+      .fontColor($r('app.color.orca_console_text')).lineHeight(this.fontSize + 6)
+      .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+  }
+}
+
+@Component
 export struct TerminalPane {
   @Require service?: OrcaClientService = undefined;
   @Prop hostId: string = '';
   terminal: string = '';
   @Prop @Watch('syncConnection') online: boolean = false;
-  @State private output: OutputBlock[] = [];
-  @State private draft: string = '';
+  @Prop @Watch('syncConnection') connectionEpoch: number = 0;
+  drafts?: Drafts;
+  @State private outputCount: number = 0;
+  private readonly output = new KeyedDataSource<OutputBlock>(row => row.start.toString(),
+    (left, right) => left.text === right.text);
+  @State @Watch('saveDraft') private draft: string = '';
   @State private pending: boolean = false;
   @State private ready: boolean = false;
   @State private loading: boolean = false;
@@ -32,11 +50,13 @@ export struct TerminalPane {
   private readonly scroller = new Scroller();
   private stream?: SessionSubscription;
   private visible = false;
+  private activeEpoch = 0;
   private generation = 0;
   private scrollTimer = -1;
   private follow = true;
 
   aboutToAppear(): void {
+    this.draft = this.drafts?.terminal(this.hostId, this.terminal) ?? '';
     this.visible = true;
     this.syncConnection();
   }
@@ -47,6 +67,12 @@ export struct TerminalPane {
     clearTimeout(this.scrollTimer);
   }
 
+  private saveDraft(): void {
+    if (this.visible) {
+      this.drafts?.saveTerminal(this.hostId, this.terminal, this.draft);
+    }
+  }
+
   private stopStream(): void {
     this.generation++;
     this.stream?.unsubscribe().catch(() => {});
@@ -55,8 +81,12 @@ export struct TerminalPane {
 
   private syncConnection(): void {
     if (this.visible && this.online) {
-      this.load();
+      if (this.connectionEpoch !== 0 && this.activeEpoch !== this.connectionEpoch) {
+        this.activeEpoch = this.connectionEpoch;
+        this.load();
+      }
     } else {
+      this.activeEpoch = 0;
       this.stopStream();
       this.loading = false;
       this.ready = false;
@@ -117,11 +147,16 @@ export struct TerminalPane {
   private renderOutput(): void {
     const lines = this.buffer.lines();
     const blocks: OutputBlock[] = [];
-    for (let start = 0; start < lines.length; start += ROWS_PER_BLOCK) {
-      const text = lines.slice(start, start + ROWS_PER_BLOCK).join('\n');
-      blocks.push({ start, text });
+    const first = this.buffer.firstLine;
+    for (let index = 0; index < lines.length; ) {
+      const absolute = first + index;
+      const start = absolute - absolute % ROWS_PER_BLOCK;
+      const end = index + ROWS_PER_BLOCK - (absolute - start);
+      blocks.push({ start, text: lines.slice(index, end).join('\n') });
+      index = end;
     }
-    this.output = blocks;
+    this.output.replace(blocks);
+    this.outputCount = blocks.length;
     if (this.follow) {
       this.bottom();
     }
@@ -192,19 +227,17 @@ export struct TerminalPane {
             ])
         }.width('100%').padding({ left: 12, right: 4 }).backgroundColor($r('app.color.orca_console_bar'))
         List({ scroller: this.scroller }) {
-          if (this.output.length === 0) {
+          if (this.outputCount === 0) {
             ListItem() {
               Text(this.loading ? '正在读取终端…' : '暂无终端输出').fontSize(14)
                 .fontColor($r('app.color.orca_console_muted'))
             }
           }
-          ForEach(this.output, (block: OutputBlock) => {
+          LazyForEach(this.output, (item: DataRow<OutputBlock>) => {
             ListItem() {
-              Text(block.text || ' ').width('100%').fontFamily('monospace').fontSize(this.fontSize)
-                .fontColor($r('app.color.orca_console_text')).lineHeight(this.fontSize + 6)
-                .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+              TerminalOutput({ block: item, fontSize: this.fontSize })
             }
-          }, (block: OutputBlock) => block.start.toString() + '/' + block.text)
+          }, (block: DataRow<OutputBlock>) => block.key)
         }
         .width('100%').layoutWeight(1).padding(12)
         .onScrollStop(() => this.follow = this.scroller.isAtEnd())
@@ -226,7 +259,7 @@ export struct TerminalPane {
                 this.follow = true;
                 this.renderOutput();
               })
-            Button('↓ 底部').height(40).fontSize(13).accessibilityText('回到底部')
+            Button('回到底部').height(44).fontSize(13).accessibilityText('回到底部')
               .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
               .onClick(() => this.bottom())
           }.padding({ left: 6, right: 6 })

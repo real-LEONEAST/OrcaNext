@@ -3,10 +3,10 @@ import { SessionTab, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { ChatPane } from './ChatPane';
 import { TransportType } from '../transport/Transport';
-import { ConnectionBadge, Notice, PageTitle } from './Chrome';
+import { ActionIcon, ConnectionBadge, Notice } from './Chrome';
+import { Drafts, SessionSelection } from './models/DetailState';
 import { friendlyError } from './models/Presentation';
 import { TerminalPane } from './TerminalPane';
-import { CHIP_RADIUS } from './theme/Theme';
 
 interface SessionView {
   kind: string;
@@ -45,19 +45,6 @@ function tabState(tab: SessionTab): string {
   }
 }
 
-function tabColor(tab: SessionTab): Resource {
-  switch (tabState(tab)) {
-    case '已完成':
-    case '就绪': return $r('app.color.orca_online');
-    case '运行中':
-    case '等待终端':
-    case '等待操作': return $r('app.color.orca_warning');
-    case '已中断':
-    case '出错': return $r('app.color.orca_danger');
-    default: return $r('app.color.orca_muted');
-  }
-}
-
 function tabAgent(tab: SessionTab): string {
   return tab.agent ?? tab.agentStatus?.agentType ?? tab.launchAgent ?? '';
 }
@@ -67,6 +54,8 @@ export struct SessionDetailPage {
   @Require service?: OrcaClientService = undefined;
   @Require worktree?: Worktree = undefined;
   @Prop hostId: string = '';
+  @Require selection: SessionSelection = new SessionSelection();
+  @Require drafts: Drafts = new Drafts();
   onBack: () => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private transport?: TransportType = undefined;
@@ -77,6 +66,10 @@ export struct SessionDetailPage {
   @State private mode: string = 'chat';
   @State private loading: boolean = false;
   @State private problem: string = '';
+  @State private connectionEpoch: number = 0;
+  @State private slow: boolean = false;
+  private startedEpoch = 0;
+  private slowTimer = -1;
   private stopObserving?: () => void;
   private stream?: SessionSubscription;
   private generation = 0;
@@ -84,18 +77,25 @@ export struct SessionDetailPage {
   private version = -1;
 
   aboutToAppear(): void {
-    this.stopObserving = this.service!.observeHosts(() => {
-      const previous = this.state;
-      const host = this.service!.getHostSnapshot(this.hostId);
-      this.state = host?.state ?? ConnectionState.Idle;
-      this.transport = host?.activeTransport;
-      if (this.state === ConnectionState.Connected && previous !== ConnectionState.Connected) {
+    this.selectedId = this.selection.tabId;
+    this.mode = this.selection.mode;
+    this.stopObserving = this.service!.observeHosts(() => this.ensureTabs());
+  }
+
+  private ensureTabs(): void {
+    const host = this.service!.getHostSnapshot(this.hostId);
+    this.state = host?.state ?? ConnectionState.Idle;
+    this.transport = host?.activeTransport;
+    this.connectionEpoch = host?.connectionEpoch ?? 0;
+    if (this.state === ConnectionState.Connected) {
+      if (this.startedEpoch !== this.connectionEpoch) {
         this.loadTabs();
-      } else if (previous === ConnectionState.Connected && this.state !== ConnectionState.Connected) {
-        this.stopTabs();
-        this.loading = false;
       }
-    });
+    } else {
+      this.startedEpoch = 0;
+      this.stopTabs();
+      this.loading = false;
+    }
   }
 
   aboutToDisappear(): void {
@@ -105,34 +105,59 @@ export struct SessionDetailPage {
 
   private stopTabs(): void {
     this.generation++;
+    this.stopSlowTimer();
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
   }
 
+  private stopSlowTimer(): void {
+    clearTimeout(this.slowTimer);
+    this.slow = false;
+  }
+
+  private refresh(): void {
+    if (this.state === ConnectionState.Connected) {
+      this.loadTabs();
+    } else {
+      this.service!.connect(this.hostId).catch(() => {});
+    }
+  }
+
   private async loadTabs(): Promise<void> {
     this.stopTabs();
+    this.startedEpoch = this.connectionEpoch;
     const generation = this.generation;
     const worktree = 'id:' + this.worktree!.id;
     this.epoch = '';
     this.version = -1;
     this.loading = true;
+    this.slowTimer = setTimeout(() => {
+      if (generation === this.generation) {
+        this.slow = true;
+      }
+    }, 4000);
     this.problem = '';
     let received = false;
     try {
       const rpc = this.service!.rpcFor(this.hostId);
-      this.stream = rpc.subscribeTabs(worktree, (event, error) => {
-        if (generation !== this.generation) {
-          return;
-        }
-        if (error || event?.type === 'end') {
-          this.problem = error ? friendlyError(error, '无法同步会话标签，请重试。') : '会话标签更新已结束。';
-        } else if (event?.tabs) {
-          received = true;
-          this.applyTabs(event);
-          this.loading = false;
-          this.problem = '';
-        }
-      });
+      try {
+        this.stream = rpc.subscribeTabs(worktree, (event, error) => {
+          if (generation !== this.generation) {
+            return;
+          }
+          if (error || event?.type === 'end') {
+            this.problem = error ? friendlyError(error, '无法同步会话标签，请重试。') : '会话标签更新已结束。';
+          } else if (event?.tabs) {
+            received = true;
+            this.applyTabs(event);
+            this.stopSlowTimer();
+            this.loading = false;
+            this.problem = '';
+          }
+        });
+      } catch (error) {
+        this.problem = friendlyError(error as Error, '无法同步会话标签，请重试。');
+      }
       const snapshot = await rpc.listTabs(worktree);
       if (generation === this.generation && !received) {
         const event: SessionTabsEvent = {
@@ -147,6 +172,7 @@ export struct SessionDetailPage {
       }
     } finally {
       if (generation === this.generation) {
+        this.stopSlowTimer();
         this.loading = false;
       }
     }
@@ -170,6 +196,7 @@ export struct SessionDetailPage {
   private select(tab?: SessionTab): void {
     const previous = this.selectedId;
     this.selectedId = tab?.id ?? '';
+    this.selection.tabId = this.selectedId;
     this.selected = tab;
     if (previous !== this.selectedId) {
       this.mode = tab?.sessionId ? 'chat' : 'terminal';
@@ -184,103 +211,69 @@ export struct SessionDetailPage {
 
   private selectMode(kind: string): void {
     this.mode = kind;
+    this.selection.mode = kind;
     const target = kind === 'chat' ? this.selected?.sessionId : this.selected?.terminal;
     this.views = target ? [{ kind, target, key: this.selectedId + '/' + kind + '/' + target }] : [];
   }
 
-  @Builder
-  tabChip(tab: SessionTab) {
-    Column({ space: 4 }) {
-      Text(tab.title || typeLabel(tab)).fontSize(14).fontColor($r('app.color.orca_ink')).fontWeight(FontWeight.Medium)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Row({ space: 5 }) {
-        Blank().width(7).height(7).backgroundColor(tabColor(tab)).borderRadius(4)
-          .accessibilityText(tabState(tab))
-        Text(typeLabel(tab) + (tabAgent(tab) ? ' · ' + tabAgent(tab) : ''))
-          .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
+  private tabsMenu(): MenuElement[] {
+    const menu = this.tabs.map((tab: SessionTab): MenuElement => ({
+      value: (tab.id === this.selectedId ? '当前 · ' : '') + (tab.title || typeLabel(tab)) + ' · ' + tabState(tab),
+      action: () => this.select(tab)
+    }));
+    if (this.selected?.sessionId && this.selected?.terminal) {
+      menu.push({ value: this.mode === 'chat' ? '切换至终端' : '切换至 Agent 对话',
+        action: () => this.selectMode(this.mode === 'chat' ? 'terminal' : 'chat') });
     }
-    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-    .alignItems(HorizontalAlign.Start).constraintSize({ minWidth: 100, maxWidth: 180 })
-    .backgroundColor(this.selectedId === tab.id ? $r('app.color.orca_soft_accent') : $r('app.color.orca_panel'))
-    .borderRadius(CHIP_RADIUS)
-    .border({ width: 1, color: this.selectedId === tab.id ? $r('app.color.orca_accent') : $r('app.color.orca_outline') })
-    .onClick(() => this.select(tab))
-  }
-
-  @Builder
-  modeButton(kind: string, title: string) {
-    Button(title, { type: ButtonType.Normal }).height(38).layoutWeight(1).borderRadius(CHIP_RADIUS)
-      .backgroundColor(this.mode === kind ? $r('app.color.orca_panel') : $r('app.color.orca_raised'))
-      .fontColor(this.mode === kind ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
-      .onClick(() => this.selectMode(kind))
+    return menu;
   }
 
   build() {
-    Column({ space: 10 }) {
-      PageTitle({ title: this.worktree!.displayName || this.worktree!.name || '工作区', onBack: () => this.onBack() })
-      Row({ space: 8 }) {
-        Text(this.worktree!.branch?.replace(/^refs\/heads\//, '') || '未命名分支').fontSize(13).fontFamily('monospace')
-          .fontColor($r('app.color.orca_muted')).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        ConnectionBadge({ state: this.state, transport: this.transport })
-      }
-      .width('100%')
+    Column() {
+      Row() {
+        ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
+        Column({ space: 2 }) {
+          Text(this.selected?.title || this.worktree!.displayName || this.worktree!.name || '工作区')
+            .fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          ConnectionBadge({ state: this.state, transport: this.transport })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (this.tabs.length > 0) {
+          Button({ type: ButtonType.Normal }) {
+            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(22).fontColor([$r('app.color.orca_ink')])
+          }.height(48).width(48).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('会话标签与显示模式').bindMenu(this.tabsMenu())
+        }
+        ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'),
+          label: this.state === ConnectionState.Connected ? '刷新会话' : '重连', action: () => this.refresh() })
+      }.width('100%').height(52)
       if (this.state !== ConnectionState.Connected) {
-        Text(this.state === ConnectionState.Reconnecting ? '正在恢复连接…' : '连接已断开，可返回项目页重连。')
-          .fontSize(13).fontColor($r('app.color.orca_danger'))
-      }
-      if (this.problem && this.state === ConnectionState.Connected) {
-        Row({ space: 8 }) {
-          Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).layoutWeight(1)
-          Button('重试').height(34).backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent')).onClick(() => this.loadTabs())
-        }.width('100%')
-      }
-      if (this.tabs.length > 0) {
-        Scroll() {
-          Row({ space: 8 }) {
-            ForEach(this.tabs, (tab: SessionTab) => {
-              this.tabChip(tab)
-            }, (tab: SessionTab) => JSON.stringify([
-              tab.id, tab.title, tab.terminal ?? '', tab.sessionId ?? '', typeLabel(tab), tabState(tab), tabAgent(tab)
-            ]))
-          }
-        }
-        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
-        if (this.selected?.sessionId && this.selected?.terminal) {
-          Row({ space: 8 }) {
-            this.modeButton('chat', 'Agent 对话')
-            this.modeButton('terminal', '终端')
-          }.width('100%').padding(3).backgroundColor($r('app.color.orca_raised')).borderRadius(CHIP_RADIUS)
-        }
+        Notice({ title: this.state === ConnectionState.Reconnecting ? '正在恢复连接…' : '连接已断开',
+          action: '重连', onAction: () => this.refresh() })
+      } else if (this.slow || this.problem) {
+        Notice({ title: this.slow ? '电脑响应较慢' : '会话同步遇到问题', detail: this.problem,
+          action: '重试', onAction: () => this.refresh() })
       }
       if (this.views.length > 0) {
         Column() {
-          // Keeping each target keyed makes tab changes dispose the previous pane and its stream.
           ForEach(this.views, (view: SessionView) => {
             if (view.kind === 'chat') {
-              ChatPane({
-                service: this.service, hostId: this.hostId, sessionId: view.target,
+              ChatPane({ service: this.service, hostId: this.hostId, sessionId: view.target, drafts: this.drafts,
                 agent: this.selected ? tabAgent(this.selected) : '',
-                online: this.state === ConnectionState.Connected
-              })
+                online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
             } else {
-              TerminalPane({ service: this.service, hostId: this.hostId, terminal: view.target,
-                online: this.state === ConnectionState.Connected })
+              TerminalPane({ service: this.service, hostId: this.hostId, terminal: view.target, drafts: this.drafts,
+                online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
             }
           }, (view: SessionView) => view.key)
-        }
-        .width('100%').layoutWeight(1)
-      } else if (this.loading) {
-        Text('正在读取会话标签…').fontSize(14).fontColor($r('app.color.orca_muted'))
+        }.width('100%').layoutWeight(1)
+      } else if (this.loading && !this.slow) {
+        Notice({ title: '正在读取会话标签…' })
       } else if (this.selected) {
-        Notice({ title: this.selected.type === 'terminal' ? '等待终端就绪' : '此标签暂不支持打开',
-          detail: '可以切换到一个就绪的对话或终端标签。' })
-      } else if (this.state === ConnectionState.Connected && !this.problem) {
+        Notice({ title: this.selected.type === 'terminal' ? '等待终端就绪' : '此标签暂不支持打开' })
+      } else if (this.state === ConnectionState.Connected && !this.problem && !this.slow) {
         Notice({ title: '这个工作区还没有会话', detail: '在桌面 Orca 中打开一个对话或终端。' })
       }
-    }
-    .width('100%').height('100%').alignItems(HorizontalAlign.Start)
-    .padding({ left: 14, right: 14, top: 12, bottom: 8 }).backgroundColor($r('app.color.orca_background'))
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
   }
 }
