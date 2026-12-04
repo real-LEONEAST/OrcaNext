@@ -21,6 +21,7 @@ export interface ChatSection {
   title: string;
   summary: string;
   detail: string;
+  image?: boolean;
 }
 
 export function parseInline(text: string, bold: boolean = false, italic: boolean = false): MarkdownSpan[] {
@@ -139,53 +140,167 @@ function detailText(value?: Object | string | null): string {
   }
 }
 
-function section(kind: string, fields: ChatContentFields, role: string): ChatSection | undefined {
+export interface DiffLine {
+  text: string;
+  kind: string;
+}
+
+export function parseDiffLines(source: string): DiffLine[] {
+  let oldCount = 0;
+  let newCount = 0;
+  return source.split('\n').map((text: string): DiffLine => {
+    if (text.startsWith('diff --git ')) {
+      oldCount = 0;
+      newCount = 0;
+      return { text, kind: 'header' };
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(text);
+    if (hunk) {
+      oldCount = Number(hunk[1] ?? 1);
+      newCount = Number(hunk[2] ?? 1);
+      return { text, kind: 'header' };
+    }
+    if (oldCount > 0 || newCount > 0) {
+      oldCount -= Number(text.startsWith(' ') || text.startsWith('-'));
+      newCount -= Number(text.startsWith(' ') || text.startsWith('+'));
+    } else if (/^(?:index |--- |[+]{3} |\\ No newline)/.test(text)) {
+      return { text, kind: 'header' };
+    }
+    const kind = text.startsWith('+') ? 'addition' : text.startsWith('-') ? 'deletion' : 'context';
+    return { text, kind };
+  });
+}
+
+function diffSections(source: string, fallback: string = '', explicit: boolean = false): ChatSection[] {
+  const text = source.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  if (!text.trim() || (!explicit && !/^diff --git |^@@ -\d|^--- [^\n]+\n[+]{3} /m.test(text))) {
+    return [];
+  }
+  const result: ChatSection[] = [];
+  const lines = parseDiffLines(text);
+  let start = 0;
+  let path = fallback;
+  let sawHeader = false;
+  const flush = (end: number): void => {
+    if (end > start) {
+      result.push({ kind: 'diff', title: '文件变更', summary: path,
+        detail: lines.slice(start, end).map(row => row.text).join('\n') });
+    }
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const row = lines[index];
+    const next = lines[index + 1];
+    if (row.text.startsWith('diff --git ')) {
+      flush(index);
+      start = index;
+      path = row.text.split(' b/').pop() ?? fallback;
+      sawHeader = false;
+    } else if (row.kind === 'header' && row.text.startsWith('--- ') &&
+      next?.kind === 'header' && next.text.startsWith('+++ ')) {
+      if (sawHeader) {
+        flush(index);
+        start = index;
+      }
+      const destination = next.text.slice(4).split('\t')[0];
+      path = (destination === '/dev/null' ? row.text.slice(4).split('\t')[0] : destination).replace(/^[ab]\//, '');
+      sawHeader = true;
+      index++;
+    }
+  }
+  flush(lines.length);
+  return result;
+}
+
+function textSections(source: string): ChatSection[] {
+  const text = source.replace(/\r\n?/g, '\n');
+  const trimmed = text.trimStart();
+  if (/^(?:diff --git |--- [^\n]+\n[+]{3} |@@ -\d)/.test(trimmed)) {
+    return diffSections(trimmed);
+  }
+  const lines = text.split('\n');
+  const sections: ChatSection[] = [];
+  let start = 0;
+  const emitProse = (end: number): void => {
+    const detail = lines.slice(start, end).join('\n');
+    if (detail.trim()) {
+      sections.push({ kind: 'markdown', title: '', summary: '', detail });
+    }
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const fence = /^ {0,3}(`{3,}|~{3,})\s*([^\s`~]*)/.exec(lines[index]);
+    if (!fence) {
+      continue;
+    }
+    const first = index;
+    const close = new RegExp('^ {0,3}' + fence[1].charAt(0) + '{' + fence[1].length.toString() + ',}\\s*$');
+    while (index + 1 < lines.length && !close.test(lines[index + 1])) {
+      index++;
+    }
+    if (/^(diff|patch)$/i.test(fence[2])) {
+      emitProse(first);
+      sections.push(...diffSections(lines.slice(first + 1, index + 1).join('\n'), '', true));
+      start = index + 2;
+    }
+    index++;
+  }
+  emitProse(lines.length);
+  return sections;
+}
+
+function sectionsFor(kind: string, fields: ChatContentFields, role: string): ChatSection[] {
   const type = kind.toLowerCase().replace(/_/g, '-');
   const text = typeof fields.text === 'string' ? fields.text : '';
   const name = [fields.name, fields.title, fields.filename].find(value => typeof value === 'string' && value) ?? '';
   const location = [fields.path, fields.url].find(value => typeof value === 'string' && value) ?? '';
   if (type === 'reasoning' || type === 'thinking' || (type === 'text' && role === 'reasoning')) {
-    return { kind: 'reasoning', title: '思考过程', summary: '', detail: text };
+    const detail = text || detailText(fields.detail ?? fields.summary);
+    return [{ kind: 'reasoning', title: '思考过程', summary: name || fields.summary || detail.trim().split('\n')[0], detail }];
   }
-  if (type === 'tool' || type === 'tool-call' || type === 'tool-result' || type === 'diff') {
+  if (type === 'diff' || type === 'patch') {
+    return diffSections(text || detailText(fields.patch ?? fields.output ?? fields.result), location || name, true);
+  }
+  if (type === 'tool' || type === 'tool-call' || type === 'tool-result') {
     const input = detailText(fields.input);
-    const output = detailText(fields.output ?? fields.result ?? fields.patch);
+    const output = detailText(fields.output ?? fields.result);
+    const patch = detailText(fields.patch);
+    const diffs = diffSections(patch || output || text, location, !!patch);
     const status = fields.endedAs === 'interrupted' ? '已中断' :
       fields.state === 'failed' || fields.isError ? '出错' :
         fields.state === 'running' ? '运行中' : fields.state === 'completed' ? '已完成' : '';
-    const detail = [text, input ? '输入\n' + input : '', output ? '输出\n' + output : ''].filter(part => part).join('\n\n');
-    return { kind: 'tool', title: type === 'diff' ? '文件变更' : type === 'tool-result' ? '工具结果' : '工具调用',
-      summary: [name || location, status].filter(part => part).join(' · '), detail };
+    const detail = [diffs.length && !patch && !output ? '' : text, input ? '输入\n' + input : '',
+      output && (!diffs.length || patch) ? '输出\n' + output : ''].filter(part => part).join('\n\n');
+    return [{ kind: 'tool', title: type === 'tool-result' ? '工具结果' : '工具调用',
+      summary: [name || location, status].filter(part => part).join(' · '), detail }, ...diffs];
   }
-  if (type === 'text') {
-    return text.trim() ? { kind: 'markdown', title: '', summary: '', detail: text } : undefined;
+  if (type === 'text' || (type === 'message' && text)) {
+    return textSections(text);
   }
   if (type === 'attachment' || type === 'file' || type === 'file-ref' || type === 'image' || type === 'image-ref') {
-    const title = type.startsWith('image') ? '图片附件' : '文件附件';
+    const image = type.startsWith('image');
     const summary = name || (typeof fields.alt === 'string' ? fields.alt : '') || location.split(/[\\/]/).pop() || '';
     const detail = [text, location].filter(part => part).join('\n');
-    return { kind: 'attachment', title, summary, detail };
+    return [{ kind: 'attachment', title: image ? '图片附件' : '文件附件', summary, detail, image }];
   }
-  return { kind: 'other', title: '消息详情', summary: kind || '未知类型', detail: text || detailText(fields) };
+  if (type === 'permission' || type === 'permission-request' || type === 'permission-prompt' ||
+    type === 'approval' || type === 'approval-request' || type === 'approval-prompt') {
+    return [{ kind: 'permission', title: '权限请求', summary: [name, '只读'].filter(part => part).join(' · '),
+      detail: text || detailText(fields) }];
+  }
+  return [{ kind: 'other', title: '消息详情', summary: kind || '未知类型', detail: text || detailText(fields) }];
 }
 
 export function chatSections(body: ChatItemBody): ChatSection[] {
   const sections: ChatSection[] = [];
   if (Array.isArray(body.blocks)) {
     for (const block of body.blocks) {
-      const kind = typeof block?.type === 'string' ? block.type : '未知块';
-      const next = block && section(kind, block, body.role ?? '');
-      if (next) {
-        sections.push(next);
+      if (block) {
+        const kind = typeof block.type === 'string' ? block.type : '未知块';
+        sections.push(...sectionsFor(kind, block, body.role ?? ''));
       }
     }
   }
-  // The desktop journal also sends tools and diffs as standalone rows.
-  if (!sections.length && body.kind !== 'message' && body.kind !== 'status' && body.kind !== 'turn') {
-    const next = section(typeof body.kind === 'string' ? body.kind : '', body, body.role ?? '');
-    if (next) {
-      sections.push(next);
-    }
+  if (!sections.length && body.kind !== 'status' && body.kind !== 'turn' && (body.kind !== 'message' || body.text)) {
+    sections.push(...sectionsFor(typeof body.kind === 'string' ? body.kind : '', body, body.role ?? ''));
   }
   return sections;
 }

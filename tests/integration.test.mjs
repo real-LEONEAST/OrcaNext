@@ -424,8 +424,11 @@ test('chat composer uses scoped options and uploads ordered attachment chunks be
   assert.equal((await client.rpc.setChatOption(sessionId, 12, 'model', catalog.models[0].id)).ok, true);
   assert.equal((await client.rpc.setChatOption(sessionId, 12, 'permissionMode', 'ask')).ok, true);
 
+  const progress = [];
   const image = await client.rpc.uploadChatAttachment(sessionId, 'fixture.png', 400000,
-    async length => new Uint8Array(length).fill(0x61), () => true);
+    async length => new Uint8Array(length).fill(0x61), () => true,
+    (received, total) => progress.push([received, total]));
+  assert.deepEqual(progress, [[384 * 1024, 400000], [400000, 400000]]);
   const chunks = desktop.requests.filter(request => request.method === 'agentSessionAttachment.uploadAppend');
   assert.deepEqual(chunks.map(request => request.params.offset), [0, 384 * 1024]);
   const message = client.rpc.prepareChatMessage(sessionId, 12, '附件测试', [image.path], ['/fixture/setup notes.txt']);
@@ -439,6 +442,16 @@ test('chat composer uses scoped options and uploads ordered attachment chunks be
     throw new Error('fixture read failure');
   }, () => true), /fixture read failure/);
   assert.equal(desktop.requests.at(-1).method, 'agentSessionAttachment.uploadAbort');
+
+  const requestStart = desktop.requests.length;
+  let active = true;
+  await assert.rejects(client.rpc.uploadChatAttachment(sessionId, 'removed.txt', 15, async length => {
+    active = false;
+    return new Uint8Array(length);
+  }, () => active), /Attachment upload canceled/);
+  assert.deepEqual(desktop.requests.slice(requestStart).map(request => request.method), [
+    'agentSessionAttachment.uploadStart', 'agentSessionAttachment.uploadAbort'
+  ]);
 });
 
 test('legacy 4001 fallback is allowed only before ready and token exchange errors preserve the ticket', async t => {

@@ -3,12 +3,7 @@ import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { CHAT_ATTACHMENT_MAX_BYTES, RuntimeRpc, UploadedChatAttachment } from '../rpc/RuntimeRpc';
 
-export interface ChatDraftAttachment {
-  uri: string;
-  name: string;
-  image: boolean;
-  uploaded?: UploadedChatAttachment;
-}
+import { ChatDraftAttachment } from './models/AttachmentTransfer';
 
 export async function pickChatAttachments(context: common.UIAbilityContext, images: boolean,
   limit: number): Promise<ChatDraftAttachment[]> {
@@ -31,12 +26,14 @@ export async function pickChatAttachments(context: common.UIAbilityContext, imag
     } catch {
       name = '';
     }
-    return { uri, name: name || (images ? '图片' : '文件') + (index + 1).toString(), image: images };
+    return { uri, name: name || (images ? '图片' : '文件') + (index + 1).toString(), image: images,
+      transfer: { phase: 'queued', percent: 0 } };
   });
 }
 
 export async function uploadPickedChatAttachment(rpc: RuntimeRpc, sessionId: string,
-  item: ChatDraftAttachment, active: () => boolean): Promise<UploadedChatAttachment> {
+  item: ChatDraftAttachment, active: () => boolean,
+  progress: (received: number, total: number) => void): Promise<UploadedChatAttachment> {
   const file = await fileIo.open(item.uri, fileIo.OpenMode.READ_ONLY);
   try {
     const size = (await fileIo.stat(file.fd)).size;
@@ -47,7 +44,7 @@ export async function uploadPickedChatAttachment(rpc: RuntimeRpc, sessionId: str
       const buffer = new ArrayBuffer(length);
       const received = await fileIo.read(file.fd, buffer);
       return new Uint8Array(buffer, 0, received);
-    }, active);
+    }, active, progress);
   } finally {
     await fileIo.close(file).catch(() => {});
   }

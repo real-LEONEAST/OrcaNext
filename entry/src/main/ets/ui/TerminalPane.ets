@@ -3,26 +3,25 @@ import { TerminalEvent, TerminalSendParams } from '../rpc/RuntimeRpc';
 import { SessionSubscription } from '../session/HostSession';
 import { Notice } from './Chrome';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
+import { FollowTail, isUserScroll } from './models/FollowTail';
 import { Drafts } from './models/DetailState';
 import { friendlyError, sendError } from './models/Presentation';
 import { TerminalBuffer } from './models/TerminalBuffer';
-import { CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 
 const MAX_TERMINAL_LINES = 1500;
-const ROWS_PER_BLOCK = 25;
 
-interface OutputBlock {
+interface OutputLine {
   start: number;
   text: string;
 }
 
 @Component
 struct TerminalOutput {
-  @ObjectLink block: DataRow<OutputBlock>;
+  @ObjectLink line: DataRow<OutputLine>;
   @Prop fontSize: number = 14;
 
   build() {
-    Text(this.block.value.text || ' ').width('100%').fontFamily('monospace').fontSize(this.fontSize)
+    Text(this.line.value.text || ' ').width('100%').fontFamily('monospace').fontSize(this.fontSize)
       .fontColor($r('app.color.orca_console_text')).lineHeight(this.fontSize + 6)
       .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
   }
@@ -37,7 +36,7 @@ export struct TerminalPane {
   @Prop @Watch('syncConnection') connectionEpoch: number = 0;
   drafts?: Drafts;
   @State private outputCount: number = 0;
-  private readonly output = new KeyedDataSource<OutputBlock>(row => row.start.toString(),
+  private readonly output = new KeyedDataSource<OutputLine>(row => row.start.toString(),
     (left, right) => left.text === right.text);
   @State @Watch('saveDraft') private draft: string = '';
   @State private pending: boolean = false;
@@ -52,8 +51,8 @@ export struct TerminalPane {
   private visible = false;
   private activeEpoch = 0;
   private generation = 0;
-  private scrollTimer = -1;
-  private follow = true;
+  private readonly tail = new FollowTail();
+  @State private follow: boolean = true;
 
   aboutToAppear(): void {
     this.draft = this.drafts?.terminal(this.hostId, this.terminal) ?? '';
@@ -64,7 +63,7 @@ export struct TerminalPane {
   aboutToDisappear(): void {
     this.visible = false;
     this.stopStream();
-    clearTimeout(this.scrollTimer);
+    this.tail.cancel();
   }
 
   private saveDraft(): void {
@@ -145,31 +144,25 @@ export struct TerminalPane {
   }
 
   private renderOutput(): void {
-    const lines = this.buffer.lines();
-    const blocks: OutputBlock[] = [];
     const first = this.buffer.firstLine;
-    for (let index = 0; index < lines.length; ) {
-      const absolute = first + index;
-      const start = absolute - absolute % ROWS_PER_BLOCK;
-      const end = index + ROWS_PER_BLOCK - (absolute - start);
-      blocks.push({ start, text: lines.slice(index, end).join('\n') });
-      index = end;
-    }
-    this.output.replace(blocks);
-    this.outputCount = blocks.length;
-    if (this.follow) {
-      this.bottom();
-    }
+    const lines = this.buffer.lines().map((text: string, index: number): OutputLine => ({ start: first + index, text }));
+    this.output.replace(lines);
+    this.outputCount = lines.length;
+    this.scheduleBottom();
+  }
+
+  private scheduleBottom(): void {
+    this.tail.schedule(() => {
+      if (this.visible) {
+        this.scroller.scrollEdge(Edge.Bottom, { velocity: 2300 });
+      }
+    });
   }
 
   private bottom(): void {
+    this.tail.resume();
     this.follow = true;
-    clearTimeout(this.scrollTimer);
-    this.scrollTimer = setTimeout(() => {
-      if (this.visible && this.follow) {
-        this.scroller.scrollEdge(Edge.Bottom);
-      }
-    }, 32);
+    this.scheduleBottom();
   }
 
   private async send(shortcut?: string): Promise<void> {
@@ -191,7 +184,7 @@ export struct TerminalPane {
         if (shortcut === undefined) {
           this.draft = '';
         }
-        this.bottom();
+        this.scheduleBottom();
       }
     } catch (error) {
       if (this.visible) {
@@ -204,87 +197,86 @@ export struct TerminalPane {
 
   @Builder
   shortcut(title: string, text: string) {
-    Button(title).height(40).fontSize(13).fontFamily('monospace')
-      .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
+    Button(title, { type: ButtonType.Normal }).height(34).fontSize(12).fontFamily('monospace')
+      .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
       .enabled(this.online && this.ready && !this.pending).onClick(() => this.send(text))
   }
 
   build() {
-    Column({ space: 8 }) {
+    Column() {
       if (this.problem && this.online) {
         Notice({ title: '终端同步失败', detail: this.problem, action: '重试', onAction: () => this.load() })
       }
-      Column() {
-        Row() {
-          Text('终端输出').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_console_text'))
-          Blank()
-          Button(this.fontSize === 12 ? '字号 · 小' : this.fontSize === 17 ? '字号 · 大' : '字号 · 中')
-            .height(40).fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
+      List({ scroller: this.scroller }) {
+        if (this.outputCount === 0) {
+          ListItem() {
+            Text(this.loading ? '正在读取终端…' : '暂无终端输出').fontSize(14)
+              .fontColor($r('app.color.orca_console_muted'))
+          }
+        }
+        LazyForEach(this.output, (line: DataRow<OutputLine>) => {
+          ListItem() {
+            TerminalOutput({ line: line, fontSize: this.fontSize })
+          }
+        }, (line: DataRow<OutputLine>) => line.key)
+      }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 6 })
+        .backgroundColor($r('app.color.orca_console')).maintainVisibleContentPosition(true)
+        .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
+          if (offset !== 0 && isUserScroll(source)) {
+            this.tail.userScroll();
+            this.follow = false;
+          }
+          return { offsetRemain: !this.follow && source === ScrollSource.SCROLLER_ANIMATION ? 0 : offset };
+        })
+        .onScrollStop(() => {
+          this.tail.scrollStopped(this.scroller.isAtEnd());
+          this.follow = this.tail.enabled;
+        })
+      Scroll() {
+        Row({ space: 3 }) {
+          Button(this.fontSize === 12 ? '字号 小' : this.fontSize === 17 ? '字号 大' : '字号 中', { type: ButtonType.Normal })
+            .height(34).fontSize(12).padding({ left: 8, right: 8 })
+            .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
             .bindMenu([
               { value: '小', action: () => this.fontSize = 12 },
               { value: '中', action: () => this.fontSize = 14 },
               { value: '大', action: () => this.fontSize = 17 }
             ])
-        }.width('100%').padding({ left: 12, right: 4 }).backgroundColor($r('app.color.orca_console_bar'))
-        List({ scroller: this.scroller }) {
-          if (this.outputCount === 0) {
-            ListItem() {
-              Text(this.loading ? '正在读取终端…' : '暂无终端输出').fontSize(14)
-                .fontColor($r('app.color.orca_console_muted'))
-            }
-          }
-          LazyForEach(this.output, (item: DataRow<OutputBlock>) => {
-            ListItem() {
-              TerminalOutput({ block: item, fontSize: this.fontSize })
-            }
-          }, (block: DataRow<OutputBlock>) => block.key)
-        }
-        .width('100%').layoutWeight(1).padding(12)
-        .onScrollStop(() => this.follow = this.scroller.isAtEnd())
-        .onScrollFrameBegin((offset: number, state: ScrollState) => {
-          if (state === ScrollState.Scroll) {
-            this.follow = false;
-          }
-          return { offsetRemain: offset };
-        })
-        Scroll() {
-          Row({ space: 6 }) {
-            this.shortcut('Ctrl+C', '\u0003')
-            this.shortcut('Tab', '\t')
-            this.shortcut('Esc', '\u001B')
-            Button('清屏').height(40).fontSize(13).accessibilityText('清空本地终端输出')
-              .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
-              .onClick(() => {
-                this.buffer.replace([]);
-                this.follow = true;
-                this.renderOutput();
-              })
-            Button('回到底部').height(44).fontSize(13).accessibilityText('回到底部')
-              .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
-              .onClick(() => this.bottom())
-          }.padding({ left: 6, right: 6 })
-        }
-        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+          this.shortcut('Ctrl+C', '\u0003')
+          this.shortcut('Tab', '\t')
+          this.shortcut('Esc', '\u001B')
+          Button('清屏', { type: ButtonType.Normal }).height(34).fontSize(12).padding({ left: 8, right: 8 })
+            .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
+            .accessibilityText('清空本地终端输出').onClick(() => {
+              this.buffer.replace([]);
+              this.bottom();
+              this.renderOutput();
+            })
+          Button({ type: ButtonType.Normal }) {
+            SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([this.follow ?
+              $r('app.color.orca_console_muted') : $r('app.color.orca_console_text')])
+          }.width(34).height(34).padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText('回到底部').onClick(() => this.bottom())
+        }.padding({ left: 6, right: 6 })
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
         .backgroundColor($r('app.color.orca_console_bar'))
-      }
-      .width('100%').layoutWeight(1).borderRadius(CARD_RADIUS).clip(true).backgroundColor($r('app.color.orca_console'))
       if (this.sendProblem) {
-        Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger'))
+        Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 12, top: 4 })
       }
-      Row({ space: 8 }) {
+      Row({ space: 6 }) {
         TextInput({ text: this.draft, placeholder: '输入终端命令' })
-          .accessibilityText('终端命令').height(46).layoutWeight(1).borderRadius(CHIP_RADIUS)
-          .backgroundColor($r('app.color.orca_panel')).fontColor($r('app.color.orca_ink'))
+          .accessibilityText('终端命令').height(38).layoutWeight(1).borderRadius(8)
+          .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
           .placeholderColor($r('app.color.orca_weak')).fontFamily('monospace')
           .enterKeyType(EnterKeyType.Send)
           .enabled(!this.pending).onChange((value: string) => this.draft = value)
           .onSubmit(() => this.send())
-        Button(this.pending ? '发送中' : '发送').height(46).backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
+        Button(this.pending ? '发送中' : '发送').height(38).backgroundColor($r('app.color.orca_primary'))
+          .fontColor($r('app.color.orca_on_primary'))
           .enabled(this.online && this.ready && !this.pending && this.draft.trim().length > 0)
           .onClick(() => this.send())
-      }
-      .width('100%')
-    }
-    .width('100%').height('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
+      .backgroundColor($r('app.color.orca_background'))
   }
 }

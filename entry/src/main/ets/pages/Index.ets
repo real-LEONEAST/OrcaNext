@@ -4,9 +4,10 @@ import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { BotConversationsPage, conversationTitle } from '../ui/BotConversationsPage';
 import { ChatPane } from '../ui/ChatPane';
-import { ActionIcon, Notice, PageTitle } from '../ui/Chrome';
+import { ActionIcon, Notice } from '../ui/Chrome';
+import { DetailHeader } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
-import { Drafts, SessionSelection } from '../ui/models/DetailState';
+import { activeSection, BotListPosition, ChatDraft, DisclosureState, Drafts, PrimarySection, SessionSelection } from '../ui/models/DetailState';
 import { PairingSheet } from '../ui/PairingSheet';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
 import { SettingsPage } from '../ui/SettingsPage';
@@ -24,9 +25,9 @@ struct DetailPlaceholder {
         .margin({ bottom: 8 })
       Text('选择一个工作区或会话开始').fontSize(18).fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.orca_ink')).textAlign(TextAlign.Center)
-      Text('从左侧选择最近活跃工作区，或打开一台电脑查看全部项目。')
+      Text('从左侧打开最近工作区，或选择电脑查看项目。')
         .fontSize(13).lineHeight(20).fontColor($r('app.color.orca_muted')).textAlign(TextAlign.Center)
-        .constraintSize({ maxWidth: 300 })
+        .constraintSize({ maxWidth: 320 })
     }.width('100%').height('100%').padding(24).justifyContent(FlexAlign.Center)
       .backgroundColor($r('app.color.orca_background'))
   }
@@ -58,15 +59,18 @@ struct BotDetail {
   @Require service?: OrcaClientService = undefined;
   @Require route?: BotRoute = undefined;
   onBack: () => void = () => {};
-  @State private online: boolean = false;
+  @Require disclosures: DisclosureState = new DisclosureState();
+  @Prop showBack: boolean = true;
+  @State private state: ConnectionState = ConnectionState.Idle;
   @State private epoch: number = 0;
+  @State private draft: ChatDraft = new ChatDraft();
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
     this.stopObserving = this.service!.observeHosts(() => {
       const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
       this.epoch = snapshot?.connectionEpoch ?? 0;
-      this.online = snapshot?.state === ConnectionState.Connected;
+      this.state = snapshot?.state ?? ConnectionState.Idle;
     });
   }
 
@@ -76,13 +80,14 @@ struct BotDetail {
 
   build() {
     Column() {
-      PageTitle({ title: conversationTitle(this.route!.chat), onBack: this.onBack })
-      if (!this.online) {
+      DetailHeader({ title: conversationTitle(this.route!.chat), state: this.state, status: 'Bot 对话',
+        showBack: this.showBack, onBack: this.onBack, readOnly: true })
+      if (this.state !== ConnectionState.Connected) {
         Notice({ title: '等待电脑连接', action: '重连',
           onAction: () => this.service!.connect(this.route!.hostId).catch(() => {}) })
       }
-      ChatPane({ service: this.service, hostId: this.route!.hostId, sessionId: this.route!.chat.id, readOnly: true,
-        online: this.online, connectionEpoch: this.epoch }).layoutWeight(1)
+      ChatPane({ service: this.service, hostId: this.route!.hostId, sessionId: this.route!.chat.id, draft: this.draft, readOnly: true,
+        disclosures: this.disclosures, online: this.state === ConnectionState.Connected, connectionEpoch: this.epoch }).layoutWeight(1)
     }.width('100%').height('100%')
   }
 }
@@ -101,8 +106,9 @@ struct Index {
   @State private filters: WorkspaceFilters = new WorkspaceFilters();
   @State private botId: string = '';
   @State private phoneTab: number = 0;
-  @State private section: string = 'feed';
-  @State private settingsActive: boolean = false;
+  @State private section: PrimarySection = 'feed';
+  @State private topRoute: string = '';
+  @State private selectedBotChat: string = '';
   @State private railExpanded: boolean = false;
   @State private preferredListWidth?: number = undefined;
   @State private sheetOpen: boolean = false;
@@ -112,6 +118,8 @@ struct Index {
   @State private shown: number = 0;
   private readonly paths = new NavPathStack();
   private readonly drafts = new Drafts();
+  private readonly disclosures = new DisclosureState();
+  private readonly botScroll = new BotListPosition();
   private client?: OrcaClientService;
   private stopObserving?: () => void;
   private dragStartWidth: number = 0;
@@ -137,6 +145,7 @@ struct Index {
     }
     if (!this.paths.size() && this.compact() && this.phoneTab !== 0) {
       this.phoneTab = 0;
+      this.section = 'feed';
       return true;
     }
     return false;
@@ -167,6 +176,7 @@ struct Index {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
           this.filters = new WorkspaceFilters();
           this.botId = '';
+          this.selectedBotChat = '';
         }
       });
       this.receivePairing();
@@ -182,8 +192,15 @@ struct Index {
     }
   }
 
+  private syncRoute(): void {
+    this.topRoute = this.paths.getAllPathName().pop() ?? '';
+  }
+
   private pageReturned(): void {
-    this.settingsActive = this.paths.getAllPathName().pop() === 'settings';
+    this.syncRoute();
+    if (this.compact() && !this.topRoute) {
+      this.section = this.phoneTab === 1 ? 'bot' : 'feed';
+    }
     this.shown++;
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.syncBars();
   }
@@ -193,6 +210,7 @@ struct Index {
       this.hostId = host.hostId;
       this.filters = new WorkspaceFilters();
       this.botId = '';
+      this.selectedBotChat = '';
     }
     this.client!.selectHost(host.hostId);
     const state = this.client!.getHostSnapshot(host.hostId)?.state;
@@ -205,11 +223,11 @@ struct Index {
     this.selectHost(host);
     this.selectedTree = '';
     this.section = 'workspace';
-    this.settingsActive = false;
     if (!this.compact()) {
       this.paths.clear(false);
     }
     this.paths.pushPath({ name: 'workspace' }, this.compact());
+    this.syncRoute();
   }
 
   private openTree(tree: Worktree): void {
@@ -229,19 +247,23 @@ struct Index {
     } else if (top !== name || name === 'session' || name === 'bot-chat') {
       this.paths.pushPath({ name, param }, this.compact());
     }
+    this.syncRoute();
   }
 
-  private changeSection(section: string): void {
+  private changeSection(section: PrimarySection): void {
     if (section === 'settings') {
       this.openDetail('settings');
     } else {
-      this.section = section;
-      this.settingsActive = false;
       this.selectedTree = '';
       this.paths.clear(false);
       if (section === 'workspace') {
         this.paths.pushPath({ name: 'workspace' }, false);
       }
+      this.section = section;
+      if (section === 'feed' || section === 'bot') {
+        this.phoneTab = section === 'bot' ? 1 : 0;
+      }
+      this.syncRoute();
     }
   }
 
@@ -277,8 +299,12 @@ struct Index {
   @Builder
   bots(active: boolean) {
     BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(), botId: this.$botId,
+      selectedChat: this.selectedBotChat, scrollPosition: this.botScroll,
       onSwitchHost: (host: HostProfile) => this.selectHost(host),
-      onOpen: (chat: BotConversation) => this.openDetail('bot-chat', new BotRoute(this.hostId, chat))
+      onOpen: (chat: BotConversation) => {
+        this.selectedBotChat = chat.id;
+        this.openDetail('bot-chat', new BotRoute(this.hostId, chat));
+      }
     })
   }
 
@@ -293,6 +319,7 @@ struct Index {
           this.selectedTree = '';
           if (!back) {
             this.paths.popToName('workspace', false);
+          this.syncRoute();
           }
         }
       },
@@ -310,34 +337,38 @@ struct Index {
   }
 
   @Builder
-  sideNavButton(title: string, section: string, glyph: Resource, selected: boolean) {
+  sideNavButton(title: string, section: PrimarySection, glyph: Resource) {
     Button({ type: ButtonType.Normal }) {
       if (this.railExpanded) {
         Row({ space: 8 }) {
           SymbolGlyph(glyph).fontSize(22)
-            .fontColor([selected ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted')])
-          Text(title).fontSize(15).fontColor(selected ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
+            .fontColor([this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted')])
+          Text(title).fontSize(15).fontColor(this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
         }.width('100%')
       } else {
         Column({ space: 3 }) {
           SymbolGlyph(glyph).fontSize(22)
-            .fontColor([selected ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted')])
-          Text(title).fontSize(11).fontWeight(selected ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(selected ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted'))
+            .fontColor([this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted')])
+          Text(title).fontSize(11).fontWeight(this.isSectionActive(section) ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted'))
         }
       }
     }
     .width('100%').height(this.railExpanded ? 48 : 54).padding(8).borderRadius(10).accessibilityText(title)
-    .backgroundColor(selected ? $r('app.color.orca_rail_selection') : Color.Transparent)
+    .backgroundColor(this.isSectionActive(section) ? $r('app.color.orca_rail_selection') : Color.Transparent)
     .onClick(() => this.changeSection(section))
   }
 
   @Builder
-  smallNavButton(title: string, section: string, selected: boolean) {
+  smallNavButton(title: string, section: PrimarySection) {
     Button(title, { type: ButtonType.Normal }).height(48).layoutWeight(1).fontSize(13)
-      .padding(0).fontColor(selected ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted'))
-      .backgroundColor(selected ? $r('app.color.orca_rail_selection') : Color.Transparent)
+      .padding(0).fontColor(this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted'))
+      .backgroundColor(this.isSectionActive(section) ? $r('app.color.orca_rail_selection') : Color.Transparent)
       .onClick(() => this.changeSection(section))
+  }
+
+  private isSectionActive(section: PrimarySection): boolean {
+    return activeSection(this.section, this.topRoute) === section;
   }
 
   @Builder
@@ -351,7 +382,9 @@ struct Index {
       }.barHeight(52).barBackgroundColor($r('app.color.orca_background')).scrollable(false)
       .height('100%').width('100%').onChange(index => {
         this.phoneTab = index;
-        this.section = index === 1 ? 'bot' : 'feed';
+        if (!this.paths.size() && this.compact()) {
+          this.section = index === 1 ? 'bot' : 'feed';
+        }
       })
     } else {
       DetailPlaceholder()
@@ -363,18 +396,18 @@ struct Index {
     Column() {
       if (!this.expanded()) {
         Row() {
-          this.smallNavButton('首页', 'feed', this.section === 'feed' && !this.settingsActive)
-          this.smallNavButton('工作区', 'workspace', this.section === 'workspace' && !this.settingsActive)
-          this.smallNavButton('Bot', 'bot', this.section === 'bot' && !this.settingsActive)
-          this.smallNavButton('设置', 'settings', this.settingsActive)
+          this.smallNavButton('首页', 'feed')
+          this.smallNavButton('工作区', 'workspace')
+          this.smallNavButton('Bot', 'bot')
+          this.smallNavButton('设置', 'settings')
         }.width('100%').height(48).backgroundColor($r('app.color.orca_sidebar'))
       }
       Column() {
-        if (this.settingsActive) {
+        if (activeSection(this.section, this.topRoute) === 'settings') {
           SettingsPage({ service: this.client, wide: true })
-        } else if (this.section === 'workspace') {
+        } else if (activeSection(this.section, this.topRoute) === 'workspace') {
           this.workspace(false)
-        } else if (this.section === 'bot') {
+        } else if (activeSection(this.section, this.topRoute) === 'bot') {
           this.bots(true)
         } else {
           this.feed()
@@ -400,9 +433,10 @@ struct Index {
       if (name === 'session') {
         SessionDetailPage({ service: this.client, hostId: (param as SessionRoute).hostId,
           worktree: (param as SessionRoute).tree, selection: (param as SessionRoute).selection, drafts: this.drafts,
+          showBack: this.compact(), disclosures: this.disclosures,
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-chat') {
-        BotDetail({ service: this.client, route: param as BotRoute, onBack: () => { this.paths.pop(); } })
+        BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact(), disclosures: this.disclosures, onBack: () => { this.paths.pop(); } })
       } else if (name === 'settings' && this.compact()) {
         SettingsPage({ service: this.client, onBack: () => { this.paths.pop(); } })
       } else if (this.compact()) {
@@ -430,12 +464,11 @@ struct Index {
             Column({ space: 4 }) {
               ActionIcon({ glyph: $r('sys.symbol.line_3_horizontal'), label: this.railExpanded ? '收起导航' : '展开导航',
                 action: () => this.railExpanded = !this.railExpanded })
-              this.sideNavButton('首页', 'feed', $r('sys.symbol.house'), this.section === 'feed' && !this.settingsActive)
-              this.sideNavButton('工作区', 'workspace', $r('sys.symbol.folder'),
-                this.section === 'workspace' && !this.settingsActive)
-              this.sideNavButton('Bot', 'bot', $r('sys.symbol.message'), this.section === 'bot' && !this.settingsActive)
+              this.sideNavButton('首页', 'feed', $r('sys.symbol.house'))
+              this.sideNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
+              this.sideNavButton('Bot', 'bot', $r('sys.symbol.message'))
               Blank()
-              this.sideNavButton('设置', 'settings', $r('sys.symbol.gearshape'), this.settingsActive)
+              this.sideNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
             }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)
               .backgroundColor($r('app.color.orca_sidebar'))
               .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })

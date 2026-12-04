@@ -1,25 +1,64 @@
 import { ChatModelChoice, ChatPermissionChoice } from '../rpc/ChatComposerOptions';
-import { ChatDraftAttachment } from './ChatAttachmentPicker';
-import { CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
+import { ChatDraftAttachment } from './models/AttachmentTransfer';
+import { ChatDraft } from './models/DetailState';
+
+@Component
+struct AttachmentChip {
+  @Prop item: ChatDraftAttachment = { uri: '', name: '', image: false, transfer: { phase: 'queued', percent: 0 } };
+  @Prop canRetry: boolean = false;
+  @Prop canRemove: boolean = true;
+  onRetry: (item: ChatDraftAttachment) => void = () => {};
+  onRemove: (uri: string) => void = () => {};
+
+  private status(): string {
+    switch (this.item.transfer.phase) {
+      case 'uploading': return '上传中 ' + this.item.transfer.percent.toString() + '%';
+      case 'failed': return '上传失败';
+      case 'ready': return '已上传';
+      default: return '待上传';
+    }
+  }
+
+  build() {
+    Row({ space: 5 }) {
+      SymbolGlyph(this.item.image ? $r('sys.symbol.picture') : $r('sys.symbol.paperclip'))
+        .fontSize(16).fontColor([$r('app.color.orca_muted')])
+      Column({ space: 2 }) {
+        Text(this.item.name).fontSize(12).fontColor($r('app.color.orca_ink')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        Text(this.status()).fontSize(11).fontColor(this.item.transfer.phase === 'failed' ?
+          $r('app.color.orca_danger') : $r('app.color.orca_muted'))
+      }.width(104).alignItems(HorizontalAlign.Start)
+      if (this.item.transfer.phase === 'failed') {
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(16).fontColor([$r('app.color.orca_accent')])
+        }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('重试上传 ' + this.item.name).enabled(this.canRetry).onClick(() => this.onRetry(this.item))
+      }
+      Button({ type: ButtonType.Normal }) {
+        SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+      }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText('撤销附件 ' + this.item.name).enabled(this.canRemove).onClick(() => this.onRemove(this.item.uri))
+    }.height(40).padding({ left: 8, right: 3 }).borderRadius(9).backgroundColor($r('app.color.orca_raised'))
+  }
+}
 
 @Component
 export struct ChatComposer {
-  @Link draft: string;
+  @ObjectLink draft: ChatDraft;
   @Prop models: ChatModelChoice[] = [];
   @Prop permissions: ChatPermissionChoice[] = [];
   @Prop modelId: string = '';
   @Prop permissionLabel: string = '';
   @Prop contextText: string = '';
-  @Prop attachments: ChatDraftAttachment[] = [];
   @Prop canAttach: boolean = false;
   @Prop canAttachImage: boolean = false;
   @Prop canConfigure: boolean = false;
   @Prop canSend: boolean = false;
   @Prop picking: boolean = false;
-  @Prop sending: boolean = false;
   @Prop dictating: boolean = false;
   onPick: (images: boolean) => void = () => {};
-  onRemove: (uri: string) => void = () => {};
+  onRetry: (item: ChatDraftAttachment) => void = () => {};
   onModel: (id: string) => void = () => {};
   onPermission: (mode: string) => void = () => {};
   onDictate: () => void = () => {};
@@ -33,89 +72,92 @@ export struct ChatComposer {
     return menu;
   }
 
-  private modelMenu(): MenuElement[] {
-    return this.models.map((model: ChatModelChoice): MenuElement => ({
-      value: model.label || model.id, action: () => this.onModel(model.id)
-    }));
-  }
-
-  private permissionMenu(): MenuElement[] {
-    return this.permissions.map((choice: ChatPermissionChoice): MenuElement => ({
-      value: choice.label, action: () => this.onPermission(choice.value)
-    }));
-  }
-
   private currentModelLabel(): string {
     return this.models.find(model => model.id === this.modelId)?.label || this.modelId || '模型';
   }
 
+  @Builder
+  sessionMenu() {
+    Menu() {
+      if (this.models.length || this.modelId) {
+        MenuItemGroup({ header: '模型 · ' + this.currentModelLabel() }) {
+          ForEach(this.models, (model: ChatModelChoice) => {
+            MenuItem({ content: model.label || model.id }).selected(model.id === this.modelId)
+              .enabled(this.canConfigure).onClick(() => this.onModel(model.id))
+          }, (model: ChatModelChoice) => model.id)
+        }
+      }
+      if (this.permissions.length || this.permissionLabel) {
+        MenuItemGroup({ header: '权限模式 · ' + (this.permissionLabel || '默认') }) {
+          ForEach(this.permissions, (choice: ChatPermissionChoice) => {
+            MenuItem({ content: choice.label }).selected(choice.label === this.permissionLabel)
+              .enabled(this.canConfigure).onClick(() => this.onPermission(choice.value))
+          }, (choice: ChatPermissionChoice) => choice.value)
+        }
+      }
+      if (this.contextText) {
+        MenuItem({ content: this.contextText }).enabled(false)
+      }
+    }
+  }
+
   build() {
-    Column({ space: 8 }) {
-      if (this.models.length || this.modelId || this.permissionLabel || this.contextText) {
+    Column({ space: 3 }) {
+      if (this.draft.attachments.length) {
         Scroll() {
           Row({ space: 6 }) {
-            if (this.models.length || this.modelId) {
-              Button(this.currentModelLabel()).height(44).constraintSize({ maxWidth: 180 })
-                .accessibilityText('模型，' + this.currentModelLabel())
-                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                .fontSize(12).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
-                .enabled(this.canConfigure && this.models.length > 0).bindMenu(this.modelMenu())
-            }
-            if (this.permissionLabel || this.permissions.length) {
-              Button(this.permissionLabel || '权限').height(44).constraintSize({ maxWidth: 144 })
-                .accessibilityText('权限，' + this.permissionLabel)
-                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
-                .fontSize(12).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
-                .enabled(this.canConfigure && this.permissions.length > 0).bindMenu(this.permissionMenu())
-            }
-            if (this.contextText) {
-              Text(this.contextText).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
-            }
+            ForEach(this.draft.attachments.map(item => item.uri), (uri: string) => {
+              AttachmentChip({ item: this.draft.attachments.find(item => item.uri === uri)!,
+                canRetry: this.canAttach && !this.draft.busy && !this.picking, canRemove: !this.draft.submitting,
+                onRetry: this.onRetry,
+                onRemove: (uri: string) => this.draft.attachments = this.draft.attachments.filter(item => item.uri !== uri) })
+            }, (uri: string) => uri)
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       }
-      if (this.attachments.length > 0) {
-        Scroll() {
-          Row({ space: 6 }) {
-            ForEach(this.attachments, (item: ChatDraftAttachment) => {
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 4 }) {
-                  Text(item.name).fontSize(13).fontColor($r('app.color.orca_ink')).maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                  SymbolGlyph($r('sys.symbol.xmark')).fontSize(20).fontColor([$r('app.color.orca_muted')])
-                }
-              }.height(44).width(176).borderRadius(12).backgroundColor($r('app.color.orca_soft_accent'))
-              .accessibilityText('移除附件 ' + item.name).enabled(!this.sending).onClick(() => this.onRemove(item.uri))
-            }, (item: ChatDraftAttachment) => item.uri)
-          }
+      Row({ space: 3 }) {
+        if (this.models.length || this.modelId || this.permissionLabel || this.contextText) {
+          Button({ type: ButtonType.Normal }) {
+            SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(18).fontColor([$r('app.color.orca_muted')])
+          }.width(34).height(38).padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText(['会话设置', this.currentModelLabel(), this.permissionLabel, this.contextText]
+              .filter(part => part).join('，')).bindMenu(this.sessionMenu)
         }
-        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
-      }
-      TextArea({ text: this.draft, placeholder: '输入消息' })
-        .accessibilityText('对话消息').height(52).width('100%').fontSize(15).borderRadius(CHIP_RADIUS)
-        .backgroundColor($r('app.color.orca_background')).fontColor($r('app.color.orca_ink'))
-        .placeholderColor($r('app.color.orca_weak'))
-        .enabled(!this.sending).onChange((value: string) => this.draft = value)
-      Row({ space: 8 }) {
+        if (this.canAttach || this.picking) {
+          Button({ type: ButtonType.Normal }) {
+            SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_ink')])
+          }.width(36).height(38).padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText('添加附件').enabled(this.canAttach && !this.draft.busy && !this.picking)
+            .bindMenu(this.attachmentMenu())
+        }
+        TextArea({ text: this.draft.text, placeholder: '输入消息' })
+          .accessibilityText('对话消息').layoutWeight(1).constraintSize({ minHeight: 38, maxHeight: 114 })
+          .padding({ left: 8, right: 8, top: 8, bottom: 8 }).fontSize(15).lineHeight(20)
+          .borderRadius(9).backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+          .placeholderColor($r('app.color.orca_weak'))
+          .enabled(!this.draft.busy).onChange((value: string) => this.draft.text = value)
         Button({ type: ButtonType.Normal }) {
-          SymbolGlyph($r('sys.symbol.plus')).fontSize(22).fontColor([$r('app.color.orca_ink')])
-        }.accessibilityText('添加附件').height(48).width(48).padding(0)
-        .backgroundColor(Color.Transparent).enabled(this.canAttach && !this.sending && !this.picking)
-        .bindMenu(this.attachmentMenu())
-        Button(this.dictating ? '结束录音' : '语音').height(46)
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.dictating ?
+            $r('app.color.orca_danger') : $r('app.color.orca_muted')])
+        }.width(36).height(38).padding(0).backgroundColor(this.dictating ?
+          $r('app.color.orca_danger_surface') : Color.Transparent)
           .accessibilityText(this.dictating ? '结束录音' : '离线中文语音输入')
-          .fontSize(13).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
-          .enabled(!this.sending && !this.picking).onClick(() => this.onDictate())
-        Blank()
-        Button(this.sending ? '发送中' : '发送').height(42).backgroundColor($r('app.color.orca_primary'))
-          .fontColor($r('app.color.orca_on_primary'))
-          .enabled(this.canSend && !this.dictating && !this.picking &&
-            (this.draft.trim().length > 0 || this.attachments.length > 0))
+          .enabled(!this.draft.busy && !this.picking).onClick(() => this.onDictate())
+        Button({ type: ButtonType.Normal }) {
+          if (this.draft.sending) {
+            LoadingProgress().width(18).height(18).color($r('app.color.orca_on_primary'))
+          } else {
+            SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_on_primary')])
+          }
+        }.width(38).height(38).padding(0).borderRadius(10).backgroundColor($r('app.color.orca_primary'))
+          .accessibilityText(this.draft.sending ? '发送中' : '发送')
+          .enabled(this.canSend && !this.draft.busy && !this.dictating && !this.picking &&
+            (this.draft.text.trim().length > 0 || this.draft.attachments.length > 0))
           .onClick(() => this.onSend())
-      }
-      .width('100%')
+      }.width('100%').alignItems(VerticalAlign.Bottom)
     }
-    .width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(CARD_RADIUS)
-    .border({ width: 1, color: $r('app.color.orca_outline') }).backgroundColor($r('app.color.orca_panel'))
+    .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
+    .padding({ left: 12, right: 12, top: 6, bottom: 6 }).backgroundColor($r('app.color.orca_background'))
+    .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
   }
 }

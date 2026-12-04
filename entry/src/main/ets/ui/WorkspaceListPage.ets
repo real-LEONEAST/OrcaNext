@@ -5,6 +5,7 @@ import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, HostSwitcher, Notice, ReadNotice } from './Chrome';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
+import { distinctWorktreeBranch, worktreeTitle } from './models/RecentWorktrees';
 import { friendlyError } from './models/Presentation';
 
 @Observed
@@ -37,9 +38,11 @@ struct WorkspaceRowView {
         Text(this.row.value.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Row({ space: 8 }) {
-          Text(this.row.value.worktree.branch?.replace(/^refs\/heads\//, '') || '未命名分支')
-            .fontSize(13).fontColor($r('app.color.orca_muted')).layoutWeight(1)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (distinctWorktreeBranch(this.row.value.worktree)) {
+            Text(distinctWorktreeBranch(this.row.value.worktree)).fontSize(13)
+              .fontColor($r('app.color.orca_muted')).layoutWeight(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
           if (this.row.value.worktree.isArchived || this.row.value.worktree.isUnread || this.row.value.worktree.isMainWorktree) {
             Text(this.row.value.worktree.isArchived ? '已归档' : this.row.value.worktree.isUnread ? '有未读' : '主工作区')
               .fontSize(13).fontColor(this.row.value.worktree.isUnread && !this.row.value.worktree.isArchived ?
@@ -242,7 +245,7 @@ export struct WorkspaceListPage {
       const closed = this.filters.collapsed.includes(group);
       rows.push({ key: 'group:' + group, group, title: titles.get(group) || '工作区', collapsed: closed });
       if (!closed) {
-        items.forEach(tree => rows.push({ key: 'tree:' + tree.id, title: tree.displayName || tree.name || '工作区',
+        items.forEach(tree => rows.push({ key: 'tree:' + tree.id, title: worktreeTitle(tree),
           worktree: tree }));
       }
     });

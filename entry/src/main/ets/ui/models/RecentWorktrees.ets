@@ -18,6 +18,15 @@ export interface RecentWorktree {
   hostSuffix: string;
 }
 
+export function worktreeTitle(tree: Worktree): string {
+  return tree.displayName?.trim() || tree.name?.trim() || '工作区';
+}
+
+export function distinctWorktreeBranch(tree: Worktree): string {
+  const branch = tree.branch?.trim().replace(/^refs\/heads\//, '') ?? '';
+  return branch === worktreeTitle(tree).replace(/^refs\/heads\//, '') ? '' : branch;
+}
+
 export function recentWorktrees(catalogs: FeedCatalog[]): RecentWorktree[] {
   const unique = new Map<string, RecentWorktree>();
   for (const catalog of catalogs) {
@@ -32,10 +41,9 @@ export function recentWorktrees(catalogs: FeedCatalog[]): RecentWorktree[] {
         const existing = unique.get(key);
         if (!existing || activity(tree) > activity(existing.worktree)) {
           const repoName = repoNames.get(tree.repoId)?.trim() || repoNameFromPath(tree) || '未知仓库';
-          const title = tree.displayName?.trim() || tree.name?.trim() || '工作区';
-          const branch = tree.branch?.trim().replace(/^refs\/heads\//, '');
-          const subtitle = branch && branch !== title.replace(/^refs\/heads\//, '') ?
-            `${repoName} · ${branch}` : repoName;
+          const title = worktreeTitle(tree);
+          const branch = distinctWorktreeBranch(tree);
+          const subtitle = branch ? `${repoName} · ${branch}` : repoName;
           unique.set(key, { key, hostId: catalog.hostId, worktree: tree, repoName, title, subtitle,
             hostSuffix: hostName ? ` · ${hostName}` : '' });
         }

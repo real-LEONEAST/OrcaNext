@@ -3,6 +3,7 @@ import { BotConversation, BotConversationList, DesktopBot, DesktopBotList } from
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, HostSwitcher, Notice, ReadNotice } from './Chrome';
+import { BotListPosition } from './models/DetailState';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { friendlyError } from './models/Presentation';
 
@@ -17,6 +18,8 @@ export struct BotConversationsPage {
   @Prop @Watch('syncHost') active: boolean = false;
   @Prop wide: boolean = false;
   @Link botId: string;
+  @Prop selectedChat: string = '';
+  @Require scrollPosition: BotListPosition = new BotListPosition();
   onOpen: (chat: BotConversation) => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
@@ -26,6 +29,9 @@ export struct BotConversationsPage {
   @State private botStatus: ReadState = new ReadState();
   @State private chatStatus: ReadState = new ReadState();
   @State private problem: string = '';
+  private readonly listScroller = new Scroller();
+  private restoreOffset = true;
+  private restoreTimer = -1;
   private readonly pageId = nextReadPage();
   private readonly botRead = new PageRead();
   private readonly chatRead = new PageRead();
@@ -40,6 +46,7 @@ export struct BotConversationsPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    clearTimeout(this.restoreTimer);
     this.stopObserving?.();
     this.cancelReads();
   }
@@ -52,6 +59,7 @@ export struct BotConversationsPage {
   }
 
   private hostChanged(): void {
+    this.restoreOffset = true;
     this.bots = [];
     this.chats = [];
     this.botsEnabled = true;
@@ -70,6 +78,7 @@ export struct BotConversationsPage {
       this.problem = '';
       this.loadBots(false);
     } else {
+      this.restoreOffset = true;
       this.cancelReads();
       this.problem = host?.lastError ? friendlyError(host.lastError, '无法连接电脑。') : '';
     }
@@ -99,7 +108,26 @@ export struct BotConversationsPage {
     const target = this.botId;
     this.chatRead.ensure<BotConversationList>(this.pageId, 'bots.chats', this.epoch, true, force,
       () => rpc.listBotConversations(target), listing => this.chats = listing.chats,
-      status => this.chatStatus = status, error => friendlyError(error, '无法读取 Bot 对话。'));
+      status => {
+        this.chatStatus = status;
+        this.restorePosition();
+      }, error => friendlyError(error, '无法读取 Bot 对话。'));
+  }
+
+  private restorePosition(): void {
+    clearTimeout(this.restoreTimer);
+    if (!this.restoreOffset || this.chatStatus.phase !== 'ready' || !this.bots.length) {
+      return;
+    }
+    this.restoreTimer = setTimeout(() => {
+      if (this.visible && this.active && this.restoreOffset && this.chatStatus.phase === 'ready') {
+        const yOffset = this.scrollPosition.read(this.hostId, this.botId);
+        if (yOffset > 0) {
+          this.listScroller.scrollTo({ xOffset: 0, yOffset });
+        }
+        this.restoreOffset = false;
+      }
+    }, 32);
   }
 
   private refresh(): void {
@@ -113,6 +141,7 @@ export struct BotConversationsPage {
   private selectBot(id: string): void {
     if (this.botId !== id && this.state === ConnectionState.Connected) {
       this.chatRead.cancel();
+      this.restoreOffset = true;
       this.chats = [];
       this.botId = id;
       this.loadChats(false);
@@ -151,7 +180,7 @@ export struct BotConversationsPage {
             Notice({ title: '还没有 Bot' })
           }
         } else {
-          List() {
+          List({ scroller: this.listScroller }) {
             ForEach(this.bots, (bot: DesktopBot) => {
               ListItem() {
                 Button({ type: ButtonType.Normal }) {
@@ -186,12 +215,22 @@ export struct BotConversationsPage {
                         Text(chat.closed ? '已关闭' : '主对话').fontSize(13).fontColor($r('app.color.orca_muted'))
                       }
                     }.height(52).width('100%').padding({ left: 44, right: 16 }).focusable(true)
-                    .onClick(() => this.onOpen(chat))
+                    .backgroundColor(chat.id === this.selectedChat ? $r('app.color.orca_soft_accent') : Color.Transparent)
+                    .onClick(() => {
+                      this.scrollPosition.save(this.hostId, this.botId, this.listScroller.currentOffset().yOffset);
+                      this.onOpen(chat);
+                    })
                   }
                 }, (chat: BotConversation) => JSON.stringify([chat.id, chat.title, chat.home, chat.closed]))
               }
             }, (bot: DesktopBot) => bot.id + '/' + bot.name)
           }.width('100%').layoutWeight(1)
+          .onAreaChange(() => this.restorePosition())
+          .onDidScroll(() => {
+            if (!this.restoreOffset && this.active && this.chatStatus.phase === 'ready') {
+              this.scrollPosition.save(this.hostId, this.botId, this.listScroller.currentOffset().yOffset);
+            }
+          })
           .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
         }
       }

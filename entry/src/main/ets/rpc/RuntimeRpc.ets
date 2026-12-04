@@ -220,7 +220,9 @@ export interface ChatContentFields {
   input?: Object | null;
   output?: Object | string | null;
   result?: Object | string | null;
-  patch?: Object;
+  patch?: Object | string | null;
+  detail?: Object | string | null;
+  summary?: string;
 }
 
 export interface ChatTextBlock extends ChatContentFields {
@@ -499,7 +501,8 @@ export class RuntimeRpc {
   }
 
   async uploadChatAttachment(sessionId: string, name: string, byteLength: number,
-    read: (length: number) => Promise<Uint8Array>, active: () => boolean): Promise<UploadedChatAttachment> {
+    read: (length: number) => Promise<Uint8Array>, active: () => boolean,
+    onProgress?: (received: number, total: number) => void): Promise<UploadedChatAttachment> {
     if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('Chat attachment is too large');
     }
@@ -519,6 +522,9 @@ export class RuntimeRpc {
         if ((length > 0 && bytes.length === 0) || bytes.length > length) {
           throw new Error('Chat attachment file changed');
         }
+        if (!active()) {
+          throw new RpcError('disconnected', 'Attachment upload canceled');
+        }
         const params: ChatAttachmentAppendParams = {
           uploadId: upload.uploadId, offset, contentBase64: bytes.length ? toBase64(bytes) : ''
         };
@@ -527,6 +533,7 @@ export class RuntimeRpc {
         if (receipt?.receivedBytes !== offset) {
           throw new RpcError('protocol', 'Invalid attachment upload offset');
         }
+        onProgress?.(offset, byteLength);
       } while (offset < byteLength);
       if (!active()) {
         throw new RpcError('disconnected', 'Attachment upload canceled');

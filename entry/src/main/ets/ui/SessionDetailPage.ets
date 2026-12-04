@@ -2,10 +2,11 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { SessionTab, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { ChatPane } from './ChatPane';
-import { TransportType } from '../transport/Transport';
-import { ActionIcon, ConnectionBadge, Notice } from './Chrome';
-import { Drafts, SessionSelection } from './models/DetailState';
-import { friendlyError } from './models/Presentation';
+import { Notice } from './Chrome';
+import { DetailHeader } from './DetailHeader';
+import { ChatDraft, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
+import { worktreeTitle } from './models/RecentWorktrees';
+import { connectionLabel, friendlyError } from './models/Presentation';
 import { TerminalPane } from './TerminalPane';
 
 interface SessionView {
@@ -56,9 +57,12 @@ export struct SessionDetailPage {
   @Prop hostId: string = '';
   @Require selection: SessionSelection = new SessionSelection();
   @Require drafts: Drafts = new Drafts();
+  @Require disclosures: DisclosureState = new DisclosureState();
+  @Prop showBack: boolean = true;
   onBack: () => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
-  @State private transport?: TransportType = undefined;
+  @State private tabsOpen: boolean = false;
+  @State private activeDraft: ChatDraft = new ChatDraft();
   @State private tabs: SessionTab[] = [];
   @State private selectedId: string = '';
   @State private selected?: SessionTab = undefined;
@@ -85,7 +89,6 @@ export struct SessionDetailPage {
   private ensureTabs(): void {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
-    this.transport = host?.activeTransport;
     this.connectionEpoch = host?.connectionEpoch ?? 0;
     if (this.state === ConnectionState.Connected) {
       if (this.startedEpoch !== this.connectionEpoch) {
@@ -193,7 +196,7 @@ export struct SessionDetailPage {
     this.select(next);
   }
 
-  private select(tab?: SessionTab): void {
+  private select(tab?: SessionTab, mode?: string): void {
     const previous = this.selectedId;
     this.selectedId = tab?.id ?? '';
     this.selection.tabId = this.selectedId;
@@ -206,47 +209,85 @@ export struct SessionDetailPage {
     } else if (this.mode === 'chat' && !tab?.sessionId && tab?.terminal) {
       this.mode = 'terminal';
     }
-    this.selectMode(this.mode);
+    this.selectMode(mode ?? this.mode);
   }
 
   private selectMode(kind: string): void {
     this.mode = kind;
     this.selection.mode = kind;
     const target = kind === 'chat' ? this.selected?.sessionId : this.selected?.terminal;
-    this.views = target ? [{ kind, target, key: this.selectedId + '/' + kind + '/' + target }] : [];
+    if (!target) {
+      this.views = [];
+      return;
+    }
+    const key = JSON.stringify([this.selectedId, kind, target]);
+    if (key !== this.views[0]?.key) {
+      if (kind === 'chat') {
+        this.activeDraft = this.drafts.chat(this.hostId, target);
+      }
+      this.views = [{ kind, target, key }];
+    }
   }
 
-  private tabsMenu(): MenuElement[] {
-    const menu = this.tabs.map((tab: SessionTab): MenuElement => ({
-      value: (tab.id === this.selectedId ? '当前 · ' : '') + (tab.title || typeLabel(tab)) + ' · ' + tabState(tab),
-      action: () => this.select(tab)
-    }));
-    if (this.selected?.sessionId && this.selected?.terminal) {
-      menu.push({ value: this.mode === 'chat' ? '切换至终端' : '切换至 Agent 对话',
-        action: () => this.selectMode(this.mode === 'chat' ? 'terminal' : 'chat') });
-    }
-    return menu;
+  @Builder
+  tabRow(tab: SessionTab, mode: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        SymbolGlyph(mode === 'chat' ? $r('sys.symbol.message') : mode === 'terminal' ?
+          $r('sys.symbol.code_square') : $r('sys.symbol.doc'))
+          .fontSize(21).fontColor([$r('app.color.orca_muted')])
+        Column({ space: 3 }) {
+          Text((tab.title || typeLabel(tab)) + (mode === 'terminal' && tab.sessionId ? ' · 终端' : ''))
+            .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          Text([tabAgent(tab), tabState(tab), tab.isActive && tabState(tab) !== '桌面当前标签' ?
+            '桌面当前标签' : ''].filter(part => part).join(' · '))
+            .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (tab.id === this.selectedId && mode === this.mode) {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(20).fontColor([$r('app.color.orca_accent')])
+        }
+      }.width('100%')
+    }.width('100%').height(56).padding({ left: 12, right: 12 })
+    .backgroundColor(tab.id === this.selectedId && mode === this.mode ?
+      $r('app.color.orca_soft_accent') : Color.Transparent)
+    .onClick(() => {
+      this.select(tab, mode);
+      this.tabsOpen = false;
+    })
+  }
+
+  @Builder
+  tabSheet() {
+    List() {
+      ForEach(this.tabs, (tab: SessionTab) => {
+        ListItem() {
+          Column() {
+            this.tabRow(tab, tab.sessionId ? 'chat' : tab.terminal ? 'terminal' : 'unsupported')
+            if (tab.sessionId && tab.terminal) {
+              this.tabRow(tab, 'terminal')
+            }
+          }
+        }
+      }, (tab: SessionTab) => JSON.stringify(tab))
+    }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 })
   }
 
   build() {
     Column() {
-      Row() {
-        ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
-        Column({ space: 2 }) {
-          Text(this.selected?.title || this.worktree!.displayName || this.worktree!.name || '工作区')
-            .fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          ConnectionBadge({ state: this.state, transport: this.transport })
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (this.tabs.length > 0) {
-          Button({ type: ButtonType.Normal }) {
-            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(22).fontColor([$r('app.color.orca_ink')])
-          }.height(48).width(48).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText('会话标签与显示模式').bindMenu(this.tabsMenu())
-        }
-        ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'),
-          label: this.state === ConnectionState.Connected ? '刷新会话' : '重连', action: () => this.refresh() })
-      }.width('100%').height(52)
+      DetailHeader({
+        title: this.selected ? (this.selected.title || typeLabel(this.selected)) +
+          (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : worktreeTitle(this.worktree!),
+        state: this.state, status: this.selected ? tabState(this.selected) : connectionLabel(this.state),
+        tabState: this.selected?.chatStatus?.interrupted || this.selected?.agentStatus?.interrupted ? 'interrupted' :
+          this.selected?.chatStatus?.state ?? this.selected?.agentStatus?.state ?? this.selected?.status ?? '',
+        showBack: this.showBack, canSwitch: this.tabs.length > 0,
+        infoTitle: worktreeTitle(this.worktree!),
+        branch: this.worktree!.branch?.replace(/^refs\/heads\//, '') ?? '',
+        path: this.worktree!.path ?? '',
+        onBack: this.onBack, onSwitch: () => this.tabsOpen = true, onRefresh: () => this.refresh()
+      })
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Reconnecting ? '正在恢复连接…' : '连接已断开',
           action: '重连', onAction: () => this.refresh() })
@@ -258,7 +299,8 @@ export struct SessionDetailPage {
         Column() {
           ForEach(this.views, (view: SessionView) => {
             if (view.kind === 'chat') {
-              ChatPane({ service: this.service, hostId: this.hostId, sessionId: view.target, drafts: this.drafts,
+              ChatPane({ service: this.service, hostId: this.hostId, sessionId: view.target,
+                draft: this.activeDraft, disclosures: this.disclosures,
                 agent: this.selected ? tabAgent(this.selected) : '',
                 online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
             } else {
@@ -275,5 +317,10 @@ export struct SessionDetailPage {
         Notice({ title: '这个工作区还没有会话', detail: '在桌面 Orca 中打开一个对话或终端。' })
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
+    .backgroundColor($r('app.color.orca_background'))
+    .bindSheet($$this.tabsOpen, this.tabSheet(), {
+      title: { title: '会话标签' }, height: SheetSize.MEDIUM, showClose: true,
+      backgroundColor: $r('app.color.orca_background')
+    })
   }
 }

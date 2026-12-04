@@ -1,0 +1,134 @@
+import { pasteboard } from '@kit.BasicServicesKit';
+import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, parseMarkdown } from './models/ChatMarkdown';
+import { CHIP_RADIUS } from './theme/Theme';
+
+export async function copyChatText(context: UIContext, text: string): Promise<void> {
+  try {
+    await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
+    context.getPromptAction().showToast({ message: '已复制' });
+  } catch {
+    context.getPromptAction().showToast({ message: '无法写入剪贴板' });
+  }
+}
+
+@Component
+export struct MarkdownText {
+  @Prop @Watch('parse') source: string = '';
+  @State private blocks: MarkdownBlock[] = [];
+
+  aboutToAppear(): void {
+    this.parse();
+  }
+
+  private parse(): void {
+    this.blocks = parseMarkdown(this.source);
+  }
+
+  @Builder
+  prose(block: MarkdownBlock) {
+    Text() {
+      ForEach(block.spans, (span: MarkdownSpan) => {
+        Span(span.text).fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+          .fontWeight(span.bold || block.kind === 'heading' ? FontWeight.Bold : FontWeight.Regular)
+          .fontFamily(span.code ? 'monospace' : 'sans-serif')
+          .fontColor(span.code ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+          .textBackgroundStyle({ color: span.code ? $r('app.color.orca_soft_accent') : Color.Transparent, radius: 4 })
+      }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
+    }
+    .width('100%').fontSize(block.kind === 'heading' ? Math.max(16, 24 - block.level * 2) : 15)
+    .lineHeight(block.kind === 'heading' ? Math.max(23, 30 - block.level * 2) : 23)
+    .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+  }
+
+  @Builder
+  code(block: MarkdownBlock) {
+    Column() {
+      Row() {
+        Text(block.language || '代码').fontSize(12).fontFamily('monospace').fontColor($r('app.color.orca_muted'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        CopyTextButton({ text: block.text, label: '复制代码' })
+      }.width('100%').height(36).padding({ left: 12, right: 4 })
+        .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+      Scroll() {
+        Text(block.text || ' ').fontSize(13).lineHeight(20).fontFamily('monospace')
+          .fontColor($r('app.color.orca_ink')).padding(12)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
+        .width('100%').constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
+    }.width('100%').constraintSize({ maxWidth: '100%' }).borderRadius(CHIP_RADIUS).clip(true)
+      .backgroundColor($r('app.color.orca_raised'))
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      ForEach(this.blocks, (block: MarkdownBlock) => {
+        if (block.kind === 'code') {
+          this.code(block)
+        } else if (block.kind === 'quote') {
+          Row({ space: 8 }) {
+            Column() { this.prose(block) }.layoutWeight(1)
+          }
+          .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(6)
+          .backgroundColor($r('app.color.orca_raised'))
+          .border({ width: { left: 3 }, color: $r('app.color.orca_accent') })
+        } else if (block.kind === 'list') {
+          Row({ space: 8 }) {
+            Text(block.marker).fontSize(14).fontColor($r('app.color.orca_accent'))
+            Column() { this.prose(block) }.layoutWeight(1)
+          }
+          .width('100%').alignItems(VerticalAlign.Top).padding({ left: 4 + block.level * 10 })
+        } else {
+          this.prose(block)
+        }
+      }, (block: MarkdownBlock, index?: number) => JSON.stringify([index, block.kind, block.text, block.language,
+        block.level, block.marker]))
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+}
+
+@Component
+export struct CopyTextButton {
+  @Prop text: string = '';
+  @Prop label: string = '复制';
+
+  build() {
+    Button({ type: ButtonType.Normal }) {
+      SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(16).fontColor([$r('app.color.orca_muted')])
+    }.width(36).height(36).padding(0).backgroundColor(Color.Transparent).enabled(!!this.text)
+      .accessibilityText(this.label).onClick(() => copyChatText(this.getUIContext(), this.text))
+  }
+}
+
+@Component
+export struct DiffText {
+  @Prop @Watch('parse') text: string = '';
+  @State private lines: DiffLine[] = [];
+
+  aboutToAppear(): void {
+    this.parse();
+  }
+
+  private parse(): void {
+    this.lines = parseDiffLines(this.text);
+  }
+
+  private lineBackground(kind: string): ResourceColor {
+    switch (kind) {
+      case 'addition': return $r('app.color.orca_diff_add');
+      case 'deletion': return $r('app.color.orca_diff_remove');
+      default: return Color.Transparent;
+    }
+  }
+
+  build() {
+    Scroll() {
+      Text() {
+        ForEach(this.lines, (line: DiffLine, index: number) => {
+          Span((line.text || ' ') + (index < this.lines.length - 1 ? '\n' : ''))
+            .textBackgroundStyle({ color: this.lineBackground(line.kind) })
+            .fontColor(line.kind === 'header' ? $r('app.color.orca_muted') : $r('app.color.orca_ink'))
+        }, (line: DiffLine, index: number) => JSON.stringify([index, line.text, line.kind]))
+      }.fontSize(13).lineHeight(20).fontFamily('monospace').padding(10).copyOption(CopyOptions.LocalDevice)
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
+      .constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
+  }
+}

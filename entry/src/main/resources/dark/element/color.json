@@ -16,6 +16,8 @@
     { "name": "orca_warning", "value": "#FFC97E" },
     { "name": "orca_danger", "value": "#FFACB7" },
     { "name": "orca_danger_surface", "value": "#452731" },
+    { "name": "orca_diff_add", "value": "#1B3329" },
+    { "name": "orca_diff_remove", "value": "#39262D" },
     { "name": "orca_console", "value": "#0D0E11" },
     { "name": "orca_console_bar", "value": "#1A1C22" },
     { "name": "orca_console_text", "value": "#F5F6F8" },

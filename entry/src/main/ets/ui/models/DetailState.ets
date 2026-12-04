@@ -1,38 +1,95 @@
-import { ChatDraftAttachment } from '../ChatAttachmentPicker';
+import type { UploadedChatAttachment } from '../../rpc/RuntimeRpc';
+import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer } from './AttachmentTransfer';
+
+export type PrimarySection = 'feed' | 'workspace' | 'bot' | 'settings';
+
+export function activeSection(section: PrimarySection, top?: string): PrimarySection {
+  if (top === 'settings') {
+    return 'settings';
+  }
+  if (top === 'workspace' || top === 'bot-chat') {
+    return top === 'workspace' ? 'workspace' : 'bot';
+  }
+  return section;
+}
+
+export function detailKey(host: string, target: string): string {
+  return JSON.stringify([host, target]);
+}
+
+export class DisclosureState {
+  private readonly expanded = new Set<string>();
+
+  isExpanded(key: string): boolean {
+    return this.expanded.has(key);
+  }
+
+  setExpanded(key: string, expanded: boolean): void {
+    if (expanded) {
+      this.expanded.add(key);
+    } else {
+      this.expanded.delete(key);
+    }
+  }
+}
+
+export class BotListPosition {
+  private readonly offsets = new Map<string, number>();
+
+  read(host: string, bot: string): number {
+    return this.offsets.get(detailKey(host, bot)) ?? 0;
+  }
+
+  save(host: string, bot: string, offset: number): void {
+    this.offsets.set(detailKey(host, bot), offset);
+  }
+}
 
 export class SessionSelection {
   tabId: string = '';
   mode: string = 'chat';
 }
 
-export interface ChatDraft {
-  text: string;
-  attachments: ChatDraftAttachment[];
+@Observed
+export class ChatDraft {
+  text: string = '';
+  attachments: ChatDraftAttachment[] = [];
+  busy: boolean = false;
+  sending: boolean = false;
+  submitting: boolean = false;
+
+  transfer(uri: string, phase: AttachmentPhase, percent: number = 0, uploaded?: UploadedChatAttachment): void {
+    this.attachments = this.attachments.map(item => {
+      if (item.uri !== uri) {
+        return item;
+      }
+      const transfer = nextAttachmentTransfer(item.transfer, phase, percent, uploaded);
+      const next: ChatDraftAttachment = { uri: item.uri, name: item.name, image: item.image, transfer };
+      return next;
+    });
+  }
 }
 
 export class Drafts {
   private readonly chats = new Map<string, ChatDraft>();
   private readonly terminals = new Map<string, string>();
 
-  chat(host: string, target: string): ChatDraft | undefined {
-    return this.chats.get(JSON.stringify([host, target]));
-  }
-
-  saveChat(host: string, target: string, draft: ChatDraft): void {
-    const key = JSON.stringify([host, target]);
-    if (draft.text || draft.attachments.length) {
+  chat(host: string, target: string): ChatDraft {
+    const key = detailKey(host, target);
+    let draft = this.chats.get(key);
+    if (!draft) {
+      draft = new ChatDraft();
       this.chats.set(key, draft);
-    } else {
-      this.chats.delete(key);
     }
+    return draft;
   }
 
   terminal(host: string, target: string): string {
-    return this.terminals.get(JSON.stringify([host, target])) ?? '';
+    return this.terminals.get(detailKey(host, target)) ?? '';
   }
 
   saveTerminal(host: string, target: string, text: string): void {
-    const key = JSON.stringify([host, target]);
+    const key = detailKey(host, target);
     if (text) {
       this.terminals.set(key, text);
     } else {

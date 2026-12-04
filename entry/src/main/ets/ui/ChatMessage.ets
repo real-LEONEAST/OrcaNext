@@ -1,135 +1,66 @@
-import { pasteboard } from '@kit.BasicServicesKit';
 import { ChatItem } from '../rpc/RuntimeRpc';
+import { CopyTextButton, DiffText, MarkdownText } from './ChatMarkdown';
+import { DisclosureState } from './models/DetailState';
 import { DataRow } from './models/KeyedDataSource';
-import { ChatSection, MarkdownBlock, MarkdownSpan, parseMarkdown } from './models/ChatMarkdown';
-import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
-
-export async function copyChatText(context: UIContext, text: string): Promise<void> {
-  try {
-    await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
-    context.getPromptAction().showToast({ message: '已复制' });
-  } catch {
-    context.getPromptAction().showToast({ message: '无法写入剪贴板' });
-  }
-}
-
-@Component
-struct MarkdownText {
-  @Prop @Watch('parse') source: string = '';
-  @State private blocks: MarkdownBlock[] = [];
-
-  aboutToAppear(): void {
-    this.parse();
-  }
-
-  private parse(): void {
-    this.blocks = parseMarkdown(this.source);
-  }
-
-  @Builder
-  prose(block: MarkdownBlock) {
-    Text() {
-      ForEach(block.spans, (span: MarkdownSpan) => {
-        Span(span.text).fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
-          .fontWeight(span.bold || block.kind === 'heading' ? FontWeight.Bold : FontWeight.Regular)
-          .fontFamily(span.code ? 'monospace' : 'sans-serif')
-          .fontColor(span.code ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
-          .textBackgroundStyle({ color: span.code ? $r('app.color.orca_soft_accent') : Color.Transparent, radius: 4 })
-      }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
-    }
-    .width('100%').fontSize(block.kind === 'heading' ? Math.max(16, 24 - block.level * 2) : 15)
-    .lineHeight(block.kind === 'heading' ? Math.max(23, 30 - block.level * 2) : 23)
-    .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
-  }
-
-  @Builder
-  code(block: MarkdownBlock) {
-    Column() {
-      Row({ space: 8 }) {
-        Text(block.language || '代码').fontSize(12).fontFamily('monospace').fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.orca_console_muted')).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        Button('复制').height(44).fontSize(12).accessibilityText('复制代码')
-          .fontColor($r('app.color.orca_console_text')).backgroundColor($r('app.color.orca_console_bar'))
-          .enabled(!!block.text).onClick(() => copyChatText(this.getUIContext(), block.text))
-      }
-      .width('100%').padding({ left: 12, right: 4 }).backgroundColor($r('app.color.orca_console_bar'))
-      Scroll() {
-        Text(block.text || ' ').fontSize(13).lineHeight(20).fontFamily('monospace')
-          .fontColor($r('app.color.orca_console_text')).padding(12)
-      }
-      .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').align(Alignment.Start)
-    }
-    .width('100%').borderRadius(CHIP_RADIUS).clip(true).backgroundColor($r('app.color.orca_console'))
-  }
-
-  build() {
-    Column({ space: 8 }) {
-      ForEach(this.blocks, (block: MarkdownBlock) => {
-        if (block.kind === 'code') {
-          this.code(block)
-        } else if (block.kind === 'quote') {
-          Row({ space: 8 }) {
-            Column() { this.prose(block) }.layoutWeight(1)
-          }
-          .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(6)
-          .backgroundColor($r('app.color.orca_raised'))
-          .border({ width: { left: 3 }, color: $r('app.color.orca_accent') })
-        } else if (block.kind === 'list') {
-          Row({ space: 8 }) {
-            Text(block.marker).fontSize(14).fontColor($r('app.color.orca_accent'))
-            Column() { this.prose(block) }.layoutWeight(1)
-          }
-          .width('100%').alignItems(VerticalAlign.Top).padding({ left: 4 + block.level * 10 })
-        } else {
-          this.prose(block)
-        }
-      }, (block: MarkdownBlock, index?: number) => JSON.stringify([index, block.kind, block.text, block.language,
-        block.level, block.marker]))
-    }.width('100%').alignItems(HorizontalAlign.Start)
-  }
-}
+import { ChatSection } from './models/ChatMarkdown';
 
 @Component
 struct ChatDisclosure {
   @Prop section: ChatSection = { kind: '', title: '', summary: '', detail: '' };
+  @Require disclosures: DisclosureState = new DisclosureState();
+  @Prop disclosureKey: string = '';
   @State private expanded: boolean = false;
 
-  build() {
-    Column({ space: 2 }) {
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 10 }) {
-          Column({ space: 2 }) {
-            Text(this.section.title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            if (this.section.summary) {
-              Text(this.section.summary).fontSize(12).fontColor($r('app.color.orca_muted'))
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-          }
-          .alignItems(HorizontalAlign.Start).layoutWeight(1)
-          SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
-            .fontSize(20).fontColor([$r('app.color.orca_muted')])
-        }.width('100%').padding({ left: 12, right: 12, top: 7, bottom: 7 })
-      }
-      .width('100%').constraintSize({ minHeight: 44 }).padding(0)
-      .borderRadius(CHIP_RADIUS).backgroundColor($r('app.color.orca_raised'))
-      .accessibilityText(this.section.title + '，' + this.section.summary + (this.expanded ? '，收起' : '，展开'))
-      .onClick(() => this.expanded = !this.expanded)
-      if (this.expanded) {
-        Column() {
-          if (this.section.kind === 'reasoning' && this.section.detail.trim()) {
-            MarkdownText({ source: this.section.detail })
-          } else {
-            Text(this.section.detail.trim() ? this.section.detail : '暂无更多详情')
-              .fontSize(13).lineHeight(20).fontColor($r('app.color.orca_muted'))
-              .fontFamily(this.section.kind === 'tool' ? 'monospace' : 'sans-serif')
-              .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_WORD).width('100%')
-          }
-        }.padding(12)
-      }
+  aboutToAppear(): void {
+    this.expanded = this.disclosures.isExpanded(this.disclosureKey);
+  }
+
+  private glyph(): Resource {
+    switch (this.section.kind) {
+      case 'tool': return $r('sys.symbol.gearshape');
+      case 'reasoning': return $r('sys.symbol.lightbulb');
+      case 'diff': return $r('sys.symbol.code_slash');
+      case 'permission': return $r('sys.symbol.lock');
+      case 'attachment': return this.section.image ? $r('sys.symbol.picture') : $r('sys.symbol.paperclip');
+      default: return $r('sys.symbol.doc');
     }
-    .width('100%').borderRadius(CHIP_RADIUS).backgroundColor($r('app.color.orca_background'))
-    .border({ width: 1, color: $r('app.color.orca_outline') })
+  }
+
+  build() {
+    Column() {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          SymbolGlyph(this.glyph()).fontSize(17).fontColor([this.section.kind === 'permission' ?
+            $r('app.color.orca_warning') : $r('app.color.orca_muted')])
+          Text(this.section.title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          Text(this.section.summary).fontSize(12).fontColor($r('app.color.orca_muted'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+            .fontSize(15).fontColor([$r('app.color.orca_muted')])
+        }.width('100%')
+      }.width('100%').height(40).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
+        .accessibilityText(this.section.title + '，' + this.section.summary + (this.expanded ? '，收起' : '，展开'))
+        .onClick(() => {
+          this.expanded = !this.expanded;
+          this.disclosures.setExpanded(this.disclosureKey, this.expanded);
+        })
+      if (this.expanded) {
+        if (this.section.kind === 'diff') {
+          DiffText({ text: this.section.detail })
+        } else if (this.section.kind === 'reasoning' && this.section.detail.trim()) {
+          Column() {
+            MarkdownText({ source: this.section.detail })
+          }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
+        } else {
+          Text(this.section.detail.trim() || '暂无更多详情')
+            .fontSize(13).lineHeight(20).fontColor($r('app.color.orca_muted'))
+            .fontFamily(this.section.kind === 'tool' ? 'monospace' : 'sans-serif')
+            .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL).width('100%')
+            .padding({ left: 12, right: 12, bottom: 12 })
+        }
+      }
+    }.width('100%').constraintSize({ maxWidth: '100%' }).borderRadius(9).clip(true)
+      .backgroundColor(this.section.kind === 'permission' ? $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
   }
 }
 
@@ -141,46 +72,35 @@ export interface TranscriptMessage {
 @Component
 export struct ChatMessage {
   @ObjectLink row: DataRow<TranscriptMessage>;
+  @Require disclosures: DisclosureState = new DisclosureState();
+  @Prop conversation: string = '';
 
-  private label(): string {
-    switch (this.row.value.item.body.role) {
-      case 'user': return '你';
-      case 'assistant': return '助手';
-      case 'tool': return '工具';
-      case 'reasoning': return '助手';
-      default: return '会话';
-    }
-  }
-
-  private copy(): void {
-    const prose = this.row.value.sections.filter(section => section.kind === 'markdown');
-    const text = (prose.length ? prose : this.row.value.sections).map(section =>
-      section.detail || section.summary || section.title).join('\n\n');
-    copyChatText(this.getUIContext(), text);
+  private prose(): string {
+    return this.row.value.sections.filter(section => section.kind === 'markdown')
+      .map(section => section.detail).join('\n\n');
   }
 
   build() {
     Row() {
       Column({ space: 8 }) {
-        Row() {
-          Text(this.label()).fontSize(13).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_muted'))
-          Blank()
-          Button('复制').height(44).fontSize(12).accessibilityText('复制消息正文')
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).onClick(() => this.copy())
-        }.width('100%')
         ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
           if (this.row.value.sections[index].kind === 'markdown') {
             MarkdownText({ source: this.row.value.sections[index].detail })
           } else {
-            ChatDisclosure({ section: this.row.value.sections[index] })
+            ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
+              disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
           }
-        }, (index: number) => index.toString())
-      }
-      .alignItems(HorizontalAlign.Start).width(this.row.value.item.body.role === 'user' ? '92%' : '100%')
-      .padding({ left: CARD_PADDING, right: CARD_PADDING, top: 6, bottom: 12 })
-      .borderRadius(this.row.value.item.body.role === 'user' ? CARD_RADIUS : 0)
-      .backgroundColor(this.row.value.item.body.role === 'user' ? $r('app.color.orca_soft_accent') : Color.Transparent)
-    }
-    .width('100%').justifyContent(this.row.value.item.body.role === 'user' ? FlexAlign.End : FlexAlign.Start)
+        }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind]))
+        if (this.prose()) {
+          CopyTextButton({ text: this.prose(), label: '复制消息正文' })
+            .alignSelf(this.row.value.item.body.role === 'user' ? ItemAlign.End : ItemAlign.Start)
+        }
+      }.alignItems(HorizontalAlign.Start).width(this.row.value.item.body.role === 'user' ? '90%' : '100%')
+        .constraintSize({ maxWidth: '100%' })
+        .padding(this.row.value.item.body.role === 'user' ? { left: 14, right: 14, top: 10, bottom: 2 } : 0)
+        .borderRadius(14)
+        .backgroundColor(this.row.value.item.body.role === 'user' ? $r('app.color.orca_soft_accent') : Color.Transparent)
+    }.width('100%').constraintSize({ maxWidth: 780 })
+      .justifyContent(this.row.value.item.body.role === 'user' ? FlexAlign.End : FlexAlign.Start)
   }
 }

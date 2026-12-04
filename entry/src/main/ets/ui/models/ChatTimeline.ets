@@ -30,6 +30,28 @@ export class ChatTimeline {
     page.items.forEach(item => this.merge(item));
   }
 
+  refreshTail(page: ChatHistory, fence?: number): void {
+    if (page.epoch !== this.epoch || this.items.size === 0) {
+      this.reset(page, fence);
+      return;
+    }
+    const oldest = page.window?.oldest?.sequence;
+    if (oldest !== undefined) {
+      const incoming = new Set(page.items.map(item => item.itemId));
+      this.items.forEach((item, id) => {
+        if (item.sequence > oldest && !incoming.has(id)) {
+          this.items.delete(id);
+        }
+      });
+    }
+    this.live = page.liveCursor ?? page.window?.nextCursor;
+    this.trackFence(fence ?? page.fence);
+    page.items.forEach(item => {
+      this.removed.delete(item.itemId);
+      this.merge(item);
+    });
+  }
+
   prepend(page: ChatHistory): boolean {
     if (page.epoch !== this.epoch) {
       return false;

@@ -1,7 +1,7 @@
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
-import { ThemeMode } from './theme/Theme';
+import { ThemeMode, themeLabel } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
 
 @Component
@@ -47,6 +47,7 @@ export struct SettingsPage {
             Text('颜色模式').fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
             Select([{ value: '跟随系统' }, { value: '浅色' }, { value: '深色' }])
               .selected(this.themeMode === 'light' ? 1 : this.themeMode === 'dark' ? 2 : 0)
+              .value(themeLabel(this.themeMode))
               .onSelect(index => this.setTheme(index))
           }.height(56).width('100%').padding({ left: 16, right: 16 }).backgroundColor($r('app.color.orca_panel'))
           if (this.hosts.length) {
