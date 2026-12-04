@@ -91,6 +91,7 @@ export struct SessionDetailPage {
   @State private terminalTitle: string = '';
   @State private terminalCreateId: string = '';
   @State private terminalProblem: string = '';
+  @State private commandMenuRequest: number = 0;
   @State private toolsOpen: boolean = false;
   @State private toolsMode: string = 'files';
   @State private requestedDiff: string = '';
@@ -531,6 +532,25 @@ export struct SessionDetailPage {
       onReference: (path: string) => this.referenceFile(path) })
   }
 
+  private sessionActions(): MenuElement[] {
+    const actions: MenuElement[] = [];
+    if (this.state !== ConnectionState.Connected) {
+      return actions;
+    }
+    if (this.mode === 'chat' && this.selected?.sessionId) {
+      actions.push({ value: '快捷命令', action: () => this.commandMenuRequest++ });
+    }
+    if (this.selected?.sessionId && this.selected.terminal) {
+      const mode = this.mode === 'chat' ? 'terminal' : 'chat';
+      actions.push({ value: mode === 'terminal' ? '查看会话终端' : '返回 Agent 聊天',
+        action: () => this.select(this.selected, mode) });
+    }
+    actions.push({ value: '文件', action: () => this.openTools('files') },
+      { value: 'Git 改动', action: () => this.openTools('git') },
+      { value: 'PR 检查', action: () => this.openTools('pr') });
+    return actions;
+  }
+
   build() {
     Column() {
       Column() {
@@ -543,7 +563,7 @@ export struct SessionDetailPage {
           infoTitle: worktreeTitle(this.worktree!),
           branch: this.worktree!.branch?.replace(/^refs\/heads\//, '') ?? '',
           path: this.worktree!.path ?? '',
-          onBack: this.onBack, onRefresh: () => this.refresh()
+          actions: this.sessionActions(), onBack: this.onBack, onRefresh: () => this.refresh()
         })
         .bindSheet($$this.launchOpen, this.launchSheet(), {
           title: { title: '新建 Agent 会话' }, height: SheetSize.MEDIUM, showClose: true,
@@ -569,39 +589,21 @@ export struct SessionDetailPage {
       if (this.terminalProblem) {
         Notice({ title: this.terminalProblem })
       }
-      if (this.tabs.length > 0 || this.state === ConnectionState.Connected) {
+      if (this.tabs.length > 0) {
         Row({ space: 8 }) {
-          if (this.tabs.length > 0) {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 6 }) {
-                Text(this.selected ? (this.selected.title || typeLabel(this.selected)) +
-                  (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : '会话标签')
-                  .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                Text(this.tabs.length.toString()).fontSize(12).fontColor($r('app.color.orca_muted'))
-                  .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(5)
-                  .border({ width: 1, color: $r('app.color.orca_outline') })
-              }.width('100%')
-            }.layoutWeight(1).height(44).padding({ left: 10, right: 10 }).borderRadius(5)
-              .backgroundColor($r('app.color.orca_raised')).accessibilityText('切换会话标签')
-              .onClick(() => this.tabsOpen = true).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-          } else {
-            Blank()
-          }
-          if (this.state === ConnectionState.Connected) {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 6 }) {
-                SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([$r('app.color.orca_muted')])
-                Text('文件与改动').fontSize(12).fontColor($r('app.color.orca_ink'))
-              }
-            }.height(44).padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
-              .accessibilityText('文件、Git 改动和 PR 检查')
-              .bindMenu([
-                { value: '文件', action: () => this.openTools('files') },
-                { value: '改动', action: () => this.openTools('git') },
-                { value: 'PR 检查', action: () => this.openTools('pr') }
-              ]).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-          }
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              Text(this.selected ? (this.selected.title || typeLabel(this.selected)) +
+                (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : '会话标签')
+                .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              Text(this.tabs.length.toString()).fontSize(12).fontColor($r('app.color.orca_muted'))
+                .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(5)
+                .border({ width: 1, color: $r('app.color.orca_outline') })
+            }.width('100%')
+          }.layoutWeight(1).height(44).padding({ left: 10, right: 10 }).borderRadius(5)
+            .backgroundColor($r('app.color.orca_raised')).accessibilityText('切换会话标签')
+            .onClick(() => this.tabsOpen = true).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         }.width('100%').padding({ left: 8, right: 8, top: 2, bottom: 2 })
         .backgroundColor($r('app.color.orca_panel'))
         .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
@@ -635,6 +637,7 @@ export struct SessionDetailPage {
                 agent: this.selected ? tabAgent(this.selected) : '',
                 hostWorking: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.state === 'working',
                 hostInterrupted: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.interrupted === true,
+                commandMenuRequest: this.commandMenuRequest,
                 onReady: () => this.targetReady(),
                 online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
             } else {

@@ -50,6 +50,7 @@ export struct ChatPane {
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop @Watch('syncConnection') connectionEpoch: number = 0;
   @ObjectLink draft: ChatDraft;
+  @Prop @Watch('openCommandMenu') commandMenuRequest: number = 0;
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop readOnly: boolean = false;
   @Prop hostWorking: boolean = false;
@@ -646,18 +647,32 @@ export struct ChatPane {
     }
   }
 
+  private openCommandMenu(): void {
+    if (this.readOnly || !this.online || this.slashOpen) {
+      return;
+    }
+    this.slashOpen = true;
+    this.loadCommands();
+  }
+
+  private closeCommandMenu(): void {
+    this.slashOpen = false;
+    this.commandRequest++;
+    clearTimeout(this.commandTimer);
+    this.commandsLoading = false;
+  }
+
+  private canInsertSlash(): boolean {
+    return !this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand &&
+      (!this.draft.text.trim() || composerToken(this.draft.text)?.kind === 'slash');
+  }
+
   private composerChanged(text: string): void {
     const token = composerToken(text);
     if (token?.kind === 'slash') {
-      if (!this.slashOpen) {
-        this.slashOpen = true;
-        this.loadCommands();
-      }
+      this.openCommandMenu();
     } else if (this.slashOpen) {
-      this.slashOpen = false;
-      this.commandRequest++;
-      clearTimeout(this.commandTimer);
-      this.commandsLoading = false;
+      this.closeCommandMenu();
     }
     clearTimeout(this.fileTimer);
     const request = ++this.fileRequest;
@@ -674,9 +689,10 @@ export struct ChatPane {
   }
 
   private useSlash(command: SlashCommand): void {
-    this.draft.text = '/' + command.name + (command.argumentHint ? ' ' : '');
-    this.slashOpen = false;
-    this.commandRequest++;
+    if (this.canInsertSlash()) {
+      this.draft.text = '/' + command.name + (command.argumentHint ? ' ' : '');
+      this.closeCommandMenu();
+    }
   }
 
   private async insertFileReference(path: string): Promise<void> {
@@ -1319,6 +1335,14 @@ export struct ChatPane {
     if (this.slashOpen && this.online) {
       Scroll() {
         Column({ space: 3 }) {
+          Row() {
+            Text('快捷命令').fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+            Button('关闭', { type: ButtonType.Normal }).height(36).fontSize(12)
+              .backgroundColor(Color.Transparent).onClick(() => this.closeCommandMenu())
+          }.width('100%').padding({ left: 8, right: 4 })
+          if (!this.canInsertSlash() && this.draft.text.trim()) {
+            Text('发送草稿后可选择命令').fontSize(12).fontColor($r('app.color.orca_muted')).padding(6)
+          }
           if (this.commandsLoading) {
             Text('正在读取命令…').fontSize(12).fontColor($r('app.color.orca_muted')).padding(6)
           }
@@ -1330,7 +1354,7 @@ export struct ChatPane {
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
               }.width('100%')
             }.width('100%').constraintSize({ minHeight: 38 }).padding({ left: 8, right: 8 })
-              .backgroundColor(Color.Transparent).onClick(() => this.useSlash(command))
+              .backgroundColor(Color.Transparent).enabled(this.canInsertSlash()).onClick(() => this.useSlash(command))
           }, (command: SlashCommand) => command.name)
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 132 })

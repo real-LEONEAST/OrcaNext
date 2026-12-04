@@ -13,6 +13,7 @@ export struct DetailHeader {
   @Prop infoTitle: string = '';
   @Prop branch: string = '';
   @Prop path: string = '';
+  @Prop actions: MenuElement[] = [];
   onBack: () => void = () => {};
   onRefresh: () => void = () => {};
   @State private infoOpen: boolean = false;
@@ -30,6 +31,10 @@ export struct DetailHeader {
       case 'interrupted': return $r('app.color.orca_danger');
       default: return connectionColor(this.state);
     }
+  }
+
+  private moreActions(): MenuElement[] {
+    return this.actions.concat([{ value: '工作区信息', action: () => this.infoOpen = true }]);
   }
 
   @Builder
@@ -79,17 +84,23 @@ export struct DetailHeader {
       if (this.readOnly) {
         Text('只读').fontSize(12).fontColor($r('app.color.orca_muted')).margin({ right: 16 })
       }
-      if (this.infoTitle) {
+      if (this.actions.length) {
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(21).fontColor([$r('app.color.orca_ink')])
+        }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('更多会话操作').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .bindMenu(this.moreActions())
+      } else if (this.infoTitle) {
         ActionIcon({ glyph: $r('sys.symbol.ellipsis_circle'), label: '工作区信息',
           action: () => this.infoOpen = !this.infoOpen })
-          .bindPopup(this.infoOpen, {
-            builder: this.workspaceInfo(), placement: Placement.Bottom,
-            onStateChange: event => this.infoOpen = event.isVisible
-          })
       } else if (!this.readOnly) {
         Blank().width(44)
       }
     }.width('100%').height(50).padding({ left: 4, right: 4 }).backgroundColor($r('app.color.orca_panel'))
       .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+      .bindPopup(this.infoOpen, {
+        builder: this.workspaceInfo(), placement: Placement.BottomRight,
+        onStateChange: event => this.infoOpen = event.isVisible
+      })
   }
 }
