@@ -6,7 +6,8 @@ import { commandInput, composerToken, usageMeters } from '../entry/src/main/ets/
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { TerminalStreamDecoder, terminalViewport } from '../entry/src/main/ets/rpc/TerminalStream.ets';
 import { workspacePath, workspaceReference } from '../entry/src/main/ets/rpc/WorkspaceRpc.ets';
-import { Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { BotSearchCatalog } from '../entry/src/main/ets/ui/models/BotSearch.ets';
+import { activeSection, Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { workspaceDiff } from '../entry/src/main/ets/ui/models/WorkspaceDiff.ets';
 
 function canonical(value) {
@@ -134,4 +135,73 @@ test('file comparisons, slash tokens and usage windows reflect host data without
     windowMinutes: 300, resetsAt: null, resetDescription: '14:05' },
   weekly: { usedPercent: -1, windowMinutes: 10080, resetsAt: null, resetDescription: null } }),
   [{ label: '会话额度 · 5 小时', percent: 21, reset: '14:05' }]);
+});
+
+test('Usage is a primary section and Settings preserves it as the originating section', () => {
+  assert.equal(activeSection('usage', ''), 'usage');
+  assert.equal(activeSection('usage', 'settings'), 'settings');
+});
+
+test('Bot search finds names and conversation titles across the selected computer', () => {
+  const bots = [{ id: 'alpha', name: 'Release Bot' }, { id: 'beta', name: 'Checks' }];
+  const search = new BotSearchCatalog();
+  const archived = { id: 'old', title: 'Release checklist', home: false, closed: true };
+  const home = { id: 'home', title: null, home: true };
+  search.setChats('beta', [archived, home]);
+
+  assert.deepEqual(search.matches(bots, ' ReLeAse '), [{ bot: bots[0] }, { bot: bots[1] },
+    { bot: bots[1], chat: archived }]);
+  assert.deepEqual(search.matches(bots, 'checks'), [{ bot: bots[1] }, { bot: bots[1], chat: archived },
+    { bot: bots[1], chat: home }]);
+  assert.deepEqual(search.matches(bots, '主对话'), [{ bot: bots[1] }, { bot: bots[1], chat: home }]);
+  assert.deepEqual(search.matches(bots, 'missing'), []);
+  assert.deepEqual(search.matches(bots, ' '), []);
+});
+
+test('Bot search keeps available matches when one read fails and retries only unread Bots', async () => {
+  const bots = [{ id: 'alpha', name: 'First Bot' }, { id: 'beta', name: 'Second Bot' }];
+  const search = new BotSearchCatalog();
+  const chat = { id: 'result', title: 'Review', home: false };
+  const tried = [];
+  const incomplete = [];
+
+  await search.readMissing(bots, async bot => {
+    tried.push(bot.id);
+    if (bot.id === 'alpha') {
+      throw new Error('Read failed');
+    }
+    return [chat];
+  }, () => {}, value => incomplete.push(value));
+  assert.deepEqual(search.matches(bots, 'review'), [{ bot: bots[1] }, { bot: bots[1], chat }]);
+
+  await search.readMissing(bots, async bot => {
+    tried.push(bot.id);
+    return [];
+  }, () => {}, value => incomplete.push(value));
+  assert.deepEqual(tried, ['alpha', 'beta', 'alpha']);
+  assert.deepEqual(incomplete, [true, false]);
+});
+
+test('resetting Bot search drops in-flight replies even when the next computer has identical Bot IDs', async () => {
+  const oldBots = [{ id: 'alpha', name: 'Old Bot' }, { id: 'beta', name: 'Other Old Bot' }];
+  const newBots = [{ id: 'alpha', name: 'New Bot' }];
+  const search = new BotSearchCatalog();
+  const oldReply = Promise.withResolvers();
+  const tried = [];
+  const oldUpdates = [];
+  const oldSearch = search.readMissing(oldBots, bot => {
+    tried.push(bot.id);
+    return oldReply.promise;
+  }, () => oldUpdates.push('chats'), () => oldUpdates.push('done'));
+
+  search.reset();
+  const newChat = { id: 'new', title: 'New computer thread', home: false };
+  await search.readMissing(newBots, async () => [newChat], () => {}, () => {});
+  oldReply.resolve([{ id: 'old', title: 'Old computer thread', home: false }]);
+  await oldSearch;
+
+  assert.deepEqual(tried, ['alpha']);
+  assert.deepEqual(oldUpdates, []);
+  assert.deepEqual(search.matches(newBots, 'old'), []);
+  assert.deepEqual(search.matches(newBots, 'thread'), [{ bot: newBots[0] }, { bot: newBots[0], chat: newChat }]);
 });

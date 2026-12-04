@@ -4,7 +4,8 @@ import { AgentActivityRow, AgentNotice, AgentTarget } from '../rpc/AgentActivity
 import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { BotConversationsPage, conversationTitle } from '../ui/BotConversationsPage';
+import { AccountUsagePage } from '../ui/AccountUsageSheet';
+import { BotConversationsPage } from '../ui/BotConversationsPage';
 import { BotItemsPage } from '../ui/BotItemsPage';
 import { AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane } from '../ui/ChatPane';
@@ -12,6 +13,7 @@ import { ActionIcon, Notice, actionFocus } from '../ui/Chrome';
 import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
+import { conversationTitle } from '../ui/models/BotSearch';
 import {
   activeSection, BotListPosition, ChatDraft, DisclosureState, Drafts, PrimarySection, replaceTopDetail, SessionSelection
 } from '../ui/models/DetailState';
@@ -457,6 +459,12 @@ struct Index {
   }
 
   @Builder
+  accountUsage() {
+    AccountUsagePage({ service: this.client, hostId: this.hostId,
+      onSwitchHost: (host: HostProfile) => this.selectHost(host) })
+  }
+
+  @Builder
   workspace(back: boolean) {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
       showBack: back, selectedHost: this.detailHost, selectedWorktree: this.selectedTree,
@@ -544,6 +552,8 @@ struct Index {
             this.workspace(false)
           } else if (this.section === 'bot') {
             this.bots(true)
+          } else if (this.section === 'usage') {
+            this.accountUsage()
           } else if (this.section === 'settings') {
             SettingsPage({ service: this.client, showBack: false,
               onDiagnostics: (id: string) => this.openDiagnostics(id) })
@@ -556,6 +566,7 @@ struct Index {
             this.bottomNavButton('首页', 'feed', $r('sys.symbol.house'))
             this.bottomNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
             this.bottomNavButton('Bot', 'bot', $r('sys.symbol.message'))
+            this.bottomNavButton('用量', 'usage', $r('sys.symbol.histogram'))
             this.bottomNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
           }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
           .backgroundColor($r('app.color.orca_background'))
@@ -575,6 +586,7 @@ struct Index {
           this.smallNavButton('首页', 'feed')
           this.smallNavButton('工作区', 'workspace')
           this.smallNavButton('Bot', 'bot')
+          this.smallNavButton('用量', 'usage')
           this.smallNavButton('设置', 'settings')
         }.width('100%').height(48).backgroundColor($r('app.color.orca_sidebar'))
       }
@@ -585,6 +597,8 @@ struct Index {
           this.workspace(false)
         } else if (activeSection(this.section, this.topRoute) === 'bot') {
           this.bots(true)
+        } else if (activeSection(this.section, this.topRoute) === 'usage') {
+          this.accountUsage()
         } else {
           this.feed()
         }
@@ -665,6 +679,7 @@ struct Index {
             this.sideNavButton('首页', 'feed', $r('sys.symbol.house'))
             this.sideNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
             this.sideNavButton('Bot', 'bot', $r('sys.symbol.message'))
+            this.sideNavButton('用量', 'usage', $r('sys.symbol.histogram'))
             Blank()
             this.sideNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
           }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)

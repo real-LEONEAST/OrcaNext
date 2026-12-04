@@ -1,7 +1,9 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { RateLimits, UsageMeter, usageMeters } from '../rpc/ChatCommands';
-import { Notice } from './Chrome';
-import { friendlyError } from './models/Presentation';
+import { ConnectionState } from '../session/HostSession';
+import { HostProfile } from '../storage/HostStores';
+import { HostSwitcher, Notice, PageTitle } from './Chrome';
+import { connectionLabel, friendlyError } from './models/Presentation';
 
 @Component
 struct UsageCard {
@@ -76,13 +78,15 @@ export struct AccountUsageSheet {
 
   private async load(refresh: boolean): Promise<void> {
     const request = ++this.request;
+    const host = this.hostId;
+    const current = (): boolean => this.visible && request === this.request && host === this.hostId;
     this.loading = true;
     this.problem = '';
     try {
-      const rpc = this.service!.rpcFor(this.hostId);
+      const rpc = this.service!.rpcFor(host);
       if (this.sessionId) {
         const usage = await rpc.chatUsage(this.sessionId);
-        if (!this.visible || request !== this.request) {
+        if (!current()) {
           return;
         }
         if (usage.status === 'ok' && usage.rateLimits?.provider === 'codex') {
@@ -95,7 +99,7 @@ export struct AccountUsageSheet {
         }
       } else {
         const data = await rpc.hostUsage(refresh);
-        if (!this.visible || request !== this.request) {
+        if (!current()) {
           return;
         }
         this.codex = data.rateLimits.codex?.provider === 'codex' ? data.rateLimits.codex : undefined;
@@ -119,11 +123,11 @@ export struct AccountUsageSheet {
         this.other = other;
       }
     } catch (error) {
-      if (this.visible && request === this.request) {
+      if (current()) {
         this.problem = friendlyError(error as Error, '无法读取这台电脑的账号用量。');
       }
     } finally {
-      if (this.visible && request === this.request) {
+      if (current()) {
         this.loading = false;
       }
     }
@@ -154,5 +158,51 @@ export struct AccountUsageSheet {
         }
       }.width('100%').constraintSize({ maxWidth: 700 }).padding(16).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.orca_background'))
+  }
+}
+
+@Component
+export struct AccountUsagePage {
+  @Require service?: OrcaClientService = undefined;
+  @Prop @Watch('syncHost') hostId: string = '';
+  onSwitchHost: (host: HostProfile) => void = () => {};
+  @State private state: ConnectionState = ConnectionState.Idle;
+  @State private problem: string = '';
+  private stopObserving?: () => void;
+
+  aboutToAppear(): void {
+    this.stopObserving = this.service!.observeHosts(() => this.syncHost());
+  }
+
+  aboutToDisappear(): void {
+    this.stopObserving?.();
+  }
+
+  private syncHost(): void {
+    const host = this.service!.getHostSnapshot(this.hostId);
+    this.state = host?.state ?? ConnectionState.Idle;
+    this.problem = host?.lastError ? friendlyError(host.lastError, '无法连接电脑。') : '';
+  }
+
+  build() {
+    Column() {
+      PageTitle({ title: '用量', showBack: false })
+      if (this.hostId) {
+        HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
+          .constraintSize({ maxWidth: '100%' }).alignSelf(ItemAlign.Start).margin({ left: 8, bottom: 4 })
+      }
+      if (!this.hostId) {
+        Notice({ title: '配对电脑后可查看账号用量' })
+      } else if (this.state === ConnectionState.Connected) {
+        Column() {
+          AccountUsageSheet({ service: this.service, hostId: this.hostId })
+        }.width('100%').layoutWeight(1)
+      } else {
+        Notice({ title: this.state === ConnectionState.Failed ? '无法连接电脑' : connectionLabel(this.state),
+          detail: this.problem,
+          action: this.state === ConnectionState.Idle || this.state === ConnectionState.Failed ? '重连' : '',
+          onAction: () => { this.service!.connect(this.hostId).catch(() => {}); } })
+      }
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
   }
 }
