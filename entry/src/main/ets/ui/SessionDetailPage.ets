@@ -535,16 +535,15 @@ export struct SessionDetailPage {
     Column() {
       Column() {
         DetailHeader({
-          title: this.selected ? (this.selected.title || typeLabel(this.selected)) +
-            (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : worktreeTitle(this.worktree!),
+          title: worktreeTitle(this.worktree!),
           state: this.state, status: this.selected ? tabState(this.selected) : connectionLabel(this.state),
           tabState: this.selected?.chatStatus?.interrupted || this.selected?.agentStatus?.interrupted ? 'interrupted' :
             this.selected?.chatStatus?.state ?? this.selected?.agentStatus?.state ?? this.selected?.status ?? '',
-          showBack: this.showBack, canSwitch: this.tabs.length > 0,
+          showBack: this.showBack,
           infoTitle: worktreeTitle(this.worktree!),
           branch: this.worktree!.branch?.replace(/^refs\/heads\//, '') ?? '',
           path: this.worktree!.path ?? '',
-          onBack: this.onBack, onSwitch: () => this.tabsOpen = true, onRefresh: () => this.refresh()
+          onBack: this.onBack, onRefresh: () => this.refresh()
         })
         .bindSheet($$this.launchOpen, this.launchSheet(), {
           title: { title: '新建 Agent 会话' }, height: SheetSize.MEDIUM, showClose: true,
@@ -570,12 +569,42 @@ export struct SessionDetailPage {
       if (this.terminalProblem) {
         Notice({ title: this.terminalProblem })
       }
-      if (this.state === ConnectionState.Connected) {
-        Row({ space: 6 }) {
-          Button('文件', { type: ButtonType.Normal }).height(34).onClick(() => this.openTools('files'))
-          Button('改动', { type: ButtonType.Normal }).height(34).onClick(() => this.openTools('git'))
-          Button('PR 检查', { type: ButtonType.Normal }).height(34).onClick(() => this.openTools('pr'))
-        }.width('100%').padding({ left: 10, right: 10 })
+      if (this.tabs.length > 0 || this.state === ConnectionState.Connected) {
+        Row({ space: 8 }) {
+          if (this.tabs.length > 0) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                Text(this.selected ? (this.selected.title || typeLabel(this.selected)) +
+                  (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : '会话标签')
+                  .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                Text(this.tabs.length.toString()).fontSize(12).fontColor($r('app.color.orca_muted'))
+                  .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(5)
+                  .border({ width: 1, color: $r('app.color.orca_outline') })
+              }.width('100%')
+            }.layoutWeight(1).height(44).padding({ left: 10, right: 10 }).borderRadius(5)
+              .backgroundColor($r('app.color.orca_raised')).accessibilityText('切换会话标签')
+              .onClick(() => this.tabsOpen = true).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          } else {
+            Blank()
+          }
+          if (this.state === ConnectionState.Connected) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([$r('app.color.orca_muted')])
+                Text('文件与改动').fontSize(12).fontColor($r('app.color.orca_ink'))
+              }
+            }.height(44).padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
+              .accessibilityText('文件、Git 改动和 PR 检查')
+              .bindMenu([
+                { value: '文件', action: () => this.openTools('files') },
+                { value: '改动', action: () => this.openTools('git') },
+                { value: 'PR 检查', action: () => this.openTools('pr') }
+              ]).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          }
+        }.width('100%').padding({ left: 8, right: 8, top: 2, bottom: 2 })
+        .backgroundColor($r('app.color.orca_panel'))
+        .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
       }
       if (this.mode === 'terminal' && this.selected?.terminal && this.canLaunch()) {
         Row({ space: 8 }) {
@@ -634,7 +663,7 @@ export struct SessionDetailPage {
         }.width('100%').layoutWeight(1).padding(16).justifyContent(FlexAlign.Center)
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
-    .backgroundColor($r('app.color.orca_background'))
+    .backgroundColor($r('app.color.orca_chat_canvas'))
     .bindSheet($$this.toolsOpen, this.toolsSheet(), {
       title: { title: '工作区' }, height: SheetSize.LARGE, showClose: true,
       backgroundColor: $r('app.color.orca_background')

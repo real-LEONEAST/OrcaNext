@@ -11,6 +11,7 @@ import { ConnectionState } from '../session/HostSession';
 export struct SettingsPage {
   @Require service?: OrcaClientService = undefined;
   @Prop wide: boolean = false;
+  @Prop showBack: boolean = true;
   onBack: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   @StorageProp('orcaThemeMode') private themeMode: ThemeMode = 'system';
@@ -45,7 +46,7 @@ export struct SettingsPage {
 
   build() {
     Column() {
-      PageTitle({ title: '设置', showBack: !this.wide, onBack: this.onBack })
+      PageTitle({ title: '设置', showBack: !this.wide && this.showBack, onBack: this.onBack })
       if (this.wide) {
         Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
       }

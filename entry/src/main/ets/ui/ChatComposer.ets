@@ -143,41 +143,47 @@ export struct ChatComposer {
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       }
-      Row({ space: 3 }) {
-        if (this.models.length || this.modelId || this.permissionLabel || this.contextText || this.canUsage) {
-          Button({ type: ButtonType.Normal }) {
-            SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(18).fontColor([$r('app.color.orca_muted')])
-          }.width(34).height(38).padding(0).backgroundColor(Color.Transparent)
-            .accessibilityText(['会话设置', this.currentModelLabel(), this.permissionLabel, this.contextText]
-              .filter(part => part).join('，')).bindMenu(this.sessionMenu)
-            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-        }
+      TextArea({ text: this.draft.text, placeholder: '输入消息' })
+        .accessibilityText('对话消息').width('100%').constraintSize({ minHeight: 38, maxHeight: 114 })
+        .padding({ left: 8, right: 8, top: 8, bottom: 4 }).fontSize(15).lineHeight('21fp')
+        .focusBox(actionFocus())
+        .borderRadius(9).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
+        .placeholderColor($r('app.color.orca_weak'))
+        .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand)
+        .onChange((value: string) => {
+          this.draft.text = value;
+          this.onInput(value);
+        })
+      Row({ space: 5 }) {
         if (this.canAttach || this.picking) {
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_ink')])
-          }.width(36).height(38).padding(0).backgroundColor(Color.Transparent)
+          }.width(40).height(40).padding(0).borderRadius(20).backgroundColor($r('app.color.orca_raised'))
             .accessibilityText('添加附件').enabled(this.canAttach && !this.draft.busy && !this.picking &&
               !this.draft.pendingSend && !this.draft.pendingCommand)
             .bindMenu(this.attachmentMenu())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }
-        TextArea({ text: this.draft.text, placeholder: '输入消息' })
-          .accessibilityText('对话消息').layoutWeight(1).constraintSize({ minHeight: 38, maxHeight: 114 })
-          .padding({ left: 8, right: 8, top: 8, bottom: 8 }).fontSize(15).lineHeight('20fp')
-          .focusBox(actionFocus())
-          .borderRadius(9).backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-          .placeholderColor($r('app.color.orca_weak'))
-          .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand)
-          .onChange((value: string) => {
-            this.draft.text = value;
-            this.onInput(value);
-          })
+        if (this.models.length || this.modelId || this.permissionLabel || this.contextText || this.canUsage) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 4 }) {
+              Text(this.currentModelLabel() || '会话设置').fontSize(12).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(11).fontColor([$r('app.color.orca_muted')])
+            }
+          }.height(40).constraintSize({ maxWidth: '47%' }).padding({ left: 8, right: 8 }).borderRadius(20)
+            .backgroundColor($r('app.color.orca_raised'))
+            .accessibilityText(['会话设置', this.currentModelLabel(), this.permissionLabel, this.contextText]
+              .filter(part => part).join('，')).bindMenu(this.sessionMenu)
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        }
+        Blank()
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.dictating ?
             $r('app.color.orca_danger') : $r('app.color.orca_muted')])
-        }.width(36).height(38).padding(0).backgroundColor(this.dictating ?
+        }.width(38).height(40).padding(0).borderRadius(20).backgroundColor(this.dictating ?
           $r('app.color.orca_danger_surface') : Color.Transparent)
           .accessibilityText(this.dictating ? '结束录音' : '离线中文语音输入')
           .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking)
@@ -185,7 +191,7 @@ export struct ChatComposer {
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         if (this.showStop) {
-          Button('停止', { type: ButtonType.Normal }).height(38).padding({ left: 9, right: 9 }).borderRadius(10)
+          Button('停止', { type: ButtonType.Normal }).height(40).padding({ left: 9, right: 9 }).borderRadius(20)
             .backgroundColor($r('app.color.orca_danger_surface')).fontColor($r('app.color.orca_danger'))
             .accessibilityText('停止生成').enabled(this.canStop).onClick(() => this.onStop()).focusBox(actionFocus())
         }
@@ -197,7 +203,7 @@ export struct ChatComposer {
             } else {
               SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_ink')])
             }
-          }.width(38).height(38).padding(0).borderRadius(10).backgroundColor($r('app.color.orca_primary'))
+          }.width(40).height(40).padding(0).borderRadius(20).backgroundColor($r('app.color.orca_primary'))
             .accessibilityText(this.queueSend ? '发送到待发队列' : '发送').onClick(() => this.onSend())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -208,13 +214,13 @@ export struct ChatComposer {
             } else {
               SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_disabled_ink')])
             }
-          }.width(38).height(38).borderRadius(10).backgroundColor($r('app.color.orca_send_disabled'))
+          }.width(40).height(40).borderRadius(20).backgroundColor($r('app.color.orca_send_disabled'))
             .accessibilityGroup(true).accessibilityText(this.draft.sending ? '发送中' : '发送不可用')
         }
       }.width('100%').alignItems(VerticalAlign.Bottom)
     }
     .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
-    .padding({ left: 12, right: 12, top: 6, bottom: 6 }).backgroundColor($r('app.color.orca_background'))
-    .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
+    .padding(6).borderRadius(18).backgroundColor($r('app.color.orca_chat_composer'))
+    .border({ width: 1, color: $r('app.color.orca_outline') })
   }
 }

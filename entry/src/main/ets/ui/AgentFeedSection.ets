@@ -11,48 +11,57 @@ export struct AgentFeedSection {
   onRead: (row: AgentActivityRow) => void = () => {};
 
   @Builder
-  section(title: string, rows: AgentActivityRow[]) {
+  section(title: string, rows: AgentActivityRow[], dot: ResourceColor) {
     if (rows.length) {
-      Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_muted'))
-        .padding({ left: 16, right: 16, top: 12, bottom: 4 })
-      ForEach(rows, (row: AgentActivityRow) => {
-        Row({ space: 4 }) {
-          Button({ type: ButtonType.Normal }) {
-            Column({ space: 4 }) {
-              Text(row.title).fontSize(15).fontWeight(row.unread ? FontWeight.Medium : FontWeight.Regular)
-                .fontColor($r('app.color.orca_ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(row.hostName + ' · ' + worktreeTitle(row.tree)).fontSize(13).fontColor($r('app.color.orca_muted'))
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.width('100%').alignItems(HorizontalAlign.Start)
-          }.layoutWeight(1).constraintSize({ minHeight: 56 }).padding({ left: 16, right: 8, top: 6, bottom: 6 })
-            .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-            .accessibilityText(row.title + '，' + row.hostName + '，' + worktreeTitle(row.tree) +
-              (row.unread ? '，未读' : ''))
-            .onClick(() => this.onOpen(row))
-          if (row.unread && row.time > 0) {
-            ActionIcon({ glyph: $r('sys.symbol.checkmark'), label: '标记已读 ' + row.title,
-              action: () => this.onRead(row) })
+      Row({ space: 6 }) {
+        Text(title).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Text(rows.length.toString()).fontSize(12).fontColor($r('app.color.orca_muted'))
+      }.padding({ left: 4, top: 12, bottom: 6 })
+      Column() {
+        ForEach(rows, (row: AgentActivityRow, index: number) => {
+          if (index > 0) {
+            Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 29, right: 12 })
           }
-        }.width('100%').padding({ right: 8 })
-        Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 16, right: 16 })
-      }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.hostName, row.tree.displayName,
-        row.time, row.unread]))
+          Row({ space: 4 }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 10 }) {
+                Blank().width(7).height(7).borderRadius(4).backgroundColor(dot).margin({ top: 7 })
+                Column({ space: 3 }) {
+                  Text(row.title).fontSize(14).fontWeight(row.unread ? FontWeight.Medium : FontWeight.Regular)
+                    .fontColor($r('app.color.orca_ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(row.hostName + ' · ' + worktreeTitle(row.tree)).fontSize(12).fontColor($r('app.color.orca_muted'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }.width('100%').alignItems(VerticalAlign.Top)
+            }.layoutWeight(1).constraintSize({ minHeight: 50 }).padding({ left: 12, right: 8, top: 6, bottom: 6 })
+              .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+              .accessibilityText(row.title + '，' + row.hostName + '，' + worktreeTitle(row.tree) +
+                (row.unread ? '，未读' : ''))
+              .onClick(() => this.onOpen(row))
+            if (row.unread && row.time > 0) {
+              ActionIcon({ glyph: $r('sys.symbol.checkmark'), label: '标记已读 ' + row.title,
+                action: () => this.onRead(row) })
+            }
+          }.width('100%').padding({ right: 4 })
+        }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.hostName, row.tree.displayName,
+          row.time, row.unread]))
+      }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     }
   }
 
   build() {
     Column() {
       Text('Agent 动态').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-        .padding({ left: 16, right: 16, top: 10, bottom: 6 })
-      this.section('待审批', this.rows.filter(row => row.status === 'blocked'))
-      this.section('待回答', this.rows.filter(row => row.status === 'waiting'))
-      this.section('等待处理', this.rows.filter(row => row.status === 'permission'))
-      this.section('运行中', this.rows.filter(row => row.status === 'working'))
-      this.section('已完成', this.rows.filter(row => row.status === 'done'))
+        .padding({ left: 4, top: 10 })
+      this.section('待审批', this.rows.filter(row => row.status === 'blocked'), $r('app.color.orca_danger'))
+      this.section('待回答', this.rows.filter(row => row.status === 'waiting'), $r('app.color.orca_danger'))
+      this.section('等待处理', this.rows.filter(row => row.status === 'permission'), $r('app.color.orca_warning'))
+      this.section('运行中', this.rows.filter(row => row.status === 'working'), $r('app.color.orca_warning'))
+      this.section('已完成', this.rows.filter(row => row.status === 'done'), $r('app.color.orca_online'))
       if (!this.rows.length || this.errors || this.truncated) {
         Text(this.errors ? '部分电脑的 Agent 动态暂不可用。' :
           this.truncated ? '部分工作区的动态未列出。' : '暂无 Agent 动态。')
-          .fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 16, right: 16, top: 6, bottom: 10 })
+          .fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 4, top: 8, bottom: 6 })
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

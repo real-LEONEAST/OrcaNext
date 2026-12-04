@@ -135,7 +135,6 @@ struct Index {
   @State private detailHost: string = '';
   @State private filters: WorkspaceFilters = new WorkspaceFilters();
   @State private botId: string = '';
-  @State private phoneTab: number = 0;
   @State private section: PrimarySection = 'feed';
   @State private topRoute: string = '';
   @State private selectedBotChat: string = '';
@@ -187,8 +186,7 @@ struct Index {
       }
       return true;
     }
-    if (!this.paths.size() && this.compact() && this.phoneTab !== 0) {
-      this.phoneTab = 0;
+    if (!this.paths.size() && this.compact() && this.section !== 'feed') {
       this.section = 'feed';
       return true;
     }
@@ -263,9 +261,6 @@ struct Index {
 
   private pageReturned(): void {
     this.syncRoute();
-    if (this.compact() && !this.topRoute) {
-      this.section = this.phoneTab === 1 ? 'bot' : 'feed';
-    }
     this.shown++;
     this.agentFeed?.refresh();
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.syncBars();
@@ -304,8 +299,8 @@ struct Index {
   private openHost(host: HostProfile): void {
     this.navigationRequest++;
     this.selectHost(host);
-    this.section = 'workspace';
     if (!this.compact()) {
+      this.section = 'workspace';
       this.paths.clear(false);
     }
     this.paths.pushPath({ name: 'workspace' }, this.compact());
@@ -385,7 +380,11 @@ struct Index {
 
   private changeSection(section: PrimarySection): void {
     this.navigationRequest++;
-    if (section === 'settings') {
+    if (this.compact()) {
+      this.section = section;
+      this.paths.clear(false);
+      this.syncRoute();
+    } else if (section === 'settings') {
       this.openDetail('settings');
     } else {
       this.paths.clear(false);
@@ -393,9 +392,6 @@ struct Index {
         this.paths.pushPath({ name: 'workspace' }, false);
       }
       this.section = section;
-      if (section === 'feed' || section === 'bot') {
-        this.phoneTab = section === 'bot' ? 1 : 0;
-      }
       this.syncRoute();
     }
   }
@@ -436,7 +432,7 @@ struct Index {
       onAgentRead: (row: AgentActivityRow) => this.markRead(row, row.time),
       onDiagnostics: (id: string) => this.openDiagnostics(id),
       onAdd: (scan: boolean) => this.beginPairing(scan),
-      onSettings: () => this.openDetail('settings'), onOpen: (host: HostProfile) => this.openHost(host),
+      onOpen: (host: HostProfile) => this.openHost(host),
       onRecent: (host: HostProfile, tree: Worktree) => {
         this.selectHost(host);
         this.openTree(tree);
@@ -465,7 +461,7 @@ struct Index {
       onSwitchHost: (host: HostProfile) => {
         if (this.hostId !== host.hostId) {
           this.selectHost(host);
-          if (!back) {
+          if (!back && !this.compact()) {
             this.paths.popToName('workspace', false);
             this.syncRoute();
           }
@@ -481,12 +477,19 @@ struct Index {
   }
 
   @Builder
-  phoneTabIcon(title: string, glyph: Resource, selected: boolean) {
-    Column({ space: 2 }) {
-      SymbolGlyph(glyph).fontSize(22)
-        .fontColor([selected ? $r('app.color.orca_accent') : $r('app.color.orca_muted')])
-      Text(title).fontSize(12).fontColor(selected ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
-    }.width('100%').height(52).justifyContent(FlexAlign.Center).accessibilityText(title)
+  bottomNavButton(title: string, section: PrimarySection, glyph: Resource) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 3 }) {
+        SymbolGlyph(glyph).fontSize(21)
+          .fontColor([this.section === section ? $r('app.color.orca_ink') : $r('app.color.orca_muted')])
+        Text(title).fontSize(11).fontWeight(this.section === section ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.section === section ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
+      }.width('100%')
+    }.layoutWeight(1).height(48).padding(0).borderRadius(10)
+    .backgroundColor(this.section === section ? $r('app.color.orca_raised') : Color.Transparent)
+    .accessibilityText(title + (this.section === section ? '，已选中' : ''))
+    .onClick(() => this.changeSection(section))
+    .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
   }
 
   @Builder
@@ -531,18 +534,30 @@ struct Index {
   @Builder
   nativeRoot() {
     if (this.compact()) {
-      Tabs({ barPosition: BarPosition.End, index: this.phoneTab }) {
-        TabContent() { this.feed() }
-          .tabBar(this.phoneTabIcon('首页', $r('sys.symbol.house'), this.phoneTab === 0))
-        TabContent() { this.bots(this.phoneTab === 1) }
-          .tabBar(this.phoneTabIcon('Bot', $r('sys.symbol.message'), this.phoneTab === 1))
-      }.barHeight(52).barBackgroundColor($r('app.color.orca_background')).scrollable(false)
-      .height('100%').width('100%').onChange(index => {
-        this.phoneTab = index;
-        if (!this.paths.size() && this.compact()) {
-          this.section = index === 1 ? 'bot' : 'feed';
+      Column() {
+        Column() {
+          if (this.section === 'workspace') {
+            this.workspace(false)
+          } else if (this.section === 'bot') {
+            this.bots(true)
+          } else if (this.section === 'settings') {
+            SettingsPage({ service: this.client, showBack: false,
+              onDiagnostics: (id: string) => this.openDiagnostics(id) })
+          } else {
+            this.feed()
+          }
+        }.width('100%').layoutWeight(1)
+        if (!this.metrics.keyboardVisible) {
+          Row({ space: 4 }) {
+            this.bottomNavButton('首页', 'feed', $r('sys.symbol.house'))
+            this.bottomNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
+            this.bottomNavButton('Bot', 'bot', $r('sys.symbol.message'))
+            this.bottomNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
+          }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .backgroundColor($r('app.color.orca_background'))
+          .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
         }
-      })
+      }.height('100%').width('100%')
     } else {
       DetailPlaceholder()
     }

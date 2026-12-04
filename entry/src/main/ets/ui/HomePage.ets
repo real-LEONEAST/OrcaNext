@@ -77,10 +77,11 @@ export struct HostRow {
         } else {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.folder')).fontSize(17).fontColor([$r('app.color.orca_muted')])
               this.hostName()
               ConnectionBadge({ state: this.host.state, transport: this.host.activeTransport })
             }.width('100%')
-          }.constraintSize({ minHeight: 56 }).layoutWeight(1).padding({ left: 16, top: 8, bottom: 8 })
+          }.constraintSize({ minHeight: 50 }).layoutWeight(1).padding({ left: 12, top: 6, bottom: 6 })
             .backgroundColor(Color.Transparent)
             .accessibilityText(this.host.profile.name + '，' + connectionLabel(this.host.state) + '，打开工作区')
             .onClick(() => this.onOpen(this.host.profile))
@@ -113,7 +114,6 @@ export struct HomePage {
   @Prop agentErrors: number = 0;
   @Prop agentTruncated: boolean = false;
   onAdd: (scan: boolean) => void = () => {};
-  onSettings: () => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
   onRecent: (host: HostProfile, worktree: Worktree) => void = () => {};
   onAgentOpen: (row: AgentActivityRow) => void = () => {};
@@ -207,13 +207,10 @@ export struct HomePage {
   build() {
     Column() {
       Row() {
-        Text(this.wide ? '首页' : 'OrcaNext').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Text('首页').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: 16 })
-        if (!this.wide) {
-          ActionIcon({ glyph: $r('sys.symbol.gearshape'), label: '设置', action: this.onSettings })
-        }
         ActionIcon({ glyph: $r('sys.symbol.plus'), label: '添加电脑', action: () => this.onAdd(false) })
-      }.height(52).width('100%')
+      }.height(52).width('100%').padding({ right: 6 })
       if (this.wide) {
         Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
       }
@@ -240,13 +237,17 @@ export struct HomePage {
           Column() {
             AgentFeedSection({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
               onOpen: this.onAgentOpen, onRead: this.onAgentRead })
-            ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
-              HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!, service: this.service,
-                onOpen: this.onOpen, onDiagnostics: this.onDiagnostics })
-            }, (id: string) => id)
+            Text('电脑').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+              .padding({ left: 4, top: 16, bottom: 6 })
+            Column() {
+              ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
+                HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!, service: this.service,
+                  onOpen: this.onOpen, onDiagnostics: this.onDiagnostics })
+              }, (id: string) => id)
+            }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
             if (this.recent.length > 0) {
               Text('最近活跃工作区').fontSize(13).fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.orca_muted')).padding({ left: 16, top: 24, bottom: 6 })
+                .fontColor($r('app.color.orca_ink')).padding({ left: 4, top: 18, bottom: 6 })
               ForEach(this.recent, (item: RecentWorktree) => {
                 Button({ type: ButtonType.Normal }) {
                   Column({ space: 4 }) {
@@ -259,8 +260,9 @@ export struct HomePage {
                       Span(item.hostSuffix).fontColor($r('app.color.orca_muted'))
                     }.fontSize(13).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
                   }.width('100%').alignItems(HorizontalAlign.Start)
-                }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                  .backgroundColor(this.isSelected(item) ? $r('app.color.orca_list_selected') : Color.Transparent)
+                }.width('100%').constraintSize({ minHeight: 52 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(8)
+                  .backgroundColor(this.isSelected(item) ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
                   .accessibilityText(item.title + '，' + item.subtitle + item.hostSuffix +
                     (this.isSelected(item) ? '，当前工作区' : ''))
                   .onClick(() => {
@@ -278,7 +280,8 @@ export struct HomePage {
               ReadNotice({ read: new ReadState(this.slowReads ? 'slow' : 'failed', '无法读取部分电脑上的工作区。'),
                 subject: '最近活跃工作区', retry: () => this.hosts.forEach(host => this.load(host, true)) })
             }
-          }.width('100%').alignItems(HorizontalAlign.Start)
+          }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
+          .alignItems(HorizontalAlign.Start)
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
     }.width('100%').height('100%')

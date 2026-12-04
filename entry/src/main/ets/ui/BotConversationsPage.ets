@@ -220,20 +220,13 @@ export struct BotConversationsPage {
   build() {
     Column() {
       Row() {
-        if (this.wide) {
-          Text('Bot').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            .padding({ left: 16 })
-        } else {
-          HostSwitcher({ service: this.service, hostId: this.hostId, placeholder: 'Bot', onSelect: this.onSwitchHost })
-            .constraintSize({ maxWidth: '75%' })
-        }
-        Blank()
+        Text('Bot').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .layoutWeight(1).padding({ left: 16 })
         ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'), label: '刷新 Bot', action: () => this.refresh() })
-      }.height(52).width('100%')
-      if (this.wide) {
-        Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+      }.height(52).width('100%').padding({ right: 6 })
+      if (this.hostId) {
         HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
-          .constraintSize({ maxWidth: '100%' }).alignSelf(ItemAlign.Start).margin({ left: 8 })
+          .constraintSize({ maxWidth: '80%' }).alignSelf(ItemAlign.Start).margin({ left: 8, bottom: 4 })
       }
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.hostId ? '等待连接电脑' : '配对电脑后可查看 Bot', detail: this.problem,
@@ -254,13 +247,14 @@ export struct BotConversationsPage {
               ListItem() {
                 Button({ type: ButtonType.Normal }) {
                   Row({ space: 10 }) {
-                    SymbolGlyph($r('sys.symbol.message')).fontSize(20).fontColor([$r('app.color.orca_muted')])
-                    Text(bot.name).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
+                    SymbolGlyph($r('sys.symbol.message')).fontSize(17).fontColor([$r('app.color.orca_ink')])
+                      .width(32).height(32).borderRadius(9).backgroundColor($r('app.color.orca_raised'))
+                    Text(bot.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).maxLines(2)
                       .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                     DisclosureArrow({ expanded: bot.id === this.botId })
                   }
-                }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                .backgroundColor(bot.id === this.botId ? $r('app.color.orca_soft_accent') : Color.Transparent)
+                }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 10, right: 12, top: 6, bottom: 6 })
+                .borderRadius(11).backgroundColor($r('app.color.orca_panel'))
                 .accessibilityText(bot.name + (bot.id === this.botId ? '，正在显示对话' : '，查看对话'))
                 .onClick(() => this.selectBot(bot.id))
                   .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -272,15 +266,21 @@ export struct BotConversationsPage {
                     if (this.capabilities.includes(BOTS_MOBILE)) {
                       Flex({ wrap: FlexWrap.Wrap }) {
                         if (!this.chats.some(chat => chat.home && !chat.closed)) {
-                          Button('打开主对话').enabled(!this.actionBusy)
+                          Button('打开主对话', { type: ButtonType.Normal }).height(40).fontSize(13).borderRadius(20)
+                            .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
+                            .enabled(!this.actionBusy)
                             .margin(4).onClick(() => this.openChat(bot, undefined, true))
                         }
-                        Button('新建对话').enabled(!this.actionBusy)
+                        Button('新建对话', { type: ButtonType.Normal }).height(40).fontSize(13).borderRadius(20)
+                          .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
+                          .enabled(!this.actionBusy).focusBox(actionFocus(true))
                           .margin(4).onClick(() => this.openChat(bot))
                         if (this.capabilities.includes(BOTS_ITEMS)) {
-                          Button('任务项').enabled(!this.actionBusy).margin(4).onClick(() => this.onItems(bot))
+                          Button('任务项', { type: ButtonType.Normal }).height(40).fontSize(13).borderRadius(20)
+                            .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
+                            .enabled(!this.actionBusy).margin(4).onClick(() => this.onItems(bot))
                         }
-                      }.padding({ left: 14, right: 12 })
+                      }.padding({ left: 6, right: 6, top: 4, bottom: 4 })
                     }
                     if (this.actionProblem) {
                       Notice({ title: this.actionProblem })
@@ -297,17 +297,19 @@ export struct BotConversationsPage {
                   ListItem() {
                     Button({ type: ButtonType.Normal }) {
                       Row({ space: 8 }) {
-                        Text(conversationTitle(chat)).fontSize(15)
+                        SymbolGlyph(chat.home ? $r('sys.symbol.house') : $r('sys.symbol.message'))
+                          .fontSize(14).fontColor([$r('app.color.orca_muted')])
+                        Text(conversationTitle(chat)).fontSize(14)
                           .fontWeight(this.isSelected(chat) ? FontWeight.Medium : FontWeight.Regular)
                           .fontColor(this.isSelected(chat) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
                           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                         if (chat.closed || (chat.home && chat.title)) {
-                          Text(chat.closed ? '已关闭' : '主对话').fontSize(13).fontColor($r('app.color.orca_muted'))
+                          Text(chat.closed ? '已关闭' : '主对话').fontSize(12).fontColor($r('app.color.orca_muted'))
                         }
                       }.width('100%')
-                    }.constraintSize({ minHeight: 52 }).width('100%')
-                    .padding({ left: 44, right: 16, top: 8, bottom: 8 })
-                    .backgroundColor(this.isSelected(chat) ? $r('app.color.orca_list_selected') : Color.Transparent)
+                    }.constraintSize({ minHeight: 46 }).width('100%')
+                    .padding({ left: 16, right: 12, top: 6, bottom: 6 }).borderRadius(8)
+                    .backgroundColor(this.isSelected(chat) ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
                     .accessibilityText(conversationTitle(chat) + (chat.closed ? '，已关闭' : '') +
                       (this.isSelected(chat) ? '，当前对话' : ''))
                     .onClick(() => this.openChat(bot, chat))
@@ -317,7 +319,7 @@ export struct BotConversationsPage {
                 }, (chat: BotConversation) => JSON.stringify([chat.id, chat.title, chat.home, chat.closed, chat.liveSessionId]))
               }
             }, (bot: DesktopBot) => bot.id + '/' + bot.name)
-          }.width('100%').layoutWeight(1)
+          }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, bottom: 8 })
           .onAreaChange(() => this.restorePosition())
           .onDidScroll(() => {
             if (!this.restoreOffset && this.active && this.chatStatus.phase === 'ready') {

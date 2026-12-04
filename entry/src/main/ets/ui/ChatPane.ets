@@ -1410,7 +1410,7 @@ export struct ChatPane {
             }
           }, (message: DataRow<TranscriptMessage>) => message.key)
         }
-        .width('100%').height('100%').padding({ left: 16, right: 16, top: 12, bottom: 8 })
+        .width('100%').height('100%').padding({ left: 14, right: 14, top: 12, bottom: 8 })
         .alignListItem(ListItemAlign.Center).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
         .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
           if (offset !== 0 && isUserScroll(source)) {
@@ -1474,41 +1474,43 @@ export struct ChatPane {
           }
         }
         this.completions()
-        ChatComposer({
-          draft: this.draft, models: this.chatOptions?.models ?? [],
-          modelId: this.chatOptions?.current?.model ?? '',
-          permissions: this.permissionModes && this.chatOptions?.current?.permissionMode
-            ? chatPermissions(this.agent, this.chatOptions?.models.find(model =>
-              model.id === this.chatOptions?.current?.model), this.permissionOwn) : [],
-          permissionLabel: chatPermissionLabel(this.chatOptions?.current?.permissionMode ?? ''),
-          contextText: this.contextText,
-          canUsage: this.online && this.canReadUsage(), onUsage: () => this.usageOpen = true,
-          efforts: this.effortChoices(), effortId: this.chatOptions?.current?.effort ?? '',
-          onEffort: (value: string) => this.setChatOption('effort', value),
-          canAttach: this.online && this.phoneAttachments && !this.dictating,
-          canAttachImage: this.chatOptions?.acceptsImages !== false,
-          canConfigure: this.online && this.canWrite && !this.draft.busy && !this.changingOption,
-          canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption &&
-            !this.draft.pendingSend && !this.draft.pendingCommand,
-          queueSend: this.queueWhileBusy(),
-          showStop: this.online && (this.working || this.hostWorking || this.draft.submitting) &&
-            (!!this.stopTurnId || this.capabilities?.includes(CONVERSATION_STOP) === true),
-          canStop: this.canStopWork(), onStop: () => this.stopWork(),
-          picking: this.picking, dictating: this.dictating,
-          onPick: (images: boolean) => this.pickAttachments(images),
-          onRetry: (item: ChatDraftAttachment) => this.retryAttachment(item),
-          onModel: (id: string) => this.setChatOption('model', id),
-          onPermission: (value: string) => this.setChatOption('permissionMode', value),
-          onDictate: () => this.toggleDictation(), onSend: () => this.send(),
-          onInput: (value: string) => this.composerChanged(value)
-        })
+        Column() {
+          ChatComposer({
+            draft: this.draft, models: this.chatOptions?.models ?? [],
+            modelId: this.chatOptions?.current?.model ?? '',
+            permissions: this.permissionModes && this.chatOptions?.current?.permissionMode
+              ? chatPermissions(this.agent, this.chatOptions?.models.find(model =>
+                model.id === this.chatOptions?.current?.model), this.permissionOwn) : [],
+            permissionLabel: chatPermissionLabel(this.chatOptions?.current?.permissionMode ?? ''),
+            contextText: this.contextText,
+            canUsage: this.online && this.canReadUsage(), onUsage: () => this.usageOpen = true,
+            efforts: this.effortChoices(), effortId: this.chatOptions?.current?.effort ?? '',
+            onEffort: (value: string) => this.setChatOption('effort', value),
+            canAttach: this.online && this.phoneAttachments && !this.dictating,
+            canAttachImage: this.chatOptions?.acceptsImages !== false,
+            canConfigure: this.online && this.canWrite && !this.draft.busy && !this.changingOption,
+            canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption &&
+              !this.draft.pendingSend && !this.draft.pendingCommand,
+            queueSend: this.queueWhileBusy(),
+            showStop: this.online && (this.working || this.hostWorking || this.draft.submitting) &&
+              (!!this.stopTurnId || this.capabilities?.includes(CONVERSATION_STOP) === true),
+            canStop: this.canStopWork(), onStop: () => this.stopWork(),
+            picking: this.picking, dictating: this.dictating,
+            onPick: (images: boolean) => this.pickAttachments(images),
+            onRetry: (item: ChatDraftAttachment) => this.retryAttachment(item),
+            onModel: (id: string) => this.setChatOption('model', id),
+            onPermission: (value: string) => this.setChatOption('permissionMode', value),
+            onDictate: () => this.toggleDictation(), onSend: () => this.send(),
+            onInput: (value: string) => this.composerChanged(value)
+          })
+        }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
         .bindSheet($$this.optionOpen, this.optionSheet(), {
           title: { title: this.optionKind === 'model' ? '选择模型' : '选择思考强度' },
           height: SheetSize.MEDIUM, showClose: true
         })
       }
     }
-    .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor($r('app.color.orca_background'))
+    .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor($r('app.color.orca_chat_canvas'))
     .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
       title: { title: '会话用量' }, height: SheetSize.LARGE, showClose: true
     })

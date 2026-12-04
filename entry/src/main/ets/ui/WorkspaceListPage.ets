@@ -47,29 +47,29 @@ struct WorkspaceRowView {
   build() {
     if (this.row.value.worktree) {
       Button({ type: ButtonType.Normal }) {
-        Column({ space: 4 }) {
+        Column({ space: 3 }) {
           Text(this.row.value.title).fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor(this.isSelected() ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           Row({ space: 8 }) {
             if (distinctWorktreeBranch(this.row.value.worktree)) {
-              Text(distinctWorktreeBranch(this.row.value.worktree)).fontSize(13)
+              Text(distinctWorktreeBranch(this.row.value.worktree)).fontSize(12)
                 .fontColor($r('app.color.orca_muted')).layoutWeight(1)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             if (this.row.value.worktree.isPinned) {
-              Text('置顶').fontSize(13).fontColor($r('app.color.orca_accent'))
+              Text('置顶').fontSize(12).fontColor($r('app.color.orca_accent'))
             }
             if (this.row.value.worktree.isArchived || this.row.value.worktree.isUnread ||
               this.row.value.worktree.isMainWorktree) {
               Text(this.row.value.worktree.isArchived ? '已归档' : this.row.value.worktree.isUnread ? '有未读' : '主工作区')
-                .fontSize(13).fontColor(this.row.value.worktree.isUnread && !this.row.value.worktree.isArchived ?
+                .fontSize(12).fontColor(this.row.value.worktree.isUnread && !this.row.value.worktree.isArchived ?
                   $r('app.color.orca_accent') : $r('app.color.orca_muted'))
             }
           }.width('100%')
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
-        .backgroundColor(this.isSelected() ? $r('app.color.orca_list_selected') : Color.Transparent)
+      }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+        .borderRadius(8).backgroundColor(this.isSelected() ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
         .accessibilityText(this.row.value.title + '，' + distinctWorktreeBranch(this.row.value.worktree) +
           (this.isSelected() ? '，当前工作区' : ''))
         .onClick(() => this.onOpen(this.row.value.worktree!))
@@ -79,11 +79,12 @@ struct WorkspaceRowView {
     } else {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
-          Text(this.row.value.title).fontSize(13).fontColor($r('app.color.orca_muted'))
+          SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([$r('app.color.orca_muted')])
+          Text(this.row.value.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           DisclosureArrow({ expanded: !this.row.value.collapsed })
         }
-      }.constraintSize({ minHeight: 44 }).width('100%').padding({ left: 16, right: 16, top: 6, bottom: 6 })
+      }.constraintSize({ minHeight: 44 }).width('100%').padding({ left: 4, right: 8, top: 6, bottom: 6 })
       .backgroundColor(Color.Transparent)
       .accessibilityText(this.row.value.title + (this.row.value.collapsed ? '，展开' : '，折叠'))
       .onClick(() => this.onToggle(this.row.value.group ?? ''))
@@ -462,14 +463,8 @@ export struct WorkspaceListPage {
         if (this.showBack) {
           ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
         }
-        if (this.wide) {
-          Text('工作区').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            .padding({ left: 16 })
-        } else {
-          HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
-            .constraintSize({ maxWidth: '55%' })
-        }
-        Blank()
+        Text('工作区').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .layoutWeight(1).padding({ left: this.showBack ? 0 : 16 })
         ActionIcon({ glyph: this.filters.searching ? $r('sys.symbol.xmark') : $r('sys.symbol.magnifyingglass'),
           label: this.filters.searching ? '关闭搜索' : '搜索工作区', action: () => {
             this.filters.searching = !this.filters.searching;
@@ -490,11 +485,16 @@ export struct WorkspaceListPage {
       }.height(52).width('100%')
         .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.MEDIUM, showClose: true,
           backgroundColor: $r('app.color.orca_panel') })
-      if (this.wide) {
-        Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+      Row({ space: 8 }) {
         HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
-          .constraintSize({ maxWidth: '100%' }).margin({ left: 8 })
-      }
+          .constraintSize({ maxWidth: '60%' })
+        Blank()
+        if (this.state === ConnectionState.Connected && this.repos.some(creatableRepo)) {
+          Button('新建工作区', { type: ButtonType.Normal }).height(36).borderRadius(18).fontSize(13)
+            .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
+            .focusBox(actionFocus(true)).onClick(() => this.openCreate())
+        }
+      }.width('100%').padding({ left: 8, right: 12, bottom: 4 })
       if (this.filters.searching) {
         TextInput({ text: this.filters.query, placeholder: '搜索工作区、分支或路径' })
           .accessibilityText('搜索工作区').constraintSize({ minHeight: 44 }).fontSize(15).borderRadius(12)
@@ -510,11 +510,6 @@ export struct WorkspaceListPage {
         ReadNotice({ read: this.repoStatus, subject: '仓库', retry: () => this.loadRepos(true) })
         if (this.organizeProblem && !this.organizeOpen) {
           Notice({ title: this.organizeProblem, action: '刷新', onAction: () => this.refresh() })
-        }
-        if (this.repos.some(creatableRepo)) {
-          Button('新建工作区', { type: ButtonType.Normal }).height(42)
-            .margin({ left: 16, top: 4, bottom: 4 }).backgroundColor($r('app.color.orca_soft_accent'))
-            .fontColor($r('app.color.orca_accent')).focusBox(actionFocus()).onClick(() => this.openCreate())
         }
         if (this.truncated) {
           Text('仅显示部分工作区，可按仓库缩小范围。').fontSize(12).fontColor($r('app.color.orca_muted'))
@@ -539,7 +534,7 @@ export struct WorkspaceListPage {
             end: () => this.swipeButton(item.value.worktree!, 'pin'), edgeEffect: SwipeEdgeEffect.None } : {})
         }, (row: DataRow<WorkspaceRow>) => row.key)
       }
-      .width('100%').layoutWeight(1).cachedCount(3)
+      .width('100%').layoutWeight(1).cachedCount(3).padding({ left: 12, right: 12, bottom: 8 })
       .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
       .bindSheet($$this.createOpen, this.createSheet(), {
         title: { title: '新建工作区' }, height: SheetSize.MEDIUM, showClose: true,
