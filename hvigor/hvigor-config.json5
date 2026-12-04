@@ -1,0 +1,12 @@
+{
+  "modelVersion": "26.0.0",
+  "dependencies": {},
+  "execution": {
+    "daemon": false,
+    "parallel": false,
+    "optimizationStrategy": "memory"
+  },
+  "nodeOptions": {
+    "maxOldSpaceSize": 2048
+  }
+}

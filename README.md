@@ -22,7 +22,7 @@
 ## 当前进度
 
 - [x] 阶段 0：初始化本地 Git 仓库（`main` 分支）、基础规范与本机 HarmonyOS 工具链核验。
-- [ ] 阶段 1：梳理 `stablyai/orca/mobile/` 最小协议清单，搭建可编译的 HarmonyOS NEXT 空壳工程。
+- [x] 阶段 1：完成[最小协议清单](docs/protocol-checklist.md)与 HarmonyOS NEXT 空壳，已验证未签名 Debug HAP。
 
 ## 本地开发环境
 
@@ -30,6 +30,20 @@
 - **IDE**：DevEco Studio `26.0.0.865`
 - **SDK**：HarmonyOS SDK `26.0.0`（API 26，`26.0.0.105`）
 - **开发语言**：ArkTS / ArkUI
+
+在项目根目录用 PowerShell 构建 Debug HAP。
+
+```powershell
+$devEco = 'D:\Program Files\Huawei\DevEco Studio'
+$env:DEVECO_SDK_HOME = "$devEco\sdk"
+$env:JAVA_HOME = "$devEco\jbr"
+$env:Path = "$devEco\tools\node;$env:JAVA_HOME\bin;$env:Path"
+
+& "$devEco\tools\ohpm\bin\ohpm.bat" install --all
+& "$devEco\tools\hvigor\bin\hvigorw.bat" assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon --no-parallel
+```
+
+构建产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。
 
 ## 开源协议
 
