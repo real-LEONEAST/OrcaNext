@@ -82,12 +82,12 @@ export struct SessionDetailPage {
   private version = -1;
 
   aboutToAppear(): void {
-    this.stopObserving = this.service!.observeConnection((state) => {
+    this.stopObserving = this.service!.observeHosts(() => {
       const previous = this.state;
-      this.state = this.service!.activeHostId === this.hostId ? state : ConnectionState.Idle;
+      this.state = this.service!.getHostSnapshot(this.hostId)?.state ?? ConnectionState.Idle;
       if (this.state === ConnectionState.Connected && previous !== ConnectionState.Connected) {
         this.loadTabs();
-      } else if (this.state !== ConnectionState.Connected) {
+      } else if (previous === ConnectionState.Connected && this.state !== ConnectionState.Connected) {
         this.stopTabs();
         this.loading = false;
       }
@@ -115,7 +115,7 @@ export struct SessionDetailPage {
     this.problem = '';
     let received = false;
     try {
-      const rpc = this.service!.rpc;
+      const rpc = this.service!.rpcFor(this.hostId);
       this.stream = rpc.subscribeTabs(worktree, (event, error) => {
         if (generation !== this.generation) {
           return;
@@ -253,11 +253,13 @@ export struct SessionDetailPage {
           ForEach(this.views, (view: SessionView) => {
             if (view.kind === 'chat') {
               ChatPane({
-                service: this.service, sessionId: view.target, agent: this.selected ? tabAgent(this.selected) : '',
+                service: this.service, hostId: this.hostId, sessionId: view.target,
+                agent: this.selected ? tabAgent(this.selected) : '',
                 online: this.state === ConnectionState.Connected
               })
             } else {
-              TerminalPane({ service: this.service, terminal: view.target, online: this.state === ConnectionState.Connected })
+              TerminalPane({ service: this.service, hostId: this.hostId, terminal: view.target,
+                online: this.state === ConnectionState.Connected })
             }
           }, (view: SessionView) => view.key)
         }

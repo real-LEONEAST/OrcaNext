@@ -107,6 +107,7 @@ export function initialRelayRecord(token: string, expiresAt: number): string {
 
 export class RelaySession {
   private route: RelayRoute;
+  private savingRoute?: Promise<void>;
   private readonly credentials: CredentialStore;
   private readonly slot: string;
   private readonly random: RandomSource;
@@ -126,6 +127,10 @@ export class RelaySession {
 
   get endpoint(): RelayRoute {
     return this.route;
+  }
+
+  settled(): Promise<void> {
+    return this.savingRoute?.catch(() => {}) ?? Promise.resolve();
   }
 
   transport(candidate: RelayDialCredential): RelayWebSocketTransport {
@@ -297,8 +302,16 @@ export class RelaySession {
   }
 
   private async move(route: RelayRoute): Promise<void> {
-    await this.saveRoute(route);
-    this.route = route;
+    const save = this.saveRoute(route);
+    this.savingRoute = save;
+    try {
+      await save;
+      this.route = route;
+    } finally {
+      if (this.savingRoute === save) {
+        this.savingRoute = undefined;
+      }
+    }
   }
 
   private async read(): Promise<Bundle> {

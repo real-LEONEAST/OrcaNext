@@ -133,8 +133,9 @@ export class HostSession {
     }
   }
 
-  settled(): Promise<void> {
-    return this.dialWork?.catch(() => {}) ?? Promise.resolve();
+  async settled(): Promise<void> {
+    await this.dialWork?.catch(() => {});
+    await this.target.relay?.settled();
   }
 
   enableReconnect(deviceToken: string): void {

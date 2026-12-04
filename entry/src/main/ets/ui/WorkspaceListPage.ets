@@ -28,18 +28,21 @@ export struct WorkspaceListPage {
 
   aboutToAppear(): void {
     this.visible = true;
-    this.stopObserving = this.service!.observeConnection((state, error) => {
+    this.stopObserving = this.service!.observeHosts(() => {
+      const host = this.service!.getHostSnapshot(this.hostId);
       const previous = this.state;
-      this.state = this.service!.activeHostId === this.hostId ? state : ConnectionState.Idle;
+      this.state = host?.state ?? ConnectionState.Idle;
       if (this.state === ConnectionState.Connected) {
         if (previous !== ConnectionState.Connected) {
           this.refresh();
         }
       } else {
-        this.generation++;
-        this.refreshing = false;
-        if (error && (this.state === ConnectionState.Failed || this.state === ConnectionState.Reconnecting)) {
-          this.problem = friendlyError(error, '电脑连接失败，请确认桌面 Orca 正在运行后重连。');
+        if (previous === ConnectionState.Connected) {
+          this.generation++;
+          this.refreshing = false;
+        }
+        if (host?.lastError) {
+          this.problem = friendlyError(host.lastError, '电脑连接失败，请确认桌面 Orca 正在运行后重连。');
         }
       }
     });
@@ -61,7 +64,7 @@ export struct WorkspaceListPage {
     this.refreshing = true;
     this.problem = '';
     try {
-      const rpc = this.service!.rpc;
+      const rpc = this.service!.rpcFor(this.hostId);
       const cached = rpc.cachedWorkspaceCatalog(repo);
       if (cached) {
         this.showCatalog(cached);
@@ -106,16 +109,12 @@ export struct WorkspaceListPage {
     if (this.reconnecting) {
       return;
     }
-    if (this.state === ConnectionState.Reconnecting) {
-      this.service!.onForeground();
-      return;
-    }
     this.problem = '';
     this.reconnecting = true;
     try {
       await this.service!.connect(this.hostId);
     } catch (error) {
-      if (this.visible && this.service!.state !== ConnectionState.Reconnecting) {
+      if (this.visible && this.state !== ConnectionState.Reconnecting) {
         this.problem = friendlyError(error as Error, '重连失败，请确认电脑和手机之间的局域网连接。');
       }
     } finally {

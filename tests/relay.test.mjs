@@ -35,7 +35,7 @@ async function fixture(t, options = {}) {
   const publicKeyB64 = Buffer.from(keys.publicKey).toString('base64');
   const random = new SystemRandom();
   const credentials = new AssetCredentialStore();
-  const catalog = await PreferencesHostStore.open({});
+  const catalog = options.catalog ?? await PreferencesHostStore.open({});
   const state = {
     lan: options.lan ?? false, lanDials: 0, helloCount: 0, events: [], dials: [], installCalls: [],
     endpoint: route, receipts: new Map(), current: undefined, grace: undefined, consumed: false,
@@ -43,7 +43,7 @@ async function fixture(t, options = {}) {
   };
   const expiry = () => Date.now() + 30 * days;
   const offer = {
-    v: 2, endpoint: 'ws://desktop.example.test:6768', deviceToken, publicKeyB64,
+    v: 2, endpoint: options.endpoint ?? 'ws://desktop.example.test:6768', deviceToken, publicKeyB64,
     relay: { ...route, inviteToken, inviteExpiresAt: Date.now() + 60000 }
   };
   const pairingCode = Buffer.from(JSON.stringify(offer)).toString('base64url');
@@ -73,7 +73,7 @@ async function fixture(t, options = {}) {
       state.events.push([mode, request.method]);
       switch (request.method) {
         case 'status.get': {
-          const status = { runtimeId: 'fixture', machineName: '测试电脑' };
+          const status = { runtimeId: options.runtimeId ?? 'fixture', machineName: '测试电脑' };
           if (request.params?.probe && state.probeDelay && mode !== 'lan') {
             setTimeout(() => respond(status), state.probeDelay);
           } else {
@@ -229,31 +229,33 @@ async function fixture(t, options = {}) {
   };
 
   const clients = [];
-  function client(store = catalog) {
-    const result = new OrcaClientService(store, credentials, random, () => {
-      state.lanDials++;
-      let desktop;
-      return {
-        type: 'lan',
-        async connect(listener) {
-          if (state.lanHang) return new Promise(() => {});
-          if (!state.lan) throw new Error('LAN unavailable');
-          state.dropLan = () => listener.onClose(1006, '');
-          desktop = makeDesktop({
-            send: frame => queueMicrotask(() => listener.onFrame(frame)),
-            close: code => queueMicrotask(() => listener.onClose(code, ''))
-          }, 'lan');
-        },
-        async send(frame) { desktop(frame); },
-        async close() {}
-      };
-    });
+  function lanTransport() {
+    state.lanDials++;
+    let desktop;
+    return {
+      type: 'lan',
+      async connect(listener) {
+        if (state.lanHang) return new Promise(() => {});
+        if (!state.lan) throw new Error('LAN unavailable');
+        state.dropLan = () => listener.onClose(1006, '');
+        desktop = makeDesktop({
+          send: frame => queueMicrotask(() => listener.onFrame(frame)),
+          close: code => queueMicrotask(() => listener.onClose(code, ''))
+        }, 'lan');
+      },
+      async send(frame) { desktop(frame); },
+      async close() {}
+    };
+  }
+
+  function client(store = catalog, makeTransport = lanTransport) {
+    const result = new OrcaClientService(store, credentials, random, makeTransport);
     clients.push(result);
     return result;
   }
 
   t.after(async () => {
-    for (const client of clients) client.disconnect();
+    for (const client of clients) client.disconnectAll();
     for (const stored of catalog.list()) {
       if (stored.profile.publicKeyB64 === publicKeyB64) {
         await credentials.remove(stored.credentialSlot);
@@ -265,7 +267,7 @@ async function fixture(t, options = {}) {
     delete relayNetwork.resolve;
   });
   const row = () => catalog.list().find(row => row.profile.publicKeyB64 === publicKeyB64);
-  return { client, state, credentials, pairingCode, row, publicKeyB64 };
+  return { client, state, credentials, pairingCode, row, publicKeyB64, catalog, lanTransport };
 }
 
 test('LAN failure pairs through Relay with forwarded v2 hello, installs durably, and resumes after reopening', async t => {
@@ -323,6 +325,59 @@ test('LAN-first pairing installs Relay, manual preferences switch, and LAN loss 
   assert.equal(mock.state.dials.length, 2);
 });
 
+test('switching, disconnecting and removing a background host leaves the focused host and both its credentials intact', async t => {
+  const endpointA = 'ws://host-a.example.test:6768';
+  const desktopA = await fixture(t, { lan: true, runtimeId: 'host-a', endpoint: endpointA });
+  const desktopB = await fixture(t, { lan: true, runtimeId: 'host-b', catalog: desktopA.catalog });
+  const client = desktopB.client(desktopA.catalog,
+    endpoint => endpoint === endpointA ? desktopA.lanTransport() : desktopB.lanTransport());
+  const a = await client.pair(desktopA.pairingCode);
+  const b = await client.pair(desktopB.pairingCode);
+  const slotA = desktopA.row().credentialSlot;
+  const slotB = desktopB.row().credentialSlot;
+  const lanA = await desktopA.credentials.get(slotA);
+  const relayA = await desktopA.credentials.getRelay(slotA);
+  assert.ok(lanA && relayA);
+  client.selectHost(a.hostId);
+  const rpcA = client.rpc;
+  const observed = [];
+  const stop = client.observeConnection(state => observed.push(state));
+  t.after(stop);
+
+  await client.setTransportPreference(b.hostId, 'relay');
+  assert.equal(client.getHostSnapshot(b.hostId).activeTransport, 'relay');
+  assert.equal(client.getHostSnapshot(b.hostId).transportPreference, 'relay');
+  assert.equal((await client.rpcFor(b.hostId).status()).runtimeId, 'host-b');
+  await client.setTransportPreference(b.hostId, 'lan');
+  assert.equal(client.getHostSnapshot(b.hostId).activeTransport, 'lan');
+  assert.equal(client.getHostSnapshot(a.hostId).transportPreference, 'auto');
+
+  const rpcB = client.rpcFor(b.hostId);
+  client.disconnectHost(b.hostId);
+  assert.equal(client.getHostSnapshot(b.hostId).state, ConnectionState.Idle);
+  await assert.rejects(rpcB.status(), { code: 'disconnected' });
+  assert.ok(await desktopB.credentials.get(slotB));
+  assert.ok(await desktopB.credentials.getRelay(slotB));
+  assert.deepEqual(observed, ['connected']);
+  await client.connect(b.hostId);
+  client.selectHost(a.hostId);
+  const notifications = observed.length;
+  await client.removeHost(b.hostId);
+  assert.equal(client.getHostSnapshot(b.hostId), undefined);
+  assert.equal(await desktopB.credentials.get(slotB), undefined);
+  assert.equal(await desktopB.credentials.getRelay(slotB), undefined);
+
+  assert.equal(client.activeHostId, a.hostId);
+  assert.equal(client.rpc, rpcA);
+  assert.equal(client.state, ConnectionState.Connected);
+  assert.equal(client.activeTransport, 'lan');
+  assert.equal(desktopA.state.lanDials, 1);
+  assert.equal(await desktopA.credentials.get(slotA), lanA);
+  assert.equal(await desktopA.credentials.getRelay(slotA), relayA);
+  assert.equal((await rpcA.status()).runtimeId, 'host-a');
+  assert.equal(observed.length, notifications);
+});
+
 test('lost install reply recovers the same pending credential via resume and removes the consumed invitation', async t => {
   const mock = await fixture(t, { loseInstallReply: true });
   const first = mock.client();
@@ -364,6 +419,7 @@ test('LAN rotation sends expected current hash, retains grace, and resumes with 
   const original = JSON.parse(await mock.credentials.getRelay(slot));
   original.current.expiresAt = Date.now() + days;
   await mock.credentials.putRelay(slot, JSON.stringify(original));
+  client.disconnectHost(host.hostId);
   await client.connect(host.hostId);
   assert.equal(mock.state.installCalls[1].expectedCurrentHash, hash(original.current.token));
   const rotated = JSON.parse(await mock.credentials.getRelay(slot));

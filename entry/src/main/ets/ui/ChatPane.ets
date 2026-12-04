@@ -17,6 +17,7 @@ const MAX_DRAFT_ATTACHMENTS = 20;
 @Component
 export struct ChatPane {
   @Require service?: OrcaClientService = undefined;
+  @Prop hostId: string = '';
   sessionId: string = '';
   @Prop agent: string = '';
   @Prop @Watch('syncConnection') online: boolean = false;
@@ -90,7 +91,7 @@ export struct ChatPane {
     this.historyProblem = '';
     this.liveContext = undefined;
     try {
-      const rpc = this.service!.rpc;
+      const rpc = this.service!.rpcFor(this.hostId);
       const result = await rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: 50 });
       if (generation !== this.generation) {
         return;
@@ -169,7 +170,7 @@ export struct ChatPane {
   }
 
   private async loadChatOptions(generation: number): Promise<void> {
-    const rpc = this.service!.rpc;
+    const rpc = this.service!.rpcFor(this.hostId);
     const replies = await Promise.all([
       rpc.readChatOptions(this.sessionId).catch(() => undefined),
       rpc.status().catch(() => undefined)
@@ -198,7 +199,7 @@ export struct ChatPane {
     this.changingOption = true;
     this.sendProblem = '';
     try {
-      const result = await this.service!.rpc.setChatOption(this.sessionId, this.timeline.fence, key, value);
+      const result = await this.service!.rpcFor(this.hostId).setChatOption(this.sessionId, this.timeline.fence, key, value);
       if (generation !== this.generation) {
         return;
       }
@@ -291,7 +292,7 @@ export struct ChatPane {
     this.follow = false;
     clearTimeout(this.scrollTimer);
     try {
-      const result = await this.service!.rpc.readChat({ sessionId: this.sessionId, direction: 'before', cursor, limit: 50 });
+      const result = await this.service!.rpcFor(this.hostId).readChat({ sessionId: this.sessionId, direction: 'before', cursor, limit: 50 });
       if (generation !== this.generation || version !== this.windowVersion) {
         return;
       }
@@ -332,7 +333,7 @@ export struct ChatPane {
     this.sendProblem = '';
     let submitted = false;
     try {
-      const rpc = this.service!.rpc;
+      const rpc = this.service!.rpcFor(this.hostId);
       const active = () => this.visible && this.online;
       const images: string[] = [];
       const files: string[] = [];

@@ -16,6 +16,7 @@ interface OutputBlock {
 @Component
 export struct TerminalPane {
   @Require service?: OrcaClientService = undefined;
+  @Prop hostId: string = '';
   terminal: string = '';
   @Prop @Watch('syncConnection') online: boolean = false;
   @State private output: OutputBlock[] = [];
@@ -69,7 +70,7 @@ export struct TerminalPane {
     this.problem = '';
     let received = false;
     try {
-      const rpc = this.service!.rpc;
+      const rpc = this.service!.rpcFor(this.hostId);
       this.stream = rpc.subscribeTerminal(this.terminal, (event, error) => {
         if (generation === this.generation) {
           received = this.receive(event, error) || received;
@@ -143,7 +144,7 @@ export struct TerminalPane {
     this.pending = true;
     this.sendProblem = '';
     try {
-      const result = await this.service!.rpc.sendTerminal(params);
+      const result = await this.service!.rpcFor(this.hostId).sendTerminal(params);
       if (!this.visible) {
         return;
       }

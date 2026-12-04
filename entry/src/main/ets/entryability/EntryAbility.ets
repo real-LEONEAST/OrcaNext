@@ -25,11 +25,12 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     OrcaClientService.open(this.context).then((client: OrcaClientService) => {
       if (this.disposed) {
-        client.disconnect();
+        client.disconnectAll();
       } else {
         this.client = client;
         this.ui.setOrCreate('orcaClient', client);
         this.ui.setOrCreate('clientReady', true);
+        client.connectSavedHosts();
       }
     }).catch(() => {
       this.ui.setOrCreate('clientFailed', true);
@@ -44,7 +45,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     this.disposed = true;
-    this.client?.disconnect();
+    this.client?.disconnectAll();
   }
 
   private receivePairing(want: Want): void {

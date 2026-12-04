@@ -26,14 +26,14 @@ export struct BotConversationsPage {
   private generation = 0;
 
   aboutToAppear(): void {
-    this.stopObserving = this.service!.observeConnection(state => {
+    this.stopObserving = this.service!.observeHosts(() => {
       const previous = this.state;
-      this.state = this.service!.activeHostId === this.hostId ? state : ConnectionState.Idle;
+      this.state = this.service!.getHostSnapshot(this.hostId)?.state ?? ConnectionState.Idle;
       if (this.state === ConnectionState.Connected) {
         if (previous !== ConnectionState.Connected) {
           this.load();
         }
-      } else {
+      } else if (previous === ConnectionState.Connected) {
         this.generation++;
         this.loading = false;
       }
@@ -50,7 +50,7 @@ export struct BotConversationsPage {
     this.loading = true;
     this.problem = '';
     try {
-      const rpc = this.service!.rpc;
+      const rpc = this.service!.rpcFor(this.hostId);
       if (botId === undefined) {
         const listing = await rpc.listBots();
         if (generation !== this.generation) {
@@ -101,7 +101,7 @@ export struct BotConversationsPage {
       if (this.openChat) {
         ConnectionBadge({ state: this.state })
         ChatPane({
-          service: this.service, sessionId: this.openChat.id, readOnly: true,
+          service: this.service, hostId: this.hostId, sessionId: this.openChat.id, readOnly: true,
           online: this.state === ConnectionState.Connected
         }).layoutWeight(1)
       } else if (this.state !== ConnectionState.Connected) {

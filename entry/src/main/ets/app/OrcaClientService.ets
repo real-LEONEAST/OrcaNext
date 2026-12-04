@@ -16,6 +16,30 @@ import { RelayDialCredential, RelayError } from '../transport/relay/RelayProtoco
 interface ExchangeParams { deviceToken: string }
 interface ExchangeReceipt { deviceId: string }
 
+export interface HostSnapshot {
+  profile: HostProfile;
+  state: ConnectionState;
+  activeTransport?: TransportType;
+  lastError?: Error;
+  transportPreference: TransportPreference;
+}
+
+export type HostsListener = () => void;
+
+interface HostConnection {
+  state: ConnectionState;
+  lastError?: Error;
+  session?: HostSession;
+  rpc?: RuntimeRpc;
+  ready?: Promise<RuntimeRpc>;
+  stopObserving?: () => void;
+}
+
+interface HostOperation {
+  canceled: boolean;
+  incoming?: HostSession;
+}
+
 function relayRoute(relay?: PairingRelay): RelayRoute | undefined {
   if (!relay) {
     return undefined;
@@ -37,15 +61,13 @@ function withTransport(stored: StoredHost, preference?: TransportPreference, rou
 }
 
 export class OrcaClientService {
-  private session?: HostSession;
-  private selectedHost?: HostProfile;
-  private runtime?: RuntimeRpc;
-  private busy = false;
-  private lifecycle = 0;
-  private incoming?: HostSession;
-  private retiring: Promise<void> = Promise.resolve();
-  private unobserve?: () => void;
-  private readonly listeners = new Set<ConnectionListener>();
+  private selectedId?: string;
+  private selection = 0;
+  private readonly connections = new Map<string, HostConnection>();
+  private readonly operations = new Map<string, HostOperation>();
+  private readonly pairingKeys = new Set<string>();
+  private readonly retiring = new Map<string, Promise<void>>();
+  private readonly listeners = new Set<HostsListener>();
 
   private readonly hosts: HostStore;
   private readonly credentials: CredentialStore;
@@ -74,20 +96,51 @@ export class OrcaClientService {
     return this.hosts.list().map(host => host.profile);
   }
 
+  getHostSnapshot(hostId: string): HostSnapshot | undefined {
+    const stored = this.hosts.list().find(host => host.profile.hostId === hostId);
+    return stored ? this.snapshot(stored.profile) : undefined;
+  }
+
+  listHostSnapshots(): HostSnapshot[] {
+    return this.hosts.list().map(host => this.snapshot(host.profile));
+  }
+
+  private snapshot(profile: HostProfile): HostSnapshot {
+    const entry = this.connections.get(profile.hostId);
+    return {
+      profile, state: entry?.session?.state ?? entry?.state ?? ConnectionState.Idle,
+      activeTransport: entry?.session?.activeTransport, lastError: entry?.session?.error ?? entry?.lastError,
+      transportPreference: profile.transportPreference ?? 'auto'
+    };
+  }
+
   get state(): ConnectionState {
-    return this.session?.state ?? this.incoming?.state ?? ConnectionState.Idle;
+    return this.activeSnapshot()?.state ?? ConnectionState.Idle;
   }
 
   get activeHostId(): string | undefined {
-    return this.selectedHost?.hostId;
+    return this.selectedId;
   }
 
   get activeHost(): Readonly<HostProfile> | undefined {
-    return this.hosts.list().find(host => host.profile.hostId === this.activeHostId)?.profile;
+    return this.activeSnapshot()?.profile;
   }
 
   get activeTransport(): TransportType | undefined {
-    return this.session?.activeTransport;
+    return this.activeSnapshot()?.activeTransport;
+  }
+
+  private activeSnapshot(): HostSnapshot | undefined {
+    return this.selectedId === undefined ? undefined : this.getHostSnapshot(this.selectedId);
+  }
+
+  selectHost(hostId: string): void {
+    this.findHost(hostId);
+    this.selection++;
+    if (this.selectedId !== hostId) {
+      this.selectedId = hostId;
+      this.publish();
+    }
   }
 
   getTransportPreference(hostId: string): TransportPreference {
@@ -105,39 +158,69 @@ export class OrcaClientService {
     if (this.getTransportPreference(hostId) === preference) {
       return;
     }
-    const lifecycle = this.begin();
+    const operation = this.begin(hostId);
     try {
-      const reconnect = this.activeHostId === hostId;
+      const reconnect = this.connections.has(hostId);
       if (reconnect) {
-        this.releaseActive();
-        this.publish(ConnectionState.Idle);
+        this.release(hostId);
+        this.publish();
       }
-      await this.retiring;
-      this.checkLifecycle(lifecycle);
+      await this.retiring.get(hostId);
+      this.checkOperation(operation);
       const stored = this.findHost(hostId);
       const updated = withTransport(stored, preference, stored.profile.relay);
       await this.hosts.put(updated);
+      this.publish();
+      this.checkOperation(operation);
       if (reconnect) {
-        await this.connectStored(updated, lifecycle);
+        await this.ensureConnection(updated);
       }
     } finally {
-      this.busy = false;
+      this.operations.delete(hostId);
     }
   }
 
   get rpc(): RuntimeRpc {
-    if (!this.runtime) {
+    if (this.selectedId === undefined) {
       throw new RpcError('disconnected', 'Select a paired host first');
     }
-    return this.runtime;
+    return this.rpcFor(this.selectedId);
   }
 
-  observeConnection(listener: ConnectionListener): () => void {
+  // The RPC object stays with this host across automatic reconnects.
+  rpcFor(hostId: string): RuntimeRpc {
+    const rpc = this.connections.get(hostId)?.rpc;
+    if (!rpc) {
+      throw new RpcError('disconnected', 'RPC connection is unavailable');
+    }
+    return rpc;
+  }
+
+  observeHosts(listener: HostsListener): () => void {
     this.listeners.add(listener);
-    listener(this.state, (this.session ?? this.incoming)?.error);
+    listener();
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  observeConnection(listener: ConnectionListener): () => void {
+    let hostId: string | undefined;
+    let state: ConnectionState | undefined;
+    let error: Error | undefined;
+    let transport: TransportType | undefined;
+    return this.observeHosts(() => {
+      const next = this.activeSnapshot();
+      const nextState = next?.state ?? ConnectionState.Idle;
+      if (hostId !== this.selectedId || state !== nextState || error !== next?.lastError ||
+        transport !== next?.activeTransport) {
+        hostId = this.selectedId;
+        state = nextState;
+        error = next?.lastError;
+        transport = next?.activeTransport;
+        listener(nextState, error);
+      }
+    });
   }
 
   async pair(input: string, name?: string): Promise<HostProfile> {
@@ -158,16 +241,15 @@ export class OrcaClientService {
       endpoint: offer.endpoint, publicKeyB64: offer.publicKeyB64, deviceToken: offer.deviceToken, preference, relay, invite
     };
     const session = new HostSession(target, this.makeTransport, this.hosts, this.random);
-    const rpc = new RuntimeRpc(session, this.random);
-    const lifecycle = this.begin();
+    if (this.pairingKeys.has(offer.publicKeyB64)) {
+      throw new Error('This host is already pairing');
+    }
+    const operation = this.begin(hostId);
+    operation.incoming = session;
+    this.pairingKeys.add(offer.publicKeyB64);
+    const selection = ++this.selection;
     let stored = false;
     let committed = false;
-    this.incoming = session;
-    const stopObserving = session.observe((state, error) => {
-      if (!this.session) {
-        this.publish(state, error);
-      }
-    });
     try {
       let verified: RuntimeStatus | undefined;
       await session.start(false, async (connection: RpcConnection) => {
@@ -205,7 +287,7 @@ export class OrcaClientService {
           }
         }
       }
-      this.checkLifecycle(lifecycle);
+      this.checkOperation(operation);
       try {
         await this.credentials.put(slot, token);
       } catch {
@@ -221,7 +303,7 @@ export class OrcaClientService {
         }
       }
       stored = true;
-      this.checkLifecycle(lifecycle);
+      this.checkOperation(operation);
       if (invite) {
         try {
           await this.credentials.putRelay(slot, initialRelayRecord(invite.token, invite.expiresAt));
@@ -229,11 +311,13 @@ export class OrcaClientService {
           throw new LocalStorageError('Could not save the Relay pairing record');
         }
       }
-      if (previous && this.activeHostId === hostId) {
-        this.releaseActive();
+      this.checkOperation(operation);
+      if (this.connections.has(hostId)) {
+        this.release(hostId);
+        this.publish();
       }
-      await this.retiring;
-      this.checkLifecycle(lifecycle);
+      await this.retiring.get(hostId);
+      this.checkOperation(operation);
       const host: HostProfile = {
         hostId,
         name: name?.trim() || status.machineName || previous?.profile.name || 'Orca',
@@ -250,6 +334,8 @@ export class OrcaClientService {
         throw new LocalStorageError('Could not save the paired host');
       }
       committed = true;
+      this.publish();
+      this.checkOperation(operation);
       if (relay && session.state === ConnectionState.Connected) {
         await session.installRelay();
       }
@@ -257,22 +343,31 @@ export class OrcaClientService {
       if (retired.length > 0) {
         try {
           for (const oldSlot of retired) {
-            await this.removeCredentials(oldSlot, true);
+            await this.removeCredentials(oldSlot);
           }
           await this.hosts.put({ profile: saved.profile, credentialSlot: slot });
         } catch {
           // The catalog retains all retired slots for a later cleanup attempt.
         }
       }
-      if (this.lifecycle === lifecycle) {
-        session.enableReconnect(token);
-        this.activate(session, rpc, saved.profile);
+      this.checkOperation(operation);
+      if (this.selection === selection) {
+        this.selectedId = hostId;
       }
+      session.enableReconnect(token);
+      const entry: HostConnection = { state: session.state };
+      this.connections.set(hostId, entry);
+      this.attach(hostId, entry, session);
       return saved.profile;
+    } catch (error) {
+      if (committed && !operation.canceled) {
+        const failed: HostConnection = { state: ConnectionState.Failed, lastError: error as Error };
+        this.connections.set(hostId, failed);
+        this.publish();
+      }
+      throw error as Error;
     } finally {
-      stopObserving();
-      this.incoming = undefined;
-      if (this.session !== session) {
+      if (this.connections.get(hostId)?.session !== session) {
         session.disconnect();
       }
       if (stored && !committed) {
@@ -281,22 +376,32 @@ export class OrcaClientService {
           await this.credentials.removeRelay(slot).catch(() => {});
         }
       }
-      this.busy = false;
+      this.pairingKeys.delete(offer.publicKeyB64);
+      this.operations.delete(hostId);
     }
   }
 
   async connect(hostId: string): Promise<RuntimeRpc> {
-    this.findHost(hostId);
-    const lifecycle = this.begin();
-    try {
-      if (this.activeHostId === hostId) {
-        this.releaseActive();
-      }
-      await this.retiring;
-      return await this.connectStored(this.findHost(hostId), lifecycle);
-    } finally {
-      this.busy = false;
+    const stored = this.findHost(hostId);
+    if (this.operations.has(hostId)) {
+      throw new Error('A host operation is in progress');
     }
+    this.selection++;
+    const changed = this.selectedId !== hostId;
+    this.selectedId = hostId;
+    const ready = this.ensureConnection(stored);
+    if (changed) {
+      this.publish();
+    }
+    return await ready;
+  }
+
+  async connectSavedHosts(): Promise<void> {
+    await Promise.all(this.hosts.list().map(async stored => {
+      if (!this.operations.has(stored.profile.hostId)) {
+        await this.ensureConnection(stored).catch(() => {});
+      }
+    }));
   }
 
   async removeHost(hostId: string): Promise<void> {
@@ -304,44 +409,76 @@ export class OrcaClientService {
     if (!stored) {
       return;
     }
-    this.begin();
+    this.begin(hostId);
     try {
-      if (this.activeHostId === hostId) {
-        this.disconnect();
-      }
+      this.dropConnection(hostId);
       // Keep the catalog entry as a retry handle if secure storage fails partway through.
-      await this.retiring;
-      await this.removeCredentials(stored.credentialSlot, stored.profile.relay !== undefined);
+      await this.retiring.get(hostId);
+      await this.removeCredentials(stored.credentialSlot);
       for (const slot of stored.retiredCredentialSlots ?? []) {
-        await this.removeCredentials(slot, true);
+        await this.removeCredentials(slot);
       }
       await this.hosts.remove(hostId);
+      if (this.selectedId === hostId) {
+        this.selectedId = undefined;
+      }
+      this.publish();
     } finally {
-      this.busy = false;
+      this.operations.delete(hostId);
     }
   }
 
   onForeground(): void {
-    this.session?.onForeground();
+    this.connections.forEach(entry => entry.session?.onForeground());
+  }
+
+  disconnectHost(hostId: string): void {
+    this.cancelOperation(hostId);
+    this.dropConnection(hostId);
+  }
+
+  private dropConnection(hostId: string): void {
+    this.release(hostId);
+    if (this.selectedId === hostId) {
+      this.selectedId = undefined;
+      this.selection++;
+    }
+    this.publish();
+  }
+
+  disconnectAll(): void {
+    this.selection++;
+    this.selectedId = undefined;
+    this.operations.forEach((_operation, hostId) => this.cancelOperation(hostId));
+    this.connections.forEach((_entry, hostId) => this.release(hostId));
+    this.publish();
   }
 
   disconnect(): void {
-    this.lifecycle++;
-    this.releaseActive();
-    this.incoming?.disconnect();
-    this.publish(ConnectionState.Idle);
+    if (this.selectedId !== undefined) {
+      this.disconnectHost(this.selectedId);
+    }
   }
 
-  private begin(): number {
-    if (this.busy) {
+  private begin(hostId: string): HostOperation {
+    if (this.operations.has(hostId)) {
       throw new Error('A host operation is in progress');
     }
-    this.busy = true;
-    return this.lifecycle;
+    const operation: HostOperation = { canceled: false };
+    this.operations.set(hostId, operation);
+    return operation;
   }
 
-  private checkLifecycle(lifecycle: number): void {
-    if (this.lifecycle !== lifecycle) {
+  private cancelOperation(hostId: string): void {
+    const operation = this.operations.get(hostId);
+    if (operation) {
+      operation.canceled = true;
+      operation.incoming?.disconnect();
+    }
+  }
+
+  private checkOperation(operation: HostOperation): void {
+    if (operation.canceled) {
       throw new RpcError('disconnected', 'Host operation was canceled');
     }
   }
@@ -354,18 +491,50 @@ export class OrcaClientService {
     return host;
   }
 
-  private async removeCredentials(slot: string, relay: boolean): Promise<void> {
+  private async removeCredentials(slot: string): Promise<void> {
     await this.credentials.remove(slot);
-    if (relay) {
-      await this.credentials.removeRelay(slot);
-    }
+    await this.credentials.removeRelay(slot);
   }
 
-  private async connectStored(stored: StoredHost, lifecycle: number): Promise<RuntimeRpc> {
-    this.checkLifecycle(lifecycle);
+  private ensureConnection(stored: StoredHost): Promise<RuntimeRpc> {
+    const hostId = stored.profile.hostId;
+    const existing = this.connections.get(hostId);
+    if (existing?.ready) {
+      return existing.ready;
+    }
+    const session = existing?.session;
+    if (existing?.rpc && (session?.state === ConnectionState.Connected ||
+      session?.state === ConnectionState.Reconnecting)) {
+      if (session.state === ConnectionState.Reconnecting) {
+        session.onForeground();
+      }
+      return Promise.resolve(existing.rpc);
+    }
+    this.release(hostId);
+    const settling = this.retiring.get(hostId);
+    const entry: HostConnection = { state: ConnectionState.Connecting };
+    this.connections.set(hostId, entry);
+    entry.ready = this.connectStored(hostId, entry, settling).catch((error: Error) => {
+      if (this.connections.get(hostId) === entry && !entry.session) {
+        entry.state = ConnectionState.Failed;
+        entry.lastError = error;
+        this.publish();
+      }
+      throw error;
+    }).finally(() => {
+      entry.ready = undefined;
+    });
+    this.publish();
+    return entry.ready;
+  }
+
+  private async connectStored(hostId: string, entry: HostConnection, settling?: Promise<void>): Promise<RuntimeRpc> {
+    await settling;
+    this.checkConnection(hostId, entry);
+    const stored = this.findHost(hostId);
     const host = stored.profile;
     const token = await this.credentials.get(stored.credentialSlot);
-    this.checkLifecycle(lifecycle);
+    this.checkConnection(hostId, entry);
     if (!token) {
       throw new Error('Saved pairing credential is unavailable');
     }
@@ -374,11 +543,17 @@ export class OrcaClientService {
       relay: this.createRelay(host.hostId, stored.credentialSlot, host.relay), preference: host.transportPreference
     };
     const session = new HostSession(target, this.makeTransport, this.hosts, this.random);
-    const rpc = new RuntimeRpc(session, this.random);
-    this.activate(session, rpc, host);
-    await session.start(true);
-    this.checkLifecycle(lifecycle);
+    const started = session.start(true);
+    const rpc = this.attach(hostId, entry, session);
+    await started;
+    this.checkConnection(hostId, entry);
     return rpc;
+  }
+
+  private checkConnection(hostId: string, entry: HostConnection): void {
+    if (this.connections.get(hostId) !== entry) {
+      throw new RpcError('disconnected', 'Host connection was canceled');
+    }
   }
 
   private createRelay(hostId: string, slot: string, route?: RelayRoute): RelaySession | undefined {
@@ -394,36 +569,47 @@ export class OrcaClientService {
         } catch {
           throw new LocalStorageError('Could not save the Relay route');
         }
+        this.publish();
       }
     });
   }
 
-  private releaseActive(): void {
-    this.unobserve?.();
-    this.unobserve = undefined;
-    const session = this.session;
-    this.session = undefined;
-    this.runtime = undefined;
-    this.selectedHost = undefined;
-    if (session) {
-      session.disconnect();
-      const previous = this.retiring;
-      this.retiring = previous.then(() => session.settled());
+  private release(hostId: string): void {
+    const entry = this.connections.get(hostId);
+    if (!entry) {
+      return;
     }
+    this.connections.delete(hostId);
+    entry.stopObserving?.();
+    entry.session?.disconnect();
+    const settled = entry.session?.settled();
+    const previous = this.retiring.get(hostId);
+    const retiring = Promise.all([previous, settled, entry.ready?.catch(() => {})]).then(() => {});
+    this.retiring.set(hostId, retiring);
+    retiring.then(() => {
+      if (this.retiring.get(hostId) === retiring) {
+        this.retiring.delete(hostId);
+      }
+    });
   }
 
-  private activate(session: HostSession, rpc: RuntimeRpc, host: HostProfile): void {
-    this.releaseActive();
-    this.session = session;
-    this.runtime = rpc;
-    this.selectedHost = host;
-    this.unobserve = session.observe((state, error) => this.publish(state, error));
+  private attach(hostId: string, entry: HostConnection, session: HostSession): RuntimeRpc {
+    const rpc = new RuntimeRpc(session, this.random);
+    entry.session = session;
+    entry.rpc = rpc;
+    const stop = session.observe(() => this.publish());
+    if (this.connections.get(hostId) === entry) {
+      entry.stopObserving = stop;
+    } else {
+      stop();
+    }
+    return rpc;
   }
 
-  private publish(state: ConnectionState, error?: Error): void {
+  private publish(): void {
     this.listeners.forEach((listener) => {
       try {
-        listener(state, error);
+        listener();
       } catch {
         // Independent consumers still receive updates.
       }

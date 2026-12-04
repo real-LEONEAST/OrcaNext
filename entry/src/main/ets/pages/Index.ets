@@ -70,6 +70,7 @@ struct Index {
   }
 
   private openHost(host: HostProfile): void {
+    this.client!.selectHost(host.hostId);
     this.worktree = undefined;
     this.repoId = '';
     this.showingBots = false;
@@ -93,23 +94,27 @@ struct Index {
   build() {
     Column() {
       if (this.clientReady && this.client) {
-        if (this.host && this.worktree) {
-          SessionDetailPage({
-            service: this.client, hostId: this.host.hostId, worktree: this.worktree,
-            onBack: () => this.worktree = undefined
-          })
-        } else if (this.host && this.showingBots) {
-          BotConversationsPage({
-            service: this.client, hostId: this.host.hostId, openChat: this.$botChat,
-            onBack: () => this.showingBots = false
-          })
-        } else if (this.host) {
-          WorkspaceListPage({
-            service: this.client, hostId: this.host.hostId, hostName: this.host.name, repoId: this.$repoId,
-            onBack: () => this.host = undefined,
-            onBots: () => this.showingBots = true,
-            onOpen: (worktree: Worktree) => this.worktree = worktree
-          })
+        if (this.host) {
+          ForEach([this.host], (host: HostProfile) => {
+            if (this.worktree) {
+              SessionDetailPage({
+                service: this.client, hostId: host.hostId, worktree: this.worktree,
+                onBack: () => this.worktree = undefined
+              })
+            } else if (this.showingBots) {
+              BotConversationsPage({
+                service: this.client, hostId: host.hostId, openChat: this.$botChat,
+                onBack: () => this.showingBots = false
+              })
+            } else {
+              WorkspaceListPage({
+                service: this.client, hostId: host.hostId, hostName: host.name, repoId: this.$repoId,
+                onBack: () => this.host = undefined,
+                onBots: () => this.showingBots = true,
+                onOpen: (worktree: Worktree) => this.worktree = worktree
+              })
+            }
+          }, (host: HostProfile) => host.hostId)
         } else {
           HomePage({
             service: this.client,

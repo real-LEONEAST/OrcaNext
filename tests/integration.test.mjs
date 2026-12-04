@@ -41,7 +41,8 @@ function stores() {
     credentials: {
       async get(slot) { return secrets.get(slot); },
       async put(slot, value) { secrets.set(slot, value); },
-      async remove(slot) { secrets.delete(slot); }
+      async remove(slot) { secrets.delete(slot); },
+      async removeRelay() {}
     },
     secrets, pins
   };
@@ -111,12 +112,13 @@ async function mock(t, options = {}) {
         assert.equal(typeof request.id, 'string');
         requests.push(request);
         const params = request.params;
-        const ok = (result, streaming) => send({ id: request.id, ok: true, result, streaming, _meta: { runtimeId: 'mock' } });
+        const runtimeId = options.runtimeId ?? 'mock';
+        const ok = (result, streaming) => send({ id: request.id, ok: true, result, streaming, _meta: { runtimeId } });
         const fail = code => send({ id: request.id, ok: false, error: { code, message: 'Fixture refusal' } });
         switch (request.method) {
           case 'status.get':
-            ok(params.probe ? { runtimeId: 'mock', graphStatus: {} } : {
-              runtimeId: 'mock', machineName: 'Mock desktop', capabilities: ['pairing.ticket-exchange.v1']
+            ok(params.probe ? { runtimeId, graphStatus: {} } : {
+              runtimeId, machineName: 'Mock desktop', capabilities: ['pairing.ticket-exchange.v1']
             });
             return;
           case 'pairing.exchangeTicket':
@@ -130,7 +132,7 @@ async function mock(t, options = {}) {
           case 'repo.list':
             send({ _keepalive: true });
             if (channel.sealBinary) socket.send(channel.sealBinary([0, 255, 42]));
-            return ok({ repos: [{ id: 'fixture-repo', path: '/fixture/repo', displayName: 'Mock repo' }] });
+            return ok({ repos: [{ id: options.repoId ?? 'fixture-repo', path: '/fixture/repo', displayName: 'Mock repo' }] });
           case 'worktree.list':
             assert.ok(params.repo === undefined || params.repo === 'id:fixture-repo');
             if (options.failWorktrees) return fail('fixture_unavailable');
@@ -517,6 +519,106 @@ test('foreground probes the active host and removal disconnects it and erases bo
   assert.equal(restored.version(host.publicKeyB64), 2);
   await client.removeHost(host.hostId);
   dispose();
+});
+
+test('pairing and connecting two desktops keeps both online with independent RPCs', async t => {
+  const [desktopA, desktopB] = await Promise.all([
+    mock(t, { runtimeId: 'host-a', repoId: 'repo-a' }), mock(t, { runtimeId: 'host-b', repoId: 'repo-b' })
+  ]);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnectAll());
+  const a = await client.pair(desktopA.url);
+  const pairedRpcA = client.rpc;
+  const b = await client.pair(desktopB.url);
+  assert.equal(client.activeHostId, b.hostId);
+  assert.equal(client.rpcFor(a.hostId), pairedRpcA);
+  assert.equal(client.getHostSnapshot(a.hostId).state, 'connected');
+  assert.deepEqual(desktopA.versions, [2]);
+  client.disconnectAll();
+
+  const states = [];
+  const stop = client.observeHosts(() => states.push(client.listHostSnapshots().map(host => host.state)));
+  t.after(stop);
+  const [rpcA, rpcB, repeatedB] = await Promise.all([
+    client.connect(a.hostId), client.connect(b.hostId), client.connect(b.hostId)
+  ]);
+  assert.ok(states.some(([first, second]) => first === 'connecting' && second === 'connecting'));
+  assert.deepEqual(states.at(-1), ['connected', 'connected']);
+  assert.equal(rpcB, repeatedB);
+  assert.deepEqual(desktopB.versions, [2, 2]);
+
+  client.selectHost(a.hostId);
+  assert.equal(client.rpc, rpcA);
+  assert.equal(await client.connect(b.hostId), rpcB);
+  assert.deepEqual(desktopA.versions, [2, 2]);
+  assert.deepEqual(desktopB.versions, [2, 2]);
+  assert.equal(client.activeHostId, b.hostId);
+  const [statusA, statusB, reposA, reposB] = await Promise.all([
+    rpcA.status(), rpcB.status(), rpcA.listRepos(), rpcB.listRepos()
+  ]);
+  assert.deepEqual([statusA.runtimeId, statusB.runtimeId, reposA.repos[0].id, reposB.repos[0].id],
+    ['host-a', 'host-b', 'repo-a', 'repo-b']);
+
+  client.onForeground();
+  const probed = desktop => desktop.requests.some(request => request.method === 'status.get' && request.params.probe);
+  await until(() => probed(desktopA) && probed(desktopB));
+});
+
+test('background connection attempts isolate a failed host and keep selection unchanged', async t => {
+  const optionsB = {};
+  const [desktopA, desktopB] = await Promise.all([mock(t), mock(t, optionsB)]);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnectAll());
+  const a = await client.pair(desktopA.url);
+  const b = await client.pair(desktopB.url);
+  client.disconnectAll();
+  client.selectHost(a.hostId);
+  optionsB.authError = 'unauthorized';
+
+  await client.connectSavedHosts();
+  assert.equal(client.activeHostId, a.hostId);
+  assert.equal(client.getHostSnapshot(a.hostId).state, 'connected');
+  assert.equal(client.getHostSnapshot(a.hostId).lastError, undefined);
+  assert.equal(client.getHostSnapshot(b.hostId).state, 'failed');
+  assert.equal(client.getHostSnapshot(b.hostId).lastError.kind, 'auth');
+  assert.equal((await client.rpc.status()).runtimeId, 'mock');
+});
+
+test('disconnecting a pending host prevents a late credential read from reopening it', async t => {
+  const [desktopA, desktopB] = await Promise.all([mock(t), mock(t)]);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnectAll());
+  const a = await client.pair(desktopA.url);
+  const b = await client.pair(desktopB.url);
+  client.disconnectHost(b.hostId);
+  const { credentialSlot } = store.profiles.list().find(host => host.profile.hostId === b.hostId);
+  const read = store.credentials.get;
+  const reading = Promise.withResolvers();
+  const unblock = Promise.withResolvers();
+  store.credentials.get = async slot => {
+    if (slot === credentialSlot) {
+      reading.resolve();
+      await unblock.promise;
+    }
+    return read(slot);
+  };
+  const pending = client.connect(b.hostId);
+  await reading.promise;
+  client.disconnectHost(b.hostId);
+  assert.equal(client.getHostSnapshot(b.hostId).state, 'idle');
+  assert.equal((await client.rpcFor(a.hostId).status()).runtimeId, 'mock');
+  unblock.resolve();
+  await assert.rejects(pending, { code: 'disconnected' });
+  assert.deepEqual(desktopB.versions, [2]);
+  assert.equal(client.getHostSnapshot(b.hostId).state, 'idle');
+  await client.connect(b.hostId);
+  assert.equal(client.getHostSnapshot(b.hostId).state, 'connected');
 });
 
 test('removing an inactive host leaves the active session usable and a failed removal can be retried', async t => {
