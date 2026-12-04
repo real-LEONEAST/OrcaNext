@@ -103,10 +103,14 @@ struct BotDetail {
     this.stopObserving?.();
   }
 
+  private readOnly(): boolean {
+    return this.route!.chat.closed === true || !this.route!.chat.liveSessionId;
+  }
+
   build() {
     Column() {
       DetailHeader({ title: conversationTitle(this.route!.chat), state: this.state, status: 'Bot 对话',
-        showBack: this.showBack, onBack: this.onBack, readOnly: true })
+        showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly() })
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: '等待电脑连接', action: '重连',
           onAction: () => this.service!.connect(this.route!.hostId).catch(() => {}) })
@@ -114,7 +118,7 @@ struct BotDetail {
       ChatPane({ service: this.service, hostId: this.route!.hostId,
         sessionId: this.route!.chat.liveSessionId ?? this.route!.chat.id, agent: this.route!.chat.agent ?? '',
         onReplace: this.onReplace,
-        draft: this.draft, readOnly: this.route!.chat.closed === true || !this.route!.chat.liveSessionId,
+        draft: this.draft, readOnly: this.readOnly(),
         disclosures: this.disclosures, online: this.state === ConnectionState.Connected, connectionEpoch: this.epoch }).layoutWeight(1)
     }.width('100%').height('100%')
   }

@@ -358,7 +358,7 @@ export struct BotItemsPage {
   build() {
     Column() {
       DetailHeader({ title: this.uid ? '任务详情' : '任务项', state: this.state, status: this.bot?.name ?? '',
-        onBack: () => this.uid && !this.pending ? this.select('') : this.onBack(), readOnly: true })
+        onBack: () => this.uid && !this.pending ? this.select('') : this.onBack(), readOnly: !this.online() })
       if (!this.online()) {
         Notice({ title: '等待连接电脑' })
       }
