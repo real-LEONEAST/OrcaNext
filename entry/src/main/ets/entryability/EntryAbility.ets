@@ -1,4 +1,5 @@
 import { Configuration, UIAbility, Want } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -38,11 +39,13 @@ export default class EntryAbility extends UIAbility {
     this.ui.setOrCreate('orcaThemeStore', this.theme);
     const mainWindow = windowStage.getMainWindowSync();
     const generation = ++this.stageGeneration;
-    this.theme.bindWindow(mainWindow);
     this.theme.open().catch(() => {
       hilog.warn(0x0000, 'OrcaNext', 'Unable to restore theme preference');
     });
-    mainWindow.setWindowLayoutFullScreen(true).then(() => true).catch(() => false).then(immersive => {
+    // Leave 2-in-1 devices in their native freeform window mode.
+    const layout = deviceInfo.deviceType === '2in1' ? Promise.resolve(false) :
+      mainWindow.setWindowLayoutFullScreen(true).then(() => true).catch(() => false);
+    layout.then(immersive => {
       if (generation !== this.stageGeneration) {
         return;
       }
@@ -55,8 +58,9 @@ export default class EntryAbility extends UIAbility {
           return;
         }
         this.safeArea = new WindowSafeArea(mainWindow, this.ui);
+        this.ui.setOrCreate('orcaWindowSafeArea', this.safeArea);
         this.safeArea.start(immersive);
-        this.theme?.syncBars();
+        this.theme?.bindWindow(mainWindow);
       });
     });
   }
@@ -71,6 +75,7 @@ export default class EntryAbility extends UIAbility {
     this.safeArea?.stop();
     this.safeArea = undefined;
     this.theme?.bindWindow();
+    this.ui.delete('orcaWindowSafeArea');
     this.ui.delete('orcaWindow');
   }
 

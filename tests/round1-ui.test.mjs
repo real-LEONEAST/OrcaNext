@@ -4,7 +4,7 @@ import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { KeyedDataSource } from '../entry/src/main/ets/ui/models/KeyedDataSource.ets';
 import { PageRead } from '../entry/src/main/ets/ui/models/PageRead.ets';
 import { recentWorktrees } from '../entry/src/main/ets/ui/models/RecentWorktrees.ets';
-import { safeWindow } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
+import { desktopTitleLayout, drawableInsets, fitsDesktopTitle, safeWindow } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 
 function deferred() {
   const { promise, resolve, reject } = Promise.withResolvers();
@@ -87,16 +87,36 @@ test('safe area combines edges and restores the bottom inset after a covering ke
   const cutout = { top: 37, bottom: 0, left: 10, right: 3 };
   const navigation = { top: 0, bottom: 32, left: 0, right: 0 };
   const empty = { left: 0, top: 0, width: 0, height: 0 };
-  const base = safeWindow(1060, 800, system, cutout, navigation, empty, 50);
+  const base = safeWindow(1060, 800, system, cutout, navigation, empty);
   assert.deepEqual(base, {
-    top: 50, bottom: 32, left: 10, right: 3, width: 1047, height: 718, bottomSafeArea: 32, keyboardVisible: false
+    top: 37, bottom: 32, left: 10, right: 3, width: 1047, height: 731, bottomSafeArea: 32, keyboardVisible: false
   });
   const keyboard = { left: 0, top: 500, width: 1060, height: 300 };
-  assert.equal(safeWindow(1060, 800, system, cutout, navigation, keyboard, 50).bottomSafeArea, 0);
-  assert.equal(safeWindow(1060, 800, system, cutout, navigation, { ...keyboard, height: 200 }, 50).bottomSafeArea, 32);
-  assert.equal(safeWindow(1060, 800, system, cutout, navigation, empty, 50).bottomSafeArea, 32);
+  assert.equal(safeWindow(1060, 800, system, cutout, navigation, keyboard).bottomSafeArea, 0);
+  assert.equal(safeWindow(1060, 800, system, cutout, navigation, { ...keyboard, height: 200 }).bottomSafeArea, 32);
+  assert.equal(safeWindow(1060, 800, system, cutout, navigation, empty).bottomSafeArea, 32);
   const fold = { left: 480, top: 0, width: 24, height: 800 };
-  assert.equal(safeWindow(1060, 800, system, cutout, navigation, empty, 0, fold).left, 504);
+  assert.equal(safeWindow(1060, 800, system, cutout, navigation, empty, fold).left, 504);
+});
+
+test('native window decorations already outside the drawable area add no page padding', () => {
+  const drawable = { left: 2, top: 40, width: 896, height: 660 };
+  const empty = { left: 0, top: 0, width: 0, height: 0 };
+  const top = { left: 0, top: 0, width: 900, height: 40 };
+  const area = { top, left: empty, bottom: empty, right: empty };
+  assert.deepEqual(drawableInsets(drawable, area), { top: 0, bottom: 0, left: 0, right: 0 });
+  assert.equal(drawableInsets(drawable, { ...area, top: { ...top, height: 52 } }).top, 12);
+});
+
+test('desktop title reserves the native buttons only in its own row and falls back in narrow windows', () => {
+  const buttons = { right: 12, top: 4, width: 120, height: 36 };
+  const drawable = { left: 2, top: 2, width: 896, height: 698 };
+  const insets = { top: 3, bottom: 0, left: 0, right: 6 };
+  assert.deepEqual(desktopTitleLayout(900, drawable, insets, buttons), { height: 35, rightInset: 124 });
+  assert.equal(desktopTitleLayout(900, { ...drawable, top: 40 }, insets, buttons), undefined);
+  assert.equal(fitsDesktopTitle(720, buttons), true);
+  assert.equal(fitsDesktopTitle(719, buttons), false);
+  assert.equal(fitsDesktopTitle(900, { ...buttons, width: 0 }), false);
 });
 
 test('lazy list keeps row identity across inserts, removals, moves and content revisions', () => {

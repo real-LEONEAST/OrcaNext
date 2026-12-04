@@ -15,6 +15,7 @@ import { SettingsPage } from '../ui/SettingsPage';
 import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
 import { ThemeStore } from '../ui/theme/ThemeStore';
 import { WindowMetrics, widthClass } from '../ui/theme/WindowLayout';
+import { WindowSafeArea } from '../ui/theme/WindowSafeArea';
 
 @Component
 struct DetailPlaceholder {
@@ -174,6 +175,10 @@ struct Index {
     const minList = this.expanded() ? 256 : 248;
     const limit = Math.min(maxList, this.metrics.width - railWidth - minDetail - 0.5);
     return Math.max(minList, Math.min(limit, preferred ?? (this.expanded() ? 320 : 280)));
+  }
+
+  private windowSafeArea(): WindowSafeArea | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<WindowSafeArea>('orcaWindowSafeArea');
   }
 
   private clientAvailable(): void {
@@ -474,53 +479,80 @@ struct Index {
     .onShown(() => this.pageReturned())
   }
 
+  @Builder
+  desktopTitle() {
+    Row() {
+      Row() {
+        Image($r('app.media.app_icon')).width(20).height(20).objectFit(ImageFit.Contain).accessibilityLevel('no')
+        Text($r('app.string.app_name')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).margin({ left: 8 })
+      }.height('100%').layoutWeight(1).padding({ left: 16, right: 12 })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) {
+          this.windowSafeArea()?.startTitleMove();
+        }
+      })
+      Blank().width(this.metrics.desktopTitle?.rightInset ?? 0).hitTestBehavior(HitTestMode.None)
+    }.width('100%').height(this.metrics.desktopTitle?.height ?? 0).hitTestBehavior(HitTestMode.Transparent)
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+  }
+
+  @Builder
+  pageBody() {
+    Row() {
+      if (this.clientReady && this.client) {
+        if (this.expanded()) {
+          Column({ space: 4 }) {
+            ActionIcon({ glyph: $r('sys.symbol.line_3_horizontal'), label: this.railExpanded ? '收起导航' : '展开导航',
+              action: () => this.railExpanded = !this.railExpanded })
+            this.sideNavButton('首页', 'feed', $r('sys.symbol.house'))
+            this.sideNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
+            this.sideNavButton('Bot', 'bot', $r('sys.symbol.message'))
+            Blank()
+            this.sideNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
+          }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)
+            .backgroundColor($r('app.color.orca_sidebar'))
+            .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })
+        }
+        if (!this.compact()) {
+          this.wideList()
+          this.listDivider()
+        }
+        Navigation(this.paths) {
+          this.nativeRoot()
+        }
+        .hideTitleBar(true).mode(NavigationMode.Stack)
+        .navDestination(this.destination).height('100%').layoutWeight(1)
+        .onNavBarStateChange(visible => {
+          if (visible) {
+            this.pageReturned();
+          }
+        })
+      } else {
+        Notice({ title: this.clientFailed ? '无法读取电脑列表' : '正在读取电脑列表…',
+          detail: this.clientFailed ? '请退出并重新打开应用。' : '' })
+      }
+    }.width('100%').layoutWeight(1)
+    .bindSheet($$this.diagnosticsOpen, this.diagnosticsContent(), {
+      height: SheetSize.LARGE, showClose: true, backgroundColor: $r('app.color.orca_grouped')
+    })
+  }
+
   build() {
     Stack() {
       Column().width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
         .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM,
           SafeAreaEdge.START, SafeAreaEdge.END])
-      Row() {
-        if (this.clientReady && this.client) {
-          if (this.expanded()) {
-            Column({ space: 4 }) {
-              ActionIcon({ glyph: $r('sys.symbol.line_3_horizontal'), label: this.railExpanded ? '收起导航' : '展开导航',
-                action: () => this.railExpanded = !this.railExpanded })
-              this.sideNavButton('首页', 'feed', $r('sys.symbol.house'))
-              this.sideNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
-              this.sideNavButton('Bot', 'bot', $r('sys.symbol.message'))
-              Blank()
-              this.sideNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
-            }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)
-              .backgroundColor($r('app.color.orca_sidebar'))
-              .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })
-          }
-          if (!this.compact()) {
-            this.wideList()
-            this.listDivider()
-          }
-          Navigation(this.paths) {
-            this.nativeRoot()
-          }
-          .hideTitleBar(true).mode(NavigationMode.Stack)
-          .navDestination(this.destination).height('100%').layoutWeight(1)
-          .onNavBarStateChange(visible => {
-            if (visible) {
-              this.pageReturned();
-            }
-          })
-        } else {
-          Notice({ title: this.clientFailed ? '无法读取电脑列表' : '正在读取电脑列表…',
-            detail: this.clientFailed ? '请退出并重新打开应用。' : '' })
+      Column() {
+        if (this.metrics.desktopTitle) {
+          this.desktopTitle()
         }
-      }
-      .width('100%').height('100%')
-      .padding({ top: this.metrics.top, bottom: this.metrics.bottomSafeArea,
+        this.pageBody()
+      }.width('100%').height('100%').padding({ top: this.metrics.top, bottom: this.metrics.bottomSafeArea,
         left: this.metrics.left, right: this.metrics.right })
-      .bindSheet($$this.diagnosticsOpen, this.diagnosticsContent(), {
-        height: SheetSize.LARGE, showClose: true, backgroundColor: $r('app.color.orca_grouped')
-      })
     }
     .width('100%').height('100%')
+    .onSizeChange(() => this.windowSafeArea()?.contentResized())
     .bindSheet($$this.sheetOpen, this.pairingContent(), {
       height: SheetSize.LARGE, showClose: true, backgroundColor: $r('app.color.orca_grouped'),
       onWillDismiss: (action: DismissSheetAction) => {

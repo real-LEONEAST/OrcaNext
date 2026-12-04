@@ -12,25 +12,85 @@ export interface AreaRect {
   height: number;
 }
 
+export interface AvoidRects {
+  top: AreaRect;
+  bottom: AreaRect;
+  left: AreaRect;
+  right: AreaRect;
+}
+
+export interface TitleButtonArea {
+  right: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface DesktopTitleLayout {
+  height: number;
+  rightInset: number;
+}
+
 export interface WindowMetrics extends EdgeInsets {
   width: number;
   height: number;
   bottomSafeArea: number;
   keyboardVisible: boolean;
+  desktopTitle?: DesktopTitleLayout;
 }
 
 export type WidthClass = 'compact' | 'medium' | 'expanded';
 
+const wideWindowMinWidth = 720;
+const titleMinWidth = 160;
+const titleMinHeight = 24;
+
 export function widthClass(width: number, height: number): WidthClass {
-  if (width < 720 || Math.min(width, height) < 480) {
+  if (width < wideWindowMinWidth || Math.min(width, height) < 480) {
     return 'compact';
   }
   return width < 1040 ? 'medium' : 'expanded';
 }
 
+function intersects(a: AreaRect, b: AreaRect): boolean {
+  return a.width > 0 && a.height > 0 && a.left < b.left + b.width && a.left + a.width > b.left &&
+    a.top < b.top + b.height && a.top + a.height > b.top;
+}
+
+// Both the avoid rectangles and the drawable area are relative to the window origin.
+export function drawableInsets(drawable: AreaRect, area: AvoidRects): EdgeInsets {
+  const right = drawable.left + drawable.width;
+  const bottom = drawable.top + drawable.height;
+  return {
+    top: intersects(area.top, drawable) ? Math.min(drawable.height, area.top.top + area.top.height - drawable.top) : 0,
+    bottom: intersects(area.bottom, drawable) ? Math.min(drawable.height, bottom - area.bottom.top) : 0,
+    left: intersects(area.left, drawable) ? Math.min(drawable.width, area.left.left + area.left.width - drawable.left) : 0,
+    right: intersects(area.right, drawable) ? Math.min(drawable.width, right - area.right.left) : 0
+  };
+}
+
+export function fitsDesktopTitle(windowWidth: number, buttons: TitleButtonArea): boolean {
+  return windowWidth >= wideWindowMinWidth && buttons.right >= 0 && buttons.top >= 0 &&
+    buttons.width > 0 && buttons.height >= titleMinHeight && windowWidth - buttons.right - buttons.width >= titleMinWidth;
+}
+
+export function desktopTitleLayout(windowWidth: number, drawable: AreaRect, insets: EdgeInsets,
+  buttons: TitleButtonArea): DesktopTitleLayout | undefined {
+  // TitleButtonRect is already in vp and measures its right offset from the window's right edge.
+  const buttonsLeft = windowWidth - buttons.right - buttons.width;
+  const contentLeft = drawable.left + insets.left;
+  const contentRight = drawable.left + drawable.width - insets.right;
+  const height = Math.ceil(buttons.top + buttons.height - drawable.top - insets.top);
+  if (Math.min(buttonsLeft, contentRight) - contentLeft < titleMinWidth ||
+    height < titleMinHeight || height > drawable.height - insets.top - insets.bottom) {
+    return undefined;
+  }
+  return { height, rightInset: Math.max(0, Math.ceil(contentRight - buttonsLeft)) };
+}
+
 export function safeWindow(width: number, height: number, system: EdgeInsets, cutout: EdgeInsets,
-  navigation: EdgeInsets, keyboard: AreaRect, titleBottom: number, crease?: AreaRect): WindowMetrics {
-  let top = Math.max(system.top, cutout.top, titleBottom);
+  navigation: EdgeInsets, keyboard: AreaRect, crease?: AreaRect): WindowMetrics {
+  let top = Math.max(system.top, cutout.top);
   let bottom = Math.max(system.bottom, navigation.bottom);
   let left = Math.max(system.left, cutout.left, navigation.left);
   let right = Math.max(system.right, cutout.right, navigation.right);

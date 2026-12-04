@@ -1,6 +1,7 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { window } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { parseThemeMode, ThemeMode } from './Theme';
 
 export class ThemeStore {
@@ -49,9 +50,20 @@ export class ThemeStore {
     const revision = ++this.barRevision;
     const mainWindow = this.window;
     const foreground = this.actualDark ? '#F5F6F8' : '#0D0D0D';
+    const colorMode = this.actualDark ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
+      ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
     this.barWrites = this.barWrites.then(async () => {
       if (revision !== this.barRevision || !mainWindow) {
         return;
+      }
+      if (deviceInfo.deviceType === '2in1' && canIUse('SystemCapability.Window.SessionManager')) {
+        if (deviceInfo.sdkApiVersion >= 14) {
+          try {
+            mainWindow.setDecorButtonStyle({ colorMode });
+          } catch {
+            // The system chooses the button color on unsupported windows.
+          }
+        }
       }
       try {
         await mainWindow.setWindowSystemBarProperties({
