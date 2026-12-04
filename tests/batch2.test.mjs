@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
+import { agentHistoryRows, historyWorkspacePath } from '../entry/src/main/ets/ui/models/AgentHistoryRows.ets';
 import { commandInput, composerToken, usageMeters } from '../entry/src/main/ets/rpc/ChatCommands.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { TerminalStreamDecoder, terminalViewport } from '../entry/src/main/ets/rpc/TerminalStream.ets';
 import { workspacePath, workspaceReference } from '../entry/src/main/ets/rpc/WorkspaceRpc.ets';
 import { BotSearchCatalog } from '../entry/src/main/ets/ui/models/BotSearch.ets';
 import { activeSection, Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import {
+  hasAuthoritativeTabRead, isPublishedTabSnapshot, normalizeTabName, PHONE_SESSION_RENAME, publishedTab, reconcilePublishedTabs,
+  tabActionObserved, tabActionUnavailable, TERMINAL_CLOSE_TARGET
+} from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 import { workspaceDiff } from '../entry/src/main/ets/ui/models/WorkspaceDiff.ets';
 
 function canonical(value) {
@@ -204,4 +209,106 @@ test('resetting Bot search drops in-flight replies even when the next computer h
   assert.deepEqual(oldUpdates, []);
   assert.deepEqual(search.matches(newBots, 'old'), []);
   assert.deepEqual(search.matches(newBots, 'thread'), [{ bot: newBots[0] }, { bot: newBots[0], chat: newChat }]);
+});
+
+test('session management RPCs use the official selectors and require positive write receipts', async () => {
+  const calls = [];
+  let closeReply = { closed: true };
+  let nameReply = { name: '新名称', applied: true };
+  let workspaceId = 'tree-a';
+  const rpc = new RuntimeRpc({
+    async call(method, params, timeout) {
+      calls.push([method, JSON.parse(JSON.stringify(params)), timeout]);
+      switch (method) {
+        case 'agentSession.rename': return nameReply;
+        case 'terminal.rename': return { rename: { handle: params.terminal, tabId: 'parent', title: params.title } };
+        case 'session.tabs.close': return closeReply;
+        case 'aiVault.listSessions': return { sessions: [], issues: [] };
+        case 'agentSession.reveal': return { ok: true, sessionId: params.sessionId, workspaceId };
+        default: throw new Error('unexpected request');
+      }
+    }
+  }, {});
+  await rpc.renameAgentSession('chat-a', '新名称');
+  await rpc.renameTerminal('handle-a', null);
+  await rpc.closeSessionTab('id:tree-a', 'pane-a', 'handle-a');
+  await rpc.closeSessionTab('id:tree-a', 'tab-a');
+  await rpc.listAgentHistory('C:\\repo', true);
+  await rpc.revealAgentSession({ sessionId: 'chat-a', workspaceId: 'tree-a' });
+  assert.deepEqual(calls.map(call => call.slice(0, 2)), [
+    ['agentSession.rename', { sessionId: 'chat-a', name: '新名称' }],
+    ['terminal.rename', { terminal: 'handle-a', title: null }],
+    ['session.tabs.close', { worktree: 'id:tree-a', tabId: 'pane-a', reason: 'user', terminal: 'handle-a' }],
+    ['session.tabs.close', { worktree: 'id:tree-a', tabId: 'tab-a', reason: 'user' }],
+    ['aiVault.listSessions', { limit: 500, scopePaths: ['C:\\repo'], scopeOnly: true, force: true }],
+    ['agentSession.reveal', { sessionId: 'chat-a', navigation: 'caller' }]
+  ]);
+  assert.equal(calls[4][2], 150000);
+  nameReply = { name: '旧名称', applied: false };
+  await assert.rejects(rpc.renameAgentSession('chat-a', '新名称'), { code: 'protocol' });
+  closeReply = { closed: true, refused: true, refusalReason: 'stale-terminal' };
+  await assert.rejects(rpc.closeSessionTab('id:tree-a', 'pane-a', 'handle-a'),
+    { code: 'tab_close_refused', message: 'stale-terminal' });
+  closeReply = {};
+  await assert.rejects(rpc.closeSessionTab('id:tree-a', 'tab-a'), { code: 'protocol' });
+  workspaceId = 'tree-b';
+  await assert.rejects(rpc.revealAgentSession({ sessionId: 'chat-a', workspaceId: 'tree-a' }), { code: 'protocol' });
+});
+
+test('tab actions use published identity, refuse unsafe targets and verify the host readback', () => {
+  const chat = { id: 'tab-a', type: 'agent-session', sessionId: 'chat-a', title: '旧名称' };
+  const siblingChat = { ...chat, id: 'tab-b', sessionId: 'chat-b', title: '新名称' };
+  const terminal = { id: 'pane-a', type: 'terminal', parentTabId: 'parent', leafId: 'a', terminal: 'handle',
+    incarnationId: 'pty-a', title: '终端' };
+  const siblingPane = { ...terminal, id: 'pane-b', leafId: 'b', terminal: 'other', incarnationId: 'pty-b' };
+  assert.equal(normalizeTabName('  新\r\n名称\u202e\t👩‍💻\uD800 '), '新 名称 👩‍💻');
+  assert.equal(normalizeTabName(' \u200b\u200d '), '');
+  assert.ok(tabActionUnavailable('rename', chat, [chat], ['agent-session.structured.rename.v1']));
+  assert.equal(tabActionUnavailable('rename', chat, [chat], [PHONE_SESSION_RENAME]), '');
+  assert.ok(tabActionUnavailable('rename', terminal, [terminal, siblingPane], []));
+  assert.ok(tabActionUnavailable('close', terminal, [terminal, siblingPane], []));
+  assert.equal(tabActionUnavailable('close', terminal, [terminal, siblingPane], [TERMINAL_CLOSE_TARGET]), '');
+  assert.ok(tabActionUnavailable('close', { ...terminal, id: 'parent' }, [terminal], [TERMINAL_CLOSE_TARGET]));
+  assert.equal(tabActionUnavailable('close', terminal, [terminal], []), '');
+  assert.ok(tabActionUnavailable('close', { id: 'legacy-parent', type: 'terminal', terminal: 'legacy' }, [], []));
+  assert.ok(tabActionUnavailable('close', { ...chat, isPinned: true }, [], []));
+  assert.ok(tabActionUnavailable('close', { ...chat, type: 'markdown', isDirty: true }, [], []));
+  assert.equal(publishedTab([{ ...terminal, incarnationId: 'pty-replaced' }], terminal), undefined);
+  assert.equal(isPublishedTabSnapshot({ publicationEpoch: 'none:client-navigation', tabs: [] }), false);
+  assert.equal(isPublishedTabSnapshot({ publicationEpoch: 'host-epoch', tabs: [] }), true);
+  const partial = { publicationEpoch: 'host-epoch', agentSessionsUnverifiable: true, tabs: [siblingPane] };
+  assert.equal(hasAuthoritativeTabRead(partial, 'agent-session'), false);
+  assert.equal(hasAuthoritativeTabRead(partial, 'terminal'), true);
+  assert.deepEqual(reconcilePublishedTabs(partial, [chat, terminal, siblingPane]), [siblingPane, chat]);
+  assert.equal(tabActionObserved([chat, siblingChat], chat, 'rename', '新名称'), false);
+  assert.equal(tabActionObserved([{ ...chat, title: '新名称' }, siblingChat], chat, 'rename', '新名称'), true);
+  assert.equal(tabActionObserved([{ ...terminal, customTitle: '新名称' }], terminal, 'rename', '新名称'), true);
+  assert.equal(tabActionObserved([terminal, siblingPane], terminal, 'close', null), false);
+  assert.equal(tabActionObserved([siblingPane], terminal, 'close', null), true);
+});
+
+test('Agent history shows saved workspace transcripts and only opens a host-proven native chat', () => {
+  const base = { id: 'older', agent: 'codex', title: 'Saved conversation', cwd: 'c:/REPO/tree/subfolder',
+    messageCount: 2, updatedAt: '2026-09-18T11:00:00Z', previewMessages: [
+      { role: 'user', text: 'older prompt' }, { role: 'assistant', text: 'last reply' },
+      { role: 'tool', text: 'internal tool output' }
+    ] };
+  const native = { ...base, id: 'newer', updatedAt: '2026-09-18T12:00:00Z', previewMessages: [],
+    cwd: null, cwdAliases: ['C:\\repo\\tree'], structuredSession: { sessionId: 'native', workspaceId: 'tree-a' } };
+  const other = { ...base, id: 'other', cwd: 'C:\\repo\\tree-other' };
+  const empty = { ...base, id: 'empty', previewMessages: [], messageCount: 0 };
+  const moved = { ...base, id: 'moved', structuredSession: { sessionId: 'moved', workspaceId: 'tree-b' } };
+  const rows = agentHistoryRows([base, other, empty, native, moved], 'C:\\Repo\\Tree', 'tree-a');
+  assert.deepEqual(rows.map(row => row.id), ['newer', 'older', 'moved']);
+  assert.equal(rows[0].chat.sessionId, 'native');
+  assert.equal(rows[1].preview, 'last reply');
+  assert.match(rows[1].searchText, /older prompt/);
+  assert.doesNotMatch(rows[1].searchText, /tool output/);
+  assert.equal(rows[2].chat, undefined);
+  const wsl = { ...base, cwd: '/home/dev/tree', filePath: '\\\\wsl$\\Ubuntu\\home\\dev\\log.jsonl' };
+  assert.equal(agentHistoryRows([wsl], '\\\\wsl.localhost\\Ubuntu\\home\\dev\\tree', 'tree-a').length, 1);
+  assert.equal(agentHistoryRows([wsl], '\\\\wsl.localhost\\Debian\\home\\dev\\tree', 'tree-a').length, 0);
+  assert.equal(agentHistoryRows([wsl], '/home/Dev/tree', 'tree-a').length, 0);
+  assert.equal(historyWorkspacePath({ id: 'folder:repo', path: 'C:\\repo' }), '');
+  assert.equal(historyWorkspacePath({ id: 'global-floating-terminal', path: '/tmp' }), '');
 });

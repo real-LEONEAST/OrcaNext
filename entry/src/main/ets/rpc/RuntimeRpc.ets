@@ -16,6 +16,7 @@ import {
 import { RpcError } from './RpcConnection';
 import { WorkspaceRpc, workspaceReference } from './WorkspaceRpc';
 import { TerminalClient, TerminalStreamDecoder, TerminalStreamEvent, TerminalViewport } from './TerminalStream';
+import { HistoryChat, HistoryScan } from './AgentHistory';
 import {
   ChatUsage, ConversationCommand, ConversationCommandFields, ConversationCommandReceipt,
   HostUsage, HostUsageParams, SlashCommand, SlashCommandReply
@@ -154,6 +155,9 @@ interface TabAgentStatus {
   interrupted?: boolean;
 }
 
+interface SessionPaneLayoutNode { type: string }
+interface SessionPaneLayout { root?: SessionPaneLayoutNode | null }
+
 export interface SessionTab {
   id: string;
   type: string;
@@ -162,6 +166,13 @@ export interface SessionTab {
   terminal?: string | null;
   parentTabId?: string;
   leafId?: string;
+  parentLayout?: SessionPaneLayout;
+  incarnationId?: string | null;
+  customTitle?: string | null;
+  isPinned?: boolean;
+  isDirty?: boolean;
+  isUntitled?: boolean;
+  agentDriving?: boolean;
   sessionId?: string;
   replacesSessionId?: string;
   unreadAt?: number;
@@ -179,6 +190,8 @@ export interface SessionTabs {
   activeTabId: string | null;
   activeTabType: string | null;
   tabs: SessionTab[];
+  agentSessionsUnverifiable?: boolean;
+  clientHostedPagesUnreconciled?: boolean;
 }
 
 export interface SessionTabsEvent {
@@ -189,6 +202,8 @@ export interface SessionTabsEvent {
   activeTabId?: string | null;
   activeTabType?: string | null;
   tabs?: SessionTab[];
+  agentSessionsUnverifiable?: boolean;
+  clientHostedPagesUnreconciled?: boolean;
 }
 
 export interface TerminalReadParams {
@@ -429,6 +444,20 @@ const CHAT_ATTACHMENT_CHUNK_BYTES = 384 * 1024;
 interface StatusParams { probe?: boolean }
 interface WorktreeListParams { repo?: string; limit?: number }
 interface WorktreeParams { worktree: string }
+interface CloseSessionTabParams extends WorktreeParams {
+  tabId: string;
+  reason: string;
+  terminal?: string;
+}
+interface CloseSessionTabResult { closed?: boolean; refused?: boolean; refusalReason?: string }
+interface RenameAgentSessionParams { sessionId: string; name: string }
+interface RenameAgentSessionResult { name: string | null; applied: boolean }
+interface HistoryScanParams { limit: number; scopePaths: string[]; scopeOnly: boolean; force: boolean }
+interface RevealAgentSessionParams { sessionId: string; navigation: string }
+interface RevealAgentSessionResult extends HistoryChat {
+  ok: boolean;
+  refusal?: MutationRefusal;
+}
 interface TabUnsubscribe { worktree: string; subscriptionId: string }
 interface TerminalParams { terminal: string }
 interface TerminalCreateParams extends WorktreeParams {
@@ -438,6 +467,8 @@ interface TerminalCreateParams extends WorktreeParams {
 }
 interface TerminalCreateResult { tab: SessionTab }
 interface TerminalRenameParams extends TerminalParams { title: string | null }
+interface TerminalRenameReceipt { handle: string; title: string | null }
+interface TerminalRenameResult { rename?: TerminalRenameReceipt }
 interface TerminalViewportParams extends TerminalParams { client: TerminalClient; viewport: TerminalViewport }
 interface TerminalDisplayModeParams extends TerminalViewportParams { mode: string }
 interface TerminalViewportResult { updated: boolean; applied: boolean }
@@ -569,6 +600,47 @@ export class RuntimeRpc {
     return await this.session.call('session.tabs.list', params, this.readTimeout, false) as SessionTabs;
   }
 
+  async renameAgentSession(sessionId: string, name: string): Promise<void> {
+    const params: RenameAgentSessionParams = { sessionId, name };
+    const result = await this.session.call('agentSession.rename', params, this.readTimeout,
+      false) as RenameAgentSessionResult;
+    if (result?.name !== name || typeof result.applied !== 'boolean') {
+      throw new RpcError('protocol', 'Agent session rename was not confirmed');
+    }
+  }
+
+  async closeSessionTab(worktree: string, tabId: string, terminal?: string): Promise<void> {
+    const params: CloseSessionTabParams = { worktree, tabId, reason: 'user', terminal };
+    const result = await this.session.call('session.tabs.close', params, this.readTimeout, false) as CloseSessionTabResult;
+    if (result?.refused === true) {
+      throw new RpcError('tab_close_refused', result.refusalReason ?? 'The host refused to close the tab');
+    }
+    if (result?.closed !== true || (result.refused !== undefined && result.refused !== false)) {
+      throw new RpcError('protocol', 'Tab close was not confirmed');
+    }
+  }
+
+  async listAgentHistory(path: string, force: boolean): Promise<HistoryScan> {
+    const params: HistoryScanParams = { limit: 500, scopePaths: [path], scopeOnly: true, force };
+    const result = await this.session.call('aiVault.listSessions', params, 150000, false) as HistoryScan;
+    if (!Array.isArray(result?.sessions) || !Array.isArray(result?.issues)) {
+      throw new RpcError('protocol', 'Invalid agent history listing');
+    }
+    return result;
+  }
+
+  async revealAgentSession(chat: HistoryChat): Promise<void> {
+    const params: RevealAgentSessionParams = { sessionId: chat.sessionId, navigation: 'caller' };
+    const result = await this.session.call('agentSession.reveal', params, this.readTimeout,
+      false) as RevealAgentSessionResult;
+    if (result?.ok === false) {
+      throw new RpcError(result.refusal?.code ?? 'agent_session_reveal_refused', 'Could not open the saved chat');
+    }
+    if (result?.ok !== true || result.sessionId !== chat.sessionId || result.workspaceId !== chat.workspaceId) {
+      throw new RpcError('protocol', 'Unexpected agent session reveal target');
+    }
+  }
+
   async agentCatalog(): Promise<AgentCatalog> {
     return await this.session.call('agentSession.agents', undefined, this.readTimeout, false) as AgentCatalog;
   }
@@ -688,12 +760,10 @@ export class RuntimeRpc {
 
   async renameTerminal(terminal: string, title: string | null): Promise<void> {
     const params: TerminalRenameParams = { terminal, title };
-    await this.session.call('terminal.rename', params);
-  }
-
-  async closeTerminal(terminal: string): Promise<void> {
-    const params: TerminalParams = { terminal };
-    await this.session.call('terminal.close', params);
+    const result = await this.session.call('terminal.rename', params, this.readTimeout, false) as TerminalRenameResult;
+    if (result?.rename?.handle !== terminal || result.rename.title !== title) {
+      throw new RpcError('protocol', 'Terminal rename was not confirmed');
+    }
   }
 
   async updateTerminalViewport(terminal: string, viewport: TerminalViewport): Promise<TerminalViewportResult> {

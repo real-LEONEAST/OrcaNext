@@ -1,16 +1,24 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentLaunchDraft, AgentLaunchSheet } from './AgentLaunchSheet';
-import { SessionTab, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
+import { AgentHistorySheet } from './AgentHistorySheet';
+import { AGENT_HISTORY, REVEAL_AGENT_SESSION } from '../rpc/AgentHistory';
+import { SessionTab, SessionTabs, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { TERMINAL_CREATE_REPLAY } from '../rpc/TerminalStream';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { ChatPane } from './ChatPane';
 import { Notice, actionFocus } from './Chrome';
 import { DetailHeader } from './DetailHeader';
-import { ChatDraft, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
+import { ChatDraft, detailKey, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
 import { sessionTabForPane } from './models/ChatActions';
+import { historyWorkspacePath } from './models/AgentHistoryRows';
 import { worktreeTitle } from './models/RecentWorktrees';
 import { connectionLabel, friendlyError, sendError } from './models/Presentation';
+import {
+  hasAuthoritativeTabRead, isPublishedTabSnapshot, missingSessionMethod, normalizeTabName, publishedTab,
+  reconcilePublishedTabs, SESSION_NAME_LIMIT, TabAction, tabActionKey, tabActionObserved, tabActionUnavailable,
+  TERMINAL_CLOSE_TARGET, TERMINAL_NAME_LIMIT
+} from './models/SessionManagement';
 import { TerminalPane } from './TerminalPane';
 import { WorkspaceTools } from './WorkspaceTools';
 import { workspacePath, workspaceReference } from '../rpc/WorkspaceRpc';
@@ -56,6 +64,10 @@ function tabAgent(tab: SessionTab): string {
   return tab.agent ?? tab.agentStatus?.agentType ?? tab.launchAgent ?? '';
 }
 
+function tabTitle(tab: SessionTab): string {
+  return tab.customTitle || tab.title || typeLabel(tab);
+}
+
 @Component
 export struct SessionDetailPage {
   @Require service?: OrcaClientService = undefined;
@@ -86,17 +98,27 @@ export struct SessionDetailPage {
   @State private connectionEpoch: number = 0;
   @State private slow: boolean = false;
   @State private terminalBusy: boolean = false;
-  @State private terminalEditOpen: boolean = false;
-  @State private closeTerminalOpen: boolean = false;
-  @State private terminalTitle: string = '';
   @State private terminalCreateId: string = '';
   @State private terminalProblem: string = '';
+  @State private capabilities?: string[] = undefined;
+  @State private capabilitiesFailed: boolean = false;
+  @State private tabsReady: boolean = false;
+  @State private unavailableWrites: string[] = [];
+  @State private tabAction: TabAction = 'rename';
+  @State private tabActionTarget?: SessionTab = undefined;
+  @State private tabActionEpoch: number = 0;
+  private tabActionScope: string = '';
+  @State private tabActionBusy: boolean = false;
+  @State private tabActionCheck: boolean = false;
+  @State private tabActionProblem: string = '';
+  @State private tabName: string = '';
   @State private commandMenuRequest: number = 0;
-  @State private toolsOpen: boolean = false;
+  @State private detailSheetOpen: boolean = false;
+  @State private detailSheet: string = 'workspace';
   @State private toolsMode: string = 'files';
   @State private requestedDiff: string = '';
-  private terminalTarget = '';
-  private terminalCreateReplay = false;
+  private submittedTabName: string | null = null;
+  private capabilityRequest = 0;
   private desiredTerminalTab = '';
   private visible = false;
   private startedEpoch = 0;
@@ -128,19 +150,40 @@ export struct SessionDetailPage {
         this.launchOpen = true;
       }
       if (this.startedEpoch !== this.connectionEpoch) {
-        const epoch = this.connectionEpoch;
-        this.service!.rpcFor(this.hostId).status().then(status => {
-          if (this.visible && this.connectionEpoch === epoch) {
-            this.terminalCreateReplay = status.capabilities?.includes(TERMINAL_CREATE_REPLAY) === true;
-          }
-        }).catch(() => {});
+        this.capabilities = undefined;
+        this.unavailableWrites = [];
+        this.readCapabilities();
         this.loadTabs();
       }
     } else {
       this.startedEpoch = 0;
       this.stopTabs();
+      this.tabsReady = false;
       this.loading = false;
     }
+  }
+
+  private async readCapabilities(): Promise<void> {
+    const request = ++this.capabilityRequest;
+    const hostId = this.hostId;
+    const epoch = this.connectionEpoch;
+    this.capabilitiesFailed = false;
+    try {
+      const status = await this.service!.rpcFor(hostId).status();
+      if (request === this.capabilityRequest && this.connectedTo(hostId, epoch)) {
+        this.capabilities = status.capabilities ?? [];
+      }
+    } catch (_) {
+      if (request === this.capabilityRequest && this.connectedTo(hostId, epoch)) {
+        this.capabilitiesFailed = true;
+      }
+    }
+  }
+
+  private connectedTo(hostId: string, epoch: number): boolean {
+    const host = this.service!.getHostSnapshot(hostId);
+    return this.visible && hostId === this.hostId && host?.state === ConnectionState.Connected &&
+      host.connectionEpoch === epoch;
   }
 
   aboutToDisappear(): void {
@@ -163,6 +206,7 @@ export struct SessionDetailPage {
 
   private refresh(): void {
     if (this.state === ConnectionState.Connected) {
+      this.readCapabilities();
       this.loadTabs();
     } else {
       this.service!.connect(this.hostId).catch(() => {});
@@ -176,6 +220,7 @@ export struct SessionDetailPage {
     const worktree = 'id:' + this.worktree!.id;
     this.epoch = '';
     this.version = -1;
+    this.tabsReady = false;
     this.loading = true;
     this.slowTimer = setTimeout(() => {
       if (generation === this.generation) {
@@ -193,7 +238,7 @@ export struct SessionDetailPage {
           }
           if (error || event?.type === 'end') {
             this.problem = error ? friendlyError(error, '无法同步会话标签，请重试。') : '会话标签更新已结束。';
-          } else if (event?.tabs) {
+          } else if (event && isPublishedTabSnapshot(event)) {
             received = true;
             this.applyTabs(event);
             this.stopSlowTimer();
@@ -205,12 +250,8 @@ export struct SessionDetailPage {
         this.problem = friendlyError(error as Error, '无法同步会话标签，请重试。');
       }
       const snapshot = await rpc.listTabs(worktree);
-      if (generation === this.generation && !received) {
-        const event: SessionTabsEvent = {
-          type: 'snapshot', publicationEpoch: snapshot.publicationEpoch, snapshotVersion: snapshot.snapshotVersion,
-          activeTabId: snapshot.activeTabId, tabs: snapshot.tabs
-        };
-        this.applyTabs(event);
+      if (generation === this.generation && !received && isPublishedTabSnapshot(snapshot)) {
+        this.applyTabSnapshot(snapshot);
       }
     } catch (error) {
       if (generation === this.generation && !received) {
@@ -224,6 +265,14 @@ export struct SessionDetailPage {
     }
   }
 
+  private applyTabSnapshot(snapshot: SessionTabs): void {
+    this.applyTabs({
+      type: 'snapshot', publicationEpoch: snapshot.publicationEpoch, snapshotVersion: snapshot.snapshotVersion,
+      activeTabId: snapshot.activeTabId, tabs: snapshot.tabs, agentSessionsUnverifiable: snapshot.agentSessionsUnverifiable,
+      clientHostedPagesUnreconciled: snapshot.clientHostedPagesUnreconciled
+    });
+  }
+
   private applyTabs(event: SessionTabsEvent): void {
     const epoch = event.publicationEpoch ?? '';
     const version = event.snapshotVersion ?? 0;
@@ -232,7 +281,8 @@ export struct SessionDetailPage {
     }
     this.epoch = epoch;
     this.version = version;
-    this.tabs = event.tabs ?? [];
+    this.tabs = reconcilePublishedTabs(event, this.tabs);
+    this.tabsReady = true;
     if (this.seekingPane) {
       const target = sessionTabForPane(this.tabs, this.seekingPane);
       this.missingTarget = !target;
@@ -298,7 +348,8 @@ export struct SessionDetailPage {
     }
     this.toolsMode = mode;
     this.requestedDiff = relative;
-    this.toolsOpen = true;
+    this.detailSheet = 'workspace';
+    this.detailSheetOpen = true;
   }
 
   private referenceFile(path: string): void {
@@ -309,18 +360,18 @@ export struct SessionDetailPage {
     }
     const text = this.activeDraft.text.trimEnd();
     this.activeDraft.text = text + (text ? '\n' : '') + workspaceReference(valid) + ' ';
-    this.toolsOpen = false;
+    this.detailSheetOpen = false;
   }
 
   private async createTerminal(): Promise<void> {
-    if (!this.canLaunch() || this.terminalBusy) {
+    if (!this.canLaunch() || this.terminalBusy || this.tabActionBusy) {
       return;
     }
     const rpc = this.service!.rpcFor(this.hostId);
     this.terminalBusy = true;
     this.terminalProblem = '';
     try {
-      if (this.terminalCreateReplay && !this.terminalCreateId) {
+      if (this.capabilities?.includes(TERMINAL_CREATE_REPLAY) && !this.terminalCreateId) {
         this.terminalCreateId = rpc.prepareTerminalCreateId();
       }
       const result = await rpc.createTerminal('id:' + this.worktree!.id, this.terminalCreateId || undefined);
@@ -349,41 +400,152 @@ export struct SessionDetailPage {
     }
   }
 
-  private editTerminal(close: boolean): void {
-    if (!this.selected?.terminal || !this.canLaunch() || this.terminalBusy) {
-      return;
+  private tabActionReason(action: TabAction, tab: SessionTab, tabs: SessionTab[]): string {
+    if (this.worktree?.isArchived) {
+      return '工作区已归档';
     }
-    this.terminalTarget = this.selected.terminal;
-    this.terminalTitle = this.selected.title;
-    this.terminalEditOpen = !close;
-    this.closeTerminalOpen = close;
+    if (this.unavailableWrites.includes(tabActionKey(action, tab))) {
+      return '需更新桌面 Orca';
+    }
+    if (action === 'rename' && tab.type === 'agent-session' && !this.capabilities && this.capabilitiesFailed) {
+      return '请刷新会话确认电脑能力';
+    }
+    return tabActionUnavailable(action, tab, tabs, this.capabilities);
   }
 
-  private async writeTerminal(close: boolean): Promise<void> {
-    const target = this.terminalTarget;
-    if (!this.canLaunch() || this.terminalBusy || !target || !this.tabs.some(tab => tab.terminal === target)) {
+  private tabScope(): string {
+    return detailKey(this.hostId, this.worktree?.id ?? '');
+  }
+
+  private beginTabAction(action: TabAction, tab: SessionTab, scope: string, epoch: number): void {
+    if (!this.canLaunch() || this.terminalBusy || this.tabActionBusy || !this.tabsReady ||
+      scope !== this.tabScope() || epoch !== this.connectionEpoch || tab.id !== this.selectedId) {
       return;
     }
-    this.terminalBusy = true;
-    this.terminalProblem = '';
-    this.terminalEditOpen = false;
-    this.closeTerminalOpen = false;
+    const current = publishedTab(this.tabs, tab);
+    if (!current || this.tabActionReason(action, current, this.tabs)) {
+      return;
+    }
+    this.tabAction = action;
+    this.tabActionTarget = current;
+    this.tabActionEpoch = epoch;
+    this.tabActionScope = scope;
+    this.tabActionCheck = false;
+    this.tabActionProblem = '';
+    this.tabName = current.customTitle ?? current.title;
+    this.detailSheet = 'tab';
+    this.detailSheetOpen = true;
+  }
+
+  private canSubmitTabAction(): boolean {
+    return this.canLaunch() && !this.terminalBusy && !this.tabActionBusy &&
+      this.tabActionScope === this.tabScope() && (this.tabActionCheck || this.tabActionEpoch === this.connectionEpoch);
+  }
+
+  private async submitTabAction(resetTerminalName: boolean = false): Promise<void> {
+    const target = this.tabActionTarget;
+    const action = this.tabAction;
+    if (!target || !this.canSubmitTabAction()) {
+      return;
+    }
+    const name = normalizeTabName(this.tabName);
+    const reset = resetTerminalName && target.type === 'terminal';
+    const limit = target.type === 'terminal' ? TERMINAL_NAME_LIMIT : SESSION_NAME_LIMIT;
+    if (!this.tabActionCheck && action === 'rename' && !reset && (!name || name.length > limit)) {
+      this.tabActionProblem = '请输入 1 到 ' + limit.toString() + ' 个字符的名称。';
+      return;
+    }
+    const hostId = this.hostId;
+    const worktreeId = this.worktree!.id;
+    const worktree = 'id:' + worktreeId;
+    const epoch = this.connectionEpoch;
+    const currentPage = (): boolean => this.visible && hostId === this.hostId && worktreeId === this.worktree?.id;
+    this.tabActionBusy = true;
+    this.tabActionProblem = '';
+    let writing = false;
     try {
-      const rpc = this.service!.rpcFor(this.hostId);
-      if (close) {
-        await rpc.closeTerminal(target);
-      } else {
-        await rpc.renameTerminal(target, this.terminalTitle.trim() || null);
+      const rpc = this.service!.rpcFor(hostId);
+      if (!this.tabActionCheck) {
+        const before = await rpc.listTabs(worktree);
+        if (!this.connectedTo(hostId, epoch) || !currentPage()) {
+          return;
+        }
+        if (!hasAuthoritativeTabRead(before, target.type)) {
+          this.tabActionProblem = '电脑尚未同步这个标签，请稍后重试。';
+          return;
+        }
+        const tab = publishedTab(before.tabs, target);
+        if (!tab) {
+          this.tabActionProblem = '这个标签已变化，请刷新会话后重新打开此操作。';
+          return;
+        }
+        const unavailable = this.tabActionReason(action, tab, before.tabs);
+        if (unavailable) {
+          this.tabActionProblem = unavailable;
+          return;
+        }
+        this.submittedTabName = reset ? null : name;
+        writing = true;
+        if (action === 'close') {
+          const terminal = tab.type === 'terminal' && this.capabilities?.includes(TERMINAL_CLOSE_TARGET) ?
+            tab.terminal ?? undefined : undefined;
+          await rpc.closeSessionTab(worktree, tab.id, terminal);
+        } else if (tab.type === 'agent-session' && tab.sessionId) {
+          await rpc.renameAgentSession(tab.sessionId, name);
+        } else if (tab.type === 'terminal' && tab.terminal) {
+          await rpc.renameTerminal(tab.terminal, this.submittedTabName);
+        }
+        writing = false;
+        if (!currentPage()) {
+          return;
+        }
+        this.tabActionCheck = true;
+        // The desktop can publish the new title asynchronously after acknowledging the write.
+        await new Promise<void>(resolve => setTimeout(resolve, 350));
       }
+
+      if (!this.connectedTo(hostId, epoch) || !currentPage()) {
+        if (currentPage()) {
+          this.tabActionProblem = '连接有变化，请在连接恢复后核对结果。';
+        }
+        return;
+      }
+      const generation = this.generation;
+      const publication = this.epoch;
+      const after = await rpc.listTabs(worktree);
+      if (!this.connectedTo(hostId, epoch) || !currentPage()) {
+        return;
+      }
+      if (hasAuthoritativeTabRead(after, target.type) && generation === this.generation &&
+        (publication === this.epoch || after.publicationEpoch === this.epoch)) {
+        this.applyTabSnapshot(after);
+        if (tabActionObserved(this.tabs, target, action, this.submittedTabName)) {
+          this.detailSheetOpen = false;
+          return;
+        }
+      }
+      this.tabActionProblem = '电脑尚未同步本次结果，请稍后核对。';
     } catch (error) {
-      if (this.visible) {
-        this.terminalProblem = sendError(error as Error, close ? '电脑未能关闭终端。' : '电脑未能重命名终端。');
+      if (!currentPage()) {
+        return;
+      }
+      if (writing && missingSessionMethod(error as Error)) {
+        if (this.connectionEpoch === epoch) {
+          this.unavailableWrites = this.unavailableWrites.concat([tabActionKey(action, target)]);
+        }
+        this.tabActionProblem = '请更新桌面 Orca 以使用此操作。';
+      } else if (writing && error instanceof RpcError &&
+        ['timeout', 'disconnected', 'protocol'].includes(error.code)) {
+        this.tabActionCheck = true;
+        this.tabActionProblem = '未收到电脑的确认，请核对结果。';
+      } else if (error instanceof RpcError && error.code === 'tab_close_refused' && error.message === 'stale-terminal') {
+        this.tabActionProblem = '终端已变化，请刷新会话后再操作。';
+      } else {
+        this.tabActionProblem = friendlyError(error as Error, this.tabActionCheck ? '无法核对结果，请重试。' :
+          action === 'close' ? '电脑未能关闭这个标签。' : '电脑未能保存新名称。');
       }
     } finally {
-      this.terminalBusy = false;
-      if (this.visible) {
-        this.loadTabs();
-      }
+      this.tabActionBusy = false;
     }
   }
 
@@ -440,7 +602,7 @@ export struct SessionDetailPage {
           $r('sys.symbol.code_square') : $r('sys.symbol.doc'))
           .fontSize(21).fontColor([$r('app.color.orca_muted')])
         Column({ space: 3 }) {
-          Text((tab.title || typeLabel(tab)) + (mode === 'terminal' && tab.sessionId ? ' · 终端' : ''))
+          Text(tabTitle(tab) + (mode === 'terminal' && tab.sessionId ? ' · 终端' : ''))
             .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
           Text([tabAgent(tab), tabState(tab), tab.isActive && tabState(tab) !== '桌面当前标签' ?
@@ -455,7 +617,7 @@ export struct SessionDetailPage {
     }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .backgroundColor(tab.id === this.selectedId && mode === this.mode ?
         $r('app.color.orca_soft_accent') : Color.Transparent)
-      .accessibilityText((tab.title || typeLabel(tab)) + (mode === 'terminal' ? '，终端' : '') +
+      .accessibilityText(tabTitle(tab) + (mode === 'terminal' ? '，终端' : '') +
         '，' + tabState(tab) + (tab.id === this.selectedId && mode === this.mode ? '，当前标签' : ''))
       .onClick(() => {
         this.seekingPane = '';
@@ -508,19 +670,109 @@ export struct SessionDetailPage {
   }
 
   @Builder
-  terminalEditSheet(close: boolean) {
-    Column({ space: 12 }) {
-      if (close) {
-        Text('关闭会结束这个终端及其中正在运行的程序。').fontColor($r('app.color.orca_ink'))
-        Button('确认关闭终端').enabled(this.canLaunch() && !this.terminalBusy)
-          .onClick(() => this.writeTerminal(true))
-      } else {
-        TextInput({ text: this.terminalTitle, placeholder: '终端名称' })
-          .maxLength(160).onChange(value => this.terminalTitle = value)
-        Button('保存终端名称').enabled(this.canLaunch() && !this.terminalBusy)
-          .onClick(() => this.writeTerminal(false))
-      }
-    }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+  manageTabSheet() {
+    Scroll() {
+      Column({ space: 12 }) {
+        if (this.tabActionTarget) {
+          Text(tabTitle(this.tabActionTarget)).width('100%').fontSize(16).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.tabAction === 'rename') {
+            TextInput({ text: this.tabName, placeholder: '输入新名称' }).width('100%')
+              .accessibilityText('新名称')
+              .maxLength(this.tabActionTarget.type === 'terminal' ? TERMINAL_NAME_LIMIT : SESSION_NAME_LIMIT)
+              .enabled(this.canSubmitTabAction() && !this.tabActionCheck)
+              .onChange(value => {
+                this.tabName = value;
+                this.tabActionProblem = '';
+              })
+          } else {
+            Text(this.tabActionTarget.type === 'terminal' ? '关闭后，此终端及其中运行的程序将结束。' :
+              this.tabActionTarget.type === 'agent-session' ? '关闭后，此会话中运行的智能体可能停止。' :
+                '确认关闭这个标签。')
+              .fontSize(14).fontColor($r('app.color.orca_muted')).width('100%')
+          }
+        }
+        if (this.tabActionProblem) {
+          Text(this.tabActionProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
+        } else if (this.state !== ConnectionState.Connected) {
+          Text('电脑连接已断开。').fontSize(13).fontColor($r('app.color.orca_muted'))
+        } else if (this.tabActionEpoch !== this.connectionEpoch && !this.tabActionCheck) {
+          Text('连接已切换，请重新打开此操作。').fontSize(13).fontColor($r('app.color.orca_muted'))
+        }
+        Button(this.tabActionBusy ? '正在向电脑确认…' : this.tabActionCheck ? '核对结果' :
+          this.tabAction === 'close' ? '确认关闭标签' : '保存名称')
+          .width('100%').constraintSize({ minHeight: 44 })
+          .backgroundColor(this.tabAction === 'close' && !this.tabActionCheck ?
+            $r('app.color.orca_danger') : $r('app.color.orca_primary'))
+          .fontColor($r('app.color.orca_on_primary')).enabled(this.canSubmitTabAction())
+          .focusBox(actionFocus(true)).onClick(() => this.submitTabAction())
+        if (this.tabAction === 'rename' && this.tabActionTarget?.type === 'terminal' && !this.tabActionCheck) {
+          Button('恢复终端默认名称', { type: ButtonType.Normal }).width('100%').height(44)
+            .enabled(this.canSubmitTabAction()).focusBox(actionFocus()).onClick(() => this.submitTabAction(true))
+        }
+        Button('取消', { type: ButtonType.Normal }).width('100%').height(44)
+          .enabled(!this.tabActionBusy).focusBox(actionFocus()).onClick(() => this.detailSheetOpen = false)
+      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  private historyReason(): string {
+    if (!historyWorkspacePath(this.worktree)) {
+      return '当前工作区暂不支持';
+    }
+    if (!this.capabilities) {
+      return this.capabilitiesFailed ? '请刷新会话确认电脑能力' : '正在确认电脑能力';
+    }
+    return this.capabilities.includes(AGENT_HISTORY) ? '' : '需更新桌面 Orca';
+  }
+
+  private historyOpened(snapshot: SessionTabs, sessionId: string): boolean {
+    this.applyTabSnapshot(snapshot);
+    const tab = this.tabs.find(row => row.type === 'agent-session' && row.sessionId === sessionId);
+    if (!tab) {
+      return false;
+    }
+    this.seekingPane = '';
+    this.created = undefined;
+    this.desiredTerminalTab = '';
+    this.missingTarget = false;
+    this.select(tab, 'chat');
+    this.detailSheetOpen = false;
+    return true;
+  }
+
+  @Builder
+  detailSheetContent() {
+    if (this.detailSheet === 'tab') {
+      this.manageTabSheet()
+    } else if (this.detailSheet === 'history') {
+      AgentHistorySheet({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
+        path: historyWorkspacePath(this.worktree), online: this.state === ConnectionState.Connected,
+        epoch: this.connectionEpoch, unavailable: this.historyReason(),
+        canReveal: this.capabilities?.includes(REVEAL_AGENT_SESSION) === true,
+        onOpened: (snapshot: SessionTabs, sessionId: string) => this.historyOpened(snapshot, sessionId) })
+    } else {
+      this.toolsSheet()
+    }
+  }
+
+  private addTabAction(actions: MenuElement[], action: TabAction, label: string, tab: SessionTab): void {
+    const reason = this.tabsReady && publishedTab(this.tabs, tab) ? this.tabActionReason(action, tab, this.tabs) :
+      '等待电脑同步标签';
+    const epoch = this.connectionEpoch;
+    const scope = this.tabScope();
+    actions.push({
+      value: reason ? label + ' · ' + reason : label,
+      enabled: !reason && !this.tabActionBusy && !this.terminalBusy,
+      action: () => this.beginTabAction(action, tab, scope, epoch)
+    });
+  }
+
+  private openHistory(): void {
+    if (this.state === ConnectionState.Connected && !this.historyReason()) {
+      this.detailSheet = 'history';
+      this.detailSheetOpen = true;
+    }
   }
 
   @Builder
@@ -545,9 +797,19 @@ export struct SessionDetailPage {
       actions.push({ value: mode === 'terminal' ? '查看会话终端' : '返回 Agent 聊天',
         action: () => this.select(this.selected, mode) });
     }
+    const tab = this.selected;
+    if (tab) {
+      this.addTabAction(actions, 'rename', '重命名', tab);
+    }
+    const historyReason = this.historyReason();
+    actions.push({ value: historyReason ? '智能体历史 · ' + historyReason : '智能体历史',
+      enabled: !historyReason, action: () => this.openHistory() });
     actions.push({ value: '文件', action: () => this.openTools('files') },
       { value: 'Git 改动', action: () => this.openTools('git') },
       { value: 'PR 检查', action: () => this.openTools('pr') });
+    if (tab) {
+      this.addTabAction(actions, 'close', '关闭标签', tab);
+    }
     return actions;
   }
 
@@ -593,7 +855,7 @@ export struct SessionDetailPage {
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
-              Text(this.selected ? (this.selected.title || typeLabel(this.selected)) +
+              Text(this.selected ? tabTitle(this.selected) +
                 (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : '会话标签')
                 .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
@@ -607,20 +869,6 @@ export struct SessionDetailPage {
         }.width('100%').padding({ left: 8, right: 8, top: 2, bottom: 2 })
         .backgroundColor($r('app.color.orca_panel'))
         .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
-      }
-      if (this.mode === 'terminal' && this.selected?.terminal && this.canLaunch()) {
-        Row({ space: 8 }) {
-          Button('重命名终端', { type: ButtonType.Normal }).enabled(!this.terminalBusy)
-            .onClick(() => this.editTerminal(false))
-            .bindSheet($$this.terminalEditOpen, this.terminalEditSheet(false), {
-              title: { title: '重命名终端' }, height: SheetSize.MEDIUM, showClose: true
-            })
-          Button('关闭终端', { type: ButtonType.Normal }).enabled(!this.terminalBusy)
-            .onClick(() => this.editTerminal(true))
-            .bindSheet($$this.closeTerminalOpen, this.terminalEditSheet(true), {
-              title: { title: '关闭终端' }, height: SheetSize.MEDIUM, showClose: true
-            })
-        }.width('100%').justifyContent(FlexAlign.End).padding({ right: 8, top: 4, bottom: 4 })
       }
       if (this.views.length > 0) {
         Column() {
@@ -653,6 +901,8 @@ export struct SessionDetailPage {
           onAction: () => this.refresh() })
       } else if (this.selected) {
         Notice({ title: this.selected.type === 'terminal' ? '等待终端就绪' : '此标签暂不支持打开' })
+      } else if (this.state === ConnectionState.Connected && !this.tabsReady && !this.problem && !this.slow) {
+        Notice({ title: '等待电脑发布会话标签', action: '刷新', onAction: () => this.refresh() })
       } else if (this.state === ConnectionState.Connected && !this.problem && !this.slow) {
         Column({ space: 12 }) {
           Text('这个工作区还没有会话').fontSize(15).fontColor($r('app.color.orca_muted'))
@@ -667,9 +917,16 @@ export struct SessionDetailPage {
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
     .backgroundColor($r('app.color.orca_chat_canvas'))
-    .bindSheet($$this.toolsOpen, this.toolsSheet(), {
-      title: { title: '工作区' }, height: SheetSize.LARGE, showClose: true,
-      backgroundColor: $r('app.color.orca_background')
+    .bindSheet($$this.detailSheetOpen, this.detailSheetContent(), {
+      title: { title: this.detailSheet === 'history' ? '智能体历史' : this.detailSheet === 'tab' ?
+        this.tabAction === 'close' ? '关闭标签' : '重命名' : '工作区' },
+      height: this.detailSheet === 'tab' ? SheetSize.MEDIUM : SheetSize.LARGE,
+      showClose: true, backgroundColor: $r('app.color.orca_background'),
+      onWillDismiss: (action: DismissSheetAction) => {
+        if (!this.tabActionBusy) {
+          action.dismiss();
+        }
+      }
     })
   }
 }
