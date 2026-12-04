@@ -1,6 +1,6 @@
 const stores = new Map();
 const secrets = new Map();
-const Tag = { ALIAS: 1, SECRET: 2, RETURN_TYPE: 3 };
+const Tag = { ALIAS: 1, SECRET: 2, RETURN_TYPE: 3, CONFLICT_RESOLUTION: 4 };
 const alias = query => Buffer.from(query.get(Tag.ALIAS)).toString('utf8');
 const missing = () => Object.assign(new Error('No asset'), { code: 24000002 });
 
@@ -17,11 +17,11 @@ export const preferences = {
 };
 
 export const asset = {
-  Tag, ErrorCode: { NOT_FOUND: 24000002 }, ReturnType: { ALL: 0 },
+  Tag, ErrorCode: { NOT_FOUND: 24000002 }, ReturnType: { ALL: 0 }, ConflictResolution: { OVERWRITE: 0 },
   async add(attributes) {
     const key = alias(attributes);
     const secret = attributes.get(Tag.SECRET);
-    if (secrets.has(key) || secret.length < 1 || secret.length > 1024) {
+    if ((secrets.has(key) && attributes.get(Tag.CONFLICT_RESOLUTION) !== 0) || secret.length < 1 || secret.length > 1024) {
       throw new Error('Invalid asset');
     }
     secrets.set(key, secret.slice());

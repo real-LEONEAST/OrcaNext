@@ -1,6 +1,7 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
+import { TransportPreference, TransportType } from '../transport/Transport';
 import { ACCENT, BACKGROUND, ConnectionBadge, DANGER, INK, MUTED, Notice, OUTLINE, PANEL } from './Chrome';
 import { friendlyError } from './models/Presentation';
 
@@ -12,6 +13,7 @@ export struct HomePage {
   @State private hosts: HostProfile[] = [];
   @State private activeId: string = '';
   @State private state: ConnectionState = ConnectionState.Idle;
+  @State private transport?: TransportType = undefined;
   @State private busy: boolean = false;
   @State private problem: string = '';
   private stopObserving?: () => void;
@@ -22,9 +24,12 @@ export struct HomePage {
     this.hosts = this.service!.listHosts();
     this.stopObserving = this.service!.observeConnection((state, error) => {
       this.state = state;
+      this.transport = this.service!.activeTransport;
       this.activeId = this.service!.activeHostId ?? '';
-      if (error && state === ConnectionState.Failed) {
+      if (error && (state === ConnectionState.Failed || state === ConnectionState.Reconnecting)) {
         this.problem = friendlyError(error, '无法连接电脑，请确认桌面 Orca 正在运行。');
+      } else if (state === ConnectionState.Connected) {
+        this.problem = '';
       }
     });
   }
@@ -91,6 +96,22 @@ export struct HomePage {
     }
   }
 
+  private async changeTransport(hostId: string, preference: TransportPreference): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.problem = '';
+    try {
+      await this.service!.setTransportPreference(hostId, preference);
+    } catch (error) {
+      this.problem = friendlyError(error as Error, '无法切换连接方式，请重试。');
+    } finally {
+      this.hosts = this.service!.listHosts();
+      this.busy = false;
+    }
+  }
+
   @Builder
   hostCard(host: HostProfile) {
     Column({ space: 12 }) {
@@ -104,10 +125,19 @@ export struct HomePage {
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start).layoutWeight(1)
-        ConnectionBadge({ state: host.hostId === this.activeId ? this.state : ConnectionState.Idle })
+        ConnectionBadge({
+          state: host.hostId === this.activeId ? this.state : ConnectionState.Idle,
+          transport: host.hostId === this.activeId ? this.transport : undefined
+        })
       }
       .width('100%')
       Row({ space: 12 }) {
+        if (host.relay) {
+          Select([{ value: '自动' }, { value: '仅局域网' }, { value: '仅中转' }])
+            .selected(host.transportPreference === 'relay' ? 2 : host.transportPreference === 'lan' ? 1 : 0)
+            .enabled(!this.busy)
+            .onSelect((index: number) => this.changeTransport(host.hostId, index === 2 ? 'relay' : index === 1 ? 'lan' : 'auto'))
+        }
         if (this.activeId === host.hostId) {
           Button('断开', { type: ButtonType.Normal })
             .backgroundColor(BACKGROUND).fontColor(INK).borderRadius(10).height(38)
@@ -143,7 +173,7 @@ export struct HomePage {
       .width('100%')
       Row({ space: 10 }) {
         Text('我的电脑').fontSize(18).fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
-        ConnectionBadge({ state: this.state })
+        ConnectionBadge({ state: this.state, transport: this.transport })
       }
       .width('100%')
       if (this.problem) {

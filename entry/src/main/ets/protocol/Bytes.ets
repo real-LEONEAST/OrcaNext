@@ -16,6 +16,10 @@ export function toBase64(bytes: Uint8Array): string {
   return base64.encodeToStringSync(bytes);
 }
 
+export function toBase64Url(bytes: Uint8Array): string {
+  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 export function fromBase64(text: string): Uint8Array {
   if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) {
     throw new Error('Invalid base64');
