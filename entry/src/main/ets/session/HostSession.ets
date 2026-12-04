@@ -1,7 +1,11 @@
 import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
 import { RandomSource } from '../crypto/Random';
-import { RpcConnection, RpcError, StreamListener, TransportFactory } from '../rpc/RpcConnection';
+import { BinaryListener, RpcConnection, RpcError, StreamListener, TransportFactory } from '../rpc/RpcConnection';
 import { CHAT_LAUNCH_CHOICE, CURRENT_REQUESTS, REGISTERED_AGENTS, TURN_ITEMS } from '../rpc/AgentControl';
+import { ITEM_WAITING } from '../rpc/BotRpc';
+import { QUEUE_IMAGE_CARDS } from '../rpc/ChatDelivery';
+import { COMMANDS_ON_REQUEST } from '../rpc/ChatCommands';
+import type { TerminalClient } from '../rpc/TerminalStream';
 import { LocalStorageError } from '../storage/HostStores';
 import { Transport, TransportPreference, TransportType } from '../transport/Transport';
 import { RelayDialCredential, RelayError, relayRetryDelay } from '../transport/relay/RelayProtocol';
@@ -212,11 +216,21 @@ export class HostSession {
     }
   }
 
+  observeBinary(listener: BinaryListener): () => void {
+    return this.connection?.observeBinary(listener) ?? (() => {});
+  }
+
+  terminalClient(): TerminalClient {
+    // The terminal driver is keyed to the authenticated WebSocket principal.
+    return { id: this.target.deviceToken, type: 'mobile' };
+  }
+
   private async announceOn(connection: RpcConnection): Promise<void> {
     const params: ClientCapabilities = {
       clientCapabilities: [
         'agent-session.structured.v1', 'agent-session.structured.claude.v1',
-        REGISTERED_AGENTS, CURRENT_REQUESTS, TURN_ITEMS, CHAT_LAUNCH_CHOICE
+        REGISTERED_AGENTS, CURRENT_REQUESTS, TURN_ITEMS, CHAT_LAUNCH_CHOICE, ITEM_WAITING, QUEUE_IMAGE_CARDS,
+        COMMANDS_ON_REQUEST
       ]
     };
     try {

@@ -1,10 +1,11 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
 import { AgentActivityRow, AgentNotice, AgentTarget } from '../rpc/AgentActivity';
-import { BotConversation, SessionTab, Worktree } from '../rpc/RuntimeRpc';
+import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { BotConversationsPage, conversationTitle } from '../ui/BotConversationsPage';
+import { BotItemsPage } from '../ui/BotItemsPage';
 import { AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane } from '../ui/ChatPane';
 import { ActionIcon, Notice, actionFocus } from '../ui/Chrome';
@@ -65,12 +66,24 @@ class BotRoute {
   }
 }
 
+class BotItemsRoute {
+  hostId: string;
+  bot: DesktopBot;
+
+  constructor(hostId: string, bot: DesktopBot) {
+    this.hostId = hostId;
+    this.bot = bot;
+  }
+}
+
 @Component
 struct BotDetail {
   @Require service?: OrcaClientService = undefined;
   @Require route?: BotRoute = undefined;
   onBack: () => void = () => {};
+  onReplace: (id: string) => void = () => {};
   @Require disclosures: DisclosureState = new DisclosureState();
+  @Require drafts: Drafts = new Drafts();
   @Prop showBack: boolean = true;
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private epoch: number = 0;
@@ -78,6 +91,7 @@ struct BotDetail {
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
+    this.draft = this.drafts.chat(this.route!.hostId, this.route!.chat.liveSessionId ?? this.route!.chat.id);
     this.stopObserving = this.service!.observeHosts(() => {
       const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
       this.epoch = snapshot?.connectionEpoch ?? 0;
@@ -97,7 +111,10 @@ struct BotDetail {
         Notice({ title: '等待电脑连接', action: '重连',
           onAction: () => this.service!.connect(this.route!.hostId).catch(() => {}) })
       }
-      ChatPane({ service: this.service, hostId: this.route!.hostId, sessionId: this.route!.chat.id, draft: this.draft, readOnly: true,
+      ChatPane({ service: this.service, hostId: this.route!.hostId,
+        sessionId: this.route!.chat.liveSessionId ?? this.route!.chat.id, agent: this.route!.chat.agent ?? '',
+        onReplace: this.onReplace,
+        draft: this.draft, readOnly: this.route!.chat.closed === true || !this.route!.chat.liveSessionId,
         disclosures: this.disclosures, online: this.state === ConnectionState.Connected, connectionEpoch: this.epoch }).layoutWeight(1)
     }.width('100%').height('100%')
   }
@@ -237,7 +254,9 @@ struct Index {
       this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
     const bot = this.topRoute === 'bot-chat' ?
       this.paths.getParamByIndex(this.paths.size() - 1) as BotRoute : undefined;
-    this.detailHost = session?.hostId ?? bot?.hostId ?? '';
+    const items = this.topRoute === 'bot-items' ?
+      this.paths.getParamByIndex(this.paths.size() - 1) as BotItemsRoute : undefined;
+    this.detailHost = session?.hostId ?? bot?.hostId ?? items?.hostId ?? '';
     this.selectedTree = session?.tree.id ?? '';
     this.selectedBotChat = bot?.chat.id ?? '';
   }
@@ -250,6 +269,19 @@ struct Index {
     this.shown++;
     this.agentFeed?.refresh();
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.syncBars();
+  }
+
+  private replaceBotChat(route: BotRoute, sessionId: string): void {
+    const current = this.paths.getParamByIndex(this.paths.size() - 1) as BotRoute | undefined;
+    if (this.topRoute !== 'bot-chat' || current !== route) {
+      return;
+    }
+    const chat: BotConversation = {
+      id: route.chat.id, liveSessionId: sessionId, title: route.chat.title, home: route.chat.home,
+      agent: route.chat.agent, worktreeId: route.chat.worktreeId
+    };
+    this.paths.replacePath({ name: 'bot-chat', param: new BotRoute(route.hostId, chat) }, false);
+    this.syncRoute();
   }
 
   private resumeAgentFeed(): void {
@@ -419,7 +451,8 @@ struct Index {
       onSwitchHost: (host: HostProfile) => this.selectHost(host),
       onOpen: (chat: BotConversation) => {
         this.openDetail('bot-chat', new BotRoute(this.hostId, chat));
-      }
+      },
+      onItems: (bot: DesktopBot) => this.openDetail('bot-items', new BotItemsRoute(this.hostId, bot))
     })
   }
 
@@ -439,6 +472,7 @@ struct Index {
         }
       },
       onOpen: (tree: Worktree) => this.openTree(tree),
+      onChanged: (hostId: string) => this.agentFeed?.refreshHost(hostId),
       onCreated: (tree: Worktree) => {
         this.agentFeed?.refreshHost(this.hostId);
         this.openTree(tree, true);
@@ -561,7 +595,16 @@ struct Index {
           onTargetReady: (tab: SessionTab) => this.agentOpened(param as SessionRoute, tab),
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-chat') {
-        BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact(), disclosures: this.disclosures, onBack: () => { this.paths.pop(); } })
+        BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact(),
+          drafts: this.drafts, disclosures: this.disclosures, onBack: () => { this.paths.pop(); },
+          onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id) })
+      } else if (name === 'bot-items') {
+        BotItemsPage({ service: this.client, hostId: (param as BotItemsRoute).hostId, bot: (param as BotItemsRoute).bot,
+          onChat: (chat: BotConversation) => {
+            this.paths.pushPathByName('bot-chat', new BotRoute((param as BotItemsRoute).hostId, chat));
+            this.syncRoute();
+          },
+          onBack: () => { this.paths.pop(); } })
       } else if (name === 'settings' && this.compact()) {
         SettingsPage({ service: this.client, onBack: () => { this.paths.pop(); },
           onDiagnostics: (id: string) => this.openDiagnostics(id) })

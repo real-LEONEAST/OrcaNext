@@ -109,6 +109,7 @@ test('inline code and selection titles meet text contrast and focus colors meet 
     assert.ok(contrast(p.orca_rail_active, p.orca_list_selected) >= 4.5, mode);
     assert.ok(contrast(p.orca_rail_active, p.orca_rail_selection) >= 3, mode);
     assert.ok(contrast(p.orca_on_primary, p.orca_primary) >= 4.5, mode);
+    assert.equal(p.orca_on_primary, '#FFFFFF', mode);
   }
 });
 

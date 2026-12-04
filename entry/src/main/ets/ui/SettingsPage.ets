@@ -4,6 +4,8 @@ import { PageTitle, actionFocus } from './Chrome';
 import { HostRow } from './HomePage';
 import { ThemeMode, themeLabel } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
+import { AccountUsageSheet } from './AccountUsageSheet';
+import { ConnectionState } from '../session/HostSession';
 
 @Component
 export struct SettingsPage {
@@ -14,6 +16,8 @@ export struct SettingsPage {
   @StorageProp('orcaThemeMode') private themeMode: ThemeMode = 'system';
   @State private hosts: HostSnapshot[] = [];
   @State private version: string = '';
+  @State private usageHost: string = '';
+  @State private usageOpen: boolean = false;
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
@@ -68,6 +72,17 @@ export struct SettingsPage {
           } else {
             Text('配对电脑后可以选择连接方式。').fontSize(14).fontColor($r('app.color.orca_muted')).padding(16)
           }
+          if (this.hosts.length) {
+            this.section('账号用量')
+            ForEach(this.hosts, (host: HostSnapshot) => {
+              Button(host.profile.name + ' · 账号用量', { type: ButtonType.Normal })
+                .width('100%').constraintSize({ minHeight: 44 }).backgroundColor($r('app.color.orca_panel'))
+                .fontColor($r('app.color.orca_ink')).enabled(host.state === ConnectionState.Connected).onClick(() => {
+                  this.usageHost = host.profile.hostId;
+                  this.usageOpen = true;
+                })
+            }, (host: HostSnapshot) => host.profile.hostId + '/' + host.state)
+          }
           this.section('连接诊断')
           if (this.hosts.length) {
             ForEach(this.hosts, (host: HostSnapshot) => {
@@ -95,5 +110,13 @@ export struct SettingsPage {
       }.width('100%').layoutWeight(1).align(Alignment.Top)
       .backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
     }.width('100%').height('100%')
+    .bindSheet($$this.usageOpen, this.usageSheet(), {
+      title: { title: '账号用量' }, height: SheetSize.LARGE, showClose: true
+    })
+  }
+
+  @Builder
+  usageSheet() {
+    AccountUsageSheet({ service: this.service, hostId: this.usageHost })
   }
 }

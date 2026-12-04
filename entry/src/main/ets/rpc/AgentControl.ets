@@ -198,6 +198,8 @@ export interface ChatTurnScope {
 }
 
 export interface ChatSubmissionState {
+  clientMessageId?: string;
+  queuedMessageId?: string;
   dispatchState?: string;
   userItemId?: string;
 }

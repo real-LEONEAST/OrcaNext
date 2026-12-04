@@ -2,11 +2,20 @@ export interface ChatModelChoice {
   id: string;
   label: string;
   supportsAutoMode?: boolean;
+  efforts?: ChatOptionChoice[];
+  chatEfforts?: ChatOptionChoice[];
+}
+
+export interface ChatOptionChoice {
+  value: string;
+  label: string;
 }
 
 export interface ChatOptionValues {
   model?: string;
   permissionMode?: string;
+  effort?: string;
+  interactionMode?: string;
 }
 
 interface ChatContextWindow {
@@ -39,6 +48,9 @@ export interface ChatOptions {
   current: ChatOptionValues;
   acceptsImages?: boolean;
   contextUsage?: ChatContextSnapshot;
+  accountUsage?: boolean;
+  conversationCommands?: string[];
+  compactInstructions?: boolean;
 }
 
 export interface ChatContextSnapshot {

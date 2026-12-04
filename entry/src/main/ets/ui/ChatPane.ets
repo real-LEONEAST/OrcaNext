@@ -7,11 +7,21 @@ import {
 } from '../rpc/AgentControl';
 import { RpcError } from '../rpc/RpcConnection';
 import {
-  ChatContextUsage, ChatOptions, chatContextLabel, chatPermissionLabel, chatPermissions, mergeChatContext
+  CHAT_ACCOUNT_USAGE, commandInput, composerToken, ConversationCommand, QUEUED_COMMANDS, SlashCommand
+} from '../rpc/ChatCommands';
+import {
+  CHAT_QUEUE, editableQueueText, QUEUE_EDIT, QUEUE_REORDER, QueueEdit, QueuePublication, QueuedMessage, queuedText,
+  SEND_RECORDED
+} from '../rpc/ChatDelivery';
+import {
+  ChatContextUsage, ChatModelChoice, ChatOptionChoice, ChatOptions, chatContextLabel, chatPermissionLabel,
+  chatPermissions, mergeChatContext
 } from '../rpc/ChatComposerOptions';
+import { workspaceReference } from '../rpc/WorkspaceRpc';
 import { SessionSubscription } from '../session/HostSession';
 import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatComposer } from './ChatComposer';
+import { AccountUsageSheet } from './AccountUsageSheet';
 import { ChatDictation } from './ChatDictation';
 import { ChatMessage, TranscriptMessage } from './ChatMessage';
 import { ChatPromptCard } from './ChatPromptCard';
@@ -34,6 +44,9 @@ export struct ChatPane {
   @Prop hostId: string = '';
   sessionId: string = '';
   @Prop agent: string = '';
+  @Prop worktreeId: string = '';
+  onDiff: (path: string) => void = () => {};
+  onReplace: (id: string) => void = () => {};
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop @Watch('syncConnection') connectionEpoch: number = 0;
   @ObjectLink draft: ChatDraft;
@@ -73,11 +86,30 @@ export struct ChatPane {
   @State private continueTurnId: string = '';
   @State private continueRequested: string = '';
   @State private capabilities?: string[] = undefined;
+  @State private queued: QueuedMessage[] = [];
+  @State private queuePaused: boolean = false;
+  @State private queueOpen: boolean = false;
+  @State private queueBusy: boolean = false;
+  @State private queueProblem: string = '';
+  @State private editing?: QueueEdit = undefined;
+  @State private queueText: string = '';
+  @State private slashOpen: boolean = false;
+  @State private commands: SlashCommand[] = [];
+  @State private commandsLoading: boolean = false;
+  @State private fileMatches: string[] = [];
+  @State private optionOpen: boolean = false;
+  @State private optionKind: string = '';
+  @State private usageOpen: boolean = false;
+  private commandTimer = -1;
+  private fileTimer = -1;
+  private commandRequest = 0;
+  private fileRequest = 0;
   private work: ChatWorkState = {};
   private submissions: ChatSubmissionState[] = [];
   private requestMarker?: CurrentRequestsMarker;
   private requestItems?: ChatItem[];
   private requestTimer = -1;
+  private queueLeaseTimer = -1;
   private journalEpoch: string = '';
   private readonly settledPrompts = new Map<string, number>();
   private readonly timeline = new ChatTimeline();
@@ -107,6 +139,13 @@ export struct ChatPane {
   }
 
   private stopStream(): void {
+    this.closeQueueEdit();
+    clearTimeout(this.commandTimer);
+    clearTimeout(this.fileTimer);
+    this.commandRequest++;
+    this.fileRequest++;
+    this.commandsLoading = false;
+    this.fileMatches = [];
     this.generation++;
     clearTimeout(this.slowTimer);
     this.slow = false;
@@ -165,6 +204,7 @@ export struct ChatPane {
       this.rememberPromptEpoch(result.page.epoch);
       this.work = result.page;
       this.submissions = result.page.submissions ?? [];
+      this.updateQueue(result.page, true);
       if (this.follow) {
         this.timeline.reset(result.page, result.fence);
       } else {
@@ -198,7 +238,14 @@ export struct ChatPane {
       this.problem = error ? friendlyError(error, '无法同步对话，请重试。') : '对话更新已结束，可以重新读取。';
       this.canWrite = false;
       this.promptReady = false;
+      this.closeQueueEdit();
       return;
+    }
+    if (event?.sessionId && event.sessionId !== this.sessionId) {
+      return;
+    }
+    if (event?.commands !== undefined) {
+      this.commands = event.commands ?? [];
     }
     if (event?.contextUsage !== undefined) {
       this.liveContext = event.contextUsage ?? undefined;
@@ -209,6 +256,7 @@ export struct ChatPane {
       this.loadingOlder = false;
       this.work = event.page;
       this.submissions = event.page.submissions ?? [];
+      this.updateQueue(event.queuedMessages === undefined ? event.page : event, true);
       if (!event.currentRequests) {
         this.requestMarker = undefined;
         this.requestItems = undefined;
@@ -230,6 +278,7 @@ export struct ChatPane {
           actionablePromptIds: event.actionablePromptIds ?? this.work.actionablePromptIds };
       }
       this.submissions = event.batch.submissions ?? this.submissions;
+      this.updateQueue(event, false);
     } else {
       this.timeline.trackFence(event?.fence);
     }
@@ -434,6 +483,7 @@ export struct ChatPane {
     }
     this.hasOlder = this.timeline.olderCursor !== undefined;
     this.canWrite = !this.readOnly && this.timeline.fence > 0;
+    this.settlePublishedSend();
     if (scroll) {
       this.scheduleBottom();
     }
@@ -474,13 +524,20 @@ export struct ChatPane {
       this.phoneAttachments = capabilities.includes('agent-session.attachments.phone.v1');
       this.permissionModes = capabilities.includes('agent-session.permission-modes.v1');
       this.permissionOwn = capabilities.includes('agent-session.permission-own.v1');
+      if (this.draft.pendingSend && !this.draft.busy) {
+        this.checkSend();
+      }
+    }
+    if (this.slashOpen) {
+      this.loadCommands();
     }
     this.updateContext();
   }
 
-  private async setChatOption(key: string, value: string): Promise<void> {
-    if (!this.online || !this.canWrite || this.draft.busy || this.changingOption) {
-      return;
+  private async setChatOption(key: string, value: string): Promise<boolean> {
+    if (!this.online || !this.canWrite || this.draft.busy || this.changingOption ||
+      this.draft.pendingSend || this.draft.pendingCommand) {
+      return false;
     }
     const generation = this.generation;
     const version = this.windowVersion;
@@ -489,13 +546,14 @@ export struct ChatPane {
     try {
       const result = await this.service!.rpcFor(this.hostId).setChatOption(this.sessionId, this.timeline.fence, key, value);
       if (generation !== this.generation) {
-        return;
+        return false;
       }
       if (version === this.windowVersion) {
         this.timeline.trackFence(result.fence);
       }
       if (result.ok) {
         await this.loadChatOptions(generation);
+        return true;
       } else {
         this.sendProblem = chatRefusalMessage(result.refusal?.code);
         if (result.refusal?.code === 'agent_session_checkpoint_stale') {
@@ -508,6 +566,258 @@ export struct ChatPane {
       }
     } finally {
       this.changingOption = false;
+    }
+    return false;
+  }
+
+  private canReadUsage(): boolean {
+    return this.chatOptions?.accountUsage === true && this.capabilities?.includes(CHAT_ACCOUNT_USAGE) === true;
+  }
+
+  private effortChoices(): ChatOptionChoice[] {
+    const model = this.chatOptions?.models.find(row => row.id === this.chatOptions?.current.model);
+    return (model?.efforts ?? []).concat(model?.chatEfforts ?? []);
+  }
+
+  private slashChoices(): SlashCommand[] {
+    const choices: SlashCommand[] = [];
+    if (this.chatOptions?.models.length) {
+      choices.push({ name: 'model', kind: 'command', description: '选择会话模型' });
+    }
+    if (this.effortChoices().length) {
+      choices.push({ name: 'effort', kind: 'command', description: '选择思考强度' });
+    }
+    if (this.chatOptions?.current.interactionMode) {
+      choices.push({ name: 'plan', kind: 'command', description: '切换到计划模式' });
+      choices.push({ name: 'default', kind: 'command', description: '切换到执行模式' });
+    }
+    if (this.canReadUsage()) {
+      choices.push({ name: 'usage', kind: 'command', description: '查看当前会话的账号用量' });
+    }
+    if (this.chatOptions?.conversationCommands?.includes('compact')) {
+      choices.push({ name: 'compact', kind: 'command', description: '压缩会话上下文',
+        argumentHint: this.chatOptions.compactInstructions ? '可选说明' : undefined });
+    }
+    if (this.chatOptions?.conversationCommands?.includes('clear')) {
+      choices.push({ name: 'clear', kind: 'command', description: '清空会话上下文' });
+      if (this.agent === 'codex' || this.agent === 'antigravity') {
+        choices.push({ name: 'new', kind: 'command', description: '开始新的上下文' });
+      }
+    }
+    const owned = ['model', 'effort', 'usage', 'clear', 'compact', 'new', 'plan', 'default', 'mcp'];
+    for (const command of this.commands) {
+      const name = command.name.replace(/^\//, '');
+      if (!/^[a-zA-Z0-9_-]+$/.test(name) || owned.includes(name) || choices.some(entry => entry.name === name)) {
+        continue;
+      }
+      choices.push({ name, kind: command.kind, description: command.description, argumentHint: command.argumentHint });
+    }
+    const query = composerToken(this.draft.text)?.query ?? '';
+    return choices.filter(choice => choice.name.toLowerCase().includes(query)).slice(0, 8);
+  }
+
+  private async loadCommands(attempt: number = 0): Promise<void> {
+    const request = ++this.commandRequest;
+    if (this.readOnly || !this.online || !this.visible || !this.slashOpen) {
+      return;
+    }
+    this.commandsLoading = true;
+    try {
+      const reply = await this.service!.rpcFor(this.hostId).chatCommands(this.sessionId);
+      if (request !== this.commandRequest || !this.slashOpen) {
+        return;
+      }
+      if (reply.commands) {
+        this.commands = reply.commands;
+      }
+      if (reply.commandsPending && attempt < 3) {
+        this.commandTimer = setTimeout(() => {
+          if (request === this.commandRequest && this.slashOpen) {
+            this.loadCommands(attempt + 1);
+          }
+        }, 700);
+      }
+    } catch (_) {
+      // Older hosts can still publish a catalog in the chat stream or provide session options.
+    } finally {
+      if (request === this.commandRequest) {
+        this.commandsLoading = false;
+      }
+    }
+  }
+
+  private composerChanged(text: string): void {
+    const token = composerToken(text);
+    if (token?.kind === 'slash') {
+      if (!this.slashOpen) {
+        this.slashOpen = true;
+        this.loadCommands();
+      }
+    } else if (this.slashOpen) {
+      this.slashOpen = false;
+      this.commandRequest++;
+      clearTimeout(this.commandTimer);
+      this.commandsLoading = false;
+    }
+    clearTimeout(this.fileTimer);
+    const request = ++this.fileRequest;
+    this.fileMatches = [];
+    if (token?.kind === 'file' && this.worktreeId && this.online) {
+      this.fileTimer = setTimeout(() => {
+        this.service!.rpcFor(this.hostId).workspace.searchFiles('id:' + this.worktreeId, token.query).then(paths => {
+          if (this.visible && this.online && request === this.fileRequest) {
+            this.fileMatches = paths;
+          }
+        }).catch(() => {});
+      }, 220);
+    }
+  }
+
+  private useSlash(command: SlashCommand): void {
+    this.draft.text = '/' + command.name + (command.argumentHint ? ' ' : '');
+    this.slashOpen = false;
+    this.commandRequest++;
+  }
+
+  private async insertFileReference(path: string): Promise<void> {
+    const text = this.draft.text;
+    const token = composerToken(text);
+    const request = this.fileRequest;
+    if (token?.kind !== 'file' || !this.worktreeId || !this.online || this.draft.busy || this.draft.pendingSend ||
+      this.draft.pendingCommand) {
+      return;
+    }
+    try {
+      const exists = await this.service!.rpcFor(this.hostId).workspace.fileExists('id:' + this.worktreeId, path);
+      if (!this.visible || request !== this.fileRequest || text !== this.draft.text) {
+        return;
+      }
+      if (exists) {
+        this.draft.text = text.slice(0, token.start) + workspaceReference(path) + ' ';
+        this.fileMatches = [];
+      } else {
+        this.sendProblem = '电脑找不到该工作区文件。';
+      }
+    } catch (error) {
+      if (this.visible && request === this.fileRequest) {
+        this.sendProblem = friendlyError(error as Error, '无法核对文件引用。');
+      }
+    }
+  }
+
+  private async chooseOption(key: string, value: string): Promise<void> {
+    const text = this.draft.text;
+    if (await this.setChatOption(key, value)) {
+      this.optionOpen = false;
+      if (text === this.draft.text && commandInput(text)?.name === key) {
+        this.draft.text = '';
+      }
+    }
+  }
+
+  private async handleCommand(text: string): Promise<boolean> {
+    const input = commandInput(text);
+    if (!input) {
+      return false;
+    }
+    const name = input.name === 'new' && (this.agent === 'codex' || this.agent === 'antigravity') ? 'clear' : input.name;
+    if (!['model', 'effort', 'plan', 'default', 'usage', 'clear', 'compact'].includes(name)) {
+      return false;
+    }
+    this.slashOpen = false;
+    this.sendProblem = '';
+    if (this.draft.attachments.length) {
+      this.sendProblem = '请移除附件后再执行此命令。';
+      return true;
+    }
+    if (name === 'usage') {
+      if (this.canReadUsage() && !input.argument) {
+        this.draft.text = '';
+        this.usageOpen = true;
+      } else {
+        this.sendProblem = '此会话暂未开放账号用量，或命令包含额外参数。';
+      }
+    } else if (name === 'model' || name === 'effort') {
+      const choices: ChatOptionChoice[] = name === 'model' ?
+        (this.chatOptions?.models ?? []).map((model): ChatOptionChoice => ({ value: model.id, label: model.label })) :
+        this.effortChoices();
+      if (!choices.length) {
+        this.sendProblem = '电脑未提供这个会话的选项。';
+      } else if (input.argument) {
+        const argument = input.argument.toLowerCase();
+        const choice = choices.find(row => row.value.toLowerCase() === argument || row.label.toLowerCase() === argument);
+        if (!choice) {
+          this.sendProblem = '电脑的会话选项中没有这个值。';
+        } else {
+          await this.chooseOption(name, choice.value);
+        }
+      } else {
+        this.optionKind = name;
+        this.optionOpen = true;
+      }
+    } else if (name === 'plan' || name === 'default') {
+      if (this.chatOptions?.current.interactionMode && !input.argument) {
+        if (await this.setChatOption('interactionMode', name) && this.draft.text === text) {
+          this.draft.text = '';
+        }
+      } else {
+        this.sendProblem = '此会话暂未开放模式切换，或命令包含额外参数。';
+      }
+    } else {
+      if (!this.chatOptions?.conversationCommands?.includes(name)) {
+        this.sendProblem = '电脑暂未开放此会话命令。';
+      } else if (input.argument && (name !== 'compact' || !this.chatOptions.compactInstructions)) {
+        this.sendProblem = '这个命令不接受附加参数。';
+      } else {
+        const queue = name === 'compact' && this.queueWhileBusy() && this.capabilities?.includes(QUEUED_COMMANDS);
+        if ((this.working || this.hostWorking || this.prompts.length) && !queue) {
+          this.sendProblem = '请先等待当前任务或处理待答请求。';
+        } else {
+          const rpc = this.service!.rpcFor(this.hostId);
+          const command = rpc.prepareConversationCommand(this.sessionId, this.timeline.fence, name,
+            input.argument || undefined, queue === true);
+          await this.submitCommand(command);
+        }
+      }
+    }
+    return true;
+  }
+
+  private async submitCommand(command: ConversationCommand): Promise<void> {
+    if (this.draft.busy || !this.online || !this.canWrite || command.envelope.sessionId !== this.sessionId) {
+      return;
+    }
+    const retry = this.draft.pendingCommand !== undefined;
+    const epoch = this.connectionEpoch;
+    this.draft.pendingCommand = command;
+    this.draft.busy = true;
+    this.draft.sending = true;
+    try {
+      const result = await this.service!.rpcFor(this.hostId).conversationCommand(command);
+      const code = result.refusal?.code;
+      if (result.value?.state === 'unknown' || code === 'agent_session_operation_unknown' ||
+        code === 'agent_session_operation_in_progress' || (retry && code === 'agent_session_operation_expired')) {
+        this.sendProblem = '电脑尚未确认会话命令。';
+        return;
+      }
+      this.draft.pendingCommand = undefined;
+      if (result.ok && result.value?.state === 'completed' && !result.value.error) {
+        this.draft.text = '';
+        this.sendProblem = '';
+        if (this.visible && epoch === this.connectionEpoch && result.value.replacementSessionId) {
+          this.onReplace(result.value.replacementSessionId);
+        }
+      } else {
+        this.sendProblem = result.value?.error ? 'Agent 未完成此会话命令。' : chatRefusalMessage(code);
+      }
+    } catch (error) {
+      if (!this.deliveryUncertain(error as Error)) {
+        this.draft.pendingCommand = undefined;
+      }
+      this.sendProblem = sendError(error as Error, '无法执行会话命令。');
+    } finally {
+      this.draft.busy = false;
+      this.draft.sending = false;
     }
   }
 
@@ -656,13 +966,246 @@ export struct ChatPane {
     }
   }
 
+  private queueAvailable(): boolean {
+    return this.capabilities?.includes(CHAT_QUEUE) === true;
+  }
+
+  private queueWhileBusy(): boolean {
+    return this.queueAvailable() && (this.working || this.hostWorking || this.queued.length > 0) &&
+      this.prompts.length === 0;
+  }
+
+  private updateQueue(publication: QueuePublication, snapshot: boolean): void {
+    if (publication.queuedMessages !== undefined || snapshot) {
+      this.queued = (publication.queuedMessages ?? []).slice().sort((a, b) => a.position - b.position);
+      this.queuePaused = !!publication.queuePause;
+    }
+    const edit = this.editing;
+    if (edit && !this.queued.some(message => message.messageId === edit.messageId)) {
+      this.queueProblem = '这条消息已离开队列。编辑文字仍可复制。';
+      this.closeQueueEdit(false);
+    }
+  }
+
+  private async queueAction(method: string, messageId?: string, beforeMessageId?: string | null): Promise<boolean> {
+    if (!this.online || !this.canWrite || this.queueBusy || !this.visible) {
+      return false;
+    }
+    const epoch = this.connectionEpoch;
+    const editing = method === 'agentSession.queuedMessageUpdate' ? this.editing : undefined;
+    this.queueBusy = true;
+    this.queueProblem = '';
+    try {
+      const result = await this.service!.rpcFor(this.hostId).writeQueue(this.sessionId, this.timeline.fence,
+        method, messageId, beforeMessageId, editing, editing ? this.queueText.trimEnd() : undefined);
+      if (!this.visible || !this.online || this.connectionEpoch !== epoch) {
+        return false;
+      }
+      this.timeline.trackFence(result.fence);
+      if (!result.ok) {
+        this.queueProblem = chatRefusalMessage(result.refusal?.code);
+        return false;
+      }
+      if (result.value?.disposition === 'dispatched') {
+        this.queueProblem = '电脑已开始处理这条消息。';
+      } else if (result.value?.status === 'changed' || result.value?.status === 'stale' ||
+        result.value?.status === 'gone' || result.value?.status === 'not-editable') {
+        this.queueProblem = '电脑上的队列已变化，请核对最新队列。';
+        return false;
+      }
+      return true;
+    } catch (error) {
+      this.queueProblem = sendError(error as Error, '电脑无法完成队列操作。');
+      return false;
+    } finally {
+      this.queueBusy = false;
+    }
+  }
+
+  private async startQueueEdit(message: QueuedMessage): Promise<void> {
+    if (!this.online || !this.canWrite || this.queueBusy || this.editing || !this.capabilities?.includes(QUEUE_EDIT)) {
+      return;
+    }
+    const rpc = this.service!.rpcFor(this.hostId);
+    const edit = rpc.prepareQueueEdit(this.sessionId, message);
+    if (!edit) {
+      return;
+    }
+    const generation = this.generation;
+    this.queueBusy = true;
+    try {
+      const lease = await rpc.holdQueueEdit(this.sessionId, edit, 'acquire');
+      if (lease.status !== 'held') {
+        this.queueProblem = '消息已变化或在其他设备上编辑。';
+      } else if (!this.visible || generation !== this.generation) {
+        await rpc.holdQueueEdit(this.sessionId, edit, 'release').catch(() => {});
+      } else {
+        this.editing = edit;
+        this.queueText = edit.originalText;
+        this.queueProblem = '';
+        this.renewQueueEdit(rpc, edit, lease.remainingMs);
+      }
+    } catch (error) {
+      this.queueProblem = friendlyError(error as Error, '无法打开队列编辑。');
+    } finally {
+      this.queueBusy = false;
+    }
+  }
+
+  private renewQueueEdit(rpc: RuntimeRpc, edit: QueueEdit, remainingMs?: number): void {
+    this.queueLeaseTimer = setTimeout(async () => {
+      if (this.editing?.editId !== edit.editId) {
+        return;
+      }
+      const lease = await rpc.holdQueueEdit(this.sessionId, edit, 'renew').catch(() => undefined);
+      if (this.editing?.editId !== edit.editId) {
+        return;
+      }
+      if (lease?.status === 'held') {
+        this.renewQueueEdit(rpc, edit, lease.remainingMs);
+      } else {
+        this.queueProblem = '队列编辑已失效。编辑文字仍可复制。';
+        this.closeQueueEdit(false);
+      }
+    }, Math.max(500, Math.floor((remainingMs ?? 8000) / 2)));
+  }
+
+  private closeQueueEdit(clearText: boolean = true): void {
+    clearTimeout(this.queueLeaseTimer);
+    const edit = this.editing;
+    this.editing = undefined;
+    if (clearText) {
+      this.queueText = '';
+    }
+    if (edit && this.online) {
+      try {
+        this.service!.rpcFor(this.hostId).holdQueueEdit(this.sessionId, edit, 'release').catch(() => {});
+      } catch (_) {
+        // The old hold expires on the host if its connection has closed.
+      }
+    }
+  }
+
+  private async saveQueueEdit(): Promise<void> {
+    if (this.editing && this.queueText.trim() &&
+      await this.queueAction('agentSession.queuedMessageUpdate', this.editing.messageId)) {
+      this.closeQueueEdit();
+    }
+  }
+
+  private settleSend(message: ChatSendParams): void {
+    if (this.draft.pendingSend?.envelope.clientOperationId === message.envelope.clientOperationId) {
+      this.draft.pendingSend = undefined;
+      this.draft.text = '';
+      this.draft.attachments = [];
+      this.scheduleBottom();
+    }
+  }
+
+  private settlePublishedSend(): boolean {
+    const message = this.draft.pendingSend;
+    if (!message || this.draft.busy || message.envelope.sessionId !== this.sessionId) {
+      return false;
+    }
+    const id = message.envelope.clientOperationId;
+    const submission = this.submissions.find(state => state.clientMessageId === id || state.queuedMessageId === id);
+    if (!submission && !this.queued.some(card => card.messageId === id)) {
+      return false;
+    }
+    this.settleSend(message);
+    this.sendProblem = submission?.dispatchState === 'rejected' ? '电脑记录了这次发送，但 Agent 未接收。' :
+      submission?.dispatchState === 'unknown' ? '电脑已记录这次发送，Agent 接收状态仍待确认。' : '';
+    return true;
+  }
+
+  private async checkSend(retry: boolean = false): Promise<void> {
+    const pending = this.draft.pendingSend;
+    if (!pending || this.draft.busy || !this.online || pending.envelope.sessionId !== this.sessionId ||
+      this.settlePublishedSend()) {
+      return;
+    }
+    const draft = this.draft;
+    const epoch = this.connectionEpoch;
+    this.draft.busy = true;
+    try {
+      const rpc = this.service!.rpcFor(this.hostId);
+      if (this.capabilities?.includes(SEND_RECORDED)) {
+        const answer = await rpc.chatSendRecorded(this.sessionId, pending.envelope.clientOperationId);
+        if (answer.recorded) {
+          this.settleSend(pending);
+          this.sendProblem = '电脑已记录这次请求。请在对话或队列中查看状态。';
+          return;
+        }
+      }
+      if (retry && this.visible && this.online && this.connectionEpoch === epoch && this.canWrite) {
+        await this.submitChat(rpc, pending, true);
+      } else {
+        this.sendProblem = '暂未查到发送结果。重试将沿用原请求。';
+      }
+    } catch (error) {
+      this.sendProblem = sendError(error as Error, '暂时无法核对发送结果。');
+    } finally {
+      draft.busy = false;
+      this.settlePublishedSend();
+    }
+  }
+
+  private deliveryUncertain(error: Error): boolean {
+    return !(error instanceof RpcError) || error.code === 'timeout' || error.code === 'disconnected' ||
+      error.code === 'protocol' || error.code === 'internal' || error.code === 'internal_error' ||
+      error.code === 'rpc_error';
+  }
+
+  private async submitChat(rpc: RuntimeRpc, message: ChatSendParams, replay: boolean): Promise<void> {
+    const version = this.windowVersion;
+    const epoch = this.connectionEpoch;
+    this.draft.pendingSend = message;
+    this.draft.submitting = true;
+    this.draft.sending = true;
+    try {
+      const result = await rpc.sendChat(message);
+      if (version === this.windowVersion && this.visible && this.online && this.connectionEpoch === epoch) {
+        this.timeline.trackFence(result.fence);
+      }
+      if (result.ok) {
+        this.settleSend(message);
+        this.sendProblem = '';
+      } else {
+        const code = result.refusal?.code;
+        const uncertain = !code || code === 'agent_session_operation_unknown' ||
+          code === 'agent_session_operation_in_progress' || (replay && code === 'agent_session_operation_expired');
+        if (!uncertain) {
+          this.draft.pendingSend = undefined;
+        }
+        this.sendProblem = chatRefusalMessage(code);
+        if (code === 'agent_session_checkpoint_stale' && this.visible && this.online) {
+          await this.load();
+        }
+      }
+    } catch (error) {
+      if (!this.deliveryUncertain(error as Error)) {
+        this.draft.pendingSend = undefined;
+      }
+      this.sendProblem = sendError(error as Error, '电脑拒绝了发送，草稿已保留。');
+    } finally {
+      this.draft.sending = false;
+      this.draft.submitting = false;
+    }
+  }
+
   private async send(): Promise<void> {
     if (this.readOnly || !this.online || !this.canWrite || this.draft.busy || this.picking || this.dictating ||
-      this.changingOption || (!this.draft.text.trim() && this.draft.attachments.length === 0)) {
+      this.changingOption || this.draft.pendingSend || this.draft.pendingCommand ||
+      (!this.draft.text.trim() && this.draft.attachments.length === 0)) {
       return;
     }
     const text = this.draft.text;
-    const version = this.windowVersion;
+    if (await this.handleCommand(text)) {
+      return;
+    }
+    if (this.draft.busy || this.draft.text !== text || !this.online || !this.canWrite || !this.visible) {
+      return;
+    }
     const epoch = this.connectionEpoch;
     this.draft.busy = true;
     this.draft.sending = true;
@@ -687,31 +1230,16 @@ export struct ChatPane {
           (item.image ? images : files).push(stored.path);
         }
       }
-      const message: ChatSendParams = rpc.prepareChatMessage(this.sessionId, this.timeline.fence, text, images, files);
-      this.draft.submitting = true;
-      const result = await rpc.sendChat(message);
-      if (version === this.windowVersion && active()) {
-        this.timeline.trackFence(result.fence);
-      }
-      if (result.ok) {
-        this.draft.text = '';
-        this.draft.attachments = [];
-        this.scheduleBottom();
-      } else if (active()) {
-        this.sendProblem = chatRefusalMessage(result.refusal?.code);
-        if (result.refusal?.code === 'agent_session_checkpoint_stale') {
-          await this.load();
-        }
-      }
+      const message = rpc.prepareChatMessage(this.sessionId, this.timeline.fence, text, images, files, this.queueWhileBusy());
+      await this.submitChat(rpc, message, false);
     } catch (error) {
       if (this.visible) {
-        this.sendProblem = this.draft.submitting ? sendError(error as Error, '发送失败，内容已保留，请重试。') :
-          friendlyError(error as Error, '未能准备好消息或附件，草稿已保留。');
+        this.sendProblem = friendlyError(error as Error, '未能准备好消息或附件，草稿已保留。');
       }
     } finally {
-      this.draft.submitting = false;
       this.draft.sending = false;
       this.draft.busy = false;
+      this.settlePublishedSend();
     }
   }
 
@@ -729,6 +1257,119 @@ export struct ChatPane {
         }, (item: ChatItem) => item.itemId + ':' + item.revision.toString())
       }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  @Builder
+  queueSheet() {
+    Scroll() {
+      Column({ space: 8 }) {
+        if (this.queueProblem) {
+          Notice({ title: this.queueProblem, action: this.online ? '刷新' : '', onAction: () => this.load() })
+        }
+        if (this.queuePaused && this.queued.length) {
+          Button('恢复自动发送').enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
+            .onClick(() => this.queueAction('agentSession.queuedMessagesResume'))
+        }
+        if (!this.queued.length) {
+          Text('待发队列为空').fontColor($r('app.color.orca_muted'))
+        }
+        ForEach(this.queued, (message: QueuedMessage, index: number) => {
+          Column({ space: 6 }) {
+            Text(queuedText(message)).fontSize(14).fontColor($r('app.color.orca_ink'))
+              .copyOption(CopyOptions.LocalDevice)
+            if (message.paused || message.state === 'returned') {
+              Text('等待手动处理').fontSize(12).fontColor($r('app.color.orca_muted'))
+            }
+            Flex({ wrap: FlexWrap.Wrap }) {
+              Button('立即发送').margin(4).enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
+                .onClick(() => this.queueAction('agentSession.queuedMessageSend', message.messageId))
+              if (this.capabilities?.includes(QUEUE_EDIT) && editableQueueText(message) !== undefined && !message.steers) {
+                Button('编辑').margin(4).enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
+                  .onClick(() => this.startQueueEdit(message))
+              }
+              if (this.capabilities?.includes(QUEUE_REORDER) && index > 0) {
+                Button('上移').margin(4).enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
+                  .onClick(() => this.queueAction('agentSession.queuedMessageMove', message.messageId,
+                    this.queued[index - 1]?.messageId))
+              }
+              Button('撤销').margin(4).enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
+                .onClick(() => this.queueAction('agentSession.queuedMessageDelete', message.messageId))
+            }
+            if (this.editing?.messageId === message.messageId) {
+              TextArea({ text: this.queueText, placeholder: '编辑待发消息' }).enabled(!this.queueBusy)
+                .constraintSize({ minHeight: 80, maxHeight: 170 }).onChange(value => this.queueText = value)
+              Row({ space: 8 }) {
+                Button('保存').enabled(this.online && !this.queueBusy && !!this.queueText.trim())
+                  .onClick(() => this.saveQueueEdit())
+                Button('取消编辑').enabled(!this.queueBusy).onClick(() => this.closeQueueEdit())
+              }
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start).padding(8).borderRadius(8)
+            .backgroundColor($r('app.color.orca_panel'))
+        }, (message: QueuedMessage, index: number) => JSON.stringify([message.messageId, index, message.body, message.state, message.paused]))
+        if (!this.editing && this.queueText) {
+          Text(this.queueText).fontSize(14).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+        }
+      }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  @Builder
+  completions() {
+    if (this.slashOpen && this.online) {
+      Scroll() {
+        Column({ space: 3 }) {
+          if (this.commandsLoading) {
+            Text('正在读取命令…').fontSize(12).fontColor($r('app.color.orca_muted')).padding(6)
+          }
+          ForEach(this.slashChoices(), (command: SlashCommand) => {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                Text('/' + command.name).fontSize(14).fontColor($r('app.color.orca_ink'))
+                Text(command.description ?? command.argumentHint ?? '').fontSize(12).fontColor($r('app.color.orca_muted'))
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              }.width('100%')
+            }.width('100%').constraintSize({ minHeight: 38 }).padding({ left: 8, right: 8 })
+              .backgroundColor(Color.Transparent).onClick(() => this.useSlash(command))
+          }, (command: SlashCommand) => command.name)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 132 })
+        .backgroundColor($r('app.color.orca_panel')).borderRadius(8)
+    } else if (this.fileMatches.length && this.online) {
+      Scroll() {
+        Column({ space: 3 }) {
+          ForEach(this.fileMatches.slice(0, 6), (path: string) => {
+            Button(path, { type: ButtonType.Normal }).height(38).width('100%').fontColor($r('app.color.orca_ink'))
+              .backgroundColor(Color.Transparent).onClick(() => this.insertFileReference(path))
+          }, (path: string) => path)
+        }.width('100%')
+      }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 132 })
+        .backgroundColor($r('app.color.orca_panel')).borderRadius(8)
+    }
+  }
+
+  @Builder
+  optionSheet() {
+    Scroll() {
+      Column({ space: 8 }) {
+        if (this.optionKind === 'model') {
+          ForEach(this.chatOptions?.models ?? [], (model: ChatModelChoice) => {
+            Button(model.label || model.id).width('100%').enabled(!this.changingOption)
+              .onClick(() => this.chooseOption('model', model.id))
+          }, (model: ChatModelChoice) => model.id)
+        } else {
+          ForEach(this.effortChoices(), (choice: ChatOptionChoice) => {
+            Button(choice.label || choice.value).width('100%').enabled(!this.changingOption)
+              .onClick(() => this.chooseOption('effort', choice.value))
+          }, (choice: ChatOptionChoice) => choice.value)
+        }
+      }.width('100%').padding(16)
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  @Builder
+  chatUsageSheet() {
+    AccountUsageSheet({ service: this.service, hostId: this.hostId, sessionId: this.sessionId })
   }
 
   build() {
@@ -763,7 +1404,8 @@ export struct ChatPane {
             ListItem() {
               Row() {
                 ChatMessage({ row: message, disclosures: this.disclosures,
-                  conversation: detailKey(this.hostId, this.sessionId) })
+                  conversation: detailKey(this.hostId, this.sessionId),
+                  canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
               }.width('100%').justifyContent(FlexAlign.Center)
             }
           }, (message: DataRow<TranscriptMessage>) => message.key)
@@ -792,6 +1434,18 @@ export struct ChatPane {
           .constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 16 })
       }
       if (!this.readOnly) {
+        if (this.queued.length) {
+          Notice({ title: this.queued.length.toString() + ' 条待发消息' + (this.queuePaused ? ' · 已暂停' : ''),
+            action: '查看队列', onAction: () => this.queueOpen = true })
+        }
+        if (this.draft.pendingSend && !this.draft.submitting) {
+          Notice({ title: '有一条消息待核对', action: this.online && !this.draft.busy && this.canWrite ? '核对并重试' : '',
+            onAction: () => this.checkSend(true) })
+        }
+        if (this.draft.pendingCommand && !this.draft.busy) {
+          Notice({ title: '会话命令待确认', action: this.online && this.canWrite ? '用原请求重试' : '',
+            onAction: () => this.submitCommand(this.draft.pendingCommand!) })
+        }
         if (this.promptProblem && !this.promptOpen) {
           Notice({ title: this.promptProblem, action: this.online ? '刷新' : '', onAction: () => this.load() })
         }
@@ -811,6 +1465,7 @@ export struct ChatPane {
             Notice({ title: '任务已中断', detail: '当前电脑版本暂不支持从手机续接这次任务。' })
           }
         }
+        this.completions()
         ChatComposer({
           draft: this.draft, models: this.chatOptions?.models ?? [],
           modelId: this.chatOptions?.current?.model ?? '',
@@ -819,10 +1474,15 @@ export struct ChatPane {
               model.id === this.chatOptions?.current?.model), this.permissionOwn) : [],
           permissionLabel: chatPermissionLabel(this.chatOptions?.current?.permissionMode ?? ''),
           contextText: this.contextText,
+          canUsage: this.online && this.canReadUsage(), onUsage: () => this.usageOpen = true,
+          efforts: this.effortChoices(), effortId: this.chatOptions?.current?.effort ?? '',
+          onEffort: (value: string) => this.setChatOption('effort', value),
           canAttach: this.online && this.phoneAttachments && !this.dictating,
           canAttachImage: this.chatOptions?.acceptsImages !== false,
           canConfigure: this.online && this.canWrite && !this.draft.busy && !this.changingOption,
-          canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption,
+          canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption &&
+            !this.draft.pendingSend && !this.draft.pendingCommand,
+          queueSend: this.queueWhileBusy(),
           showStop: this.online && (this.working || this.hostWorking || this.draft.submitting) &&
             (!!this.stopTurnId || this.capabilities?.includes(CONVERSATION_STOP) === true),
           canStop: this.canStopWork(), onStop: () => this.stopWork(),
@@ -831,7 +1491,8 @@ export struct ChatPane {
           onRetry: (item: ChatDraftAttachment) => this.retryAttachment(item),
           onModel: (id: string) => this.setChatOption('model', id),
           onPermission: (value: string) => this.setChatOption('permissionMode', value),
-          onDictate: () => this.toggleDictation(), onSend: () => this.send()
+          onDictate: () => this.toggleDictation(), onSend: () => this.send(),
+          onInput: (value: string) => this.composerChanged(value)
         })
       }
     }
@@ -839,6 +1500,16 @@ export struct ChatPane {
     .bindSheet($$this.promptOpen, this.promptSheet(), {
       title: { title: '待处理请求' }, height: SheetSize.LARGE, showClose: true,
       backgroundColor: $r('app.color.orca_background')
+    })
+    .bindSheet($$this.queueOpen, this.queueSheet(), {
+      title: { title: '待发队列' }, height: SheetSize.LARGE, showClose: true,
+      backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.closeQueueEdit()
+    })
+    .bindSheet($$this.optionOpen, this.optionSheet(), {
+      title: { title: this.optionKind === 'model' ? '选择模型' : '选择思考强度' }, height: SheetSize.MEDIUM, showClose: true
+    })
+    .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
+      title: { title: '会话用量' }, height: SheetSize.LARGE, showClose: true
     })
   }
 }

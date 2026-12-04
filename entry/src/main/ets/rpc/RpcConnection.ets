@@ -8,6 +8,7 @@ const RELAY_HANDSHAKE_TIMEOUT_MS = 20000;
 
 export type TransportFactory = (endpoint: string) => Transport;
 export type StreamListener = (result: Object | undefined, error?: Error) => void;
+export type BinaryListener = (payload: Uint8Array) => void;
 
 interface Envelope {
   id?: string;
@@ -64,6 +65,7 @@ export class RpcConnection {
   private sent = 0;
   private outgoing: Promise<void> = Promise.resolve();
   private readonly pending = new Map<string, Pending>();
+  private readonly binaryListeners = new Set<BinaryListener>();
   private readonly transport: Transport;
   private readonly key: string;
   private readonly token: string;
@@ -188,6 +190,11 @@ export class RpcConnection {
     this.fail(new RpcError('disconnected', 'Connection closed. In-flight delivery is unknown.'));
   }
 
+  observeBinary(listener: BinaryListener): () => void {
+    this.binaryListeners.add(listener);
+    return () => { this.binaryListeners.delete(listener); };
+  }
+
   private start(method: string, params: Object | undefined, stream: boolean, timeout: number,
     listener: StreamListener, extendOnKeepalive: boolean = true): string {
     if (!this.isOpen) {
@@ -195,7 +202,8 @@ export class RpcConnection {
     }
     const id = (++this.sent).toString();
     const request: Request = { id, deviceToken: this.token, method, params };
-    const pending: Pending = { timer: -1, timeout, deadline: Date.now() + 120000, listener, stream, extendOnKeepalive };
+    const pending: Pending = { timer: -1, timeout, deadline: Date.now() + Math.max(timeout, 120000),
+      listener, stream, extendOnKeepalive };
     this.pending.set(id, pending);
     this.arm(id, pending);
     const send = this.outgoing.then(async () => {
@@ -244,7 +252,14 @@ export class RpcConnection {
           this.receiveEnvelope(this.channel.openText(frame));
         } else {
           // Binary and text share the receive counter, even when no binary RPC streams were requested.
-          this.channel.open(new Uint8Array(frame), FRAME_BINARY);
+          const payload = this.channel.open(new Uint8Array(frame), FRAME_BINARY);
+          this.binaryListeners.forEach(listener => {
+            try {
+              listener(payload);
+            } catch (_) {
+              // One stream consumer cannot invalidate the authenticated connection.
+            }
+          });
         }
       } else {
         throw new HandshakeError('protocol', 'Unexpected frame during E2EE handshake');

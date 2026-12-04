@@ -1,5 +1,5 @@
 import { actionFocus } from './Chrome';
-import { ChatModelChoice, ChatPermissionChoice } from '../rpc/ChatComposerOptions';
+import { ChatModelChoice, ChatOptionChoice, ChatPermissionChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { ChatDraft } from './models/DetailState';
 import { canSendDraft } from './models/UiPolish';
@@ -54,6 +54,8 @@ export struct ChatComposer {
   @ObjectLink draft: ChatDraft;
   @Prop models: ChatModelChoice[] = [];
   @Prop permissions: ChatPermissionChoice[] = [];
+  @Prop efforts: ChatOptionChoice[] = [];
+  @Prop effortId: string = '';
   @Prop modelId: string = '';
   @Prop permissionLabel: string = '';
   @Prop contextText: string = '';
@@ -61,6 +63,8 @@ export struct ChatComposer {
   @Prop canAttachImage: boolean = false;
   @Prop canConfigure: boolean = false;
   @Prop canSend: boolean = false;
+  @Prop canUsage: boolean = false;
+  @Prop queueSend: boolean = false;
   @Prop showStop: boolean = false;
   @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
@@ -69,6 +73,9 @@ export struct ChatComposer {
   onRetry: (item: ChatDraftAttachment) => void = () => {};
   onModel: (id: string) => void = () => {};
   onPermission: (mode: string) => void = () => {};
+  onEffort: (effort: string) => void = () => {};
+  onUsage: () => void = () => {};
+  onInput: (text: string) => void = () => {};
   onDictate: () => void = () => {};
   onSend: () => void = () => {};
   onStop: () => void = () => {};
@@ -104,8 +111,19 @@ export struct ChatComposer {
           }, (choice: ChatPermissionChoice) => choice.value)
         }
       }
+      if (this.efforts.length) {
+        MenuItemGroup({ header: '思考强度' }) {
+          ForEach(this.efforts, (choice: ChatOptionChoice) => {
+            MenuItem({ content: choice.label || choice.value }).selected(this.effortId === choice.value)
+              .enabled(this.canConfigure).onClick(() => this.onEffort(choice.value))
+          }, (choice: ChatOptionChoice) => choice.value)
+        }
+      }
       if (this.contextText) {
         MenuItem({ content: this.contextText }).enabled(false)
+      }
+      if (this.canUsage) {
+        MenuItem({ content: '会话用量' }).onClick(() => this.onUsage())
       }
     }
   }
@@ -117,7 +135,8 @@ export struct ChatComposer {
           Row({ space: 6 }) {
             ForEach(this.draft.attachments.map(item => item.uri), (uri: string) => {
               AttachmentChip({ item: this.draft.attachments.find(item => item.uri === uri)!,
-                canRetry: this.canAttach && !this.draft.busy && !this.picking, canRemove: !this.draft.submitting,
+                canRetry: this.canAttach && !this.draft.busy && !this.picking && !this.draft.pendingSend,
+                canRemove: !this.draft.submitting && !this.draft.pendingSend && !this.draft.pendingCommand,
                 onRetry: this.onRetry,
                 onRemove: (uri: string) => this.draft.attachments = this.draft.attachments.filter(item => item.uri !== uri) })
             }, (uri: string) => uri)
@@ -125,7 +144,7 @@ export struct ChatComposer {
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       }
       Row({ space: 3 }) {
-        if (this.models.length || this.modelId || this.permissionLabel || this.contextText) {
+        if (this.models.length || this.modelId || this.permissionLabel || this.contextText || this.canUsage) {
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(18).fontColor([$r('app.color.orca_muted')])
           }.width(34).height(38).padding(0).backgroundColor(Color.Transparent)
@@ -138,7 +157,8 @@ export struct ChatComposer {
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_ink')])
           }.width(36).height(38).padding(0).backgroundColor(Color.Transparent)
-            .accessibilityText('添加附件').enabled(this.canAttach && !this.draft.busy && !this.picking)
+            .accessibilityText('添加附件').enabled(this.canAttach && !this.draft.busy && !this.picking &&
+              !this.draft.pendingSend && !this.draft.pendingCommand)
             .bindMenu(this.attachmentMenu())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -149,29 +169,39 @@ export struct ChatComposer {
           .focusBox(actionFocus())
           .borderRadius(9).backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
           .placeholderColor($r('app.color.orca_weak'))
-          .enabled(!this.draft.busy).onChange((value: string) => this.draft.text = value)
+          .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand)
+          .onChange((value: string) => {
+            this.draft.text = value;
+            this.onInput(value);
+          })
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.dictating ?
             $r('app.color.orca_danger') : $r('app.color.orca_muted')])
         }.width(36).height(38).padding(0).backgroundColor(this.dictating ?
           $r('app.color.orca_danger_surface') : Color.Transparent)
           .accessibilityText(this.dictating ? '结束录音' : '离线中文语音输入')
-          .enabled(!this.draft.busy && !this.picking).onClick(() => this.onDictate())
+          .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking)
+          .onClick(() => this.onDictate())
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         if (this.showStop) {
           Button('停止', { type: ButtonType.Normal }).height(38).padding({ left: 9, right: 9 }).borderRadius(10)
             .backgroundColor($r('app.color.orca_danger_surface')).fontColor($r('app.color.orca_danger'))
             .accessibilityText('停止生成').enabled(this.canStop).onClick(() => this.onStop()).focusBox(actionFocus())
-        } else if (canSendDraft(this.canSend, this.draft.busy || this.dictating || this.picking,
+        }
+        if ((!this.showStop || this.queueSend) && canSendDraft(this.canSend, this.draft.busy || this.dictating || this.picking,
           this.draft.text, this.draft.attachments.length)) {
           Button({ type: ButtonType.Normal }) {
-            SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_ink')])
+            if (this.queueSend) {
+              Text('排队').fontSize(13).fontColor($r('app.color.orca_send_ink'))
+            } else {
+              SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_ink')])
+            }
           }.width(38).height(38).padding(0).borderRadius(10).backgroundColor($r('app.color.orca_primary'))
-            .accessibilityText('发送').onClick(() => this.onSend())
+            .accessibilityText(this.queueSend ? '发送到待发队列' : '发送').onClick(() => this.onSend())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-        } else {
+        } else if (!this.showStop) {
           Stack() {
             if (this.draft.sending) {
               LoadingProgress().width(18).height(18).color($r('app.color.orca_send_disabled_ink'))

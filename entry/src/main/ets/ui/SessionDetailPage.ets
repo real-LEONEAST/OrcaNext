@@ -1,6 +1,8 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentLaunchDraft, AgentLaunchSheet } from './AgentLaunchSheet';
 import { SessionTab, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
+import { TERMINAL_CREATE_REPLAY } from '../rpc/TerminalStream';
+import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { ChatPane } from './ChatPane';
 import { Notice, actionFocus } from './Chrome';
@@ -8,8 +10,10 @@ import { DetailHeader } from './DetailHeader';
 import { ChatDraft, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
 import { sessionTabForPane } from './models/ChatActions';
 import { worktreeTitle } from './models/RecentWorktrees';
-import { connectionLabel, friendlyError } from './models/Presentation';
+import { connectionLabel, friendlyError, sendError } from './models/Presentation';
 import { TerminalPane } from './TerminalPane';
+import { WorkspaceTools } from './WorkspaceTools';
+import { workspacePath, workspaceReference } from '../rpc/WorkspaceRpc';
 
 interface SessionView {
   kind: string;
@@ -81,6 +85,19 @@ export struct SessionDetailPage {
   @State private problem: string = '';
   @State private connectionEpoch: number = 0;
   @State private slow: boolean = false;
+  @State private terminalBusy: boolean = false;
+  @State private terminalEditOpen: boolean = false;
+  @State private closeTerminalOpen: boolean = false;
+  @State private terminalTitle: string = '';
+  @State private terminalCreateId: string = '';
+  @State private terminalProblem: string = '';
+  @State private toolsOpen: boolean = false;
+  @State private toolsMode: string = 'files';
+  @State private requestedDiff: string = '';
+  private terminalTarget = '';
+  private terminalCreateReplay = false;
+  private desiredTerminalTab = '';
+  private visible = false;
   private startedEpoch = 0;
   private slowTimer = -1;
   private stopObserving?: () => void;
@@ -93,6 +110,7 @@ export struct SessionDetailPage {
   private created?: SessionTab;
 
   aboutToAppear(): void {
+    this.visible = true;
     this.selectedId = this.selection.tabId;
     this.mode = this.selection.mode;
     this.seekingPane = this.targetPane;
@@ -109,6 +127,12 @@ export struct SessionDetailPage {
         this.launchOpen = true;
       }
       if (this.startedEpoch !== this.connectionEpoch) {
+        const epoch = this.connectionEpoch;
+        this.service!.rpcFor(this.hostId).status().then(status => {
+          if (this.visible && this.connectionEpoch === epoch) {
+            this.terminalCreateReplay = status.capabilities?.includes(TERMINAL_CREATE_REPLAY) === true;
+          }
+        }).catch(() => {});
         this.loadTabs();
       }
     } else {
@@ -119,6 +143,7 @@ export struct SessionDetailPage {
   }
 
   aboutToDisappear(): void {
+    this.visible = false;
     this.stopObserving?.();
     this.stopTabs();
   }
@@ -226,6 +251,17 @@ export struct SessionDetailPage {
       }
       return;
     }
+    if (this.desiredTerminalTab) {
+      const terminal = this.tabs.find(tab => tab.id === this.desiredTerminalTab ||
+        tab.parentTabId === this.desiredTerminalTab);
+      if (terminal) {
+        this.select(terminal, 'terminal');
+        if (terminal.terminal) {
+          this.desiredTerminalTab = '';
+        }
+        return;
+      }
+    }
     const next = this.tabs.find(tab => tab.id === this.selectedId) ??
       this.tabs.find(tab => tab.id === event.activeTabId) ??
       this.tabs.find(tab => tab.isActive) ?? this.tabs[0];
@@ -252,6 +288,102 @@ export struct SessionDetailPage {
 
   private canLaunch(): boolean {
     return this.state === ConnectionState.Connected && this.worktree?.isArchived !== true;
+  }
+
+  private openTools(mode: string, path: string = ''): void {
+    const relative = path ? workspacePath(path) : '';
+    if (path && !relative) {
+      return;
+    }
+    this.toolsMode = mode;
+    this.requestedDiff = relative;
+    this.toolsOpen = true;
+  }
+
+  private referenceFile(path: string): void {
+    const valid = workspacePath(path);
+    if (!valid || this.mode !== 'chat' || !this.selected?.sessionId || this.activeDraft.busy ||
+      this.activeDraft.pendingSend || this.activeDraft.pendingCommand) {
+      return;
+    }
+    const text = this.activeDraft.text.trimEnd();
+    this.activeDraft.text = text + (text ? '\n' : '') + workspaceReference(valid) + ' ';
+    this.toolsOpen = false;
+  }
+
+  private async createTerminal(): Promise<void> {
+    if (!this.canLaunch() || this.terminalBusy) {
+      return;
+    }
+    const rpc = this.service!.rpcFor(this.hostId);
+    this.terminalBusy = true;
+    this.terminalProblem = '';
+    try {
+      if (this.terminalCreateReplay && !this.terminalCreateId) {
+        this.terminalCreateId = rpc.prepareTerminalCreateId();
+      }
+      const result = await rpc.createTerminal('id:' + this.worktree!.id, this.terminalCreateId || undefined);
+      if (!result.tab?.id || result.tab.type !== 'terminal') {
+        throw new Error('Terminal create reply missing tab');
+      }
+      this.terminalCreateId = '';
+      if (this.visible) {
+        this.seekingPane = '';
+        this.created = undefined;
+        this.desiredTerminalTab = result.tab.id;
+        this.select(result.tab, 'terminal');
+        this.tabsOpen = false;
+        await this.loadTabs();
+      }
+    } catch (error) {
+      if (error instanceof RpcError && error.code !== 'timeout' && error.code !== 'disconnected') {
+        this.terminalCreateId = '';
+      }
+      if (this.visible) {
+        this.terminalProblem = sendError(error as Error, '未能确认终端已创建。请查看电脑返回的标签。');
+        this.loadTabs();
+      }
+    } finally {
+      this.terminalBusy = false;
+    }
+  }
+
+  private editTerminal(close: boolean): void {
+    if (!this.selected?.terminal || !this.canLaunch() || this.terminalBusy) {
+      return;
+    }
+    this.terminalTarget = this.selected.terminal;
+    this.terminalTitle = this.selected.title;
+    this.terminalEditOpen = !close;
+    this.closeTerminalOpen = close;
+  }
+
+  private async writeTerminal(close: boolean): Promise<void> {
+    const target = this.terminalTarget;
+    if (!this.canLaunch() || this.terminalBusy || !target || !this.tabs.some(tab => tab.terminal === target)) {
+      return;
+    }
+    this.terminalBusy = true;
+    this.terminalProblem = '';
+    this.terminalEditOpen = false;
+    this.closeTerminalOpen = false;
+    try {
+      const rpc = this.service!.rpcFor(this.hostId);
+      if (close) {
+        await rpc.closeTerminal(target);
+      } else {
+        await rpc.renameTerminal(target, this.terminalTitle.trim() || null);
+      }
+    } catch (error) {
+      if (this.visible) {
+        this.terminalProblem = sendError(error as Error, close ? '电脑未能关闭终端。' : '电脑未能重命名终端。');
+      }
+    } finally {
+      this.terminalBusy = false;
+      if (this.visible) {
+        this.loadTabs();
+      }
+    }
   }
 
   private closeTabsForLaunch(): void {
@@ -327,6 +459,7 @@ export struct SessionDetailPage {
       .onClick(() => {
         this.seekingPane = '';
         this.created = undefined;
+        this.desiredTerminalTab = '';
         this.missingTarget = false;
         this.select(tab, mode);
         this.tabsOpen = false;
@@ -349,6 +482,10 @@ export struct SessionDetailPage {
             .accessibilityText('新建 Agent 会话').focusBox(actionFocus())
             .onClick(() => this.closeTabsForLaunch())
         }
+        ListItem() {
+          Button(this.terminalCreateId ? '核对新建终端' : '新建终端', { type: ButtonType.Normal })
+            .width('100%').height(44).enabled(!this.terminalBusy).onClick(() => this.createTerminal())
+        }
       }
       ForEach(this.tabs, (tab: SessionTab) => {
         ListItem() {
@@ -367,6 +504,31 @@ export struct SessionDetailPage {
   launchSheet() {
     AgentLaunchSheet({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
       draft: this.launchDraft, onCreated: (sessionId: string, agent: string) => this.createdSession(sessionId, agent) })
+  }
+
+  @Builder
+  terminalEditSheet() {
+    Column({ space: 12 }) {
+      if (this.closeTerminalOpen) {
+        Text('关闭会结束这个终端及其中正在运行的程序。').fontColor($r('app.color.orca_ink'))
+        Button('确认关闭终端').enabled(this.canLaunch() && !this.terminalBusy)
+          .onClick(() => this.writeTerminal(true))
+      } else {
+        TextInput({ text: this.terminalTitle, placeholder: '终端名称' })
+          .maxLength(160).onChange(value => this.terminalTitle = value)
+        Button('保存终端名称').enabled(this.canLaunch() && !this.terminalBusy)
+          .onClick(() => this.writeTerminal(false))
+      }
+    }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  toolsSheet() {
+    WorkspaceTools({ service: this.service, tree: this.worktree, hostId: this.hostId, initialMode: this.toolsMode,
+      requestedDiff: this.requestedDiff, online: this.state === ConnectionState.Connected, epoch: this.connectionEpoch,
+      canReference: this.mode === 'chat' && !!this.selected?.sessionId && !this.activeDraft.busy &&
+        !this.activeDraft.pendingSend && !this.activeDraft.pendingCommand,
+      onReference: (path: string) => this.referenceFile(path) })
   }
 
   build() {
@@ -399,12 +561,36 @@ export struct SessionDetailPage {
         Notice({ title: this.slow ? '电脑响应较慢' : '会话同步遇到问题', detail: this.problem,
           action: '重试', onAction: () => this.refresh() })
       }
+      if (this.terminalProblem) {
+        Notice({ title: this.terminalProblem })
+      }
+      if (this.state === ConnectionState.Connected) {
+        Row({ space: 6 }) {
+          Button('文件', { type: ButtonType.Normal }).height(34).onClick(() => this.openTools('files'))
+          Button('改动', { type: ButtonType.Normal }).height(34).onClick(() => this.openTools('git'))
+          Button('PR 检查', { type: ButtonType.Normal }).height(34).onClick(() => this.openTools('pr'))
+        }.width('100%').padding({ left: 10, right: 10 })
+      }
+      if (this.mode === 'terminal' && this.selected?.terminal && this.canLaunch()) {
+        Row({ space: 8 }) {
+          Button('重命名终端', { type: ButtonType.Normal }).enabled(!this.terminalBusy)
+            .onClick(() => this.editTerminal(false))
+          Button('关闭终端', { type: ButtonType.Normal }).enabled(!this.terminalBusy)
+            .onClick(() => this.editTerminal(true))
+        }.width('100%').justifyContent(FlexAlign.End).padding({ right: 8, top: 4, bottom: 4 })
+      }
       if (this.views.length > 0) {
         Column() {
           ForEach(this.views, (view: SessionView) => {
             if (view.kind === 'chat') {
               ChatPane({ service: this.service, hostId: this.hostId, sessionId: view.target,
                 draft: this.activeDraft, disclosures: this.disclosures,
+                worktreeId: this.worktree!.id, onDiff: (path: string) => this.openTools('git', path),
+                onReplace: (id: string) => {
+                  if (this.visible && this.views[0]?.key === view.key) {
+                    this.createdSession(id, this.selected ? tabAgent(this.selected) : '');
+                  }
+                },
                 agent: this.selected ? tabAgent(this.selected) : '',
                 hostWorking: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.state === 'working',
                 hostInterrupted: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.interrupted === true,
@@ -430,6 +616,8 @@ export struct SessionDetailPage {
             Button('新建 Agent 会话').height(48).padding({ left: 20, right: 20 })
               .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
               .focusBox(actionFocus(true)).onClick(() => this.launchOpen = true)
+            Button(this.terminalCreateId ? '核对新建终端' : '新建终端', { type: ButtonType.Normal })
+              .enabled(!this.terminalBusy).onClick(() => this.createTerminal())
           }
         }.width('100%').layoutWeight(1).padding(16).justifyContent(FlexAlign.Center)
       }
@@ -438,6 +626,16 @@ export struct SessionDetailPage {
     .bindSheet($$this.tabsOpen, this.tabSheet(), {
       title: { title: '会话标签' }, height: SheetSize.MEDIUM, showClose: true,
       backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.tabsClosed()
+    })
+    .bindSheet($$this.terminalEditOpen, this.terminalEditSheet(), {
+      title: { title: '重命名终端' }, height: SheetSize.MEDIUM, showClose: true
+    })
+    .bindSheet($$this.closeTerminalOpen, this.terminalEditSheet(), {
+      title: { title: '关闭终端' }, height: SheetSize.MEDIUM, showClose: true
+    })
+    .bindSheet($$this.toolsOpen, this.toolsSheet(), {
+      title: { title: '工作区' }, height: SheetSize.LARGE, showClose: true,
+      backgroundColor: $r('app.color.orca_background')
     })
   }
 }

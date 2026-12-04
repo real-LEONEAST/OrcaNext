@@ -1,11 +1,12 @@
 import { OrcaClientService } from '../app/OrcaClientService';
+import { BOTS_ITEMS, BOTS_MOBILE } from '../rpc/BotRpc';
 import { BotConversation, BotConversationList, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
 import { BotListPosition } from './models/DetailState';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
-import { friendlyError } from './models/Presentation';
+import { friendlyError, sendError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
 
 export function conversationTitle(chat: BotConversation): string {
@@ -23,6 +24,7 @@ export struct BotConversationsPage {
   @Prop selectedHost: string = '';
   @Require scrollPosition: BotListPosition = new BotListPosition();
   onOpen: (chat: BotConversation) => void = () => {};
+  onItems: (bot: DesktopBot) => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private bots: DesktopBot[] = [];
@@ -31,6 +33,9 @@ export struct BotConversationsPage {
   @State private botStatus: ReadState = new ReadState();
   @State private chatStatus: ReadState = new ReadState();
   @State private problem: string = '';
+  @State private capabilities: string[] = [];
+  @State private actionBusy: boolean = false;
+  @State private actionProblem: string = '';
   private readonly listScroller = new Scroller();
   private restoreOffset = true;
   private restoreTimer = -1;
@@ -64,6 +69,8 @@ export struct BotConversationsPage {
     this.restoreOffset = true;
     this.bots = [];
     this.chats = [];
+    this.capabilities = [];
+    this.actionProblem = '';
     this.botsEnabled = true;
     this.cancelReads();
     this.syncHost();
@@ -89,7 +96,12 @@ export struct BotConversationsPage {
   private loadBots(force: boolean): void {
     const rpc = this.service!.rpcFor(this.hostId);
     this.botRead.ensure<DesktopBotList>(this.pageId, 'bots.list', this.epoch, true, force,
-      () => rpc.listBots(), listing => {
+      async () => {
+        const status = await rpc.status().catch(() => undefined);
+        const listing = await rpc.listBots();
+        return { bots: listing.bots, botsEnabled: listing.botsEnabled, capabilities: status?.capabilities };
+      }, listing => {
+        this.capabilities = listing.capabilities ?? [];
         this.botsEnabled = listing.botsEnabled !== false;
         this.bots = listing.bots;
         const selected = this.bots.find(bot => bot.id === this.botId)?.id ?? this.bots[0]?.id ?? '';
@@ -109,7 +121,17 @@ export struct BotConversationsPage {
     const rpc = this.service!.rpcFor(this.hostId);
     const target = this.botId;
     this.chatRead.ensure<BotConversationList>(this.pageId, 'bots.chats', this.epoch, true, force,
-      () => rpc.listBotConversations(target), listing => this.chats = listing.chats,
+      async (): Promise<BotConversationList> => {
+        if (!this.capabilities.includes(BOTS_MOBILE)) {
+          return await rpc.listBotConversations(target);
+        }
+        const bot = this.bots.find(entry => entry.id === target);
+        const tree = await rpc.readBotChatTree(target);
+        return { chats: tree.chats.filter(row => !row.run).map((row): BotConversation => ({
+          id: row.chatId, title: row.title, home: row.origin === 'home', closed: row.closed,
+          liveSessionId: row.liveSessionId ?? row.chatId, agent: bot?.agent, worktreeId: bot?.folderWorkspaceId
+        })) };
+      }, listing => this.chats = listing.chats,
       status => {
         this.chatStatus = status;
         this.restorePosition();
@@ -145,6 +167,7 @@ export struct BotConversationsPage {
       this.chatRead.cancel();
       this.restoreOffset = true;
       this.chats = [];
+      this.actionProblem = '';
       this.botId = id;
       this.loadChats(false);
     }
@@ -152,6 +175,46 @@ export struct BotConversationsPage {
 
   private isSelected(chat: BotConversation): boolean {
     return isDetailSelected(this.wide, this.hostId, this.selectedHost, chat.id, this.selectedChat);
+  }
+
+  private async openChat(bot: DesktopBot, chat?: BotConversation, home: boolean = false): Promise<void> {
+    if (this.actionBusy || this.state !== ConnectionState.Connected || this.botId !== bot.id) {
+      return;
+    }
+    this.actionProblem = '';
+    const host = this.hostId;
+    const epoch = this.epoch;
+    const current = (): boolean => this.visible && this.active && this.hostId === host && this.botId === bot.id &&
+      this.epoch === epoch && this.state === ConnectionState.Connected;
+    this.scrollPosition.save(host, bot.id, this.listScroller.currentOffset().yOffset);
+    if (chat && (!chat.home || chat.closed || !this.capabilities.includes(BOTS_MOBILE))) {
+      this.onOpen(chat);
+      return;
+    }
+    this.actionBusy = true;
+    try {
+      const rpc = this.service!.rpcFor(host);
+      const isHome = home || chat?.home === true;
+      const opened = isHome ? await rpc.openBotHome(bot.id) : await rpc.startBotConversation(bot.id);
+      if (!opened.sessionId) {
+        throw new Error('Missing Bot session');
+      }
+      if (current()) {
+        this.loadChats(true);
+        this.onOpen({ id: chat?.id ?? opened.sessionId, liveSessionId: opened.sessionId,
+          title: chat?.title ?? (isHome ? '主对话' : '新对话'), home: isHome,
+          agent: bot.agent, worktreeId: bot.folderWorkspaceId });
+      }
+    } catch (error) {
+      if (this.visible && this.hostId === host && this.botId === bot.id && this.epoch === epoch) {
+        this.actionProblem = sendError(error as Error, '电脑无法打开此 Bot 对话。');
+        if (current()) {
+          this.loadChats(true);
+        }
+      }
+    } finally {
+      this.actionBusy = false;
+    }
   }
 
   build() {
@@ -206,6 +269,22 @@ export struct BotConversationsPage {
               if (bot.id === this.botId) {
                 ListItem() {
                   Column() {
+                    if (this.capabilities.includes(BOTS_MOBILE)) {
+                      Flex({ wrap: FlexWrap.Wrap }) {
+                        if (!this.chats.some(chat => chat.home && !chat.closed)) {
+                          Button('打开主对话').enabled(!this.actionBusy)
+                            .margin(4).onClick(() => this.openChat(bot, undefined, true))
+                        }
+                        Button('新建对话').enabled(!this.actionBusy)
+                          .margin(4).onClick(() => this.openChat(bot))
+                        if (this.capabilities.includes(BOTS_ITEMS)) {
+                          Button('任务项').enabled(!this.actionBusy).margin(4).onClick(() => this.onItems(bot))
+                        }
+                      }.padding({ left: 14, right: 12 })
+                    }
+                    if (this.actionProblem) {
+                      Notice({ title: this.actionProblem })
+                    }
                     ReadNotice({ read: this.chatStatus, subject: 'Bot 对话', retry: () => this.loadChats(true) })
                     if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
                       LoadingSkeleton({ label: '正在读取 Bot 对话', rows: [0, 1] })
@@ -231,14 +310,11 @@ export struct BotConversationsPage {
                     .backgroundColor(this.isSelected(chat) ? $r('app.color.orca_list_selected') : Color.Transparent)
                     .accessibilityText(conversationTitle(chat) + (chat.closed ? '，已关闭' : '') +
                       (this.isSelected(chat) ? '，当前对话' : ''))
-                    .onClick(() => {
-                      this.scrollPosition.save(this.hostId, this.botId, this.listScroller.currentOffset().yOffset);
-                      this.onOpen(chat);
-                    })
+                    .onClick(() => this.openChat(bot, chat))
                       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
                       .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
                   }
-                }, (chat: BotConversation) => JSON.stringify([chat.id, chat.title, chat.home, chat.closed]))
+                }, (chat: BotConversation) => JSON.stringify([chat.id, chat.title, chat.home, chat.closed, chat.liveSessionId]))
               }
             }, (bot: DesktopBot) => bot.id + '/' + bot.name)
           }.width('100%').layoutWeight(1)

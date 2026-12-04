@@ -5,12 +5,15 @@ import { DataRow } from './models/KeyedDataSource';
 import { ChatSection } from './models/ChatMarkdown';
 import { DisclosureArrow, actionFocus } from './Chrome';
 import { DISCLOSURE_GAP } from './models/UiPolish';
+import { workspacePath } from '../rpc/WorkspaceRpc';
 
 @Component
 struct ChatDisclosure {
   @Prop section: ChatSection = { kind: '', title: '', summary: '', detail: '' };
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop disclosureKey: string = '';
+  @Prop canOpenDiff: boolean = false;
+  onDiff: (path: string) => void = () => {};
   @State private expanded: boolean = false;
 
   aboutToAppear(): void {
@@ -51,6 +54,10 @@ struct ChatDisclosure {
       if (this.expanded) {
         if (this.section.kind === 'diff') {
           DiffText({ text: this.section.detail })
+          if (this.canOpenDiff && workspacePath(this.section.summary)) {
+            Button('查看工作区改动', { type: ButtonType.Normal }).margin({ left: 10, bottom: 8 })
+              .onClick(() => this.onDiff(this.section.summary))
+          }
         } else if (this.section.kind === 'reasoning' && this.section.detail.trim()) {
           Column() {
             MarkdownText({ source: this.section.detail })
@@ -79,6 +86,8 @@ export struct ChatMessage {
   @ObjectLink row: DataRow<TranscriptMessage>;
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop conversation: string = '';
+  @Prop canOpenDiff: boolean = false;
+  onDiff: (path: string) => void = () => {};
 
   private prose(): string {
     return this.row.value.sections.filter(section => section.kind === 'markdown')
@@ -93,6 +102,7 @@ export struct ChatMessage {
             MarkdownText({ source: this.row.value.sections[index].detail })
           } else {
             ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
+              canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
               disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
           }
         }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind]))

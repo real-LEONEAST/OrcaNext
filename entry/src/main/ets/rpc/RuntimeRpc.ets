@@ -14,6 +14,20 @@ import {
   TurnState, WorktreeCreateParams
 } from './AgentControl';
 import { RpcError } from './RpcConnection';
+import { WorkspaceRpc, workspaceReference } from './WorkspaceRpc';
+import { TerminalClient, TerminalStreamDecoder, TerminalStreamEvent, TerminalViewport } from './TerminalStream';
+import {
+  ChatUsage, ConversationCommand, ConversationCommandFields, ConversationCommandReceipt,
+  HostUsage, HostUsageParams, SlashCommand, SlashCommandReply
+} from './ChatCommands';
+import {
+  editableQueueText, QueueEdit, QueueHoldParams, QueueHoldReceipt, QueueMutationReceipt, QueuePublication,
+  QueuedMessage, QueuedMessageFields, QueuedMessageParams, RecordedSend, RecordedSendParams
+} from './ChatDelivery';
+import {
+  BotChatTree, BotItemComment, BotItemCommentReceipt, BotItemPage, BotItemsList, BotItemSnoozeTarget,
+  BotItemStatusWrite, BotSession
+} from './BotRpc';
 
 export interface RuntimeStatus {
   runtimeId: string;
@@ -36,6 +50,8 @@ export interface RepoList {
   repos: Repo[];
 }
 
+export interface WorktreePullRequest { number: number }
+
 export interface Worktree {
   id: string;
   repoId: string;
@@ -46,6 +62,9 @@ export interface Worktree {
   isMainWorktree?: boolean;
   isArchived?: boolean;
   isUnread?: boolean;
+  isPinned?: boolean;
+  linkedPR?: number | WorktreePullRequest | null;
+  workspaceStatus?: string;
   lastActivityAt?: number;
   createdAt?: number;
 }
@@ -105,11 +124,14 @@ class CatalogReads<T> {
 export interface DesktopBot {
   id: string;
   name: string;
+  agent?: string;
+  folderWorkspaceId?: string;
 }
 
 export interface DesktopBotList {
   bots: DesktopBot[];
   botsEnabled?: boolean;
+  capabilities?: string[];
 }
 
 export interface BotConversation {
@@ -117,6 +139,9 @@ export interface BotConversation {
   title: string | null;
   home: boolean;
   closed?: boolean;
+  liveSessionId?: string;
+  agent?: string;
+  worktreeId?: string;
 }
 
 export interface BotConversationList {
@@ -185,18 +210,15 @@ export interface TerminalReadResult {
   terminal: TerminalRead;
 }
 
-export interface TerminalEvent {
-  type: string;
-  lines?: string[];
-  chunk?: string;
-  truncated?: boolean;
-}
+export type TerminalEvent = TerminalStreamEvent;
 
 export interface TerminalSendParams {
   terminal: string;
   text?: string;
   enter?: boolean;
   interrupt?: boolean;
+  client?: TerminalClient;
+  inputKind?: string;
 }
 
 interface TerminalSendReceipt {
@@ -281,7 +303,7 @@ export interface ChatWindow {
   nextCursor: JournalCursor;
 }
 
-export interface ChatHistory extends ChatWorkState {
+export interface ChatHistory extends ChatWorkState, QueuePublication {
   sessionId: string;
   epoch: string;
   fence?: number;
@@ -307,14 +329,16 @@ export interface ChatBatch {
   submissions?: ChatSubmissionState[];
 }
 
-export interface ChatEvent extends ChatWorkState {
+export interface ChatEvent extends ChatWorkState, QueuePublication {
   type: string;
+  sessionId?: string;
   page?: ChatHistory;
   fence?: number;
   batch?: ChatBatch;
   reset?: string;
   contextUsage?: ChatContextUsage | null;
   currentRequests?: CurrentRequestsMarker;
+  commands?: SlashCommand[] | null;
 }
 
 interface ChatTextBody {
@@ -325,6 +349,7 @@ interface ChatTextBody {
 
 interface ChatFields {
   body: ChatTextBody;
+  delivery?: string;
 }
 
 interface ChatFingerprint {
@@ -336,6 +361,7 @@ interface ChatFingerprint {
 export interface ChatSendParams {
   envelope: MutationEnvelope;
   body: ChatTextBody;
+  delivery?: string;
 }
 
 export interface ChatSendReceipt {
@@ -405,7 +431,26 @@ interface WorktreeListParams { repo?: string; limit?: number }
 interface WorktreeParams { worktree: string }
 interface TabUnsubscribe { worktree: string; subscriptionId: string }
 interface TerminalParams { terminal: string }
+interface TerminalCreateParams extends WorktreeParams {
+  activate: boolean;
+  select: boolean;
+  clientMutationId?: string;
+}
+interface TerminalCreateResult { tab: SessionTab }
+interface TerminalRenameParams extends TerminalParams { title: string | null }
+interface TerminalViewportParams extends TerminalParams { client: TerminalClient; viewport: TerminalViewport }
+interface TerminalDisplayModeParams extends TerminalViewportParams { mode: string }
+interface TerminalViewportResult { updated: boolean; applied: boolean }
+interface TerminalStreamCapabilities { terminalBinaryStream: number; outputAck: number }
+interface TerminalStreamParams extends TerminalViewportParams {
+  capabilities: TerminalStreamCapabilities;
+  snapshotByteBudget: number;
+}
+interface TerminalOutputAck { streamToken: string; units: number }
 interface BotParams { botId: string }
+interface BotItemsParams extends BotParams { closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
+interface BotItemReadParams { item: string; newest: boolean; before?: string }
+interface BotItemSnoozeParams { items: BotItemSnoozeTarget[]; until: number | null }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
 interface ChatParams { sessionId: string; cursor?: JournalCursor }
 interface ChatUnsubscribe { sessionId: string; subscriptionId: string }
@@ -416,26 +461,15 @@ interface NotificationSubscribeParams { includeDesktopSuppressed: boolean }
 interface NotificationGetMissedParams extends NotificationSubscribeParams { lastSeenSeq: number; epoch?: string }
 interface NotificationUnsubscribeParams { subscriptionId: string }
 
-function chatFileReference(path: string): string {
-  if (!/[\s@"']/.test(path)) {
-    return '@' + path;
-  }
-  if (!path.includes('"')) {
-    return '@"' + path + '"';
-  }
-  if (!path.includes("'")) {
-    return "@'" + path + "'";
-  }
-  return '@"' + path.replace(/"/g, '\\"') + '"';
-}
-
 export class RuntimeRpc {
+  readonly workspace: WorkspaceRpc;
   private readonly session: HostSession;
   private readonly random: RandomSource;
   private readonly repoReads = new CatalogReads<RepoList>();
   private readonly worktreeReads = new CatalogReads<WorktreeList>();
 
   constructor(session: HostSession, random: RandomSource) {
+    this.workspace = new WorkspaceRpc(session);
     this.session = session;
     this.random = random;
   }
@@ -481,6 +515,53 @@ export class RuntimeRpc {
   async listBotConversations(botId: string): Promise<BotConversationList> {
     const params: BotParams = { botId };
     return await this.session.call('bots.chats', params, this.readTimeout, false) as BotConversationList;
+  }
+
+  async readBotChatTree(botId: string): Promise<BotChatTree> {
+    const params: BotParams = { botId };
+    return await this.session.call('bots.chatTree', params) as BotChatTree;
+  }
+
+  async openBotHome(botId: string): Promise<BotSession> {
+    const params: BotParams = { botId };
+    return await this.session.call('bots.chat.open', params, 45000) as BotSession;
+  }
+
+  async startBotConversation(botId: string): Promise<BotSession> {
+    const params: BotParams = { botId };
+    return await this.session.call('bots.session.start', params, 45000) as BotSession;
+  }
+
+  async readBotItems(botId: string, closedCursor?: string): Promise<BotItemsList> {
+    const params: BotItemsParams = { botId, closedCursor, closedOnly: closedCursor ? true : undefined };
+    return await this.session.call('bots.items.owner.list', params) as BotItemsList;
+  }
+
+  async readBotItem(item: string, before?: string): Promise<BotItemPage> {
+    const params: BotItemReadParams = { item, newest: true, before };
+    return await this.session.call('bots.items.owner.show', params) as BotItemPage;
+  }
+
+  async markBotItemsOpened(botId: string, seenEventId: string): Promise<void> {
+    const params: BotItemsParams = { botId, seenEventId };
+    await this.session.call('bots.items.owner.opened', params);
+  }
+
+  prepareBotItemComment(item: string, text: string, stable: boolean, questionId?: string, plain?: boolean): BotItemComment {
+    return { item, text, requestId: stable ? this.operationId() : undefined, questionId, plain };
+  }
+
+  async commentOnBotItem(params: BotItemComment): Promise<BotItemCommentReceipt> {
+    return await this.session.call('bots.items.owner.comment', params) as BotItemCommentReceipt;
+  }
+
+  async setBotItemsStatus(params: BotItemStatusWrite): Promise<void> {
+    await this.session.call('bots.items.owner.status', params, 45000);
+  }
+
+  async snoozeBotItems(items: BotItemSnoozeTarget[], until: number | null): Promise<void> {
+    const params: BotItemSnoozeParams = { items, until };
+    await this.session.call('bots.items.owner.snooze', params);
   }
 
   async listTabs(worktree: string): Promise<SessionTabs> {
@@ -596,6 +677,77 @@ export class RuntimeRpc {
     return await this.session.call('terminal.read', params) as TerminalReadResult;
   }
 
+  prepareTerminalCreateId(): string {
+    return this.operationId();
+  }
+
+  async createTerminal(worktree: string, clientMutationId?: string): Promise<TerminalCreateResult> {
+    const params: TerminalCreateParams = { worktree, activate: false, select: true, clientMutationId };
+    return await this.session.call('session.tabs.createTerminal', params, 45000) as TerminalCreateResult;
+  }
+
+  async renameTerminal(terminal: string, title: string | null): Promise<void> {
+    const params: TerminalRenameParams = { terminal, title };
+    await this.session.call('terminal.rename', params);
+  }
+
+  async closeTerminal(terminal: string): Promise<void> {
+    const params: TerminalParams = { terminal };
+    await this.session.call('terminal.close', params);
+  }
+
+  async updateTerminalViewport(terminal: string, viewport: TerminalViewport): Promise<TerminalViewportResult> {
+    const params: TerminalViewportParams = { terminal, client: this.session.terminalClient(), viewport };
+    return await this.session.call('terminal.updateViewport', params) as TerminalViewportResult;
+  }
+
+  async fitTerminalViewport(terminal: string, viewport: TerminalViewport): Promise<void> {
+    const params: TerminalDisplayModeParams = { terminal, client: this.session.terminalClient(), viewport, mode: 'auto' };
+    await this.session.call('terminal.setDisplayMode', params);
+    await this.updateTerminalViewport(terminal, viewport);
+  }
+
+  async acknowledgeTerminalOutput(streamToken: string, units: number): Promise<void> {
+    const params: TerminalOutputAck = { streamToken, units };
+    await this.session.call('terminal.ackOutput', params);
+  }
+
+  subscribeFittedTerminal(terminal: string, viewport: TerminalViewport,
+    listener: (event?: TerminalEvent, error?: Error) => void): SessionSubscription {
+    const params: TerminalStreamParams = { terminal, client: this.session.terminalClient(), viewport,
+      capabilities: { terminalBinaryStream: 1, outputAck: 1 }, snapshotByteBudget: 512 * 1024 };
+    let stopBinary: (() => void) | undefined;
+    const stream = this.session.subscribe('terminal.subscribe', params, 'terminal.unsubscribe',
+      (id: string): TerminalUnsubscribe => ({ subscriptionId: terminal, requestId: id }),
+      (value?: Object, error?: Error) => {
+        const event = value as TerminalEvent | undefined;
+        if (event?.type === 'subscribed' || event?.type === 'end' || error) {
+          stopBinary?.();
+          stopBinary = undefined;
+        }
+        if (event?.type === 'subscribed' && typeof event.streamId === 'number') {
+          const decoder = new TerminalStreamDecoder(event.streamId);
+          stopBinary = this.session.observeBinary(payload => {
+            try {
+              const decoded = decoder.accept(payload);
+              if (decoded) {
+                listener(decoded);
+              }
+            } catch (cause) {
+              stopBinary?.();
+              stopBinary = undefined;
+              listener(undefined, cause as Error);
+            }
+          });
+        }
+        listener(event, error);
+      }, 30000);
+    return { unsubscribe: async (): Promise<void> => {
+      stopBinary?.();
+      await stream.unsubscribe();
+    } };
+  }
+
   subscribeTerminal(terminal: string, listener: (event?: TerminalEvent, error?: Error) => void): SessionSubscription {
     // The upstream JSON stream takes a bare terminal handle. A mobile viewport client requires binary terminal framing.
     const params: TerminalParams = { terminal };
@@ -606,6 +758,12 @@ export class RuntimeRpc {
 
   async sendTerminal(params: TerminalSendParams): Promise<TerminalSendResult> {
     return await this.session.call('terminal.send', params) as TerminalSendResult;
+  }
+
+  async sendFittedTerminal(params: TerminalSendParams): Promise<TerminalSendResult> {
+    const input: TerminalSendParams = { terminal: params.terminal, text: params.text, enter: params.enter,
+      interrupt: params.interrupt, client: this.session.terminalClient(), inputKind: params.inputKind };
+    return await this.sendTerminal(input);
   }
 
   async readChat(params: ChatHistoryParams): Promise<ChatHistoryResult> {
@@ -751,8 +909,8 @@ export class RuntimeRpc {
   }
 
   prepareChatMessage(sessionId: string, fence: number, text: string, imagePaths: string[] = [],
-    filePaths: string[] = []): ChatSendParams {
-    const content = [text.trimEnd(), ...filePaths.map(chatFileReference)].filter(part => part.length > 0).join('\n');
+    filePaths: string[] = [], queue: boolean = false): ChatSendParams {
+    const content = [text.trimEnd(), ...filePaths.map(workspaceReference)].filter(part => part.length > 0).join('\n');
     const blocks: ChatTextBlock[] = [];
     if (content.trim()) {
       blocks.push({ text: content, type: 'text' });
@@ -766,12 +924,74 @@ export class RuntimeRpc {
     if (utf8(JSON.stringify(body.blocks)).length > 256 * 1024) {
       throw new Error('Chat message is too large');
     }
-    const fields: ChatFields = { body };
-    return { envelope: this.chatEnvelope(sessionId, fence, 'agentSession.send', fields), body };
+    const delivery = queue ? 'queue-if-active' : undefined;
+    const fields: ChatFields = { body, delivery };
+    return { envelope: this.chatEnvelope(sessionId, fence, 'agentSession.send', fields), body, delivery };
   }
 
   async sendChat(message: ChatSendParams): Promise<ChatSendResult> {
     return await this.session.call('agentSession.send', message, 90000) as ChatSendResult;
+  }
+
+  async chatSendRecorded(sessionId: string, clientMessageId: string): Promise<RecordedSend> {
+    const params: RecordedSendParams = { sessionId, clientMessageId };
+    return await this.session.call('agentSession.sendRecorded', params) as RecordedSend;
+  }
+
+  async chatCommands(sessionId: string): Promise<SlashCommandReply> {
+    const params: ChatParams = { sessionId };
+    return await this.session.call('agentSession.commands', params, 30000) as SlashCommandReply;
+  }
+
+  async chatUsage(sessionId: string): Promise<ChatUsage> {
+    const params: ChatParams = { sessionId };
+    return await this.session.call('agentSession.accountUsage', params, 45000) as ChatUsage;
+  }
+
+  async hostUsage(refresh: boolean): Promise<HostUsage> {
+    const params: HostUsageParams = { refreshUsage: refresh, refreshStaleUsage: !refresh };
+    return await this.session.call('accounts.list', params, 45000) as HostUsage;
+  }
+
+  prepareConversationCommand(sessionId: string, fence: number, command: string, instructions?: string,
+    queue: boolean = false): ConversationCommand {
+    const delivery = command === 'compact' && queue ? 'queue-if-active' : undefined;
+    const fields: ConversationCommandFields = { command, delivery, instructions };
+    const envelope = this.chatEnvelope(sessionId, fence, 'agentSession.conversationCommand', fields);
+    return { command, delivery, instructions, envelope };
+  }
+
+  async conversationCommand(params: ConversationCommand): Promise<AgentMutationResult<ConversationCommandReceipt>> {
+    return await this.session.call('agentSession.conversationCommand', params, 195000) as
+      AgentMutationResult<ConversationCommandReceipt>;
+  }
+
+  async writeQueue(sessionId: string, fence: number, method: string,
+    messageId?: string, beforeMessageId?: string | null, edit?: QueueEdit,
+    text?: string): Promise<AgentMutationResult<QueueMutationReceipt>> {
+    const fields: QueuedMessageFields = { beforeMessageId, expectedBodyFingerprint: edit?.expectedBodyFingerprint,
+      messageId, text };
+    const envelope = this.chatEnvelope(sessionId, fence, method, fields);
+    const params: QueuedMessageParams = { envelope, beforeMessageId, expectedBodyFingerprint: fields.expectedBodyFingerprint,
+      messageId, text };
+    return await this.session.call(method, params) as AgentMutationResult<QueueMutationReceipt>;
+  }
+
+  prepareQueueEdit(sessionId: string, message: QueuedMessage): QueueEdit | undefined {
+    const text = editableQueueText(message);
+    if (text === undefined || message.steers || message.body.blocks?.[0].type !== 'text') {
+      return undefined;
+    }
+    const body: ChatTextBody = { blocks: [{ text, type: 'text' }], kind: 'message', role: 'user' };
+    const fields: ChatFields = { body };
+    return { messageId: message.messageId, editId: this.operationId(), originalText: text,
+      expectedBodyFingerprint: this.chatFingerprint(sessionId, 'agentSession.send', fields) };
+  }
+
+  async holdQueueEdit(sessionId: string, edit: QueueEdit, action: string): Promise<QueueHoldReceipt> {
+    const params: QueueHoldParams = { sessionId, messageId: edit.messageId, editId: edit.editId, action,
+      expectedBodyFingerprint: action === 'acquire' ? edit.expectedBodyFingerprint : undefined };
+    return await this.session.call('agentSession.queuedMessageEditHold', params) as QueueHoldReceipt;
   }
 
   private operationId(): string {
@@ -782,10 +1002,14 @@ export class RuntimeRpc {
     if (fence !== null && (!Number.isSafeInteger(fence) || fence < 1)) {
       throw new Error('A current runtime fence is required');
     }
-    const fingerprint: ChatFingerprint = { fields, method, sessionId };
     return {
       sessionId, clientOperationId: this.operationId(),
-      expectedRuntimeFence: fence, payloadFingerprint: toHex(sha256(utf8(JSON.stringify(fingerprint))))
+      expectedRuntimeFence: fence, payloadFingerprint: this.chatFingerprint(sessionId, method, fields)
     };
+  }
+
+  private chatFingerprint(sessionId: string, method: string, fields: Object): string {
+    const fingerprint: ChatFingerprint = { fields, method, sessionId };
+    return toHex(sha256(utf8(JSON.stringify(fingerprint))));
   }
 }

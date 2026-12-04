@@ -1,4 +1,5 @@
-import type { UploadedChatAttachment } from '../../rpc/RuntimeRpc';
+import type { ChatSendParams, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
+import type { ConversationCommand } from '../../rpc/ChatCommands';
 import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer } from './AttachmentTransfer';
 
 export type PrimarySection = 'feed' | 'workspace' | 'bot' | 'settings';
@@ -7,7 +8,7 @@ export function activeSection(section: PrimarySection, top?: string): PrimarySec
   if (top === 'settings') {
     return 'settings';
   }
-  if (top === 'workspace' || top === 'bot-chat') {
+  if (top === 'workspace' || top === 'bot-chat' || top === 'bot-items') {
     return top === 'workspace' ? 'workspace' : 'bot';
   }
   return section;
@@ -64,6 +65,8 @@ export class ChatDraft {
   busy: boolean = false;
   sending: boolean = false;
   submitting: boolean = false;
+  pendingSend?: ChatSendParams = undefined;
+  pendingCommand?: ConversationCommand = undefined;
 
   transfer(uri: string, phase: AttachmentPhase, percent: number = 0, uploaded?: UploadedChatAttachment): void {
     this.attachments = this.attachments.map(item => {
