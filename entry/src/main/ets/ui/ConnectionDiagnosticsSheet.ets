@@ -5,7 +5,7 @@ import {
   DiagnosticChannel, DiagnosticEvent, DiagnosticPreference, DiagnosticStatus, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { ConnectionState } from '../session/HostSession';
-import { friendlyError } from './models/Presentation';
+import { connectionLabel, friendlyError } from './models/Presentation';
 
 @Component
 export struct ConnectionDiagnosticsSheet {
@@ -42,7 +42,7 @@ export struct ConnectionDiagnosticsSheet {
   }
 
   private channel(): DiagnosticChannel | undefined {
-    return this.host?.activeTransport ? diagnosticChannel(this.host.activeTransport) : undefined;
+    return this.host?.connectionTransport ? diagnosticChannel(this.host.connectionTransport) : undefined;
   }
 
   private preference(): DiagnosticPreference {
@@ -80,7 +80,8 @@ export struct ConnectionDiagnosticsSheet {
       Column({ space: 12 }) {
         Text('连接诊断').fontSize(22).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
         if (this.host) {
-          Text('状态　' + this.status()).fontSize(15).fontColor($r('app.color.orca_ink'))
+          Text('状态　' + connectionLabel(this.host.state, this.host.state === ConnectionState.Connected ?
+            undefined : this.host.connectionTransport)).fontSize(15).fontColor($r('app.color.orca_ink'))
           Text('当前通道　' + (this.channel() ?? '无')).fontSize(14).fontColor($r('app.color.orca_muted'))
           Text('连接偏好　' + this.preference()).fontSize(14).fontColor($r('app.color.orca_muted'))
           Button('复制脱敏诊断').width('100%').constraintSize({ minHeight: 48 })

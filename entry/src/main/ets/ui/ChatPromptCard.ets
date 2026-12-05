@@ -5,6 +5,25 @@ import { ChatItem } from '../rpc/RuntimeRpc';
 import { actionFocus } from './Chrome';
 
 @Component
+struct PromptText {
+  initialText: string = '';
+  @Prop placeholder: string = '';
+  @Prop editable: boolean = false;
+  onInput: (value: string) => void = () => {};
+
+  build() {
+    TextArea({ text: this.initialText, placeholder: this.placeholder })
+      .constraintSize({ minHeight: 48, maxHeight: 136 }).width('100%').accessibilityText('输入回答')
+      .fontSize(15).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
+      .enabled(this.editable).focusBox(actionFocus()).onChange((value, preview) => {
+        if (!preview?.value) {
+          this.onInput(value);
+        }
+      })
+  }
+}
+
+@Component
 export struct ChatPromptCard {
   @Require item?: ChatItem = undefined;
   @Prop canRespond: boolean = false;
@@ -111,11 +130,9 @@ export struct ChatPromptCard {
       }, (option: PromptOption) => option.id)
       if (question.freeTextQuestionId) {
         if (this.answer(question).other !== undefined || !question.options.length) {
-          TextArea({ text: this.answer(question).other ?? '',
-            placeholder: question.freeTextInput?.placeholder || '输入回答' })
-            .constraintSize({ minHeight: 48, maxHeight: 136 }).width('100%').accessibilityText('输入回答')
-            .fontSize(15).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
-            .enabled(this.canRespond).focusBox(actionFocus()).onChange(value => this.type(question, value))
+          PromptText({ initialText: this.answer(question).other ?? '', editable: this.canRespond,
+            placeholder: question.freeTextInput?.placeholder || '输入回答',
+            onInput: value => this.type(question, value) })
           if (question.options.length) {
             Button('取消自行填写', { type: ButtonType.Normal }).height(44)
               .fontColor($r('app.color.orca_muted')).backgroundColor(Color.Transparent)

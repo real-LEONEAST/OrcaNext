@@ -13,7 +13,8 @@ import {
   ConnectionDiagnostics, DiagnosticCode, DiagnosticStage, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { RelaySession, initialRelayRecord } from '../session/RelaySession';
-import { AssetCredentialStore, PreferencesHostStore } from '../storage/HarmonyStores';
+import { AssetCredentialStore, PreferencesHostStore, openChatTailCache } from '../storage/HarmonyStores';
+import { ChatTailCache } from '../storage/ChatTailCache';
 import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost } from '../storage/HostStores';
 import { LanWebSocketTransport } from '../transport/LanWebSocketTransport';
 import { TransportPreference, TransportType } from '../transport/Transport';
@@ -27,6 +28,7 @@ export interface HostSnapshot {
   state: ConnectionState;
   connectionEpoch: number;
   activeTransport?: TransportType;
+  connectionTransport?: TransportType;
   lastError?: Error;
   transportPreference: TransportPreference;
 }
@@ -69,6 +71,7 @@ function withTransport(stored: StoredHost, preference?: TransportPreference, rou
 }
 
 export class OrcaClientService {
+  readonly chatTails: ChatTailCache;
   private selectedId?: string;
   private selection = 0;
   private readonly connections = new Map<string, HostConnection>();
@@ -85,17 +88,21 @@ export class OrcaClientService {
   private readonly makeTransport: TransportFactory;
 
   constructor(hosts: HostStore, credentials: CredentialStore,
-    random: RandomSource, makeTransport: TransportFactory) {
+    random: RandomSource, makeTransport: TransportFactory, chatTails: ChatTailCache = new ChatTailCache()) {
     this.hosts = hosts;
     this.credentials = credentials;
     this.random = random;
     this.makeTransport = makeTransport;
+    this.chatTails = chatTails;
   }
 
   static async open(context: common.UIAbilityContext): Promise<OrcaClientService> {
+    const openingCache = openChatTailCache(context).catch(() => new ChatTailCache());
     const hosts = await PreferencesHostStore.open(context);
+    const chatTails = await openingCache;
+    chatTails.keepHosts(hosts.list().map(host => host.profile.hostId));
     return new OrcaClientService(hosts, new AssetCredentialStore(), new SystemRandom(),
-      (endpoint: string) => new LanWebSocketTransport(endpoint));
+      (endpoint: string) => new LanWebSocketTransport(endpoint), chatTails);
   }
 
   parsePairing(input: string): PairingOffer | null {
@@ -147,19 +154,23 @@ export class OrcaClientService {
       await current.ready;
       return;
     }
-    const channel = current?.session?.activeTransport ?? stored.profile.transportPreference ?? 'lan';
+    const channel = current?.session?.connectionTransport ?? stored.profile.transportPreference ?? 'lan';
     this.diagnosticsFor(hostId).record(diagnosticChannel(channel), DiagnosticStage.Reconnect, DiagnosticCode.Manual,
       Date.now());
     this.release(hostId);
-    await this.ensureConnection(stored);
+    await this.ensureConnection(stored, true);
   }
 
   private snapshot(profile: HostProfile): HostSnapshot {
     const entry = this.connections.get(profile.hostId);
+    const state = entry?.session?.state ?? entry?.state ?? ConnectionState.Idle;
+    const connecting = state === ConnectionState.Connecting || state === ConnectionState.Reconnecting;
     return {
-      profile, state: entry?.session?.state ?? entry?.state ?? ConnectionState.Idle,
+      profile, state,
       connectionEpoch: entry?.session?.connectionEpoch ?? 0,
       activeTransport: entry?.session?.activeTransport, lastError: entry?.session?.error ?? entry?.lastError,
+      connectionTransport: entry?.session?.connectionTransport ?? (connecting ?
+        (profile.transportPreference === 'relay' ? TransportType.RELAY : TransportType.LAN) : undefined),
       transportPreference: profile.transportPreference ?? 'auto'
     };
   }
@@ -263,17 +274,17 @@ export class OrcaClientService {
       const next = this.activeSnapshot();
       const nextState = next?.state ?? ConnectionState.Idle;
       if (hostId !== this.selectedId || state !== nextState || error !== next?.lastError ||
-        transport !== next?.activeTransport) {
+        transport !== next?.connectionTransport) {
         hostId = this.selectedId;
         state = nextState;
         error = next?.lastError;
-        transport = next?.activeTransport;
-        listener(nextState, error);
+        transport = next?.connectionTransport;
+        listener(nextState, error, transport);
       }
     });
   }
 
-  async pair(input: string, name?: string): Promise<HostProfile> {
+  async pair(input: string, name?: string, listener?: ConnectionListener): Promise<HostProfile> {
     const inspected = inspectPairingOffer(input);
     if (inspected.expired) {
       throw new RelayError('invite_expired');
@@ -306,7 +317,9 @@ export class OrcaClientService {
     const selection = ++this.selection;
     let stored = false;
     let committed = false;
+    let stop: (() => void) | undefined;
     try {
+      stop = listener ? session.observe(listener) : undefined;
       let verified: RuntimeStatus | undefined;
       await session.start(false, async (connection: RpcConnection) => {
         const params: Record<string, boolean> = {};
@@ -424,6 +437,7 @@ export class OrcaClientService {
       }
       throw error as Error;
     } finally {
+      stop?.();
       if (this.connections.get(hostId)?.session !== session) {
         session.disconnect();
       }
@@ -481,6 +495,8 @@ export class OrcaClientService {
         await this.removeCredentials(slot);
       }
       await this.hosts.remove(hostId);
+      this.chatTails.keepHosts(this.hosts.list().map(host => host.profile.hostId));
+      await this.chatTails.flush().catch(() => {});
       this.diagnostics.delete(hostId);
       if (this.selectedId === hostId) {
         this.selectedId = undefined;
@@ -559,7 +575,7 @@ export class OrcaClientService {
     await this.credentials.removeRelay(slot);
   }
 
-  private ensureConnection(stored: StoredHost): Promise<RuntimeRpc> {
+  private ensureConnection(stored: StoredHost, reconnecting: boolean = false): Promise<RuntimeRpc> {
     const hostId = stored.profile.hostId;
     const existing = this.connections.get(hostId);
     if (existing?.ready) {
@@ -575,7 +591,7 @@ export class OrcaClientService {
     }
     this.release(hostId);
     const settling = this.retiring.get(hostId);
-    const entry: HostConnection = { state: ConnectionState.Connecting };
+    const entry: HostConnection = { state: reconnecting ? ConnectionState.Reconnecting : ConnectionState.Connecting };
     this.connections.set(hostId, entry);
     entry.ready = this.connectStored(hostId, entry, settling).catch((error: Error) => {
       if (this.connections.get(hostId) === entry && !entry.session) {
@@ -608,7 +624,7 @@ export class OrcaClientService {
       relay: this.createRelay(host.hostId, stored.credentialSlot, host.relay), preference: host.transportPreference
     };
     const session = new HostSession(target, this.makeTransport, this.hosts, this.random, this.diagnosticsFor(hostId));
-    const started = session.start(true);
+    const started = session.start(true, undefined, entry.state === ConnectionState.Reconnecting);
     const rpc = this.attach(hostId, entry, session);
     await started;
     this.checkConnection(hostId, entry);

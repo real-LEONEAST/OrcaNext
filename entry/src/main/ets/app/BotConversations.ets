@@ -1,6 +1,17 @@
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
+import { ChatTailCache } from '../storage/ChatTailCache';
+
+export function cachedBotHome(cache: ChatTailCache, hostId: string, bot: DesktopBot,
+  chat?: BotConversation): BotConversation | undefined {
+  if (chat) {
+    return chat.home && !chat.closed && chat.liveSessionId && cache.read(hostId, chat.liveSessionId) ? chat : undefined;
+  }
+  const page = cache.botHome(hostId, bot.id);
+  return page ? { id: page.sessionId, liveSessionId: page.sessionId, title: null, home: true,
+    agent: bot.agent, worktreeId: bot.folderWorkspaceId } : undefined;
+}
 
 export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Promise<BotConversation[]> {
   if (!mobile) {

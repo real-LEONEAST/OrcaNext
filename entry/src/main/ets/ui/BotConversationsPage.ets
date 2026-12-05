@@ -1,4 +1,4 @@
-import { openBotHomeConversation, readBotConversations } from '../app/BotConversations';
+import { cachedBotHome, openBotHomeConversation, readBotConversations } from '../app/BotConversations';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { BOTS_ITEMS, BOTS_MOBILE } from '../rpc/BotRpc';
 import { BotConversation, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
@@ -27,7 +27,7 @@ export struct BotConversationsPage {
   @Prop selectedHost: string = '';
   @Require scrollPosition: BotListPosition = new BotListPosition();
   onBack: () => void = () => {};
-  onOpen: (chat: BotConversation) => void = () => {};
+  onOpen: (chat: BotConversation, bot: DesktopBot, verifyHome: boolean) => void = () => {};
   onItems: (bot: DesktopBot) => void = () => {};
   onGroups: () => void = () => {};
   onAutomations: () => void = () => {};
@@ -305,8 +305,15 @@ export struct BotConversationsPage {
       this.scrollPosition.save(host, bot.id, this.listScroller.currentOffset().yOffset);
     }
     if (chat && (!chat.home || chat.closed || !this.capabilities.includes(BOTS_MOBILE))) {
-      this.onOpen(chat);
+      this.onOpen(chat, bot, false);
       return;
+    }
+    if (home || chat?.home) {
+      const cached = cachedBotHome(this.service!.chatTails, host, bot, chat);
+      if (cached) {
+        this.onOpen(cached, bot, true);
+        return;
+      }
     }
     this.actionBusy = true;
     try {
@@ -324,7 +331,7 @@ export struct BotConversationsPage {
       }
       if (current()) {
         this.loadChats(true);
-        this.onOpen(target);
+        this.onOpen(target, bot, false);
       }
     } catch (error) {
       if (current()) {

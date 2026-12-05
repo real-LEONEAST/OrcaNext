@@ -3,7 +3,7 @@ import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
-import { connectionLabel, transportLabel } from './models/Presentation';
+import { connectionLabel } from './models/Presentation';
 import { ReadState } from './models/PageRead';
 import { disclosureDirection } from './models/UiPolish';
 
@@ -85,9 +85,8 @@ export struct ConnectionBadge {
   build() {
     Row({ space: 6 }) {
       Blank().width(7).height(7).borderRadius(4).backgroundColor(connectionColor(this.state))
-      Text(this.transport && this.state === ConnectionState.Connected ? transportLabel(this.transport) :
-        connectionLabel(this.state)).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
-    }.accessibilityText(connectionLabel(this.state) + (this.transport ? '，' + transportLabel(this.transport) : ''))
+      Text(connectionLabel(this.state, this.transport)).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+    }.accessibilityText(connectionLabel(this.state, this.transport))
   }
 }
 
@@ -96,6 +95,7 @@ export struct HostSwitcher {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('syncHosts') hostId: string = '';
   @Prop placeholder: string = '选择电脑';
+  @Prop showTransport: boolean = false;
   onSelect: (host: HostProfile) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
   @State private selected?: HostSnapshot = undefined;
@@ -116,7 +116,8 @@ export struct HostSwitcher {
 
   private menu(): MenuElement[] {
     return this.hosts.map((host: HostSnapshot): MenuElement => ({
-      value: host.profile.name + ' · ' + connectionLabel(host.state), action: () => this.onSelect(host.profile)
+      value: host.profile.name + ' · ' + connectionLabel(host.state, host.connectionTransport),
+      action: () => this.onSelect(host.profile)
     }));
   }
 
@@ -128,12 +129,18 @@ export struct HostSwitcher {
         }
         Text(this.selected?.profile.name ?? this.placeholder).fontSize(17).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.showTransport && this.selected?.activeTransport) {
+          Text(connectionLabel(this.selected.state, this.selected.activeTransport)).fontSize(12)
+            .fontColor($r('app.color.orca_muted')).maxLines(1)
+        }
         SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(20).fontColor([$r('app.color.orca_muted')])
       }
     }
     .constraintSize({ minHeight: 48 }).padding({ left: 8, right: 8, top: 6, bottom: 6 })
     .backgroundColor(Color.Transparent)
-    .accessibilityText((this.selected?.profile.name ?? this.placeholder) + '，切换电脑').bindMenu(this.menu())
+    .accessibilityText(this.selected ? this.selected.profile.name + '，' +
+      connectionLabel(this.selected.state, this.selected.connectionTransport) + '，切换电脑' : this.placeholder)
+    .bindMenu(this.menu())
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
   }

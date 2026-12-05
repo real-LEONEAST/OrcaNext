@@ -5,7 +5,6 @@ import { ChatModelChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { ChatDraft } from './models/DetailState';
 import { canSendDraft } from './models/UiPolish';
-import { MentionEdit } from './models/ChatMentions';
 import { image } from '@kit.ImageKit';
 import { ChatRichInput } from './ChatRichInput';
 
@@ -127,7 +126,6 @@ export struct ChatComposer {
   @Prop canPasteImages: boolean = false;
   onImage: (picture: image.PixelMap) => void = () => {};
   onPasteImages: () => void = () => {};
-  @Prop caretUpdate: MentionEdit = { raw: '', caret: -1 };
   onDictate: () => void = () => {};
   onSend: (queue?: boolean) => void = () => {};
   onStop: () => void = () => {};
@@ -258,11 +256,11 @@ export struct ChatComposer {
           this.addControl()
         }
         ChatRichInput({
-          raw: this.draft.text, fileReferences: this.draft.fileReferences, caretUpdate: this.caretUpdate,
+          draft: this.draft,
           expanded: this.expanded(),
           editable: !this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand,
           onInput: (raw: string, caret: number) => {
-            this.draft.text = raw;
+            this.draft.editText(raw);
             this.onInput(raw, caret);
           },
           onEditingFocus: (focused: boolean) => this.focused = focused,

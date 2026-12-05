@@ -8,7 +8,9 @@ import { inspectPairingOffer, pairingAddress } from '../protocol/PairingOffer';
 import { HostProfile } from '../storage/HostStores';
 import { HandshakeError } from '../crypto/ClientHandshake';
 import { RelayError } from '../transport/relay/RelayProtocol';
-import { friendlyError } from './models/Presentation';
+import { connectionLabel, friendlyError } from './models/Presentation';
+import { ConnectionState } from '../session/HostSession';
+import { TransportType } from '../transport/Transport';
 import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 
 type PairingRead = '' | 'scan' | 'paste';
@@ -20,6 +22,7 @@ export struct PairingSheet {
   @Prop inline: boolean = false;
   @Prop @Watch('focusManualCode') showInput: boolean = false;
   @Link pairing: boolean;
+  @State private pairingLabel: string = '正在配对…';
   onPaired: (host: HostProfile) => void = () => {};
   @State private code: string = '';
   @State private name: string = '';
@@ -205,11 +208,17 @@ export struct PairingSheet {
       return;
     }
     this.cancelRead();
+    this.pairingLabel = '正在配对…';
     this.pairing = true;
     this.problem = '';
     this.recovery = '';
     try {
-      const host = await this.service!.pair(this.code, this.name);
+      const host = await this.service!.pair(this.code, this.name, (state, _error, transport) => {
+        if (this.visible) {
+          this.pairingLabel = state === ConnectionState.Connecting && transport === TransportType.RELAY ?
+            connectionLabel(state, transport) : '正在配对…';
+        }
+      });
       if (this.visible) {
         this.code = '';
         this.onPaired(host);
@@ -302,7 +311,7 @@ export struct PairingSheet {
         }
         if (this.endpoint) {
           if (this.recovery !== 'replace') {
-            Button(this.pairing ? '正在配对…' : this.recovery === 'retry' ? '重试配对' : '配对并连接')
+            Button(this.pairing ? this.pairingLabel : this.recovery === 'retry' ? '重试配对' : '配对并连接')
               .width('100%').constraintSize({ minHeight: 48 }).backgroundColor($r('app.color.orca_primary'))
               .fontColor($r('app.color.orca_on_primary')).enabled(!this.pairing)
               .onClick(() => this.pair())

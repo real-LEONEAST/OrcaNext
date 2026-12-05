@@ -5,6 +5,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { concatBytes, readUtf8, utf8 } from '../protocol/Bytes';
 import type { NotificationCursor } from '../rpc/AgentActivity';
 import { CredentialStore, HostStore, StoredHost } from './HostStores';
+import { ChatTailCache } from './ChatTailCache';
 
 interface Catalog {
   hosts: StoredHost[];
@@ -17,6 +18,16 @@ interface SavedNotificationCursor extends NotificationCursor {
 }
 
 const CATALOG_KEY = 'catalog';
+
+export async function openChatTailCache(context: common.UIAbilityContext): Promise<ChatTailCache> {
+  const prefs = await preferences.getPreferences(context, 'orca-chat-tail');
+  const key = 'preview-v1';
+  const raw = await prefs.get(key, '');
+  return new ChatTailCache(typeof raw === 'string' ? raw : '', async (serialized: string) => {
+    await prefs.put(key, serialized);
+    await prefs.flush();
+  });
+}
 
 export class PreferencesHostStore implements HostStore {
   private pending: Promise<void> = Promise.resolve();

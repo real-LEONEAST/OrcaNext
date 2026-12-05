@@ -13,7 +13,7 @@ import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/et
 import { resolveRelayResume } from '../entry/src/main/ets/transport/relay/RelayDirector.ets';
 import { RelayWebSocketTransport } from '../entry/src/main/ets/transport/relay/RelayWebSocketTransport.ets';
 import { relayCloseError, relayRetryDelay, updatedRoute } from '../entry/src/main/ets/transport/relay/RelayProtocol.ets';
-import { friendlyError } from '../entry/src/main/ets/ui/models/Presentation.ets';
+import { connectionLabel, friendlyError } from '../entry/src/main/ets/ui/models/Presentation.ets';
 import { desktopSession } from './desktop-wire.mjs';
 import { relayNetwork } from './platform/websocket.mjs';
 
@@ -276,7 +276,15 @@ test('LAN failure pairs through Relay with forwarded v2 hello, installs durably,
   const mock = await fixture(t);
   mock.state.forwardHello = true;
   const first = mock.client();
-  const paired = await first.pair(mock.pairingCode);
+  const phases = [];
+  const paired = await first.pair(mock.pairingCode, undefined, (state, _error, transport) => {
+    phases.push([state, transport, connectionLabel(state, transport)]);
+  });
+  assert.deepEqual(phases.slice(1), [
+    [ConnectionState.Connecting, 'lan', '连接中'],
+    [ConnectionState.Connecting, 'relay', '正在通过官方中转连接…'],
+    [ConnectionState.Connected, 'relay', '官方中转'],
+  ]);
   assert.equal(first.activeTransport, 'relay');
   assert.equal(mock.state.lanDials, 1);
   assert.equal(mock.state.helloCount, 1);
@@ -347,11 +355,24 @@ test('LAN-first pairing installs Relay, manual preferences switch, and LAN loss 
   assert.equal(mock.state.dials.length, 1);
   await client.setTransportPreference(host.hostId, 'auto');
   assert.equal(client.activeTransport, 'lan');
+  const phases = [];
+  const stop = client.observeHosts(() => {
+    const snapshot = client.getHostSnapshot(host.hostId);
+    phases.push([snapshot.state, snapshot.connectionTransport, snapshot.activeTransport]);
+  });
+  t.after(stop);
   mock.state.lan = false;
   mock.state.dropLan();
   for (let i = 0; client.activeTransport !== 'relay' && i < 100; i++) await delay(20);
   assert.equal(client.activeTransport, 'relay');
   assert.equal(mock.state.dials.length, 2);
+  const lanRetry = phases.findIndex(([state, route]) => state === ConnectionState.Reconnecting && route === 'lan');
+  const relayRetry = phases.findIndex(([state, route]) => state === ConnectionState.Reconnecting && route === 'relay');
+  assert.ok(lanRetry >= 0 && relayRetry > lanRetry);
+  assert.equal(phases[relayRetry][2], undefined);
+  assert.equal(connectionLabel(phases[relayRetry][0], phases[relayRetry][1]), '正在通过官方中转重连…');
+  assert.deepEqual(phases.at(-1), [ConnectionState.Connected, 'relay', 'relay']);
+  assert.equal(connectionLabel(ConnectionState.Connected, 'lan'), '局域网');
 });
 
 test('switching, disconnecting and removing a background host leaves the focused host and both its credentials intact', async t => {

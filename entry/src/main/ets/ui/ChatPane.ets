@@ -36,12 +36,13 @@ import { ActionIcon, LoadingSkeleton, Notice, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
-import { FollowTail, isUserScroll } from './models/FollowTail';
+import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
+import { CHAT_TAIL_LIMIT, ChatCacheLocation } from '../storage/ChatTailCache';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { chatSections } from './models/ChatMarkdown';
 import { ChatTimeline } from './models/ChatTimeline';
 import {
-  botMentionRank, botMentionToken, ChatMention, chatMentionAt, editBotMentions, fileMentionLabel, MentionEdit,
+  botMentionRank, botMentionToken, ChatMention, chatMentionAt, editBotMentions, fileMentionLabel,
   replaceChatMention, visibleBotMentions
 } from './models/ChatMentions';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
@@ -57,6 +58,8 @@ export struct ChatPane {
   @Prop agent: string = '';
   @Prop worktreeId: string = '';
   @Prop botId: string = '';
+  @Prop botHome: boolean = false;
+  @Prop cacheTabId: string = '';
   onDiff: (path: string) => void = () => {};
   onReplace: (id: string) => void = () => {};
   @Prop @Watch('syncConnection') online: boolean = false;
@@ -112,7 +115,6 @@ export struct ChatPane {
   @State private fileMatches: string[] = [];
   @State private botMatches: DesktopBot[] = [];
   @State private mentionDraft: string = '';
-  @State private caretUpdate: MentionEdit = { raw: '', caret: -1 };
   private mention?: ChatMention;
   private mentionCaret = -1;
   private mentionBots?: DesktopBot[];
@@ -155,6 +157,11 @@ export struct ChatPane {
 
   aboutToAppear(): void {
     this.visible = true;
+    const cached = this.service!.chatTails.read(this.hostId, this.sessionId);
+    if (cached && !this.timeline.journalEpoch) {
+      this.timeline.restorePreview(cached.epoch, cached.items);
+      this.renderTimeline(false, true);
+    }
     this.syncConnection();
   }
 
@@ -204,12 +211,14 @@ export struct ChatPane {
   private async load(): Promise<void> {
     this.stopStream();
     const generation = this.generation;
-    this.loading = true;
-    this.slowTimer = setTimeout(() => {
-      if (generation === this.generation) {
-        this.slow = true;
-      }
-    }, 4000);
+    this.loading = !this.timeline.journalEpoch;
+    if (this.loading) {
+      this.slowTimer = setTimeout(() => {
+        if (generation === this.generation) {
+          this.slow = true;
+        }
+      }, 4000);
+    }
     this.loadingOlder = false;
     this.canWrite = false;
     this.problem = '';
@@ -225,9 +234,12 @@ export struct ChatPane {
     this.permissionOwn = false;
     try {
       const rpc = this.service!.rpcFor(this.hostId);
-      const result = await rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: 50 });
+      const result = await rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: CHAT_TAIL_LIMIT });
       if (generation !== this.generation) {
         return;
+      }
+      if (!result.ok || !result.page?.epoch || (result.page.sessionId && result.page.sessionId !== this.sessionId)) {
+        throw new RpcError('protocol', 'Invalid chat history window');
       }
       this.windowVersion++;
       this.rememberPromptEpoch(result.page.epoch);
@@ -270,7 +282,8 @@ export struct ChatPane {
       this.closeQueueEdit();
       return;
     }
-    if (event?.sessionId && event.sessionId !== this.sessionId) {
+    const session = event?.sessionId ?? event?.page?.sessionId;
+    if (session && session !== this.sessionId) {
       return;
     }
     if (event?.commands !== undefined) {
@@ -490,7 +503,7 @@ export struct ChatPane {
     }
   }
 
-  private renderTimeline(scroll: boolean): void {
+  private renderTimeline(scroll: boolean, preview: boolean = false): void {
     const ordered = this.timeline.ordered();
     const next = new Map<string, TranscriptItem>();
     for (const item of ordered) {
@@ -498,9 +511,12 @@ export struct ChatPane {
       next.set(item.itemId, cached?.item === item ? cached : { item, sections: chatSections(item.body) });
     }
     this.messages = next;
-    const display = transcriptRows(Array.from(next.values()));
+    const display = transcriptRows(Array.from(next.values()), !!this.botId);
     this.rows.replace(display);
     this.messageCount = display.length;
+    if (preview) {
+      return;
+    }
     this.updateContext(ordered);
     if (!this.readOnly) {
       this.updateWork(ordered);
@@ -508,6 +524,10 @@ export struct ChatPane {
     this.hasOlder = this.timeline.olderCursor !== undefined;
     this.canWrite = !this.readOnly && this.timeline.fence > 0;
     this.settlePublishedSend();
+    const location: ChatCacheLocation | undefined = this.cacheTabId && this.worktreeId ?
+      { tabId: this.cacheTabId, worktreeId: this.worktreeId } : undefined;
+    this.service!.chatTails.write(this.hostId, this.sessionId, this.timeline.journalEpoch,
+      this.timeline.confirmedTail(ordered, CHAT_TAIL_LIMIT), location, this.botHome && !this.readOnly ? this.botId : undefined);
     if (scroll) {
       this.scheduleBottom();
     }
@@ -783,8 +803,7 @@ export struct ChatPane {
 
   private applyMention(mention: ChatMention, token: string): void {
     const change = replaceChatMention(this.draft.text, mention, token);
-    this.draft.text = change.raw;
-    this.caretUpdate = change;
+    this.draft.replaceText(change.raw, change.caret);
     this.clearMentions();
   }
 
@@ -802,7 +821,7 @@ export struct ChatPane {
 
   private useSlash(command: SlashCommand): void {
     if (this.canInsertSlash()) {
-      this.draft.text = '/' + command.name + (command.argumentHint ? ' ' : '');
+      this.draft.replaceText('/' + command.name + (command.argumentHint ? ' ' : ''));
       this.closeCommandMenu();
     }
   }
@@ -940,7 +959,7 @@ export struct ChatPane {
       if (exists) {
         const separator = text && !/\s$/.test(text) ? ' ' : '';
         this.rememberFileReference(path);
-        this.draft.text = text + separator + workspaceReference(path) + ' ';
+        this.draft.replaceText(text + separator + workspaceReference(path) + ' ');
         this.optionOpen = false;
       } else {
         this.sheetStatus = '电脑找不到该工作区文件。';
@@ -972,7 +991,7 @@ export struct ChatPane {
         this.optionOpen = false;
       }
       if (text === this.draft.text && commandInput(text)?.name === key) {
-        this.draft.text = '';
+        this.draft.replaceText('');
       }
     }
   }
@@ -994,7 +1013,7 @@ export struct ChatPane {
     }
     if (name === 'usage') {
       if (this.canReadUsage() && !input.argument) {
-        this.draft.text = '';
+        this.draft.replaceText('');
         this.usageOpen = true;
       } else {
         this.sendProblem = '此会话暂未开放账号用量，或命令包含额外参数。';
@@ -1019,7 +1038,7 @@ export struct ChatPane {
     } else if (name === 'plan' || name === 'default') {
       if (this.chatOptions?.current.interactionMode && !input.argument) {
         if (await this.setChatOption('interactionMode', name) && this.draft.text === text) {
-          this.draft.text = '';
+          this.draft.replaceText('');
         }
       } else {
         this.sendProblem = '此会话暂未开放模式切换，或命令包含额外参数。';
@@ -1063,7 +1082,7 @@ export struct ChatPane {
       }
       this.draft.pendingCommand = undefined;
       if (result.ok && result.value?.state === 'completed' && !result.value.error) {
-        this.draft.text = '';
+        this.draft.replaceText('');
         this.sendProblem = '';
         if (this.visible && epoch === this.connectionEpoch && result.value.replacementSessionId) {
           this.onReplace(result.value.replacementSessionId);
@@ -1169,7 +1188,8 @@ export struct ChatPane {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.dictation.start(context, (text: string) => {
       if (this.visible) {
-        this.draft.text = this.draft.text.trimEnd() ? this.draft.text.trimEnd() + ' ' + text : text;
+        const before = this.draft.text.trimEnd();
+        this.draft.replaceText(before ? before + ' ' + text : text);
       }
     }, () => {
       this.dictating = false;
@@ -1195,7 +1215,8 @@ export struct ChatPane {
     this.tail.pause();
     this.follow = false;
     try {
-      const result = await this.service!.rpcFor(this.hostId).readChat({ sessionId: this.sessionId, direction: 'before', cursor, limit: 50 });
+      const result = await this.service!.rpcFor(this.hostId).readChat(
+        { sessionId: this.sessionId, direction: 'before', cursor, limit: CHAT_TAIL_LIMIT });
       if (generation !== this.generation || version !== this.windowVersion) {
         return;
       }
@@ -1218,10 +1239,14 @@ export struct ChatPane {
 
   private scheduleBottom(): void {
     this.tail.schedule(() => {
-      if (this.visible) {
-        this.scroller.scrollEdge(Edge.Bottom, { velocity: 2300 });
+      if (this.visible && this.messageCount > 0) {
+        this.scroller.scrollToIndex(this.tailIndex(), false, ScrollAlign.END);
       }
     });
+  }
+
+  private tailIndex(): number {
+    return chatTailIndex(this.messageCount, this.hasOlder && this.online, !!this.historyProblem);
   }
 
   private bottom(): void {
@@ -1401,8 +1426,8 @@ export struct ChatPane {
   private settleSend(message: ChatSendParams): void {
     if (this.draft.pendingSend?.envelope.clientOperationId === message.envelope.clientOperationId) {
       this.draft.pendingSend = undefined;
-      this.draft.text = '';
       this.draft.fileReferences = [];
+      this.draft.replaceText('');
       this.draft.attachments = [];
       this.scheduleBottom();
     }
@@ -1594,9 +1619,14 @@ export struct ChatPane {
     Column() {
       Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
       if (this.editing?.messageId === message.messageId) {
-        TextArea({ text: visibleBotMentions(this.queueText), placeholder: '编辑待发消息' }).enabled(!this.queueBusy)
+        TextArea({ text: visibleBotMentions(this.editing?.originalText ?? ''), placeholder: '编辑待发消息' })
+          .enabled(!this.queueBusy)
           .fontSize(14).constraintSize({ minHeight: 62, maxHeight: 120 })
-          .onChange(value => this.queueText = editBotMentions(this.queueText, value).raw)
+          .onChange((value, preview) => {
+            if (!preview?.value) {
+              this.queueText = editBotMentions(this.queueText, value).raw;
+            }
+          })
         Row({ space: 4 }) {
           Blank()
           IconButton({ glyph: $r('app.media.ui_x'), label: '取消编辑', available: !this.queueBusy,
@@ -1950,6 +1980,47 @@ export struct ChatPane {
     AccountUsageSheet({ service: this.service, hostId: this.hostId, sessionId: this.sessionId })
   }
 
+  @Builder
+  transcript() {
+    List({ scroller: this.scroller, initialIndex: this.follow ? this.tailIndex() : 0 }) {
+      if (this.hasOlder && this.online) {
+        ListItem() {
+          Button(this.loadingOlder ? '正在加载…' : this.historyProblem ? '重试读取历史' : '加载更早消息')
+            .height(40).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
+            .enabled(!this.loadingOlder).onClick(() => this.historyExpired ? this.load() : this.older())
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        }
+      }
+      if (this.historyProblem) {
+        ListItem() { Text(this.historyProblem).fontSize(13).fontColor($r('app.color.orca_danger')) }
+      }
+      LazyForEach(this.rows, (message: DataRow<TranscriptMessage>) => {
+        ListItem() {
+          Row() {
+            ChatMessage({ row: message, disclosures: this.disclosures,
+              conversation: detailKey(this.hostId, this.sessionId),
+              canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
+          }.width('100%').justifyContent(FlexAlign.Center)
+        }
+      }, (message: DataRow<TranscriptMessage>) => message.key)
+      ListItem() { Column().height(0) }.height(0).accessibilityLevel('no')
+    }
+    .width('100%').height('100%').padding({ left: 14, right: 14, top: 12, bottom: 8 })
+    .alignListItem(ListItemAlign.Center).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
+    .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
+      if (offset !== 0 && isUserScroll(source)) {
+        this.tail.userScroll();
+        this.follow = false;
+      }
+      return { offsetRemain: offset };
+    })
+    .onScrollStop(() => {
+      this.tail.scrollStopped(this.scroller.isAtEnd());
+      this.follow = this.tail.enabled;
+    })
+  }
+
   build() {
     Column({ space: 8 }) {
       if (this.problem && this.online) {
@@ -1959,51 +2030,20 @@ export struct ChatPane {
         Notice({ title: '电脑响应较慢', action: '重试对话', onAction: () => this.load() })
       }
       Stack({ alignContent: Alignment.BottomEnd }) {
-        List({ scroller: this.scroller }) {
-          if (this.loading && this.messageCount === 0) {
-            ListItem() { LoadingSkeleton({ label: '正在读取对话', chat: true }) }
+        if (this.messageCount > 0 || (this.hasOlder && this.online) || this.historyProblem) {
+          this.transcript()
+          if (!this.follow) {
+            ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: '回到底部', action: () => this.bottom() })
+              .margin({ right: 8, bottom: 8 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
           }
-          if (this.hasOlder && this.online) {
-            ListItem() {
-              Button(this.loadingOlder ? '正在加载…' : this.historyProblem ? '重试读取历史' : '加载更早消息')
-                .height(40).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
-                .enabled(!this.loadingOlder).onClick(() => this.historyExpired ? this.load() : this.older())
-                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-                .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        } else {
+          Column() {
+            if (this.loading) {
+              LoadingSkeleton({ label: '正在读取对话', chat: true })
+            } else if (!this.problem) {
+              Text('暂无消息').fontSize(14).fontColor($r('app.color.orca_muted')).padding(10)
             }
-          }
-          if (this.historyProblem) {
-            ListItem() { Text(this.historyProblem).fontSize(13).fontColor($r('app.color.orca_danger')) }
-          }
-          if (this.messageCount === 0 && !this.loading && !this.problem) {
-            ListItem() { Text('暂无消息').fontSize(14).fontColor($r('app.color.orca_muted')).padding(10) }
-          }
-          LazyForEach(this.rows, (message: DataRow<TranscriptMessage>) => {
-            ListItem() {
-              Row() {
-                ChatMessage({ row: message, disclosures: this.disclosures,
-                  conversation: detailKey(this.hostId, this.sessionId),
-                  canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
-              }.width('100%').justifyContent(FlexAlign.Center)
-            }
-          }, (message: DataRow<TranscriptMessage>) => message.key)
-        }
-        .width('100%').height('100%').padding({ left: 14, right: 14, top: 12, bottom: 8 })
-        .alignListItem(ListItemAlign.Center).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
-        .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
-          if (offset !== 0 && isUserScroll(source)) {
-            this.tail.userScroll();
-            this.follow = false;
-          }
-          return { offsetRemain: !this.follow && source === ScrollSource.SCROLLER_ANIMATION ? 0 : offset };
-        })
-        .onScrollStop(() => {
-          this.tail.scrollStopped(this.scroller.isAtEnd());
-          this.follow = this.tail.enabled;
-        })
-        if (!this.follow) {
-          ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: '回到底部', action: () => this.bottom() })
-            .margin({ right: 8, bottom: 8 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
+          }.width('100%').height('100%').padding({ left: 14, right: 14, top: 12, bottom: 8 })
         }
       }
       .width('100%').layoutWeight(1)
@@ -2070,7 +2110,6 @@ export struct ChatPane {
             picking: this.picking, dictating: this.dictating,
             onRetry: (item: ChatDraftAttachment) => this.retryAttachment(item),
             onDictate: () => this.toggleDictation(), onSend: (queue?: boolean) => this.send(queue),
-            caretUpdate: this.caretUpdate,
             canPasteImages: this.canPasteImages(),
             onImage: (picture: image.PixelMap) => this.pasteImages(picture),
             onPasteImages: () => this.pasteImages(),

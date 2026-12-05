@@ -79,11 +79,12 @@ export struct HostRow {
             Row({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.folder')).fontSize(17).fontColor([$r('app.color.orca_muted')])
               this.hostName()
-              ConnectionBadge({ state: this.host.state, transport: this.host.activeTransport })
+              ConnectionBadge({ state: this.host.state, transport: this.host.connectionTransport })
             }.width('100%')
           }.constraintSize({ minHeight: 50 }).layoutWeight(1).padding({ left: 12, top: 6, bottom: 6 })
             .backgroundColor(Color.Transparent)
-            .accessibilityText(this.host.profile.name + '，' + connectionLabel(this.host.state) + '，打开工作区')
+            .accessibilityText(this.host.profile.name + '，' +
+              connectionLabel(this.host.state, this.host.connectionTransport) + '，打开工作区')
             .onClick(() => this.onOpen(this.host.profile))
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })

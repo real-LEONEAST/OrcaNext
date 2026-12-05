@@ -53,3 +53,8 @@ export function isUserScroll(source: ScrollSource): boolean {
   return source === ScrollSource.DRAG || source === ScrollSource.FLING || source === ScrollSource.OTHER_USER_INPUT ||
     source === ScrollSource.SCROLL_BAR || source === ScrollSource.SCROLL_BAR_FLING;
 }
+
+// The trailing zero-height item makes even an oversized final message start at its end.
+export function chatTailIndex(messages: number, historyButton: boolean, historyError: boolean): number {
+  return messages + (historyButton ? 1 : 0) + (historyError ? 1 : 0);
+}

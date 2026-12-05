@@ -1,0 +1,272 @@
+import { utf8 } from '../protocol/Bytes';
+import { agentMail, chatMessageText } from '../rpc/AgentMail';
+import type { ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
+
+export const CHAT_TAIL_LIMIT = 50;
+export const CHAT_CACHE_SESSIONS = 12;
+export const CHAT_CACHE_BYTES = 1024 * 1024;
+const SESSION_BYTES = 128 * 1024;
+const TEXT_LIMIT = 12000;
+const WRITE_DELAY_MS = 600;
+
+export interface ChatCacheLocation {
+  worktreeId: string;
+  tabId: string;
+}
+
+export interface CachedChatTail {
+  hostId: string;
+  sessionId: string;
+  epoch: string;
+  items: ChatItem[];
+  location?: ChatCacheLocation;
+  homeBotId?: string;
+}
+
+interface CacheEntry {
+  page: CachedChatTail;
+  encoded: string;
+  bytes: number;
+}
+
+interface PreviewItem {
+  item: ChatItem;
+  bytes: number;
+}
+
+type SaveChatCache = (serialized: string) => Promise<void>;
+
+function validId(value: string): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256;
+}
+
+function previewText(text: string): string {
+  const safe = text
+    .replace(/orca:\/\/pair\/?[?#][^\s<>"'\x60]+/gi, '[配对凭证已省略]')
+    .replace(/-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----[\s\S]*?(?:-----END [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----|$)/g,
+      '[密钥或证书已省略]')
+    .replace(/^\[Payload:[^\r\n]*\]/gmi, '[协作载荷已省略]')
+    .replace(/\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi, '[凭证已省略]')
+    .replace(/(\b(?:[\w-]*(?:token|secret|password|authorization)|api[-_ ]?key|private[-_ ]?key|pairing[-_ ]?(?:code|credential))\b["']?[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]\x60]+)/gi,
+      '$1[凭证已省略]')
+    .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{16,}|github_pat_[\w]{16,}|xox[baprs]-[\w-]{12,}|AKIA[A-Z0-9]{16}|AIza[\w-]{30,})\b/g,
+      '[凭证已省略]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[凭证已省略]')
+    .replace(/\b[A-Za-z0-9+/_=-]{48,}\b/g, '[长凭证已省略]');
+  return safe.length > TEXT_LIMIT ? safe.slice(0, TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/, '') + '…' : safe;
+}
+
+function previewItem(item: ChatItem): ChatItem | undefined {
+  if (!item?.body || !validId(item.itemId) || !Number.isSafeInteger(item.sequence) ||
+    !Number.isSafeInteger(item.revision) || item.body.kind !== 'message' ||
+    !['user', 'assistant', 'system'].includes(item.body.role ?? '')) {
+    return undefined;
+  }
+  const text = previewText(chatMessageText(item.body));
+  const blocks: ChatTextBlock[] = [];
+  if (text.trim()) {
+    blocks.push({ type: 'text', text });
+  }
+  const original = item.body.blocks;
+  for (const block of Array.isArray(original) ? original : []) {
+    if (block && /^(?:attachment|file(?:-ref)?|image(?:-ref)?)$/.test(block.type)) {
+      const label = [block.name, block.filename, block.alt].find(value => typeof value === 'string' && value);
+      blocks.push({ type: block.type, name: label ? previewText(label).slice(0, 180) : undefined });
+    }
+  }
+  if (!blocks.length) {
+    return undefined;
+  }
+  // Copy display fields only. Tool data, attachment payloads and RPC authorization stay out of storage.
+  const body: ChatItemBody = { kind: 'message', role: item.body.role, blocks };
+  const mail = agentMail(item);
+  if (mail) {
+    body.from = { kind: 'agent', senders: [{ name: previewText(mail.sender) }] };
+    body.title = previewText(mail.subject);
+  } else if (item.body.typedBy !== undefined) {
+    body.typedBy = { kind: 'user' };
+  }
+  return {
+    itemId: item.itemId, sequence: item.sequence, revision: item.revision, body,
+    sequenceIndex: Number.isSafeInteger(item.sequenceIndex) ? item.sequenceIndex : undefined,
+    observedAt: Number.isFinite(item.observedAt) ? item.observedAt : undefined,
+    turnScope: validId(item.turnScope?.turnItemId ?? '') ? { kind: 'turn', turnItemId: item.turnScope?.turnItemId } : undefined
+  };
+}
+
+export class ChatTailCache {
+  private readonly entries = new Map<string, CacheEntry>();
+  private readonly previews = new WeakMap<ChatItem, PreviewItem>();
+  private readonly save?: SaveChatCache;
+  private bytes = 2;
+  private timer = -1;
+  private pending: Promise<void> = Promise.resolve();
+
+  constructor(serialized: string = '', save?: SaveChatCache) {
+    this.save = save;
+    if (!serialized || utf8(serialized).length > CHAT_CACHE_BYTES) {
+      return;
+    }
+    try {
+      const entries = JSON.parse(serialized) as CachedChatTail[];
+      if (Array.isArray(entries)) {
+        entries.forEach(page => {
+          if (page && Array.isArray(page.items)) {
+            this.store(page.hostId, page.sessionId, page.epoch, page.items, page.location, page.homeBotId);
+          }
+        });
+      }
+    } catch {
+      this.entries.clear();
+      this.bytes = 2;
+    }
+  }
+
+  read(hostId: string, sessionId: string): CachedChatTail | undefined {
+    const key = this.key(hostId, sessionId);
+    const entry = this.entries.get(key);
+    if (entry && key !== this.newestKey()) {
+      this.entries.delete(key);
+      this.entries.set(key, entry);
+      this.scheduleSave();
+    }
+    return entry?.page;
+  }
+
+  workspaceChat(hostId: string, worktreeId: string, tabId: string, sessionId: string): CachedChatTail | undefined {
+    return Array.from(this.entries.values()).reverse().map(entry => entry.page).find(page =>
+      page.hostId === hostId && page.location?.worktreeId === worktreeId &&
+      (!tabId || page.location.tabId === tabId) && (!sessionId || page.sessionId === sessionId));
+  }
+
+  botHome(hostId: string, botId: string): CachedChatTail | undefined {
+    return Array.from(this.entries.values()).reverse().map(entry => entry.page).find(page =>
+      page.hostId === hostId && page.homeBotId === botId);
+  }
+
+  write(hostId: string, sessionId: string, epoch: string, items: ChatItem[], location?: ChatCacheLocation,
+    homeBotId?: string): void {
+    let changed = false;
+    if (homeBotId && validId(homeBotId) && validId(sessionId) && validId(epoch)) {
+      this.entries.forEach(entry => {
+        const page = entry.page;
+        if (page.hostId === hostId && page.sessionId !== sessionId && page.homeBotId === homeBotId) {
+          page.homeBotId = undefined;
+          entry.encoded = JSON.stringify(page);
+          this.bytes -= entry.bytes;
+          entry.bytes = utf8(entry.encoded).length + 1;
+          this.bytes += entry.bytes;
+          changed = true;
+        }
+      });
+    }
+    if (this.store(hostId, sessionId, epoch, items, location, homeBotId) || changed) {
+      this.scheduleSave();
+    }
+  }
+
+  remove(hostId: string, sessionId: string): void {
+    if (this.delete(this.key(hostId, sessionId))) {
+      this.scheduleSave();
+    }
+  }
+
+  keepHosts(hostIds: string[]): void {
+    let changed = false;
+    this.entries.forEach((entry, key) => {
+      if (!hostIds.includes(entry.page.hostId)) {
+        changed = this.delete(key) || changed;
+      }
+    });
+    if (changed) {
+      this.scheduleSave();
+    }
+  }
+
+  flush(): Promise<void> {
+    clearTimeout(this.timer);
+    this.timer = -1;
+    const serialized = '[' + Array.from(this.entries.values()).map(entry => entry.encoded).join(',') + ']';
+    const write = this.pending.then(() => this.save?.(serialized));
+    this.pending = write.catch(() => {});
+    return write;
+  }
+
+  private store(hostId: string, sessionId: string, epoch: string, items: ChatItem[],
+    location?: ChatCacheLocation, homeBotId?: string): boolean {
+    if (!validId(hostId) || !validId(sessionId) || !validId(epoch)) {
+      return false;
+    }
+    const key = this.key(hostId, sessionId);
+    const prior = this.entries.get(key);
+    const scope: ChatCacheLocation | undefined = location && validId(location.worktreeId) && validId(location.tabId) ?
+      { worktreeId: location.worktreeId, tabId: location.tabId } : prior?.page.location;
+    const page: CachedChatTail = { hostId, sessionId, epoch, items: [], location: scope,
+      homeBotId: validId(homeBotId ?? '') ? homeBotId : prior?.page.homeBotId };
+    let remaining = SESSION_BYTES - utf8(JSON.stringify(page)).length;
+    for (const item of items.slice(-CHAT_TAIL_LIMIT).reverse()) {
+      const candidate = this.preview(item);
+      if (candidate) {
+        remaining -= candidate.bytes;
+        if (remaining < 0) {
+          break;
+        }
+        page.items.push(candidate.item);
+      }
+    }
+    if (!page.items.length) {
+      return this.delete(key);
+    }
+    page.items.reverse();
+    const encoded = JSON.stringify(page);
+    if (prior?.encoded === encoded && key === this.newestKey()) {
+      return false;
+    }
+    this.delete(key);
+    const bytes = utf8(encoded).length + 1;
+    this.entries.set(key, { page, encoded, bytes });
+    this.bytes += bytes;
+    while (this.entries.size > CHAT_CACHE_SESSIONS || this.bytes > CHAT_CACHE_BYTES) {
+      this.delete(Array.from(this.entries.keys())[0]);
+    }
+    return true;
+  }
+
+  private key(hostId: string, sessionId: string): string {
+    return JSON.stringify([hostId, sessionId]);
+  }
+
+  private preview(item: ChatItem): PreviewItem | undefined {
+    const existing = this.previews.get(item);
+    if (existing) {
+      return existing;
+    }
+    const preview = previewItem(item);
+    if (!preview) {
+      return undefined;
+    }
+    const result: PreviewItem = { item: preview, bytes: utf8(JSON.stringify(preview)).length + 1 };
+    this.previews.set(item, result);
+    return result;
+  }
+
+  private newestKey(): string | undefined {
+    const keys = Array.from(this.entries.keys());
+    return keys[keys.length - 1];
+  }
+
+  private delete(key: string): boolean {
+    const entry = this.entries.get(key);
+    if (!entry) {
+      return false;
+    }
+    this.bytes -= entry.bytes;
+    return this.entries.delete(key);
+  }
+
+  private scheduleSave(): void {
+    if (this.save && this.timer === -1) {
+      this.timer = setTimeout(() => this.flush().catch(() => {}), WRITE_DELAY_MS);
+    }
+  }
+}

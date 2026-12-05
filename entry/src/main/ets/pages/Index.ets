@@ -1,12 +1,13 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
 import { HarmonyPush } from '../app/HarmonyPush';
-import { readOrOpenBotHome } from '../app/BotConversations';
+import { cachedBotHome, readOrOpenBotHome } from '../app/BotConversations';
 import { HomeBotRow } from '../app/HomeBots';
 import { AgentActivityRow, AgentNotice, AgentTarget } from '../rpc/AgentActivity';
 import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
+import { TransportType } from '../transport/Transport';
 import { AccountUsagePage } from '../ui/AccountUsageSheet';
 import { BotConversationsPage } from '../ui/BotConversationsPage';
 import { BotItemsPage } from '../ui/BotItemsPage';
@@ -21,9 +22,10 @@ import { DetailHeader } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
 import { conversationTitle } from '../ui/models/BotSearch';
 import {
-  activeSection, BotListPosition, ChatDraft, DisclosureState, Drafts, PrimarySection, replaceTopDetail, SessionSelection
+  activeSection, BotListPosition, ChatDraft, detailKey, DisclosureState, Drafts, PrimarySection, replaceTopDetail,
+  SessionSelection
 } from '../ui/models/DetailState';
-import { friendlyError } from '../ui/models/Presentation';
+import { connectionLabel, friendlyError } from '../ui/models/Presentation';
 import { PairingSheet } from '../ui/PairingSheet';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
 import { SettingsPage } from '../ui/SettingsPage';
@@ -68,12 +70,14 @@ class SessionRoute {
 class BotRoute {
   hostId: string;
   chat: BotConversation;
-  botId: string;
+  bot: DesktopBot;
+  verifyHome: boolean;
 
-  constructor(hostId: string, chat: BotConversation, botId: string) {
+  constructor(hostId: string, chat: BotConversation, bot: DesktopBot, verifyHome: boolean = false) {
     this.hostId = hostId;
     this.chat = chat;
-    this.botId = botId;
+    this.bot = bot;
+    this.verifyHome = verifyHome;
   }
 }
 
@@ -129,7 +133,8 @@ struct HomeBotCatalogPage {
     BotConversationsPage({ service: this.service, hostId: this.hostId, active: true, botId: this.$botId,
       scrollPosition: this.scrollPosition, showBack: true, onBack: this.onBack,
       onSwitchHost: (host: HostProfile) => this.switchHost(host),
-      onOpen: (chat: BotConversation) => this.onDetail('home-bot-chat', new BotRoute(this.hostId, chat, this.row!.bot.id)),
+      onOpen: (chat: BotConversation, bot: DesktopBot, verify: boolean) =>
+        this.onDetail('home-bot-chat', new BotRoute(this.hostId, chat, bot, verify)),
       onItems: (bot: DesktopBot) => this.onDetail('bot-items', new BotItemsRoute(this.hostId, bot)),
       onGroups: () => this.onDetail('bot-groups', new HostToolsRoute(this.hostId)),
       onAutomations: () => this.onDetail('automations', new HostToolsRoute(this.hostId))
@@ -143,44 +148,100 @@ struct BotDetail {
   @Require route?: BotRoute = undefined;
   onBack: () => void = () => {};
   onReplace: (id: string) => void = () => {};
+  onResolved: () => void = () => {};
   @Require disclosures: DisclosureState = new DisclosureState();
   @Require drafts: Drafts = new Drafts();
   @Prop showBack: boolean = true;
   @State private state: ConnectionState = ConnectionState.Idle;
+  @State private transport?: TransportType = undefined;
   @State private epoch: number = 0;
   @State private draft: ChatDraft = new ChatDraft();
+  @State private chat: BotConversation = { id: '', title: null, home: false };
+  @State private homeReady: boolean = true;
+  @State private homeProblem: string = '';
+  private homeEpoch = -1;
+  private visible = false;
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
-    this.draft = this.drafts.chat(this.route!.hostId, this.route!.chat.liveSessionId ?? this.route!.chat.id);
+    this.visible = true;
+    this.homeEpoch = -1;
+    this.homeReady = !this.route!.verifyHome;
+    this.setChat(this.route!.chat);
     this.stopObserving = this.service!.observeHosts(() => {
       const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
+      this.transport = snapshot?.connectionTransport;
+      this.verifyHome();
     });
   }
 
   aboutToDisappear(): void {
+    this.visible = false;
     this.stopObserving?.();
   }
 
+  private setChat(chat: BotConversation): void {
+    this.draft = this.drafts.chat(this.route!.hostId, chat.liveSessionId ?? chat.id);
+    this.chat = chat;
+  }
+
+  private async verifyHome(): Promise<void> {
+    if (this.homeReady || !this.visible || this.state !== ConnectionState.Connected || this.homeEpoch === this.epoch) {
+      return;
+    }
+    const route = this.route!;
+    const epoch = this.epoch;
+    this.homeEpoch = epoch;
+    this.homeProblem = '';
+    const current = (): boolean => this.visible && this.route === route &&
+      this.state === ConnectionState.Connected && this.epoch === epoch;
+    try {
+      const chat = await readOrOpenBotHome(this.service!.rpcFor(route.hostId), route.bot, current);
+      if (current()) {
+        if (chat) {
+          this.setChat(chat);
+          route.chat = chat;
+          route.verifyHome = false;
+          this.homeReady = true;
+          this.onResolved();
+        } else {
+          this.homeProblem = '电脑暂未发布此 Bot 的主对话。';
+        }
+      }
+    } catch (error) {
+      if (current()) {
+        this.homeProblem = friendlyError(error as Error, '无法同步此 Bot 的主对话。');
+      }
+    }
+  }
+
   private readOnly(): boolean {
-    return this.route!.chat.closed === true || !this.route!.chat.liveSessionId;
+    return this.chat.closed === true || !this.chat.liveSessionId;
   }
 
   build() {
     Column() {
-      DetailHeader({ title: conversationTitle(this.route!.chat), state: this.state, status: 'Bot 对话',
-        showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly() })
+      DetailHeader({ title: conversationTitle(this.chat), state: this.state, status: this.route!.bot.name,
+        transport: this.transport, showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly() })
       if (this.state !== ConnectionState.Connected) {
-        Notice({ title: '等待电脑连接', action: '重连',
+        Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
+          connectionLabel(this.state, this.transport) : '等待电脑连接', action: '重连',
           onAction: () => this.service!.connect(this.route!.hostId).catch(() => {}) })
+      } else if (this.homeProblem) {
+        Notice({ title: this.homeProblem, action: '重试', onAction: () => {
+          this.homeEpoch = -1;
+          this.verifyHome();
+        } })
       }
-      ChatPane({ service: this.service, hostId: this.route!.hostId,
-        sessionId: this.route!.chat.liveSessionId ?? this.route!.chat.id, agent: this.route!.chat.agent ?? '',
-        onReplace: this.onReplace, botId: this.route!.botId, worktreeId: this.route!.chat.worktreeId ?? '',
-        draft: this.draft, readOnly: this.readOnly(),
-        disclosures: this.disclosures, online: this.state === ConnectionState.Connected, connectionEpoch: this.epoch }).layoutWeight(1)
+      ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
+        ChatPane({ service: this.service, hostId: this.route!.hostId,
+          sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
+          botHome: this.chat.home, worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
+          disclosures: this.disclosures, online: this.homeReady && this.state === ConnectionState.Connected,
+          connectionEpoch: this.epoch }).layoutWeight(1)
+      }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
     }.width('100%').height('100%')
   }
 }
@@ -376,7 +437,7 @@ struct Index {
       id: route.chat.id, liveSessionId: sessionId, title: route.chat.title, home: route.chat.home,
       agent: route.chat.agent, worktreeId: route.chat.worktreeId
     };
-    this.paths.replacePath({ name: this.topRoute, param: new BotRoute(route.hostId, chat, route.botId) }, false);
+    this.paths.replacePath({ name: this.topRoute, param: new BotRoute(route.hostId, chat, route.bot) }, false);
     this.syncRoute();
   }
 
@@ -429,6 +490,12 @@ struct Index {
       this.agentProblem = '目标电脑暂未连接。';
       return;
     }
+    const cached = cachedBotHome(this.client!.chatTails, row.hostId, row.bot);
+    if (cached) {
+      this.agentProblem = '';
+      this.showHomeBot(row, cached, true);
+      return;
+    }
     this.openingBotKey = row.key;
     this.openingBotRequest = request;
     this.agentProblem = '';
@@ -440,14 +507,7 @@ struct Index {
     try {
       const chat = await readOrOpenBotHome(this.client!.rpcFor(row.hostId), row.bot, current);
       if (current()) {
-        const name = chat ? 'home-bot-chat' : 'home-bot-catalog';
-        const param: Object = chat ? new BotRoute(row.hostId, chat, row.bot.id) : row;
-        if (!this.compact() && (this.topRoute === 'home-bot-chat' || this.topRoute === 'home-bot-catalog')) {
-          this.paths.replacePath({ name, param }, false);
-        } else {
-          this.paths.pushPath({ name, param }, this.compact());
-        }
-        this.syncRoute();
+        this.showHomeBot(row, chat);
       } else if (request === this.navigationRequest) {
         this.agentProblem = '目标电脑连接已变化，请重试。';
       }
@@ -460,6 +520,17 @@ struct Index {
         this.openingBotKey = '';
       }
     }
+  }
+
+  private showHomeBot(row: HomeBotRow, chat?: BotConversation, verifyHome: boolean = false): void {
+    const name = chat ? 'home-bot-chat' : 'home-bot-catalog';
+    const param: Object = chat ? new BotRoute(row.hostId, chat, row.bot, verifyHome) : row;
+    if (!this.compact() && (this.topRoute === 'home-bot-chat' || this.topRoute === 'home-bot-catalog')) {
+      this.paths.replacePath({ name, param }, false);
+    } else {
+      this.paths.pushPath({ name, param }, this.compact());
+    }
+    this.syncRoute();
   }
 
   private async openAgent(target: AgentTarget, tree?: Worktree, time?: number, fromNotice: boolean = false): Promise<void> {
@@ -595,8 +666,8 @@ struct Index {
     BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(), botId: this.$botId,
       selectedChat: this.selectedBotChat, selectedHost: this.detailHost, scrollPosition: this.botScroll,
       onSwitchHost: (host: HostProfile) => this.selectHost(host),
-      onOpen: (chat: BotConversation) => {
-        this.openDetail('bot-chat', new BotRoute(this.hostId, chat, this.botId));
+      onOpen: (chat: BotConversation, bot: DesktopBot, verify: boolean) => {
+        this.openDetail('bot-chat', new BotRoute(this.hostId, chat, bot, verify));
       },
       onItems: (bot: DesktopBot) => this.openDetail('bot-items', new BotItemsRoute(this.hostId, bot)),
       onGroups: () => this.openDetail('bot-groups', new HostToolsRoute(this.hostId)),
@@ -778,7 +849,7 @@ struct Index {
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
           drafts: this.drafts, disclosures: this.disclosures, onBack: () => { this.paths.pop(); },
-          onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id) })
+          onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id), onResolved: () => this.syncRoute() })
       } else if (name === 'home-bot-catalog') {
         HomeBotCatalogPage({ service: this.client, row: param as HomeBotRow, scrollPosition: this.botScroll,
           onBack: () => { this.paths.pop(); },
@@ -788,7 +859,7 @@ struct Index {
       } else if (name === 'bot-items') {
         BotItemsPage({ service: this.client, hostId: (param as BotItemsRoute).hostId, bot: (param as BotItemsRoute).bot,
           onChat: (chat: BotConversation) => {
-            this.paths.pushPathByName('bot-chat', new BotRoute((param as BotItemsRoute).hostId, chat, (param as BotItemsRoute).bot.id));
+            this.paths.pushPathByName('bot-chat', new BotRoute((param as BotItemsRoute).hostId, chat, (param as BotItemsRoute).bot));
             this.syncRoute();
           },
           onBack: () => { this.paths.pop(); } })

@@ -35,7 +35,7 @@ export interface SessionSubscription {
   unsubscribe: () => Promise<void>;
 }
 
-export type ConnectionListener = (state: ConnectionState, error?: Error) => void;
+export type ConnectionListener = (state: ConnectionState, error?: Error, transport?: TransportType) => void;
 export type UnsubscribeParams = (requestId: string) => Object | undefined;
 export type VerifyPairing = (connection: RpcConnection) => Promise<void>;
 
@@ -149,18 +149,25 @@ export class HostSession {
     return this.connection.transportType === TransportType.RELAY ? TransportType.RELAY : TransportType.LAN;
   }
 
+  get connectionTransport(): TransportType | undefined {
+    if (this.current === ConnectionState.Connecting || this.current === ConnectionState.Reconnecting) {
+      return this.diagnosticRoute === DiagnosticChannel.Relay ? TransportType.RELAY : TransportType.LAN;
+    }
+    return this.activeTransport;
+  }
+
   observe(listener: ConnectionListener): () => void {
     this.listeners.add(listener);
-    listener(this.current, this.connectionError);
+    listener(this.current, this.connectionError, this.connectionTransport);
     return () => {
       this.listeners.delete(listener);
     };
   }
 
   // Pairing has bounded Relay retries. Saved profiles also keep retrying in the background.
-  start(automatic: boolean, verify?: VerifyPairing): Promise<void> {
+  start(automatic: boolean, verify?: VerifyPairing, reconnecting: boolean = false): Promise<void> {
     this.automatic = automatic;
-    return this.runDial(automatic, verify);
+    return this.runDial(automatic, verify, reconnecting);
   }
 
   async installRelay(): Promise<void> {
@@ -278,20 +285,22 @@ export class HostSession {
     this.setState(ConnectionState.Idle);
   }
 
-  private runDial(announce: boolean, verify?: VerifyPairing): Promise<void> {
+  private runDial(announce: boolean, verify?: VerifyPairing, reconnecting: boolean = false): Promise<void> {
     if (!this.dialWork) {
-      this.dialWork = this.dial(announce, verify).finally(() => {
+      this.dialWork = this.dial(announce, verify, reconnecting).finally(() => {
         this.dialWork = undefined;
       });
     }
     return this.dialWork;
   }
 
-  private async dial(announce: boolean, verify?: VerifyPairing): Promise<void> {
+  private async dial(announce: boolean, verify: VerifyPairing | undefined, reconnecting: boolean): Promise<void> {
     if (this.stopped) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
-    this.setState(this.failures === 0 ? ConnectionState.Connecting : ConnectionState.Reconnecting, this.connectionError);
+    this.diagnosticRoute = diagnosticChannel(this.target.preference ?? TransportType.LAN);
+    this.setState(reconnecting || this.failures !== 0 ? ConnectionState.Reconnecting : ConnectionState.Connecting,
+      this.connectionError);
     if (this.stopped) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
@@ -328,7 +337,6 @@ export class HostSession {
     const preference = this.target.preference ?? 'auto';
     this.retryingRelay = preference === 'relay';
     if (preference !== 'relay') {
-      this.diagnosticRoute = DiagnosticChannel.Lan;
       this.attemptStarted = Date.now();
       try {
         let connection: RpcConnection;
@@ -355,7 +363,13 @@ export class HostSession {
         }
       }
     }
-    this.diagnosticRoute = DiagnosticChannel.Relay;
+    if (this.diagnosticRoute !== DiagnosticChannel.Relay) {
+      this.diagnosticRoute = DiagnosticChannel.Relay;
+      this.publish();
+    }
+    if (this.stopped) {
+      throw new RpcError('disconnected', 'RPC session is closed');
+    }
     if (!relay) {
       this.attemptStarted = Date.now();
       const error = new RelayError('credential');
@@ -598,9 +612,13 @@ export class HostSession {
   private setState(state: ConnectionState, error?: Error): void {
     this.current = state;
     this.connectionError = error;
+    this.publish();
+  }
+
+  private publish(): void {
     this.listeners.forEach((listener) => {
       try {
-        listener(state, error);
+        listener(this.current, this.connectionError, this.connectionTransport);
       } catch {
         // UI code cannot interfere with reconnection.
       }

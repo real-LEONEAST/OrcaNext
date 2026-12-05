@@ -5,11 +5,12 @@ import { Repo, RepoList, Worktree, WorktreeList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { WorkspaceStatusChoice, WorktreeEdit } from '../rpc/WorkspaceRpc';
 import { HostProfile } from '../storage/HostStores';
+import { TransportType } from '../transport/Transport';
 import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { distinctWorktreeBranch, worktreeTitle } from './models/RecentWorktrees';
-import { friendlyError, sendError } from './models/Presentation';
+import { connectionLabel, friendlyError, sendError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
 import { WorkspaceCreateDraft, WorkspaceCreateSheet, creatableRepo } from './WorkspaceCreateSheet';
 import { workspaceConversationRows } from './models/WorkspaceConversationRows';
@@ -183,6 +184,7 @@ export struct WorkspaceListPage {
       left.depth === right.depth && left.showBranch === right.showBranch && left.showBadges === right.showBadges &&
       left.childCount === right.childCount);
   @State private state: ConnectionState = ConnectionState.Idle;
+  @State private transport?: TransportType = undefined;
   @State private repoStatus: ReadState = new ReadState();
   @State private treeStatus: ReadState = new ReadState();
   @State private repos: Repo[] = [];
@@ -254,6 +256,7 @@ export struct WorkspaceListPage {
       return;
     }
     const host = this.service!.getHostSnapshot(this.hostId);
+    this.transport = host?.connectionTransport;
     this.state = host?.state ?? ConnectionState.Idle;
     if (this.state === ConnectionState.Connected) {
       this.epoch = host?.connectionEpoch ?? 0;
@@ -711,7 +714,7 @@ export struct WorkspaceListPage {
           label: this.state === ConnectionState.Connected ? '刷新工作区' : '重连', action: () => this.refresh() })
       }.height(52).width('100%')
         Row() {
-        HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
+        HostSwitcher({ service: this.service, hostId: this.hostId, showTransport: true, onSelect: this.onSwitchHost })
           .constraintSize({ maxWidth: '100%' })
       }.width('100%').padding({ left: 8, right: 12, bottom: 4 })
       if (this.filters.searching) {
@@ -722,7 +725,8 @@ export struct WorkspaceListPage {
           .margin({ left: 12, right: 12, bottom: 4 }).onChange(value => this.filters.query = value)
       }
       if (this.state !== ConnectionState.Connected) {
-        Notice({ title: this.state === ConnectionState.Reconnecting ? '正在重连' : '等待连接电脑',
+        Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
+          connectionLabel(this.state, this.transport) : '等待连接电脑',
           detail: this.connectionProblem, action: this.hostId ? '重连' : '', onAction: () => this.refresh() })
       } else {
         ReadNotice({ read: this.treeStatus, subject: '工作区', retry: () => this.loadWorktrees(true) })

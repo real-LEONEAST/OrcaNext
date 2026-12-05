@@ -1,4 +1,5 @@
 import { ConnectionState } from '../session/HostSession';
+import { TransportType } from '../transport/Transport';
 import { ActionIcon, connectionColor, actionFocus } from './Chrome';
 import { connectionLabel } from './models/Presentation';
 
@@ -7,6 +8,7 @@ export struct DetailHeader {
   @Prop title: string = '';
   @Prop state: ConnectionState = ConnectionState.Idle;
   @Prop status: string = '';
+  @Prop transport?: TransportType = undefined;
   @Prop tabState: string = '';
   @Prop readOnly: boolean = false;
   @Prop showBack: boolean = true;
@@ -44,8 +46,12 @@ export struct DetailHeader {
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
       Row({ space: 5 }) {
         Blank().width(6).height(6).borderRadius(3).backgroundColor(this.statusColor())
-        Text(this.status || connectionLabel(this.state)).fontSize(11).fontColor($r('app.color.orca_muted'))
+        Text(this.status || connectionLabel(this.state, this.transport)).fontSize(11).fontColor($r('app.color.orca_muted'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.status && this.state === ConnectionState.Connected && this.transport) {
+          Text('· ' + connectionLabel(this.state, this.transport)).fontSize(11)
+            .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+        }
       }.constraintSize({ maxWidth: '100%' })
     }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 6, right: 6 })
   }
@@ -62,7 +68,7 @@ export struct DetailHeader {
         Text(this.path).fontSize(13).fontColor($r('app.color.orca_ink')).fontFamily('monospace')
           .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice).width('100%')
       }
-      Text(connectionLabel(this.state)).fontSize(12).fontColor($r('app.color.orca_muted'))
+      Text(connectionLabel(this.state, this.transport)).fontSize(12).fontColor($r('app.color.orca_muted'))
       Button(this.state === ConnectionState.Connected ? '刷新会话' : '重连', { type: ButtonType.Normal })
         .height(36).fontSize(13).onClick(() => {
           this.infoOpen = false;
@@ -96,7 +102,7 @@ export struct DetailHeader {
       } else if (!this.readOnly) {
         Blank().width(44)
       }
-    }.width('100%').height(50).padding({ left: 4, right: 4 }).backgroundColor($r('app.color.orca_panel'))
+    }.width('100%').height(52).padding({ left: 4, right: 4 }).backgroundColor($r('app.color.orca_panel'))
       .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
       .bindPopup(this.infoOpen, {
         builder: this.workspaceInfo(), placement: Placement.BottomRight,

@@ -42,6 +42,10 @@ export default class EntryAbility extends UIAbility {
     this.theme?.syncBars();
   }
 
+  onBackground(): void {
+    this.client?.chatTails.flush().catch(() => {});
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
     if (!this.client && !this.openingClient) {
       this.openClient();

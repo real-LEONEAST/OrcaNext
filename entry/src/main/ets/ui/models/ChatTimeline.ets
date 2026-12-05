@@ -3,7 +3,9 @@ import { ChatBatch, ChatHistory, ChatItem, JournalCursor } from '../../rpc/Runti
 export class ChatTimeline {
   private readonly items = new Map<string, ChatItem>();
   private readonly removed = new Set<string>();
+  private readonly previews = new Set<string>();
   private epoch = '';
+  private remoteWindow = false;
   private live?: JournalCursor;
   private before?: JournalCursor;
   private currentFence = 0;
@@ -20,10 +22,31 @@ export class ChatTimeline {
     return this.currentFence;
   }
 
+  get journalEpoch(): string {
+    return this.epoch;
+  }
+
+  restorePreview(epoch: string, items: ChatItem[]): void {
+    this.items.clear();
+    this.removed.clear();
+    this.previews.clear();
+    this.epoch = epoch;
+    this.remoteWindow = false;
+    this.live = undefined;
+    this.before = undefined;
+    this.currentFence = 0;
+    items.forEach(item => {
+      this.items.set(item.itemId, item);
+      this.previews.add(item.itemId);
+    });
+  }
+
   reset(page: ChatHistory, fence?: number): void {
     this.items.clear();
     this.removed.clear();
+    this.previews.clear();
     this.epoch = page.epoch;
+    this.remoteWindow = true;
     this.live = page.liveCursor ?? page.window?.nextCursor;
     this.currentFence = fence ?? page.fence ?? 0;
     this.setOlderCursor(page);
@@ -35,15 +58,20 @@ export class ChatTimeline {
       this.reset(page, fence);
       return;
     }
-    const oldest = page.window?.oldest?.sequence;
-    if (oldest !== undefined) {
+    const oldest = page.window?.oldest?.sequence ?? page.items[0]?.sequence;
+    if (oldest !== undefined || page.hasOlder === false) {
       const incoming = new Set(page.items.map(item => item.itemId));
       this.items.forEach((item, id) => {
-        if (item.sequence > oldest && !incoming.has(id)) {
+        if (!incoming.has(id) && (page.hasOlder === false || (oldest !== undefined && item.sequence >= oldest))) {
           this.items.delete(id);
+          this.previews.delete(id);
         }
       });
     }
+    if (!this.remoteWindow || page.hasOlder === false) {
+      this.setOlderCursor(page);
+    }
+    this.remoteWindow = true;
     this.live = page.liveCursor ?? page.window?.nextCursor;
     this.trackFence(fence ?? page.fence);
     page.items.forEach(item => {
@@ -62,7 +90,7 @@ export class ChatTimeline {
   }
 
   apply(batch: ChatBatch, fence?: number): boolean {
-    if (batch.cursor.epoch !== this.epoch ||
+    if (!this.remoteWindow || batch.cursor.epoch !== this.epoch ||
       (this.live && batch.cursor.sequence < this.live.sequence) ||
       (fence !== undefined && fence < this.currentFence)) {
       return false;
@@ -76,6 +104,7 @@ export class ChatTimeline {
     });
     batch.removedItemIds.forEach((id) => {
       this.items.delete(id);
+      this.previews.delete(id);
       this.removed.add(id);
     });
     return true;
@@ -93,13 +122,18 @@ export class ChatTimeline {
         left.itemId.localeCompare(right.itemId));
   }
 
+  confirmedTail(ordered: ChatItem[], limit: number): ChatItem[] {
+    return ordered.slice(-limit).filter(item => !this.previews.has(item.itemId));
+  }
+
   private setOlderCursor(page: ChatHistory): void {
     this.before = page.hasOlder ? page.window?.oldest ?? page.window?.nextCursor : undefined;
   }
 
   private merge(item: ChatItem): void {
     const current = this.items.get(item.itemId);
-    if (!this.removed.has(item.itemId) && (!current || item.revision > current.revision)) {
+    const preview = this.previews.delete(item.itemId);
+    if (!this.removed.has(item.itemId) && (preview || !current || item.revision > current.revision)) {
       this.items.set(item.itemId, item);
     }
   }

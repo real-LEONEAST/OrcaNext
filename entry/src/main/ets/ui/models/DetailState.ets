@@ -1,6 +1,7 @@
 import type { ChatSendParams, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
 import type { ConversationCommand } from '../../rpc/ChatCommands';
 import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer } from './AttachmentTransfer';
+import type { MentionEdit } from './ChatMentions';
 
 export type PrimarySection = 'feed' | 'workspace' | 'bot' | 'usage' | 'automation' | 'settings';
 
@@ -62,6 +63,7 @@ export class SessionSelection {
 @Observed
 export class ChatDraft {
   text: string = '';
+  replacement?: MentionEdit = undefined;
   fileReferences: string[] = [];
   attachments: ChatDraftAttachment[] = [];
   busy: boolean = false;
@@ -69,6 +71,15 @@ export class ChatDraft {
   submitting: boolean = false;
   pendingSend?: ChatSendParams = undefined;
   pendingCommand?: ConversationCommand = undefined;
+
+  editText(text: string): void {
+    this.text = text;
+  }
+
+  replaceText(text: string, caret: number = text.length): void {
+    this.text = text;
+    this.replacement = { raw: text, caret };
+  }
 
   transfer(uri: string, phase: AttachmentPhase, percent: number = 0, uploaded?: UploadedChatAttachment): void {
     this.attachments = this.attachments.map(item => {

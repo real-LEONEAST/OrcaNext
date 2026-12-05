@@ -148,6 +148,78 @@ struct ChatActivity {
 }
 
 @Component
+struct ChatMailRow {
+  @ObjectLink row: DataRow<TranscriptMessage>;
+  @Require disclosures: DisclosureState = new DisclosureState();
+  @Prop conversation: string = '';
+  @Prop canOpenDiff: boolean = false;
+  onDiff: (path: string) => void = () => {};
+  @State private expanded: boolean = false;
+
+  private disclosureKey(): string {
+    return JSON.stringify([this.conversation, this.row.key]);
+  }
+
+  aboutToAppear(): void {
+    this.expanded = this.disclosures.isExpanded(this.disclosureKey());
+  }
+
+  private timeLabel(): string {
+    const time = this.row.value.mail?.time;
+    if (!time) {
+      return '';
+    }
+    const date = new Date(time);
+    const now = new Date();
+    const clock = date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');
+    return date.toDateString() === now.toDateString() ? clock :
+      (date.getMonth() + 1).toString() + '月' + date.getDate().toString() + '日 ' + clock;
+  }
+
+  build() {
+    Column() {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.message')).fontSize(16).fontColor([$r('app.color.orca_muted')])
+          Column({ space: 2 }) {
+            Text(this.row.value.mail?.sender ?? '').fontSize(13).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.row.value.mail?.subject ?? '').fontSize(13).fontColor($r('app.color.orca_muted'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.layoutWeight(1).constraintSize({ minWidth: 0 }).alignItems(HorizontalAlign.Start)
+          if (this.timeLabel()) {
+            Text(this.timeLabel()).fontSize(11).fontColor($r('app.color.orca_muted')).maxLines(1)
+          }
+          DisclosureArrow({ expanded: this.expanded })
+        }.width('100%')
+      }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .accessibilityText([this.row.value.mail?.sender, this.row.value.mail?.subject, this.timeLabel(),
+          this.expanded ? '收起协作详情' : '展开协作详情'].filter(part => part).join('，'))
+        .onClick(() => {
+          this.expanded = !this.expanded;
+          this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
+        })
+      if (this.expanded) {
+        Scroll() {
+          Column({ space: 4 }) {
+            Text(this.row.value.mail?.detail ?? '').fontSize(13).lineHeight('20fp')
+              .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.orca_ink')).width('100%')
+              .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+            ForEach(this.row.value.activities ?? [], (entry: ActivityEntry) => {
+              ChatDisclosure({ section: activityHeader(entry), details: entry.sections,
+                disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+                disclosureKey: JSON.stringify([this.disclosureKey(), entry.key]) })
+            }, (entry: ActivityEntry) => entry.key)
+          }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
+        }.width('100%').align(Alignment.Top).constraintSize({ maxHeight: 248 })
+          .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+      }
+    }.width('100%').constraintSize({ maxWidth: 780 }).margin({ top: this.row.value.gap })
+  }
+}
+
+@Component
 export struct ChatMessage {
   @ObjectLink row: DataRow<TranscriptMessage>;
   @Require disclosures: DisclosureState = new DisclosureState();
@@ -188,7 +260,10 @@ export struct ChatMessage {
   }
 
   build() {
-    if (this.row.value.activities) {
+    if (this.row.value.mail) {
+      ChatMailRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
+        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff })
+    } else if (this.row.value.activities) {
       ChatActivity({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff })
     } else {

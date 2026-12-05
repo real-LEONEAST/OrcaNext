@@ -2,6 +2,7 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentLaunchDraft, AgentLaunchSheet } from './AgentLaunchSheet';
 import { AgentHistorySheet } from './AgentHistorySheet';
 import { AGENT_HISTORY, REVEAL_AGENT_SESSION } from '../rpc/AgentHistory';
+import { sessionIdForPane } from '../rpc/AgentActivity';
 import {
   BROWSER_FLOATING_WORKSPACE, BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP
 } from '../rpc/BrowserProtocol';
@@ -9,6 +10,7 @@ import { SessionTab, SessionTabs, SessionTabsEvent, Worktree } from '../rpc/Runt
 import { TERMINAL_CREATE_REPLAY } from '../rpc/TerminalStream';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
+import { TransportType } from '../transport/Transport';
 import { ChatPane } from './ChatPane';
 import { BrowserPane } from './BrowserPane';
 import { Notice, actionFocus } from './Chrome';
@@ -86,6 +88,7 @@ export struct SessionDetailPage {
   onBack: () => void = () => {};
   onTargetReady: (tab: SessionTab) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
+  @State private transport?: TransportType = undefined;
   @State private tabsOpen: boolean = false;
   @State private launchOpen: boolean = false;
   @State private launchDraft: AgentLaunchDraft = new AgentLaunchDraft();
@@ -143,18 +146,35 @@ export struct SessionDetailPage {
   private launchSuggested = false;
   private seekingPane = '';
   private created?: SessionTab;
+  private previewSession = '';
 
   aboutToAppear(): void {
     this.visible = true;
     this.selectedId = this.selection.tabId;
     this.mode = this.selection.mode;
     this.seekingPane = this.targetPane;
+    this.restoreChatPreview();
     this.stopObserving = this.service!.observeHosts(() => this.ensureTabs());
+  }
+
+  private restoreChatPreview(): void {
+    const target = this.seekingPane ? sessionIdForPane(this.seekingPane) : '';
+    if (this.launchOnOpen || this.mode !== 'chat' || (this.seekingPane && !target)) {
+      return;
+    }
+    const page = this.service!.chatTails.workspaceChat(this.hostId, this.worktree!.id, this.selectedId, target);
+    if (page?.location) {
+      this.selectedId = page.location.tabId;
+      this.previewSession = page.sessionId;
+      this.activeDraft = this.drafts.chat(this.hostId, page.sessionId);
+      this.views = [{ kind: 'chat', target: page.sessionId, key: JSON.stringify([this.selectedId, 'chat', page.sessionId]) }];
+    }
   }
 
   private ensureTabs(): void {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
+    this.transport = host?.connectionTransport;
     this.connectionEpoch = host?.connectionEpoch ?? 0;
     if (this.state === ConnectionState.Connected) {
       if (this.launchOnOpen && !this.launchSuggested) {
@@ -236,12 +256,14 @@ export struct SessionDetailPage {
     this.epoch = '';
     this.version = -1;
     this.tabsReady = false;
-    this.loading = true;
-    this.slowTimer = setTimeout(() => {
-      if (generation === this.generation) {
-        this.slow = true;
-      }
-    }, 4000);
+    this.loading = this.views.length === 0;
+    if (this.loading) {
+      this.slowTimer = setTimeout(() => {
+        if (generation === this.generation) {
+          this.slow = true;
+        }
+      }, 4000);
+    }
     this.problem = '';
     let received = false;
     try {
@@ -297,6 +319,13 @@ export struct SessionDetailPage {
     this.epoch = epoch;
     this.version = version;
     this.tabs = reconcilePublishedTabs(event, this.tabs);
+    if (this.previewSession && !event.agentSessionsUnverifiable) {
+      if (!this.tabs.some(tab => tab.sessionId === this.previewSession)) {
+        this.service!.chatTails.remove(this.hostId, this.previewSession);
+        this.views = [];
+      }
+      this.previewSession = '';
+    }
     if (this.secondaryTerminal && !otherTerminalTabs(this.tabs, '').some(tab => tab.terminal === this.secondaryTerminal)) {
       this.secondaryTerminal = '';
     }
@@ -468,7 +497,11 @@ export struct SessionDetailPage {
       return;
     }
     const text = this.activeDraft.text.trimEnd();
-    this.activeDraft.text = text + (text ? '\n' : '') + workspaceReference(valid) + ' ';
+    const reference = workspaceReference(valid);
+    if (!this.activeDraft.fileReferences.includes(reference)) {
+      this.activeDraft.fileReferences = [...this.activeDraft.fileReferences, reference];
+    }
+    this.activeDraft.replaceText(text + (text ? '\n' : '') + reference + ' ');
     this.detailSheetOpen = false;
   }
 
@@ -1023,7 +1056,8 @@ export struct SessionDetailPage {
       Column() {
         DetailHeader({
           title: worktreeTitle(this.worktree!),
-          state: this.state, status: this.selected ? tabState(this.selected) : connectionLabel(this.state),
+          state: this.state, status: this.state === ConnectionState.Connected && this.selected ?
+            tabState(this.selected) : '', transport: this.transport,
           tabState: this.selected?.chatStatus?.interrupted || this.selected?.agentStatus?.interrupted ? 'interrupted' :
             this.selected?.chatStatus?.state ?? this.selected?.agentStatus?.state ?? this.selected?.status ?? '',
           showBack: this.showBack,
@@ -1047,7 +1081,8 @@ export struct SessionDetailPage {
         backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.tabsClosed()
       })
       if (this.state !== ConnectionState.Connected) {
-        Notice({ title: this.state === ConnectionState.Reconnecting ? '正在恢复连接…' : '连接已断开',
+        Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
+          connectionLabel(this.state, this.transport) : '连接已断开',
           action: '重连', onAction: () => this.refresh() })
       } else if (this.slow || this.problem) {
         Notice({ title: this.slow ? '电脑响应较慢' : '会话同步遇到问题', detail: this.problem,
@@ -1084,7 +1119,8 @@ export struct SessionDetailPage {
             if (view.kind === 'chat') {
               ChatPane({ service: this.service, hostId: this.hostId, sessionId: view.target,
                 draft: this.activeDraft, disclosures: this.disclosures,
-                worktreeId: this.worktree!.id, onDiff: (path: string) => this.openTools('git', path),
+                worktreeId: this.worktree!.id, cacheTabId: this.selected?.id ?? '',
+                onDiff: (path: string) => this.openTools('git', path),
                 onReplace: (id: string) => {
                   if (this.visible && this.views[0]?.key === view.key) {
                     this.createdSession(id, this.selected ? tabAgent(this.selected) : '');
@@ -1095,7 +1131,8 @@ export struct SessionDetailPage {
                 hostInterrupted: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.interrupted === true,
                 commandMenuRequest: this.commandMenuRequest,
                 onReady: () => this.targetReady(),
-                online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
+                online: this.state === ConnectionState.Connected && this.selected?.sessionId === view.target,
+                connectionEpoch: this.connectionEpoch })
             } else if (view.kind === 'browser') {
               BrowserPane({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
                 pageId: view.target, tab: this.selected, unavailable: this.browserViewReason(),

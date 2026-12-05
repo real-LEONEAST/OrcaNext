@@ -10,6 +10,7 @@ import { ConnectionState, HostSession, SessionSubscription } from '../session/Ho
 import { TransportType } from '../transport/Transport';
 import { ChatContextUsage, ChatOptions, ChatOptionValues } from './ChatComposerOptions';
 import { AgentActivityReply, AgentNotificationEvent, NotificationCatchup, NotificationCursor } from './AgentActivity';
+import type { AgentMessageSource } from './AgentMail';
 import {
   AgentCatalog, AgentCreateFields, AgentCreateParams, AgentCreateReceipt, AgentCreateSupport, AgentMutationResult,
   CancelFields, CancelParams, ChatSubmissionState, ChatTurnScope, ChatWorkState, ContinueParams,
@@ -340,6 +341,12 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
   turnId?: string;
   outcome?: string;
   orcaStop?: ChatOrcaStop;
+  from?: AgentMessageSource;
+  typedBy?: ChatMessageAuthor;
+}
+
+interface ChatMessageAuthor {
+  kind?: string;
 }
 
 export interface ChatItem {
@@ -347,6 +354,7 @@ export interface ChatItem {
   sequence: number;
   sequenceIndex?: number;
   revision: number;
+  observedAt?: number;
   body: ChatItemBody;
   turnScope?: ChatTurnScope;
 }

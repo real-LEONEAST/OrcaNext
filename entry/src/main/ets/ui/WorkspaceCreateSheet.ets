@@ -25,10 +25,12 @@ export struct WorkspaceCreateSheet {
   @Prop repos: Repo[] = [];
   @ObjectLink draft: WorkspaceCreateDraft;
   onCreated: (tree: Worktree) => void = () => {};
+  @State private nameSeed: string = '';
   private visible = false;
 
   aboutToAppear(): void {
     this.visible = true;
+    this.nameSeed = this.draft.name;
     if (!this.repos.some(repo => repo.id === this.draft.repoId)) {
       this.draft.repoId = this.repos[0]?.id ?? '';
     }
@@ -58,6 +60,7 @@ export struct WorkspaceCreateSheet {
       this.draft.pending = undefined;
       this.draft.name = '';
       if (this.visible) {
+        this.nameSeed = '';
         this.onCreated(outcome.worktree);
       }
     } catch (error) {
@@ -84,10 +87,14 @@ export struct WorkspaceCreateSheet {
             .width('100%').accessibilityText('选择已有仓库').focusBox(actionFocus())
             .enabled(!this.draft.busy && !this.draft.pending)
             .onSelect(index => this.draft.repoId = this.repos[index].id)
-          TextInput({ text: this.draft.name, placeholder: '工作区名称' }).height(48).width('100%')
+          TextInput({ text: this.nameSeed, placeholder: '工作区名称' }).height(48).width('100%')
             .accessibilityText('工作区名称').fontColor($r('app.color.orca_ink'))
             .backgroundColor($r('app.color.orca_raised')).focusBox(actionFocus())
-            .enabled(!this.draft.busy && !this.draft.pending).onChange(value => this.draft.name = value)
+            .enabled(!this.draft.busy && !this.draft.pending).onChange((value, preview) => {
+              if (!preview?.value) {
+                this.draft.name = value;
+              }
+            })
           Text('使用电脑配置的默认基线，跳过仓库的初始化脚本。')
             .fontSize(13).fontColor($r('app.color.orca_muted'))
         }

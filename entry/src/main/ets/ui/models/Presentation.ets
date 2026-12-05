@@ -3,7 +3,7 @@ import { RandomError } from '../../crypto/Random';
 import { RpcError } from '../../rpc/RpcConnection';
 import { ConnectionState } from '../../session/HostSession';
 import { LocalStorageError } from '../../storage/HostStores';
-import { TransportPreference } from '../../transport/Transport';
+import { TransportPreference, TransportType } from '../../transport/Transport';
 import { RelayError } from '../../transport/relay/RelayProtocol';
 
 export function transportLabel(transport: TransportPreference): string {
@@ -14,11 +14,11 @@ export function transportLabel(transport: TransportPreference): string {
   }
 }
 
-export function connectionLabel(state: ConnectionState): string {
+export function connectionLabel(state: ConnectionState, transport?: TransportType): string {
   switch (state) {
-    case ConnectionState.Connected: return '已连接';
-    case ConnectionState.Connecting: return '连接中';
-    case ConnectionState.Reconnecting: return '重连中';
+    case ConnectionState.Connected: return transport ? transportLabel(transport) : '已连接';
+    case ConnectionState.Connecting: return transport === TransportType.RELAY ? '正在通过官方中转连接…' : '连接中';
+    case ConnectionState.Reconnecting: return transport === TransportType.RELAY ? '正在通过官方中转重连…' : '重连中';
     case ConnectionState.Failed: return '出错';
     default: return '未连接';
   }
