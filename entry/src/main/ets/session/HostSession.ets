@@ -220,6 +220,14 @@ export class HostSession {
     return this.connection?.observeBinary(listener) ?? (() => {});
   }
 
+  rpcAtEpoch(epoch: number): RpcConnection {
+    const connection = this.connection;
+    if (this.current !== ConnectionState.Connected || this.authenticatedEpoch !== epoch || !connection?.isOpen) {
+      throw new RpcError('disconnected', 'The authenticated connection has changed');
+    }
+    return connection;
+  }
+
   terminalClient(): TerminalClient {
     // The terminal driver is keyed to the authenticated WebSocket principal.
     return { id: this.target.deviceToken, type: 'mobile' };

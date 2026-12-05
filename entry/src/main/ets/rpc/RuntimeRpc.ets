@@ -1,5 +1,7 @@
 import { BotGroupsRpc } from './BotGroupsRpc';
 import { AutomationRpc } from './AutomationRpc';
+import { BrowserRpc } from './BrowserRpc';
+import type { BrowserTabInfo } from './BrowserProtocol';
 import { RandomSource } from '../crypto/Random';
 import { sha256 } from '../crypto/vendor/noble/sha2';
 import { toBase64, toHex, utf8 } from '../protocol/Bytes';
@@ -190,8 +192,9 @@ interface TabAgentStatus {
 
 interface SessionPaneLayoutNode { type: string }
 interface SessionPaneLayout { root?: SessionPaneLayoutNode | null }
+interface BrowserPlacement { kind: string }
 
-export interface SessionTab {
+export interface SessionTab extends BrowserTabInfo {
   id: string;
   type: string;
   title: string;
@@ -214,6 +217,8 @@ export interface SessionTab {
   chatStatus?: TabAgentStatus;
   agentStatus?: TabAgentStatus | null;
   status?: string;
+  clientHost?: Object | null;
+  placement?: BrowserPlacement;
 }
 
 export interface SessionTabs {
@@ -532,6 +537,7 @@ export class RuntimeRpc {
   readonly workspace: WorkspaceRpc;
   readonly groups: BotGroupsRpc;
   readonly automations: AutomationRpc;
+  readonly browser: BrowserRpc;
   private readonly session: HostSession;
   private readonly random: RandomSource;
   private readonly repoReads = new CatalogReads<RepoList>();
@@ -543,6 +549,7 @@ export class RuntimeRpc {
     this.workspace = new WorkspaceRpc(session);
     this.groups = new BotGroupsRpc(session);
     this.automations = new AutomationRpc(session);
+    this.browser = new BrowserRpc(session);
     this.session = session;
     this.random = random;
   }

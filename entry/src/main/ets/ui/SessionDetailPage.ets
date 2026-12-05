@@ -2,11 +2,15 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentLaunchDraft, AgentLaunchSheet } from './AgentLaunchSheet';
 import { AgentHistorySheet } from './AgentHistorySheet';
 import { AGENT_HISTORY, REVEAL_AGENT_SESSION } from '../rpc/AgentHistory';
+import {
+  BROWSER_FLOATING_WORKSPACE, BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP
+} from '../rpc/BrowserProtocol';
 import { SessionTab, SessionTabs, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { TERMINAL_CREATE_REPLAY } from '../rpc/TerminalStream';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { ChatPane } from './ChatPane';
+import { BrowserPane } from './BrowserPane';
 import { Notice, actionFocus } from './Chrome';
 import { DetailHeader } from './DetailHeader';
 import { ChatDraft, detailKey, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
@@ -100,6 +104,9 @@ export struct SessionDetailPage {
   @State private terminalBusy: boolean = false;
   @State private terminalCreateId: string = '';
   @State private terminalProblem: string = '';
+  @State private browserBusy: boolean = false;
+  @State private browserProblem: string = '';
+  @State private browserCreateUnavailable: boolean = false;
   @State private secondaryTerminal: string = '';
   @State private wideTerminalArea: boolean = false;
   @State private capabilities?: string[] = undefined;
@@ -122,6 +129,9 @@ export struct SessionDetailPage {
   private submittedTabName: string | null = null;
   private capabilityRequest = 0;
   private desiredTerminalTab = '';
+  private desiredBrowserPage = '';
+  private browserFocusRequest = 0;
+  private browserFocusTimer = -1;
   private visible = false;
   private startedEpoch = 0;
   private slowTimer = -1;
@@ -154,12 +164,14 @@ export struct SessionDetailPage {
       if (this.startedEpoch !== this.connectionEpoch) {
         this.capabilities = undefined;
         this.unavailableWrites = [];
+        this.browserCreateUnavailable = false;
         this.readCapabilities();
         this.loadTabs();
       }
     } else {
       this.startedEpoch = 0;
       this.stopTabs();
+      this.cancelBrowserFocus();
       this.tabsReady = false;
       this.loading = false;
     }
@@ -192,6 +204,7 @@ export struct SessionDetailPage {
     this.visible = false;
     this.stopObserving?.();
     this.stopTabs();
+    this.cancelBrowserFocus();
   }
 
   private stopTabs(): void {
@@ -307,6 +320,9 @@ export struct SessionDetailPage {
       }
       return;
     }
+    if (this.desiredBrowserPage && this.focusBrowserPage()) {
+      return;
+    }
     if (this.desiredTerminalTab) {
       const terminal = this.tabs.find(tab => tab.id === this.desiredTerminalTab ||
         tab.parentTabId === this.desiredTerminalTab);
@@ -332,6 +348,7 @@ export struct SessionDetailPage {
   }
 
   private createdSession(sessionId: string, agent: string): void {
+    this.cancelBrowserFocus();
     this.launchOpen = false;
     this.seekingPane = '';
     this.missingTarget = false;
@@ -344,6 +361,93 @@ export struct SessionDetailPage {
 
   private canLaunch(): boolean {
     return this.state === ConnectionState.Connected && this.worktree?.isArchived !== true;
+  }
+
+  private browserSupport(): string {
+    if (!this.capabilities) {
+      return this.capabilitiesFailed ? '请刷新会话确认电脑的浏览器能力' : '正在确认电脑的浏览器能力';
+    }
+    return this.capabilities.includes(BROWSER_SCREENCAST) ? '' : '这台电脑暂不支持远程浏览器画面';
+  }
+
+  private browserViewReason(): string {
+    if (!this.tabsReady) {
+      return '正在等待电脑同步网页标签';
+    }
+    if (this.selected?.clientHost || this.selected?.placement?.kind === 'client') {
+      return '该网页由另一台桌面设备显示，请在对应电脑上打开。';
+    }
+    return this.browserSupport() || (this.selected?.browserPageId ? '' : '电脑尚未提供这个网页的标识');
+  }
+
+  private canCreateBrowser(): boolean {
+    return this.canLaunch() && !this.browserSupport() && !this.browserCreateUnavailable &&
+      (this.worktree?.id !== 'global-floating-terminal' || this.capabilities?.includes(BROWSER_FLOATING_WORKSPACE) === true);
+  }
+
+  private cancelBrowserFocus(): void {
+    this.browserFocusRequest++;
+    this.desiredBrowserPage = '';
+    clearTimeout(this.browserFocusTimer);
+  }
+
+  private focusBrowserPage(): boolean {
+    const tab = this.tabs.find(row => row.type === 'browser' && row.browserPageId === this.desiredBrowserPage);
+    if (!tab) {
+      return false;
+    }
+    this.cancelBrowserFocus();
+    this.browserProblem = '';
+    this.tabsOpen = false;
+    this.select(tab, 'browser');
+    return true;
+  }
+
+  private async createBrowser(): Promise<void> {
+    if (!this.canCreateBrowser() || this.browserBusy || this.tabActionBusy) {
+      return;
+    }
+    this.cancelBrowserFocus();
+    const request = this.browserFocusRequest;
+    const host = this.hostId;
+    const worktree = this.worktree!.id;
+    const epoch = this.connectionEpoch;
+    const sameWorkspace = (): boolean => this.visible && worktree === this.worktree?.id && host === this.hostId;
+    const current = (): boolean => sameWorkspace() && request === this.browserFocusRequest && this.connectedTo(host, epoch);
+    this.browserBusy = true;
+    this.browserProblem = '';
+    try {
+      const page = await this.service!.rpcFor(host).browser.createTab(worktree, epoch);
+      if (current()) {
+        this.seekingPane = '';
+        this.created = undefined;
+        this.desiredTerminalTab = '';
+        this.missingTarget = false;
+        this.desiredBrowserPage = page;
+        if (!this.focusBrowserPage()) {
+          this.browserFocusTimer = setTimeout(() => {
+            if (current()) {
+              this.cancelBrowserFocus();
+              this.browserProblem = '电脑已创建网页标签。请刷新会话后从标签列表打开。';
+            }
+          }, 12000);
+          this.loadTabs();
+        }
+      }
+    } catch (error) {
+      if (current()) {
+        this.browserCreateUnavailable = missingSessionMethod(error as Error);
+        this.browserProblem = this.browserCreateUnavailable ? '请更新桌面 Orca 以从手机新建网页标签。' :
+          sendError(error as Error, '电脑未确认新建网页标签，请检查标签列表。');
+        this.loadTabs();
+      } else if (sameWorkspace() && error instanceof RpcError && ['timeout', 'disconnected'].includes(error.code)) {
+        this.browserProblem = '未收到电脑确认。请在连接恢复后查看网页标签。';
+      }
+    } finally {
+      if (sameWorkspace()) {
+        this.browserBusy = false;
+      }
+    }
   }
 
   private openTools(mode: string, path: string = ''): void {
@@ -372,6 +476,7 @@ export struct SessionDetailPage {
     if (!this.canLaunch() || this.terminalBusy || this.tabActionBusy) {
       return;
     }
+    this.cancelBrowserFocus();
     const rpc = this.service!.rpcFor(this.hostId);
     this.terminalBusy = true;
     this.terminalProblem = '';
@@ -571,7 +676,11 @@ export struct SessionDetailPage {
     this.selectedId = tab?.id ?? '';
     this.selection.tabId = this.selectedId;
     this.selected = tab;
-    if (previous !== this.selectedId) {
+    if (tab?.type === 'browser') {
+      this.selectMode('browser');
+      return;
+    }
+    if (previous !== this.selectedId || this.mode === 'browser') {
       this.mode = tab?.sessionId ? 'chat' : 'terminal';
     }
     if (this.mode === 'terminal' && !tab?.terminal && tab?.sessionId) {
@@ -585,20 +694,22 @@ export struct SessionDetailPage {
   private selectMode(kind: string): void {
     this.mode = kind;
     this.selection.mode = kind;
-    const target = kind === 'chat' ? this.selected?.sessionId : this.selected?.terminal;
-    if (!target) {
+    const target = kind === 'browser' ? this.selected?.browserPageId :
+      kind === 'chat' ? this.selected?.sessionId : kind === 'terminal' ? this.selected?.terminal : undefined;
+    if (!target && kind !== 'browser') {
       this.views = [];
       return;
     }
     if (kind === 'terminal' && target === this.secondaryTerminal) {
       this.secondaryTerminal = '';
     }
-    const key = JSON.stringify([this.selectedId, kind, target]);
+    const key = kind === 'browser' ? JSON.stringify([this.hostId, this.worktree?.id, this.selectedId, kind, target]) :
+      JSON.stringify([this.selectedId, kind, target]);
     if (key !== this.views[0]?.key) {
       if (kind === 'chat') {
-        this.activeDraft = this.drafts.chat(this.hostId, target);
+        this.activeDraft = this.drafts.chat(this.hostId, target!);
       }
-      this.views = [{ kind, target, key }];
+      this.views = [{ kind, target: target ?? '', key }];
     }
   }
 
@@ -628,6 +739,7 @@ export struct SessionDetailPage {
       .accessibilityText(tabTitle(tab) + (mode === 'terminal' ? '，终端' : '') +
         '，' + tabState(tab) + (tab.id === this.selectedId && mode === this.mode ? '，当前标签' : ''))
       .onClick(() => {
+        this.cancelBrowserFocus();
         this.seekingPane = '';
         this.created = undefined;
         this.desiredTerminalTab = '';
@@ -642,6 +754,18 @@ export struct SessionDetailPage {
   @Builder
   tabSheet() {
     List() {
+      if (this.canCreateBrowser()) {
+        ListItem() {
+          Button(this.browserBusy ? '正在新建网页标签…' : '新建网页标签', { type: ButtonType.Normal })
+            .width('100%').height(44).enabled(!this.browserBusy && !this.tabActionBusy)
+            .focusBox(actionFocus()).onClick(() => this.createBrowser())
+        }
+      }
+      if (this.browserProblem) {
+        ListItem() {
+          Text(this.browserProblem).fontSize(13).fontColor($r('app.color.orca_muted')).padding(8)
+        }
+      }
       if (this.canLaunch()) {
         ListItem() {
           Button({ type: ButtonType.Normal }) {
@@ -661,7 +785,8 @@ export struct SessionDetailPage {
       ForEach(this.tabs, (tab: SessionTab) => {
         ListItem() {
           Column() {
-            this.tabRow(tab, tab.sessionId ? 'chat' : tab.terminal ? 'terminal' : 'unsupported')
+            this.tabRow(tab, tab.type === 'browser' ? 'browser' : tab.sessionId ? 'chat' :
+              tab.terminal ? 'terminal' : 'unsupported')
             if (tab.sessionId && tab.terminal) {
               this.tabRow(tab, 'terminal')
             }
@@ -735,6 +860,7 @@ export struct SessionDetailPage {
   }
 
   private historyOpened(snapshot: SessionTabs, sessionId: string): boolean {
+    this.cancelBrowserFocus();
     this.applyTabSnapshot(snapshot);
     const tab = this.tabs.find(row => row.type === 'agent-session' && row.sessionId === sessionId);
     if (!tab) {
@@ -858,6 +984,10 @@ export struct SessionDetailPage {
     if (this.state !== ConnectionState.Connected) {
       return actions;
     }
+    if (!this.tabs.length && !this.tabsReady && this.canCreateBrowser()) {
+      actions.push({ value: '新建网页标签', enabled: !this.browserBusy && !this.tabActionBusy,
+        action: () => this.createBrowser() });
+    }
     if (this.mode === 'chat' && this.selected?.sessionId) {
       actions.push({ value: '快捷命令', action: () => this.commandMenuRequest++ });
     }
@@ -926,6 +1056,9 @@ export struct SessionDetailPage {
       if (this.terminalProblem) {
         Notice({ title: this.terminalProblem })
       }
+      if (this.browserProblem) {
+        Notice({ title: this.browserProblem })
+      }
       if (this.tabs.length > 0) {
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
@@ -963,6 +1096,13 @@ export struct SessionDetailPage {
                 commandMenuRequest: this.commandMenuRequest,
                 onReady: () => this.targetReady(),
                 online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
+            } else if (view.kind === 'browser') {
+              BrowserPane({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
+                pageId: view.target, tab: this.selected, unavailable: this.browserViewReason(),
+                online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch,
+                pagePrompts: this.capabilities?.includes(BROWSER_PAGE_PROMPTS) === true,
+                historyState: this.capabilities?.includes(BROWSER_HISTORY) === true,
+                canStop: this.capabilities?.includes(BROWSER_STOP) === true })
             } else {
               this.terminalLayout(view.target)
             }
@@ -986,6 +1126,10 @@ export struct SessionDetailPage {
               .focusBox(actionFocus(true)).onClick(() => this.launchOpen = true)
             Button(this.terminalCreateId ? '核对新建终端' : '新建终端', { type: ButtonType.Normal })
               .enabled(!this.terminalBusy).onClick(() => this.createTerminal())
+          }
+          if (this.canCreateBrowser()) {
+            Button(this.browserBusy ? '正在新建网页标签…' : '新建网页标签', { type: ButtonType.Normal })
+              .enabled(!this.browserBusy && !this.tabActionBusy).focusBox(actionFocus()).onClick(() => this.createBrowser())
           }
         }.width('100%').layoutWeight(1).padding(16).justifyContent(FlexAlign.Center)
       }

@@ -39,6 +39,7 @@ interface Pending {
   extendOnKeepalive: boolean;
   listener: StreamListener;
   stream: boolean;
+  notifyOnDisconnect: boolean;
 }
 
 interface StreamResult {
@@ -174,8 +175,8 @@ export class RpcConnection {
   }
 
   subscribe(method: string, params: Object | undefined, listener: StreamListener, timeout: number = 15000,
-    extendOnKeepalive: boolean = true): string {
-    return this.start(method, params, true, timeout, listener, extendOnKeepalive);
+    extendOnKeepalive: boolean = true, notifyOnDisconnect: boolean = false): string {
+    return this.start(method, params, true, timeout, listener, extendOnKeepalive, notifyOnDisconnect);
   }
 
   forget(id: string): void {
@@ -196,14 +197,14 @@ export class RpcConnection {
   }
 
   private start(method: string, params: Object | undefined, stream: boolean, timeout: number,
-    listener: StreamListener, extendOnKeepalive: boolean = true): string {
+    listener: StreamListener, extendOnKeepalive: boolean = true, notifyOnDisconnect: boolean = false): string {
     if (!this.isOpen) {
       throw new RpcError('disconnected', 'RPC connection is unavailable');
     }
     const id = (++this.sent).toString();
     const request: Request = { id, deviceToken: this.token, method, params };
     const pending: Pending = { timer: -1, timeout, deadline: Date.now() + Math.max(timeout, 120000),
-      listener, stream, extendOnKeepalive };
+      listener, stream, extendOnKeepalive, notifyOnDisconnect };
     this.pending.set(id, pending);
     this.arm(id, pending);
     const send = this.outgoing.then(async () => {
@@ -364,7 +365,7 @@ export class RpcConnection {
       ? new RpcError('disconnected', 'Relay closed. In-flight delivery is unknown.') : error;
     this.pending.forEach((pending) => {
       clearTimeout(pending.timer);
-      if (!pending.stream) {
+      if (!pending.stream || pending.notifyOnDisconnect) {
         this.deliver(pending, undefined, pendingError);
       }
     });
