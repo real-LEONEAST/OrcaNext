@@ -14,11 +14,15 @@ OrcaNext 是使用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 客户端，参考�
 ## 快速开始
 
 1. 在电脑上运行 [Orca](https://github.com/stablyai/orca/releases)。在电脑 Orca 的设置里打开移动端配对。
-2. 从 [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest) 下载无签名 HAP，使用与设备匹配的调试签名后安装。也可以用 DevEco Studio 打开源码，配置签名后运行 `entry`。
+2. 从 [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest) 下载无签名 HAP 和 `SHA256SUMS.txt`。真机安装需要与目标设备匹配的调试签名。
 3. 在 OrcaNext 空首页点「扫码配对」或「粘贴」，确认电脑后点「配对并连接」。已配对时从首页右上角的加号添加其他电脑。
 4. 局域网直连要求设备与电脑网络互通。配对码带官方中转时，可以在电脑卡片的菜单中选「自动」「仅局域网」或「仅中转」，也可以在这里打开「连接诊断」。
 
 项目最低兼容 HarmonyOS 5.0.1（API 13），使用 API 26 构建。部分功能取决于桌面 Orca 版本、使用的 Agent 和设备能力。
+
+**校验下载。** 在下载目录运行 `Get-FileHash -Algorithm SHA256 -Path .\OrcaNext-*-unsigned.hap`，将结果与 `SHA256SUMS.txt` 中同一文件名对应的值比较。
+
+**签名并安装。** 从源码运行时，用 DevEco Studio 打开仓库并连接真机，在项目结构的「签名配置」中生成或配置调试签名，再运行 `entry`。若已准备好适用的调试签名材料，也可使用 SDK 的 `hap-sign-tool.jar sign-app` 给下载的 HAP 签名，再用 `hdc install` 安装签名后的包。[华为真机调试说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/app-debugging-faq-0005/) · [华为命令行签名说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/ide-command-line-building-app/)
 
 ## 主要功能
 
@@ -37,6 +41,7 @@ OrcaNext 是使用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 客户端，参考�
 
 ## 已知限制
 
+- Mate 80 Pro Max 已实测从空首页扫码到成功配对。空首页直接粘贴已通过模拟验证，仍待真机复验。
 - 内置浏览器已通过局域网联调，经官方中转显示浏览器画面仍待真机复验。[浏览器复验记录](docs/remote-browser-check.md)
 - 华为后台通知默认关闭。启用需要开通 Push Kit、配置匹配签名，并在兼容的自托管 Orca 主机上部署适配。[鸿蒙离线通知说明](docs/harmony-push.md)
 - 各模块已实现的范围与待复验项见 [v0.1.0 功能差异清单](docs/official-feature-parity-gap.md#v010-对齐情况)。
