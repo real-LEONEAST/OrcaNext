@@ -48,7 +48,8 @@ struct ChatDisclosure {
       Text(section.detail.trim() || '暂无更多详情')
         .fontSize(13).lineHeight('20fp').fontColor($r('app.color.orca_muted'))
         .fontFamily(section.kind === 'tool' ? 'monospace' : 'sans-serif')
-        .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL).width('100%')
+        .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+        .wordBreak(WordBreak.BREAK_ALL).width('100%')
         .padding({ left: 12, right: 12, bottom: 12 })
     }
   }
@@ -104,13 +105,19 @@ struct ChatActivity {
     this.expanded = this.disclosures.isExpanded(this.disclosureKey());
   }
 
+  private glyph(): Resource {
+    switch (this.row.value.activityTitle) {
+      case '文件变更': return $r('sys.symbol.code_slash');
+      case '思考过程': return $r('sys.symbol.lightbulb');
+      default: return $r('sys.symbol.gearshape');
+    }
+  }
+
   build() {
     Column() {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
-          SymbolGlyph(this.row.value.activityTitle === '思考过程' ?
-            $r('sys.symbol.lightbulb') : $r('sys.symbol.gearshape'))
-            .fontSize(15).fontColor([$r('app.color.orca_muted')])
+          SymbolGlyph(this.glyph()).fontSize(15).fontColor([$r('app.color.orca_muted')])
           Text(this.row.value.activityTitle ?? '').fontSize(13).fontColor($r('app.color.orca_muted')).maxLines(1)
           Text(this.row.value.activitySummary ?? '').fontSize(12).fontColor($r('app.color.orca_muted'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)

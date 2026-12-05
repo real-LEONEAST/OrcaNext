@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
+import { image } from '@kit.ImageKit';
 import { OrcaClientService } from '../app/OrcaClientService';
-import { ChatEvent, ChatItem, ChatSendParams, RuntimeRpc } from '../rpc/RuntimeRpc';
+import { CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
+import { BOTS_MOBILE } from '../rpc/BotRpc';
 import {
   ChatSubmissionState, ChatWorkState, CONVERSATION_STOP, CURRENT_REQUESTS, CurrentRequestsMarker,
   legacyQuestionAnswer, PHONE_CONTINUE, QUESTION_ANSWERS, QuestionAnswer
@@ -20,7 +22,9 @@ import {
 } from '../rpc/ChatComposerOptions';
 import { workspaceReference } from '../rpc/WorkspaceRpc';
 import { SessionSubscription } from '../session/HostSession';
-import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
+import {
+  packClipboardImage, pickChatAttachments, readClipboardImages, uploadPickedChatAttachment
+} from './ChatAttachmentPicker';
 import { ChatComposer } from './ChatComposer';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ChatDictation } from './ChatDictation';
@@ -36,6 +40,10 @@ import { FollowTail, isUserScroll } from './models/FollowTail';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { chatSections } from './models/ChatMarkdown';
 import { ChatTimeline } from './models/ChatTimeline';
+import {
+  botMentionRank, botMentionToken, ChatMention, chatMentionAt, editBotMentions, fileMentionLabel, MentionEdit,
+  replaceChatMention, visibleBotMentions
+} from './models/ChatMentions';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
@@ -48,6 +56,7 @@ export struct ChatPane {
   sessionId: string = '';
   @Prop agent: string = '';
   @Prop worktreeId: string = '';
+  @Prop botId: string = '';
   onDiff: (path: string) => void = () => {};
   onReplace: (id: string) => void = () => {};
   @Prop @Watch('syncConnection') online: boolean = false;
@@ -101,6 +110,13 @@ export struct ChatPane {
   @State private commands: SlashCommand[] = [];
   @State private commandsLoading: boolean = false;
   @State private fileMatches: string[] = [];
+  @State private botMatches: DesktopBot[] = [];
+  @State private mentionDraft: string = '';
+  @State private caretUpdate: MentionEdit = { raw: '', caret: -1 };
+  private mention?: ChatMention;
+  private mentionCaret = -1;
+  private mentionBots?: DesktopBot[];
+  private mentionBotsRead?: Promise<DesktopBot[]>;
   @State private optionOpen: boolean = false;
   @State private optionKind: ComposerPage = 'settings';
   @State private optionQuery: string = '';
@@ -153,11 +169,12 @@ export struct ChatPane {
     this.closeQueueEdit();
     this.cancelSheetSearch();
     clearTimeout(this.commandTimer);
-    clearTimeout(this.fileTimer);
     this.commandRequest++;
-    this.fileRequest++;
     this.commandsLoading = false;
-    this.fileMatches = [];
+    this.clearMentions();
+    this.mentionCaret = -1;
+    this.mentionBots = undefined;
+    this.mentionBotsRead = undefined;
     this.generation++;
     clearTimeout(this.slowTimer);
     this.slow = false;
@@ -528,6 +545,7 @@ export struct ChatPane {
     if (replies[1]) {
       const capabilities = replies[1].capabilities ?? [];
       this.capabilities = capabilities;
+      this.updateMention(this.draft.text, this.mentionCaret, true);
       this.phoneAttachments = capabilities.includes('agent-session.attachments.phone.v1');
       this.permissionModes = capabilities.includes('agent-session.permission-modes.v1');
       this.permissionOwn = capabilities.includes('agent-session.permission-own.v1');
@@ -679,24 +697,106 @@ export struct ChatPane {
       (!this.draft.text.trim() || composerToken(this.draft.text)?.kind === 'slash');
   }
 
-  private composerChanged(text: string): void {
-    const token = composerToken(text);
+  private composerChanged(text: string, caret: number): void {
+    const token = caret === text.length ? composerToken(text) : undefined;
     if (token?.kind === 'slash') {
-      this.openCommandMenu();
+      if (!this.slashOpen) {
+        this.openCommandMenu();
+      }
     } else if (this.slashOpen) {
       this.closeCommandMenu();
     }
+    this.updateMention(text, caret);
+  }
+
+  private clearMentions(): void {
     clearTimeout(this.fileTimer);
-    const request = ++this.fileRequest;
+    this.fileRequest++;
+    this.mention = undefined;
+    this.mentionDraft = '';
     this.fileMatches = [];
-    if (token?.kind === 'file' && this.worktreeId && this.online) {
+    this.botMatches = [];
+  }
+
+  private updateMention(text: string, caret: number, refresh: boolean = false): void {
+    if (!refresh && caret === this.mentionCaret && text === this.mentionDraft) {
+      return;
+    }
+    this.mentionCaret = caret;
+    this.clearMentions();
+    if (!this.visible || !this.online || this.readOnly || this.draft.busy ||
+      this.draft.pendingSend || this.draft.pendingCommand) {
+      return;
+    }
+    const mention = chatMentionAt(text, caret, (this.mentionBots ?? []).map(bot => bot.name));
+    if (!mention) {
+      return;
+    }
+    this.mention = mention;
+    this.mentionDraft = text;
+    const request = this.fileRequest;
+    if (this.capabilities?.includes(BOTS_MOBILE)) {
+      this.matchBots(mention, request);
+    }
+    if (this.worktreeId && !/\s/.test(mention.query)) {
       this.fileTimer = setTimeout(() => {
-        this.service!.rpcFor(this.hostId).workspace.searchFiles('id:' + this.worktreeId, token.query).then(paths => {
+        this.service!.rpcFor(this.hostId).workspace.searchFiles('id:' + this.worktreeId, mention.query).then(paths => {
           if (this.visible && this.online && request === this.fileRequest) {
             this.fileMatches = paths;
           }
         }).catch(() => {});
       }, 220);
+    }
+  }
+
+  private showMatchingBots(bots: DesktopBot[], query: string): void {
+    this.botMatches = bots.filter(bot => bot.id !== this.botId && botMentionRank(bot.name, query) >= 0)
+      .sort((left, right) => botMentionRank(left.name, query) - botMentionRank(right.name, query))
+      .slice(0, 8);
+  }
+
+  private async matchBots(mention: ChatMention, request: number): Promise<void> {
+    if (this.mentionBots) {
+      this.showMatchingBots(this.mentionBots, mention.query);
+      return;
+    }
+    const generation = this.generation;
+    const reading = this.mentionBotsRead ?? this.service!.rpcFor(this.hostId).listBots()
+      .then(list => list.botsEnabled === false ? [] : list.bots.filter(bot => botMentionToken(bot.id, bot.name) !== undefined));
+    this.mentionBotsRead = reading;
+    try {
+      const bots = await reading;
+      if (generation === this.generation) {
+        this.mentionBots = bots;
+        if (request === this.fileRequest) {
+          this.showMatchingBots(bots, mention.query);
+        }
+      }
+    } catch (_) {
+      // A host without a reachable Bot catalog can still suggest workspace files.
+    } finally {
+      if (this.mentionBotsRead === reading) {
+        this.mentionBotsRead = undefined;
+      }
+    }
+  }
+
+  private applyMention(mention: ChatMention, token: string): void {
+    const change = replaceChatMention(this.draft.text, mention, token);
+    this.draft.text = change.raw;
+    this.caretUpdate = change;
+    this.clearMentions();
+  }
+
+  private canApplyMention(): boolean {
+    return this.online && this.mention !== undefined && this.mentionDraft === this.draft.text &&
+      !this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand;
+  }
+
+  private insertBotReference(bot: DesktopBot): void {
+    const token = botMentionToken(bot.id, bot.name);
+    if (this.canApplyMention() && !bot.paused && token) {
+      this.applyMention(this.mention!, token);
     }
   }
 
@@ -709,10 +809,9 @@ export struct ChatPane {
 
   private async insertFileReference(path: string): Promise<void> {
     const text = this.draft.text;
-    const token = composerToken(text);
+    const mention = this.mention;
     const request = this.fileRequest;
-    if (token?.kind !== 'file' || !this.worktreeId || !this.online || this.draft.busy || this.draft.pendingSend ||
-      this.draft.pendingCommand) {
+    if (!mention || !this.worktreeId || !this.canApplyMention()) {
       return;
     }
     try {
@@ -721,8 +820,8 @@ export struct ChatPane {
         return;
       }
       if (exists) {
-        this.draft.text = text.slice(0, token.start) + workspaceReference(path) + ' ';
-        this.fileMatches = [];
+        this.rememberFileReference(path);
+        this.applyMention(mention, workspaceReference(path));
       } else {
         this.sendProblem = '电脑找不到该工作区文件。';
       }
@@ -730,6 +829,13 @@ export struct ChatPane {
       if (this.visible && request === this.fileRequest) {
         this.sendProblem = friendlyError(error as Error, '无法核对文件引用。');
       }
+    }
+  }
+
+  private rememberFileReference(path: string): void {
+    const reference = workspaceReference(path);
+    if (!this.draft.fileReferences.includes(reference)) {
+      this.draft.fileReferences = [...this.draft.fileReferences, reference];
     }
   }
 
@@ -833,6 +939,7 @@ export struct ChatPane {
       }
       if (exists) {
         const separator = text && !/\s$/.test(text) ? ' ' : '';
+        this.rememberFileReference(path);
         this.draft.text = text + separator + workspaceReference(path) + ' ';
         this.optionOpen = false;
       } else {
@@ -994,14 +1101,58 @@ export struct ChatPane {
         const existing = new Set(this.draft.attachments.map(item => item.uri));
         picked.forEach(item => {
           if (!existing.has(item.uri)) {
-            this.draft.attachments = [...this.draft.attachments, item];
-            existing.add(item.uri);
+            if (item.image && this.chatOptions?.acceptsImages === false) {
+              this.sendProblem = '当前模型不接收图片。';
+            } else {
+              this.draft.attachments = [...this.draft.attachments, item];
+              existing.add(item.uri);
+            }
           }
         });
       }
     } catch {
       if (this.visible) {
         this.sendProblem = '无法打开附件选择器，请重试。';
+      }
+    } finally {
+      this.picking = false;
+    }
+  }
+
+  private canPasteImages(): boolean {
+    return !this.readOnly && this.online && this.phoneAttachments && !this.draft.busy && !this.picking &&
+      !this.dictating && !this.draft.pendingSend && !this.draft.pendingCommand &&
+      this.chatOptions?.acceptsImages !== false;
+  }
+
+  private async pasteImages(picture?: image.PixelMap): Promise<void> {
+    if (!this.canPasteImages()) {
+      this.sendProblem = '当前对话无法添加图片。';
+      return;
+    }
+    const limit = MAX_DRAFT_ATTACHMENTS - this.draft.attachments.length;
+    if (limit <= 0) {
+      this.sendProblem = '最多可添加 20 个附件。';
+      return;
+    }
+    this.picking = true;
+    this.sendProblem = '';
+    const generation = this.generation;
+    const budget = CHAT_ATTACHMENT_MAX_BYTES - this.draft.attachments.reduce((total, item) =>
+      total + (item.bytes?.byteLength ?? 0), 0);
+    try {
+      const attachments = picture ? [await packClipboardImage(picture, '粘贴图片.png', budget)] :
+        await readClipboardImages(limit, budget);
+      if (this.visible && generation === this.generation) {
+        if (attachments.length) {
+          this.draft.attachments = [...this.draft.attachments, ...attachments];
+        } else {
+          this.sendProblem = '剪贴板里没有可添加的图片。';
+        }
+      }
+    } catch {
+      if (this.visible && generation === this.generation) {
+        this.sendProblem = '无法添加剪贴板图片，请尝试从照片或文件选取。';
       }
     } finally {
       this.picking = false;
@@ -1251,6 +1402,7 @@ export struct ChatPane {
     if (this.draft.pendingSend?.envelope.clientOperationId === message.envelope.clientOperationId) {
       this.draft.pendingSend = undefined;
       this.draft.text = '';
+      this.draft.fileReferences = [];
       this.draft.attachments = [];
       this.scheduleBottom();
     }
@@ -1353,6 +1505,10 @@ export struct ChatPane {
       (!this.draft.text.trim() && this.draft.attachments.length === 0)) {
       return;
     }
+    if (this.chatOptions?.acceptsImages === false && this.draft.attachments.some(item => item.image)) {
+      this.sendProblem = '当前模型不接收图片，请切换模型或移除图片。';
+      return;
+    }
     const text = this.draft.text;
     if (await this.handleCommand(text)) {
       return;
@@ -1438,8 +1594,9 @@ export struct ChatPane {
     Column() {
       Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
       if (this.editing?.messageId === message.messageId) {
-        TextArea({ text: this.queueText, placeholder: '编辑待发消息' }).enabled(!this.queueBusy)
-          .fontSize(14).constraintSize({ minHeight: 62, maxHeight: 120 }).onChange(value => this.queueText = value)
+        TextArea({ text: visibleBotMentions(this.queueText), placeholder: '编辑待发消息' }).enabled(!this.queueBusy)
+          .fontSize(14).constraintSize({ minHeight: 62, maxHeight: 120 })
+          .onChange(value => this.queueText = editBotMentions(this.queueText, value).raw)
         Row({ space: 4 }) {
           Blank()
           IconButton({ glyph: $r('app.media.ui_x'), label: '取消编辑', available: !this.queueBusy,
@@ -1453,7 +1610,7 @@ export struct ChatPane {
             if (message.paused || message.state === 'returned') {
               Text('等待手动处理').fontSize(12).fontColor($r('app.color.orca_muted'))
             }
-            Text(queuedText(message)).fontSize(14).fontColor($r('app.color.orca_ink')).maxLines(2)
+            Text(visibleBotMentions(queuedText(message))).fontSize(14).fontColor($r('app.color.orca_ink')).maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({ left: 12 })
           IconButton({ glyph: $r('app.media.ui_send'), label: '立即发送', available: this.canManageQueue(),
@@ -1477,7 +1634,7 @@ export struct ChatPane {
             Text((this.queuePaused ? '已暂停' : '待发队列') + ' · ' + this.queued.length.toString())
               .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             if (!this.queueExpanded && this.queued.length) {
-              Text(queuedText(this.queued[0])).fontSize(13).maxLines(1).layoutWeight(1)
+              Text(visibleBotMentions(queuedText(this.queued[0]))).fontSize(13).maxLines(1).layoutWeight(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_muted'))
             } else {
               Blank()
@@ -1508,7 +1665,7 @@ export struct ChatPane {
         }.width('100%').constraintSize({ maxHeight: 180 }).align(Alignment.Top)
       }
       if (!this.editing && this.queueText) {
-        Text(this.queueText).fontSize(13).fontColor($r('app.color.orca_ink')).padding(10)
+        Text(visibleBotMentions(this.queueText)).fontSize(13).fontColor($r('app.color.orca_ink')).padding(10)
           .copyOption(CopyOptions.LocalDevice)
       }
     }.width('100%').constraintSize({ maxWidth: 780 }).borderRadius(13).clip(true)
@@ -1544,17 +1701,58 @@ export struct ChatPane {
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 132 })
         .backgroundColor($r('app.color.orca_panel')).borderRadius(8)
-    } else if (this.fileMatches.length && this.online) {
+    } else if ((this.botMatches.length || this.fileMatches.length) && this.mentionDraft === this.draft.text && this.online) {
       Scroll() {
-        Column({ space: 3 }) {
-          ForEach(this.fileMatches.slice(0, 6), (path: string) => {
-            Button(path, { type: ButtonType.Normal }).height(38).width('100%').fontColor($r('app.color.orca_ink'))
-              .backgroundColor(Color.Transparent).onClick(() => this.insertFileReference(path))
-          }, (path: string) => path)
-        }.width('100%')
-      }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 132 })
-        .backgroundColor($r('app.color.orca_panel')).borderRadius(8)
+        Column() {
+          if (this.botMatches.length) {
+            this.mentionHeading('Bots')
+            ForEach(this.botMatches, (bot: DesktopBot) => {
+              this.mentionRow(bot.name, bot.paused ? '已暂停' : '', true, !bot.paused,
+                () => this.insertBotReference(bot))
+            }, (bot: DesktopBot) => bot.id + ':' + bot.name + ':' + (bot.paused ? 'paused' : 'active'))
+          }
+          if (this.fileMatches.length) {
+            this.mentionHeading('工作区文件')
+            ForEach(this.fileMatches.slice(0, 12), (path: string) => {
+              this.mentionRow(fileMentionLabel(path).name, fileMentionLabel(path).folder, false, true,
+                () => this.insertFileReference(path))
+            }, (path: string) => path)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 205 })
+        .backgroundColor($r('app.color.orca_panel')).borderRadius(12)
+        .border({ width: 1, color: $r('app.color.orca_outline') })
     }
+  }
+
+  @Builder
+  mentionHeading(label: string) {
+    Text(label).fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_muted'))
+      .padding({ left: 12, top: 8, bottom: 3 })
+  }
+
+  @Builder
+  mentionRow(label: string, detail: string, bot: boolean, available: boolean, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 9 }) {
+        if (bot) {
+          UiIcon({ glyph: $r('app.media.nav_bots'), tint: $r('app.color.orca_muted'), iconSize: 17 })
+        } else {
+          SymbolGlyph($r('sys.symbol.doc')).fontSize(17).fontColor([$r('app.color.orca_muted')])
+        }
+        Column({ space: 2 }) {
+          Text(label).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (detail) {
+            Text(detail).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 10, top: 4, bottom: 4 })
+      .backgroundColor(Color.Transparent).enabled(available).opacity(available ? 1 : 0.55)
+      .accessibilityText(detail ? label + '，' + detail : label)
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).onClick(action)
   }
 
   @Builder
@@ -1872,7 +2070,11 @@ export struct ChatPane {
             picking: this.picking, dictating: this.dictating,
             onRetry: (item: ChatDraftAttachment) => this.retryAttachment(item),
             onDictate: () => this.toggleDictation(), onSend: (queue?: boolean) => this.send(queue),
-            onInput: (value: string) => this.composerChanged(value)
+            caretUpdate: this.caretUpdate,
+            canPasteImages: this.canPasteImages(),
+            onImage: (picture: image.PixelMap) => this.pasteImages(picture),
+            onPasteImages: () => this.pasteImages(),
+            onInput: (value: string, caret: number) => this.composerChanged(value, caret)
           })
         }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
         .bindSheet($$this.optionOpen, this.optionSheet(), {

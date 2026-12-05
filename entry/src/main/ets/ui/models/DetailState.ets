@@ -62,6 +62,7 @@ export class SessionSelection {
 @Observed
 export class ChatDraft {
   text: string = '';
+  fileReferences: string[] = [];
   attachments: ChatDraftAttachment[] = [];
   busy: boolean = false;
   sending: boolean = false;
@@ -75,7 +76,7 @@ export class ChatDraft {
         return item;
       }
       const transfer = nextAttachmentTransfer(item.transfer, phase, percent, uploaded);
-      const next: ChatDraftAttachment = { uri: item.uri, name: item.name, image: item.image, transfer };
+      const next: ChatDraftAttachment = { uri: item.uri, name: item.name, image: item.image, bytes: item.bytes, transfer };
       return next;
     });
   }

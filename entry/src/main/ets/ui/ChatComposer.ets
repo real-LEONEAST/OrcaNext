@@ -5,10 +5,55 @@ import { ChatModelChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { ChatDraft } from './models/DetailState';
 import { canSendDraft } from './models/UiPolish';
+import { MentionEdit } from './models/ChatMentions';
+import { image } from '@kit.ImageKit';
+import { ChatRichInput } from './ChatRichInput';
 
 @Component
 struct AttachmentChip {
   @Prop item: ChatDraftAttachment = { uri: '', name: '', image: false, transfer: { phase: 'queued', percent: 0 } };
+  thumbnailBytes?: ArrayBuffer;
+  @State private preview?: image.PixelMap = undefined;
+  @State private thumbnailFailed: boolean = false;
+  private visible = false;
+
+  aboutToAppear(): void {
+    this.visible = true;
+    if (this.item.image && this.thumbnailBytes) {
+      this.readThumbnail(this.thumbnailBytes);
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    this.preview?.release().catch(() => {});
+  }
+
+  private async readThumbnail(bytes: ArrayBuffer): Promise<void> {
+    let source: image.ImageSource | undefined;
+    try {
+      source = image.createImageSource(bytes);
+      const size = (await source.getImageInfo()).size;
+      const width = size.width;
+      const height = size.height;
+      if (!this.visible || !width || !height) {
+        return;
+      }
+      const scale = Math.min(1, 96 / Math.max(width, height));
+      const preview = await source.createPixelMap({ desiredSize: {
+        width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale))
+      } });
+      if (this.visible) {
+        this.preview = preview;
+      } else {
+        await preview.release();
+      }
+    } catch {
+      this.thumbnailFailed = true;
+    } finally {
+      await source?.release().catch(() => {});
+    }
+  }
   @Prop canRetry: boolean = false;
   @Prop canRemove: boolean = true;
   onRetry: (item: ChatDraftAttachment) => void = () => {};
@@ -25,8 +70,13 @@ struct AttachmentChip {
 
   build() {
     Row({ space: 5 }) {
-      SymbolGlyph(this.item.image ? $r('sys.symbol.picture') : $r('sys.symbol.paperclip'))
-        .fontSize(16).fontColor([$r('app.color.orca_muted')])
+      if (this.item.image && !this.thumbnailFailed && (this.preview || !this.thumbnailBytes)) {
+        Image(this.preview ?? this.item.uri).width(32).height(32).borderRadius(5).objectFit(ImageFit.Cover)
+          .onError(() => this.thumbnailFailed = true).accessibilityLevel('no')
+      } else {
+        SymbolGlyph(this.item.image ? $r('sys.symbol.picture') : $r('sys.symbol.paperclip'))
+          .fontSize(16).fontColor([$r('app.color.orca_muted')])
+      }
       Column({ space: 2 }) {
         Text(this.item.name).fontSize(12).fontColor($r('app.color.orca_ink')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
@@ -73,7 +123,11 @@ export struct ChatComposer {
   onAdd: () => void = () => {};
   onOptions: () => void = () => {};
   onRetry: (item: ChatDraftAttachment) => void = () => {};
-  onInput: (text: string) => void = () => {};
+  onInput: (text: string, caret: number) => void = () => {};
+  @Prop canPasteImages: boolean = false;
+  onImage: (picture: image.PixelMap) => void = () => {};
+  onPasteImages: () => void = () => {};
+  @Prop caretUpdate: MentionEdit = { raw: '', caret: -1 };
   onDictate: () => void = () => {};
   onSend: (queue?: boolean) => void = () => {};
   onStop: () => void = () => {};
@@ -190,6 +244,7 @@ export struct ChatComposer {
           Row({ space: 6 }) {
             ForEach(this.draft.attachments.map(item => item.uri), (uri: string) => {
               AttachmentChip({ item: this.draft.attachments.find(item => item.uri === uri)!,
+                thumbnailBytes: this.draft.attachments.find(item => item.uri === uri)?.bytes,
                 canRetry: this.canAttach && !this.draft.busy && !this.picking && !this.draft.pendingSend,
                 canRemove: !this.draft.submitting && !this.draft.pendingSend && !this.draft.pendingCommand,
                 onRetry: this.onRetry,
@@ -202,20 +257,18 @@ export struct ChatComposer {
         if (!this.expanded()) {
           this.addControl()
         }
-        TextArea({ text: this.draft.text, placeholder: '随心输入' })
-          .accessibilityText('对话消息').width(this.expanded() ? '100%' : 0)
-          .flexGrow(this.expanded() ? 0 : 1).flexShrink(this.expanded() ? 0 : 1)
-          .constraintSize({ minHeight: 44, maxHeight: 114, minWidth: 0 })
-          .padding({ left: this.expanded() ? 9 : 6, right: 7, top: 10, bottom: 6 })
-          .fontSize(15).lineHeight('21fp').focusBox(actionFocus())
-          .borderRadius(10).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
-          .placeholderColor($r('app.color.orca_weak')).enabled(!this.draft.busy && !this.draft.pendingSend &&
-            !this.draft.pendingCommand)
-          .onFocus(() => this.focused = true).onBlur(() => this.focused = false)
-          .onChange((value: string) => {
-            this.draft.text = value;
-            this.onInput(value);
-          })
+        ChatRichInput({
+          raw: this.draft.text, fileReferences: this.draft.fileReferences, caretUpdate: this.caretUpdate,
+          expanded: this.expanded(),
+          editable: !this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand,
+          onInput: (raw: string, caret: number) => {
+            this.draft.text = raw;
+            this.onInput(raw, caret);
+          },
+          onEditingFocus: (focused: boolean) => this.focused = focused,
+          canPasteImages: this.canPasteImages, onImage: this.onImage, onPasteImages: this.onPasteImages
+        }).width(this.expanded() ? '100%' : 0).flexGrow(this.expanded() ? 0 : 1)
+          .flexShrink(this.expanded() ? 0 : 1)
         if (this.expanded()) {
           Row({ space: 4 }) {
             this.addControl()

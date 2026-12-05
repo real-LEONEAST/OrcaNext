@@ -106,6 +106,38 @@ test('chat keeps approval, standalone diffs, and tool work from different turns 
   assert.equal(projected[2].activities[0].sections[0].title, '工具结果');
 });
 
+test('chat folds adjacent standalone changes while preserving patches, turns and tool-owned diffs', () => {
+  const patch = '@@ -1 +1 @@\n-a\n+b';
+  const file = (path) => ({ type: 'diff', path, text: patch });
+  const items = [
+    ['first', { kind: 'message', role: 'assistant', blocks: [
+      { type: 'text', text: '开始修改' }, file('src/a.txt'), file('src/b.txt')
+    ] }],
+    ['first', { kind: 'patch', path: 'src/a.txt', patch: '@@ -1 +1 @@\n-b\n+c' }],
+    ['first', { kind: 'tool-call', name: 'Edit', callId: 'edit' }],
+    ['first', { kind: 'tool-result', callId: 'edit', path: 'src/tool.txt', patch }],
+    ['first', { kind: 'diff', path: 'src/c.txt', text: patch }],
+    ['next', { kind: 'diff', path: 'src/d.txt', text: patch }],
+    ['next', { kind: 'message', role: 'user', blocks: [{ type: 'text', text: '检查这段' }, file('notes.txt')] }]
+  ].map(([turnItemId, body], index) => ({
+    item: { itemId: 'item-' + index, sequence: index, revision: 1, body, turnScope: { kind: 'turn', turnItemId } },
+    sections: chatSections(body)
+  }));
+  const rows = transcriptRows(items);
+  assert.deepEqual(rows.map(row => row.activityTitle || row.sections[0].kind),
+    ['markdown', '文件变更', '工具活动', 'diff', 'diff', 'markdown']);
+  assert.equal(rows[1].activitySummary, '3 项');
+  assert.deepEqual(rows[1].activities.map(entry => entry.sections[0].summary), ['src/a.txt', 'src/b.txt', 'src/a.txt']);
+  assert.match(rows[1].activities[2].sections[0].detail, /\+c$/);
+  assert.equal(transcriptRows(items.slice(0, 1))[1].key, rows[1].key);
+  assert.deepEqual(rows[2].activities[0].sections.map(section => section.kind), ['tool', 'tool', 'diff']);
+  assert.equal(rows[2].activities[0].sections[2].summary, 'src/tool.txt');
+  assert.equal(rows[3].sections[0].summary, 'src/c.txt');
+  assert.equal(rows[4].sections[0].summary, 'src/d.txt');
+  assert.equal(rows[5].role, 'user');
+  assert.deepEqual(rows[5].sections.map(section => section.kind), ['markdown', 'diff']);
+});
+
 test('chat shows image and file metadata and a useful fallback for future block types', () => {
   const sections = chatSections({
     kind: 'message', blocks: [

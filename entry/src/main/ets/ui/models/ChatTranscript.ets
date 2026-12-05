@@ -61,7 +61,9 @@ export function transcriptRows(items: TranscriptItem[]): TranscriptMessage[] {
     }
     const key = run[0].key;
     const tools = run.filter(entry => entry.sections[0].kind === 'tool');
-    const gap = transcriptGap(previous, tools.length ? 'tool' : 'reasoning');
+    const fileChanges = run[0].sections[0].kind === 'diff';
+    const kind = fileChanges ? 'diff' : tools.length ? 'tool' : 'reasoning';
+    const gap = transcriptGap(previous, kind);
     if (!tools.length && run.length === 1) {
       rows.push({ key, role: '', gap, sections: run[0].sections });
     } else {
@@ -74,9 +76,9 @@ export function transcriptRows(items: TranscriptItem[]): TranscriptMessage[] {
       const summary = [(tools.length || run.length).toString() + ' 项', working ? working.toString() + ' 项运行中' : '',
         failed ? failed.toString() + ' 项异常' : ''].filter(value => value).join(' · ');
       rows.push({ key, role: '', gap, sections: [], activities: run,
-        activityTitle: tools.length ? '工具活动' : '思考过程', activitySummary: summary });
+        activityTitle: fileChanges ? '文件变更' : tools.length ? '工具活动' : '思考过程', activitySummary: summary });
     }
-    previous = tools.length ? 'tool' : 'reasoning';
+    previous = kind;
     run = [];
     runTurn = '';
     awaiting.clear();
@@ -102,7 +104,9 @@ export function transcriptRows(items: TranscriptItem[]): TranscriptMessage[] {
       }
     };
     entry.sections.forEach((section, index) => {
-      if (section.kind !== 'tool' && section.kind !== 'reasoning' && !section.toolDiff) {
+      const toolDiff = section.toolDiff && last?.sections[0].kind === 'tool';
+      const fileChange = section.kind === 'diff' && item.body.role !== 'user' && !toolDiff;
+      if (section.kind !== 'tool' && section.kind !== 'reasoning' && !toolDiff && !fileChange) {
         flush();
         if (!prose.length) {
           proseStart = index;
@@ -111,8 +115,11 @@ export function transcriptRows(items: TranscriptItem[]): TranscriptMessage[] {
         return;
       }
       publishProse();
+      if (run.length && fileChange !== (run[0].sections[0].kind === 'diff')) {
+        flush();
+      }
       runTurn = turn || runTurn;
-      if (section.toolDiff && last) {
+      if (toolDiff && last) {
         last.sections.push(section);
         return;
       }

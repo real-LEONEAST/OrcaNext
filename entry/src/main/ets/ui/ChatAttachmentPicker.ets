@@ -3,7 +3,10 @@ import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { CHAT_ATTACHMENT_MAX_BYTES, RuntimeRpc, UploadedChatAttachment } from '../rpc/RuntimeRpc';
 
-import { ChatDraftAttachment } from './models/AttachmentTransfer';
+import { image } from '@kit.ImageKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
+import { ChatDraftAttachment, chatImageFile } from './models/AttachmentTransfer';
 
 export async function pickChatAttachments(context: common.UIAbilityContext, images: boolean,
   limit: number): Promise<ChatDraftAttachment[]> {
@@ -26,14 +29,93 @@ export async function pickChatAttachments(context: common.UIAbilityContext, imag
     } catch {
       name = '';
     }
-    return { uri, name: name || (images ? '图片' : '文件') + (index + 1).toString(), image: images,
-      transfer: { phase: 'queued', percent: 0 } };
+    return { uri, name: name || (images ? '图片' : '文件') + (index + 1).toString(),
+      image: images || chatImageFile(name), transfer: { phase: 'queued', percent: 0 } };
   });
+}
+
+export async function packClipboardImage(pixel: image.PixelMap, name: string,
+  budget: number = CHAT_ATTACHMENT_MAX_BYTES): Promise<ChatDraftAttachment> {
+  const info = await pixel.getImageInfo();
+  if (info.size.width * info.size.height > 64000000) {
+    throw new Error('Clipboard image is too large');
+  }
+  const packer = image.createImagePacker();
+  try {
+    const bytes = await packer.packToData(pixel, { format: 'image/png', quality: 100 });
+    if (!bytes.byteLength || bytes.byteLength > budget) {
+      throw new Error('Clipboard image is too large');
+    }
+    return { uri: 'clipboard:' + util.generateRandomUUID(), name, image: true, bytes,
+      transfer: { phase: 'queued', percent: 0 } };
+  } finally {
+    await packer.release().catch(() => {});
+  }
+}
+
+async function readClipboardImageFile(uri: string, name: string, budget: number): Promise<ChatDraftAttachment> {
+  // Keep the bytes from the paste event. The URI grant can expire before the user sends the draft.
+  const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+  try {
+    const size = (await fileIo.stat(file.fd)).size;
+    if (!size || size > budget) {
+      throw new Error('Clipboard image size is invalid');
+    }
+    const buffer = new Uint8Array(size);
+    let offset = 0;
+    while (offset < size) {
+      const chunk = new ArrayBuffer(Math.min(128 * 1024, size - offset));
+      const received = await fileIo.read(file.fd, chunk);
+      if (!received) {
+        throw new Error('Clipboard image could not be read completely');
+      }
+      buffer.set(new Uint8Array(chunk, 0, received), offset);
+      offset += received;
+    }
+    return { uri: 'clipboard:' + util.generateRandomUUID(), name, image: true, bytes: buffer.buffer as ArrayBuffer,
+      transfer: { phase: 'queued', percent: 0 } };
+  } finally {
+    await fileIo.close(file).catch(() => {});
+  }
+}
+
+export async function readClipboardImages(limit: number, budget: number): Promise<ChatDraftAttachment[]> {
+  const data = await pasteboard.getSystemPasteboard().getData();
+  const attachments: ChatDraftAttachment[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < data.getRecordCount() && attachments.length < limit; index++) {
+    const record = data.getRecord(index);
+    let attachment: ChatDraftAttachment | undefined;
+    if (record.mimeType === pasteboard.MIMETYPE_PIXELMAP && record.pixelMap) {
+      attachment = await packClipboardImage(record.pixelMap, '粘贴图片 ' + (attachments.length + 1).toString() + '.png',
+        budget);
+    } else if (record.uri?.startsWith('file://') && !seen.has(record.uri)) {
+      const name = new fileUri.FileUri(record.uri).name;
+      if (chatImageFile(name)) {
+        attachment = await readClipboardImageFile(record.uri, name, budget);
+        seen.add(record.uri);
+      }
+    }
+    if (attachment) {
+      budget -= attachment.bytes?.byteLength ?? 0;
+      attachments.push(attachment);
+    }
+  }
+  return attachments;
 }
 
 export async function uploadPickedChatAttachment(rpc: RuntimeRpc, sessionId: string,
   item: ChatDraftAttachment, active: () => boolean,
   progress: (received: number, total: number) => void): Promise<UploadedChatAttachment> {
+  const bytes = item.bytes;
+  if (bytes) {
+    let offset = 0;
+    return await rpc.uploadChatAttachment(sessionId, item.name, bytes.byteLength, async (length: number) => {
+      const chunk = new Uint8Array(bytes, offset, length);
+      offset += length;
+      return chunk;
+    }, active, progress);
+  }
   const file = await fileIo.open(item.uri, fileIo.OpenMode.READ_ONLY);
   try {
     const size = (await fileIo.stat(file.fd)).size;

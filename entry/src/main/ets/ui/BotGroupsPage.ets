@@ -12,6 +12,7 @@ import { ChatPromptCard } from './ChatPromptCard';
 import { Notice, PageTitle, actionFocus } from './Chrome';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
+import { botMentionRank, chatMentionAt, editBotMentions } from './models/ChatMentions';
 import { GroupContact, groupAcceptsAttachments, groupContacts, groupPostRefused, groupPostText, groupRemoteReplyText,
   groupTranscriptText, MAX_GROUP_DRAFT_ATTACHMENTS, uploadGroupAttachments } from './models/BotGroupRoom';
 import { friendlyError } from './models/Presentation';
@@ -46,6 +47,8 @@ export struct BotGroupsPage {
   @State private draft: string = '';
   @State private attachments: ChatDraftAttachment[] = [];
   @State private contact?: GroupContact = undefined;
+  @State private mentionCaret: number = -1;
+  private readonly groupInput = new TextAreaController();
   @State private held?: GroupPost = undefined;
   @State private picking: boolean = false;
   @State private sheetOpen: boolean = false;
@@ -215,6 +218,7 @@ export struct BotGroupsPage {
     this.draft = draft?.text ?? '';
     this.attachments = draft?.attachments ?? [];
     this.contact = draft?.contact;
+    this.mentionCaret = -1;
     this.held = draft?.post;
     this.loading = false;
     this.problem = '';
@@ -526,6 +530,49 @@ export struct BotGroupsPage {
     return this.bots.find(bot => bot.id === id)?.name ?? id;
   }
 
+  private contactSuggestions(): GroupContact[] {
+    if (!this.composerReady() || !this.botsReady) {
+      return [];
+    }
+    const contacts = this.contacts();
+    const mention = chatMentionAt(this.draft, this.mentionCaret, contacts.map(contact => contact.name));
+    return mention ? contacts.filter(contact => botMentionRank(contact.name, mention.query) >= 0)
+      .sort((left, right) => botMentionRank(left.name, mention.query) - botMentionRank(right.name, mention.query))
+      .slice(0, 8) : [];
+  }
+
+  private applyContact(contact: GroupContact): void {
+    const mention = chatMentionAt(this.draft, this.mentionCaret, this.contacts().map(row => row.name));
+    if (mention && this.botsReady && this.composerReady() && contact.mentionable) {
+      const next = this.draft.slice(0, mention.start) + this.draft.slice(mention.end);
+      this.draft = next;
+      this.contact = contact;
+      this.mentionCaret = -1;
+      setTimeout(() => {
+        if (this.draft === next) {
+          this.groupInput.caretPosition(mention.start);
+        }
+      }, 0);
+    }
+  }
+
+  @Builder
+  contactCompletions() {
+    if (this.contactSuggestions().length) {
+      Scroll() {
+        Column() {
+          Text('群成员').fontSize(12).fontColor($r('app.color.orca_muted')).padding({ left: 14, top: 7 })
+          ForEach(this.contactSuggestions(), (contact: GroupContact) => {
+            IconListRow({ glyph: $r('app.media.nav_bots'), label: contact.name,
+              detail: contact.computer ?? this.hostName, available: contact.mentionable, arrow: false,
+              action: () => this.applyContact(contact) })
+          }, (contact: GroupContact) => contact.key + ':' + contact.name + ':' + contact.mentionable)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').constraintSize({ maxHeight: 172 }).borderRadius(12)
+        .backgroundColor($r('app.color.orca_panel')).border({ width: 1, color: $r('app.color.orca_outline') })
+    }
+  }
+
   private contacts(): GroupContact[] {
     return this.group ? groupContacts(this.group, this.bots) : [];
   }
@@ -681,7 +728,7 @@ export struct BotGroupsPage {
         .fontColor($r('app.color.orca_muted'))
       if (message.text) {
         Text(groupTranscriptText(message.text)).fontSize(15).fontColor($r('app.color.orca_ink'))
-          .copyOption(CopyOptions.LocalDevice)
+          .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
       }
       ForEach(message.images ?? [], (image: GroupImage) => {
         Button(image.name, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 })
@@ -692,6 +739,7 @@ export struct BotGroupsPage {
         if (reply.reply || reply.error || reply.revoked) {
           Text(reply.botName + '  ' + (reply.reply || reply.error || '已停止')).fontSize(14)
             .fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+            .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
         }
       })
       ForEach(message.remoteAsks ?? [], (reply: GroupRemoteReply) => {
@@ -751,15 +799,19 @@ export struct BotGroupsPage {
           .fontColor($r('app.color.orca_muted')).padding({ left: 10, right: 10 })
       }
     }
+    this.contactCompletions()
     Row({ space: 6 }) {
       if (groupAcceptsAttachments(this.capabilities, this.group)) {
         IconButton({ glyph: $r('app.media.ui_plus'), label: '添加附件',
           available: this.composerReady() && this.attachments.length < MAX_GROUP_DRAFT_ATTACHMENTS,
           action: () => this.showSheet('attachments') })
       }
-      TextArea({ text: this.draft, placeholder: '输入群消息' }).maxLength(100000)
+      TextArea({ text: this.draft, placeholder: '输入群消息', controller: this.groupInput }).maxLength(100000)
         .constraintSize({ minHeight: 46, maxHeight: 100 }).layoutWeight(1).enabled(this.composerReady())
-        .onChange(text => this.draft = text)
+        .onChange(text => {
+          this.mentionCaret = editBotMentions(this.draft, text).caret;
+          this.draft = text;
+        })
       IconButton({ glyph: $r('app.media.ui_arrow_up'), label: this.held ? '重试发送' : '发送', solid: true,
         available: this.canSend(), action: () => this.send() })
     }.width('100%').padding(10)

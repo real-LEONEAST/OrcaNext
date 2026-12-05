@@ -12,7 +12,12 @@ export interface ChatDraftAttachment {
   uri: string;
   name: string;
   image: boolean;
+  bytes?: ArrayBuffer;
   transfer: AttachmentTransfer;
+}
+
+export function chatImageFile(name: string): boolean {
+  return /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|avif)$/i.test(name);
 }
 
 export function nextAttachmentTransfer(current: AttachmentTransfer, phase: AttachmentPhase,

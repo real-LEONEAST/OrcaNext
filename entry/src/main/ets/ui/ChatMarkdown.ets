@@ -39,6 +39,7 @@ export struct MarkdownText {
     .width('100%').fontSize(block.kind === 'heading' ? Math.max(16, 24 - block.level * 2) : 15)
     .lineHeight((block.kind === 'heading' ? Math.max(23, 30 - block.level * 2) : 23).toString() + 'fp')
     .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+    .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
   }
 
   @Builder
@@ -53,6 +54,7 @@ export struct MarkdownText {
       Scroll() {
         Text(block.text || ' ').fontSize(13).lineHeight('20fp').fontFamily('monospace')
           .fontColor($r('app.color.orca_ink')).padding(12)
+          .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
         .width('100%').constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
     }.width('100%').constraintSize({ maxWidth: '100%' }).borderRadius(CHIP_RADIUS).clip(true)
@@ -131,6 +133,7 @@ export struct DiffText {
             .fontColor(line.kind === 'header' ? $r('app.color.orca_muted') : $r('app.color.orca_ink'))
         }, (line: DiffLine, index: number) => JSON.stringify([index, line.text, line.kind]))
       }.fontSize(13).lineHeight('20fp').fontFamily('monospace').padding(10).copyOption(CopyOptions.LocalDevice)
+        .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
       .constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
   }

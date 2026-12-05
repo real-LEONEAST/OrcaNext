@@ -19,7 +19,7 @@ export const MAX_GROUP_DRAFT_ATTACHMENTS = GROUP_MAX_IMAGES;
 export function groupContacts(group: BotGroup, bots: DesktopBot[]): GroupContact[] {
   const contacts = group.members.map((member): GroupContact => {
     const bot = bots.find(row => row.id === member.botId);
-    return { key: JSON.stringify(['local', member.botId, member.sessionId]), name: bot?.name ?? member.botId,
+    return { key: JSON.stringify(['local', member.botId, member.sessionId]), name: bot?.name || '未命名 Bot',
       mentionable: !!bot?.name };
   });
   (group.remoteMembers ?? []).forEach(member => {

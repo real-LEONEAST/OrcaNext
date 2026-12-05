@@ -1,4 +1,5 @@
 import type { ChatContentFields, ChatItemBody } from '../../rpc/RuntimeRpc';
+import { visibleBotMentions } from './ChatMentions';
 
 export interface MarkdownSpan {
   text: string;
@@ -282,7 +283,7 @@ function sectionsFor(kind: string, fields: ChatContentFields, role: string): Cha
       }))];
   }
   if (type === 'text' || (type === 'message' && text)) {
-    return textSections(text);
+    return textSections(role === 'user' ? visibleBotMentions(text) : text);
   }
   if (type === 'attachment' || type === 'file' || type === 'file-ref' || type === 'image' || type === 'image-ref') {
     const image = type.startsWith('image');

@@ -68,10 +68,12 @@ class SessionRoute {
 class BotRoute {
   hostId: string;
   chat: BotConversation;
+  botId: string;
 
-  constructor(hostId: string, chat: BotConversation) {
+  constructor(hostId: string, chat: BotConversation, botId: string) {
     this.hostId = hostId;
     this.chat = chat;
+    this.botId = botId;
   }
 }
 
@@ -127,7 +129,7 @@ struct HomeBotCatalogPage {
     BotConversationsPage({ service: this.service, hostId: this.hostId, active: true, botId: this.$botId,
       scrollPosition: this.scrollPosition, showBack: true, onBack: this.onBack,
       onSwitchHost: (host: HostProfile) => this.switchHost(host),
-      onOpen: (chat: BotConversation) => this.onDetail('home-bot-chat', new BotRoute(this.hostId, chat)),
+      onOpen: (chat: BotConversation) => this.onDetail('home-bot-chat', new BotRoute(this.hostId, chat, this.row!.bot.id)),
       onItems: (bot: DesktopBot) => this.onDetail('bot-items', new BotItemsRoute(this.hostId, bot)),
       onGroups: () => this.onDetail('bot-groups', new HostToolsRoute(this.hostId)),
       onAutomations: () => this.onDetail('automations', new HostToolsRoute(this.hostId))
@@ -176,7 +178,7 @@ struct BotDetail {
       }
       ChatPane({ service: this.service, hostId: this.route!.hostId,
         sessionId: this.route!.chat.liveSessionId ?? this.route!.chat.id, agent: this.route!.chat.agent ?? '',
-        onReplace: this.onReplace,
+        onReplace: this.onReplace, botId: this.route!.botId, worktreeId: this.route!.chat.worktreeId ?? '',
         draft: this.draft, readOnly: this.readOnly(),
         disclosures: this.disclosures, online: this.state === ConnectionState.Connected, connectionEpoch: this.epoch }).layoutWeight(1)
     }.width('100%').height('100%')
@@ -376,7 +378,7 @@ struct Index {
       id: route.chat.id, liveSessionId: sessionId, title: route.chat.title, home: route.chat.home,
       agent: route.chat.agent, worktreeId: route.chat.worktreeId
     };
-    this.paths.replacePath({ name: this.topRoute, param: new BotRoute(route.hostId, chat) }, false);
+    this.paths.replacePath({ name: this.topRoute, param: new BotRoute(route.hostId, chat, route.botId) }, false);
     this.syncRoute();
   }
 
@@ -441,7 +443,7 @@ struct Index {
       const chat = await readOrOpenBotHome(this.client!.rpcFor(row.hostId), row.bot, current);
       if (current()) {
         const name = chat ? 'home-bot-chat' : 'home-bot-catalog';
-        const param: Object = chat ? new BotRoute(row.hostId, chat) : row;
+        const param: Object = chat ? new BotRoute(row.hostId, chat, row.bot.id) : row;
         if (!this.compact() && (this.topRoute === 'home-bot-chat' || this.topRoute === 'home-bot-catalog')) {
           this.paths.replacePath({ name, param }, false);
         } else {
@@ -601,7 +603,7 @@ struct Index {
       selectedChat: this.selectedBotChat, selectedHost: this.detailHost, scrollPosition: this.botScroll,
       onSwitchHost: (host: HostProfile) => this.selectHost(host),
       onOpen: (chat: BotConversation) => {
-        this.openDetail('bot-chat', new BotRoute(this.hostId, chat));
+        this.openDetail('bot-chat', new BotRoute(this.hostId, chat, this.botId));
       },
       onItems: (bot: DesktopBot) => this.openDetail('bot-items', new BotItemsRoute(this.hostId, bot)),
       onGroups: () => this.openDetail('bot-groups', new HostToolsRoute(this.hostId)),
@@ -650,14 +652,14 @@ struct Index {
   bottomNavButton(title: string, section: PrimarySection, glyph: Resource, selectedGlyph: Resource) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
-        UiIcon({ glyph: this.section === section ? selectedGlyph : glyph, iconSize: 24,
-          tint: this.section === section ? $r('app.color.orca_ink') : $r('app.color.orca_muted') })
-        Text(title).fontSize(11).fontWeight(this.section === section ? FontWeight.Medium : FontWeight.Regular)
-          .fontColor(this.section === section ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
+        UiIcon({ glyph: this.isSectionActive(section) ? selectedGlyph : glyph, iconSize: 24,
+          tint: this.isSectionActive(section) ? $r('app.color.orca_ink') : $r('app.color.orca_muted') })
+        Text(title).fontSize(11).fontWeight(this.isSectionActive(section) ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.isSectionActive(section) ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
       }.width('100%')
     }.layoutWeight(1).height(49).padding(0).borderRadius(10)
     .backgroundColor(Color.Transparent)
-    .accessibilityText(title + (this.section === section ? '，已选中' : ''))
+    .accessibilityText(title + (this.isSectionActive(section) ? '，已选中' : ''))
     .onClick(() => this.changeSection(section))
     .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
   }
@@ -688,13 +690,12 @@ struct Index {
   }
 
   @Builder
-  smallNavButton(title: string, section: PrimarySection) {
-    Button(title, { type: ButtonType.Normal }).height(48).layoutWeight(1).fontSize(13)
-      .padding(0).fontColor(this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted'))
-      .backgroundColor(this.isSectionActive(section) ? $r('app.color.orca_rail_selection') : Color.Transparent)
-      .onClick(() => this.changeSection(section))
-      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+  primaryNavItems() {
+    this.bottomNavButton('首页', 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
+    this.bottomNavButton('Bots', 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
+    this.bottomNavButton('工作区', 'workspace', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
+    this.bottomNavButton('用量', 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
+    this.bottomNavButton('自动化', 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
   }
 
   private isSectionActive(section: PrimarySection): boolean {
@@ -720,11 +721,7 @@ struct Index {
         }.width('100%').layoutWeight(1)
         if (!this.metrics.keyboardVisible) {
           Row() {
-            this.bottomNavButton('首页', 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
-            this.bottomNavButton('Bots', 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
-            this.bottomNavButton('工作区', 'workspace', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
-            this.bottomNavButton('用量', 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
-            this.bottomNavButton('自动化', 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
+            this.primaryNavItems()
           }.width('100%').padding({ left: 8, right: 8, top: 5, bottom: 3 })
           .backgroundColor($r('app.color.orca_background'))
           .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
@@ -740,12 +737,10 @@ struct Index {
     Column() {
       if (!this.expanded()) {
         Row() {
-          this.smallNavButton('首页', 'feed')
-          this.smallNavButton('Bots', 'bot')
-          this.smallNavButton('工作区', 'workspace')
-          this.smallNavButton('用量', 'usage')
-          this.smallNavButton('自动化', 'automation')
-        }.width('100%').height(48).backgroundColor($r('app.color.orca_sidebar'))
+          this.primaryNavItems()
+        }.width('100%').padding({ left: 4, right: 4, top: 2, bottom: 2 })
+          .backgroundColor($r('app.color.orca_sidebar'))
+          .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
       }
       Column() {
         if (activeSection(this.section, this.topRoute) === 'settings') {
@@ -800,7 +795,7 @@ struct Index {
       } else if (name === 'bot-items') {
         BotItemsPage({ service: this.client, hostId: (param as BotItemsRoute).hostId, bot: (param as BotItemsRoute).bot,
           onChat: (chat: BotConversation) => {
-            this.paths.pushPathByName('bot-chat', new BotRoute((param as BotItemsRoute).hostId, chat));
+            this.paths.pushPathByName('bot-chat', new BotRoute((param as BotItemsRoute).hostId, chat, (param as BotItemsRoute).bot.id));
             this.syncRoute();
           },
           onBack: () => { this.paths.pop(); } })
