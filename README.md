@@ -33,11 +33,15 @@ OrcaNext 是使用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 客户端，参考�
 
 ## 界面截图
 
-以下截图来自早期真机验收，使用隔离测试工作区和示例内容。界面样式会随版本调整。
+以下是在 Mate 80 Pro Max 和 MateBook Pro S 上实拍的 v0.1.0 界面，电脑、工作区和会话均使用演示数据。
 
-| 手机上开启 Agent 会话 | 手机上回答 Agent 提问 | MateBook 上创建工作区 |
-| --- | --- | --- |
-| <img src="docs/screenshots/phone-agent-launch.png" width="225" alt="手机上的新建 Agent 会话选择面板"> | <img src="docs/screenshots/phone-agent-question.png" width="225" alt="手机深色模式下的 Agent 提问与选项"> | <img src="docs/screenshots/matebook-workspace-create.png" width="225" alt="MateBook 上从示例仓库创建工作区的面板"> |
+| 手机工作区 | 手机 Agent 会话 |
+| --- | --- |
+| <img src="docs/screenshots/phone-workspaces.png" width="270" alt="手机上按项目展示工作区、Agent 会话和运行状态"> | <img src="docs/screenshots/phone-session.png" width="270" alt="手机上显示完整对话、工具活动和文件变更摘要"> |
+
+**MateBook 宽屏工作区与文件变更**
+
+![MateBook 上并排显示导航、工作区和 Agent 会话，聊天中展开三个示例文件变更](docs/screenshots/matebook-workspace.png)
 
 ## 已知限制
 
