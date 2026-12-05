@@ -1,52 +1,51 @@
-# OrcaNext
+<div align="center">
+  <img src="AppScope/resources/base/media/app_icon.png" width="88" height="88" alt="OrcaNext 图标">
+  <h1>OrcaNext</h1>
+  <p>在鸿蒙手机、平板和 MateBook 上接手电脑里的 Orca Agent 任务。</p>
+  <p>
+    <a href="https://github.com/real-LEONEAST/OrcaNext/releases/latest">下载最新版本</a> ·
+    <a href="#快速开始">配对与安装</a> ·
+    <a href="docs/official-feature-parity-gap.md#v010-对齐情况">功能对照</a>
+  </p>
+</div>
 
-面向 **HarmonyOS NEXT** 的原生 Orca 移动伴侣客户端（ArkTS / ArkUI）。
+OrcaNext 是使用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 客户端，参考上游 [stablyai/orca](https://github.com/stablyai/orca) 的移动版。工作区和 Agent 运行在配对电脑上。设备通过局域网直连或 Orca 官方中转连接，配对后的数据采用端到端加密。
 
-## 项目简介
+## 快速开始
 
-`OrcaNext` 参考开源上游 [`stablyai/orca`](https://github.com/stablyai/orca)（MIT 协议）的官方移动客户端（`mobile/`），旨在为鸿蒙 NEXT 设备提供原生、低延迟、端到端加密的 Orca 桌面端远程伴侣体验。
+1. 在电脑上运行 [Orca](https://github.com/stablyai/orca/releases)。在电脑 Orca 的设置里打开移动端配对。
+2. 从 [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest) 下载无签名 HAP，使用与设备匹配的调试签名后安装。也可以用 DevEco Studio 打开源码，配置签名后运行 `entry`。
+3. 在 OrcaNext 空首页点「扫码配对」或「粘贴」，确认电脑后点「配对并连接」。已配对时从首页右上角的加号添加其他电脑。
+4. 局域网直连要求设备与电脑网络互通。配对码带官方中转时，可以在电脑卡片的菜单中选「自动」「仅局域网」或「仅中转」，也可以在这里打开「连接诊断」。
 
-通过扫码或粘贴 `orca://pair?code=...` 配对码绑定桌面 Orca。客户端采用 WebSocket RPC 与 Curve25519 端到端加密，提供局域网直连和 Orca 官方中转两种通道。
+项目最低兼容 HarmonyOS 5.0.1（API 13），使用 API 26 构建。部分功能取决于桌面 Orca 版本、使用的 Agent 和设备能力。
 
-## 界面与功能
+## 主要功能
 
-- 多台已配对电脑可同时在线。首页显示每台电脑的连接状态和通道，工作区与 Bot 对话页可直接切换电脑。
-- 工作区支持按仓库筛选和实时搜索分支、名称与路径。会话页可切换 Agent 对话和终端。
-- 对话支持 Markdown、行内代码、可横向滚动和复制的代码块，以及可展开的工具调用、思考、单文件变更和附件详情。输入区支持附件、模型、权限、上下文用量和设备支持时的离线中文语音输入。
-- 终端支持三档字号、`Ctrl+C`、`Tab`、`Esc` 和本地清屏。
-- 设置提供外观、电脑连接偏好、连接诊断和版本信息。诊断可按电脑查看、复制和重新连接，每台电脑在当前运行期间最多保留最近 30 条脱敏连接事件。
-- 支持为已部署华为适配的自托管电脑启用离线通知。功能默认关闭。 [开通条件与部署说明](docs/harmony-push.md)
-- 主题可选跟随系统、浅色或深色。手机使用单列，宽窗口在满足短边条件时可并排显示列表和详情，进一步加宽时显示独立导航栏。工作区和 Bot 对话列表会突出当前详情对应的行。
+- **远程接手 Agent**。创建工作区和会话，审批、回答提问、停止生成，查看多台电脑的活跃对话。支持续接的主机可继续中断的任务。
+- **聊天与文件**。支持消息排队和发送结果确认、附件与图片粘贴、斜杠命令及 @ 引用。工具活动和文件变更可折叠。也可以查看工作区文件、Git 改动和 GitHub PR 检查。
+- **Bot、用量与自动化**。搜索并打开 Bot 对话，查看任务项、群聊及自动化执行情况，按电脑查看 Codex、Antigravity 等账号用量。
+- **终端与浏览器**。兼容主机上可创建和管理终端，宽窗可同时显示两个终端。支持在设备上查看和操作桌面 Orca 内置浏览器。
 
-## 当前进度
+## 界面截图
 
-- [x] 阶段 0：初始化本地 Git 仓库（`main` 分支）、基础规范与本机 HarmonyOS 工具链核验。
-- [x] 阶段 1：完成[最小协议清单](docs/protocol-checklist.md)与 HarmonyOS NEXT 空壳，已验证未签名 Debug HAP。
-- [x] 阶段 2 · 完成局域网配对、端到端加密、RPC 与主机凭证存储，已通过上游向量、本地 Mock 和 Debug HAP 构建。
-- [x] 阶段 3 · 完成电脑配对和管理、项目与工作区浏览、实时对话和终端界面。
-- [x] 阶段 4 · 接入 Orca 官方中转，支持按电脑选择连接方式。
-- [x] 阶段 5 · 完成多电脑同时在线、原生界面重构与 MIT 开源版收口。
-- [x] 界面 Round 1 · 重构导航、宽屏布局、系统避让与工作区首读。
-- [x] 界面 Round 2 · 重构会话、Markdown、Bot 只读详情和终端。
-- [x] 界面 Round 3 · 调整折叠卡、对比度和宽屏选中态，完善配对恢复、加载骨架、无障碍和脱敏连接诊断。真机终验单独记录。 [三轮实施与验收记录](docs/ui-top-down-redesign.md)
+以下截图来自早期真机验收，使用隔离测试工作区和示例内容。界面样式会随版本调整。
 
-## 使用说明
+| 手机上开启 Agent 会话 | 手机上回答 Agent 提问 | MateBook 上创建工作区 |
+| --- | --- | --- |
+| <img src="docs/screenshots/phone-agent-launch.png" width="225" alt="手机上的新建 Agent 会话选择面板"> | <img src="docs/screenshots/phone-agent-question.png" width="225" alt="手机深色模式下的 Agent 提问与选项"> | <img src="docs/screenshots/matebook-workspace-create.png" width="225" alt="MateBook 上从示例仓库创建工作区的面板"> |
 
-1. 用 DevEco Studio 打开仓库根目录并同步依赖，选择 `entry` 运行配置。项目最低兼容 HarmonyOS 5.0.1（API 13），构建 SDK 为 API 26。
-2. 本地运行前，在 DevEco Studio 为目标设备配置调试签名。仓库的签名配置为空，命令行生成的是未签名 HAP。个人证书、私钥和签名设置应保存在本地。
-3. 在桌面 Orca 的设置中打开移动端配对。在 OrcaNext 点「扫码配对」或「粘贴配对码」，也可以打开配对链接。确认电脑地址和官方中转支持情况，可填写备注名，然后点「配对并连接」。桌面设备或相机不可用时可直接粘贴。
-4. 局域网直连需要客户端能访问电脑提供的地址。配对码支持官方中转时，可在电脑卡片选择「自动」「仅局域网」或「仅中转」。
-5. 点击电脑进入工作区，或从「Bot」入口打开对话。打开工作区后，用顶部标签切换 Agent 对话和终端。
-6. 在设置或电脑更多菜单里打开「连接诊断」。报告仅含连接状态、偏好、通道、时间、阶段、耗时和固定诊断码，可用「复制脱敏诊断」导出。
+## 已知限制
 
-## 本地开发环境
+- 内置浏览器已通过局域网联调，经官方中转显示浏览器画面仍待真机复验。[浏览器复验记录](docs/remote-browser-check.md)
+- 华为后台通知默认关闭。启用需要开通 Push Kit、配置匹配签名，并在兼容的自托管 Orca 主机上部署适配。[鸿蒙离线通知说明](docs/harmony-push.md)
+- 各模块已实现的范围与待复验项见 [v0.1.0 功能差异清单](docs/official-feature-parity-gap.md#v010-对齐情况)。
 
-本机已核验环境：
-- **IDE**：DevEco Studio `26.0.0.865`
-- **SDK**：HarmonyOS SDK `26.0.0`（API 26，`26.0.0.105`）
-- **开发语言**：ArkTS / ArkUI
+## 从源码构建
 
-在项目根目录用 PowerShell 构建 Debug HAP。
+使用 DevEco Studio 打开仓库并同步依赖，选择 `entry` 运行配置。已验证的工具链为 DevEco Studio `26.0.0.865` 和 HarmonyOS SDK `26.0.0.105`。
+
+Windows 下可在项目根目录构建 Debug HAP。将下例中的安装路径改为本机路径。
 
 ```powershell
 $devEco = 'D:\Program Files\Huawei\DevEco Studio'
@@ -58,17 +57,19 @@ $env:Path = "$devEco\tools\node;$env:JAVA_HOME\bin;$env:Path"
 & "$devEco\tools\hvigor\bin\hvigorw.bat" assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon --no-parallel
 ```
 
-构建产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。
+无签名产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。调试证书、私钥和签名配置请保存在本地。
 
-## 自动化测试
-
-在项目根目录使用 Node.js 22.15 或更新版本运行。测试覆盖加密协议、配对与凭证删除、多电脑连接、脱敏诊断、对话消息合并、Markdown 和结构化消息、主题对比度、选中态与布局、终端输出缓冲和错误提示。测试直接加载参与 HAP 构建的 ArkTS 代码，使用本地 WebSocket 和系统 API 的测试替身。协议向量来自协议清单固定的上游提交。
+使用 Node.js 22.15 或更新版本运行自动化测试。
 
 ```powershell
 npm --prefix tests ci
 npm --prefix tests test
 ```
 
-## 开源协议
+## 开发文档与许可
 
-核心代码采用 [MIT License](LICENSE)。连接通道通过接口接入，仓库提供局域网直连与 Orca 官方中转实现。随附的 TweetNaCl.js 和 noble-hashes 保留各自的许可证。
+- [协议与配对流程](docs/protocol-checklist.md)
+- [界面设计与分轮验收](docs/ui-top-down-redesign.md)
+- [官方移动版功能差异](docs/official-feature-parity-gap.md)
+
+项目采用 [MIT License](LICENSE)。随附的上游素材、图标与第三方组件保留各自的许可证。
