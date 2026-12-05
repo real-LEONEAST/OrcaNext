@@ -14,7 +14,8 @@ import {
   SEND_RECORDED
 } from '../rpc/ChatDelivery';
 import {
-  ChatContextUsage, ChatModelChoice, ChatOptionChoice, ChatOptions, chatContextLabel, chatPermissionLabel,
+  ChatContextUsage, ChatModelChoice, ChatOptionChoice, ChatOptions, ChatPermissionChoice, chatContextLabel,
+  chatPermissionLabel,
   chatPermissions, mergeChatContext
 } from '../rpc/ChatComposerOptions';
 import { workspaceReference } from '../rpc/WorkspaceRpc';
@@ -37,6 +38,7 @@ import { ChatTimeline } from './models/ChatTimeline';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
+type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'permissions';
 
 @Component
 export struct ChatPane {
@@ -99,7 +101,14 @@ export struct ChatPane {
   @State private commandsLoading: boolean = false;
   @State private fileMatches: string[] = [];
   @State private optionOpen: boolean = false;
-  @State private optionKind: string = '';
+  @State private optionKind: ComposerPage = 'settings';
+  @State private optionQuery: string = '';
+  @State private sheetFiles: string[] = [];
+  @State private sheetStatus: string = '';
+  @State private sheetLoading: boolean = false;
+  private sheetTimer = -1;
+  private sheetRequest = 0;
+  private afterOptionClose?: () => void;
   @State private usageOpen: boolean = false;
   private commandTimer = -1;
   private fileTimer = -1;
@@ -141,6 +150,7 @@ export struct ChatPane {
 
   private stopStream(): void {
     this.closeQueueEdit();
+    this.cancelSheetSearch();
     clearTimeout(this.commandTimer);
     clearTimeout(this.fileTimer);
     this.commandRequest++;
@@ -529,7 +539,7 @@ export struct ChatPane {
         this.checkSend();
       }
     }
-    if (this.slashOpen) {
+    if (this.wantsCommands()) {
       this.loadCommands();
     }
     this.updateContext();
@@ -580,7 +590,8 @@ export struct ChatPane {
     return (model?.efforts ?? []).concat(model?.chatEfforts ?? []);
   }
 
-  private slashChoices(): SlashCommand[] {
+  private slashChoices(query: string = composerToken(this.draft.text)?.query ?? '', kind: string = '',
+    limit: number = 8): SlashCommand[] {
     const choices: SlashCommand[] = [];
     if (this.chatOptions?.models.length) {
       choices.push({ name: 'model', kind: 'command', description: '选择会话模型' });
@@ -613,19 +624,24 @@ export struct ChatPane {
       }
       choices.push({ name, kind: command.kind, description: command.description, argumentHint: command.argumentHint });
     }
-    const query = composerToken(this.draft.text)?.query ?? '';
-    return choices.filter(choice => choice.name.toLowerCase().includes(query)).slice(0, 8);
+    return choices.filter(choice => (!kind || choice.kind === kind) &&
+      (choice.name.toLowerCase().includes(query) || (choice.description ?? '').toLowerCase().includes(query)))
+      .slice(0, limit);
+  }
+
+  private wantsCommands(): boolean {
+    return this.slashOpen || (this.optionOpen && ['add', 'commands', 'skills'].includes(this.optionKind));
   }
 
   private async loadCommands(attempt: number = 0): Promise<void> {
     const request = ++this.commandRequest;
-    if (this.readOnly || !this.online || !this.visible || !this.slashOpen) {
+    if (this.readOnly || !this.online || !this.visible || !this.wantsCommands()) {
       return;
     }
     this.commandsLoading = true;
     try {
       const reply = await this.service!.rpcFor(this.hostId).chatCommands(this.sessionId);
-      if (request !== this.commandRequest || !this.slashOpen) {
+      if (request !== this.commandRequest || !this.wantsCommands()) {
         return;
       }
       if (reply.commands) {
@@ -633,7 +649,7 @@ export struct ChatPane {
       }
       if (reply.commandsPending && attempt < 3) {
         this.commandTimer = setTimeout(() => {
-          if (request === this.commandRequest && this.slashOpen) {
+          if (request === this.commandRequest && this.wantsCommands()) {
             this.loadCommands(attempt + 1);
           }
         }, 700);
@@ -721,6 +737,131 @@ export struct ChatPane {
     }
   }
 
+  private canChangeOption(): boolean {
+    return this.online && this.canWrite && !this.draft.busy && !this.changingOption &&
+      !this.draft.pendingSend && !this.draft.pendingCommand;
+  }
+
+  private permissionChoices(): ChatPermissionChoice[] {
+    if (!this.permissionModes || !this.chatOptions?.current.permissionMode) {
+      return [];
+    }
+    const model = this.chatOptions.models.find(row => row.id === this.chatOptions?.current.model);
+    return chatPermissions(this.agent, model, this.permissionOwn);
+  }
+
+  private optionTitle(): string {
+    switch (this.optionKind) {
+      case 'add': return '添加到对话';
+      case 'files': return '引用工作区文件';
+      case 'commands': return '斜杠命令';
+      case 'skills': return '技能';
+      case 'model': return '选择模型';
+      case 'effort': return '选择思考强度';
+      case 'permissions': return '选择权限模式';
+      default: return '会话设置';
+    }
+  }
+
+  private openOptionPage(page: ComposerPage): void {
+    this.cancelSheetSearch();
+    this.optionQuery = '';
+    this.optionKind = page;
+    this.optionOpen = true;
+    this.sendProblem = '';
+    if (page === 'files') {
+      this.searchSheetFiles('');
+    }
+    if (this.wantsCommands()) {
+      this.loadCommands();
+    }
+  }
+
+  private optionClosed(): void {
+    this.cancelSheetSearch();
+    const action = this.afterOptionClose;
+    this.afterOptionClose = undefined;
+    if (this.visible) {
+      action?.();
+    }
+  }
+
+  private closeOptionFor(action: () => void): void {
+    this.afterOptionClose = action;
+    this.optionOpen = false;
+  }
+
+  private cancelSheetSearch(): void {
+    clearTimeout(this.sheetTimer);
+    this.sheetRequest++;
+    this.sheetLoading = false;
+    this.sheetStatus = '';
+    this.sheetFiles = [];
+  }
+
+  private searchSheetFiles(query: string): void {
+    this.cancelSheetSearch();
+    this.sheetLoading = true;
+    const request = this.sheetRequest;
+    const rpc = this.service!.rpcFor(this.hostId).workspace;
+    const selector = 'id:' + this.worktreeId;
+    this.sheetTimer = setTimeout(async () => {
+      try {
+        const paths = await rpc.searchFiles(selector, query.trim());
+        if (request === this.sheetRequest && this.optionOpen && this.online) {
+          this.sheetFiles = paths;
+        }
+      } catch (error) {
+        if (request === this.sheetRequest) {
+          this.sheetStatus = friendlyError(error as Error, '无法读取工作区文件。');
+        }
+      } finally {
+        if (request === this.sheetRequest) {
+          this.sheetLoading = false;
+        }
+      }
+    }, 220);
+  }
+
+  private async addSheetFile(path: string): Promise<void> {
+    const request = this.sheetRequest;
+    const text = this.draft.text;
+    if (!this.online || !this.worktreeId || this.draft.busy || this.draft.pendingSend || this.draft.pendingCommand) {
+      return;
+    }
+    try {
+      const exists = await this.service!.rpcFor(this.hostId).workspace.fileExists('id:' + this.worktreeId, path);
+      if (request !== this.sheetRequest || !this.optionOpen || !this.online || text !== this.draft.text ||
+        this.draft.busy || this.draft.pendingSend || this.draft.pendingCommand) {
+        return;
+      }
+      if (exists) {
+        const separator = text && !/\s$/.test(text) ? ' ' : '';
+        this.draft.text = text + separator + workspaceReference(path) + ' ';
+        this.optionOpen = false;
+      } else {
+        this.sheetStatus = '电脑找不到该工作区文件。';
+      }
+    } catch (error) {
+      if (request === this.sheetRequest && this.optionOpen) {
+        this.sheetStatus = friendlyError(error as Error, '无法核对文件引用。');
+      }
+    }
+  }
+
+  private optionModels(): ChatModelChoice[] {
+    const query = this.optionQuery.trim().toLowerCase();
+    return (this.chatOptions?.models ?? []).filter(model => model.label.toLowerCase().includes(query) ||
+      model.id.toLowerCase().includes(query));
+  }
+
+  private chooseComposerCommand(command: SlashCommand): void {
+    if (this.canInsertSlash()) {
+      this.useSlash(command);
+      this.optionOpen = false;
+    }
+  }
+
   private async chooseOption(key: string, value: string): Promise<void> {
     const text = this.draft.text;
     if (await this.setChatOption(key, value)) {
@@ -768,8 +909,7 @@ export struct ChatPane {
           await this.chooseOption(name, choice.value);
         }
       } else {
-        this.optionKind = name;
-        this.optionOpen = true;
+        this.openOptionPage(name);
       }
     } else if (name === 'plan' || name === 'default') {
       if (this.chatOptions?.current.interactionMode && !input.argument) {
@@ -1373,22 +1513,156 @@ export struct ChatPane {
   }
 
   @Builder
-  optionSheet() {
-    Scroll() {
-      Column({ space: 8 }) {
-        if (this.optionKind === 'model') {
-          ForEach(this.chatOptions?.models ?? [], (model: ChatModelChoice) => {
-            Button(model.label || model.id).width('100%').enabled(!this.changingOption)
-              .onClick(() => this.chooseOption('model', model.id))
-          }, (model: ChatModelChoice) => model.id)
-        } else {
-          ForEach(this.effortChoices(), (choice: ChatOptionChoice) => {
-            Button(choice.label || choice.value).width('100%').enabled(!this.changingOption)
-              .onClick(() => this.chooseOption('effort', choice.value))
-          }, (choice: ChatOptionChoice) => choice.value)
+  optionRow(label: string, detail: string, enabled: boolean, action: () => void, selected: boolean = false) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text(label).fontSize(16).fontColor($r('app.color.orca_ink')).maxLines(2)
+          if (detail) {
+            Text(detail).fontSize(13).fontColor($r('app.color.orca_muted')).maxLines(3)
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        if (selected) {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
         }
-      }.width('100%').padding(16)
-    }.width('100%').height('100%').align(Alignment.Top)
+      }.width('100%').padding({ left: 14, right: 14, top: 9, bottom: 9 })
+    }.width('100%').constraintSize({ minHeight: 46 }).padding(0).borderRadius(10)
+      .backgroundColor($r('app.color.orca_raised')).enabled(enabled)
+      .accessibilityText([label, detail, selected ? '当前选项' : ''].filter(value => value).join('，'))
+      .onClick(action).focusBox(actionFocus())
+  }
+
+  @Builder
+  optionNote(message: string) {
+    Text(message).fontSize(14).fontColor($r('app.color.orca_muted')).padding(5)
+  }
+
+  @Builder
+  composerAddOptions() {
+    if (this.phoneAttachments && this.chatOptions?.acceptsImages !== false) {
+      this.optionRow('添加图片', '', this.online, () => this.closeOptionFor(() => this.pickAttachments(true)))
+    }
+    if (this.phoneAttachments) {
+      this.optionRow('添加文件', '', this.online, () => this.closeOptionFor(() => this.pickAttachments(false)))
+    }
+    if (this.worktreeId) {
+      this.optionRow('引用工作区文件', '', this.online, () => this.openOptionPage('files'))
+    }
+    this.optionRow('斜杠命令', '', this.online, () => this.openOptionPage('commands'))
+    this.optionRow('技能', '', this.online, () => this.openOptionPage('skills'))
+    if (this.slashChoices('goal', 'command', 100).some(command => command.name === 'goal')) {
+      this.optionRow('设置目标', '', this.canInsertSlash(),
+        () => this.chooseComposerCommand({ name: 'goal', kind: 'command', argumentHint: '目标' }))
+    }
+    if (this.chatOptions?.current.interactionMode) {
+      Row({ space: 10 }) {
+        Text('计划模式').layoutWeight(1).fontSize(16).fontColor($r('app.color.orca_ink'))
+        Toggle({ type: ToggleType.Switch, isOn: this.chatOptions.current.interactionMode === 'plan' })
+          .accessibilityText('计划模式').enabled(this.canChangeOption())
+          .onChange((on: boolean) => this.chooseOption('interactionMode', on ? 'plan' : 'default'))
+      }.width('100%').padding({ left: 14, right: 14, top: 4, bottom: 4 }).borderRadius(10)
+        .backgroundColor($r('app.color.orca_raised'))
+    }
+  }
+
+  @Builder
+  composerSessionSettings() {
+    if (this.chatOptions?.models.length) {
+      this.optionRow('模型', this.chatOptions.models.find(model => model.id === this.chatOptions?.current.model)?.label
+        || this.chatOptions.current.model || '', true, () => this.openOptionPage('model'))
+    }
+    if (this.effortChoices().length) {
+      this.optionRow('思考强度', this.effortChoices().find(choice =>
+        choice.value === this.chatOptions?.current.effort)?.label || '', true, () => this.openOptionPage('effort'))
+    }
+    if (this.permissionChoices().length) {
+      this.optionRow('权限模式', chatPermissionLabel(this.chatOptions?.current.permissionMode ?? ''), true,
+        () => this.openOptionPage('permissions'))
+    } else if (this.chatOptions?.current.permissionMode) {
+      this.optionNote(chatPermissionLabel(this.chatOptions.current.permissionMode))
+    }
+    if (this.contextText) {
+      this.optionNote(this.contextText)
+    }
+    if (this.canReadUsage()) {
+      this.optionRow('会话用量', '', this.online, () => this.closeOptionFor(() => this.usageOpen = true))
+    }
+  }
+
+  @Builder
+  optionSheet() {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        if (this.optionKind !== 'add' && this.optionKind !== 'settings') {
+          Button('返回', { type: ButtonType.Normal }).height(38).borderRadius(8)
+            .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+            .onClick(() => this.openOptionPage(['files', 'skills', 'commands'].includes(this.optionKind) ?
+              'add' : 'settings')).focusBox(actionFocus())
+        }
+        Text(this.optionTitle()).fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_ink'))
+      }.width('100%')
+      if (['model', 'files', 'commands', 'skills'].includes(this.optionKind)) {
+        TextInput({ text: this.optionQuery, placeholder: '搜索' + this.optionTitle().replace('选择', '').replace('引用', '') })
+          .height(44).width('100%').fontColor($r('app.color.orca_ink')).maxLength(160)
+          .onChange((query: string) => {
+            this.optionQuery = query;
+            if (this.optionKind === 'files') {
+              this.searchSheetFiles(query);
+            }
+          })
+      }
+      if (this.sendProblem) {
+        this.optionNote(this.sendProblem)
+      }
+      Scroll() {
+        Column({ space: 7 }) {
+          if (this.optionKind === 'add') {
+            this.composerAddOptions()
+          } else if (this.optionKind === 'settings') {
+            this.composerSessionSettings()
+          } else if (this.optionKind === 'model') {
+            ForEach(this.optionModels(), (model: ChatModelChoice) => {
+              this.optionRow(model.label || model.id, model.label !== model.id ? model.id : '', this.canChangeOption(),
+                () => this.chooseOption('model', model.id), model.id === this.chatOptions?.current.model)
+            }, (model: ChatModelChoice) => model.id + ':' + (model.id === this.chatOptions?.current.model))
+            if (this.optionModels().length === 0) {
+              this.optionNote('没有匹配的模型')
+            }
+          } else if (this.optionKind === 'effort') {
+            ForEach(this.effortChoices(), (choice: ChatOptionChoice) => {
+              this.optionRow(choice.label || choice.value, '', this.canChangeOption(),
+                () => this.chooseOption('effort', choice.value), choice.value === this.chatOptions?.current.effort)
+            }, (choice: ChatOptionChoice) => choice.value)
+          } else if (this.optionKind === 'permissions') {
+            ForEach(this.permissionChoices(), (choice: ChatPermissionChoice) => {
+              this.optionRow(choice.label, '', this.canChangeOption(),
+                () => this.chooseOption('permissionMode', choice.value),
+                choice.value === this.chatOptions?.current.permissionMode)
+            }, (choice: ChatPermissionChoice) => choice.value)
+          } else if (this.optionKind === 'files') {
+            ForEach(this.sheetFiles, (path: string) => {
+              this.optionRow(path, '', this.online, () => this.addSheetFile(path))
+            }, (path: string) => path)
+            if (this.sheetLoading || this.sheetStatus || this.sheetFiles.length === 0) {
+              this.optionNote(this.sheetLoading ? '正在读取工作区文件…' : this.sheetStatus || '没有匹配的文件')
+            }
+          } else {
+            if (!this.canInsertSlash()) {
+              this.optionNote('发送或清空现有草稿后可插入命令。')
+            }
+            ForEach(this.slashChoices(this.optionQuery.trim().toLowerCase(),
+              this.optionKind === 'skills' ? 'skill' : 'command', 100), (command: SlashCommand) => {
+              this.optionRow('/' + command.name, command.description ?? '', this.canInsertSlash(),
+                () => this.chooseComposerCommand(command))
+            }, (command: SlashCommand) => command.name)
+            if (this.slashChoices(this.optionQuery.trim().toLowerCase(),
+              this.optionKind === 'skills' ? 'skill' : 'command', 100).length === 0) {
+              this.optionNote(this.commandsLoading ? '正在读取会话提供的选项…' : '没有匹配的选项')
+            }
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 14, bottom: 16 })
   }
 
   @Builder
@@ -1502,17 +1776,14 @@ export struct ChatPane {
           ChatComposer({
             draft: this.draft, models: this.chatOptions?.models ?? [],
             modelId: this.chatOptions?.current?.model ?? '',
-            permissions: this.permissionModes && this.chatOptions?.current?.permissionMode
-              ? chatPermissions(this.agent, this.chatOptions?.models.find(model =>
-                model.id === this.chatOptions?.current?.model), this.permissionOwn) : [],
-            permissionLabel: chatPermissionLabel(this.chatOptions?.current?.permissionMode ?? ''),
+            permissionLabel: this.chatOptions?.current.permissionMode ?
+              chatPermissionLabel(this.chatOptions.current.permissionMode) : '',
             contextText: this.contextText,
-            canUsage: this.online && this.canReadUsage(), onUsage: () => this.usageOpen = true,
-            efforts: this.effortChoices(), effortId: this.chatOptions?.current?.effort ?? '',
-            onEffort: (value: string) => this.setChatOption('effort', value),
+            canOptions: !!this.chatOptions || !!this.contextText,
+            canAdd: this.online && !this.dictating,
             canAttach: this.online && this.phoneAttachments && !this.dictating,
-            canAttachImage: this.chatOptions?.acceptsImages !== false,
-            canConfigure: this.online && this.canWrite && !this.draft.busy && !this.changingOption,
+            onAdd: () => this.openOptionPage('add'),
+            onOptions: () => this.openOptionPage('settings'),
             canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption &&
               !this.draft.pendingSend && !this.draft.pendingCommand,
             queueSend: this.queueWhileBusy(),
@@ -1520,17 +1791,13 @@ export struct ChatPane {
               (!!this.stopTurnId || this.capabilities?.includes(CONVERSATION_STOP) === true),
             canStop: this.canStopWork(), onStop: () => this.stopWork(),
             picking: this.picking, dictating: this.dictating,
-            onPick: (images: boolean) => this.pickAttachments(images),
             onRetry: (item: ChatDraftAttachment) => this.retryAttachment(item),
-            onModel: (id: string) => this.setChatOption('model', id),
-            onPermission: (value: string) => this.setChatOption('permissionMode', value),
             onDictate: () => this.toggleDictation(), onSend: () => this.send(),
             onInput: (value: string) => this.composerChanged(value)
           })
         }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
         .bindSheet($$this.optionOpen, this.optionSheet(), {
-          title: { title: this.optionKind === 'model' ? '选择模型' : '选择思考强度' },
-          height: SheetSize.MEDIUM, showClose: true
+          height: SheetSize.LARGE, showClose: true, onDisappear: () => this.optionClosed()
         })
       }
     }

@@ -14,6 +14,7 @@ interface HostAgentRow {
   paneKey: string;
   state: string;
   agentType?: string;
+  parentPaneKey?: string;
   conversationName?: string;
   displayName?: string;
   taskTitle?: string;
@@ -55,6 +56,8 @@ export interface AgentActivityRow extends AgentTarget {
   hostName: string;
   tree: Worktree;
   title: string;
+  agentType?: string;
+  parentPaneKey?: string;
   status: string;
   unread: boolean;
   time: number;
@@ -122,7 +125,8 @@ export function activityKey(target: AgentTarget): string {
   return JSON.stringify([target.hostId, target.worktreeId, target.paneKey]);
 }
 
-export function agentActivityRows(hostId: string, hostName: string, reply: AgentActivityReply): AgentActivityRow[] {
+export function agentActivityRows(hostId: string, hostName: string, reply: AgentActivityReply,
+  includeIdle: boolean = false): AgentActivityRow[] {
   const rows: AgentActivityRow[] = [];
   for (const workspace of reply.worktrees ?? []) {
     // Each paired connection owns its own local inventory. A mirrored row would target another execution host.
@@ -136,8 +140,8 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
     };
     for (const agent of workspace.agents ?? []) {
       const state = agent.activity?.status ?? agent.state;
-      if (!agent.paneKey || agent.activity?.listed === false || agent.interrupted ||
-        !['blocked', 'waiting', 'permission', 'working', 'monitoring', 'done'].includes(state)) {
+      if (!agent.paneKey || (!includeIdle && (agent.activity?.listed === false || agent.interrupted ||
+        !['blocked', 'waiting', 'permission', 'working', 'monitoring', 'done'].includes(state)))) {
         continue;
       }
       const target: AgentTarget = { hostId, worktreeId: tree.id, paneKey: agent.paneKey };
@@ -145,7 +149,8 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
         hostId, hostName, tree, worktreeId: tree.id, paneKey: agent.paneKey, key: activityKey(target),
         title: agent.activity?.title || agent.conversationName || agent.taskTitle || agent.displayName ||
           agent.agentType || 'Agent',
-        status: state === 'monitoring' ? 'working' : state,
+        agentType: agent.agentType, parentPaneKey: agent.parentPaneKey,
+        status: agent.interrupted ? 'interrupted' : state === 'monitoring' ? 'working' : state,
         unread: agent.activity?.unread ?? (state !== 'working' && (workspace.unread ?? false)),
         time: agent.activity?.sortAt ?? agent.stateStartedAt ?? agent.updatedAt ?? 0
       });

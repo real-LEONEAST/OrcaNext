@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { agentActivityRows } from '../entry/src/main/ets/rpc/AgentActivity.ets';
+import { workspaceConversationRows } from '../entry/src/main/ets/ui/models/WorkspaceConversationRows.ets';
 import { otherTerminalTabs } from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 import test from 'node:test';
 import { HandshakeError } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
@@ -18,6 +20,23 @@ const message = (itemId, sequence, revision = 1, sequenceIndex = 0) => ({
 const page = (items, { newest = 9, oldest = 4, epoch = 'fixture-epoch', hasOlder = true, fence = 1 } = {}) => ({
   items, epoch, fence, hasOlder, liveCursor: cursor(newest, epoch),
   window: { oldest: cursor(oldest, epoch), nextCursor: cursor(oldest, epoch) }
+});
+
+test('workspace sessions include idle children in order without adding them to the home feed', () => {
+  const ready = (paneKey, parentPaneKey) => ({ paneKey, parentPaneKey, state: 'ready', agentType: 'claude' });
+  const fixture = { worktrees: [
+    { worktreeId: 'alpha', hostId: 'local', agents: [
+      ready('child', 'parent'), ready('orphan', 'absent'), ready('cycle-a', 'cycle-b'),
+      { paneKey: 'parent', state: 'done', agentType: 'codex' }, ready('cycle-b', 'cycle-a')
+    ] },
+    { worktreeId: 'other', hostId: 'paired-elsewhere', agents: [ready('outside', 'parent')] }
+  ] };
+  assert.deepEqual(agentActivityRows('fixture', 'Fixture', fixture).map(row => row.paneKey), ['parent']);
+  const rows = workspaceConversationRows(agentActivityRows('fixture', 'Fixture', fixture, true));
+  assert.deepEqual(rows.map(row => [row.agent.paneKey, row.agent.agentType, row.depth]), [
+    ['orphan', 'claude', 0], ['parent', 'codex', 0], ['child', 'claude', 1],
+    ['cycle-a', 'claude', 0], ['cycle-b', 'claude', 1]
+  ]);
 });
 
 test('composer displays reported context and only current estimated token usage', () => {

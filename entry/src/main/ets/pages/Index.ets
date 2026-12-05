@@ -154,6 +154,7 @@ struct Index {
   @State private pairingSeed: string = '';
   @State private shown: number = 0;
   @State private agentRows: AgentActivityRow[] = [];
+  @State private workspaceAgents: AgentActivityRow[] = [];
   @State private agentNotices: AgentNotice[] = [];
   @State private agentErrors: number = 0;
   @State private agentTruncated: boolean = false;
@@ -233,6 +234,7 @@ struct Index {
       if (this.client) {
         this.agentFeed = new AgentFeed(this.client, snapshot => {
           this.agentRows = snapshot.rows;
+          this.workspaceAgents = snapshot.worktreeRows;
           this.agentNotices = snapshot.notices;
           this.agentErrors = snapshot.errors;
           this.agentTruncated = snapshot.truncated;
@@ -467,7 +469,7 @@ struct Index {
   @Builder
   workspace(back: boolean) {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
-      showBack: back, selectedHost: this.detailHost, selectedWorktree: this.selectedTree,
+      showBack: back, selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
       onBack: () => { this.paths.pop(); },
       wide: !this.compact(),
       onSwitchHost: (host: HostProfile) => {
@@ -480,6 +482,7 @@ struct Index {
         }
       },
       onOpen: (tree: Worktree) => this.openTree(tree),
+      onAgentOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
       onChanged: (hostId: string) => this.agentFeed?.refreshHost(hostId),
       onCreated: (tree: Worktree) => {
         this.agentFeed?.refreshHost(this.hostId);

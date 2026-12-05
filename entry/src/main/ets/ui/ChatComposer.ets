@@ -1,5 +1,5 @@
 import { actionFocus } from './Chrome';
-import { ChatModelChoice, ChatOptionChoice, ChatPermissionChoice } from '../rpc/ChatComposerOptions';
+import { ChatModelChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { ChatDraft } from './models/DetailState';
 import { canSendDraft } from './models/UiPolish';
@@ -53,79 +53,28 @@ struct AttachmentChip {
 export struct ChatComposer {
   @ObjectLink draft: ChatDraft;
   @Prop models: ChatModelChoice[] = [];
-  @Prop permissions: ChatPermissionChoice[] = [];
-  @Prop efforts: ChatOptionChoice[] = [];
-  @Prop effortId: string = '';
   @Prop modelId: string = '';
   @Prop permissionLabel: string = '';
   @Prop contextText: string = '';
   @Prop canAttach: boolean = false;
-  @Prop canAttachImage: boolean = false;
-  @Prop canConfigure: boolean = false;
+  @Prop canAdd: boolean = false;
+  @Prop canOptions: boolean = false;
   @Prop canSend: boolean = false;
-  @Prop canUsage: boolean = false;
   @Prop queueSend: boolean = false;
   @Prop showStop: boolean = false;
   @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
   @Prop dictating: boolean = false;
-  onPick: (images: boolean) => void = () => {};
+  onAdd: () => void = () => {};
+  onOptions: () => void = () => {};
   onRetry: (item: ChatDraftAttachment) => void = () => {};
-  onModel: (id: string) => void = () => {};
-  onPermission: (mode: string) => void = () => {};
-  onEffort: (effort: string) => void = () => {};
-  onUsage: () => void = () => {};
   onInput: (text: string) => void = () => {};
   onDictate: () => void = () => {};
   onSend: () => void = () => {};
   onStop: () => void = () => {};
 
-  private attachmentMenu(): MenuElement[] {
-    const menu: MenuElement[] = [{ value: '添加文件', action: () => this.onPick(false) }];
-    if (this.canAttachImage) {
-      menu.unshift({ value: '添加图片', action: () => this.onPick(true) });
-    }
-    return menu;
-  }
-
   private currentModelLabel(): string {
     return this.models.find(model => model.id === this.modelId)?.label || this.modelId || '模型';
-  }
-
-  @Builder
-  sessionMenu() {
-    Menu() {
-      if (this.models.length || this.modelId) {
-        MenuItemGroup({ header: '模型 · ' + this.currentModelLabel() }) {
-          ForEach(this.models, (model: ChatModelChoice) => {
-            MenuItem({ content: model.label || model.id }).selected(model.id === this.modelId)
-              .enabled(this.canConfigure).onClick(() => this.onModel(model.id))
-          }, (model: ChatModelChoice) => model.id)
-        }
-      }
-      if (this.permissions.length || this.permissionLabel) {
-        MenuItemGroup({ header: '权限模式 · ' + (this.permissionLabel || '默认') }) {
-          ForEach(this.permissions, (choice: ChatPermissionChoice) => {
-            MenuItem({ content: choice.label }).selected(choice.label === this.permissionLabel)
-              .enabled(this.canConfigure).onClick(() => this.onPermission(choice.value))
-          }, (choice: ChatPermissionChoice) => choice.value)
-        }
-      }
-      if (this.efforts.length) {
-        MenuItemGroup({ header: '思考强度' }) {
-          ForEach(this.efforts, (choice: ChatOptionChoice) => {
-            MenuItem({ content: choice.label || choice.value }).selected(this.effortId === choice.value)
-              .enabled(this.canConfigure).onClick(() => this.onEffort(choice.value))
-          }, (choice: ChatOptionChoice) => choice.value)
-        }
-      }
-      if (this.contextText) {
-        MenuItem({ content: this.contextText }).enabled(false)
-      }
-      if (this.canUsage) {
-        MenuItem({ content: '会话用量' }).onClick(() => this.onUsage())
-      }
-    }
   }
 
   build() {
@@ -155,17 +104,17 @@ export struct ChatComposer {
           this.onInput(value);
         })
       Row({ space: 5 }) {
-        if (this.canAttach || this.picking) {
+        if (this.canAdd || this.picking) {
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_ink')])
           }.width(40).height(40).padding(0).borderRadius(20).backgroundColor($r('app.color.orca_raised'))
-            .accessibilityText('添加附件').enabled(this.canAttach && !this.draft.busy && !this.picking &&
+            .accessibilityText('添加到对话').enabled(this.canAdd && !this.draft.busy && !this.picking &&
               !this.draft.pendingSend && !this.draft.pendingCommand)
-            .bindMenu(this.attachmentMenu())
+            .onClick(this.onAdd)
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }
-        if (this.models.length || this.modelId || this.permissionLabel || this.contextText || this.canUsage) {
+        if (this.canOptions) {
           Button({ type: ButtonType.Normal }) {
             if (this.showStop && this.queueSend) {
               SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(17).fontColor([$r('app.color.orca_ink')])
@@ -179,7 +128,7 @@ export struct ChatComposer {
           }.height(40).constraintSize({ maxWidth: '47%' }).padding({ left: 8, right: 8 }).borderRadius(20)
             .backgroundColor($r('app.color.orca_raised'))
             .accessibilityText(['会话设置', this.currentModelLabel(), this.permissionLabel, this.contextText]
-              .filter(part => part).join('，')).bindMenu(this.sessionMenu)
+              .filter(part => part).join('，')).onClick(this.onOptions)
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }

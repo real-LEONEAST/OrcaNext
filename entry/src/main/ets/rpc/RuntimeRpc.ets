@@ -39,12 +39,21 @@ export interface RuntimeStatus {
   hostDescriptor?: HostDescriptor;
 }
 
+export interface RepoIcon {
+  type: string;
+  name?: string;
+  emoji?: string;
+  text?: string;
+  src?: string;
+}
+
 export interface Repo {
   id: string;
   displayName: string;
   path: string;
   kind?: string;
   hostId?: string;
+  repoIcon?: RepoIcon | null;
 }
 
 export interface RepoList {

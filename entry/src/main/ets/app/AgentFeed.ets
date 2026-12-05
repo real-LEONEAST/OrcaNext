@@ -11,6 +11,7 @@ const POLL_INTERVAL = 12000;
 
 interface FeedSnapshot {
   rows: AgentActivityRow[];
+  worktreeRows: AgentActivityRow[];
   notices: AgentNotice[];
   errors: number;
   truncated: boolean;
@@ -22,6 +23,7 @@ class OnlineHost {
   readonly epoch: number;
   snapshotId: string | null = null;
   rows: AgentActivityRow[] = [];
+  worktreeRows: AgentActivityRow[] = [];
   loading = false;
   reload = false;
   readVersion = 0;
@@ -101,10 +103,13 @@ export class AgentFeed {
     // Keep newer turns unread and reconcile the host's verdict after the write.
     const key = activityKey(target);
     host.readVersion++;
-    host.rows = host.rows.map((row): AgentActivityRow =>
+    const markRow = (row: AgentActivityRow): AgentActivityRow =>
       row.key === key && row.time <= through ?
         { key: row.key, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
-          tree: row.tree, title: row.title, status: row.status, unread: false, time: row.time } : row);
+          tree: row.tree, title: row.title, agentType: row.agentType, parentPaneKey: row.parentPaneKey,
+          status: row.status, unread: false, time: row.time } : row;
+    host.rows = host.rows.map(markRow);
+    host.worktreeRows = host.worktreeRows.map(markRow);
     this.notices = this.notices.filter(notice =>
       activityKey(notice) !== key || (notice.time !== undefined && notice.time > through));
     this.update();
@@ -181,6 +186,7 @@ export class AgentFeed {
         this.notices = this.notices.filter(notice =>
           notice.hostId !== id || (notice.time ?? Number.MAX_SAFE_INTEGER) > (cleared.get(activityKey(notice)) ?? 0));
         host.rows = incoming;
+        host.worktreeRows = agentActivityRows(id, host.name, reply, true);
         host.snapshotId = reply.snapshotId ?? null;
         host.truncated = reply.truncated === true;
       }
@@ -296,6 +302,7 @@ export class AgentFeed {
     const hosts = Array.from(this.online.values());
     this.publish({
       rows: hosts.flatMap(host => host.rows).sort((left, right) => right.time - left.time),
+      worktreeRows: hosts.flatMap(host => host.worktreeRows),
       notices: this.notices.filter(notice => this.online.has(notice.hostId)),
       errors: hosts.filter(host => host.error).length,
       truncated: hosts.some(host => host.truncated)
