@@ -155,7 +155,8 @@ export class BrowserCast {
         return;
       }
       const params: ScreencastParams = {
-        ...this.target, format: 'jpeg', quality: 72, maxWidth: 1280, maxHeight: 960,
+        worktree: this.target.worktree, page: this.target.page,
+        format: 'jpeg', quality: 72, maxWidth: 1280, maxHeight: 960,
         everyNthFrame: 1, minFrameIntervalMs: 66, frameAck: 1, pagePrompts: pagePrompts ? 1 : undefined
       };
       this.requestId = this.connection.subscribe('browser.screencast', params, (value, error) => {
@@ -371,7 +372,7 @@ export class BrowserCast {
     if (!address) {
       throw new RpcError('browser_address', '请输入有效的 HTTP 或 HTTPS 地址。');
     }
-    const params: NavigateParams = { ...this.target, url: address };
+    const params: NavigateParams = { worktree: this.target.worktree, page: this.target.page, url: address };
     const result = await this.call('browser.goto', params) as NavigationResult | undefined;
     return typeof result?.url === 'string' ? result.url : address;
   }
@@ -381,22 +382,23 @@ export class BrowserCast {
   }
 
   click(x: number, y: number): Promise<Object | undefined> {
-    const params: PointerParams = { ...this.target, x, y, button: 'left', fileChooserRefusal: 1 };
+    const params: PointerParams = { worktree: this.target.worktree, page: this.target.page, x, y,
+      button: 'left', fileChooserRefusal: 1 };
     return this.call('browser.mouseClick', params);
   }
 
   scroll(x: number, y: number, dx: number, dy: number): Promise<Object | undefined> {
-    const params: WheelParams = { ...this.target, x, y, dx, dy };
+    const params: WheelParams = { worktree: this.target.worktree, page: this.target.page, x, y, dx, dy };
     return this.call('browser.mouseWheel', params);
   }
 
   insert(text: string): Promise<Object | undefined> {
-    const params: TextParams = { ...this.target, text };
+    const params: TextParams = { worktree: this.target.worktree, page: this.target.page, text };
     return this.call('browser.keyboardInsertText', params);
   }
 
   keypress(key: string): Promise<Object | undefined> {
-    const params: KeyParams = { ...this.target, key };
+    const params: KeyParams = { worktree: this.target.worktree, page: this.target.page, key };
     return this.call('browser.keypress', params);
   }
 
@@ -404,7 +406,7 @@ export class BrowserCast {
     if (dialog !== this.dialog) {
       return Promise.reject(new RpcError('browser_prompt', 'The browser dialog changed'));
     }
-    const params: TextParams = { ...this.target, text };
+    const params: TextParams = { worktree: this.target.worktree, page: this.target.page, text };
     return this.call(accept ? 'browser.dialogAccept' : 'browser.dialogDismiss', accept ? params : this.target);
   }
 

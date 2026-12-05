@@ -278,7 +278,18 @@ export struct BrowserPane {
   private receiveEvent(event: BrowserEvent): void {
     if (event.type === 'ready') {
       if (event.tab) {
-        const tab: BrowserTabInfo = { ...this.tab, ...event.tab };
+        const incoming = event.tab;
+        const previous = this.tab;
+        const tab: BrowserTabInfo = {
+          browserPageId: incoming.browserPageId ?? previous?.browserPageId,
+          url: incoming.url ?? previous?.url,
+          loading: incoming.loading ?? previous?.loading,
+          canGoBack: incoming.canGoBack ?? previous?.canGoBack,
+          canGoForward: incoming.canGoForward ?? previous?.canGoForward,
+          certificateFailure: incoming.certificateFailure === undefined ? previous?.certificateFailure :
+            incoming.certificateFailure,
+          loadError: incoming.loadError === undefined ? previous?.loadError : incoming.loadError
+        };
         this.applyTab(tab);
       }
       this.ready = true;
