@@ -39,6 +39,7 @@ const tabs = {
 function stores() {
   const hosts = [];
   const secrets = new Map();
+  const pairing = new Map();
   const pins = new Set();
   const cursors = new Map();
   return {
@@ -62,9 +63,11 @@ function stores() {
       async get(slot) { return secrets.get(slot); },
       async put(slot, value) { secrets.set(slot, value); },
       async remove(slot) { secrets.delete(slot); },
+      async getPairing(id) { return pairing.get(id); },
+      async putPairing(id, value) { pairing.set(id, value); },
       async removeRelay() {}
     },
-    secrets, pins, cursors
+    secrets, pairing, pins, cursors
   };
 }
 
@@ -426,7 +429,11 @@ async function mock(t, options = {}) {
             send({ type: 'e2ee_error', error: { code: options.authError } });
             return socket.close(4001, 'Unauthorized');
           }
-          assert.ok(request.deviceToken === firstTicket && initialValid || request.deviceToken === nextTicket);
+          if (!(request.deviceToken === firstTicket && initialValid || request.deviceToken === nextTicket ||
+            request.deviceToken === options.additionalTicket)) {
+            send({ type: 'e2ee_error', error: { code: 'unauthorized' } });
+            return socket.close(4001, 'Unauthorized');
+          }
           socketToken = request.deviceToken;
           authenticating.push(socketToken);
           if (socketToken === nextTicket) initialValid = false;
@@ -445,15 +452,18 @@ async function mock(t, options = {}) {
         if (options.handle?.(request, ok, fail, socket)) return;
         switch (request.method) {
           case 'status.get':
-            ok(params.probe ? { runtimeId, graphStatus: {} } : {
+            ok(options.statusUnknown ? {} : params.probe ? { runtimeId, graphStatus: {} } : {
               runtimeId, machineName: options.machineName ?? 'Mock desktop',
+              pairedDeviceId: socketToken === nextTicket ? 'fixture-device' : undefined,
               capabilities: ['pairing.ticket-exchange.v1', ...(options.capabilities ?? [])]
             });
             return;
           case 'pairing.exchangeTicket':
             assert.match(params.deviceToken, /^[0-9a-f]{48}$/);
             if (options.failExchange) return fail('ticket_conflict');
+            if (options.dropBeforeExchange) return socket.close(1011, 'Fixture disconnect');
             nextTicket = params.deviceToken;
+            if (options.loseExchangeReply) return socket.close(1011, 'Fixture lost reply');
             return ok({ deviceId: 'fixture-device' });
           case 'runtime.clientCapabilities.update':
             assert.deepEqual(params.clientCapabilities, [
@@ -1358,6 +1368,103 @@ test('legacy 4001 fallback is allowed only before ready and token exchange error
   assert.equal(client.state, 'failed');
 });
 
+test('the same code resumes a committed ticket after a lost reply and uncertain status, with one exchange', async t => {
+  const options = { loseExchangeReply: true, runtimeId: 'ticket-recovery-fixture' };
+  const desktop = await mock(t, options);
+  const independent = await mock(t, { runtimeId: 'other-host-fixture' });
+  const store = stores();
+  const makeClient = () => new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  const first = makeClient();
+  const reopened = makeClient();
+  t.after(() => { first.disconnectAll(); reopened.disconnectAll(); });
+  const other = await first.pair(independent.url);
+  const otherSlot = store.profiles.list()[0].credentialSlot;
+  const otherToken = await store.credentials.get(otherSlot);
+  const wrapped = 'orca://pair?code=' + Buffer.from(JSON.stringify(desktop.offer)).toString('base64url');
+  const duplicates = await Promise.allSettled([first.pair(desktop.url), first.pair(wrapped)]);
+  assert.deepEqual(duplicates.map(result => result.reason?.code), ['disconnected', 'disconnected']);
+  assert.deepEqual(first.listHosts().map(host => host.hostId), [other.hostId]);
+  assert.equal(desktop.requests.filter(request => request.method === 'pairing.exchangeTicket').length, 1);
+  const staged = [...store.pairing.values()].map(raw => JSON.parse(raw)).find(record => record.state === 'pending');
+  assert.match(staged.ticket, /^[0-9a-f]{48}$/);
+  assert.equal(await store.credentials.get(staged.slot), undefined);
+  assert.equal((await first.rpcFor(other.hostId).status()).runtimeId, 'other-host-fixture');
+  first.disconnectAll();
+
+  options.statusUnknown = true;
+  await assert.rejects(reopened.pair(wrapped), { code: 'protocol' });
+  assert.equal(reopened.listHosts().length, 1);
+  assert.equal(await store.credentials.get(staged.slot), undefined);
+  options.statusUnknown = false;
+  const host = await reopened.pair(wrapped);
+  assert.equal(host.hostId, staged.hostId);
+  assert.equal(host.pairedDeviceId, 'fixture-device');
+  assert.equal(await store.credentials.get(staged.slot), staged.ticket);
+  assert.equal(await store.credentials.get(otherSlot), otherToken);
+  const dials = desktop.versions.length;
+  assert.deepEqual(await reopened.pair(desktop.url), host);
+  assert.equal(desktop.versions.length, dials);
+  assert.equal(desktop.requests.filter(request => request.method === 'pairing.exchangeTicket').length, 1);
+  assert.equal([...store.pairing.values()].some(value => value.includes(staged.ticket)), false);
+});
+
+test('an explicitly refused staged ticket keeps the verified original and never sends the exchange again', async t => {
+  const desktop = await mock(t, { dropBeforeExchange: true });
+  const store = stores();
+  const makeClient = () => new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  await assert.rejects(makeClient().pair(desktop.url), { code: 'disconnected' });
+  const client = makeClient();
+  t.after(() => client.disconnectAll());
+  await client.pair(desktop.url);
+  assert.equal([...store.secrets.values()][0], firstTicket);
+  assert.equal(desktop.requests.filter(request => request.method === 'pairing.exchangeTicket').length, 1);
+});
+
+test('cancel while an exchange response is in flight scrubs the attempt and prevents a repeat of that offer', async t => {
+  const desktop = await mock(t, { handle: request => request.method === 'pairing.exchangeTicket' });
+  const store = stores();
+  const makeClient = () => new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  const client = makeClient();
+  const pairing = assert.rejects(client.pair(desktop.url), { code: 'disconnected' });
+  await until(() => desktop.requests.some(request => request.method === 'pairing.exchangeTicket'));
+  await client.cancelPairing(desktop.url);
+  await pairing;
+  assert.deepEqual(client.listHosts(), []);
+  assert.equal(store.secrets.size, 0);
+  const [entry] = [...store.pairing.values()].map(raw => JSON.parse(raw));
+  assert.equal(entry.state, 'canceled');
+  assert.equal(entry.ticket, undefined);
+  await assert.rejects(makeClient().pair(desktop.url), { kind: 'canceled' });
+  assert.equal(desktop.requests.filter(request => request.method === 'pairing.exchangeTicket').length, 1);
+});
+
+test('a failed replacement keeps the existing host connected and cancellation clears only the new slot', async t => {
+  const options = { additionalTicket: 'synthetic-fresh-offer' };
+  const desktop = await mock(t, options);
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnectAll());
+  const host = await client.pair(desktop.url);
+  const original = store.profiles.list()[0];
+  const token = await store.credentials.get(original.credentialSlot);
+  options.failExchange = true;
+  const code = Buffer.from(JSON.stringify({ ...desktop.offer, deviceToken: options.additionalTicket })).toString('base64url');
+  store.profiles.put = async () => { throw new Error('fixture catalog write failure'); };
+  await assert.rejects(client.pair(code), { message: 'Could not save the paired host' });
+  assert.equal(client.activeHostId, host.hostId);
+  assert.equal((await client.rpc.status()).runtimeId, 'mock');
+  assert.equal(store.profiles.list()[0].credentialSlot, original.credentialSlot);
+  assert.equal(store.secrets.size, 2);
+  await client.cancelPairing(code);
+  assert.equal(store.secrets.size, 1);
+  assert.equal(await store.credentials.get(original.credentialSlot), token);
+  assert.equal((await client.rpc.status()).runtimeId, 'mock');
+});
+
 test('wrong authenticated transcript is rejected before persisting a profile or issuing RPCs', async t => {
   const desktop = await mock(t, { badTranscript: true });
   const store = stores();
@@ -1424,10 +1531,17 @@ test('local key generation and writes are reported separately and failed pairing
   assert.equal(desktop.requests.length, 0);
 
   store.profiles.latchV2 = latchV2;
+  const put = store.profiles.put;
   store.profiles.put = async () => { throw new Error('fixture catalog write failure'); };
   await assert.rejects(client.pair(desktop.url), { message: 'Could not save the paired host' });
   assert.deepEqual(client.listHosts(), []);
-  assert.equal(store.secrets.size, 0);
+  assert.equal(store.secrets.size, 1);
+  assert.equal(JSON.parse([...store.pairing.values()][0]).state, 'pending');
+  store.profiles.put = put;
+  const reopened = new OrcaClientService(store.profiles, store.credentials, random, connect);
+  t.after(() => reopened.disconnectAll());
+  assert.equal((await reopened.pair(desktop.url)).pairedDeviceId, 'fixture-device');
+  assert.equal(desktop.requests.filter(request => request.method === 'pairing.exchangeTicket').length, 1);
 });
 
 test('foreground probes the active host and removal disconnects it and erases both stores', async t => {

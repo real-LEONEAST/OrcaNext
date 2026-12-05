@@ -9,6 +9,7 @@ import { utf8 } from '../entry/src/main/ets/protocol/Bytes.ets';
 import { parsePairingUri } from '../entry/src/main/ets/protocol/PairingUri.ets';
 import { parsePairingOffer } from '../entry/src/main/ets/protocol/PairingOffer.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
+import { asset } from './platform/storage.mjs';
 import { reconnectDelay } from '../entry/src/main/ets/session/HostSession.ets';
 
 const vectors = JSON.parse(readFileSync(new URL('./fixtures/upstream-v2.json', import.meta.url), 'utf8'));
@@ -126,6 +127,26 @@ test('credential shim covers 1024-byte asset boundaries, multibyte round-trip an
   assert.equal(await store.get('fixture-slot'), token);
   await store.remove('fixture-slot');
   assert.equal(await store.get('fixture-slot'), undefined);
+});
+
+test('an interrupted secure credential write is hidden and can be retried without overwriting a committed slot', async t => {
+  const slot = 'partial-write-fixture';
+  const token = '文'.repeat(500);
+  const store = new AssetCredentialStore();
+  const add = asset.add;
+  const rejectChunk = t.mock.method(asset, 'add', async attributes => {
+    const alias = Buffer.from(attributes.get(asset.Tag.ALIAS)).toString();
+    if (alias.endsWith('/' + slot + '/2')) throw new Error('fixture interrupted credential write');
+    return add(attributes);
+  });
+  await assert.rejects(store.put(slot, token), /interrupted credential write/);
+  const reopened = new AssetCredentialStore();
+  assert.equal(await reopened.get(slot), undefined);
+  rejectChunk.mock.restore();
+  await reopened.put(slot, token);
+  await assert.rejects(reopened.put(slot, 'wrong fixture value'), /already in use/);
+  assert.equal(await reopened.get(slot), token);
+  await reopened.remove(slot);
 });
 
 test('v2 key latch hydrates from Preferences after reconnect and backoff is capped', async () => {

@@ -74,6 +74,8 @@ export class HostSession {
   private static lastConnectionEpoch = 0;
   private authenticatedEpoch = 0;
   private connection?: RpcConnection;
+  private relayBasis?: RelayDialCredential;
+  private relayBasisVersion?: number;
   private stopped = false;
   private automatic = false;
   private retryTimer = -1;
@@ -94,17 +96,20 @@ export class HostSession {
   private readonly makeTransport: TransportFactory;
   private readonly latch: FramingLatch;
   private readonly random: RandomSource;
+  private readonly firstPath?: TransportPreference;
   private diagnostics: ConnectionDiagnostics;
   private diagnosticRoute = DiagnosticChannel.Lan;
   private attemptStarted = 0;
 
   constructor(target: SessionTarget, makeTransport: TransportFactory,
-    latch: FramingLatch, random: RandomSource, diagnostics: ConnectionDiagnostics = new ConnectionDiagnostics()) {
+    latch: FramingLatch, random: RandomSource, diagnostics: ConnectionDiagnostics = new ConnectionDiagnostics(),
+    firstPath?: TransportPreference) {
     this.target = target;
     this.makeTransport = makeTransport;
     this.latch = latch;
     this.random = random;
     this.diagnostics = diagnostics;
+    this.firstPath = firstPath;
   }
 
   adoptDiagnostics(log: ConnectionDiagnostics): void {
@@ -173,7 +178,7 @@ export class HostSession {
   async installRelay(): Promise<void> {
     const connection = this.connection;
     if (connection?.isOpen) {
-      await this.target.relay?.prepare(connection);
+      await this.target.relay?.prepare(connection, this.relayBasis, this.relayBasisVersion, true);
     } else {
       throw new RpcError('disconnected', 'Connection closed during Relay setup');
     }
@@ -334,7 +339,9 @@ export class HostSession {
 
   private async selectPath(announce: boolean, verify?: VerifyPairing): Promise<RpcConnection> {
     const relay = this.target.relay;
-    const preference = this.target.preference ?? 'auto';
+    const preference = (verify ? this.firstPath : undefined) ?? this.target.preference ?? 'auto';
+    this.relayBasis = undefined;
+    this.relayBasisVersion = undefined;
     this.retryingRelay = preference === 'relay';
     if (preference !== 'relay') {
       this.attemptStarted = Date.now();
@@ -407,6 +414,8 @@ export class HostSession {
         const connection = await this.open(transport, 2);
         await this.preparePath(connection, announce, verify, candidate, transport.hello?.acceptedCredentialVersion);
         if (connection.isOpen) {
+          this.relayBasis = candidate;
+          this.relayBasisVersion = transport.hello?.acceptedCredentialVersion;
           return connection;
         }
         throw new RelayError('peer_dropped');

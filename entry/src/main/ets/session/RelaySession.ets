@@ -91,7 +91,7 @@ function validResume(resume: Resume): boolean {
 function validReceipt(receipt: Receipt | undefined, reqId: string): boolean {
   return !!receipt && receipt.v === 1 && receipt.reqId === reqId &&
     (receipt.authorizationMode === 'authenticated-direct' || receipt.authorizationMode === 'relay-basis') &&
-    positiveVersion(receipt.currentVersion) && epochMs(receipt.resumeExpiresAt) &&
+    positiveVersion(receipt.currentVersion) && epochMs(receipt.resumeExpiresAt) && receipt.resumeExpiresAt > Date.now() &&
     (receipt.graceExpiresAt === undefined || epochMs(receipt.graceExpiresAt));
 }
 
@@ -137,6 +137,11 @@ export class RelaySession {
     return new RelayWebSocketTransport(this.route, candidate, (route: RelayRoute) => this.move(route));
   }
 
+  async canRecoverInstall(): Promise<boolean> {
+    const bundle = await this.read();
+    return bundle.pending !== undefined || (bundle.current !== undefined && bundle.current.expiresAt > Date.now());
+  }
+
   async candidates(invite?: RelayDialCredential): Promise<RelayDialCredential[]> {
     if (invite) {
       return [invite];
@@ -165,11 +170,12 @@ export class RelaySession {
     return result;
   }
 
-  async prepare(connection: RpcConnection, candidate?: RelayDialCredential, outerVersion?: number): Promise<void> {
+  async prepare(connection: RpcConnection, candidate?: RelayDialCredential, outerVersion?: number,
+    firstPairing: boolean = false): Promise<void> {
     const bundle = await this.read();
     if (candidate?.kind === 'resume') {
       await this.confirmResume(connection, bundle, candidate, outerVersion);
-    } else if (connection.transportType === TransportType.LAN) {
+    } else if (connection.transportType === TransportType.LAN && !firstPairing) {
       try {
         await this.install(connection, bundle);
       } catch (error) {
@@ -179,18 +185,22 @@ export class RelaySession {
         // LAN remains usable while a transient Relay install or rotation is pending.
       }
     } else {
-      await this.install(connection, bundle);
+      await this.install(connection, bundle, firstPairing);
     }
   }
 
-  private async install(connection: RpcConnection, bundle: Bundle): Promise<void> {
+  private async install(connection: RpcConnection, bundle: Bundle, firstPairing: boolean = false): Promise<void> {
     const current = bundle.current;
-    if (!bundle.pending && current && current.expiresAt - Date.now() > ROTATION_WINDOW_MS) {
+    if (!bundle.pending && current && current.expiresAt > Date.now() &&
+      (firstPairing || current.expiresAt - Date.now() > ROTATION_WINDOW_MS)) {
       return;
     }
     let pending = bundle.pending;
     const recovering = pending !== undefined;
     if (!pending) {
+      if (firstPairing && (!bundle.invite || bundle.invite.expiresAt <= Date.now())) {
+        throw new RelayError('invite_expired');
+      }
       pending = {
         token: toBase64Url(this.random.bytes(32)),
         reqId: toBase64Url(this.random.bytes(16))
@@ -207,6 +217,9 @@ export class RelaySession {
       if (endpoints && (endpoints.installStatus?.state !== 'not-found' ||
         endpoints.installStatus.v !== 1 || endpoints.installStatus.reqId !== pending.reqId)) {
         throw new RelayError('install');
+      }
+      if (firstPairing && (!bundle.invite || bundle.invite.expiresAt <= Date.now())) {
+        throw new RelayError('invite_expired');
       }
       const params: ProvisionParams = {
         reqId: pending.reqId, newResumeTokenHash: tokenHash(pending.token),
@@ -225,10 +238,12 @@ export class RelaySession {
       }
       endpoints = await this.getEndpoints(connection, { installReqId: pending.reqId });
     }
-    await this.promote(bundle, pending, endpoints, installed);
+    const next = this.confirmedInstall(bundle, pending, endpoints, installed);
+    await this.refreshRoute(endpoints);
+    await this.write(next);
   }
 
-  private async promote(bundle: Bundle, pending: Pending, endpoints: Endpoints, first?: Receipt): Promise<Bundle> {
+  private confirmedInstall(bundle: Bundle, pending: Pending, endpoints: Endpoints, first?: Receipt): Bundle {
     const status = endpoints.installStatus;
     const receipt = status?.result;
     if (!status || status.v !== 1 || status.state !== 'committed' || status.reqId !== pending.reqId ||
@@ -237,15 +252,12 @@ export class RelaySession {
       (bundle.current && receipt.currentVersion !== bundle.current.version + 1)) {
       throw new RelayError('install');
     }
-    const next: Bundle = {
+    return {
       v: 1,
       current: { token: pending.token, version: receipt.currentVersion, expiresAt: receipt.resumeExpiresAt },
       grace: bundle.current && receipt.graceExpiresAt !== undefined
         ? { token: bundle.current.token, version: bundle.current.version, expiresAt: receipt.graceExpiresAt } : undefined
     };
-    await this.refreshRoute(endpoints);
-    await this.write(next);
-    return next;
   }
 
   private async confirmResume(connection: RpcConnection, bundle: Bundle, used: RelayDialCredential,
@@ -265,18 +277,20 @@ export class RelaySession {
       if (endpoints.installStatus.result?.currentVersion !== receipt.currentVersion) {
         throw new RelayError('confirmation');
       }
-      next = await this.promote(bundle, pending, endpoints);
+      next = this.confirmedInstall(bundle, pending, endpoints);
     }
     const current = next.current;
     const lease = receipt.acceptedAs === 'current' ? current : next.grace;
+    const expiry = receipt.acceptedAs === 'current' ? receipt.resumeExpiresAt : receipt.graceExpiresAt;
     if (!current || current.version !== receipt.currentVersion || lease?.token !== used.token ||
-      lease.version !== (outerVersion ?? used.version)) {
+      lease.version !== (outerVersion ?? used.version) || (expiry ?? lease.expiresAt) <= Date.now()) {
       throw new RelayError('confirmation');
     }
     await this.refreshRoute(endpoints);
-    const expiry = receipt.acceptedAs === 'current' ? receipt.resumeExpiresAt : receipt.graceExpiresAt;
     if (expiry !== undefined && expiry !== lease.expiresAt) {
       lease.expiresAt = expiry;
+      await this.write(next);
+    } else if (next !== bundle) {
       await this.write(next);
     }
   }

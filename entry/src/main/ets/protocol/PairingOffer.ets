@@ -104,7 +104,7 @@ export function pairingAddress(endpoint: string): string {
   return '';
 }
 
-export function inspectPairingOffer(input: string, now: number = Date.now()): PairingOfferResult {
+export function inspectPairingOffer(input: string, now: number = Date.now(), includeExpired: boolean = false): PairingOfferResult {
   const uri = parsePairingUri(input);
   if (!uri) {
     return {};
@@ -121,14 +121,17 @@ export function inspectPairingOffer(input: string, now: number = Date.now()): Pa
       fromBase64(offer.publicKeyB64).length !== 32 || !validRelay(offer.relay, now))) {
       return {};
     }
-    if (offer.relay && offer.relay.inviteExpiresAt <= now) {
+    const expired = !!offer.relay && offer.relay.inviteExpiresAt <= now;
+    if (expired && !includeExpired) {
       return { expired: true };
     }
-    return { offer: {
+    const inspected: PairingOfferResult = { offer: {
       v: 2, endpoint: offer.endpoint, deviceToken: offer.deviceToken, publicKeyB64: offer.publicKeyB64,
       pairedDeviceId: offer.pairedDeviceId, scope: offer.scope, hostDescriptor: parseDescriptor(offer.hostDescriptor),
       relay: offer.relay
     } };
+    if (expired) inspected.expired = true;
+    return inspected;
   } catch {
     return {};
   }

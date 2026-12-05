@@ -25,6 +25,7 @@ export interface StoredHost {
   profile: HostProfile;
   credentialSlot: string;
   retiredCredentialSlots?: string[];
+  pairingAttemptId?: string;
 }
 
 export interface HostStore extends FramingLatch {
@@ -42,4 +43,6 @@ export interface CredentialStore {
   getRelay(slot: string): Promise<string | undefined>;
   putRelay(slot: string, record: string): Promise<void>;
   removeRelay(slot: string): Promise<void>;
+  getPairing(id: string): Promise<string | undefined>;
+  putPairing(id: string, record: string): Promise<void>;
 }

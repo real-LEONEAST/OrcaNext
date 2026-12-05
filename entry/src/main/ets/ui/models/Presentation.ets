@@ -2,6 +2,7 @@ import { HandshakeError } from '../../crypto/ClientHandshake';
 import { RandomError } from '../../crypto/Random';
 import { RpcError } from '../../rpc/RpcConnection';
 import { ConnectionState } from '../../session/HostSession';
+import { PairingAttemptError } from '../../session/PairingRecovery';
 import { LocalStorageError } from '../../storage/HostStores';
 import { TransportPreference, TransportType } from '../../transport/Transport';
 import { RelayError } from '../../transport/relay/RelayProtocol';
@@ -25,6 +26,9 @@ export function connectionLabel(state: ConnectionState, transport?: TransportTyp
 }
 
 export function friendlyError(error: Error, fallback: string): string {
+  if (error instanceof PairingAttemptError) {
+    return '这次配对已结束，请从桌面 Orca 获取新配对码。';
+  }
   if (error instanceof RelayError) {
     switch (error.kind) {
       case 'connect': return '无法连接官方中转节点，请检查网络。\n诊断码 R01';
@@ -56,7 +60,7 @@ export function friendlyError(error: Error, fallback: string): string {
   if (error instanceof HandshakeError) {
     switch (error.kind) {
       case 'auth': return '电脑拒绝了配对凭证。请从桌面 Orca 获取新的配对码。\n诊断码 A01';
-      case 'auth_unconfirmed': return '电脑中断了配对验证。请用新配对码重试，仍失败时反馈诊断码。\n诊断码 A02';
+      case 'auth_unconfirmed': return '电脑中断了配对验证。请用同一配对码重试，仍失败时反馈诊断码。\n诊断码 A02';
       case 'desktop_storage': return '电脑暂时无法读取配对记录。请重新打开桌面 Orca 后重试。\n诊断码 A03';
       case 'desktop_key': return '配对码中的电脑密钥无效或已变更。请从目标电脑获取新的配对码。\n诊断码 H01';
       case 'downgrade': return '电脑未能使用之前确认过的加密方式。请更新桌面 Orca 后重试。\n诊断码 H02';

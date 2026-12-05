@@ -10,6 +10,7 @@ import { HandshakeError } from '../crypto/ClientHandshake';
 import { RelayError } from '../transport/relay/RelayProtocol';
 import { connectionLabel, friendlyError } from './models/Presentation';
 import { ConnectionState } from '../session/HostSession';
+import { PairingAttemptError } from '../session/PairingRecovery';
 import { TransportType } from '../transport/Transport';
 import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 
@@ -30,6 +31,7 @@ export struct PairingSheet {
   @State private hasRelay: boolean = false;
   @State private problem: string = '';
   @State private recovery: string = '';
+  @State private canceling: boolean = false;
   @State private reading: PairingRead = '';
   private readAttempt = 0;
   private focusTimer = -1;
@@ -58,13 +60,13 @@ export struct PairingSheet {
 
   private setCode(code: string): void {
     this.code = code;
-    const result = inspectPairingOffer(code);
+    const result = inspectPairingOffer(code, Date.now(), true);
     const offer = result.offer;
     this.endpoint = offer ? pairingAddress(offer.endpoint) : '';
     this.hasRelay = !!offer?.relay;
-    this.problem = result.expired ? '中转邀请码已过期，请从电脑获取新配对码。' :
+    this.problem = result.expired ? '中转邀请码已过期，可以检查这次配对是否还能恢复。' :
       !this.endpoint && code.trim() ? '配对码无效，请重新扫码或粘贴完整的配对码。' : '';
-    this.recovery = this.problem ? 'replace' : '';
+    this.recovery = result.expired ? 'retry' : this.problem ? 'replace' : '';
   }
 
   private canScan(): boolean {
@@ -94,10 +96,20 @@ export struct PairingSheet {
     }, 100);
   }
 
-  private useNewCode(): void {
+  private async useNewCode(): Promise<void> {
     this.cancelRead();
-    this.setCode('');
-    this.focusPaste();
+    this.canceling = true;
+    try {
+      if (await this.service?.cancelPairing(this.code) === false) {
+        return;
+      }
+      this.setCode('');
+      this.focusPaste();
+    } catch (error) {
+      this.problem = friendlyError(error as Error, '暂时无法取消配对，请重试。');
+    } finally {
+      this.canceling = false;
+    }
   }
 
   private startRead(source: PairingRead): number {
@@ -204,7 +216,7 @@ export struct PairingSheet {
   }
 
   private async pair(): Promise<void> {
-    if (!this.endpoint || this.pairing) {
+    if (!this.endpoint || this.pairing || this.canceling) {
       return;
     }
     this.cancelRead();
@@ -224,9 +236,12 @@ export struct PairingSheet {
         this.onPaired(host);
       }
     } catch (error) {
-      this.problem = friendlyError(error as Error, '配对未完成，请重试。');
-      this.recovery = (error instanceof RelayError && error.kind === 'invite_expired') ||
-        (error instanceof HandshakeError && error.kind === 'auth') ? 'replace' : 'retry';
+      if (!this.canceling) {
+        this.problem = friendlyError(error as Error, '配对未完成，请用同一配对码重试。');
+        this.recovery = error instanceof PairingAttemptError ||
+          (error instanceof RelayError && error.kind === 'invite_expired') ||
+          (error instanceof HandshakeError && error.kind === 'auth') ? 'replace' : 'retry';
+      }
     } finally {
       this.pairing = false;
     }
@@ -313,14 +328,14 @@ export struct PairingSheet {
           if (this.recovery !== 'replace') {
             Button(this.pairing ? this.pairingLabel : this.recovery === 'retry' ? '重试配对' : '配对并连接')
               .width('100%').constraintSize({ minHeight: 48 }).backgroundColor($r('app.color.orca_primary'))
-              .fontColor($r('app.color.orca_on_primary')).enabled(!this.pairing)
+              .fontColor($r('app.color.orca_on_primary')).enabled(!this.pairing && !this.canceling)
               .onClick(() => this.pair())
               .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
               .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           }
-          Button('更换配对码', { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
+          Button(this.pairing ? '取消配对' : '更换配对码', { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
             .width('100%').fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
-            .enabled(!this.pairing).onClick(() => this.useNewCode())
+            .enabled(!this.canceling).onClick(() => this.useNewCode())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }

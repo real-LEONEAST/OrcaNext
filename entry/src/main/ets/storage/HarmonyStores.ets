@@ -92,22 +92,20 @@ export class PreferencesHostStore implements HostStore {
 
   put(host: StoredHost): Promise<void> {
     return this.enqueue(async () => {
-      const hosts = this.catalog.hosts;
+      const hosts = this.catalog.hosts.slice();
       const index = hosts.findIndex(existing => existing.profile.hostId === host.profile.hostId);
-      const previous = hosts[index];
       if (index < 0) {
         hosts.push(host);
       } else {
         hosts[index] = host;
       }
       try {
-        await this.persist();
+        const next: Catalog = { hosts, v2Keys: this.catalog.v2Keys,
+          notificationCursors: this.catalog.notificationCursors };
+        await this.prefs.put(CATALOG_KEY, JSON.stringify(next));
+        await this.prefs.flush();
+        this.catalog.hosts = hosts;
       } catch (error) {
-        if (index < 0) {
-          hosts.pop();
-        } else {
-          hosts[index] = previous;
-        }
         // Preferences.put mutates its cache before flush. Restore it before the next write.
         await this.prefs.put(CATALOG_KEY, JSON.stringify(this.catalog));
         throw error as Error;
@@ -155,7 +153,27 @@ const MAX_PARTS = 192;
 
 export class AssetCredentialStore implements CredentialStore {
   async getRelay(slot: string): Promise<string | undefined> {
-    const bytes = await this.read(slot + '/relay', 0);
+    return this.readRecord(slot + '/relay');
+  }
+
+  async putRelay(slot: string, record: string): Promise<void> {
+    await this.putRecord(slot + '/relay', record);
+  }
+
+  removeRelay(slot: string): Promise<void> {
+    return this.erase(slot + '/relay', 0);
+  }
+
+  getPairing(id: string): Promise<string | undefined> {
+    return this.readRecord('pairing/' + id);
+  }
+
+  putPairing(id: string, record: string): Promise<void> {
+    return this.putRecord('pairing/' + id, record);
+  }
+
+  private async readRecord(slot: string): Promise<string | undefined> {
+    const bytes = await this.read(slot, 0);
     if (!bytes) {
       return undefined;
     }
@@ -166,24 +184,13 @@ export class AssetCredentialStore implements CredentialStore {
     }
   }
 
-  async putRelay(slot: string, record: string): Promise<void> {
+  private putRecord(slot: string, record: string): Promise<void> {
     const bytes = utf8(record);
-    try {
-      if (bytes.length === 0 || bytes.length > ASSET_BYTES) {
-        throw new Error('Relay record exceeds storage limits');
-      }
-      // A single atomic Asset overwrite retains the previous recovery state if the write fails.
-      const attributes = this.alias(slot + '/relay', 0);
-      attributes.set(asset.Tag.SECRET, bytes);
-      attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
-      await asset.add(attributes);
-    } finally {
+    if (bytes.length === 0 || bytes.length > ASSET_BYTES) {
       bytes.fill(0);
+      throw new Error('Credential record exceeds storage limits');
     }
-  }
-
-  removeRelay(slot: string): Promise<void> {
-    return this.erase(slot + '/relay', 0);
+    return this.add(slot, 0, bytes, true);
   }
 
   private alias(slot: string, part: number): asset.AssetMap {
@@ -198,6 +205,9 @@ export class AssetCredentialStore implements CredentialStore {
       return undefined;
     }
     const count = this.count(manifest);
+    if (count < 0) {
+      return undefined;
+    }
     const parts: Uint8Array[] = [];
     for (let part = 1; part <= count; part++) {
       const chunk = await this.read(slot, part);
@@ -222,18 +232,22 @@ export class AssetCredentialStore implements CredentialStore {
       bytes.fill(0);
       throw new Error('Credential exceeds storage limits');
     }
-    let stored = 0;
     try {
+      const manifest = await this.read(slot, 0);
+      const existing = manifest ? this.count(manifest) : 0;
+      if (existing > 0) {
+        throw new Error('Credential slot is already in use');
+      }
+      // A negative count lets the next attempt overwrite or remove partial chunks after a process exit.
+      const staged = Math.max(-existing, count);
+      await this.add(slot, 0, utf8((-staged).toString()), existing < 0);
       for (let part = 1; part <= count; part++) {
-        await this.add(slot, part, bytes.slice((part - 1) * ASSET_BYTES, part * ASSET_BYTES));
-        stored++;
+        await this.add(slot, part, bytes.slice((part - 1) * ASSET_BYTES, part * ASSET_BYTES), true);
       }
-      await this.add(slot, 0, utf8(count.toString()));
-    } catch (error) {
-      for (let part = 1; part <= stored; part++) {
-        await this.erase(slot, part).catch(() => {});
+      for (let part = count + 1; part <= staged; part++) {
+        await this.erase(slot, part);
       }
-      throw error as Error;
+      await this.add(slot, 0, utf8(count.toString()), true);
     } finally {
       bytes.fill(0);
     }
@@ -244,7 +258,7 @@ export class AssetCredentialStore implements CredentialStore {
     if (!manifest) {
       return;
     }
-    const count = this.count(manifest);
+    const count = Math.abs(this.count(manifest));
     for (let part = 1; part <= count; part++) {
       await this.erase(slot, part);
     }
@@ -253,15 +267,19 @@ export class AssetCredentialStore implements CredentialStore {
 
   private count(manifest: Uint8Array): number {
     const count = Number(readUtf8(manifest));
-    if (!Number.isInteger(count) || count < 1 || count > MAX_PARTS) {
+    manifest.fill(0);
+    if (!Number.isInteger(count) || count === 0 || Math.abs(count) > MAX_PARTS) {
       throw new Error('Invalid credential asset manifest');
     }
     return count;
   }
 
-  private async add(slot: string, part: number, secret: Uint8Array): Promise<void> {
+  private async add(slot: string, part: number, secret: Uint8Array, overwrite: boolean): Promise<void> {
     const attributes = this.alias(slot, part);
     attributes.set(asset.Tag.SECRET, secret);
+    if (overwrite) {
+      attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+    }
     try {
       await asset.add(attributes);
     } finally {

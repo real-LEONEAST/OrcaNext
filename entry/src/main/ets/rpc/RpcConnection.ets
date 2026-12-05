@@ -49,11 +49,13 @@ interface StreamResult {
 export class RpcError extends Error implements Error {
   readonly code: string;
   readonly data?: Object;
+  readonly remote: boolean;
 
-  constructor(code: string, message: string, data?: Object) {
+  constructor(code: string, message: string, data?: Object, remote: boolean = false) {
     super(message);
     this.code = code;
     this.data = data;
+    this.remote = remote;
   }
 }
 
@@ -294,7 +296,7 @@ export class RpcConnection {
     if (!response.ok) {
       this.forget(id);
       const fault = response.error;
-      this.deliver(pending, undefined, new RpcError(fault?.code ?? 'rpc_error', fault?.message ?? 'RPC failed', fault?.data));
+      this.deliver(pending, undefined, new RpcError(fault?.code ?? 'rpc_error', fault?.message ?? 'RPC failed', fault?.data, true));
       return;
     }
     if (pending.stream && response.streaming !== true) {

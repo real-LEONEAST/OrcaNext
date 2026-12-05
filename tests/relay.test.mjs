@@ -9,6 +9,7 @@ import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
 import { DiagnosticChannel, DiagnosticCode, DiagnosticPreference, DiagnosticStage, DiagnosticStatus } from
   '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+import { pairingAttemptId } from '../entry/src/main/ets/session/PairingRecovery.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
 import { resolveRelayResume } from '../entry/src/main/ets/transport/relay/RelayDirector.ets';
 import { RelayWebSocketTransport } from '../entry/src/main/ets/transport/relay/RelayWebSocketTransport.ets';
@@ -49,6 +50,8 @@ async function fixture(t, options = {}) {
     relay: { ...route, inviteToken, inviteExpiresAt: Date.now() + 60000 }
   };
   const pairingCode = Buffer.from(JSON.stringify(offer)).toString('base64url');
+  const attemptId = pairingAttemptId(offer);
+  const attempt = async () => JSON.parse(await credentials.getPairing(attemptId) ?? 'null');
 
   function makeDesktop(peer, mode, lease) {
     let channel;
@@ -90,13 +93,18 @@ async function fixture(t, options = {}) {
           assert.notEqual(mode, 'resume');
           const { reqId, newResumeTokenHash, expectedCurrentHash } = request.params;
           const stored = catalog.list().find(row => row.profile.publicKeyB64 === publicKeyB64);
-          void credentials.getRelay(stored.credentialSlot).then(raw => {
+          void (async () => credentials.getRelay(stored?.credentialSlot ?? (await attempt()).slot))().then(raw => {
             const journal = JSON.parse(raw);
             assert.equal(journal.pending.reqId, reqId);
             assert.equal(hash(journal.pending.token), newResumeTokenHash);
             assert.equal(expectedCurrentHash, state.current?.hash);
             if (!state.current) assert.equal(journal.invite.token, inviteToken);
             state.installCalls.push(request.params);
+            if (options.cutBeforeInstall) {
+              options.cutBeforeInstall = false;
+              peer.close(4408, 'fixture interrupted before commit');
+              return;
+            }
             state.grace = state.current ? { ...state.current, expiresAt: Date.now() + days } : undefined;
             state.current = { hash: newResumeTokenHash, version: (state.current?.version ?? 0) + 1, expiresAt: expiry() };
             state.consumed = true;
@@ -120,7 +128,8 @@ async function fixture(t, options = {}) {
           const receipt = state.receipts.get(installReqId);
           const result = { v: 1, relay: state.endpoint };
           if (installReqId) {
-            result.installStatus = receipt && !options.uncommitted
+            result.installStatus = options.unknownInstall ? { v: 1, reqId: installReqId, state: 'unknown' } :
+              receipt && !options.uncommitted
               ? { v: 1, reqId: installReqId, state: 'committed', result: receipt }
               : { v: 1, reqId: installReqId, state: 'not-found' };
           }
@@ -132,7 +141,7 @@ async function fixture(t, options = {}) {
             }
             result.resumeConfirmation = {
               v: 1, reqId: resumeConfirmReqId, currentVersion: state.current.version,
-              acceptedAs: lease === state.current ? 'current' : 'grace',
+              acceptedAs: lease === state.current && !options.wrongResumeBasis ? 'current' : 'grace',
               renewed: lease === state.current, resumeExpiresAt: state.current.expiresAt,
               graceExpiresAt: state.grace?.expiresAt
             };
@@ -265,11 +274,16 @@ async function fixture(t, options = {}) {
         await catalog.remove(stored.profile.hostId);
       }
     }
+    const staged = await attempt();
+    if (staged) {
+      await credentials.remove(staged.slot);
+      await credentials.removeRelay(staged.slot);
+    }
     delete relayNetwork.dial;
     delete relayNetwork.resolve;
   });
   const row = () => catalog.list().find(row => row.profile.publicKeyB64 === publicKeyB64);
-  return { client, state, credentials, pairingCode, row, publicKeyB64, catalog, lanTransport };
+  return { client, state, credentials, pairingCode, row, publicKeyB64, catalog, lanTransport, attempt };
 }
 
 test('LAN failure pairs through Relay with forwarded v2 hello, installs durably, and resumes after reopening', async t => {
@@ -432,13 +446,14 @@ test('lost install reply recovers the same pending credential via resume and rem
   const mock = await fixture(t, { loseInstallReply: true });
   const first = mock.client();
   await assert.rejects(first.pair(mock.pairingCode), { code: 'disconnected' });
-  const { profile, credentialSlot } = mock.row();
+  assert.equal(mock.row(), undefined);
+  const { slot: credentialSlot, hostId } = await mock.attempt();
   const staged = JSON.parse(await mock.credentials.getRelay(credentialSlot));
   assert.equal(staged.invite.token, inviteToken);
   assert.equal(staged.pending.reqId, mock.state.installCalls[0].reqId);
   first.disconnect();
   const second = mock.client(await PreferencesHostStore.open({}));
-  await second.connect(profile.hostId);
+  assert.equal((await second.pair(mock.pairingCode)).hostId, hostId);
   assert.equal(mock.state.dials.at(-1).token, staged.pending.token);
   assert.equal(mock.state.installCalls.length, 1);
   assert.equal(mock.state.confirmations, 1);
@@ -452,13 +467,67 @@ test('install without a matching committed receipt keeps the pending token for r
   const mock = await fixture(t, { uncommitted: true });
   const client = mock.client();
   await assert.rejects(client.pair(mock.pairingCode), { kind: 'install' });
-  const { profile, credentialSlot } = mock.row();
+  assert.equal(mock.row(), undefined);
+  const { slot: credentialSlot } = await mock.attempt();
   const staged = JSON.parse(await mock.credentials.getRelay(credentialSlot));
   assert.ok(staged.invite && staged.pending);
   assert.equal(staged.current, undefined);
-  await client.removeHost(profile.hostId);
+  await client.cancelPairing(mock.pairingCode);
   assert.equal(await mock.credentials.getRelay(credentialSlot), undefined);
   assert.equal(await mock.credentials.get(credentialSlot), undefined);
+  await assert.rejects(client.pair(mock.pairingCode), { kind: 'canceled' });
+  assert.equal(mock.state.installCalls.length, 1);
+});
+
+test('after invitation expiry a committed install can recover, but an unknown or mismatched receipt stays unpublished', async t => {
+  const options = { loseInstallReply: true, unknownInstall: true };
+  const mock = await fixture(t, options);
+  const first = mock.client();
+  await assert.rejects(first.pair(mock.pairingCode), { code: 'disconnected' });
+  assert.equal(mock.row(), undefined);
+  const { slot } = await mock.attempt();
+  const staged = await mock.credentials.getRelay(slot);
+  const afterExpiry = Date.now() + 61000;
+  t.mock.method(Date, 'now', () => afterExpiry);
+  const reopened = mock.client(await PreferencesHostStore.open({}));
+  await assert.rejects(reopened.pair(mock.pairingCode), { kind: 'confirmation' });
+  assert.equal(await mock.credentials.getRelay(slot), staged);
+  options.unknownInstall = false;
+  options.wrongResumeBasis = true;
+  await assert.rejects(reopened.pair(mock.pairingCode), { kind: 'confirmation' });
+  assert.equal(await mock.credentials.getRelay(slot), staged);
+  assert.deepEqual(reopened.listHosts().filter(host => host.publicKeyB64 === mock.publicKeyB64), []);
+  options.wrongResumeBasis = false;
+  await reopened.pair(mock.pairingCode);
+  assert.equal(mock.state.installCalls.length, 1);
+  assert.equal(mock.state.dials.filter(dial => dial.token === inviteToken).length, 1);
+  assert.equal(JSON.parse(await mock.credentials.getRelay(slot)).invite, undefined);
+  assert.equal((await mock.attempt()).state, 'paired');
+});
+
+test('a known expired offer without a staged install opens neither path', async t => {
+  const mock = await fixture(t, { lan: true });
+  const afterExpiry = Date.now() + 61000;
+  t.mock.method(Date, 'now', () => afterExpiry);
+  await assert.rejects(mock.client().pair(mock.pairingCode), { kind: 'invite_expired' });
+  assert.equal(mock.state.lanDials, 0);
+  assert.equal(mock.state.dials.length, 0);
+  assert.equal(await mock.attempt(), null);
+});
+
+test('authenticated not-found after the invitation expires clears the pending attempt without a second install', async t => {
+  const mock = await fixture(t, { lan: true, cutBeforeInstall: true });
+  await assert.rejects(mock.client().pair(mock.pairingCode), { code: 'disconnected' });
+  const { slot } = await mock.attempt();
+  assert.ok(JSON.parse(await mock.credentials.getRelay(slot)).pending);
+  const afterExpiry = Date.now() + 61000;
+  t.mock.method(Date, 'now', () => afterExpiry);
+  const client = mock.client(await PreferencesHostStore.open({}));
+  await assert.rejects(client.pair(mock.pairingCode), { kind: 'invite_expired' });
+  assert.equal(mock.row(), undefined);
+  assert.equal(await mock.credentials.getRelay(slot), undefined);
+  assert.equal(await mock.credentials.get(slot), undefined);
+  assert.equal(mock.state.installCalls.length, 1);
 });
 
 test('LAN rotation sends expected current hash, retains grace, and resumes with grace when current is refused', async t => {
@@ -579,6 +648,7 @@ test('isolated LAN falls back to slow Relay for pairing and retries a transient 
   mock.state.cellDelay = 13000;
   const paired = first.pair(mock.pairingCode);
   const pairedResult = assert.doesNotReject(paired);
+  await flush();
   await advance(10000);
   await advance(25000);
   await advance(8000);

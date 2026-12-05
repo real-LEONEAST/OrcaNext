@@ -1,8 +1,9 @@
 import { common } from '@kit.AbilityKit';
+import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
 import { RandomSource, SystemRandom } from '../crypto/Random';
 import { toHex } from '../protocol/Bytes';
 import {
-  PairingOffer, PairingRelay, RelayRoute, inspectPairingOffer, pairingAddress, parsePairingOffer
+  HostDescriptor, PairingOffer, PairingRelay, RelayRoute, inspectPairingOffer, pairingAddress, parsePairingOffer
 } from '../protocol/PairingOffer';
 import { RpcConnection, RpcError, TransportFactory } from '../rpc/RpcConnection';
 import type { NotificationCursor } from '../rpc/AgentActivity';
@@ -13,6 +14,9 @@ import {
   ConnectionDiagnostics, DiagnosticCode, DiagnosticStage, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { RelaySession, initialRelayRecord } from '../session/RelaySession';
+import {
+  PairingAttempt, PairingAttemptError, pairingAttemptId, readPairingAttempt, savePairingAttempt
+} from '../session/PairingRecovery';
 import { AssetCredentialStore, PreferencesHostStore, openChatTailCache } from '../storage/HarmonyStores';
 import { ChatTailCache } from '../storage/ChatTailCache';
 import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost } from '../storage/HostStores';
@@ -22,6 +26,11 @@ import { RelayDialCredential, RelayError } from '../transport/relay/RelayProtoco
 
 interface ExchangeParams { deviceToken: string }
 interface ExchangeReceipt { deviceId: string }
+
+export enum PairingPathPolicy {
+  LanFirst = 'lan-first',
+  FirstVerified = 'first-verified'
+}
 
 export interface HostSnapshot {
   profile: HostProfile;
@@ -48,6 +57,37 @@ interface HostConnection {
 interface HostOperation {
   canceled: boolean;
   incoming?: HostSession;
+  stopProbes?: () => void;
+}
+
+interface PairingRun {
+  id: string;
+  operation: HostOperation;
+  publishing: boolean;
+  result?: Promise<HostProfile>;
+  cancellation?: Promise<void>;
+}
+
+interface VerifiedPairing {
+  session: HostSession;
+  status: RuntimeStatus;
+}
+
+class PairingProbeLatch implements FramingLatch {
+  accepted: boolean = false;
+  private readonly hosts: HostStore;
+
+  constructor(hosts: HostStore) {
+    this.hosts = hosts;
+  }
+
+  version(key: string): number {
+    return this.hosts.version(key);
+  }
+
+  async latchV2(key: string): Promise<void> {
+    if (this.accepted) await this.hosts.latchV2(key);
+  }
 }
 
 function relayRoute(relay?: PairingRelay): RelayRoute | undefined {
@@ -67,7 +107,8 @@ function withTransport(stored: StoredHost, preference?: TransportPreference, rou
     e2eeVersion: host.e2eeVersion, pairedDeviceId: host.pairedDeviceId, hostDescriptor: host.hostDescriptor,
     transportPreference: preference, relay: route
   };
-  return { profile, credentialSlot: stored.credentialSlot, retiredCredentialSlots: stored.retiredCredentialSlots };
+  return { profile, credentialSlot: stored.credentialSlot, retiredCredentialSlots: stored.retiredCredentialSlots,
+    pairingAttemptId: stored.pairingAttemptId };
 }
 
 export class OrcaClientService {
@@ -77,7 +118,7 @@ export class OrcaClientService {
   private readonly connections = new Map<string, HostConnection>();
   private readonly diagnostics = new Map<string, ConnectionDiagnostics>();
   private readonly operations = new Map<string, HostOperation>();
-  private readonly pairingKeys = new Set<string>();
+  private readonly pairingRuns = new Map<string, PairingRun>();
   private readonly retiring = new Map<string, Promise<void>>();
   private readonly listeners = new Set<HostsListener>();
   private pushHostRemoval?: (hostId: string) => Promise<void>;
@@ -86,14 +127,17 @@ export class OrcaClientService {
   private readonly credentials: CredentialStore;
   private readonly random: RandomSource;
   private readonly makeTransport: TransportFactory;
+  private readonly pairingPolicy: PairingPathPolicy;
 
   constructor(hosts: HostStore, credentials: CredentialStore,
-    random: RandomSource, makeTransport: TransportFactory, chatTails: ChatTailCache = new ChatTailCache()) {
+    random: RandomSource, makeTransport: TransportFactory, chatTails: ChatTailCache = new ChatTailCache(),
+    pairingPolicy: PairingPathPolicy = PairingPathPolicy.LanFirst) {
     this.hosts = hosts;
     this.credentials = credentials;
     this.random = random;
     this.makeTransport = makeTransport;
     this.chatTails = chatTails;
+    this.pairingPolicy = pairingPolicy;
   }
 
   static async open(context: common.UIAbilityContext): Promise<OrcaClientService> {
@@ -285,10 +329,7 @@ export class OrcaClientService {
   }
 
   async pair(input: string, name?: string, listener?: ConnectionListener): Promise<HostProfile> {
-    const inspected = inspectPairingOffer(input);
-    if (inspected.expired) {
-      throw new RelayError('invite_expired');
-    }
+    const inspected = inspectPairingOffer(input, Date.now(), true);
     const offer = inspected.offer;
     if (!offer) {
       throw new Error('Invalid Orca pairing offer');
@@ -296,96 +337,168 @@ export class OrcaClientService {
     if (!pairingAddress(offer.endpoint)) {
       throw new Error('Invalid direct WebSocket endpoint');
     }
+    const id = pairingAttemptId(offer);
+    const key = offer.publicKeyB64;
+    const active = this.pairingRuns.get(key);
+    if (active) {
+      if (active.cancellation) {
+        throw new PairingAttemptError('canceled');
+      }
+      if (active.id !== id || !active.result) {
+        throw new Error('This host is already pairing');
+      }
+      return await active.result;
+    }
+    const run: PairingRun = { id, operation: { canceled: false }, publishing: false };
+    this.pairingRuns.set(key, run);
+    run.result = this.runPairing(run, offer, !!inspected.expired, name, listener).finally(() => {
+      if (!run.cancellation) {
+        this.pairingRuns.delete(key);
+      }
+    });
+    return await run.result;
+  }
+
+  async cancelPairing(input: string): Promise<boolean> {
+    const offer = inspectPairingOffer(input, Date.now(), true).offer;
+    if (!offer) {
+      return true;
+    }
+    const id = pairingAttemptId(offer);
+    const key = offer.publicKeyB64;
+    const active = this.pairingRuns.get(key);
+    if (active && (active.id !== id || active.publishing)) {
+      return false;
+    }
+    const run: PairingRun = active ?? { id, operation: { canceled: false }, publishing: false };
+    if (!run.cancellation) {
+      this.stopOperation(run.operation);
+      this.pairingRuns.set(key, run);
+      run.cancellation = this.discardAfterPairing(run).finally(() => {
+        this.pairingRuns.delete(key);
+      });
+    }
+    await run.cancellation;
+    return true;
+  }
+
+  private async discardAfterPairing(run: PairingRun): Promise<void> {
+    await run.result?.catch(() => {});
+    const attempt = await readPairingAttempt(this.credentials, run.id);
+    if (attempt) {
+      await this.discardPairing(run.id, attempt);
+    }
+  }
+
+  private async runPairing(run: PairingRun, offer: PairingOffer, expired: boolean, name?: string,
+    listener?: ConnectionListener): Promise<HostProfile> {
+    const operation = run.operation;
     const previous = this.hosts.list().find(host => host.profile.publicKeyB64 === offer.publicKeyB64);
-    const slot = toHex(this.random.bytes(16));
-    const hostId = previous?.profile.hostId ?? toHex(this.random.bytes(16));
+    const resumed = await readPairingAttempt(this.credentials, run.id);
+    this.checkOperation(operation);
+    if (resumed?.state === 'canceled') {
+      await this.discardPairing(run.id, resumed);
+      throw new PairingAttemptError('canceled');
+    }
+    if (previous && (previous.pairingAttemptId === run.id || previous.credentialSlot === resumed?.slot)) {
+      if (resumed?.state === 'pending') {
+        await this.closePairingRecord(run.id, resumed, 'paired').catch(() => {});
+      }
+      return previous.profile;
+    }
+    if (resumed && (resumed.state === 'paired' || resumed.previousSlot !== previous?.credentialSlot)) {
+      await this.discardPairing(run.id, resumed);
+      throw new PairingAttemptError('used');
+    }
+    if (expired && !resumed) {
+      throw new RelayError('invite_expired');
+    }
+    const attempt: PairingAttempt = resumed ?? {
+      v: 1, state: 'pending', hostId: previous?.profile.hostId ?? toHex(this.random.bytes(16)),
+      slot: toHex(this.random.bytes(16)), previousSlot: previous?.credentialSlot
+    };
+    const hostId = attempt.hostId;
     const route = relayRoute(offer.relay);
-    const relay = this.createRelay(hostId, slot, route);
+    const relay = this.createRelay(hostId, attempt.slot, route);
+    const preference = route ? previous?.profile.transportPreference ?? 'auto' : 'lan';
     const invite: RelayDialCredential | undefined = offer.relay
       ? { kind: 'invite', token: offer.relay.inviteToken, expiresAt: offer.relay.inviteExpiresAt } : undefined;
-    const preference = route ? previous?.profile.transportPreference ?? 'auto' : 'lan';
-    const target: SessionTarget = {
-      endpoint: offer.endpoint, publicKeyB64: offer.publicKeyB64, deviceToken: offer.deviceToken, preference, relay, invite
-    };
-    const session = new HostSession(target, this.makeTransport, this.hosts, this.random);
-    if (this.pairingKeys.has(offer.publicKeyB64)) {
-      throw new Error('This host is already pairing');
+    const hasRelayRecord = !!relay && !!resumed && !!(await this.credentials.getRelay(attempt.slot));
+    const canRecoverRelay = hasRelayRecord && !!(await relay?.canRecoverInstall());
+    if (expired && !canRecoverRelay) {
+      await this.discardPairing(run.id, attempt);
+      throw new RelayError('invite_expired');
     }
-    const operation = this.begin(hostId);
-    operation.incoming = session;
-    this.pairingKeys.add(offer.publicKeyB64);
+    this.checkOperation(operation);
+    this.begin(hostId, operation);
     const selection = ++this.selection;
-    let stored = false;
-    let committed = false;
-    let stop: (() => void) | undefined;
+    let verified: VerifiedPairing | undefined;
     try {
-      stop = listener ? session.observe(listener) : undefined;
-      let verified: RuntimeStatus | undefined;
-      await session.start(false, async (connection: RpcConnection) => {
-        const params: Record<string, boolean> = {};
-        const timeout = connection.transportType === TransportType.RELAY ? 30000 : 8000;
-        const status = await connection.call('status.get', params, timeout) as RuntimeStatus;
-        if (!status || typeof status.runtimeId !== 'string' || status.runtimeId.length === 0) {
-          throw new RpcError('protocol', 'Invalid desktop status response');
-        }
-        verified = status;
-      });
-      const status = verified as RuntimeStatus;
-      let token = offer.deviceToken;
-      const originalDeviceId = status.pairedDeviceId ?? offer.pairedDeviceId;
-      let pairedDeviceId = originalDeviceId;
-      if (status.capabilities?.includes('pairing.ticket-exchange.v1')) {
-        const candidate = toHex(this.random.bytes(24));
-        try {
-          const params: ExchangeParams = { deviceToken: candidate };
-          const receipt = await session.call('pairing.exchangeTicket', params) as ExchangeReceipt;
-          if (typeof receipt?.deviceId === 'string' && receipt.deviceId.length > 0) {
-            token = candidate;
-            pairedDeviceId = receipt.deviceId;
-          }
-        } catch {
-          // The desktop keeps the pairing credential until the new ticket authenticates.
-        }
-      }
-      if (session.state === ConnectionState.Connected) {
-        try {
-          await session.announceCapabilities();
-        } catch (error) {
-          if (session.state === ConnectionState.Connected) {
-            throw error as Error;
-          }
-        }
-      }
-      this.checkOperation(operation);
+      const savedToken = resumed ? await this.credentials.get(attempt.slot) : undefined;
+      let token = savedToken ?? attempt.ticket ?? offer.deviceToken;
+      const target: SessionTarget = {
+        endpoint: offer.endpoint, publicKeyB64: offer.publicKeyB64, deviceToken: token,
+        preference, relay, invite: hasRelayRecord ? undefined : invite
+      };
       try {
-        await this.credentials.put(slot, token);
-      } catch {
-        if (token === offer.deviceToken) {
-          throw new LocalStorageError('Could not save the pairing credential');
+        verified = await this.verifyPairing(target, operation, listener, !resumed, offer.hostDescriptor);
+      } catch (error) {
+        if (savedToken || !attempt.ticket || !(error instanceof HandshakeError) || error.kind !== 'auth') {
+          throw error as Error;
         }
+        // Only an encrypted refusal establishes that the staged replacement cannot authenticate.
         token = offer.deviceToken;
-        pairedDeviceId = originalDeviceId;
+        target.deviceToken = token;
+        verified = await this.verifyPairing(target, operation, listener, false, offer.hostDescriptor);
+      }
+      this.checkOperation(operation);
+      const session = verified.session;
+      const status = verified.status;
+      if (invite && invite.expiresAt <= Date.now() && !canRecoverRelay) {
+        throw new RelayError('invite_expired');
+      }
+      if (!resumed) {
+        await savePairingAttempt(this.credentials, run.id, attempt);
+      }
+      if (invite && !hasRelayRecord) {
+        await this.saveInitialRelay(attempt.slot, invite);
+      }
+      this.checkOperation(operation);
+      let pairedDeviceId = status.pairedDeviceId;
+      if (token === offer.deviceToken) {
+        pairedDeviceId = pairedDeviceId ?? offer.pairedDeviceId;
+      } else {
+        if (pairedDeviceId && attempt.deviceId && pairedDeviceId !== attempt.deviceId) {
+          throw new RpcError('protocol', 'Desktop device ID does not match the ticket receipt');
+        }
+        pairedDeviceId = pairedDeviceId ?? attempt.deviceId;
+      }
+      if (!attempt.ticket && !savedToken && status.capabilities?.includes('pairing.ticket-exchange.v1')) {
+        attempt.ticket = toHex(this.random.bytes(24));
+        await savePairingAttempt(this.credentials, run.id, attempt);
+        this.checkOperation(operation);
+        const deviceId = await this.exchangePairingTicket(session, attempt.ticket);
+        if (deviceId) {
+          token = attempt.ticket;
+          pairedDeviceId = deviceId;
+          attempt.deviceId = deviceId;
+          await savePairingAttempt(this.credentials, run.id, attempt);
+        }
+      }
+      this.checkOperation(operation);
+      await session.announceCapabilities();
+      if (relay) {
+        this.checkOperation(operation);
+        await session.installRelay();
+      }
+      this.checkOperation(operation);
+      if (!savedToken) {
         try {
-          await this.credentials.put(slot, token);
+          await this.credentials.put(attempt.slot, token);
         } catch {
           throw new LocalStorageError('Could not save the pairing credential');
         }
       }
-      stored = true;
-      this.checkOperation(operation);
-      if (invite) {
-        try {
-          await this.credentials.putRelay(slot, initialRelayRecord(invite.token, invite.expiresAt));
-        } catch {
-          throw new LocalStorageError('Could not save the Relay pairing record');
-        }
-      }
-      this.checkOperation(operation);
-      if (this.connections.has(hostId)) {
-        this.release(hostId);
-        this.publish();
-      }
-      await this.retiring.get(hostId);
       this.checkOperation(operation);
       const host: HostProfile = {
         hostId,
@@ -393,32 +506,24 @@ export class OrcaClientService {
         endpoint: offer.endpoint, publicKeyB64: offer.publicKeyB64,
         e2eeVersion: session.e2eeVersion, pairedDeviceId,
         hostDescriptor: status.hostDescriptor ?? offer.hostDescriptor,
-        relay: relay?.endpoint,
-        transportPreference: route ? preference : undefined
+        relay: relay?.endpoint, transportPreference: route ? preference : undefined
       };
       const retired = previous ? [previous.credentialSlot, ...(previous.retiredCredentialSlots ?? [])] : [];
+      const saved: StoredHost = { profile: host, credentialSlot: attempt.slot,
+        retiredCredentialSlots: retired, pairingAttemptId: run.id };
+      run.publishing = true;
       try {
-        await this.hosts.put({ profile: host, credentialSlot: slot, retiredCredentialSlots: retired });
+        await this.hosts.put(saved);
       } catch {
         throw new LocalStorageError('Could not save the paired host');
       }
-      committed = true;
+      this.release(hostId);
       session.adoptDiagnostics(this.diagnosticsFor(hostId));
       this.publish();
-      this.checkOperation(operation);
-      if (relay && session.state === ConnectionState.Connected) {
-        await session.installRelay();
-      }
-      const saved = this.findHost(hostId);
+      await this.retiring.get(hostId);
+      await this.closePairingRecord(run.id, attempt, 'paired').catch(() => {});
       if (retired.length > 0) {
-        try {
-          for (const oldSlot of retired) {
-            await this.removeCredentials(oldSlot);
-          }
-          await this.hosts.put({ profile: saved.profile, credentialSlot: slot });
-        } catch {
-          // The catalog retains all retired slots for a later cleanup attempt.
-        }
+        await this.retirePairingCredentials(saved, retired).catch(() => {});
       }
       this.checkOperation(operation);
       if (this.selection === selection) {
@@ -428,27 +533,149 @@ export class OrcaClientService {
       const entry: HostConnection = { state: session.state };
       this.connections.set(hostId, entry);
       this.attach(hostId, entry, session);
-      return saved.profile;
+      return host;
     } catch (error) {
-      if (committed && !operation.canceled) {
-        const failed: HostConnection = { state: ConnectionState.Failed, lastError: error as Error };
-        this.connections.set(hostId, failed);
-        this.publish();
+      if (!operation.canceled && (error instanceof HandshakeError && error.kind === 'auth' ||
+        error instanceof RelayError && error.kind === 'invite_expired' && (verified || !canRecoverRelay))) {
+        const staged = await readPairingAttempt(this.credentials, run.id);
+        if (staged) {
+          await this.discardPairing(run.id, staged);
+        }
+      } else if (!operation.canceled && error instanceof RelayError && error.kind === 'invite_expired') {
+        throw new RelayError('confirmation');
       }
       throw error as Error;
     } finally {
-      stop?.();
+      const session = operation.incoming;
       if (this.connections.get(hostId)?.session !== session) {
-        session.disconnect();
+        session?.disconnect();
+        await session?.settled();
       }
-      if (stored && !committed) {
-        await this.credentials.remove(slot).catch(() => {});
-        if (invite) {
-          await this.credentials.removeRelay(slot).catch(() => {});
-        }
-      }
-      this.pairingKeys.delete(offer.publicKeyB64);
       this.operations.delete(hostId);
+    }
+  }
+
+  private async saveInitialRelay(slot: string, invite: RelayDialCredential): Promise<void> {
+    try {
+      await this.credentials.putRelay(slot, initialRelayRecord(invite.token, invite.expiresAt));
+    } catch {
+      throw new LocalStorageError('Could not save the Relay pairing record');
+    }
+  }
+
+  private async exchangePairingTicket(session: HostSession, ticket: string): Promise<string | undefined> {
+    let receipt: ExchangeReceipt;
+    const params: ExchangeParams = { deviceToken: ticket };
+    try {
+      receipt = await session.call('pairing.exchangeTicket', params) as ExchangeReceipt;
+    } catch (error) {
+      if (error instanceof RpcError && error.remote) {
+        return undefined;
+      }
+      throw error as Error;
+    }
+    if (typeof receipt?.deviceId !== 'string' || receipt.deviceId.length === 0 || receipt.deviceId.length > 128) {
+      throw new RpcError('protocol', 'Invalid desktop ticket receipt');
+    }
+    return receipt.deviceId;
+  }
+
+  private async closePairingRecord(id: string, attempt: PairingAttempt, state: 'paired' | 'canceled'): Promise<void> {
+    await savePairingAttempt(this.credentials, id, { v: 1, state, hostId: attempt.hostId, slot: attempt.slot });
+  }
+
+  private async discardPairing(id: string, attempt: PairingAttempt): Promise<void> {
+    if (attempt.state === 'paired' || this.hosts.list().some(host => host.credentialSlot === attempt.slot)) {
+      return;
+    }
+    if (attempt.state !== 'canceled') {
+      await this.closePairingRecord(id, attempt, 'canceled');
+    }
+    try {
+      await this.removeCredentials(attempt.slot);
+    } catch {
+      throw new LocalStorageError('Could not clear the pairing attempt');
+    }
+  }
+
+  private async retirePairingCredentials(saved: StoredHost, retired: string[]): Promise<void> {
+    for (const slot of retired) {
+      await this.removeCredentials(slot);
+    }
+    await this.hosts.put({ profile: saved.profile, credentialSlot: saved.credentialSlot,
+      pairingAttemptId: saved.pairingAttemptId });
+  }
+
+  private async verifyPairing(target: SessionTarget, operation: HostOperation, listener: ConnectionListener | undefined,
+    fresh: boolean, descriptor?: HostDescriptor): Promise<VerifiedPairing> {
+    this.checkOperation(operation);
+    operation.incoming?.disconnect();
+    if (!fresh || this.pairingPolicy !== PairingPathPolicy.FirstVerified ||
+      !target.relay || target.preference !== 'auto') {
+      const session = new HostSession(target, this.makeTransport, this.hosts, this.random);
+      operation.incoming = session;
+      return await this.readPairingStatus(session, listener, descriptor);
+    }
+
+    // Paths authenticate the offer and read status only. A replacement ticket can activate on login,
+    // so recovery always uses the regular single-path selection.
+    const latch = new PairingProbeLatch(this.hosts);
+    const lan = new HostSession(target, this.makeTransport, latch, this.random, undefined, 'lan');
+    const relay = new HostSession(target, this.makeTransport, latch, this.random, undefined, 'relay');
+    operation.stopProbes = () => {
+      lan.disconnect();
+      relay.disconnect();
+    };
+    let winner: VerifiedPairing | undefined;
+    let relayFailure: Error | undefined;
+    try {
+      winner = await Promise.any([
+        this.readPairingStatus(lan, listener, descriptor),
+        this.readPairingStatus(relay, listener, descriptor).catch((error: Error) => {
+          relayFailure = error;
+          throw error;
+        })
+      ]);
+    } catch {
+      throw relayFailure ?? new RpcError('connect', 'Could not verify either pairing path');
+    } finally {
+      if (winner?.session !== lan) lan.disconnect();
+      if (winner?.session !== relay) relay.disconnect();
+      operation.stopProbes = undefined;
+    }
+    operation.incoming = winner.session;
+    this.checkOperation(operation);
+    if (winner.session.e2eeVersion === 2) {
+      try {
+        await this.hosts.latchV2(target.publicKeyB64);
+      } catch {
+        throw new HandshakeError('storage', 'Could not save the encryption version');
+      }
+    }
+    latch.accepted = true;
+    return winner;
+  }
+
+  private async readPairingStatus(session: HostSession, listener?: ConnectionListener,
+    descriptor?: HostDescriptor): Promise<VerifiedPairing> {
+    const stop = listener ? session.observe(listener) : undefined;
+    let verified: RuntimeStatus | undefined;
+    try {
+      await session.start(false, async (connection: RpcConnection) => {
+        const params: Record<string, boolean> = {};
+        const timeout = connection.transportType === TransportType.RELAY ? 30000 : 8000;
+        const status = await connection.call('status.get', params, timeout) as RuntimeStatus;
+        if (!status || typeof status.runtimeId !== 'string' || status.runtimeId.length === 0) {
+          throw new RpcError('protocol', 'Invalid desktop status response');
+        }
+        if (descriptor && status.hostDescriptor && descriptor.installationId !== status.hostDescriptor.installationId) {
+          throw new RpcError('protocol', 'Desktop installation does not match the pairing offer');
+        }
+        verified = status;
+      });
+      return { session, status: verified as RuntimeStatus };
+    } finally {
+      stop?.();
     }
   }
 
@@ -490,6 +717,12 @@ export class OrcaClientService {
       this.dropConnection(hostId);
       // Keep the catalog entry as a retry handle if secure storage fails partway through.
       await this.retiring.get(hostId);
+      if (stored.pairingAttemptId) {
+        const attempt = await readPairingAttempt(this.credentials, stored.pairingAttemptId);
+        if (attempt?.state === 'pending') {
+          await this.closePairingRecord(stored.pairingAttemptId, attempt, 'paired');
+        }
+      }
       await this.removeCredentials(stored.credentialSlot);
       for (const slot of stored.retiredCredentialSlots ?? []) {
         await this.removeCredentials(slot);
@@ -529,6 +762,7 @@ export class OrcaClientService {
     this.selection++;
     this.selectedId = undefined;
     this.operations.forEach((_operation, hostId) => this.cancelOperation(hostId));
+    this.pairingRuns.forEach(run => this.stopOperation(run.operation));
     this.connections.forEach((_entry, hostId) => this.release(hostId));
     this.publish();
   }
@@ -539,11 +773,10 @@ export class OrcaClientService {
     }
   }
 
-  private begin(hostId: string): HostOperation {
+  private begin(hostId: string, operation: HostOperation = { canceled: false }): HostOperation {
     if (this.operations.has(hostId)) {
       throw new Error('A host operation is in progress');
     }
-    const operation: HostOperation = { canceled: false };
     this.operations.set(hostId, operation);
     return operation;
   }
@@ -551,9 +784,14 @@ export class OrcaClientService {
   private cancelOperation(hostId: string): void {
     const operation = this.operations.get(hostId);
     if (operation) {
-      operation.canceled = true;
-      operation.incoming?.disconnect();
+      this.stopOperation(operation);
     }
+  }
+
+  private stopOperation(operation: HostOperation): void {
+    operation.canceled = true;
+    operation.stopProbes?.();
+    operation.incoming?.disconnect();
   }
 
   private checkOperation(operation: HostOperation): void {
@@ -643,7 +881,7 @@ export class OrcaClientService {
     }
     return new RelaySession(route, this.credentials, slot, this.random, async (next: RelayRoute) => {
       const stored = this.hosts.list().find(host => host.profile.hostId === hostId && host.credentialSlot === slot);
-      if (stored) {
+      if (stored && !this.pairingRuns.get(stored.profile.publicKeyB64)?.publishing) {
         const updated = withTransport(stored, stored.profile.transportPreference, next);
         try {
           await this.hosts.put(updated);
