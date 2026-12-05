@@ -6,6 +6,7 @@ import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, ConnectionBadge, actionFocus } from './Chrome';
 import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
 import { ActiveConversationRow } from './AgentFeedSection';
+import { BotAvatar } from './BotAvatar';
 
 @Component
 export struct HostRow {
@@ -103,12 +104,13 @@ export struct HostRow {
 @Component
 struct BotSummaryRow {
   @Require @Prop row: HomeBotRow;
+  service?: OrcaClientService;
   onOpen: (row: HomeBotRow) => void = () => {};
 
   build() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.message')).fontSize(17).fontColor([$r('app.color.orca_muted')])
+        BotAvatar({ bot: this.row.bot, hostId: this.row.hostId, service: this.service })
         Column({ space: 3 }) {
           Text(this.row.bot.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -221,7 +223,7 @@ export struct HomePage {
               this.sectionHeading('Bots', '查看全部 Bots', this.onAllBots)
               Column() {
                 ForEach(this.bots.map(row => row.key), (key: string) => {
-                  BotSummaryRow({ row: this.bots.find(row => row.key === key)!, onOpen: this.onBotOpen })
+                  BotSummaryRow({ row: this.bots.find(row => row.key === key)!, service: this.service, onOpen: this.onBotOpen })
                 }, (key: string) => key)
               }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
             }

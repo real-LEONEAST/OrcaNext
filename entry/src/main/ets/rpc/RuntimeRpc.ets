@@ -153,6 +153,9 @@ class CatalogReads<T> {
 export interface DesktopBot {
   id: string;
   name: string;
+  avatar?: string | null;
+  avatarColor?: string | null;
+  avatarOutfit?: string | null;
   agent?: string;
   folderWorkspaceId?: string;
 }
@@ -509,6 +512,8 @@ interface TerminalStreamParams extends TerminalViewportParams {
 }
 interface TerminalOutputAck { streamToken: string; units: number }
 interface BotParams { botId: string }
+interface BotAvatarReply { png: string | null }
+const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(2 * 1024 * 1024 / 3) * 4;
 interface BotItemsParams extends BotParams { closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
 interface BotItemReadParams { item: string; newest: boolean; before?: string }
 interface BotItemSnoozeParams { items: BotItemSnoozeTarget[]; until: number | null }
@@ -530,6 +535,7 @@ export class RuntimeRpc {
   private readonly random: RandomSource;
   private readonly repoReads = new CatalogReads<RepoList>();
   private readonly repoImages = new Map<string, string>();
+  private readonly botAvatars = new Map<string, Promise<string | undefined>>();
   private readonly worktreeReads = new CatalogReads<WorktreeList>();
 
   constructor(session: HostSession, random: RandomSource) {
@@ -618,6 +624,33 @@ export class RuntimeRpc {
 
   async listBots(): Promise<DesktopBotList> {
     return await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
+  }
+
+  async readBotAvatar(botId: string, version: string): Promise<string | undefined> {
+    const key = JSON.stringify([this.session.connectionEpoch, botId, version]);
+    const cached = this.botAvatars.get(key);
+    if (cached) {
+      return cached;
+    }
+    const params: BotParams = { botId };
+    const request = this.session.call('bots.avatar.read', params, this.readTimeout, false).then(reply => {
+      const png = (reply as BotAvatarReply)?.png;
+      return typeof png === 'string' && png.startsWith('iVBORw0KGgo') && png.length <= MAX_BOT_AVATAR_BASE64_LENGTH ? png : undefined;
+    });
+    this.botAvatars.set(key, request);
+    // Only the home preview uses uploads; hold up to its three most recent images per host.
+    if (this.botAvatars.size > 3) {
+      this.botAvatars.delete(Array.from(this.botAvatars.keys())[0]);
+    }
+    let png: string | undefined;
+    try {
+      png = await request;
+      return png;
+    } finally {
+      if (png === undefined && this.botAvatars.get(key) === request) {
+        this.botAvatars.delete(key);
+      }
+    }
   }
 
   async listBotConversations(botId: string): Promise<BotConversationList> {
