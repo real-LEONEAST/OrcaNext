@@ -1,59 +1,79 @@
+import { common } from '@kit.AbilityKit';
 import { IconButton, IconListRow } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
-import { BotGroup, BotGroupsRpc, GroupMember, GroupMessage, GroupPost, GroupRemoteMember, GroupRemoteReply,
-  GroupReply, GroupThread } from '../rpc/BotGroupsRpc';
-import { DesktopBot } from '../rpc/RuntimeRpc';
+import { QuestionAnswer } from '../rpc/AgentControl';
+import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPost, GroupRemoteMember,
+  GroupRemoteReply, GroupReply, GroupThread } from '../rpc/BotGroupsRpc';
+import { ChatItem, DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../rpc/RuntimeRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState } from '../session/HostSession';
+import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
+import { ChatPromptCard } from './ChatPromptCard';
 import { Notice, PageTitle, actionFocus } from './Chrome';
+import { ChatDraftAttachment } from './models/AttachmentTransfer';
+import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
+import { GroupContact, groupAcceptsAttachments, groupContacts, groupPostRefused, groupPostText, groupRemoteReplyText,
+  groupTranscriptText, MAX_GROUP_DRAFT_ATTACHMENTS, uploadGroupAttachments } from './models/BotGroupRoom';
 import { friendlyError } from './models/Presentation';
+
+interface GroupDraft {
+  text: string;
+  attachments: ChatDraftAttachment[];
+  contact?: GroupContact;
+  post?: GroupPost;
+}
 
 @Component
 export struct BotGroupsPage {
   @Require service?: OrcaClientService = undefined;
-  @Prop hostId: string = '';
+  @Prop @Watch('hostChanged') hostId: string = '';
   onBack: () => void = () => {};
   @State private online: boolean = false;
   @State private loading: boolean = false;
   @State private busy: boolean = false;
   @State private problem: string = '';
   @State private editProblem: string = '';
+  @State private hostName: string = '';
+  @State private capabilities: string[] = [];
   @State private groups: BotGroup[] = [];
   @State private bots: DesktopBot[] = [];
+  @State private botsReady: boolean = false;
   @State private group?: BotGroup = undefined;
+  @State private roomReady: boolean = false;
   @State private messages: GroupMessage[] = [];
   @State private hasEarlier: boolean = false;
   @State private thread: string = '';
   @State private draft: string = '';
-  @State private edit: boolean = false;
+  @State private attachments: ChatDraftAttachment[] = [];
+  @State private contact?: GroupContact = undefined;
+  @State private held?: GroupPost = undefined;
+  @State private picking: boolean = false;
+  @State private sheetOpen: boolean = false;
+  @State private sheet: string = '';
   @State private editName: string = '';
   @State private members: string[] = [];
-  private readonly drafts = new Map<string, string>();
-  private readonly posts = new Map<string, GroupPost>();
+  @State private prompts: GroupPrompt[] = [];
+  @State private promptKey: string = '';
+  @State private imageTitle: string = '';
+  @State private imageSource: string = '';
+  @State private imageProblem: string = '';
+  private readonly drafts = new Map<string, GroupDraft>();
+  private promptFeed?: BotGroupPrompts;
   private editing?: BotGroup;
   private stopWatching?: () => void;
   private alive = false;
   private epoch = 0;
+  private connection = 0;
+  private roomGeneration = 0;
+  private preview = 0;
   private request = 0;
   private timer = -1;
 
   aboutToAppear(): void {
     this.alive = true;
-    this.stopWatching = this.service!.observeHosts(() => {
-      const snapshot = this.service!.getHostSnapshot(this.hostId);
-      this.online = snapshot?.state === ConnectionState.Connected;
-      if (!this.online) {
-        this.epoch = 0;
-        this.request++;
-        this.loading = false;
-      } else if (snapshot && snapshot.connectionEpoch !== this.epoch) {
-        this.epoch = snapshot.connectionEpoch;
-        this.load();
-        this.loadBots();
-      }
-    });
+    this.stopWatching = this.service!.observeHosts(() => this.syncHost());
     this.timer = setInterval(() => {
-      if (this.group && !this.edit && !this.busy) {
+      if (this.group && !(this.sheetOpen && this.sheet === 'edit') && !this.busy) {
         this.load(false, true);
       }
     }, 4500);
@@ -61,9 +81,51 @@ export struct BotGroupsPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.epoch = 0;
     this.request++;
     clearInterval(this.timer);
     this.stopWatching?.();
+    this.closePrompts();
+  }
+
+  private hostChanged(): void {
+    this.epoch = 0;
+    this.groups = [];
+    this.bots = [];
+    this.group = undefined;
+    this.messages = [];
+    this.thread = '';
+    this.hasEarlier = false;
+    this.problem = '';
+    this.editing = undefined;
+    this.sheetOpen = false;
+    this.clearDraft();
+    this.syncHost();
+  }
+
+  private syncHost(): void {
+    if (!this.alive) {
+      return;
+    }
+    const snapshot = this.service!.getHostSnapshot(this.hostId);
+    this.hostName = snapshot?.profile.name ?? '群聊所在电脑';
+    this.online = snapshot?.state === ConnectionState.Connected;
+    const epoch = this.online ? snapshot?.connectionEpoch ?? 0 : 0;
+    if (!this.online || epoch !== this.epoch) {
+      this.epoch = epoch;
+      this.connection++;
+      this.request++;
+      this.loading = false;
+      this.roomReady = false;
+      this.botsReady = false;
+      this.capabilities = [];
+      this.closePrompts();
+      if (this.online) {
+        this.load();
+        this.loadBots();
+        this.loadCapabilities();
+      }
+    }
   }
 
   private rpc(): BotGroupsRpc {
@@ -71,30 +133,89 @@ export struct BotGroupsPage {
   }
 
   private async loadBots(): Promise<void> {
-    const epoch = this.epoch;
+    const connection = this.connection;
     try {
       const reply = await this.service!.rpcFor(this.hostId).listBots();
-      if (this.alive && epoch === this.epoch) {
+      if (this.alive && connection === this.connection) {
         this.bots = reply.bots ?? [];
+        this.botsReady = true;
       }
     } catch (_) {
-      if (this.alive && epoch === this.epoch) {
+      if (this.alive && connection === this.connection) {
         this.editProblem = '无法读取 Bot 名单。';
       }
     }
   }
 
+  private async loadCapabilities(): Promise<void> {
+    const connection = this.connection;
+    try {
+      const status = await this.service!.rpcFor(this.hostId).status();
+      if (this.alive && connection === this.connection) {
+        const capabilities = status.capabilities ?? [];
+        if (capabilities.length !== this.capabilities.length ||
+          capabilities.some(capability => !this.capabilities.includes(capability))) {
+          this.closePrompts();
+          this.capabilities = capabilities;
+        }
+        this.syncPrompts();
+      }
+    } catch (_) {
+      // The host may still serve the original group methods.
+    }
+  }
+
+  private refresh(): void {
+    this.load();
+    this.loadBots();
+    this.loadCapabilities();
+  }
+
+  private syncPrompts(): void {
+    if (!this.roomReady || !this.online || !this.group || !this.capabilities.includes('agent-session.structured.v1')) {
+      return;
+    }
+    if (!this.promptFeed) {
+      this.promptFeed = new BotGroupPrompts(this.service!.rpcFor(this.hostId), this.capabilities, this.roomScope(), prompts => {
+        this.prompts = prompts;
+        if (!prompts.some(prompt => prompt.key === this.promptKey)) {
+          this.promptKey = prompts[0]?.key ?? '';
+        }
+      });
+    }
+    this.promptFeed.sync(this.group.members);
+  }
+
+  private closePrompts(): void {
+    this.promptFeed?.close();
+    this.promptFeed = undefined;
+  }
+
   private roomKey(): string {
-    return JSON.stringify([this.group?.id ?? '', this.thread]);
+    return JSON.stringify([this.hostId, this.group?.id ?? '', this.thread]);
+  }
+
+  private roomScope(): string {
+    return JSON.stringify([this.roomKey(), this.connection, this.roomGeneration]);
   }
 
   private pick(group?: BotGroup, thread: string = ''): void {
-    this.drafts.set(this.roomKey(), this.draft);
+    this.drafts.set(this.roomKey(), { text: this.draft, attachments: this.attachments, contact: this.contact,
+      post: this.held });
+    this.request++;
+    this.roomGeneration++;
+    this.roomReady = false;
+    this.closePrompts();
+    this.sheetOpen = false;
     this.group = group;
     this.thread = thread;
     this.messages = [];
     this.hasEarlier = false;
-    this.draft = this.drafts.get(this.roomKey()) ?? '';
+    const draft = this.drafts.get(this.roomKey());
+    this.draft = draft?.text ?? '';
+    this.attachments = draft?.attachments ?? [];
+    this.contact = draft?.contact;
+    this.held = draft?.post;
     this.loading = false;
     this.problem = '';
     this.load();
@@ -124,24 +245,28 @@ export struct BotGroupsPage {
           return;
         }
         this.group = page.group;
+        this.roomReady = true;
+        this.syncPrompts();
         const byId = new Map(this.messages.map((message: GroupMessage): [string, GroupMessage] => [message.id, message]));
         page.messages.forEach(message => byId.set(message.id, message));
         this.messages = Array.from(byId.values()).sort((left, right) => left.sequence - right.sequence);
         if (older || !before && byId.size <= page.messages.length) {
           this.hasEarlier = page.hasEarlier;
         }
-        const pending = this.posts.get(this.roomKey());
-        if (pending && byId.has(pending.messageId)) {
-          this.posts.delete(this.roomKey());
-          if (this.draft.trim() === pending.text) {
-            this.draft = '';
-          }
+        if (this.held && byId.has(this.held.messageId)) {
+          this.clearDraft();
           this.problem = '';
         }
       }
     } catch (error) {
-      if (this.alive && request === this.request && !quiet) {
-        this.problem = friendlyError(error as Error, '无法读取群聊。请检查电脑连接或更新 Orca。');
+      if (this.alive && request === this.request) {
+        if (group && !older) {
+          this.roomReady = false;
+          this.closePrompts();
+        }
+        if (!quiet) {
+          this.problem = friendlyError(error as Error, '无法读取群聊。请检查电脑连接或更新 Orca。');
+        }
       }
     } finally {
       if (this.alive && request === this.request) {
@@ -155,7 +280,7 @@ export struct BotGroupsPage {
     this.editName = group?.name ?? '';
     this.members = group?.members.map(member => member.botId) ?? [];
     this.editProblem = '';
-    this.edit = true;
+    this.showSheet('edit');
     this.loadBots();
   }
 
@@ -171,16 +296,16 @@ export struct BotGroupsPage {
     if (!this.online || this.busy || !this.editName.trim() || !this.members.length) {
       return;
     }
+    const scope = this.roomScope();
     this.busy = true;
     this.editProblem = '';
     try {
       const group = await this.rpc().save(this.editName.trim(), this.members, this.editing);
-      if (this.alive) {
-        this.edit = false;
+      if (this.alive && scope === this.roomScope()) {
         this.pick(group, this.editing ? this.thread : '');
       }
     } catch (error) {
-      if (this.alive) {
+      if (this.alive && scope === this.roomScope()) {
         this.editProblem = friendlyError(error as Error, '无法保存群聊。请关闭编辑后刷新群聊再试。');
       }
     } finally {
@@ -188,41 +313,120 @@ export struct BotGroupsPage {
     }
   }
 
+  private roomCurrent(): () => boolean {
+    const scope = this.roomScope();
+    return (): boolean => this.alive && this.online && this.roomReady && this.roomScope() === scope;
+  }
+
+  private composerReady(): boolean {
+    return this.online && this.roomReady && !this.busy && !this.picking && !this.held;
+  }
+
+  private canSend(): boolean {
+    return this.online && this.roomReady && !this.busy && !this.picking &&
+      (this.attachments.length === 0 || groupAcceptsAttachments(this.capabilities, this.group)) &&
+      (!!this.held || !!this.draft.trim() || this.attachments.length > 0);
+  }
+
+  private clearDraft(): void {
+    this.held = undefined;
+    this.draft = '';
+    this.contact = undefined;
+    this.attachments = [];
+  }
+
+  private async pickAttachments(images: boolean): Promise<void> {
+    if (!this.composerReady() || !groupAcceptsAttachments(this.capabilities, this.group) ||
+      this.attachments.length >= MAX_GROUP_DRAFT_ATTACHMENTS) {
+      return;
+    }
+    const current = this.roomCurrent();
+    this.picking = true;
+    this.sheetOpen = false;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const picked = await pickChatAttachments(context, images, MAX_GROUP_DRAFT_ATTACHMENTS - this.attachments.length);
+      if (current()) {
+        const added = picked.filter(item => !this.attachments.some(existing => existing.uri === item.uri));
+        this.attachments = [...this.attachments, ...added].slice(0, MAX_GROUP_DRAFT_ATTACHMENTS);
+      }
+    } catch (_) {
+      if (current()) {
+        this.problem = '无法选择附件，请重试。';
+      }
+    } finally {
+      this.picking = false;
+    }
+  }
+
   private async send(): Promise<void> {
     const group = this.group;
-    const text = this.draft.trim();
-    if (!group || !this.online || this.busy || !text) {
+    if (!group || !this.canSend()) {
       return;
     }
-    const room = this.roomKey();
-    const held = this.posts.get(room);
-    if (held && held.text !== text) {
-      this.problem = '上一条发送结果待核对。请刷新，或恢复原文后用原请求重试。';
-      return;
-    }
-    const post = held ?? this.rpc().preparePost(group, this.thread || undefined, text);
-    this.posts.set(room, post);
-    await this.perform('发送结果待核对。刷新群聊后可用原请求重试。', async () => {
+    const current = this.roomCurrent();
+    const hostId = this.hostId;
+    const thread = this.thread || undefined;
+    let fallback = '无法准备群消息。请检查附件后重试。';
+    await this.perform(() => fallback, async () => {
+      const rpc = this.service!.rpcFor(hostId);
+      if (!this.held) {
+        try {
+          if (this.contact) {
+            const roster = await rpc.listBots();
+            if (!current()) {
+              return;
+            }
+            this.bots = roster.bots ?? [];
+          }
+          const text = groupPostText(group, this.bots, this.draft, this.contact);
+          if (text.length > 100000) {
+            fallback = '群消息长度不能超过 10 万字符。';
+            throw new RpcError('invalid_argument', 'Group message is too long');
+          }
+          const paths = await uploadGroupAttachments(rpc, group, this.capabilities, this.attachments, current,
+            (target: RuntimeRpc, sessionId: string, item: ChatDraftAttachment,
+              active: () => boolean): Promise<UploadedChatAttachment> =>
+              uploadPickedChatAttachment(target, sessionId, item, active, () => {}));
+          if (!current()) {
+            return;
+          }
+          const post = rpc.groups.preparePost(group, thread, text, paths.images, paths.files);
+          if (post.text.length > 100000) {
+            fallback = '含附件引用的群消息不能超过 10 万字符。';
+            throw new RpcError('invalid_argument', 'Group message is too long');
+          }
+          this.held = post;
+        } catch (error) {
+          if (error instanceof RpcError && error.code === 'group_contact_changed') {
+            fallback = '所选成员已变化，请重新选择。';
+          } else if (error instanceof RpcError && error.code === 'group_images_too_large') {
+            fallback = '一条群消息的图片合计不能超过 64 MiB。';
+          }
+          throw error as Error;
+        }
+      }
+      fallback = '发送结果待核对。刷新群聊后可用原请求重试。';
       try {
-        await this.rpc().send(post);
+        await rpc.groups.send(this.held!);
       } catch (error) {
-        if (error instanceof RpcError &&
-          ['invalid_argument', 'not_found', 'permission_denied', 'invalid_request', 'conflict'].includes(error.code)) {
-          this.posts.delete(room);
+        if (groupPostRefused(error as Error)) {
+          this.held = undefined;
+          fallback = '电脑拒绝了这条消息。请检查成员、消息内容和附件后重试。';
         }
         throw error as Error;
       }
-      this.posts.delete(room);
-      if (this.alive && this.roomKey() === room && this.draft.trim() === text) {
-        this.draft = '';
+      if (current()) {
+        this.clearDraft();
       }
     });
   }
 
-  private async perform(fallback: string, action: () => Promise<void>): Promise<void> {
+  private async perform(fallback: string | (() => string), action: () => Promise<void>): Promise<void> {
     if (!this.online || this.busy) {
       return;
     }
+    const scope = this.roomScope();
     this.busy = true;
     this.request++;
     this.loading = false;
@@ -230,8 +434,8 @@ export struct BotGroupsPage {
     try {
       await action();
     } catch (error) {
-      if (this.alive) {
-        this.problem = friendlyError(error as Error, fallback);
+      if (this.alive && scope === this.roomScope()) {
+        this.problem = friendlyError(error as Error, typeof fallback === 'string' ? fallback : fallback());
       }
     } finally {
       this.busy = false;
@@ -241,12 +445,48 @@ export struct BotGroupsPage {
     }
   }
 
+  private showSheet(sheet: string): void {
+    this.sheet = sheet;
+    this.sheetOpen = true;
+  }
+
+  private async previewImage(image: GroupImage): Promise<void> {
+    if (!this.online || !this.roomReady || !this.capabilities.includes('agent-session.attachments.phone.v1')) {
+      return;
+    }
+    const current = this.roomCurrent();
+    const preview = ++this.preview;
+    this.imageTitle = image.name;
+    this.imageSource = '';
+    this.imageProblem = '';
+    this.showSheet('image');
+    try {
+      const source = await this.rpc().readImage(image);
+      if (current() && preview === this.preview && this.sheetOpen && this.sheet === 'image') {
+        this.imageSource = source;
+      }
+    } catch (_) {
+      if (preview === this.preview && this.sheetOpen && this.sheet === 'image') {
+        this.imageProblem = '无法预览图片，图片可能已过期或超出电脑的预览大小限制。';
+      }
+    }
+  }
+
+  private answer(prompt: GroupPrompt, option?: string, answers?: QuestionAnswer[]): void {
+    const feed = this.promptFeed;
+    if (this.roomReady && feed) {
+      this.perform('电脑未确认答复。请检查这条请求的最新状态。',
+        async () => feed.respond(prompt, option, answers));
+    }
+  }
+
   private newThread(): void {
     const groupId = this.group?.id ?? '';
     if (groupId) {
+      const scope = this.roomScope();
       this.perform('无法新建话题。', async () => {
         const created = await this.rpc().newThread(groupId);
-        if (this.alive) {
+        if (this.alive && scope === this.roomScope()) {
           this.pick(created.group, created.threadId);
         }
       });
@@ -263,13 +503,17 @@ export struct BotGroupsPage {
   private remove(): void {
     const group = this.group;
     if (group && this.online && !this.busy) {
+      const scope = this.roomScope();
       this.getUIContext().showAlertDialog({
         title: '删除群聊？', message: group.name,
         primaryButton: { value: '取消', action: () => {} },
         secondaryButton: { value: '删除', fontColor: $r('app.color.orca_danger'), action: () => {
+          if (scope !== this.roomScope()) {
+            return;
+          }
           this.perform('无法删除这个群聊。', async () => {
             await this.rpc().remove(group.id);
-            if (this.alive) {
+            if (this.alive && scope === this.roomScope()) {
               this.pick();
             }
           });
@@ -280,6 +524,10 @@ export struct BotGroupsPage {
 
   private botName(id: string): string {
     return this.bots.find(bot => bot.id === id)?.name ?? id;
+  }
+
+  private contacts(): GroupContact[] {
+    return this.group ? groupContacts(this.group, this.bots) : [];
   }
 
   private back(): void {
@@ -313,9 +561,117 @@ export struct BotGroupsPage {
               .accessibilityText(bot.name + (this.members.includes(bot.id) ? '，已选中' : '，未选中'))
               .enabled(!this.busy).onClick(() => this.changeMember(bot.id)).focusBox(actionFocus())
           }, (bot: DesktopBot) => bot.id)
+          if (this.editing) {
+            ForEach(this.editing.remoteMembers ?? [], (member: GroupRemoteMember) => {
+              Text(member.name + ' · ' + (member.computer || '其他电脑')).fontSize(15).width('100%')
+                .padding(8).fontColor($r('app.color.orca_ink'))
+            }, (member: GroupRemoteMember) => JSON.stringify([member.environmentId, member.botId]))
+          }
+          Text('请在 ' + this.hostName + ' 的桌面 Orca 增删跨电脑成员。').fontSize(13).width('100%')
+            .fontColor($r('app.color.orca_muted')).padding(8)
         }.width('100%')
       }.layoutWeight(1).width('100%').align(Alignment.Top)
     }.width('100%').height('100%').padding(16).alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  contactSheet() {
+    Scroll() {
+      Column({ space: 6 }) {
+        if (this.contact) {
+          Button('清除所选提及').width('100%').onClick(() => {
+            this.contact = undefined;
+            this.sheetOpen = false;
+          }).enabled(this.composerReady()).focusBox(actionFocus())
+        }
+        ForEach(this.contacts(), (contact: GroupContact) => {
+          Button(contact.name + ' · ' + (contact.computer || this.hostName), { type: ButtonType.Normal })
+            .width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+            .enabled(this.composerReady() && this.botsReady && contact.mentionable).onClick(() => {
+              this.contact = contact;
+              this.sheetOpen = false;
+            })
+        }, (contact: GroupContact) => contact.key + ':' + contact.name)
+      }.width('100%').padding(16)
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  @Builder
+  promptSheet() {
+    Scroll() {
+      Column({ space: 10 }) {
+        if (!this.prompts.length) {
+          Notice({ title: '当前话题没有待处理请求' })
+        }
+        ForEach(this.prompts, (prompt: GroupPrompt) => {
+          Button(this.botName(prompt.botId) + (prompt.item.body.kind === 'approval' ? ' · 权限审批' : ' · 等待回答'),
+            { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+            .backgroundColor(prompt.key === this.promptKey ?
+              $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
+            .fontColor($r('app.color.orca_ink')).enabled(!this.busy).onClick(() => this.promptKey = prompt.key)
+        }, (prompt: GroupPrompt) => prompt.key)
+        ForEach(this.prompts.filter(prompt => prompt.key === this.promptKey), (prompt: GroupPrompt) => {
+          ChatPromptCard({ item: prompt.item, canRespond: this.online && this.roomReady && !this.busy,
+            onDecision: (_item: ChatItem, option: string) => this.answer(prompt, option),
+            onAnswer: (_item: ChatItem, answers: QuestionAnswer[]) => this.answer(prompt, undefined, answers) })
+        }, (prompt: GroupPrompt) => prompt.key)
+        if (this.problem) {
+          Notice({ title: this.problem })
+        }
+      }.width('100%').padding(16)
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  @Builder
+  imageSheet() {
+    Column() {
+      if (this.imageProblem) {
+        Notice({ title: this.imageProblem })
+      } else if (this.imageSource) {
+        Image(this.imageSource).width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
+          .accessibilityText(this.imageTitle).onError(() => {
+            this.imageProblem = '无法显示这张图片。';
+          })
+      } else {
+        Notice({ title: '正在读取图片' })
+      }
+    }.width('100%').height('100%').padding(16)
+  }
+
+  @Builder
+  attachmentSheet() {
+    Column({ space: 8 }) {
+      Button('选择图片').width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+        .enabled(this.composerReady()).onClick(() => this.pickAttachments(true))
+      Button('选择文件').width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+        .enabled(this.composerReady()).onClick(() => this.pickAttachments(false))
+    }.width('100%').padding(16)
+  }
+
+  private sheetTitle(): string {
+    switch (this.sheet) {
+      case 'edit': return '群聊设置';
+      case 'contacts': return '提及成员';
+      case 'prompts': return '待处理请求';
+      case 'image': return this.imageTitle;
+      case 'attachments': return '添加附件';
+      default: return '';
+    }
+  }
+
+  @Builder
+  sheetContent() {
+    if (this.sheet === 'edit') {
+      this.editSheet()
+    } else if (this.sheet === 'contacts') {
+      this.contactSheet()
+    } else if (this.sheet === 'prompts') {
+      this.promptSheet()
+    } else if (this.sheet === 'image') {
+      this.imageSheet()
+    } else if (this.sheet === 'attachments') {
+      this.attachmentSheet()
+    }
   }
 
   @Builder
@@ -324,8 +680,14 @@ export struct BotGroupsPage {
       Text(message.author.name || '我').fontWeight(FontWeight.Medium).fontSize(13)
         .fontColor($r('app.color.orca_muted'))
       if (message.text) {
-        Text(message.text).fontSize(15).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+        Text(groupTranscriptText(message.text)).fontSize(15).fontColor($r('app.color.orca_ink'))
+          .copyOption(CopyOptions.LocalDevice)
       }
+      ForEach(message.images ?? [], (image: GroupImage) => {
+        Button(image.name, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 })
+          .accessibilityText('预览图片 ' + image.name).focusBox(actionFocus()).onClick(() => this.previewImage(image))
+          .enabled(this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'))
+      }, (image: GroupImage, index: number) => image.path + ':' + index.toString())
       ForEach(message.turns ?? [], (reply: GroupReply) => {
         if (reply.reply || reply.error || reply.revoked) {
           Text(reply.botName + '  ' + (reply.reply || reply.error || '已停止')).fontSize(14)
@@ -333,7 +695,7 @@ export struct BotGroupsPage {
         }
       })
       ForEach(message.remoteAsks ?? [], (reply: GroupRemoteReply) => {
-        Text(reply.name + '  ' + (reply.reply?.text || (reply.state === 'failed' ? '发送失败' : '等待回复')))
+        Text(reply.name + ' · ' + (reply.computer || '其他电脑') + '  ' + groupRemoteReplyText(reply))
           .fontSize(14).fontColor($r('app.color.orca_ink'))
       })
     }.alignItems(HorizontalAlign.Start).width('100%').padding(12).borderRadius(9)
@@ -350,26 +712,56 @@ export struct BotGroupsPage {
         }, (topic: GroupThread) => topic.id + ':' + (topic.title ?? ''))
       }.padding({ left: 10, right: 10 })
     }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
-    Text((this.group?.members ?? []).map((member: GroupMember) => this.botName(member.botId))
-      .concat((this.group?.remoteMembers ?? []).map((member: GroupRemoteMember) => member.name)).join(' · '))
-      .maxLines(2).fontSize(13).fontColor($r('app.color.orca_muted')).padding(10)
+    Row({ space: 6 }) {
+      Text(this.contacts().map(contact => contact.name + (contact.computer ? ' (' + contact.computer + ')' : ''))
+        .join(' · ')).maxLines(2).fontSize(13).layoutWeight(1).fontColor($r('app.color.orca_muted'))
+      Button(this.contact ? '@' + this.contact.name : '提及成员', { type: ButtonType.Normal })
+        .constraintSize({ maxWidth: 160, minHeight: 40 }).enabled(this.composerReady() && this.botsReady)
+        .focusBox(actionFocus()).onClick(() => this.showSheet('contacts'))
+    }.width('100%').padding({ left: 10, right: 10 })
     Scroll() {
       Column({ space: 8 }) {
         if (this.hasEarlier) {
-          Button('更早消息').enabled(!this.loading && this.online).onClick(() => this.load(true))
+          Button('更早消息').enabled(!this.loading && this.online && !this.busy).onClick(() => this.load(true))
         }
         ForEach(this.messages, (message: GroupMessage) => {
           this.messageRow(message)
         }, (message: GroupMessage) => message.id + ':' + JSON.stringify(message.turns) + ':' +
-          JSON.stringify(message.remoteAsks))
+          JSON.stringify(message.remoteAsks) + ':' + JSON.stringify(message.images))
       }.width('100%').padding(10)
     }.width('100%').layoutWeight(1).align(Alignment.Top)
+    if (this.prompts.length) {
+      Button('待处理请求（' + this.prompts.length.toString() + '）', { type: ButtonType.Normal })
+        .height(44).enabled(this.online && this.roomReady && !this.busy).focusBox(actionFocus())
+        .onClick(() => this.showSheet('prompts'))
+    }
+    if (this.attachments.length) {
+      Scroll() {
+        Row({ space: 5 }) {
+          ForEach(this.attachments, (item: ChatDraftAttachment) => {
+            Button(item.name + ' ×', { type: ButtonType.Normal }).height(40).constraintSize({ maxWidth: 200 })
+              .accessibilityText('移除附件 ' + item.name).enabled(!this.busy && !this.held && !this.picking)
+              .onClick(() => this.attachments = this.attachments.filter(row => row.uri !== item.uri))
+              .focusBox(actionFocus())
+          }, (image: ChatDraftAttachment) => image.uri)
+        }.padding({ left: 10, right: 10 })
+      }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+      if (this.group?.remoteMembers?.length) {
+        Text('附件留在群聊所在电脑。跨电脑成员收到文字和图片数量。').fontSize(12).width('100%')
+          .fontColor($r('app.color.orca_muted')).padding({ left: 10, right: 10 })
+      }
+    }
     Row({ space: 6 }) {
+      if (groupAcceptsAttachments(this.capabilities, this.group)) {
+        IconButton({ glyph: $r('app.media.ui_plus'), label: '添加附件',
+          available: this.composerReady() && this.attachments.length < MAX_GROUP_DRAFT_ATTACHMENTS,
+          action: () => this.showSheet('attachments') })
+      }
       TextArea({ text: this.draft, placeholder: '输入群消息' }).maxLength(100000)
-        .constraintSize({ minHeight: 46, maxHeight: 100 }).layoutWeight(1).enabled(!this.busy)
+        .constraintSize({ minHeight: 46, maxHeight: 100 }).layoutWeight(1).enabled(this.composerReady())
         .onChange(text => this.draft = text)
-      IconButton({ glyph: $r('app.media.ui_arrow_up'), label: '发送', solid: true,
-        available: this.online && !this.busy && !!this.draft.trim(), action: () => this.send() })
+      IconButton({ glyph: $r('app.media.ui_arrow_up'), label: this.held ? '重试发送' : '发送', solid: true,
+        available: this.canSend(), action: () => this.send() })
     }.width('100%').padding(10)
   }
 
@@ -379,7 +771,7 @@ export struct BotGroupsPage {
       Row({ space: 4 }) {
         Blank()
         IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新', available: this.online && !this.busy,
-          action: () => this.load() })
+          action: () => this.refresh() })
         if (this.group) {
           IconButton({ glyph: $r('app.media.ui_users_round'), label: '成员', available: this.online && !this.busy,
             action: () => this.beginEdit(this.group) })
@@ -413,7 +805,10 @@ export struct BotGroupsPage {
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
-      .bindSheet($$this.edit, this.editSheet(), { title: { title: '群聊设置' }, height: SheetSize.MEDIUM,
-        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
+      .bindSheet($$this.sheetOpen, this.sheetContent(), { title: { title: this.sheetTitle() },
+        height: this.sheet === 'attachments' ? 190 :
+          this.sheet === 'edit' || this.sheet === 'contacts' ? SheetSize.MEDIUM : SheetSize.LARGE,
+        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } },
+        onDisappear: () => { this.imageSource = ''; this.preview++; } })
   }
 }

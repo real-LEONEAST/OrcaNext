@@ -1,0 +1,143 @@
+import {
+  BotGroup, GROUP_ATTACHMENTS, GROUP_MAX_IMAGES, GROUP_MAX_IMAGE_BYTES, GroupRemoteReply, isGroupStorePath
+} from '../../rpc/BotGroupsRpc';
+import { RpcError } from '../../rpc/RpcConnection';
+import type { DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
+import { workspaceReference } from '../../rpc/WorkspaceRpc';
+import type { ChatDraftAttachment } from './AttachmentTransfer';
+
+export interface GroupContact {
+  key: string;
+  name: string;
+  computer?: string;
+  mentionable: boolean;
+}
+
+export interface GroupAttachmentPaths { images: string[]; files: string[] }
+export const MAX_GROUP_DRAFT_ATTACHMENTS = GROUP_MAX_IMAGES;
+
+export function groupContacts(group: BotGroup, bots: DesktopBot[]): GroupContact[] {
+  const contacts = group.members.map((member): GroupContact => {
+    const bot = bots.find(row => row.id === member.botId);
+    return { key: JSON.stringify(['local', member.botId, member.sessionId]), name: bot?.name ?? member.botId,
+      mentionable: !!bot?.name };
+  });
+  (group.remoteMembers ?? []).forEach(member => {
+    contacts.push({ key: JSON.stringify(['remote', member.environmentId, member.botId, member.chatSessionId]),
+      name: member.name, computer: member.computer || '其他电脑',
+      mentionable: !!member.environmentId && !!member.chatSessionId });
+  });
+  return contacts.map((contact): GroupContact => {
+    const name = contact.name.toLocaleLowerCase();
+    // Orca treats file-shaped and quoted mentions as prose, and refuses ambiguous members.
+    const addressable = contact.mentionable && name !== 'everyone' && !!name &&
+      !/^[\\/~]|^[a-z]:[\\/]|["`\u201c\u201d\r\n]/i.test(contact.name) &&
+      contacts.filter(other => other.name.toLocaleLowerCase() === name).length === 1;
+    return { key: contact.key, name: contact.name, computer: contact.computer, mentionable: addressable };
+  });
+}
+
+export function groupPostText(group: BotGroup, bots: DesktopBot[], draft: string, contact?: GroupContact): string {
+  const text = draft.trim();
+  if (!contact) {
+    return text;
+  }
+  const current = groupContacts(group, bots).find(row => row.key === contact.key && row.name === contact.name);
+  if (!current?.mentionable) {
+    throw new RpcError('group_contact_changed', 'The mentioned member changed');
+  }
+  return ('@' + current.name + '\n' + text).trimEnd();
+}
+
+export function groupTranscriptText(text: string): string {
+  return text.split('\n').map(line => {
+    if (!line.startsWith('@')) {
+      return line;
+    }
+    const quote = line.charAt(1);
+    const quoted = (quote === '"' || quote === "'") && line.endsWith(quote);
+    const path = quoted ? line.slice(2, -1) : line.slice(1);
+    if (isGroupStorePath(path) && workspaceReference(path) === line) {
+      return '附件 · ' + path.split(/[\\/]/).pop();
+    }
+    return line;
+  }).join('\n');
+}
+
+export function groupRemoteReplyText(ask: GroupRemoteReply): string {
+  if (ask.reply?.text) {
+    return ask.reply.text;
+  }
+  if (ask.reply?.kind === 'notice') {
+    return '对方未回复';
+  }
+  if (ask.state === 'failed') {
+    return '发送失败';
+  }
+  if (ask.stopped) {
+    return '群聊已停止等待';
+  }
+  if (ask.state === 'unknown') {
+    return '送达待确认';
+  }
+  return ask.state === 'sending' ? '正在发送' : '等待回复';
+}
+
+interface GroupFailureCode { code?: string }
+interface GroupFailureDetails { botFailure?: GroupFailureCode }
+
+export function groupPostRefused(error: Error): boolean {
+  if (!(error instanceof RpcError)) {
+    return false;
+  }
+  const failure = error.data as GroupFailureDetails | undefined;
+  return ['invalid_argument', 'not_found', 'permission_denied', 'invalid_request', 'conflict'].includes(error.code) ||
+    ['groupChangedBeforeSend', 'groupEmptyBeforeSend', 'groupMentionAmbiguous', 'groupMentionUnavailable',
+      'groupReplierNotMember', 'groupAttachmentsUnavailable', 'groupImagesTooMany', 'groupImagesTooLarge',
+      'groupImageNotStored', 'groupAttachFailed', 'attachmentUploading', 'attachmentExpired',
+      'attachmentTooLarge'].includes(failure?.botFailure?.code ?? '');
+}
+
+export function groupAcceptsAttachments(capabilities: string[], group?: BotGroup): boolean {
+  return capabilities.includes(GROUP_ATTACHMENTS) && capabilities.includes('agent-session.attachments.phone.v1') &&
+    !!group?.members[0]?.sessionId;
+}
+
+type UploadGroupAttachment = (rpc: RuntimeRpc, sessionId: string, item: ChatDraftAttachment,
+  current: () => boolean) => Promise<UploadedChatAttachment>;
+
+export async function uploadGroupAttachments(rpc: RuntimeRpc, group: BotGroup, capabilities: string[],
+  attachments: ChatDraftAttachment[], current: () => boolean, upload: UploadGroupAttachment): Promise<GroupAttachmentPaths> {
+  const paths: GroupAttachmentPaths = { images: [], files: [] };
+  if (!attachments.length) {
+    return paths;
+  }
+  if (!groupAcceptsAttachments(capabilities, group) || attachments.length > MAX_GROUP_DRAFT_ATTACHMENTS) {
+    throw new RpcError('group_attachments_unavailable', 'Group attachment uploads are unavailable');
+  }
+  // The room read scopes members to its current topic. A federated member has no upload session here.
+  const sessionId = group.members[0].sessionId;
+  let imageBytes = 0;
+  for (const item of attachments) {
+    if (!current()) {
+      throw new RpcError('disconnected', 'Group upload target changed');
+    }
+    const stored = await upload(rpc, sessionId, item, current);
+    if (!isGroupStorePath(stored.path) || !Number.isSafeInteger(stored.byteLength) || stored.byteLength < 0) {
+      throw new RpcError('protocol', 'Invalid group attachment receipt');
+    }
+    if (item.image) {
+      imageBytes += stored.byteLength;
+      if (imageBytes > GROUP_MAX_IMAGE_BYTES) {
+        throw new RpcError('group_images_too_large', 'Group image total exceeds the host limit');
+      }
+      paths.images.push(stored.path);
+    } else {
+      paths.files.push(stored.path);
+    }
+  }
+  if (!current()) {
+    throw new RpcError('disconnected', 'Group upload target changed');
+  }
+  return paths;
+}

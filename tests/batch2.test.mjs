@@ -71,6 +71,7 @@ test('queued chat, queue edits and slash commands use the host fingerprint and r
 
 test('binary terminal snapshots preserve VT output and ignore another stream', () => {
   const stream = new TerminalStreamDecoder(4);
+  const secondary = new TerminalStreamDecoder(7);
   const frame = (opcode, bytes = '', id = 4) => {
     const payload = Buffer.from(bytes, 'utf8');
     const frame = Buffer.alloc(16 + payload.length);
@@ -83,6 +84,8 @@ test('binary terminal snapshots preserve VT output and ignore another stream', (
   };
   assert.equal(stream.accept(frame(1, 'other terminal', 7)), undefined);
   assert.equal(stream.accept(frame(2, '{"cols":81,"rows":24}')), undefined);
+  assert.equal(secondary.accept(frame(3, 'primary snapshot')), undefined);
+  assert.equal(secondary.accept(frame(1, 'secondary output', 7)).chunk, 'secondary output');
   assert.equal(stream.accept(frame(3, '\x1b[31m颜色')), undefined);
   assert.equal(stream.accept(frame(3, '\x1b[0m\x1b[2;3H')), undefined);
   assert.deepEqual(stream.accept(frame(4)), { type: 'scrollback', streamId: 4, cols: 81, rows: 24,

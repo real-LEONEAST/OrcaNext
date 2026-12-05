@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
+
 export const url = { URL: { parseURL: (text) => new URL(text) } };
 export const util = {
+  generateRandomUUID: () => randomUUID(),
   // HarmonyOS encodeInto returns undefined for an empty input.
   TextEncoder: { create: () => ({ encodeInto: text => text === '' ? undefined : new TextEncoder().encode(text) }) },
   TextDecoder: { create: (encoding, options) => ({

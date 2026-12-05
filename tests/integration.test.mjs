@@ -15,6 +15,10 @@ import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.e
 import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { interruptedTurnToContinue, latestChatTurn, sessionTabForPane } from '../entry/src/main/ets/ui/models/ChatActions.ets';
 import { canAnswerQuestions, legacyQuestionAnswer, questionFields } from '../entry/src/main/ets/rpc/AgentControl.ets';
+import { BotGroupPrompts } from '../entry/src/main/ets/ui/models/BotGroupPrompts.ets';
+import {
+  groupAcceptsAttachments, groupContacts, groupPostText, groupTranscriptText, uploadGroupAttachments
+} from '../entry/src/main/ets/ui/models/BotGroupRoom.ets';
 import { LanWebSocketTransport } from '../entry/src/main/ets/transport/LanWebSocketTransport.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
@@ -79,6 +83,303 @@ function verifyFingerprint(params, method, fence) {
   assert.equal(envelope.expectedRuntimeFence, fence);
   assert.equal(envelope.payloadFingerprint, createHash('sha256').update(JSON.stringify(canonical)).digest('hex'));
 }
+
+test('group topics pin image transport and federated mentions to their owning host', async t => {
+  const capabilities = ['bots.groups.v1', 'bots.group-attachments.v1', 'agent-session.attachments.phone.v1'];
+  const local = [{ botId: 'same-id', sessionId: 'main-member' }];
+  const topic = { id: 'topic', members: [{ ...local[0], sessionId: 'topic-member' }] };
+  const remote = { botId: 'same-id', environmentId: 'peer-1', chatSessionId: 'home-1',
+    computer: 'Peer 1', name: '远程甲' };
+  const other = { ...remote, environmentId: 'peer-2', chatSessionId: 'home-2', computer: 'Peer 2', name: '远程乙' };
+  const group = { id: 'shared-id', name: 'Fixture group', revision: 2, members: local,
+    remoteMembers: [remote, other], threads: [topic] };
+  const bots = [{ id: 'same-id', name: '本机 Bot' }];
+  const images = [{ uri: 'fixture-photo-uri', name: 'fixture.png', image: true }];
+  const files = [{ uri: 'fixture-file-uri', name: 'fixture notes.txt', image: false }];
+  const imageId = '11111111-1111-4111-8111-111111111111';
+  const fileId = '22222222-2222-4222-8222-222222222222';
+  const imagePath = '/fixture-a/agent-session-attachments/' + imageId + '/fixture.png';
+  const filePath = '/fixture-a/agent-session-attachments/' + fileId + '/fixture notes.txt';
+  const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const photoBytes = Buffer.from(imageData, 'base64');
+  const fileBytes = Buffer.from('fixture notes');
+  const posts = [];
+  const deliveries = [];
+  const uploads = [];
+  let loseReceipt = true;
+  let wrongRead = false;
+  let wrongRoster = false;
+  const desktopA = await mock(t, {
+    runtimeId: 'fixture-group-a', capabilities,
+    handle({ method, params }, ok, fail, socket) {
+      switch (method) {
+        case 'bots.groups.list':
+          ok({ groups: [group] });
+          return true;
+        case 'bots.groups.update':
+          assert.deepEqual(params, { groupId: group.id, revision: 2, name: 'Edited', botIds: ['same-id'] });
+          ok({ group: { ...group, name: 'Edited' } });
+          return true;
+        case 'bots.groups.read':
+          assert.equal(params.groupId, group.id);
+          ok({
+            group: params.threadId && !wrongRoster ? { ...group, members: topic.members } : group,
+            messages: posts.filter(post => wrongRead || post.threadId === params.threadId), hasEarlier: false
+          });
+          return true;
+        case 'agentSessionAttachment.uploadStart':
+          assert.equal(params.sessionId, 'topic-member');
+          assert.ok([images[0].name, files[0].name].includes(params.name));
+          assert.equal(params.byteLength, params.name === images[0].name ? photoBytes.length : fileBytes.length);
+          ok({ uploadId: params.name === images[0].name ? imageId : fileId });
+          return true;
+        case 'agentSessionAttachment.uploadAppend':
+          assert.ok([imageId, fileId].includes(params.uploadId));
+          assert.equal(params.offset, 0);
+          const expected = params.uploadId === imageId ? photoBytes : fileBytes;
+          assert.deepEqual(Buffer.from(params.contentBase64, 'base64'), expected);
+          uploads.push(params);
+          ok({ receivedBytes: expected.length });
+          return true;
+        case 'agentSessionAttachment.uploadCommit':
+          assert.ok([imageId, fileId].includes(params.uploadId));
+          ok({ path: params.uploadId === imageId ? imagePath : filePath,
+            name: params.uploadId === imageId ? images[0].name : files[0].name,
+            byteLength: params.uploadId === imageId ? photoBytes.length : fileBytes.length });
+          return true;
+        case 'agentSessionAttachment.uploadAbort':
+          assert.equal(params.uploadId, imageId);
+          ok({ ok: true });
+          return true;
+        case 'agentSessionAttachment.read':
+          assert.deepEqual(params, { path: imagePath });
+          ok({ isImage: true, isBinary: true, mimeType: 'image/png', content: imageData });
+          return true;
+        case 'bots.groups.send': {
+          assert.equal(params.groupId, group.id);
+          const replay = posts.find(post => post.id === params.messageId);
+          if (replay) {
+            assert.deepEqual(params.images, [imagePath]);
+            assert.equal(params.text, '@远程乙\n请检查测试文字');
+            ok({ message: replay });
+            return true;
+          }
+          assert.equal(params.revision, 2);
+          const post = { id: params.messageId, groupId: group.id, threadId: params.threadId,
+            sequence: posts.length + 1, author: { kind: 'owner' }, text: params.text, turns: [] };
+          if (params.text.startsWith('@远程乙\n')) {
+            assert.equal(params.threadId, topic.id);
+            assert.deepEqual(params.images, [imagePath]);
+            const recipient = group.remoteMembers.find(row => row.name === params.text.split('\n')[0].slice(1));
+            deliveries.push({ environment: recipient.environmentId, chat: recipient.chatSessionId,
+              text: params.text, imageCount: params.images.length });
+            post.remoteAsks = [{ ...recipient, state: 'sent' }];
+          } else if (params.images) {
+            assert.equal(params.threadId, topic.id);
+            assert.equal(params.text, '');
+            assert.deepEqual(params.images, [imagePath]);
+          } else if (params.text.includes(filePath)) {
+            assert.equal(params.threadId, topic.id);
+            assert.equal(params.text, '@本机 Bot\n@"' + filePath + '"');
+          } else {
+            assert.equal(params.threadId, undefined);
+            assert.equal(params.text, '主话题文字');
+          }
+          if (params.images) post.images = [{ path: imagePath, bytes: photoBytes.length, name: 'fixture.png' }];
+          posts.push(post);
+          if (loseReceipt) {
+            loseReceipt = false;
+            socket.close(1012, 'fixture reconnect');
+          } else {
+            ok({ message: post });
+          }
+          return true;
+        }
+        default: return false;
+      }
+    }
+  });
+  const legacyGroup = { ...group, remoteMembers: undefined };
+  const desktopB = await mock(t, {
+    runtimeId: 'fixture-group-b', capabilities: ['bots.groups.v1'],
+    handle({ method, params }, ok) {
+      if (method === 'bots.groups.read') {
+        ok({ group: legacyGroup, messages: [], hasEarlier: false });
+        return true;
+      }
+      if (method === 'bots.groups.send') {
+        assert.equal(params.text, '旧主机文字');
+        assert.equal(Object.hasOwn(params, 'images'), false);
+        ok({ message: { id: params.messageId, groupId: group.id } });
+        return true;
+      }
+      return false;
+    }
+  });
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnectAll());
+  const hostA = await client.pair(desktopA.url);
+  const hostB = await client.pair(desktopB.url);
+  client.selectHost(hostB.hostId);
+  const rpc = client.rpcFor(hostA.hostId);
+  const available = (await rpc.status()).capabilities;
+  const main = (await rpc.groups.list())[0];
+  const room = (await rpc.groups.read(main.id, topic.id)).group;
+  assert.deepEqual((await rpc.groups.save('Edited', ['same-id'], main)).remoteMembers, [remote, other]);
+  const contacts = groupContacts(room, bots);
+  assert.equal(new Set(contacts.map(row => row.key)).size, 3);
+  const target = contacts.find(row => row.computer === 'Peer 2');
+  const body = groupPostText(room, bots, '请检查测试文字', target);
+  assert.equal(body, '@远程乙\n请检查测试文字');
+  const replaced = { ...room, remoteMembers: [remote, { ...other, chatSessionId: 'new-home' }] };
+  assert.throws(() => groupPostText(replaced, bots, 'test', target), { code: 'group_contact_changed' });
+
+  const upload = (transport, session, item, active) => {
+    const bytes = item.image ? photoBytes : fileBytes;
+    return transport.uploadChatAttachment(session, item.name, bytes.length, async () => bytes, active);
+  };
+  const paths = await uploadGroupAttachments(rpc, room, available, images, () => true, upload);
+  const post = rpc.groups.preparePost(room, topic.id, body, paths.images, paths.files);
+  await assert.rejects(rpc.groups.send(post), { code: 'disconnected' });
+  await until(() => client.getHostSnapshot(hostA.hostId)?.state === 'connected');
+  const receipt = (await rpc.groups.read(room.id, topic.id)).messages[0];
+  assert.equal(receipt.id, post.messageId);
+  assert.equal(await rpc.groups.readImage(receipt.images[0]), 'data:image/png;base64,' + imageData);
+  await assert.rejects(rpc.groups.readImage({ path: '/fixture-b/personal.png' }), { code: 'protocol' });
+  await rpc.groups.send(post);
+  assert.deepEqual(deliveries, [{ environment: 'peer-2', chat: 'home-2', text: body, imageCount: 1 }]);
+  assert.equal(uploads.length, 1);
+
+  let active = true;
+  const cancel = (transport, session, image, current) => transport.uploadChatAttachment(
+    session, image.name, photoBytes.length, async () => { active = false; return photoBytes; }, current);
+  await assert.rejects(uploadGroupAttachments(rpc, room, available, images, () => active, cancel),
+    { code: 'disconnected' });
+  assert.equal(uploads.length, 1);
+  assert.ok(desktopA.requests.some(request => request.method === 'agentSessionAttachment.uploadAbort'));
+  await rpc.groups.send(rpc.groups.preparePost(room, topic.id, '', paths.images));
+  const file = await uploadGroupAttachments(rpc, room, available, files, () => true, upload);
+  const filePost = rpc.groups.preparePost(room, topic.id, '@本机 Bot', file.images, file.files);
+  assert.equal(filePost.images, undefined);
+  assert.equal(groupTranscriptText(filePost.text), '@本机 Bot\n附件 · fixture notes.txt');
+  await rpc.groups.send(filePost);
+  assert.deepEqual(uploads.map(chunk => chunk.uploadId), [imageId, fileId]);
+  await rpc.groups.send(rpc.groups.preparePost(main, undefined, '主话题文字'));
+  assert.equal((await rpc.groups.read(main.id)).messages[0].text, '主话题文字');
+  wrongRead = true;
+  await assert.rejects(rpc.groups.read(main.id), { code: 'protocol' });
+  wrongRoster = true;
+  wrongRead = false;
+  await assert.rejects(rpc.groups.read(main.id, topic.id), { code: 'protocol' });
+
+  const legacy = client.rpcFor(hostB.hostId);
+  const oldRoom = (await legacy.groups.read(group.id)).group;
+  const oldCaps = (await legacy.status()).capabilities;
+  assert.equal(groupAcceptsAttachments(oldCaps, oldRoom), false);
+  await assert.rejects(uploadGroupAttachments(legacy, oldRoom, oldCaps, images, () => true, upload),
+    { code: 'group_attachments_unavailable' });
+  await legacy.groups.send(legacy.groups.preparePost(oldRoom, undefined, '旧主机文字'));
+  assert.deepEqual(desktopB.requests.filter(row => row.method.startsWith('bots.groups.') ||
+    row.method.startsWith('agentSession')).map(row => row.method), ['bots.groups.read', 'bots.groups.send']);
+});
+
+test('a group answers the selected member and scope, even with equal request ids and another host selected', async t => {
+  const capabilities = ['agent-session.structured.v1', 'agent-session.current-requests.v1',
+    'agent-session.question-answers.v1'];
+  const first = { botId: 'first', sessionId: 'same-session-id' };
+  const second = { botId: 'second', sessionId: 'second-session' };
+  const topic = { botId: 'second', sessionId: 'topic-session' };
+  const members = [first, second, topic];
+  const approval = { itemId: 'same-item-id', sequence: 2, revision: 4, body: {
+    kind: 'approval', options: [{ id: 'once', label: '允许一次' }], resolution: { state: 'pending' }
+  } };
+  const question = { ...approval, body: { kind: 'question', resolution: { state: 'pending' }, questions: [
+    { id: 'color', question: 'Color?', options: [{ id: 'blue', label: 'Blue' }] }
+  ] } };
+  const answered = [];
+  const active = new Map();
+  const a = await mock(t, {
+    runtimeId: 'fixture-prompts-a', capabilities,
+    handle({ method, id, params }, ok) {
+      const member = members.find(row => row.sessionId === (params?.sessionId ?? params?.envelope?.sessionId));
+      const epoch = 'fixture-journal';
+      const fence = member ? members.indexOf(member) + 10 : 0;
+      const cursor = { epoch, sequence: 2 };
+      const marker = { contract: capabilities[1], sessionId: member?.sessionId, epoch,
+        version: 'snapshot', owner: 'fixture-owner', publisher: 'fixture-publisher', revision: 1 };
+      switch (method) {
+        case 'agentSession.history':
+          assert.ok(member);
+          ok({ ok: true, page: { sessionId: member.sessionId, epoch, fence, liveCursor: cursor, items: [] } });
+          return true;
+        case 'agentSession.subscribe':
+          assert.ok(member);
+          assert.deepEqual(params.cursor, cursor);
+          active.set(member.sessionId, id);
+          ok({ type: 'batch', sessionId: member.sessionId, fence, currentRequests: marker,
+            batch: { cursor, items: [], removedItemIds: [] } }, true);
+          return true;
+        case 'agentSession.currentRequests':
+          assert.ok(member);
+          assert.equal(params.version, marker.version);
+          ok({ marker, json: JSON.stringify([member === topic ? question : approval]), nextCursor: null });
+          return true;
+        case 'agentSession.respondToApproval':
+        case 'agentSession.respondToQuestion':
+          assert.equal(params.itemId, approval.itemId);
+          assert.equal(params.expectedRevision, approval.revision);
+          if (method.endsWith('Approval')) {
+            assert.equal(member, second);
+            assert.equal(params.optionId, 'once');
+            verifyFingerprint(params, 'agentSession.respondTo:approval', fence);
+          } else {
+            assert.equal(member, topic);
+            assert.deepEqual(params.answers, [{ questionId: 'color', optionIds: ['blue'] }]);
+            verifyFingerprint(params, 'agentSession.respondTo:question', fence);
+          }
+          answered.push(member.sessionId);
+          ok({ ok: true, fence, value: { itemId: approval.itemId, revision: 5, resolution: { state: 'resolved' } } });
+          return true;
+        case 'agentSession.unsubscribe':
+          assert.equal(params.subscriptionId, active.get(member.sessionId));
+          ok({ unsubscribed: true });
+          return true;
+        default: return false;
+      }
+    }
+  });
+  const b = await mock(t, { runtimeId: 'fixture-prompts-b', capabilities });
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnectAll());
+  const owner = await client.pair(a.url);
+  const other = await client.pair(b.url);
+  client.selectHost(other.hostId);
+  let prompts = [];
+  const feed = new BotGroupPrompts(client.rpcFor(owner.hostId), capabilities, owner.hostId,
+    current => { prompts = current; });
+  feed.sync([first, second]);
+  await until(() => prompts.length === 2);
+  const held = prompts.find(prompt => prompt.sessionId === first.sessionId);
+  const selected = prompts.find(prompt => prompt.sessionId === second.sessionId);
+  await assert.rejects(feed.respond(selected, 'invalid'), { code: 'invalid_argument' });
+  await feed.respond(selected, 'once');
+  await assert.rejects(feed.respond(selected, 'once'), { code: 'group_prompt_changed' });
+  assert.deepEqual(prompts.map(prompt => prompt.sessionId), [first.sessionId]);
+
+  feed.sync([topic]);
+  await until(() => prompts.length === 1 && prompts[0].sessionId === topic.sessionId);
+  await assert.rejects(feed.respond(held, 'once'), { code: 'group_prompt_changed' });
+  await feed.respond(prompts[0], undefined, [{ questionId: 'color', optionIds: ['blue'] }]);
+  feed.close();
+  await until(() => a.requests.filter(request => request.method === 'agentSession.unsubscribe').length === 3);
+  assert.deepEqual(answered, [second.sessionId, topic.sessionId]);
+  assert.deepEqual(prompts, []);
+  assert.equal(b.requests.some(request => request.method.startsWith('agentSession.')), false);
+});
 
 async function mock(t, options = {}) {
   const server = new WebSocketServer({ host: 'localhost', port: 0 });

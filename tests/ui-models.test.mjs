@@ -5,6 +5,8 @@ import { otherTerminalTabs } from '../entry/src/main/ets/ui/models/SessionManage
 import test from 'node:test';
 import { AutomationRpc, nextAutomationSchedule } from '../entry/src/main/ets/rpc/AutomationRpc.ets';
 import { BotGroupsRpc } from '../entry/src/main/ets/rpc/BotGroupsRpc.ets';
+import { BotGroupPrompts } from '../entry/src/main/ets/ui/models/BotGroupPrompts.ets';
+import { groupContacts, groupRemoteReplyText } from '../entry/src/main/ets/ui/models/BotGroupRoom.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { HandshakeError } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
@@ -80,16 +82,119 @@ test('automation lists a unique local owner and carries that owner through mutat
   ]);
 });
 
+test('automation creates, edits and runs a schedule and opens only that task’s history', async () => {
+  const owner = { selector: { kind: 'self' } };
+  const time = new Date(2026, 11, 4, 8, 30);
+  const daily = nextAutomationSchedule('09:00', -1, 'Asia/Shanghai', time);
+  const weekly = nextAutomationSchedule('17:30', 5, 'Asia/Shanghai', time);
+  const draft = { name: 'Fixture', prompt: 'Fixture instructions', enabled: false, creationKey: 'fixture-creation',
+    agentId: 'codex', workspace: 'id:test-workspace', repo: 'id:test-repo', workspaceMode: 'existing', ...daily };
+  const run = { id: 'run', automationId: 'fixture', status: 'success', outputSnapshot: { content: 'Fixture output' } };
+  let automation;
+  const rpc = new AutomationRpc({ async call(method, params) {
+    switch (method) {
+      case 'automation.create':
+        assert.deepEqual(params, draft);
+        automation = { ...params, id: 'fixture' };
+        return { automation };
+      case 'automation.update':
+        assert.deepEqual({ id: params.id, expectedOwner: params.expectedOwner }, { id: 'fixture', expectedOwner: owner });
+        automation = { ...automation, ...params.updates };
+        return { automation };
+      case 'automation.runNow':
+        assert.deepEqual(params, { id: 'fixture', expectedOwner: owner });
+        return { run };
+      case 'automation.runs':
+        assert.deepEqual(params.expectedOwner, owner);
+        assert.equal(params.automationId, 'fixture');
+        if (params.runId) return { run: params.runId === run.id ? run : { ...run, automationId: 'other' } };
+        assert.deepEqual({ limit: params.limit, cursor: params.cursor, preview: params.preview },
+          { limit: 20, cursor: 'history-cursor', preview: true });
+        return { runs: [run, { ...run, automationId: 'other' }], nextCursor: 'next' };
+      default: assert.fail(method);
+    }
+  } });
+  assert.equal((await rpc.create(draft)).enabled, false);
+  assert.equal((await rpc.update('fixture', { ...weekly, enabled: true })).rrule, 'FREQ=WEEKLY;BYDAY=FR;BYHOUR=17;BYMINUTE=30');
+  assert.equal((await rpc.run('fixture')).status, 'success');
+  assert.deepEqual(await rpc.runs('fixture', 'history-cursor'), { runs: [run], nextCursor: 'next' });
+  assert.equal((await rpc.readRun('fixture', 'run')).outputSnapshot.content, 'Fixture output');
+  assert.equal(await rpc.readRun('fixture', 'foreign-run'), undefined);
+  assert.equal((await rpc.update('fixture', { enabled: false })).enabled, false);
+});
+
 test('a group retry requires the original message receipt', async () => {
   const posted = { groupId: 'fixture', threadId: 'topic', revision: 2, messageId: 'stable-id', text: 'fixture' };
   const calls = [];
   const rpc = new BotGroupsRpc({ async call(method, params) {
     calls.push([method, params]);
-    return { message: { id: calls.length === 1 ? 'unexpected' : posted.messageId, groupId: posted.groupId } };
+    return { message: { id: calls.length === 1 ? 'unexpected' : posted.messageId, groupId: posted.groupId,
+      threadId: posted.threadId } };
   } });
   await assert.rejects(rpc.send(posted), error => error.code === 'protocol');
   await rpc.send(posted);
   assert.deepEqual(calls, [['bots.groups.send', posted], ['bots.groups.send', posted]]);
+});
+
+test('remote roster states keep namesakes and uncertain delivery distinct', () => {
+  const group = { members: [{ botId: 'id', sessionId: 'local' }], remoteMembers: [
+    { botId: 'id', environmentId: 'peer', chatSessionId: 'remote', name: 'Local', computer: 'Fixture peer' }
+  ] };
+  const rows = groupContacts(group, [{ id: 'id', name: 'local' }]);
+  assert.notEqual(rows[0].key, rows[1].key);
+  assert.ok(rows.every(row => !row.mentionable));
+  assert.equal(groupRemoteReplyText({ state: 'unknown' }), '送达待确认');
+  assert.equal(groupRemoteReplyText({ state: 'sent', stopped: true }), '群聊已停止等待');
+  assert.equal(groupRemoteReplyText({ state: 'unknown', reply: { kind: 'answer', text: 'fixture' } }), 'fixture');
+});
+
+test('legacy group prompts use the journal fence and packed answers and ignore the prior room’s stream', async () => {
+  const epoch = 'fixture-prompt-journal';
+  const member = { botId: 'one', sessionId: 'member-session' };
+  const prompt = { itemId: 'question', sequence: 1, revision: 1, body: {
+    kind: 'question', question: 'Color?', options: [{ id: 'blue', label: 'Blue' }], resolution: { state: 'pending' }
+  } };
+  const saved = { ...prompt, revision: 2 };
+  const calls = [];
+  let listener;
+  const rpc = {
+    async readChat({ sessionId }) {
+      return { ok: true, page: { sessionId, fence: 5, epoch, items: [prompt], liveCursor: { epoch, sequence: 1 } } };
+    },
+    subscribeChat(sessionId, emit) {
+      assert.equal(sessionId, member.sessionId);
+      listener = emit;
+      return { async unsubscribe() {} };
+    },
+    async respondToPrompt(...args) {
+      calls.push(args);
+      return { ok: true, value: { itemId: prompt.itemId, revision: 3, resolution: { state: 'resolved' } } };
+    }
+  };
+  let prompts = [];
+  const feed = new BotGroupPrompts(rpc, [], 'fixture-owner/room', rows => { prompts = rows; });
+  feed.sync([member]);
+  await Promise.resolve();
+  const stale = prompts[0];
+  const sourceListener = listener;
+  const other = new BotGroupPrompts(rpc, [], 'fixture-second-owner/room', () => {});
+  other.sync([member]);
+  await Promise.resolve();
+  await assert.rejects(other.respond(stale, undefined, [{ questionId: 'q1', optionIds: ['blue'] }]),
+    { code: 'group_prompt_changed' });
+  other.close();
+  sourceListener({ type: 'batch', fence: 6, batch: {
+    cursor: { epoch, sequence: 2 }, items: [saved], removedItemIds: []
+  } });
+  await assert.rejects(feed.respond(stale, undefined, [{ questionId: 'q1', optionIds: ['blue'] }]),
+    { code: 'group_prompt_changed' });
+  await feed.respond(prompts[0], undefined, [{ questionId: 'q1', optionIds: ['blue'] }]);
+  assert.deepEqual(calls, [[member.sessionId, 6, 'question', prompt.itemId, 2, 'blue', undefined]]);
+  feed.close();
+  sourceListener({ type: 'batch', fence: 6, batch: {
+    cursor: { epoch, sequence: 3 }, items: [{ ...prompt, revision: 3 }], removedItemIds: []
+  } });
+  assert.deepEqual(prompts, []);
 });
 
 test('workspace sessions include idle children in order without adding them to the home feed', () => {

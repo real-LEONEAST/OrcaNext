@@ -1,10 +1,21 @@
 import { util } from '@kit.ArkTS';
 import type { HostSession } from '../session/HostSession';
 import { RpcError } from './RpcConnection';
+import { workspaceReference } from './WorkspaceRpc';
+
+export const GROUP_ATTACHMENTS = 'bots.group-attachments.v1';
+export const GROUP_MAX_IMAGES = 20;
+export const GROUP_MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 
 export interface GroupMember { botId: string; sessionId: string }
-export interface GroupRemoteMember { botId: string; name: string }
-export interface GroupThread { id: string; title?: string }
+export interface GroupRemoteMember {
+  botId: string;
+  name: string;
+  environmentId?: string;
+  chatSessionId?: string;
+  computer?: string;
+}
+export interface GroupThread { id: string; title?: string; members?: GroupMember[] }
 export interface BotGroup {
   id: string;
   name: string;
@@ -16,11 +27,14 @@ export interface BotGroup {
 export interface GroupReply { botName: string; reply?: string | null; error?: string; revoked?: boolean }
 export interface GroupRemoteReply {
   name: string;
+  computer?: string;
   state: string;
+  stopped?: boolean;
   reply?: GroupRemoteAnswer;
 }
 interface GroupRemoteAnswer { kind: string; text?: string }
 interface GroupAuthor { kind: string; name?: string }
+export interface GroupImage { path: string; name: string; bytes: number }
 export interface GroupMessage {
   id: string;
   groupId: string;
@@ -30,6 +44,7 @@ export interface GroupMessage {
   author: GroupAuthor;
   turns: GroupReply[];
   remoteAsks?: GroupRemoteReply[];
+  images?: GroupImage[];
 }
 export interface GroupPage { group: BotGroup; messages: GroupMessage[]; hasEarlier: boolean }
 export interface GroupPost {
@@ -38,6 +53,7 @@ export interface GroupPost {
   threadId?: string;
   messageId: string;
   text: string;
+  images?: string[];
 }
 
 interface GroupListReply { groups: BotGroup[] }
@@ -48,6 +64,14 @@ interface GroupSendReply { message: GroupMessage }
 interface GroupThreadReply { group: BotGroup; threadId: string }
 interface GroupStopEntry { ok: boolean }
 interface GroupStopReply { results: GroupStopEntry[] }
+interface GroupImageTarget { path: string }
+interface GroupImagePreview { isImage: boolean; isBinary: boolean; mimeType: string; content: string }
+
+export function isGroupStorePath(path: string): boolean {
+  return typeof path === 'string' && path.length <= 4096 && /^(?:[a-z]:[\\/]|[\\/])/i.test(path) &&
+    /[\\/]agent-session-attachments[\\/][0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[\\/](?!\.\.?$|\.upload\.part$)[^\\/\r\n]+$/i
+      .test(path);
+}
 
 export class BotGroupsRpc {
   private readonly session: HostSession;
@@ -63,13 +87,20 @@ export class BotGroupsRpc {
   async read(groupId: string, threadId?: string, beforeSequence?: number): Promise<GroupPage> {
     const target: GroupTarget = { groupId, threadId, beforeSequence };
     const reply = await this.session.call('bots.groups.read', target, 20000, false) as GroupPage;
-    if (reply.group?.id !== groupId || !Array.isArray(reply.messages)) {
+    if (reply.group?.id !== groupId || !Array.isArray(reply.group.members) || !Array.isArray(reply.messages) ||
+      reply.messages.some(row => row.groupId !== groupId || row.threadId !== threadId)) {
       throw new RpcError('protocol', 'Unexpected group history');
+    }
+    const topicMembers = threadId ? reply.group.threads?.find(topic => topic.id === threadId)?.members : undefined;
+    if (topicMembers && (topicMembers.length !== reply.group.members.length || topicMembers.some(member =>
+      !reply.group.members.some(current => current.botId === member.botId && current.sessionId === member.sessionId)))) {
+      throw new RpcError('protocol', 'Unexpected group topic members');
     }
     return reply;
   }
 
   async save(name: string, botIds: string[], group?: BotGroup): Promise<BotGroup> {
+    // The paired-device RPC accepts local Bot ids. Omitting remoteBots preserves the desktop roster.
     const params: GroupWrite = { name, botIds, groupId: group?.id, revision: group?.revision };
     const reply = await this.session.call(group ? 'bots.groups.update' : 'bots.groups.create', params, 35000, false) as
       GroupReplyEnvelope;
@@ -79,15 +110,44 @@ export class BotGroupsRpc {
     return reply.group;
   }
 
-  preparePost(group: BotGroup, threadId: string | undefined, text: string): GroupPost {
-    return { groupId: group.id, revision: group.revision, threadId, text, messageId: util.generateRandomUUID(true) };
+  preparePost(group: BotGroup, threadId: string | undefined, text: string, images: string[] = [],
+    files: string[] = []): GroupPost {
+    if (images.some(path => !isGroupStorePath(path)) || files.some(path => !isGroupStorePath(path))) {
+      throw new RpcError('invalid_argument', 'Unexpected group attachment path');
+    }
+    // Files are committed attachment-store references in text; only images have a separate wire field.
+    const body = [text, ...files.map(workspaceReference)].filter(part => !!part).join('\n');
+    const post: GroupPost = { groupId: group.id, revision: group.revision, threadId, text: body,
+      messageId: util.generateRandomUUID(true) };
+    if (images.length) {
+      post.images = images.slice();
+    }
+    return post;
   }
 
   async send(post: GroupPost): Promise<void> {
     const reply = await this.session.call('bots.groups.send', post, 45000, false) as GroupSendReply;
-    if (reply.message?.id !== post.messageId || reply.message?.groupId !== post.groupId) {
+    const stored = reply.message?.images;
+    if (reply.message?.id !== post.messageId || reply.message?.groupId !== post.groupId ||
+      reply.message?.threadId !== post.threadId || post.images &&
+      (!stored || stored.length !== post.images.length || stored.some((image, index) => image.path !== post.images![index]))) {
       throw new RpcError('protocol', 'Unexpected group message receipt');
     }
+  }
+
+  async readImage(image: GroupImage): Promise<string> {
+    if (!isGroupStorePath(image.path)) {
+      throw new RpcError('protocol', 'Unexpected group image path');
+    }
+    const target: GroupImageTarget = { path: image.path };
+    const reply = await this.session.call('agentSessionAttachment.read', target, 20000, false) as GroupImagePreview;
+    if (reply?.isImage !== true || reply.isBinary !== true ||
+      !/^image\/(png|jpeg|gif|webp|heic|heif|avif|tiff|bmp|x-ms-bmp)$/.test(reply.mimeType) ||
+      typeof reply.content !== 'string' || reply.content.length % 4 !== 0 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(reply.content)) {
+      throw new RpcError('protocol', 'Unexpected group image preview');
+    }
+    return 'data:' + reply.mimeType + ';base64,' + reply.content;
   }
 
   async newThread(groupId: string): Promise<GroupThreadReply> {
