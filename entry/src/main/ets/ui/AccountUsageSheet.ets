@@ -1,44 +1,101 @@
 import { OrcaClientService } from '../app/OrcaClientService';
-import { RateLimits, UsageMeter, usageMeters } from '../rpc/ChatCommands';
-import { ConnectionState } from '../session/HostSession';
+import { RateLimits, UsageMeter, UsageProvider, UsageReading, usageMeters, usageProviders } from '../rpc/ChatCommands';
+import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { HostSwitcher, Notice, PageTitle } from './Chrome';
+import { HostSwitcher, Notice, PageTitle, actionFocus } from './Chrome';
+import { IconButton, UiIcon } from './IconControls';
 import { connectionLabel, friendlyError } from './models/Presentation';
 
 @Component
-struct UsageCard {
-  @Prop title: string = '';
-  @Prop usage?: RateLimits = undefined;
+struct UsageReadingCard {
+  @Require @Prop reading: UsageReading;
+  @Prop showAccount: boolean = true;
+  @Prop preview: boolean = false;
+
+  private status(): string {
+    if (this.reading.fetching || this.reading.rateLimits?.status === 'fetching') {
+      return '电脑正在读取用量';
+    }
+    if (this.reading.rateLimits?.status === 'error') {
+      return '电脑未能读取用量';
+    }
+    return '这台电脑暂未提供用量';
+  }
 
   build() {
     Column({ space: 8 }) {
-      Text(this.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-      if (!usageMeters(this.usage).length) {
-        Text(this.usage?.status === 'fetching' ? '电脑正在读取用量' :
-          this.usage?.status === 'error' ? '电脑未能读取用量' : '暂无用量数据')
-          .fontSize(13).fontColor($r('app.color.orca_muted'))
+      if (this.showAccount) {
+        Text(this.reading.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+      }
+      if (!usageMeters(this.reading.rateLimits).length) {
+        Text(this.status()).fontSize(13).fontColor($r('app.color.orca_muted'))
       } else {
-        if (this.usage?.status !== 'ok' && this.usage?.updatedAt) {
-          Text('上次读取于 ' + new Date(this.usage.updatedAt).toLocaleString())
-            .fontSize(13).fontColor($r('app.color.orca_muted'))
+        if (this.reading.rateLimits?.status !== 'ok' && this.reading.rateLimits?.updatedAt) {
+          Text('上次读取于 ' + new Date(this.reading.rateLimits.updatedAt).toLocaleString())
+            .fontSize(12).fontColor($r('app.color.orca_muted'))
         }
-        ForEach(usageMeters(this.usage), (meter: UsageMeter) => {
-          Column({ space: 3 }) {
+        ForEach(usageMeters(this.reading.rateLimits).slice(0, this.preview ? 2 : undefined), (meter: UsageMeter) => {
+          Column({ space: 4 }) {
             Row({ space: 8 }) {
-              Text(meter.label).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-              Text('已用 ' + Math.round(meter.percent).toString() + '%')
-                .fontSize(14).fontColor($r('app.color.orca_ink'))
+              Text(meter.label).fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+              Text('剩余 ' + Math.round(100 - meter.percent).toString() + '%')
+                .fontSize(13).fontColor($r('app.color.orca_ink'))
             }.width('100%')
-            Progress({ value: meter.percent, total: 100, type: ProgressType.Linear }).width('100%')
-              .color($r('app.color.orca_primary')).accessibilityText(meter.label + '已用' + meter.percent.toString() + '%')
+            Progress({ value: 100 - meter.percent, total: 100, type: ProgressType.Linear }).width('100%')
+              .color($r('app.color.orca_primary'))
+              .accessibilityText(meter.label + '剩余' + Math.round(100 - meter.percent).toString() + '%')
             if (meter.reset) {
-              Text('重置时间 ' + meter.reset).fontSize(12).fontColor($r('app.color.orca_muted'))
+              Text('重置于 ' + meter.reset).fontSize(12).fontColor($r('app.color.orca_muted'))
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }, (meter: UsageMeter, index: number) => meter.label + '/' + index.toString())
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(10)
-      .backgroundColor($r('app.color.orca_panel'))
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+}
+
+@Component
+struct UsageProviderCard {
+  @Require @Prop provider: UsageProvider;
+  @State private expanded: boolean = false;
+
+  private current(): UsageReading | undefined {
+    return this.provider.readings.find(row => usageMeters(row.rateLimits).length > 0) ?? this.provider.readings[0];
+  }
+
+  private symbol(): Resource {
+    if (this.provider.id === 'codex') {
+      return $r('app.media.orca_harness_codex');
+    }
+    if (this.provider.id === 'claude') {
+      return $r('app.media.orca_harness_claude');
+    }
+    return $r('app.media.nav_usage');
+  }
+
+  build() {
+    Column() {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 10 }) {
+          UiIcon({ glyph: this.symbol(), iconSize: 19 })
+          Text(this.provider.title).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+          UiIcon({ glyph: this.expanded ? $r('app.media.ui_chevron_down') : $r('app.media.ui_chevron_right'),
+            iconSize: 16, tint: $r('app.color.orca_muted') })
+        }.width('100%')
+      }.height(46).width('100%').padding({ left: 12, right: 12 }).backgroundColor(Color.Transparent)
+        .accessibilityText(this.provider.title + (this.expanded ? '，收起详情' : '，打开用量详情'))
+        .onClick(() => this.expanded = !this.expanded).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      if (this.expanded) {
+        ForEach(this.provider.readings, (row: UsageReading) => {
+          Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12, right: 12 })
+          UsageReadingCard({ reading: row }).padding(12)
+        }, (row: UsageReading) => row.key)
+      } else if (this.current()) {
+        UsageReadingCard({ reading: this.current()!, showAccount: false, preview: true })
+          .padding({ left: 12, right: 12, bottom: 12 })
+      }
+    }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
   }
 }
 
@@ -49,35 +106,60 @@ export struct AccountUsageSheet {
   sessionId: string = '';
   @State private loading: boolean = false;
   @State private problem: string = '';
-  @State private codex?: RateLimits = undefined;
-  @State private claude?: RateLimits = undefined;
-  @State private other: RateLimits[] = [];
+  @State private reading?: RateLimits = undefined;
+  @State private providers: UsageProvider[] = [];
   @State private accountLabel: string = '';
   private visible = false;
   private request = 0;
+  private streamRevision = 0;
+  private streamUpdates = 0;
+  private stream?: SessionSubscription;
 
   aboutToAppear(): void {
     this.visible = true;
-    this.load(false);
+    this.targetChanged();
   }
 
   aboutToDisappear(): void {
     this.visible = false;
     this.request++;
+    this.stopStream();
+  }
+
+  private stopStream(): void {
+    this.streamRevision++;
+    this.stream?.unsubscribe().catch(() => {});
+    this.stream = undefined;
   }
 
   private targetChanged(): void {
-    if (this.visible) {
-      this.codex = undefined;
-      this.claude = undefined;
-      this.other = [];
-      this.accountLabel = '';
-      this.load(false);
+    if (!this.visible) {
+      return;
     }
+    this.stopStream();
+    this.reading = undefined;
+    this.providers = [];
+    this.accountLabel = '';
+    if (!this.sessionId) {
+      const revision = this.streamRevision;
+      try {
+        this.stream = this.service!.rpcFor(this.hostId).subscribeUsage(snapshot => {
+          if (this.visible && this.streamRevision === revision) {
+            this.streamUpdates++;
+            this.providers = usageProviders(snapshot);
+            this.problem = '';
+          }
+        });
+      } catch {
+        // Older hosts can still answer the one-shot usage read.
+      }
+    }
+    this.load(false);
   }
 
   private async load(refresh: boolean): Promise<void> {
     const request = ++this.request;
+    const streamUpdates = this.streamUpdates;
     const host = this.hostId;
     const current = (): boolean => this.visible && request === this.request && host === this.hostId;
     this.loading = true;
@@ -86,44 +168,24 @@ export struct AccountUsageSheet {
       const rpc = this.service!.rpcFor(host);
       if (this.sessionId) {
         const usage = await rpc.chatUsage(this.sessionId);
-        if (!current()) {
-          return;
-        }
-        if (usage.status === 'ok' && usage.rateLimits?.provider === 'codex') {
-          this.codex = usage.rateLimits;
-          this.accountLabel = usage.account?.kind === 'managed' ? '会话使用托管账户' :
-            usage.account?.kind === 'shared' ? '会话使用共享账户' : '会话使用系统账户';
-        } else {
-          this.problem = usage.reason === 'apiKeyAuth' ? '此会话使用 API 密钥计费，主机没有订阅额度。' :
-            usage.reason === 'codexVersion' ? '此电脑的 Codex 版本暂不支持读取会话用量。' : '电脑未返回此会话的用量。';
+        if (current()) {
+          if (usage.status === 'ok' && usage.rateLimits) {
+            this.reading = usage.rateLimits;
+            this.accountLabel = usage.account?.kind === 'managed' ? '会话使用托管账户' :
+              usage.account?.kind === 'shared' ? '会话使用共享账户' : '会话使用系统账户';
+          } else {
+            this.problem = usage.reason === 'apiKeyAuth' ? '此会话使用 API 密钥计费，主机没有订阅额度。' :
+              usage.reason === 'codexVersion' ? '此电脑的 Codex 版本暂不支持读取会话用量。' : '电脑未返回此会话的用量。';
+          }
         }
       } else {
         const data = await rpc.hostUsage(refresh);
-        if (!current()) {
-          return;
+        if (current() && streamUpdates === this.streamUpdates) {
+          this.providers = usageProviders(data);
         }
-        this.codex = data.rateLimits.codex?.provider === 'codex' ? data.rateLimits.codex : undefined;
-        this.claude = data.rateLimits.claude?.provider === 'claude' ? data.rateLimits.claude : undefined;
-        const other: RateLimits[] = [];
-        data.rateLimits.inactiveCodexAccounts?.forEach(row => {
-          if (row.rateLimits?.provider === 'codex') {
-            other.push(row.rateLimits);
-          }
-        });
-        data.rateLimits.inactiveClaudeAccounts?.forEach(row => {
-          if (row.rateLimits?.provider === 'claude') {
-            other.push(row.rateLimits);
-          }
-        });
-        data.rateLimits.antigravityAccounts?.forEach(row => {
-          if (row.rateLimits?.provider === 'antigravity') {
-            other.push(row.rateLimits);
-          }
-        });
-        this.other = other;
       }
     } catch (error) {
-      if (current()) {
+      if (current() && !this.providers.length) {
         this.problem = friendlyError(error as Error, '无法读取这台电脑的账号用量。');
       }
     } finally {
@@ -133,31 +195,32 @@ export struct AccountUsageSheet {
     }
   }
 
-  private providerLabel(provider: string): string {
-    return provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude Code' : 'Antigravity';
-  }
-
   build() {
     Scroll() {
       Column({ space: 10 }) {
-        Button(this.loading ? '正在读取…' : '刷新用量').enabled(!this.loading).onClick(() => this.load(true))
+        Row() {
+          Text(this.sessionId ? '当前会话' : '智能体用量').fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_muted')).layoutWeight(1)
+          if (this.loading) {
+            LoadingProgress().width(20).height(20).margin({ right: 12 }).accessibilityText('正在读取用量')
+          } else {
+            IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新用量', action: () => this.load(true) })
+          }
+        }.width('100%')
         if (this.problem) {
           Notice({ title: this.problem })
         }
-        if (this.accountLabel) {
-          Text(this.accountLabel).fontSize(13).fontColor($r('app.color.orca_muted'))
+        if (this.reading) {
+          UsageReadingCard({ reading: { key: 'current', rateLimits: this.reading, label: this.accountLabel,
+            fetching: false } }).padding(12).backgroundColor($r('app.color.orca_panel')).borderRadius(13)
+        } else if (!this.sessionId) {
+          ForEach(this.providers, (provider: UsageProvider) => {
+            UsageProviderCard({ provider })
+          }, (provider: UsageProvider) => provider.id)
         }
-        if ((!this.sessionId && !this.loading) || this.codex) {
-          UsageCard({ title: this.sessionId ? '当前会话 · Codex' : 'Codex · 当前账户', usage: this.codex })
-        }
-        if (!this.sessionId && (!this.loading || this.claude)) {
-          UsageCard({ title: 'Claude Code · 当前账户', usage: this.claude })
-          ForEach(this.other, (usage: RateLimits, index: number) => {
-            UsageCard({ title: this.providerLabel(usage.provider) + ' · 账户 ' + (index + 1).toString(), usage })
-          }, (usage: RateLimits, index: number) => usage.provider + '/' + index.toString())
-        }
-      }.width('100%').constraintSize({ maxWidth: 700 }).padding(16).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.orca_background'))
+      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, right: 14, bottom: 14 })
+        .alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
   }
 }
 
@@ -203,6 +266,6 @@ export struct AccountUsagePage {
           action: this.state === ConnectionState.Idle || this.state === ConnectionState.Failed ? '重连' : '',
           onAction: () => { this.service!.connect(this.hostId).catch(() => {}); } })
       }
-    }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_grouped'))
   }
 }

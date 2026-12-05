@@ -1,3 +1,4 @@
+import { IconButton, IconListRow } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import {
   BOTS_ITEMS, BotItem, BotItemComment, BotItemEvent, BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite,
@@ -304,7 +305,8 @@ export struct BotItemsPage {
         Notice({ title: 'Bot 等待回答', detail: this.page.item.question.text })
       }
       Flex({ wrap: FlexWrap.Wrap }) {
-        Button('关联对话').margin(4).enabled(this.online() && !this.busy && !this.pending).onClick(() => this.openChat())
+        IconButton({ glyph: $r('app.media.ui_message_circle'), label: '关联对话', showLabel: true, filled: true,
+          available: this.online() && !this.busy && !this.pending, action: () => this.openChat() }).margin(4)
         if (this.page.item.status !== 'done' && this.page.item.status !== 'canceled') {
           Button((this.page.item.snoozedUntil ?? 0) > Date.now() ? '取消延后' : '延后 1 小时')
             .margin(4).enabled(this.online() && !this.busy && !this.loading && !this.pending)
@@ -343,12 +345,14 @@ export struct BotItemsPage {
             })
         } else {
           if (!this.page.item.question || this.caps.includes(ITEM_PLAIN_COMMENT)) {
-            Button('发表留言').margin(4).enabled(this.online() && !this.busy && !this.loading && !!this.comment.trim())
-              .onClick(() => this.post(false))
+            IconButton({ glyph: $r('app.media.ui_send'), label: '发表留言', showLabel: true, filled: true,
+              available: this.online() && !this.busy && !this.loading && !!this.comment.trim(),
+              action: () => this.post(false) }).margin(4)
           }
           if (this.page.item.question) {
-            Button('提交回答').margin(4).enabled(this.online() && !this.busy && !this.loading && !!this.comment.trim())
-              .onClick(() => this.post(true))
+            IconButton({ glyph: $r('app.media.ui_arrow_up'), label: '提交回答', showLabel: true, solid: true,
+              available: this.online() && !this.busy && !this.loading && !!this.comment.trim(),
+              action: () => this.post(true) }).margin(4)
           }
         }
       }
@@ -375,8 +379,11 @@ export struct BotItemsPage {
           } else {
             if (this.items.length) {
               Row({ space: 8 }) {
-                Button('标记已读').enabled(this.online() && !this.busy && !this.loading).onClick(() => this.markRead())
-                Button('刷新').enabled(this.online() && !this.busy && !this.loading).onClick(() => this.refresh())
+                Blank()
+                IconButton({ glyph: $r('app.media.ui_check'), label: '标记已读', available: this.online() &&
+                  !this.busy && !this.loading, action: () => this.markRead() })
+                IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新', available: this.online() &&
+                  !this.busy && !this.loading, action: () => this.refresh() })
               }
               if (this.selected.length) {
                 this.statusControls()
@@ -391,10 +398,12 @@ export struct BotItemsPage {
                   .onChange(checked => {
                     this.selected = checked ? this.selected.concat(item.uid) : this.selected.filter(uid => uid !== item.uid);
                   })
-                Button((itemEventNumber(item.lastEventId) > this.seen ? '未读 · ' : '') + item.title +
-                  ' · ' + botItemStatusLabel(item.status), { type: ButtonType.Normal })
-                  .layoutWeight(1).constraintSize({ minHeight: 44 }).onClick(() => this.select(item.uid))
-              }.width('100%')
+                IconListRow({
+                  glyph: item.status === 'done' ? $r('app.media.ui_check') : $r('app.media.ui_clipboard_list'),
+                  label: (itemEventNumber(item.lastEventId) > this.seen ? '未读 · ' : '') + item.title,
+                  detail: botItemStatusLabel(item.status), action: () => this.select(item.uid)
+                }).layoutWeight(1)
+              }.width('100%').padding({ left: 8 }).borderRadius(10).backgroundColor($r('app.color.orca_panel'))
             }, (item: BotItem) => item.uid + '/' + item.lastEventId)
             if (this.closedCursor) {
               Button('更多已关闭任务').enabled(!this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))

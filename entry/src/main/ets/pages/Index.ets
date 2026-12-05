@@ -14,6 +14,7 @@ import { AutomationsPage } from '../ui/AutomationsPage';
 import { AgentFeedSection, AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane } from '../ui/ChatPane';
 import { ActionIcon, Notice, PageTitle, actionFocus } from '../ui/Chrome';
+import { UiIcon } from '../ui/IconControls';
 import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
@@ -541,6 +542,7 @@ struct Index {
       onAllBots: () => this.changeSection('bot'),
       onAgentOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
       onAllActivity: () => this.openDetail('agent-activity'),
+      onSettings: () => this.openDetail('settings'),
       onDiagnostics: (id: string) => this.openDiagnostics(id),
       onAdd: (scan: boolean) => this.beginPairing(scan),
       onOpen: (host: HostProfile) => this.openHost(host)
@@ -570,13 +572,19 @@ struct Index {
       },
       onItems: (bot: DesktopBot) => this.openDetail('bot-items', new BotItemsRoute(this.hostId, bot)),
       onGroups: () => this.openDetail('bot-groups', new HostToolsRoute(this.hostId)),
-      onAutomations: () => this.openDetail('automations', new HostToolsRoute(this.hostId))
+      onAutomations: () => this.changeSection('automation')
     })
   }
 
   @Builder
   accountUsage() {
     AccountUsagePage({ service: this.client, hostId: this.hostId,
+      onSwitchHost: (host: HostProfile) => this.selectHost(host) })
+  }
+
+  @Builder
+  automation() {
+    AutomationsPage({ service: this.client, hostId: this.hostId, root: true,
       onSwitchHost: (host: HostProfile) => this.selectHost(host) })
   }
 
@@ -606,16 +614,16 @@ struct Index {
   }
 
   @Builder
-  bottomNavButton(title: string, section: PrimarySection, glyph: Resource) {
+  bottomNavButton(title: string, section: PrimarySection, glyph: Resource, selectedGlyph: Resource) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
-        SymbolGlyph(glyph).fontSize(21)
-          .fontColor([this.section === section ? $r('app.color.orca_ink') : $r('app.color.orca_muted')])
+        UiIcon({ glyph: this.section === section ? selectedGlyph : glyph, iconSize: 24,
+          tint: this.section === section ? $r('app.color.orca_ink') : $r('app.color.orca_muted') })
         Text(title).fontSize(11).fontWeight(this.section === section ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(this.section === section ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
       }.width('100%')
-    }.layoutWeight(1).height(48).padding(0).borderRadius(10)
-    .backgroundColor(this.section === section ? $r('app.color.orca_raised') : Color.Transparent)
+    }.layoutWeight(1).height(49).padding(0).borderRadius(10)
+    .backgroundColor(Color.Transparent)
     .accessibilityText(title + (this.section === section ? '，已选中' : ''))
     .onClick(() => this.changeSection(section))
     .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -626,14 +634,14 @@ struct Index {
     Button({ type: ButtonType.Normal }) {
       if (this.railExpanded) {
         Row({ space: 8 }) {
-          SymbolGlyph(glyph).fontSize(22)
-            .fontColor([this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted')])
+          UiIcon({ glyph, iconSize: 22, tint: this.isSectionActive(section) ?
+            $r('app.color.orca_rail_active') : $r('app.color.orca_muted') })
           Text(title).fontSize(15).fontColor(this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
         }.width('100%')
       } else {
         Column({ space: 3 }) {
-          SymbolGlyph(glyph).fontSize(22)
-            .fontColor([this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted')])
+          UiIcon({ glyph, iconSize: 22, tint: this.isSectionActive(section) ?
+            $r('app.color.orca_rail_active') : $r('app.color.orca_muted') })
           Text(title).fontSize(11).fontWeight(this.isSectionActive(section) ? FontWeight.Medium : FontWeight.Regular)
             .fontColor(this.isSectionActive(section) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted'))
         }
@@ -671,21 +679,20 @@ struct Index {
             this.bots(true)
           } else if (this.section === 'usage') {
             this.accountUsage()
-          } else if (this.section === 'settings') {
-            SettingsPage({ service: this.client, showBack: false,
-              onDiagnostics: (id: string) => this.openDiagnostics(id) })
+          } else if (this.section === 'automation') {
+            this.automation()
           } else {
             this.feed()
           }
         }.width('100%').layoutWeight(1)
         if (!this.metrics.keyboardVisible) {
-          Row({ space: 4 }) {
-            this.bottomNavButton('首页', 'feed', $r('sys.symbol.house'))
-            this.bottomNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
-            this.bottomNavButton('Bot', 'bot', $r('sys.symbol.message'))
-            this.bottomNavButton('用量', 'usage', $r('sys.symbol.histogram'))
-            this.bottomNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
-          }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          Row() {
+            this.bottomNavButton('首页', 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
+            this.bottomNavButton('Bots', 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
+            this.bottomNavButton('工作区', 'workspace', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
+            this.bottomNavButton('用量', 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
+            this.bottomNavButton('自动化', 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
+          }.width('100%').padding({ left: 8, right: 8, top: 5, bottom: 3 })
           .backgroundColor($r('app.color.orca_background'))
           .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
         }
@@ -701,10 +708,10 @@ struct Index {
       if (!this.expanded()) {
         Row() {
           this.smallNavButton('首页', 'feed')
+          this.smallNavButton('Bots', 'bot')
           this.smallNavButton('工作区', 'workspace')
-          this.smallNavButton('Bot', 'bot')
           this.smallNavButton('用量', 'usage')
-          this.smallNavButton('设置', 'settings')
+          this.smallNavButton('自动化', 'automation')
         }.width('100%').height(48).backgroundColor($r('app.color.orca_sidebar'))
       }
       Column() {
@@ -716,6 +723,8 @@ struct Index {
           this.bots(true)
         } else if (activeSection(this.section, this.topRoute) === 'usage') {
           this.accountUsage()
+        } else if (activeSection(this.section, this.topRoute) === 'automation') {
+          this.automation()
         } else {
           this.feed()
         }
@@ -806,12 +815,13 @@ struct Index {
           Column({ space: 4 }) {
             ActionIcon({ glyph: $r('sys.symbol.line_3_horizontal'), label: this.railExpanded ? '收起导航' : '展开导航',
               action: () => this.railExpanded = !this.railExpanded })
-            this.sideNavButton('首页', 'feed', $r('sys.symbol.house'))
-            this.sideNavButton('工作区', 'workspace', $r('sys.symbol.folder'))
-            this.sideNavButton('Bot', 'bot', $r('sys.symbol.message'))
-            this.sideNavButton('用量', 'usage', $r('sys.symbol.histogram'))
+            this.sideNavButton('首页', 'feed', $r('app.media.nav_feed'))
+            this.sideNavButton('Bots', 'bot', $r('app.media.nav_bots'))
+            this.sideNavButton('工作区', 'workspace', $r('app.media.nav_agents'))
+            this.sideNavButton('用量', 'usage', $r('app.media.nav_usage'))
+            this.sideNavButton('自动化', 'automation', $r('app.media.nav_automation'))
             Blank()
-            this.sideNavButton('设置', 'settings', $r('sys.symbol.gearshape'))
+            this.sideNavButton('设置', 'settings', $r('app.media.ui_settings'))
           }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)
             .backgroundColor($r('app.color.orca_sidebar'))
             .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })

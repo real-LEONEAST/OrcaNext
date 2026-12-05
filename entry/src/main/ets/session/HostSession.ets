@@ -41,7 +41,7 @@ export type VerifyPairing = (connection: RpcConnection) => Promise<void>;
 
 interface Stream {
   method: string;
-  params: Object;
+  params: Object | undefined;
   unsubscribeMethod: string;
   unsubscribeParams: UnsubscribeParams;
   listener: StreamListener;
@@ -242,7 +242,7 @@ export class HostSession {
     }
   }
 
-  subscribe(method: string, params: Object, unsubscribeMethod: string, unsubscribeParams: UnsubscribeParams,
+  subscribe(method: string, params: Object | undefined, unsubscribeMethod: string, unsubscribeParams: UnsubscribeParams,
     listener: StreamListener, timeout?: number, extendOnKeepalive: boolean = true): SessionSubscription {
     if (this.stopped || this.current === ConnectionState.Failed) {
       throw new RpcError('disconnected', 'RPC session is closed');

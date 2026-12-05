@@ -173,7 +173,7 @@ export class RpcConnection {
     });
   }
 
-  subscribe(method: string, params: Object, listener: StreamListener, timeout: number = 15000,
+  subscribe(method: string, params: Object | undefined, listener: StreamListener, timeout: number = 15000,
     extendOnKeepalive: boolean = true): string {
     return this.start(method, params, true, timeout, listener, extendOnKeepalive);
   }

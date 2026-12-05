@@ -7,6 +7,7 @@ import { ActionIcon, ConnectionBadge, actionFocus } from './Chrome';
 import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
 import { ActiveConversationRow } from './AgentFeedSection';
 import { BotAvatar } from './BotAvatar';
+import { IconButton } from './IconControls';
 
 @Component
 export struct HostRow {
@@ -140,6 +141,7 @@ export struct HomePage {
   onAllBots: () => void = () => {};
   onAgentOpen: (row: AgentActivityRow) => void = () => {};
   onAllActivity: () => void = () => {};
+  onSettings: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
   @State private bots: HomeBotRow[] = [];
@@ -193,7 +195,8 @@ export struct HomePage {
       Row() {
         Text('首页').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: 16 })
-        ActionIcon({ glyph: $r('sys.symbol.plus'), label: '添加电脑', action: () => this.onAdd(false) })
+        IconButton({ glyph: $r('app.media.ui_plus'), label: '添加电脑', action: () => this.onAdd(false) })
+        IconButton({ glyph: $r('app.media.ui_settings'), label: '设置', action: this.onSettings })
       }.height(52).width('100%').padding({ right: 6 })
       if (this.wide) {
         Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))

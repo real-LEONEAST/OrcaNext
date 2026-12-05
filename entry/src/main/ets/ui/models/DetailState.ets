@@ -2,7 +2,7 @@ import type { ChatSendParams, UploadedChatAttachment } from '../../rpc/RuntimeRp
 import type { ConversationCommand } from '../../rpc/ChatCommands';
 import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer } from './AttachmentTransfer';
 
-export type PrimarySection = 'feed' | 'workspace' | 'bot' | 'usage' | 'settings';
+export type PrimarySection = 'feed' | 'workspace' | 'bot' | 'usage' | 'automation' | 'settings';
 
 export function activeSection(section: PrimarySection, top?: string): PrimarySection {
   if (top === 'settings') {

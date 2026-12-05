@@ -1,3 +1,4 @@
+import { IconButton, IconListRow } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { BotGroup, BotGroupsRpc, GroupMember, GroupMessage, GroupPost, GroupRemoteMember, GroupRemoteReply,
   GroupReply, GroupThread } from '../rpc/BotGroupsRpc';
@@ -367,22 +368,30 @@ export struct BotGroupsPage {
       TextArea({ text: this.draft, placeholder: '输入群消息' }).maxLength(100000)
         .constraintSize({ minHeight: 46, maxHeight: 100 }).layoutWeight(1).enabled(!this.busy)
         .onChange(text => this.draft = text)
-      Button('发送').enabled(this.online && !this.busy && !!this.draft.trim()).onClick(() => this.send())
+      IconButton({ glyph: $r('app.media.ui_arrow_up'), label: '发送', solid: true,
+        available: this.online && !this.busy && !!this.draft.trim(), action: () => this.send() })
     }.width('100%').padding(10)
   }
 
   build() {
     Column() {
       PageTitle({ title: this.group?.name ?? 'Bot 群聊', onBack: () => this.back() })
-      Row({ space: 6 }) {
-        Button('刷新').enabled(this.online && !this.busy).onClick(() => this.load())
+      Row({ space: 4 }) {
+        Blank()
+        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新', available: this.online && !this.busy,
+          action: () => this.load() })
         if (this.group) {
-          Button('成员').enabled(this.online && !this.busy).onClick(() => this.beginEdit(this.group))
-          Button('新话题').enabled(this.online && !this.busy).onClick(() => this.newThread())
-          Button('停止').enabled(this.online && !this.busy).onClick(() => this.stop())
-          Button('删除').enabled(this.online && !this.busy).onClick(() => this.remove())
+          IconButton({ glyph: $r('app.media.ui_users_round'), label: '成员', available: this.online && !this.busy,
+            action: () => this.beginEdit(this.group) })
+          IconButton({ glyph: $r('app.media.ui_message_square_plus'), label: '新话题',
+            available: this.online && !this.busy, action: () => this.newThread() })
+          IconButton({ glyph: $r('app.media.ui_square'), label: '停止', available: this.online && !this.busy,
+            action: () => this.stop() })
+          IconButton({ glyph: $r('app.media.ui_trash_2'), label: '删除', danger: true, available: this.online && !this.busy,
+            action: () => this.remove() })
         } else {
-          Button('新建群聊').enabled(this.online && !this.busy).onClick(() => this.beginEdit())
+          IconButton({ glyph: $r('app.media.ui_plus'), label: '新建群聊', solid: true, available: this.online && !this.busy,
+            action: () => this.beginEdit() })
         }
       }.width('100%').padding({ left: 10, right: 10, bottom: 7 })
       if (!this.online || this.problem) {
@@ -394,8 +403,8 @@ export struct BotGroupsPage {
         Scroll() {
           Column({ space: 8 }) {
             ForEach(this.groups, (group: BotGroup) => {
-              Button(group.name).width('100%').height(50).enabled(this.online)
-                .onClick(() => this.pick(group)).focusBox(actionFocus())
+              IconListRow({ glyph: $r('app.media.ui_users_round'), label: group.name, available: this.online,
+                action: () => this.pick(group) }).borderRadius(11).backgroundColor($r('app.color.orca_panel'))
             }, (group: BotGroup) => group.id + ':' + group.revision)
             if (!this.groups.length) {
               Notice({ title: this.loading ? '正在读取群聊' : '还没有群聊' })

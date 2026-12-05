@@ -1,3 +1,5 @@
+import { LengthMetrics } from '@kit.ArkUI';
+import { IconButton, IconListRow, UiIcon } from './IconControls';
 import { actionFocus } from './Chrome';
 import { ChatModelChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
@@ -61,6 +63,9 @@ export struct ChatComposer {
   @Prop canOptions: boolean = false;
   @Prop canSend: boolean = false;
   @Prop queueSend: boolean = false;
+  @Prop canChooseDelivery: boolean = false;
+  @State private deliveryOpen: boolean = false;
+  @State private focused: boolean = false;
   @Prop showStop: boolean = false;
   @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
@@ -70,11 +75,112 @@ export struct ChatComposer {
   onRetry: (item: ChatDraftAttachment) => void = () => {};
   onInput: (text: string) => void = () => {};
   onDictate: () => void = () => {};
-  onSend: () => void = () => {};
+  onSend: (queue?: boolean) => void = () => {};
   onStop: () => void = () => {};
 
   private currentModelLabel(): string {
     return this.models.find(model => model.id === this.modelId)?.label || this.modelId || '模型';
+  }
+
+  private draftCanSend(): boolean {
+    return (!this.showStop || this.queueSend) && canSendDraft(this.canSend,
+      this.draft.busy || this.dictating || this.picking, this.draft.text, this.draft.attachments.length);
+  }
+
+  private expanded(): boolean {
+    return this.focused || this.draft.text.length > 0 || this.draft.attachments.length > 0;
+  }
+
+  @Builder
+  addControl() {
+    if (this.canAdd || this.picking) {
+      IconButton({ glyph: $r('app.media.ui_plus'), label: '添加到对话', filled: true,
+        available: this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand,
+        action: this.onAdd })
+    }
+  }
+
+  @Builder
+  modelControl(compact: boolean) {
+    if (this.canOptions) {
+      Button({ type: ButtonType.Normal }) {
+        if (compact) {
+          SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(16).fontColor([$r('app.color.orca_muted')])
+        } else {
+          Row({ space: 4 }) {
+            Text(this.currentModelLabel()).fontSize(13).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 15, tint: $r('app.color.orca_muted') })
+          }
+        }
+      }.height(44).constraintSize({ minWidth: 44, maxWidth: compact ? 44 : '47%' })
+        .padding({ left: compact ? 0 : 10, right: compact ? 0 : 10 }).borderRadius(22)
+        .backgroundColor(compact ? Color.Transparent : $r('app.color.orca_raised'))
+        .accessibilityText(['会话设置', this.currentModelLabel(), this.permissionLabel, this.contextText]
+          .filter(part => part).join('，')).onClick(this.onOptions).focusBox(actionFocus())
+    }
+  }
+
+  @Builder
+  microphone() {
+    Button({ type: ButtonType.Normal }) {
+      SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.dictating ?
+        $r('app.color.orca_danger') : $r('app.color.orca_muted')])
+    }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(this.dictating ?
+      $r('app.color.orca_danger_surface') : $r('app.color.orca_raised'))
+      .accessibilityText(this.dictating ? '结束录音' : '离线中文语音输入')
+      .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking)
+      .onClick(this.onDictate).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+  }
+
+  @Builder
+  deliveryControl() {
+    if (this.draftCanSend()) {
+      Button({ type: ButtonType.Normal }) {
+        UiIcon({ glyph: $r('app.media.ui_arrow_up'), tint: $r('app.color.orca_send_ink'), iconSize: 22 })
+      }.width(44).height(44).padding(0).borderRadius(22).backgroundColor($r('app.color.orca_primary'))
+        .accessibilityText(this.queueSend ? '发送到待发队列' : '发送')
+        .accessibilityDescription(this.canChooseDelivery ? '长按选择排队或立即发送' : '')
+        .onClick(() => { if (!this.deliveryOpen) { this.onSend(); } })
+        .priorityGesture(LongPressGesture({ repeat: false }).onAction(() => {
+          if (this.canChooseDelivery && this.draftCanSend()) {
+            this.deliveryOpen = true;
+          }
+        }))
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+        .stateStyles({ pressed: { .scale({ x: 0.96, y: 0.96 }) } })
+    } else if (this.showStop) {
+      Button({ type: ButtonType.Normal }) {
+        Stack().width(13).height(13).borderRadius(3).backgroundColor($r('app.color.orca_ink'))
+      }.width(44).height(44).padding(0).borderRadius(22).backgroundColor($r('app.color.orca_raised'))
+        .accessibilityText('停止生成').enabled(this.canStop).onClick(this.onStop).focusBox(actionFocus())
+    } else if (this.draft.text.trim() || this.draft.attachments.length || this.draft.sending) {
+      Stack() {
+        if (this.draft.sending) {
+          LoadingProgress().width(18).height(18).color($r('app.color.orca_send_disabled_ink'))
+        } else {
+          UiIcon({ glyph: $r('app.media.ui_arrow_up'), tint: $r('app.color.orca_send_disabled_ink'), iconSize: 22 })
+        }
+      }.width(44).height(44).borderRadius(22).backgroundColor($r('app.color.orca_send_disabled'))
+        .accessibilityGroup(true).accessibilityText(this.draft.sending ? '发送中' : '发送不可用')
+    }
+  }
+
+  @Builder
+  deliveryChoices() {
+    Column() {
+      IconListRow({ glyph: $r('app.media.ui_list_end'), label: '排队', detail: '当前回复结束后发送',
+        selected: true, arrow: false, action: () => {
+          this.deliveryOpen = false;
+          this.onSend(true);
+        } })
+      Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+      IconListRow({ glyph: $r('app.media.ui_corner_down_right'), label: '立即发送', detail: '加入当前任务',
+        arrow: false, action: () => {
+          this.deliveryOpen = false;
+          this.onSend(false);
+        } })
+    }.width('100%').padding({ left: 12, right: 12, bottom: 12 }).alignItems(HorizontalAlign.Start)
   }
 
   build() {
@@ -92,88 +198,43 @@ export struct ChatComposer {
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       }
-      TextArea({ text: this.draft.text, placeholder: '输入消息' })
-        .accessibilityText('对话消息').width('100%').constraintSize({ minHeight: 38, maxHeight: 114 })
-        .padding({ left: 8, right: 8, top: 8, bottom: 4 }).fontSize(15).lineHeight('21fp')
-        .focusBox(actionFocus())
-        .borderRadius(9).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
-        .placeholderColor($r('app.color.orca_weak'))
-        .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand)
-        .onChange((value: string) => {
-          this.draft.text = value;
-          this.onInput(value);
-        })
-      Row({ space: 5 }) {
-        if (this.canAdd || this.picking) {
-          Button({ type: ButtonType.Normal }) {
-            SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_ink')])
-          }.width(40).height(40).padding(0).borderRadius(20).backgroundColor($r('app.color.orca_raised'))
-            .accessibilityText('添加到对话').enabled(this.canAdd && !this.draft.busy && !this.picking &&
-              !this.draft.pendingSend && !this.draft.pendingCommand)
-            .onClick(this.onAdd)
-            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(4) } }) {
+        if (!this.expanded()) {
+          this.addControl()
         }
-        if (this.canOptions) {
-          Button({ type: ButtonType.Normal }) {
-            if (this.showStop && this.queueSend) {
-              SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(17).fontColor([$r('app.color.orca_ink')])
-            } else {
-              Row({ space: 4 }) {
-                Text(this.currentModelLabel()).fontSize(12).fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(11).fontColor([$r('app.color.orca_muted')])
-              }
-            }
-          }.height(40).constraintSize({ maxWidth: '47%' }).padding({ left: 8, right: 8 }).borderRadius(20)
-            .backgroundColor($r('app.color.orca_raised'))
-            .accessibilityText(['会话设置', this.currentModelLabel(), this.permissionLabel, this.contextText]
-              .filter(part => part).join('，')).onClick(this.onOptions)
-            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        TextArea({ text: this.draft.text, placeholder: '随心输入' })
+          .accessibilityText('对话消息').width(this.expanded() ? '100%' : 0)
+          .flexGrow(this.expanded() ? 0 : 1).flexShrink(this.expanded() ? 0 : 1)
+          .constraintSize({ minHeight: 44, maxHeight: 114, minWidth: 0 })
+          .padding({ left: this.expanded() ? 9 : 6, right: 7, top: 10, bottom: 6 })
+          .fontSize(15).lineHeight('21fp').focusBox(actionFocus())
+          .borderRadius(10).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
+          .placeholderColor($r('app.color.orca_weak')).enabled(!this.draft.busy && !this.draft.pendingSend &&
+            !this.draft.pendingCommand)
+          .onFocus(() => this.focused = true).onBlur(() => this.focused = false)
+          .onChange((value: string) => {
+            this.draft.text = value;
+            this.onInput(value);
+          })
+        if (this.expanded()) {
+          Row({ space: 4 }) {
+            this.addControl()
+            this.modelControl(false)
+            Blank()
+            this.microphone()
+            this.deliveryControl()
+          }.width('100%').flexShrink(0).padding({ top: 2 })
+        } else {
+          this.modelControl(true)
+          this.microphone()
+          this.deliveryControl()
         }
-        Blank()
-        Button({ type: ButtonType.Normal }) {
-          SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.dictating ?
-            $r('app.color.orca_danger') : $r('app.color.orca_muted')])
-        }.width(38).height(40).padding(0).borderRadius(20).backgroundColor(this.dictating ?
-          $r('app.color.orca_danger_surface') : Color.Transparent)
-          .accessibilityText(this.dictating ? '结束录音' : '离线中文语音输入')
-          .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking)
-          .onClick(() => this.onDictate())
-          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-        if (this.showStop) {
-          Button('停止', { type: ButtonType.Normal }).height(40).padding({ left: 9, right: 9 }).borderRadius(20)
-            .backgroundColor($r('app.color.orca_danger_surface')).fontColor($r('app.color.orca_danger'))
-            .accessibilityText('停止生成').enabled(this.canStop).onClick(() => this.onStop()).focusBox(actionFocus())
-        }
-        if ((!this.showStop || this.queueSend) && canSendDraft(this.canSend, this.draft.busy || this.dictating || this.picking,
-          this.draft.text, this.draft.attachments.length)) {
-          Button({ type: ButtonType.Normal }) {
-            if (this.queueSend) {
-              Text('排队').fontSize(13).fontColor($r('app.color.orca_send_ink'))
-            } else {
-              SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_ink')])
-            }
-          }.width(40).height(40).padding(0).borderRadius(20).backgroundColor($r('app.color.orca_primary'))
-            .accessibilityText(this.queueSend ? '发送到待发队列' : '发送').onClick(() => this.onSend())
-            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
-            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-        } else if (!this.showStop) {
-          Stack() {
-            if (this.draft.sending) {
-              LoadingProgress().width(18).height(18).color($r('app.color.orca_send_disabled_ink'))
-            } else {
-              SymbolGlyph($r('sys.symbol.arrow_up')).fontSize(19).fontColor([$r('app.color.orca_send_disabled_ink')])
-            }
-          }.width(40).height(40).borderRadius(20).backgroundColor($r('app.color.orca_send_disabled'))
-            .accessibilityGroup(true).accessibilityText(this.draft.sending ? '发送中' : '发送不可用')
-        }
-      }.width('100%').alignItems(VerticalAlign.Bottom)
+      }.width('100%')
     }
     .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
-    .padding(6).borderRadius(18).backgroundColor($r('app.color.orca_chat_composer'))
+    .padding(5).borderRadius(this.expanded() ? 18 : 28).backgroundColor($r('app.color.orca_chat_composer'))
     .border({ width: 1, color: $r('app.color.orca_outline') })
+    .bindSheet($$this.deliveryOpen, this.deliveryChoices(), { title: { title: '发送方式' }, height: 190,
+      backgroundColor: $r('app.color.orca_panel'), preferType: SheetType.BOTTOM, showClose: true })
   }
 }

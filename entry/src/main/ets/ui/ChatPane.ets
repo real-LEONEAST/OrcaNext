@@ -29,6 +29,7 @@ import { ChatPromptCard } from './ChatPromptCard';
 import { interruptedTurnToContinue, latestChatTurn, legacyPendingPrompts } from './models/ChatActions';
 import { sameTranscriptMessage, TranscriptItem, TranscriptMessage, transcriptRows } from './models/ChatTranscript';
 import { ActionIcon, LoadingSkeleton, Notice, actionFocus } from './Chrome';
+import { IconButton, UiIcon } from './IconControls';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { FollowTail, isUserScroll } from './models/FollowTail';
@@ -91,7 +92,7 @@ export struct ChatPane {
   @State private capabilities?: string[] = undefined;
   @State private queued: QueuedMessage[] = [];
   @State private queuePaused: boolean = false;
-  @State private queueOpen: boolean = false;
+  @State private queueExpanded: boolean = true;
   @State private queueBusy: boolean = false;
   @State private queueProblem: string = '';
   @State private editing?: QueueEdit = undefined;
@@ -1346,7 +1347,7 @@ export struct ChatPane {
     }
   }
 
-  private async send(): Promise<void> {
+  private async send(queue?: boolean): Promise<void> {
     if (this.readOnly || !this.online || !this.canWrite || this.draft.busy || this.picking || this.dictating ||
       this.changingOption || this.draft.pendingSend || this.draft.pendingCommand ||
       (!this.draft.text.trim() && this.draft.attachments.length === 0)) {
@@ -1383,7 +1384,8 @@ export struct ChatPane {
           (item.image ? images : files).push(stored.path);
         }
       }
-      const message = rpc.prepareChatMessage(this.sessionId, this.timeline.fence, text, images, files, this.queueWhileBusy());
+      const message = rpc.prepareChatMessage(this.sessionId, this.timeline.fence, text, images, files,
+        queue !== false && this.queueWhileBusy());
       await this.submitChat(rpc, message, false);
     } catch (error) {
       if (this.visible) {
@@ -1412,59 +1414,105 @@ export struct ChatPane {
     }.width('100%').height('100%').align(Alignment.Top)
   }
 
+  private canManageQueue(): boolean {
+    return this.online && this.canWrite && !this.queueBusy && !this.editing;
+  }
+
+  private queueMenu(message: QueuedMessage, index: number): MenuElement[] {
+    const actions: MenuElement[] = [];
+    if (this.capabilities?.includes(QUEUE_EDIT) && editableQueueText(message) !== undefined && !message.steers) {
+      actions.push({ value: '编辑', icon: $r('app.media.ui_pencil'), action: () => this.startQueueEdit(message) });
+    }
+    if (this.capabilities?.includes(QUEUE_REORDER) && index > 0) {
+      actions.push({ value: '上移', icon: $r('app.media.ui_arrow_up_to_line'),
+        action: () => this.queueAction('agentSession.queuedMessageMove', message.messageId,
+          this.queued[index - 1]?.messageId) });
+    }
+    actions.push({ value: '从队列移除', icon: $r('app.media.ui_trash_2'),
+      action: () => this.queueAction('agentSession.queuedMessageDelete', message.messageId) });
+    return actions;
+  }
+
   @Builder
-  queueSheet() {
-    Scroll() {
-      Column({ space: 8 }) {
-        if (this.queueProblem) {
-          Notice({ title: this.queueProblem, action: this.online ? '刷新' : '', onAction: () => this.load() })
-        }
-        if (this.queuePaused && this.queued.length) {
-          Button('恢复自动发送').enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
-            .onClick(() => this.queueAction('agentSession.queuedMessagesResume'))
-        }
-        if (!this.queued.length) {
-          Text('待发队列为空').fontColor($r('app.color.orca_muted'))
-        }
-        ForEach(this.queued, (message: QueuedMessage, index: number) => {
-          Column({ space: 6 }) {
-            Text(queuedText(message)).fontSize(14).fontColor($r('app.color.orca_ink'))
-              .copyOption(CopyOptions.LocalDevice)
+  queuedRow(message: QueuedMessage, index: number) {
+    Column() {
+      Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+      if (this.editing?.messageId === message.messageId) {
+        TextArea({ text: this.queueText, placeholder: '编辑待发消息' }).enabled(!this.queueBusy)
+          .fontSize(14).constraintSize({ minHeight: 62, maxHeight: 120 }).onChange(value => this.queueText = value)
+        Row({ space: 4 }) {
+          Blank()
+          IconButton({ glyph: $r('app.media.ui_x'), label: '取消编辑', available: !this.queueBusy,
+            action: () => this.closeQueueEdit() })
+          IconButton({ glyph: $r('app.media.ui_check'), label: '保存', solid: true,
+            available: this.online && !this.queueBusy && !!this.queueText.trim(), action: () => this.saveQueueEdit() })
+        }.width('100%').padding({ right: 6, bottom: 4 })
+      } else {
+        Row({ space: 4 }) {
+          Column({ space: 3 }) {
             if (message.paused || message.state === 'returned') {
               Text('等待手动处理').fontSize(12).fontColor($r('app.color.orca_muted'))
             }
-            Flex({ wrap: FlexWrap.Wrap }) {
-              Button('立即发送').margin(4).enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
-                .onClick(() => this.queueAction('agentSession.queuedMessageSend', message.messageId))
-              if (this.capabilities?.includes(QUEUE_EDIT) && editableQueueText(message) !== undefined && !message.steers) {
-                Button('编辑').margin(4).enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
-                  .onClick(() => this.startQueueEdit(message))
-              }
-              if (this.capabilities?.includes(QUEUE_REORDER) && index > 0) {
-                Button('上移').margin(4).enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
-                  .onClick(() => this.queueAction('agentSession.queuedMessageMove', message.messageId,
-                    this.queued[index - 1]?.messageId))
-              }
-              Button('撤销').margin(4).enabled(this.online && this.canWrite && !this.queueBusy && !this.editing)
-                .onClick(() => this.queueAction('agentSession.queuedMessageDelete', message.messageId))
+            Text(queuedText(message)).fontSize(14).fontColor($r('app.color.orca_ink')).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({ left: 12 })
+          IconButton({ glyph: $r('app.media.ui_send'), label: '立即发送', available: this.canManageQueue(),
+            action: () => this.queueAction('agentSession.queuedMessageSend', message.messageId) })
+          Button({ type: ButtonType.Normal }) {
+            UiIcon({ glyph: $r('app.media.ui_ellipsis'), tint: $r('app.color.orca_muted') })
+          }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).enabled(this.canManageQueue())
+            .accessibilityText('更多队列操作').bindMenu(this.queueMenu(message, index)).focusBox(actionFocus())
+        }.width('100%').constraintSize({ minHeight: 48 })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  queueCard() {
+    Column() {
+      Row() {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 7 }) {
+            UiIcon({ glyph: $r('app.media.ui_list_end'), iconSize: 16, tint: $r('app.color.orca_muted') })
+            Text((this.queuePaused ? '已暂停' : '待发队列') + ' · ' + this.queued.length.toString())
+              .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            if (!this.queueExpanded && this.queued.length) {
+              Text(queuedText(this.queued[0])).fontSize(13).maxLines(1).layoutWeight(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_muted'))
+            } else {
+              Blank()
             }
-            if (this.editing?.messageId === message.messageId) {
-              TextArea({ text: this.queueText, placeholder: '编辑待发消息' }).enabled(!this.queueBusy)
-                .constraintSize({ minHeight: 80, maxHeight: 170 }).onChange(value => this.queueText = value)
-              Row({ space: 8 }) {
-                Button('保存').enabled(this.online && !this.queueBusy && !!this.queueText.trim())
-                  .onClick(() => this.saveQueueEdit())
-                Button('取消编辑').enabled(!this.queueBusy).onClick(() => this.closeQueueEdit())
-              }
-            }
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(8).borderRadius(8)
-            .backgroundColor($r('app.color.orca_panel'))
-        }, (message: QueuedMessage, index: number) => JSON.stringify([message.messageId, index, message.body, message.state, message.paused]))
-        if (!this.editing && this.queueText) {
-          Text(this.queueText).fontSize(14).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+            SymbolGlyph(this.queueExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+              .fontSize(15).fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
+          }.width('100%')
+        }.height(44).layoutWeight(1).padding({ left: 12, right: 10 }).backgroundColor(Color.Transparent)
+          .enabled(!this.editing).accessibilityText((this.queueExpanded ? '收起' : '展开') + '待发队列，' +
+            this.queued.length.toString() + ' 条消息' + (this.queuePaused ? '，已暂停' : ''))
+          .onClick(() => this.queueExpanded = !this.queueExpanded).focusBox(actionFocus())
+        if (this.queuePaused && this.queued.length) {
+          IconButton({ glyph: $r('app.media.ui_play'), label: '恢复自动发送', available: this.canManageQueue(),
+            action: () => this.queueAction('agentSession.queuedMessagesResume') })
         }
-      }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top)
+      }.width('100%')
+      if (this.queueProblem) {
+        Notice({ title: this.queueProblem, action: this.online ? '刷新' : '', onAction: () => this.load() })
+      }
+      if (this.queueExpanded) {
+        Scroll() {
+          Column() {
+            ForEach(this.queued, (message: QueuedMessage, index: number) => {
+              this.queuedRow(message, index)
+            }, (message: QueuedMessage, index: number) =>
+              JSON.stringify([message.messageId, index, message.body, message.state, message.paused]))
+          }.width('100%')
+        }.width('100%').constraintSize({ maxHeight: 180 }).align(Alignment.Top)
+      }
+      if (!this.editing && this.queueText) {
+        Text(this.queueText).fontSize(13).fontColor($r('app.color.orca_ink')).padding(10)
+          .copyOption(CopyOptions.LocalDevice)
+      }
+    }.width('100%').constraintSize({ maxWidth: 780 }).borderRadius(13).clip(true)
+      .backgroundColor($r('app.color.orca_panel')).border({ width: 0.5, color: $r('app.color.orca_outline') })
   }
 
   @Builder
@@ -1755,10 +1803,6 @@ export struct ChatPane {
           this.tail.scrollStopped(this.scroller.isAtEnd());
           this.follow = this.tail.enabled;
         })
-        .bindSheet($$this.queueOpen, this.queueSheet(), {
-          title: { title: '待发队列' }, height: SheetSize.LARGE, showClose: true,
-          backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.closeQueueEdit()
-        })
         if (!this.follow) {
           ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: '回到底部', action: () => this.bottom() })
             .margin({ right: 8, bottom: 8 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
@@ -1774,10 +1818,6 @@ export struct ChatPane {
           .constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 16 })
       }
       if (!this.readOnly) {
-        if (this.queued.length) {
-          Notice({ title: this.queued.length.toString() + ' 条待发消息' + (this.queuePaused ? ' · 已暂停' : ''),
-            action: '查看队列', onAction: () => this.queueOpen = true })
-        }
         if (this.draft.pendingSend && !this.draft.submitting) {
           Notice({ title: '有一条消息待核对', action: this.online && !this.draft.busy && this.canWrite ? '核对并重试' : '',
             onAction: () => this.checkSend(true) })
@@ -1806,7 +1846,10 @@ export struct ChatPane {
           }
         }
         this.completions()
-        Column() {
+        Column({ space: 6 }) {
+          if (this.queued.length || this.queueProblem || this.queueText) {
+            this.queueCard()
+          }
           ChatComposer({
             draft: this.draft, models: this.chatOptions?.models ?? [],
             modelId: this.chatOptions?.current?.model ?? '',
@@ -1821,12 +1864,14 @@ export struct ChatPane {
             canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption &&
               !this.draft.pendingSend && !this.draft.pendingCommand,
             queueSend: this.queueWhileBusy(),
+            canChooseDelivery: this.queueWhileBusy() && (this.working || this.hostWorking) &&
+              commandInput(this.draft.text) === undefined,
             showStop: this.online && (this.working || this.hostWorking || this.draft.submitting) &&
               (!!this.stopTurnId || this.capabilities?.includes(CONVERSATION_STOP) === true),
             canStop: this.canStopWork(), onStop: () => this.stopWork(),
             picking: this.picking, dictating: this.dictating,
             onRetry: (item: ChatDraftAttachment) => this.retryAttachment(item),
-            onDictate: () => this.toggleDictation(), onSend: () => this.send(),
+            onDictate: () => this.toggleDictation(), onSend: (queue?: boolean) => this.send(queue),
             onInput: (value: string) => this.composerChanged(value)
           })
         }.width('100%').padding({ left: 10, right: 10, bottom: 8 })

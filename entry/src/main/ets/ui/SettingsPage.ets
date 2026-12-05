@@ -1,11 +1,15 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
-import { PageTitle, actionFocus } from './Chrome';
+import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
 import { ThemeMode, themeLabel } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ConnectionState } from '../session/HostSession';
+import { IconListRow } from './IconControls';
+
+const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
+type SettingsSheet = 'usage' | 'appearance' | 'computers' | 'about';
 
 @Component
 export struct SettingsPage {
@@ -18,7 +22,9 @@ export struct SettingsPage {
   @State private hosts: HostSnapshot[] = [];
   @State private version: string = '';
   @State private usageHost: string = '';
-  @State private usageOpen: boolean = false;
+  @State private sheetOpen: boolean = false;
+  @State private sheetKind: SettingsSheet = 'appearance';
+  private openDiagnosticAfterClose: string = '';
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
@@ -31,93 +37,136 @@ export struct SettingsPage {
     this.stopObserving?.();
   }
 
-  private setTheme(index: number): void {
-    const mode: ThemeMode = index === 1 ? 'light' : index === 2 ? 'dark' : 'system';
+  private setTheme(mode: ThemeMode): void {
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.set(mode).catch(() => {
       this.getUIContext().getPromptAction().showToast({ message: '无法保存外观设置' });
     });
   }
 
   @Builder
-  section(title: string) {
+  groupTitle(title: string) {
     Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_muted'))
-      .padding({ left: 16, top: 20, bottom: 8 })
+      .padding({ left: 10, top: 16, bottom: 6 })
+  }
+
+  @Builder
+  line() {
+    Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 43, right: 12 })
+  }
+
+  @Builder
+  appearance() {
+    Column() {
+      ForEach(THEMES, (mode: ThemeMode, index: number) => {
+        if (index > 0) {
+          this.line()
+        }
+        IconListRow({ glyph: $r('app.media.ui_sun'), label: themeLabel(mode), selected: mode === this.themeMode,
+          arrow: false, action: () => this.setTheme(mode) })
+      }, (mode: ThemeMode) => mode)
+    }.width('100%').padding({ left: 12, right: 12 })
+  }
+
+  @Builder
+  computers() {
+    Scroll() {
+      Column() {
+        ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
+          HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!,
+            service: this.service, settings: true, onDiagnostics: (hostId: string) => {
+              this.openDiagnosticAfterClose = hostId;
+              this.sheetOpen = false;
+            } })
+        }, (id: string) => id)
+        if (!this.hosts.length) {
+          Text('配对电脑后可以选择连接方式。').fontSize(14).fontColor($r('app.color.orca_muted')).padding(16)
+        }
+      }.width('100%')
+    }.width('100%').align(Alignment.Top)
+  }
+
+  @Builder
+  about() {
+    Column({ space: 8 }) {
+      Text('OrcaNext').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+      Text('HarmonyOS NEXT 原生伴侣').fontSize(14).fontColor($r('app.color.orca_muted'))
+      Text('版本 ' + this.version).fontSize(14).fontColor($r('app.color.orca_muted'))
+      Text('MIT 开源协议').fontSize(14).fontColor($r('app.color.orca_muted'))
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+  }
+
+  private openSheet(kind: SettingsSheet): void {
+    this.sheetKind = kind;
+    this.sheetOpen = true;
+  }
+
+  private sheetTitle(): string {
+    switch (this.sheetKind) {
+      case 'usage': return '账号用量';
+      case 'computers': return '电脑连接偏好';
+      case 'about': return '关于 OrcaNext';
+      default: return '外观';
+    }
+  }
+
+  @Builder
+  settingsSheet() {
+    if (this.sheetKind === 'usage') {
+      AccountUsageSheet({ service: this.service, hostId: this.usageHost })
+    } else if (this.sheetKind === 'computers') {
+      this.computers()
+    } else if (this.sheetKind === 'about') {
+      this.about()
+    } else {
+      this.appearance()
+    }
   }
 
   build() {
     Column() {
       PageTitle({ title: '设置', showBack: !this.wide && this.showBack, onBack: this.onBack })
-      if (this.wide) {
-        Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
-      }
       Scroll() {
         Column() {
-          this.section('外观')
-          Row() {
-            Text('颜色模式').fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-            Select([{ value: '跟随系统' }, { value: '浅色' }, { value: '深色' }])
-              .selected(this.themeMode === 'light' ? 1 : this.themeMode === 'dark' ? 2 : 0)
-              .value(themeLabel(this.themeMode))
-              .accessibilityText('颜色模式，' + themeLabel(this.themeMode)).focusBox(actionFocus())
-              .onSelect(index => this.setTheme(index))
-          }.constraintSize({ minHeight: 56 }).width('100%').padding({ left: 16, right: 16 })
-            .backgroundColor($r('app.color.orca_panel'))
-          this.section('电脑连接偏好')
-          if (this.hosts.length) {
-            Column() {
-              ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
-                HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!,
-                  service: this.service, settings: true, onDiagnostics: this.onDiagnostics })
-              }, (id: string) => id)
-            }.backgroundColor($r('app.color.orca_panel'))
-          } else {
-            Text('配对电脑后可以选择连接方式。').fontSize(14).fontColor($r('app.color.orca_muted')).padding(16)
-          }
-          if (this.hosts.length) {
-            this.section('账号用量')
-            ForEach(this.hosts, (host: HostSnapshot) => {
-              Button(host.profile.name + ' · 账号用量', { type: ButtonType.Normal })
-                .width('100%').constraintSize({ minHeight: 44 }).backgroundColor($r('app.color.orca_panel'))
-                .fontColor($r('app.color.orca_ink')).enabled(host.state === ConnectionState.Connected).onClick(() => {
-                  this.usageHost = host.profile.hostId;
-                  this.usageOpen = true;
-                })
-            }, (host: HostSnapshot) => host.profile.hostId + '/' + host.state)
-          }
-          this.section('连接诊断')
-          if (this.hosts.length) {
-            ForEach(this.hosts, (host: HostSnapshot) => {
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 8 }) {
-                  Text(host.profile.name).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-                  SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('app.color.orca_muted')])
-                }.width('100%')
-              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                .backgroundColor($r('app.color.orca_panel')).accessibilityText(host.profile.name + '，连接诊断')
-                .onClick(() => this.onDiagnostics(host.profile.hostId))
-                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-                .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-            }, (host: HostSnapshot) => host.profile.hostId + host.profile.name)
-          } else {
-            Text('配对电脑后可以查看连接记录。').fontSize(14).fontColor($r('app.color.orca_muted')).padding(16)
-          }
-          this.section('关于')
-          Column({ space: 6 }) {
-            Text('OrcaNext · HarmonyOS NEXT 原生伴侣').fontSize(15).fontColor($r('app.color.orca_ink'))
-            Text('版本　' + (this.version || '正在读取')).fontSize(14).fontColor($r('app.color.orca_muted'))
-            Text('本项目采用 MIT 开源协议。').fontSize(14).fontColor($r('app.color.orca_muted'))
-          }.width('100%').padding(16).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_panel'))
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
-      .backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
-    }.width('100%').height('100%')
-    .bindSheet($$this.usageOpen, this.usageSheet(), {
-      title: { title: '账号用量' }, height: SheetSize.LARGE, showClose: true
-    })
-  }
+          this.groupTitle('偏好设置')
+          Column() {
+            IconListRow({ glyph: $r('app.media.ui_sun'), label: '外观', detail: themeLabel(this.themeMode),
+              action: () => this.openSheet('appearance') })
+          }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
-  @Builder
-  usageSheet() {
-    AccountUsageSheet({ service: this.service, hostId: this.usageHost })
+          this.groupTitle('电脑')
+          Column() {
+            IconListRow({ glyph: $r('app.media.ui_monitor'), label: '电脑连接偏好', action: () => this.openSheet('computers') })
+            ForEach(this.hosts, (host: HostSnapshot) => {
+              this.line()
+              IconListRow({ glyph: $r('app.media.nav_usage'), label: '账号用量', detail: host.profile.name,
+                available: host.state === ConnectionState.Connected, action: () => {
+                  this.usageHost = host.profile.hostId;
+                  this.openSheet('usage');
+                } })
+              this.line()
+              IconListRow({ glyph: $r('app.media.ui_activity'), label: '连接诊断', detail: host.profile.name,
+                action: () => this.onDiagnostics(host.profile.hostId) })
+            }, (host: HostSnapshot) => host.profile.hostId + '/' + host.state + '/' + host.profile.name)
+          }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
+
+          this.groupTitle('关于')
+          Column() {
+            IconListRow({ glyph: $r('app.media.ui_info'), label: '关于 OrcaNext', detail: this.version,
+              action: () => this.openSheet('about') })
+          }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
+        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
+          .alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').height('100%').backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
+    .bindSheet($$this.sheetOpen, this.settingsSheet(), { title: { title: this.sheetTitle() },
+      height: this.sheetKind === 'usage' ? SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : 235,
+      showClose: true, preferType: SheetType.BOTTOM, backgroundColor: this.sheetKind === 'usage' ?
+        $r('app.color.orca_grouped') : $r('app.color.orca_panel'), onDisappear: () => {
+        if (this.openDiagnosticAfterClose) {
+          const id = this.openDiagnosticAfterClose;
+          this.openDiagnosticAfterClose = '';
+          this.onDiagnostics(id);
+        }
+      } })
   }
 }

@@ -21,7 +21,7 @@ import { TerminalClient, TerminalStreamDecoder, TerminalStreamEvent, TerminalVie
 import { HistoryChat, HistoryScan } from './AgentHistory';
 import {
   ChatUsage, ConversationCommand, ConversationCommandFields, ConversationCommandReceipt,
-  HostUsage, HostUsageParams, SlashCommand, SlashCommandReply
+  HostUsage, HostUsageEvent, HostUsageParams, SlashCommand, SlashCommandReply
 } from './ChatCommands';
 import {
   editableQueueText, QueueEdit, QueueHoldParams, QueueHoldReceipt, QueueMutationReceipt, QueuePublication,
@@ -156,6 +156,7 @@ export interface DesktopBot {
   avatar?: string | null;
   avatarColor?: string | null;
   avatarOutfit?: string | null;
+  paused?: boolean;
   agent?: string;
   folderWorkspaceId?: string;
 }
@@ -1131,6 +1132,35 @@ export class RuntimeRpc {
   async hostUsage(refresh: boolean): Promise<HostUsage> {
     const params: HostUsageParams = { refreshUsage: refresh, refreshStaleUsage: !refresh };
     return await this.session.call('accounts.list', params, 45000) as HostUsage;
+  }
+
+  subscribeUsage(listener: (snapshot: HostUsage) => void): SessionSubscription {
+    let subscriptionId = '';
+    let readyEpoch = -1;
+    let closing = false;
+    const stream = this.session.subscribe('accounts.subscribe', undefined, 'accounts.unsubscribe',
+      (_id: string): NotificationUnsubscribeParams | undefined => subscriptionId ? { subscriptionId } : undefined,
+      (value?: Object) => {
+        const event = value as HostUsageEvent | undefined;
+        if (event?.type === 'ready') {
+          subscriptionId = event.subscriptionId ?? '';
+          readyEpoch = this.session.connectionEpoch;
+        }
+        if (closing && subscriptionId) {
+          stream.unsubscribe().catch(() => {});
+        } else if (!closing && event?.snapshot?.rateLimits) {
+          listener(event.snapshot);
+        }
+      }, this.readTimeout, false);
+    return {
+      unsubscribe: async (): Promise<void> => {
+        closing = true;
+        if ((subscriptionId && readyEpoch === this.session.connectionEpoch) ||
+          this.session.state !== ConnectionState.Connected) {
+          await stream.unsubscribe();
+        }
+      }
+    };
   }
 
   prepareConversationCommand(sessionId: string, fence: number, command: string, instructions?: string,

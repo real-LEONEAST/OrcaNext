@@ -5,7 +5,9 @@ import { Automation, AutomationChanges, AutomationCreate, AutomationRpc, Automat
   nextAutomationSchedule } from '../rpc/AutomationRpc';
 import { DesktopBot, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
-import { Notice, PageTitle, actionFocus } from './Chrome';
+import { HostSwitcher, Notice, PageTitle, actionFocus } from './Chrome';
+import { IconButton, IconListRow } from './IconControls';
+import { HostProfile } from '../storage/HostStores';
 import { friendlyError } from './models/Presentation';
 import { worktreeTitle } from './models/RecentWorktrees';
 
@@ -18,7 +20,9 @@ const SCHEDULE_OPTIONS: SelectOption[] = ['每天', ...WEEK.map(day => '每周' 
 @Component
 export struct AutomationsPage {
   @Require service?: OrcaClientService = undefined;
-  @Prop hostId: string = '';
+  @Prop @Watch('hostChanged') hostId: string = '';
+  @Prop root: boolean = false;
+  onSwitchHost: (host: HostProfile) => void = () => {};
   onBack: () => void = () => {};
   @State private online: boolean = false;
   @State private loading: boolean = false;
@@ -54,24 +58,45 @@ export struct AutomationsPage {
 
   aboutToAppear(): void {
     this.visible = true;
-    this.stopWatching = this.service!.observeHosts(() => {
-      const host = this.service!.getHostSnapshot(this.hostId);
-      this.online = host?.state === ConnectionState.Connected;
-      if (!this.online) {
-        this.epoch = 0;
-        this.revision++;
-        this.loading = false;
-      } else if (host && host.connectionEpoch !== this.epoch) {
-        this.epoch = host.connectionEpoch;
-        this.refresh();
-      }
-    });
+    this.stopWatching = this.service!.observeHosts(() => this.syncHost());
   }
 
   aboutToDisappear(): void {
     this.visible = false;
     this.revision++;
     this.stopWatching?.();
+  }
+
+  private hostChanged(): void {
+    this.revision++;
+    this.epoch = 0;
+    this.loading = false;
+    this.automations = [];
+    this.selected = undefined;
+    this.runRows = [];
+    this.runDetail = undefined;
+    this.runOpen = false;
+    this.formOpen = false;
+    this.pendingCreate = undefined;
+    this.editing = undefined;
+    this.problem = '';
+    this.syncHost();
+  }
+
+  private syncHost(): void {
+    if (!this.visible) {
+      return;
+    }
+    const host = this.service!.getHostSnapshot(this.hostId);
+    this.online = host?.state === ConnectionState.Connected;
+    if (!this.online) {
+      this.epoch = 0;
+      this.revision++;
+      this.loading = false;
+    } else if (host && host.connectionEpoch !== this.epoch) {
+      this.epoch = host.connectionEpoch;
+      this.refresh();
+    }
   }
 
   private rpc(): AutomationRpc {
@@ -354,19 +379,30 @@ export struct AutomationsPage {
 
   build() {
     Column() {
-      PageTitle({ title: this.selected?.name ?? '自动化', onBack: () => {
+      PageTitle({ title: this.selected?.name ?? '自动化', showBack: !!this.selected || !this.root, onBack: () => {
         if (!this.busy) { this.selected ? this.open() : this.onBack(); }
       } })
-      Row({ space: 6 }) {
-        Button('刷新').enabled(this.online && !this.busy).onClick(() => { this.problem = ''; this.refresh(); })
+      Row({ space: 4 }) {
+        if (this.root && this.hostId && !this.selected) {
+          HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
+            .enabled(!this.busy).constraintSize({ maxWidth: '62%' })
+        }
+        Blank()
+        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新', available: this.online && !this.busy,
+          action: () => { this.problem = ''; this.refresh(); } })
         if (this.selected) {
-          Button('立即运行').enabled(this.online && !this.busy).onClick(() => this.act('run'))
-          Button(this.selected.enabled ? '暂停' : '启用').enabled(this.online && !this.busy)
-            .onClick(() => this.act('enable'))
-          Button('编辑').enabled(this.online && !this.busy).onClick(() => this.prepareForm(this.selected))
-          Button('删除').enabled(this.online && !this.busy).onClick(() => this.requestDelete())
+          IconButton({ glyph: $r('app.media.ui_play'), label: '立即运行', available: this.online && !this.busy,
+            action: () => this.act('run') })
+          IconButton({ glyph: this.selected.enabled ? $r('app.media.ui_pause') : $r('app.media.ui_check'),
+            label: this.selected.enabled ? '暂停' : '启用', available: this.online && !this.busy,
+            action: () => this.act('enable') })
+          IconButton({ glyph: $r('app.media.ui_pencil'), label: '编辑', available: this.online && !this.busy,
+            action: () => this.prepareForm(this.selected) })
+          IconButton({ glyph: $r('app.media.ui_trash_2'), label: '删除', danger: true, available: this.online && !this.busy,
+            action: () => this.requestDelete() })
         } else {
-          Button('新建自动化').enabled(this.online && !this.busy).onClick(() => this.prepareForm())
+          IconButton({ glyph: $r('app.media.ui_plus'), label: '新建自动化', solid: true,
+            available: this.online && !this.busy, action: () => this.prepareForm() })
         }
       }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
         .bindSheet($$this.formOpen, this.form(), { title: { title: this.editing ? '编辑自动化' : '新建自动化' },
@@ -396,8 +432,8 @@ export struct AutomationsPage {
             }
           } else {
             ForEach(this.automations, (row: Automation) => {
-              Button(row.name + ' · ' + (row.enabled ? '已启用' : '已暂停')).width('100%').height(48)
-                .onClick(() => this.open(row)).focusBox(actionFocus())
+              IconListRow({ glyph: $r('app.media.ui_zap'), label: row.name, detail: row.enabled ? '已启用' : '已暂停',
+                action: () => this.open(row) }).backgroundColor($r('app.color.orca_panel')).borderRadius(11)
             }, (row: Automation) => row.id + ':' + row.name + ':' + row.enabled)
             if (!this.automations.length) {
               Notice({ title: this.loading ? '正在读取自动化' : '还没有自动化任务' })
