@@ -210,7 +210,6 @@ struct Index {
   @State private diagnosticsOpen: boolean = false;
   @State private diagnosticHost: string = '';
   @State private pairing: boolean = false;
-  @State private autoScan: boolean = false;
   @State private pairingSeed: string = '';
   @State private shown: number = 0;
   @State private agentRows: AgentActivityRow[] = [];
@@ -315,7 +314,6 @@ struct Index {
     if (this.client && this.pairingUri && !this.pairing) {
       this.pairingSeed = this.pairingUri;
       this.pairingUri = '';
-      this.autoScan = false;
       this.sheetOpen = true;
     }
   }
@@ -542,11 +540,6 @@ struct Index {
     }
   }
 
-  private beginPairing(scan: boolean): void {
-    this.autoScan = scan;
-    this.sheetOpen = true;
-  }
-
   private openDiagnostics(hostId: string): void {
     this.diagnosticHost = hostId;
     this.diagnosticsOpen = true;
@@ -560,7 +553,7 @@ struct Index {
   @Builder
   pairingContent() {
     if (this.client) {
-      PairingSheet({ service: this.client, seed: this.pairingSeed, startScan: this.autoScan, pairing: this.$pairing,
+      PairingSheet({ service: this.client, seed: this.pairingSeed, pairing: this.$pairing,
         onPaired: (host: HostProfile) => {
           this.sheetOpen = false;
           this.openHost(host);
@@ -571,7 +564,7 @@ struct Index {
 
   @Builder
   feed() {
-    HomePage({ service: this.client, shown: this.shown, wide: !this.compact(),
+    HomePage({ service: this.client, shown: this.shown, wide: !this.compact(), pairing: this.$pairing,
       agentRows: this.agentRows, activeRows: this.activeAgentRows,
       onBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
       onAllBots: () => this.changeSection('bot'),
@@ -579,7 +572,7 @@ struct Index {
       onAllActivity: () => this.openDetail('agent-activity'),
       onSettings: () => this.openDetail('settings'),
       onDiagnostics: (id: string) => this.openDiagnostics(id),
-      onAdd: (scan: boolean) => this.beginPairing(scan),
+      onAdd: () => this.sheetOpen = true,
       onOpen: (host: HostProfile) => this.openHost(host)
     })
   }
@@ -926,7 +919,6 @@ struct Index {
         }
       },
       onDisappear: () => {
-        this.autoScan = false;
         this.pairingSeed = '';
         this.receivePairing();
         this.pageReturned();

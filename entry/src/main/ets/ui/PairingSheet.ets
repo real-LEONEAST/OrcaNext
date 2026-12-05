@@ -11,11 +11,14 @@ import { RelayError } from '../transport/relay/RelayProtocol';
 import { friendlyError } from './models/Presentation';
 import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
 
+type PairingRead = '' | 'scan' | 'paste';
+
 @Component
 export struct PairingSheet {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('receiveSeed') seed: string = '';
-  @Prop startScan: boolean = false;
+  @Prop inline: boolean = false;
+  @Prop @Watch('focusManualCode') showInput: boolean = false;
   @Link pairing: boolean;
   onPaired: (host: HostProfile) => void = () => {};
   @State private code: string = '';
@@ -24,27 +27,28 @@ export struct PairingSheet {
   @State private hasRelay: boolean = false;
   @State private problem: string = '';
   @State private recovery: string = '';
-  @State private reading: boolean = false;
+  @State private reading: PairingRead = '';
+  private readAttempt = 0;
   private focusTimer = -1;
   private visible = false;
 
   aboutToAppear(): void {
     this.visible = true;
     this.receiveSeed();
-    if (this.startScan) {
-      this.scan();
-    } else if (!this.seed) {
+    if (!this.seed && this.inputVisible()) {
       this.focusPaste();
     }
   }
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.cancelRead();
     clearTimeout(this.focusTimer);
   }
 
   private receiveSeed(): void {
     if (this.seed && !this.pairing) {
+      this.cancelRead();
       this.setCode(this.seed);
     }
   }
@@ -64,47 +68,91 @@ export struct PairingSheet {
     return deviceInfo.deviceType !== '2in1' && canIUse('SystemCapability.Multimedia.Scan.ScanBarcode');
   }
 
+  private inputVisible(): boolean {
+    return !this.inline || this.showInput || this.recovery === 'paste' || this.recovery === 'replace';
+  }
+
+  private focusManualCode(): void {
+    if (this.showInput) {
+      this.focusPaste();
+    }
+  }
+
   private focusPaste(): void {
     clearTimeout(this.focusTimer);
     this.focusTimer = setTimeout(() => {
-      if (this.visible && !this.endpoint && !this.pairing && !this.reading) {
+      if (this.visible && !this.endpoint && this.inputVisible() && !this.pairing && this.reading !== 'paste') {
         try {
           this.getUIContext().getFocusController().requestFocus('orcaPairCode');
         } catch {
-          // The input can be focused manually if the sheet is still opening.
+          // The field remains available for manual focus.
         }
       }
     }, 100);
   }
 
   private useNewCode(): void {
+    this.cancelRead();
     this.setCode('');
     this.focusPaste();
   }
 
+  private startRead(source: PairingRead): number {
+    this.reading = source;
+    this.problem = '';
+    this.recovery = '';
+    return ++this.readAttempt;
+  }
+
+  private cancelRead(): void {
+    this.readAttempt++;
+    this.reading = '';
+  }
+
+  private currentRead(attempt: number): boolean {
+    return this.visible && attempt === this.readAttempt;
+  }
+
+  private handlePaste(result: PasteButtonOnClickResult): void {
+    if (this.pairing) {
+      return;
+    }
+    if (result === PasteButtonOnClickResult.SUCCESS) {
+      this.paste();
+    } else {
+      this.cancelRead();
+      this.problem = '无法读取剪贴板，可以长按输入框手动粘贴。';
+      this.recovery = 'paste';
+      this.focusPaste();
+    }
+  }
+
   private async paste(): Promise<void> {
-    this.reading = true;
+    // A scanner that never returns must not keep users from entering a code.
+    const attempt = this.startRead('paste');
     try {
       // PasteButton grants temporary clipboard authorization on a successful tap.
       const data = await pasteboard.getSystemPasteboard().getData();
-      if (this.visible) {
-        const text = data.getPrimaryText() || data.getPrimaryUri();
-        if (text?.trim()) {
-          this.setCode(text.trim());
+      if (this.currentRead(attempt)) {
+        const text = data.getPrimaryText()?.trim() || data.getPrimaryUri()?.trim();
+        if (text) {
+          this.setCode(text);
         } else {
           this.problem = '剪贴板里没有配对码，请先复制。';
           this.recovery = 'paste';
         }
       }
     } catch {
-      if (this.visible) {
+      if (this.currentRead(attempt)) {
         this.problem = '无法读取剪贴板，可以长按输入框手动粘贴。';
         this.recovery = 'paste';
       }
     } finally {
-      this.reading = false;
-      if (this.recovery === 'paste') {
-        this.focusPaste();
+      if (this.currentRead(attempt)) {
+        this.reading = '';
+        if (this.recovery === 'paste') {
+          this.focusPaste();
+        }
       }
     }
   }
@@ -116,13 +164,11 @@ export struct PairingSheet {
       this.focusPaste();
       return;
     }
-    this.reading = true;
-    this.problem = '';
-    this.recovery = '';
+    const attempt = this.startRead('scan');
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const result = await scanBarcode.startScanForResult(context, { scanTypes: [scanCore.ScanType.QR_CODE] });
-      if (this.visible) {
+      if (this.currentRead(attempt)) {
         if (result.originalValue?.trim()) {
           this.setCode(result.originalValue);
         } else {
@@ -131,7 +177,7 @@ export struct PairingSheet {
         }
       }
     } catch (error) {
-      if (this.visible) {
+      if (this.currentRead(attempt)) {
         const failure = error as BusinessError;
         if (failure.code === 1000500002) {
           this.problem = '已取消扫码，可重新扫码或粘贴配对码。';
@@ -145,17 +191,20 @@ export struct PairingSheet {
         }
       }
     } finally {
-      this.reading = false;
-      if (this.recovery) {
-        this.focusPaste();
+      if (this.currentRead(attempt)) {
+        this.reading = '';
+        if (this.recovery) {
+          this.focusPaste();
+        }
       }
     }
   }
 
   private async pair(): Promise<void> {
-    if (!this.endpoint || this.pairing || this.reading) {
+    if (!this.endpoint || this.pairing) {
       return;
     }
+    this.cancelRead();
     this.pairing = true;
     this.problem = '';
     this.recovery = '';
@@ -174,46 +223,65 @@ export struct PairingSheet {
     }
   }
 
+  @Builder
+  pasteButton() {
+    PasteButton({ text: PasteDescription.PASTE })
+      .height(44)
+      .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => this.handlePaste(result))
+  }
+
   build() {
     Scroll() {
-      Column({ space: 16 }) {
-        Text(this.endpoint ? '确认配对' : '添加电脑').fontSize(22).fontWeight(FontWeight.Medium)
+      Column({ space: this.inline ? 12 : 16 }) {
+        if (this.inline && !this.endpoint) {
+          Image($r('app.media.app_icon')).width(56).height(56).borderRadius(14).accessibilityLevel('no')
+        }
+        Text(this.endpoint ? '确认配对' : this.inline ? '连接你的电脑' : '添加电脑')
+          .fontSize(this.inline && !this.endpoint ? 18 : 22).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_ink'))
+        if (this.problem) {
+          Text(this.problem).fontSize(14).fontColor($r('app.color.orca_danger'))
+            .textAlign(this.inline ? TextAlign.Center : TextAlign.Start)
+        } else if (this.reading) {
+          Text(this.reading === 'scan' ? '等待扫码结果，也可直接粘贴配对码。' : '正在读取配对码…')
+            .fontSize(14).fontColor($r('app.color.orca_muted'))
+        }
         if (!this.endpoint) {
-          Text('在电脑的 Orca 设置中打开移动端配对。').fontSize(14).fontColor($r('app.color.orca_muted'))
+          Text(this.inline ? '在电脑的 Orca 设置中打开移动端配对。扫码，或复制配对码后在这里粘贴。' :
+            '在电脑的 Orca 设置中打开移动端配对。')
+            .fontSize(14).fontColor($r('app.color.orca_muted')).textAlign(this.inline ? TextAlign.Center : TextAlign.Start)
+            .constraintSize({ maxWidth: this.inline ? 280 : 560 })
           if (this.canScan()) {
-            Button(this.recovery === 'scan' || this.recovery === 'replace' ? '重新扫码' : '扫码配对')
-              .constraintSize({ minHeight: 48 }).width('100%').borderRadius(CHIP_RADIUS)
+            Button(this.reading === 'scan' || this.recovery === 'scan' || this.recovery === 'replace' ? '重新扫码' : '扫码配对')
+              .constraintSize({ minHeight: 48 }).width(this.inline ? undefined : '100%').borderRadius(CHIP_RADIUS)
               .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
-              .enabled(!this.pairing && !this.reading).onClick(() => this.scan())
+              .enabled(!this.pairing).onClick(() => this.scan())
               .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
               .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           }
-          Row({ space: 8 }) {
-            Text('配对码').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            Blank()
-            PasteButton({ text: PasteDescription.PASTE })
-              .height(44)
-              .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
-                if (this.pairing || this.reading) {
-                  return;
-                }
-                if (result === PasteButtonOnClickResult.SUCCESS) {
-                  this.paste();
-                } else {
-                  this.problem = '无法读取剪贴板，可以长按输入框手动粘贴。';
-                  this.recovery = 'paste';
-                  this.focusPaste();
+          if (this.inline) {
+            this.pasteButton()
+          } else {
+            Row({ space: 8 }) {
+              Text('配对码').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+              Blank()
+              this.pasteButton()
+            }.width('100%')
+          }
+          if (this.inputVisible()) {
+            TextArea({ text: this.code, placeholder: '在此输入或粘贴配对码' })
+              .id('orcaPairCode').accessibilityText('配对码').fontSize(14).height(90).focusBox(actionFocus())
+              .defaultFocus(!this.inline).width('100%')
+              .maxLength(PAIRING_CODE_MAX + 1024).fontColor($r('app.color.orca_ink'))
+              .placeholderColor($r('app.color.orca_weak')).borderRadius(CHIP_RADIUS)
+              .backgroundColor($r('app.color.orca_panel')).enabled(!this.pairing)
+              .onChange((value: string) => {
+                if (value !== this.code) {
+                  this.cancelRead();
+                  this.setCode(value);
                 }
               })
-          }.width('100%')
-          TextArea({ text: this.code, placeholder: '在此输入或粘贴配对码' })
-            .id('orcaPairCode').accessibilityText('配对码').fontSize(14).height(90).focusBox(actionFocus())
-            .defaultFocus(!this.startScan || !this.canScan())
-            .maxLength(PAIRING_CODE_MAX + 1024).fontColor($r('app.color.orca_ink'))
-            .placeholderColor($r('app.color.orca_weak')).borderRadius(CHIP_RADIUS)
-            .backgroundColor($r('app.color.orca_panel')).enabled(!this.pairing && !this.reading)
-            .onChange((value: string) => this.setCode(value))
+          }
         } else {
           Column({ space: 5 }) {
             Text('电脑地址').fontSize(13).fontColor($r('app.color.orca_accent'))
@@ -232,28 +300,27 @@ export struct PairingSheet {
           .borderRadius(CARD_RADIUS).backgroundColor($r('app.color.orca_panel'))
           .border({ width: 1, color: $r('app.color.orca_outline') })
         }
-        if (this.problem) {
-          Text(this.problem).fontSize(14).fontColor($r('app.color.orca_danger'))
-        }
         if (this.endpoint) {
           if (this.recovery !== 'replace') {
             Button(this.pairing ? '正在配对…' : this.recovery === 'retry' ? '重试配对' : '配对并连接')
               .width('100%').constraintSize({ minHeight: 48 }).backgroundColor($r('app.color.orca_primary'))
-              .fontColor($r('app.color.orca_on_primary')).enabled(!this.pairing && !this.reading)
+              .fontColor($r('app.color.orca_on_primary')).enabled(!this.pairing)
               .onClick(() => this.pair())
               .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
               .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           }
           Button('更换配对码', { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
             .width('100%').fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
-            .enabled(!this.pairing && !this.reading).onClick(() => this.useNewCode())
+            .enabled(!this.pairing).onClick(() => this.useNewCode())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }
       }
-      .padding({ left: 20, right: 20, top: 12, bottom: 24 })
-      .alignItems(HorizontalAlign.Start).width('100%').constraintSize({ maxWidth: 560 })
+      .padding(this.inline ? 24 : { left: 20, right: 20, top: 12, bottom: 24 })
+      .alignItems(this.inline ? HorizontalAlign.Center : HorizontalAlign.Start)
+      .width('100%').constraintSize({ maxWidth: this.inline ? 420 : 560 })
     }
-    .align(Alignment.Top).width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
+    .align(this.inline ? Alignment.Center : Alignment.Top)
+    .width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
   }
 }

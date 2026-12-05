@@ -8,6 +8,7 @@ import { connectionLabel, friendlyError, transportLabel } from './models/Present
 import { ActiveConversationRow } from './AgentFeedSection';
 import { BotAvatar } from './BotAvatar';
 import { IconButton } from './IconControls';
+import { PairingSheet } from './PairingSheet';
 
 @Component
 export struct HostRow {
@@ -135,7 +136,8 @@ export struct HomePage {
   @Prop wide: boolean = false;
   @Prop @Watch('rankBots') agentRows: AgentActivityRow[] = [];
   @Prop activeRows: AgentActivityRow[] = [];
-  onAdd: (scan: boolean) => void = () => {};
+  @Link pairing: boolean;
+  onAdd: () => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
   onBotOpen: (row: HomeBotRow) => void = () => {};
   onAllBots: () => void = () => {};
@@ -145,6 +147,8 @@ export struct HomePage {
   onDiagnostics: (id: string) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
   @State private bots: HomeBotRow[] = [];
+  @State private showFirstPairing: boolean = false;
+  @State private showPairingCode: boolean = false;
   private botCatalog?: HomeBots;
   private catalogRows: HomeBotRow[] = [];
   private stopObserving?: () => void;
@@ -156,6 +160,10 @@ export struct HomePage {
     });
     this.stopObserving = this.service!.observeHosts(() => {
       this.hosts = this.service!.listHostSnapshots();
+      if (!this.hosts.length && !this.showFirstPairing) {
+        this.showPairingCode = false;
+        this.showFirstPairing = true;
+      }
       this.botCatalog?.sync(this.hosts);
     });
   }
@@ -172,6 +180,14 @@ export struct HomePage {
 
   private rankBots(): void {
     this.bots = previewBots(this.catalogRows, this.agentRows);
+  }
+
+  private addComputer(): void {
+    if (this.showFirstPairing) {
+      this.showPairingCode = true;
+    } else {
+      this.onAdd();
+    }
   }
 
   @Builder
@@ -195,30 +211,23 @@ export struct HomePage {
       Row() {
         Text('首页').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: 16 })
-        IconButton({ glyph: $r('app.media.ui_plus'), label: '添加电脑', action: () => this.onAdd(false) })
+        IconButton({ glyph: $r('app.media.ui_plus'), label: '添加电脑', action: () => this.addComputer() })
         IconButton({ glyph: $r('app.media.ui_settings'), label: '设置', action: this.onSettings })
       }.height(52).width('100%').padding({ right: 6 })
       if (this.wide) {
         Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
       }
-      if (this.hosts.length === 0) {
-        Scroll() {
-          Column({ space: 12 }) {
-            Image($r('app.media.app_icon')).width(56).height(56).borderRadius(14).accessibilityLevel('no')
-            Text('连接你的电脑').fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            Text('在电脑的 Orca 设置中打开移动端配对。扫码，或复制配对码后在这里粘贴。')
-              .fontSize(14).fontColor($r('app.color.orca_muted')).textAlign(TextAlign.Center)
-              .constraintSize({ maxWidth: 280 })
-            Button('扫码配对').constraintSize({ minHeight: 48 }).backgroundColor($r('app.color.orca_primary'))
-              .fontColor($r('app.color.orca_on_primary')).onClick(() => this.onAdd(true))
-              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
-              .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-            Button('粘贴配对码', { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
-              .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).onClick(() => this.onAdd(false))
-              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-              .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-          }.width('100%').padding(24)
-        }.width('100%').layoutWeight(1).align(Alignment.Center)
+      if (this.showFirstPairing) {
+        PairingSheet({ service: this.service, inline: true, showInput: this.showPairingCode, pairing: this.$pairing,
+          onPaired: (host: HostProfile) => {
+            this.showFirstPairing = false;
+            this.onOpen(host);
+          }
+        }).layoutWeight(1)
+        // Relay setup can fail after the computer is saved. Keep the pairing error on screen until the user leaves it.
+        if (this.hosts.length && !this.pairing) {
+          this.sectionAction('返回电脑列表', () => this.showFirstPairing = false)
+        }
       } else {
         Scroll() {
           Column() {
