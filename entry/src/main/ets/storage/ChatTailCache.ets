@@ -1,5 +1,5 @@
 import { utf8 } from '../protocol/Bytes';
-import { agentMail, chatMessageText } from '../rpc/AgentMail';
+import { AgentMail, agentMail, chatMessageText, mailHarness } from '../rpc/AgentMail';
 import type { ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 
 export const CHAT_TAIL_LIMIT = 50;
@@ -58,8 +58,19 @@ function previewText(text: string): string {
 
 function previewItem(item: ChatItem): ChatItem | undefined {
   if (!item?.body || !validId(item.itemId) || !Number.isSafeInteger(item.sequence) ||
-    !Number.isSafeInteger(item.revision) || item.body.kind !== 'message' ||
-    !['user', 'assistant', 'system'].includes(item.body.role ?? '')) {
+    !Number.isSafeInteger(item.revision)) {
+    return undefined;
+  }
+  const mail = agentMail(item);
+  let previewMail: AgentMail | undefined;
+  if (mail && typeof mail.sender === 'string' && typeof mail.subject === 'string' && typeof mail.detail === 'string') {
+    previewMail = {
+      sender: previewText(mail.sender), subject: previewText(mail.subject), detail: previewText(mail.detail),
+      time: Number.isFinite(mail.time) ? mail.time : undefined, icon: mailHarness(mail.icon),
+      itemEventId: /^e\d+$/.test(mail.itemEventId ?? '') ? mail.itemEventId : undefined, answered: mail.answered === true
+    };
+  }
+  if (!previewMail && (item.body.kind !== 'message' || !['user', 'assistant', 'system'].includes(item.body.role ?? ''))) {
     return undefined;
   }
   const text = previewText(chatMessageText(item.body));
@@ -74,20 +85,18 @@ function previewItem(item: ChatItem): ChatItem | undefined {
       blocks.push({ type: block.type, name: label ? previewText(label).slice(0, 180) : undefined });
     }
   }
-  if (!blocks.length) {
+  if (!previewMail && !blocks.length) {
     return undefined;
   }
   // Copy display fields only. Tool data, attachment payloads and RPC authorization stay out of storage.
-  const body: ChatItemBody = { kind: 'message', role: item.body.role, blocks };
-  const mail = agentMail(item);
-  if (mail) {
-    body.from = { kind: 'agent', senders: [{ name: previewText(mail.sender) }] };
-    body.title = previewText(mail.subject);
-  } else if (item.body.typedBy !== undefined) {
+  const origin = item.body.origin ?? '';
+  const body: ChatItemBody = { kind: item.body.kind, role: item.body.role, blocks,
+    origin: ['card-answer', 'bot-created', 'automation-run'].includes(origin) ? origin : undefined };
+  if (item.body.typedBy !== undefined) {
     body.typedBy = { kind: 'user' };
   }
   return {
-    itemId: item.itemId, sequence: item.sequence, revision: item.revision, body,
+    itemId: item.itemId, sequence: item.sequence, revision: item.revision, body, previewMail,
     sequenceIndex: Number.isSafeInteger(item.sequenceIndex) ? item.sequenceIndex : undefined,
     observedAt: Number.isFinite(item.observedAt) ? item.observedAt : undefined,
     turnScope: validId(item.turnScope?.turnItemId ?? '') ? { kind: 'turn', turnItemId: item.turnScope?.turnItemId } : undefined

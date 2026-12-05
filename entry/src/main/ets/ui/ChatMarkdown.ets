@@ -1,6 +1,7 @@
 import { actionFocus } from './Chrome';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, parseMarkdown } from './models/ChatMarkdown';
+import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, markdownBlockHasText,
+  parseMarkdown } from './models/ChatMarkdown';
 import { CHIP_RADIUS } from './theme/Theme';
 
 export async function copyChatText(context: UIContext, text: string): Promise<void> {
@@ -15,14 +16,18 @@ export async function copyChatText(context: UIContext, text: string): Promise<vo
 @Component
 export struct MarkdownText {
   @Prop @Watch('parse') source: string = '';
+  @Prop messageCopy: string = '';
   @State private blocks: MarkdownBlock[] = [];
+  @State private firstContent: number = -1;
 
   aboutToAppear(): void {
     this.parse();
   }
 
   private parse(): void {
-    this.blocks = parseMarkdown(this.source);
+    const blocks = parseMarkdown(this.source);
+    this.firstContent = blocks.findIndex(markdownBlockHasText);
+    this.blocks = blocks;
   }
 
   @Builder
@@ -48,7 +53,9 @@ export struct MarkdownText {
       Row() {
         Text(block.language || '代码').fontSize(12).fontFamily('monospace').fontColor($r('app.color.orca_muted'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        CopyTextButton({ text: block.text, label: '复制代码' })
+        if (markdownBlockHasText(block)) {
+          CopyTextButton({ text: block.text, label: '复制代码' })
+        }
       }.width('100%').constraintSize({ minHeight: 36 }).padding({ left: 12, right: 4 })
         .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
       Scroll() {
@@ -61,26 +68,38 @@ export struct MarkdownText {
       .backgroundColor($r('app.color.orca_raised'))
   }
 
+  @Builder
+  content(block: MarkdownBlock) {
+    if (block.kind === 'code') {
+      this.code(block)
+    } else if (block.kind === 'quote') {
+      Row({ space: 8 }) {
+        Column() { this.prose(block) }.layoutWeight(1)
+      }
+      .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(6)
+      .backgroundColor($r('app.color.orca_raised'))
+      .border({ width: { left: 3 }, color: $r('app.color.orca_accent') })
+    } else if (block.kind === 'list') {
+      Row({ space: 8 }) {
+        Text(block.marker).fontSize(14).fontColor($r('app.color.orca_accent'))
+        Column() { this.prose(block) }.layoutWeight(1)
+      }
+      .width('100%').alignItems(VerticalAlign.Top).padding({ left: 4 + block.level * 10 })
+    } else {
+      this.prose(block)
+    }
+  }
+
   build() {
     Column({ space: 8 }) {
-      ForEach(this.blocks, (block: MarkdownBlock) => {
-        if (block.kind === 'code') {
-          this.code(block)
-        } else if (block.kind === 'quote') {
-          Row({ space: 8 }) {
-            Column() { this.prose(block) }.layoutWeight(1)
-          }
-          .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(6)
-          .backgroundColor($r('app.color.orca_raised'))
-          .border({ width: { left: 3 }, color: $r('app.color.orca_accent') })
-        } else if (block.kind === 'list') {
-          Row({ space: 8 }) {
-            Text(block.marker).fontSize(14).fontColor($r('app.color.orca_accent'))
-            Column() { this.prose(block) }.layoutWeight(1)
-          }
-          .width('100%').alignItems(VerticalAlign.Top).padding({ left: 4 + block.level * 10 })
+      ForEach(this.blocks, (block: MarkdownBlock, index: number) => {
+        if (index === this.firstContent && this.messageCopy.trim()) {
+          Row({ space: 4 }) {
+            Column() { this.content(block) }.layoutWeight(1)
+            CopyTextButton({ text: this.messageCopy, label: '复制消息正文' })
+          }.width('100%').alignItems(VerticalAlign.Top)
         } else {
-          this.prose(block)
+          this.content(block)
         }
       }, (block: MarkdownBlock, index?: number) => JSON.stringify([index, block.kind, block.text, block.language,
         block.level, block.marker]))

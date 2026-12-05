@@ -10,7 +10,8 @@ import { ConnectionState, HostSession, SessionSubscription } from '../session/Ho
 import { TransportType } from '../transport/Transport';
 import { ChatContextUsage, ChatOptions, ChatOptionValues } from './ChatComposerOptions';
 import { AgentActivityReply, AgentNotificationEvent, NotificationCatchup, NotificationCursor } from './AgentActivity';
-import type { AgentMessageSource } from './AgentMail';
+import type { AgentMail, AgentMailSender, AgentMessageSource } from './AgentMail';
+import type { BotItemMailRef, BotItemNoteAuthor, BotItemNoteEntry } from './BotItemMail';
 import {
   AgentCatalog, AgentCreateFields, AgentCreateParams, AgentCreateReceipt, AgentCreateSupport, AgentMutationResult,
   CancelFields, CancelParams, ChatSubmissionState, ChatTurnScope, ChatWorkState, ContinueParams,
@@ -317,6 +318,7 @@ export interface ChatContentFields {
   patch?: Object | string | null;
   detail?: Object | string | null;
   summary?: string;
+  presentation?: string;
 }
 
 export interface ChatTextBlock extends ChatContentFields {
@@ -325,6 +327,7 @@ export interface ChatTextBlock extends ChatContentFields {
 
 interface ChatTurnContext extends TurnState {
   contextUsage?: ChatContextUsage;
+  userItemId?: string;
 }
 
 interface ChatOrcaStop {
@@ -340,9 +343,20 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
   turnLifecycle?: ChatTurnContext;
   turnId?: string;
   outcome?: string;
+  userItemId?: string;
   orcaStop?: ChatOrcaStop;
   from?: AgentMessageSource;
   typedBy?: ChatMessageAuthor;
+  origin?: string;
+  agent?: string | AgentMailSender;
+  harness?: string;
+  worker?: AgentMailSender;
+  task?: string;
+  botItems?: BotItemMailRef[];
+  noteId?: string;
+  by?: string | BotItemNoteAuthor;
+  entries?: BotItemNoteEntry[];
+  owner?: AgentMailSender;
 }
 
 interface ChatMessageAuthor {
@@ -357,6 +371,7 @@ export interface ChatItem {
   observedAt?: number;
   body: ChatItemBody;
   turnScope?: ChatTurnScope;
+  previewMail?: AgentMail;
 }
 
 export interface ChatWindow {

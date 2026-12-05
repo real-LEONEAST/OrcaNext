@@ -1,4 +1,5 @@
-import { CopyTextButton, DiffText, MarkdownText } from './ChatMarkdown';
+import { DiffText, MarkdownText } from './ChatMarkdown';
+import { UiIcon } from './IconControls';
 import { DisclosureState } from './models/DetailState';
 import { DataRow } from './models/KeyedDataSource';
 import { ChatSection } from './models/ChatMarkdown';
@@ -176,16 +177,30 @@ struct ChatMailRow {
       (date.getMonth() + 1).toString() + '月' + date.getDate().toString() + '日 ' + clock;
   }
 
+  @Builder
+  sourceMark() {
+    if (this.row.value.mail?.icon === 'codex') {
+      Image($r('app.media.orca_harness_codex')).width(17).height(17).accessibilityLevel('no')
+    } else if (this.row.value.mail?.icon === 'claude') {
+      Image($r('app.media.orca_harness_claude')).width(17).height(17).accessibilityLevel('no')
+    } else if (this.row.value.mail?.icon === 'antigravity') {
+      Image($r('app.media.orca_harness_antigravity')).width(17).height(17).accessibilityLevel('no')
+    } else {
+      UiIcon({ glyph: this.row.value.mail?.icon === 'items' ? $r('app.media.ui_clipboard_list') :
+        $r('app.media.ui_message_circle'), tint: $r('app.color.orca_muted'), iconSize: 17 })
+    }
+  }
+
   build() {
     Column() {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.message')).fontSize(16).fontColor([$r('app.color.orca_muted')])
+          this.sourceMark()
           Column({ space: 2 }) {
             Text(this.row.value.mail?.sender ?? '').fontSize(13).fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(this.row.value.mail?.subject ?? '').fontSize(13).fontColor($r('app.color.orca_muted'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .maxLines(this.row.value.mail?.icon === 'items' ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }.layoutWeight(1).constraintSize({ minWidth: 0 }).alignItems(HorizontalAlign.Start)
           if (this.timeLabel()) {
             Text(this.timeLabel()).fontSize(11).fontColor($r('app.color.orca_muted')).maxLines(1)
@@ -227,9 +242,9 @@ export struct ChatMessage {
   @Prop canOpenDiff: boolean = false;
   onDiff: (path: string) => void = () => {};
 
-  private prose(): string {
-    return this.row.value.sections.filter(section => section.kind === 'markdown')
-      .map(section => section.detail).join('\n\n');
+  private copyAt(index: number): string {
+    return index === this.row.value.sections.findIndex(section => section.kind === 'markdown') ?
+      this.row.value.copyText ?? '' : '';
   }
 
   @Builder
@@ -238,17 +253,13 @@ export struct ChatMessage {
       Column({ space: DISCLOSURE_GAP }) {
         ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
           if (this.row.value.sections[index].kind === 'markdown') {
-            MarkdownText({ source: this.row.value.sections[index].detail })
+            MarkdownText({ source: this.row.value.sections[index].detail, messageCopy: this.copyAt(index) })
           } else {
             ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
               canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
               disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
           }
         }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind]))
-        if (this.prose()) {
-          CopyTextButton({ text: this.prose(), label: '复制消息正文' })
-            .alignSelf(this.row.value.role === 'user' ? ItemAlign.End : ItemAlign.Start)
-        }
       }.alignItems(HorizontalAlign.Start).width(this.row.value.role === 'user' ? '86%' : '100%')
         .constraintSize({ maxWidth: '100%' })
         .padding(this.row.value.role === 'user' ? { left: 14, right: 14, top: 10, bottom: 2 } : 0)
@@ -266,7 +277,7 @@ export struct ChatMessage {
     } else if (this.row.value.activities) {
       ChatActivity({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff })
-    } else {
+    } else if (this.row.value.sections.length) {
       this.message()
     }
   }

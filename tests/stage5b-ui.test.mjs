@@ -138,7 +138,7 @@ test('chat folds adjacent standalone changes while preserving patches, turns and
   assert.deepEqual(rows[5].sections.map(section => section.kind), ['markdown', 'diff']);
 });
 
-test('chat shows image and file metadata and a useful fallback for future block types', () => {
+test('chat shows image and file metadata and skips unsupported journal blocks', () => {
   const sections = chatSections({
     kind: 'message', blocks: [
       { type: 'image-ref', path: 'attachments/photo.png', alt: '示例图片' },
@@ -148,11 +148,9 @@ test('chat shows image and file metadata and a useful fallback for future block 
       null
     ]
   });
-  assert.deepEqual(sections.map(section => section.kind), ['attachment', 'attachment', 'other', 'other']);
+  assert.deepEqual(sections.map(section => section.kind), ['attachment', 'attachment']);
   assert.equal(sections[0].summary, '示例图片');
   assert.equal(sections[1].summary, 'log.txt');
-  assert.equal(sections[2].detail, '新版内容');
-  assert.match(sections[3].detail, /plain JSON/);
   assert.deepEqual(chatSections({ kind: 'turn' }), []);
 });
 

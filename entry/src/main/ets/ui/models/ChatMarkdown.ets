@@ -121,6 +121,11 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
   return blocks;
 }
 
+export function markdownBlockHasText(block: MarkdownBlock): boolean {
+  const visible = /[^\s\u200B-\u200F\u202A-\u202E\u2060-\u206F]/;
+  return block.kind === 'code' ? visible.test(block.text) : block.spans.some(span => visible.test(span.text));
+}
+
 interface BoundedText {
   head?: string;
   byteLength?: number;
@@ -228,7 +233,7 @@ function textSections(source: string): ChatSection[] {
   let start = 0;
   const emitProse = (end: number): void => {
     const detail = lines.slice(start, end).join('\n');
-    if (detail.trim()) {
+    if (detail.trim() && parseMarkdown(detail).some(markdownBlockHasText)) {
       sections.push({ kind: 'markdown', title: '', summary: '', detail });
     }
   };
@@ -259,8 +264,10 @@ function sectionsFor(kind: string, fields: ChatContentFields, role: string): Cha
   const name = [fields.name, fields.title, fields.filename].find(value => typeof value === 'string' && value) ?? '';
   const location = [fields.path, fields.url].find(value => typeof value === 'string' && value) ?? '';
   if (type === 'reasoning' || type === 'thinking' || (type === 'text' && role === 'reasoning')) {
-    const detail = text || detailText(fields.detail ?? fields.summary);
-    return [{ kind: 'reasoning', title: '思考过程', summary: name || fields.summary || detail.trim().split('\n')[0], detail }];
+    const detail = text.trim() ? text : detailText(fields.detail ?? fields.summary);
+    return detail.trim() ?
+      [{ kind: 'reasoning', title: '思考过程', summary: name || fields.summary || detail.trim().split('\n')[0], detail }] :
+      [];
   }
   if (type === 'diff' || type === 'patch') {
     return diffSections(text || detailText(fields.patch ?? fields.output ?? fields.result), location || name, true);
@@ -296,21 +303,31 @@ function sectionsFor(kind: string, fields: ChatContentFields, role: string): Cha
     return [{ kind: 'permission', title: '权限请求', summary: [name, '只读'].filter(part => part).join(' · '),
       detail: text || detailText(fields) }];
   }
-  return [{ kind: 'other', title: '消息详情', summary: '未知类型', detail: text || detailText(fields) }];
+  return [];
+}
+
+function visibleChatContent(fields: ChatContentFields, role: string): boolean {
+  if (role === 'system') {
+    return fields.presentation === 'pull-request-event' || fields.presentation === 'codex-browser-completion';
+  }
+  return fields.presentation !== 'provider-turn-start';
 }
 
 export function chatSections(body: ChatItemBody): ChatSection[] {
+  if (body.kind === 'status' || body.kind === 'turn' || body.origin === 'card-answer' || body.origin === 'bot-created') {
+    return [];
+  }
   const sections: ChatSection[] = [];
-  if (Array.isArray(body.blocks)) {
+  const role = body.role ?? '';
+  if (body.kind === 'message' && Array.isArray(body.blocks)) {
     for (const block of body.blocks) {
-      if (block) {
-        const kind = typeof block.type === 'string' ? block.type : '未知块';
-        sections.push(...sectionsFor(kind, block, body.role ?? ''));
+      if (typeof block?.type === 'string' && visibleChatContent(block, role)) {
+        sections.push(...sectionsFor(block.type, block, role));
       }
     }
   }
-  if (!sections.length && body.kind !== 'status' && body.kind !== 'turn' && (body.kind !== 'message' || body.text)) {
-    sections.push(...sectionsFor(typeof body.kind === 'string' ? body.kind : '', body, body.role ?? ''));
+  if (!sections.length && typeof body.kind === 'string' && visibleChatContent(body, role)) {
+    sections.push(...sectionsFor(body.kind, body, role));
   }
   return sections;
 }

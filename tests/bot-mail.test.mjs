@@ -4,6 +4,7 @@ import test from 'node:test';
 import { agentMail } from '../entry/src/main/ets/rpc/AgentMail.ets';
 import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { chatSections } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
+import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
 import { sameTranscriptMessage, transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
 
 const address = 'orca_session_id:1edf7b1d-d5f7-4dc2-9fd7-28244690d588';
@@ -117,4 +118,192 @@ test('cached mail keeps the sender, subject and clock while omitting the agent p
 
   const index = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
   assert.match(index, /DetailHeader\(\{ title: conversationTitle\(this\.chat\), state: this\.state, status: this\.route!\.bot\.name/);
+});
+
+test('Bot journals draw no fallback card or copy action for internal rows and empty answers', () => {
+  const hidden = [
+    { kind: 'turn', blocks: [{ type: 'text', text: 'turn bookkeeping' }] },
+    { kind: 'status', blocks: [{ type: 'text', text: 'progress' }] },
+    { kind: 'new-system-event', text: 'control', blocks: [{ type: 'text', text: 'internal' }] },
+    { kind: 'message', role: 'system', blocks: [{ type: 'text', text: 'orca · reply-boundary' }] },
+    { kind: 'message', role: 'assistant', blocks: [{ type: 'provider-frame', text: 'internal' }] },
+    { kind: 'bot-item-note', entries: [{ event: 'unrecognized' }] },
+    { kind: 'message', role: 'reasoning', blocks: [{ type: 'text', text: ' \n' }] },
+    { kind: 'message', role: 'user', origin: 'card-answer', text: 'internal action' },
+    { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: ' \n\n' }] },
+    { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: '\u200b\u200d' }] },
+    { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: '\x60\x60\x60ts\n\x60\x60\x60' }] },
+    { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: ' **NO_REPLY**! ' }] },
+  ].map((body, index) => ({ itemId: 'hidden-' + index, sequence: index, revision: 1, body }));
+  assert.deepEqual(transcript(hidden), []);
+  const result = transcript([...hidden, item('answer', 'assistant', '保留可见正文')]);
+  assert.deepEqual(result.map(row => row.copyText), ['保留可见正文']);
+  const chat = readFileSync(new URL('../entry/src/main/ets/ui/ChatMessage.ets', import.meta.url), 'utf8');
+  const markdown = readFileSync(new URL('../entry/src/main/ets/ui/ChatMarkdown.ets', import.meta.url), 'utf8');
+  assert.match(chat, /messageCopy: this\.copyAt\(index\)/);
+  assert.match(markdown, /index === this\.firstContent && this\.messageCopy\.trim\(\)/);
+});
+
+test('collaboration badges use the matched sender harness, preserve snapshots and have a generic fallback', async () => {
+  const structured = item('worker', 'user', '协作进展');
+  structured.body.from = {
+    kind: 'agent',
+    senders: [{ name: '另一位代理', agent: 'claude', party: { address: 'dispatch:other' } },
+      { name: '开发代理', agent: 'Codex', party: { address } }],
+    orchestration: { message: 'mail-notice', messages: [{ from: address }] },
+  };
+  assert.equal(agentMail(structured).icon, 'codex');
+  structured.body.from.senders[1].agent = 'claude-agent-teams';
+  assert.equal(agentMail(structured).icon, 'claude');
+  structured.body.from.senders[1].agent = 'unrecognized';
+  assert.equal(agentMail(structured).icon, undefined);
+  structured.body.from.senders[1].harness = 'Antigravity';
+  assert.equal(agentMail(structured).icon, 'antigravity');
+
+  let saved;
+  const cache = new ChatTailCache('', async value => { saved = value; });
+  cache.write('host', 'bot-chat', 'epoch', [structured]);
+  await cache.flush();
+  assert.equal(transcript(new ChatTailCache(saved).read('host', 'bot-chat').items)[0].mail.icon, 'antigravity');
+  const component = readFileSync(new URL('../entry/src/main/ets/ui/ChatMessage.ets', import.meta.url), 'utf8');
+  for (const resource of ['orca_harness_codex', 'orca_harness_claude', 'orca_harness_antigravity', 'ui_clipboard_list',
+    'ui_message_circle']) {
+    assert.ok(component.includes('app.media.' + resource));
+  }
+});
+
+function itemAnswer() {
+  const subject = 'Your owner updated (item 11 "发布安排")';
+  const body = [
+    'Your owner changed item 11 "发布安排":',
+    '- item 11 "发布安排": answered your question e199 (event e201):',
+    '<<<', '先合入 main 再打签名包', '>>>',
+    '- item 11 "发布安排": moved it to In progress (event e202)',
+    'Your owner answered your question, and the item is In progress again: carry on with that answer.',
+  ].join('\n');
+  const payload = '{"botItems":[{"number":11,"eventId":"e201","kind":"commented"},{"number":11,"eventId":"e202","kind":"status"}]}';
+  const text = ['──── From: ORCA:ITEMS (status) ────', 'Subject: ' + subject, body,
+    '[Payload: ' + payload + ']'].join('\n');
+  const range = value => [text.indexOf(value), text.indexOf(value) + value.length];
+  const mail = item('item-mail', 'user', text, { kind: 'thread' });
+  mail.body.from = {
+    kind: 'agent', senders: [{ party: { address: 'orca:items' } }],
+    orchestration: {
+      message: 'mail-notice', messages: [{
+        from: 'orca:items', messageId: 'msg_item_e201',
+        content: { subject: range(subject), body: range(body), payload: range(payload) },
+      }],
+    },
+  };
+  return mail;
+}
+
+test('task item mail localizes owner choices, bot comments and status and merges its matching note', () => {
+  const mail = itemAnswer();
+  const answer = agentMail(mail);
+  assert.equal(answer.icon, 'items');
+  assert.equal(answer.subject, '你回答了 · 先合入 main 再打签名包');
+  assert.match(answer.detail, /任务项 #11 · 发布安排\n你回答了\n先合入 main 再打签名包/);
+  assert.match(answer.detail, /你变更了状态\n进行中/);
+  assert.doesNotMatch(answer.detail, /Your owner|Payload|<</);
+
+  const note = { ...item('owner-note', '', ''), body: {
+    kind: 'bot-item-note', by: 'owner', noteId: 'm201',
+    entries: [{ event: 'commented', number: 11, title: '发布安排', text: '先合入 main 再打签名包' }],
+  } };
+  const comment = { ...note, itemId: 'bot-note', body: {
+    kind: 'bot-item-note', by: 'bot', noteId: 'w203',
+    entries: [
+      { event: 'commented', number: 11, title: '发布安排', text: '验收通过。\n可安排下个版本。' },
+      { event: 'status', number: 11, title: '发布安排', from: 'working', to: 'done' },
+    ],
+  } };
+  const rows = transcript([note, mail, comment]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].key, JSON.stringify(['mail', 'owner-note']));
+  assert.equal(rows[0].mail.subject, answer.subject);
+  assert.equal(rows[1].mail.subject, 'Bot 评论了 · 验收通过。 可安排下个版本。');
+  assert.match(rows[1].mail.detail, /验收通过。\n可安排下个版本。/);
+  assert.match(rows[1].mail.detail, /进行中 → 已完成/);
+
+  const legacy = item('legacy-item-mail', 'user', [
+    '──── From: ORCA:ITEMS (status) ────',
+    'Subject: 构建 Bot commented (item 11 "发布安排")',
+    '构建 Bot, which added item 11 for you, commented on it:',
+    '<<<<', '还需核对证书。\n>>>\n保留第二行。', '>>>>',
+  ].join('\n'));
+  assert.equal(agentMail(legacy).subject, '构建 Bot 评论了 · 还需核对证书。 >>> 保留第二行。');
+  assert.match(agentMail(legacy).detail, /构建 Bot 评论了\n还需核对证书。\n>>>\n保留第二行。/);
+
+  const multiple = item('answer-set', 'user', [
+    '──── From: ORCA:ITEMS (status) ────',
+    'Subject: Your owner answered your question e54 (item 12 "两项确认")',
+    '- item 12 "两项确认": answered your question e54 (event e55):',
+    '<<<', '何时合入 → 今天', '采用哪种包 → 调试包', '>>>',
+  ].join('\n'));
+  assert.equal(agentMail(multiple).subject, '你回答了 · 今天、调试包');
+  assert.match(agentMail(multiple).detail, /何时合入 → 今天\n采用哪种包 → 调试包/);
+});
+
+test('Bot tail and live updates fold a settled thread-opened silent turn and keep the next reply intact', async () => {
+  const mail = itemAnswer();
+  const note = { ...item('owner-note', '', ''), sequence: 0, body: {
+    kind: 'bot-item-note', noteId: 'm201', by: 'owner',
+    entries: [{ event: 'commented', number: 11, title: '发布安排', text: '先合入 main 再打签名包' }],
+  } };
+  const quiet = scope('quiet');
+  const turn = { ...item('quiet', '', ''), sequence: 2, turnScope: { kind: 'thread' }, body: {
+    kind: 'turn', state: 'running', userItemId: mail.itemId,
+  } };
+  const think = { ...item('thinking', 'reasoning', '读取上下文', quiet), sequence: 3 };
+  const tool = { ...item('call', 'assistant', [{ type: 'tool-call', name: 'Read', callId: 'a' }], quiet), sequence: 4 };
+  const scratch = { ...item('scratch', '', '', quiet), sequence: 5, body: {
+    kind: 'diff', path: '/tmp/notes.txt', patch: { head: '', truncated: true, byteLength: 70 },
+  } };
+  const started = { ...item('started', '', '', { kind: 'thread' }), sequence: 6, body: {
+    kind: 'agent-start', worker: { name: '开发代理', agent: 'codex' }, task: '确认发布安排',
+  } };
+  const marker = { ...item('marker', 'assistant', '\x60NO_REPLY\x60!', quiet), sequence: 7 };
+  const result = { ...item('result', 'user', [{ type: 'tool-result', callId: 'a', output: '内部检查完成' }], quiet), sequence: 8 };
+  const next = scope('next');
+  const nextTool = { ...item('next-call', 'assistant', [{ type: 'tool-call', name: 'Read' }], next), sequence: 9 };
+  const botNote = { ...note, itemId: 'bot-note', sequence: 10, turnScope: next, body: {
+    kind: 'bot-item-note', noteId: 'w203', by: 'bot',
+    entries: [{ event: 'commented', number: 11, title: '发布安排', text: '已复核。' }],
+  } };
+  const nextTool2 = { ...item('next-call-2', 'assistant', [{ type: 'tool-call', name: 'List' }], next), sequence: 11 };
+  const answer = { ...item('answer', 'assistant', '任务已完成。', next), sequence: 12 };
+  let saved;
+  const cache = new ChatTailCache('', async value => { saved = value; });
+  cache.write('host', 'bot-chat', 'epoch', [note, mail]);
+  await cache.flush();
+  const timeline = new ChatTimeline();
+  timeline.restorePreview('epoch', new ChatTailCache(saved).read('host', 'bot-chat').items);
+  assert.equal(transcript(timeline.ordered())[0].mail.subject, '你回答了 · 先合入 main 再打签名包');
+
+  const cursor = sequence => ({ epoch: 'epoch', sequence });
+  timeline.refreshTail({
+    sessionId: 'bot-chat', epoch: 'epoch', items: [note, mail, turn, think, tool, scratch, started, marker], hasOlder: false,
+    hasNewer: false, window: { oldest: cursor(0), newest: cursor(7), nextCursor: cursor(7) },
+  });
+  assert.ok(transcript(timeline.ordered()).some(row => row.activityTitle === '工具活动'));
+  assert.ok(!transcript(timeline.ordered()).some(row => row.copyText));
+
+  const settled = { ...turn, revision: 2, body: { ...turn.body, state: 'completed', outcome: 'success' } };
+  assert.ok(timeline.apply({
+    cursor: cursor(12), items: [settled, result, nextTool, botNote, nextTool2, answer], removedItemIds: [],
+  }));
+  const rows = transcript(timeline.ordered());
+  assert.equal(rows[0].key, JSON.stringify(['mail', 'owner-note']));
+  assert.ok(rows[0].activities.some(activity => activity.sections.some(section => section.detail.includes('内部检查完成'))));
+  assert.deepEqual(rows.filter(row => row.activityTitle === '工具活动').map(row => row.activitySummary), ['2 项']);
+  assert.equal(rows[1].mail.icon, 'codex');
+  assert.equal(rows.find(row => row.mail?.subject.includes('Bot 评论了')).mail.subject, 'Bot 评论了 · 已复核。');
+  assert.deepEqual(rows.flatMap(row => row.copyText ? [row.copyText] : []), ['任务已完成。']);
+
+  const realDiff = { ...scratch, body: { kind: 'diff', path: 'src/file.ets', patch: '@@ -1 +1 @@\n-old\n+new' } };
+  const explicit = [mail, settled, tool, realDiff, marker];
+  assert.ok(transcript(explicit).some(row => row.sections[0]?.kind === 'diff'));
+  const interrupted = { ...settled, body: { ...settled.body, state: 'interrupted' } };
+  assert.ok(transcript([mail, interrupted, tool, marker]).some(row => row.activityTitle === '工具活动'));
 });

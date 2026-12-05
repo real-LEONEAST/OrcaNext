@@ -1,5 +1,6 @@
-import type { ChatItem } from '../../rpc/RuntimeRpc';
+import type { ChatItem, ChatItemBody } from '../../rpc/RuntimeRpc';
 import { AgentMail, agentMail, silentBotReply } from '../../rpc/AgentMail';
+import { workspacePath } from '../../rpc/WorkspaceRpc';
 import type { ChatSection } from './ChatMarkdown';
 import { transcriptGap } from './UiPolish';
 
@@ -21,6 +22,7 @@ export interface TranscriptMessage {
   activities?: ActivityEntry[];
   activityTitle?: string;
   activitySummary?: string;
+  copyText?: string;
   mail?: AgentMail;
 }
 
@@ -30,12 +32,23 @@ interface MailProjection {
   hidden: Set<string>;
 }
 
-interface MailTurn {
-  itemId: string;
-  turn: string;
+interface TurnRecord {
+  state?: string;
+  outcome?: string;
+  userItemId?: string;
+}
+
+interface QuietTurn {
+  opener: string;
   activities: TranscriptItem[];
   silent: boolean;
-  spoke: boolean;
+  keep: boolean;
+  hasPatch: boolean;
+}
+
+interface ShellInput {
+  command?: string;
+  CommandLine?: string;
 }
 
 export function activityHeader(entry: ActivityEntry): ChatSection {
@@ -57,6 +70,7 @@ export function sameTranscriptMessage(left: TranscriptMessage, right: Transcript
   const activities = left.activities ?? [];
   const updated = right.activities ?? [];
   return left.role === right.role && left.gap === right.gap && sameSections(left.sections, right.sections) &&
+    left.copyText === right.copyText && left.mail?.icon === right.mail?.icon &&
     left.mail?.sender === right.mail?.sender && left.mail?.subject === right.mail?.subject &&
     left.mail?.detail === right.mail?.detail && left.mail?.time === right.mail?.time &&
     activities.length === updated.length && activities.every((row, index) =>
@@ -69,68 +83,119 @@ function activitySection(section: ChatSection): boolean {
 
 function userMessage(entry: TranscriptItem): boolean {
   const body = entry.item.body;
-  const blocks = body.blocks;
-  const toolResults = Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block?.type === 'tool-result');
-  return body.kind === 'message' && body.role === 'user' && !toolResults;
+  return body.kind === 'message' && body.role === 'user' && entry.sections.some(section =>
+    !activitySection(section) || (section.kind === 'diff' && !section.toolDiff));
+}
+
+function turnRecord(body: ChatItemBody): TurnRecord | undefined {
+  return body.kind === 'turn' ? { state: body.state, outcome: body.outcome, userItemId: body.userItemId } :
+    body.turnLifecycle;
+}
+
+function runsPullRequestCreate(body: ChatItemBody): boolean {
+  if (body.kind !== 'tool-call' || !/^(bash|shell|execute|exec_command|run_command)$/i.test(body.name ?? '')) {
+    return false;
+  }
+  const input = body.input as ShellInput | string | undefined;
+  const command = typeof input === 'string' ? input : input?.command ?? input?.CommandLine ?? '';
+  return typeof command === 'string' && /(?:^|[;&|\n])\s*gh\s+pr\s+create\b/.test(command);
 }
 
 function botMailProjection(items: TranscriptItem[]): MailProjection {
   const mail = new Map<string, AgentMail>();
   const folded = new Map<string, ActivityEntry[]>();
   const hidden = new Set<string>();
-  const humanTurns = new Set<string>();
+  const itemNotes = new Map<string, string>();
+  const records = new Map<string, TurnRecord>();
+  const openedBy = new Map<string, string>();
   for (const entry of items) {
-    const message = agentMail(entry.item);
+    const item = entry.item;
+    const message = agentMail(item);
     if (message) {
-      mail.set(entry.item.itemId, message);
-    } else if (userMessage(entry) && entry.item.turnScope?.turnItemId) {
-      humanTurns.add(entry.item.turnScope.turnItemId);
+      mail.set(item.itemId, message);
+      if (item.body.kind === 'bot-item-note' && message.itemEventId) {
+        itemNotes.set(message.itemEventId, item.itemId);
+      }
+    }
+    const record = turnRecord(item.body);
+    if (record) {
+      records.set(item.itemId, record);
+      if (record.userItemId) {
+        openedBy.set(record.userItemId, item.itemId);
+      }
     }
   }
 
-  let turn: MailTurn | undefined;
-  const finish = (): void => {
-    if (turn?.silent && !turn.spoke && !humanTurns.has(turn.turn) && turn.activities.length) {
+  const turns = new Map<string, QuietTurn>();
+  let active = '';
+  for (const entry of items) {
+    const item = entry.item;
+    const body = item.body;
+    const notice = body.kind === 'message' ? mail.get(item.itemId) : undefined;
+    const noteId = notice?.itemEventId ? itemNotes.get(notice.itemEventId) : undefined;
+    if (noteId && notice) {
+      // The transport prompted the turn. Its matching note is the row the person reads.
+      if (notice.answered) {
+        mail.set(noteId, notice);
+      }
+      mail.delete(item.itemId);
+      hidden.add(item.itemId);
+    }
+    const auto = body.origin === 'card-answer' || body.origin === 'automation-run' || body.origin === 'bot-created';
+    const human = !notice && !auto && userMessage(entry);
+    const scope = item.turnScope?.turnItemId || openedBy.get(item.itemId) ||
+      (records.has(item.itemId) || notice || human || auto ? item.itemId : '');
+    active = scope || active;
+    // Hosts before turn scopes used contiguous journal order. An explicit thread item has no turn.
+    const key = scope || (item.turnScope?.kind === 'thread' ? '' : active);
+    if (!key) {
+      continue;
+    }
+    let turn = turns.get(key);
+    if (!turn) {
+      turn = { opener: '', activities: [], silent: false, keep: false, hasPatch: false };
+      turns.set(key, turn);
+    }
+    if (notice && !turn.opener) {
+      turn.opener = noteId ?? item.itemId;
+    } else if (auto && !turn.opener) {
+      turn.opener = item.itemId;
+    }
+    const silent = silentBotReply(body);
+    const sections = silent ? entry.sections.filter(section => section.kind !== 'markdown') : entry.sections;
+    if (body.role === 'assistant') {
+      turn.silent = turn.silent || silent;
+    }
+    if (!notice && !auto) {
+      const diffs = sections.filter(section => section.kind === 'diff');
+      turn.hasPatch = turn.hasPatch || diffs.some(section => /^@@ |^diff --git /m.test(section.detail));
+      // Keep workspace changes in view. Scratch files and clipped output are still in the mail's activity details.
+      turn.keep = turn.keep || human || diffs.some(section => !!workspacePath(section.summary)) ||
+        sections.some(section => section.kind === 'permission' ||
+          (body.role === 'assistant' && (section.kind === 'markdown' || section.kind === 'attachment'))) ||
+        runsPullRequestCreate(body);
+    }
+    if (sections.length && sections.every(activitySection)) {
+      turn.activities.push(silent ? { item, sections } : entry);
+    }
+  }
+  turns.forEach((turn, key) => {
+    const record = records.get(key);
+    const settled = record ? record.state === 'completed' && (!record.outcome || record.outcome === 'success') :
+      !!turn.opener;
+    const anchor = mail.has(turn.opener);
+    if (!settled || !turn.silent || turn.keep || (turn.hasPatch && !anchor) || !turn.activities.length) {
+      return;
+    }
+    if (anchor) {
       const details: ActivityEntry[] = [];
       for (const row of transcriptRows(turn.activities)) {
         details.push(...(row.activities ?? [{ key: row.key, sections: row.sections }]));
       }
-      folded.set(turn.itemId, details);
-      turn.activities.forEach(entry => hidden.add(entry.item.itemId));
+      folded.set(turn.opener, (folded.get(turn.opener) ?? []).concat(details));
     }
-    turn = undefined;
-  };
-  for (const entry of items) {
-    const item = entry.item;
-    const scope = item.turnScope?.turnItemId ?? (item.body.kind === 'turn' ? item.itemId : '');
-    if (userMessage(entry)) {
-      finish();
-      if (mail.has(item.itemId)) {
-        turn = { itemId: item.itemId, turn: scope, activities: [], silent: false, spoke: false };
-      }
-      continue;
-    }
-    if (!turn) {
-      continue;
-    }
-    if (scope && turn.turn && scope !== turn.turn) {
-      finish();
-      continue;
-    }
-    turn.turn = scope || turn.turn;
-    const silent = silentBotReply(item.body);
-    if (silent) {
-      turn.silent = true;
-    }
-    if (item.body.role === 'assistant' && entry.sections.some(section =>
-      section.kind === 'attachment' || (!silent && section.kind === 'markdown'))) {
-      turn.spoke = true;
-    }
-    if (entry.sections.length && entry.sections.every(activitySection) && (!turn.silent || !!scope)) {
-      turn.activities.push(entry);
-    }
-  }
-  finish();
+    turn.activities.forEach(entry => hidden.add(entry.item.itemId));
+  });
   return { mail, folded, hidden };
 }
 
@@ -141,9 +206,16 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
   let run: ActivityEntry[] = [];
   let runTurn = '';
   let last: ActivityEntry | undefined;
+  const afterActivity: TranscriptMessage[] = [];
   const awaiting = new Map<string, ActivityEntry>();
   let unnamed: ActivityEntry[] = [];
   let unnamedResult = 0;
+
+  const publishMail = (row: TranscriptMessage): void => {
+    row.gap = transcriptGap(previous, 'mail');
+    rows.push(row);
+    previous = 'mail';
+  };
 
   const flush = (): void => {
     if (!run.length) {
@@ -175,32 +247,41 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     unnamed = [];
     unnamedResult = 0;
     last = undefined;
+    afterActivity.forEach(publishMail);
+    afterActivity.length = 0;
   };
 
   for (const entry of items) {
     const item = entry.item;
     const mail = collaboration?.mail.get(item.itemId);
-    if (mail) {
+    const turn = item.turnScope?.turnItemId ?? '';
+    if (turnRecord(item.body) || (turn && runTurn && turn !== runTurn && (mail || entry.sections.length))) {
       flush();
-      rows.push({ key: JSON.stringify(['mail', item.itemId]), role: '', sections: [], mail,
-        gap: transcriptGap(previous, 'mail'), activities: collaboration?.folded.get(item.itemId) });
-      previous = 'mail';
+    }
+    if (mail) {
+      const row: TranscriptMessage = { key: JSON.stringify(['mail', item.itemId]), role: '', sections: [], mail,
+        gap: 0, activities: collaboration?.folded.get(item.itemId) };
+      if (item.body.kind === 'message') {
+        flush();
+      }
+      if (run.length) {
+        afterActivity.push(row);
+      } else {
+        publishMail(row);
+      }
       continue;
     }
     if (collaboration?.hidden.has(item.itemId)) {
       continue;
     }
     const silent = botChat && silentBotReply(item.body);
-    const turn = item.turnScope?.turnItemId ?? '';
-    if (item.body.kind === 'turn' || (turn && runTurn && turn !== runTurn)) {
-      flush();
-    }
     let prose: ChatSection[] = [];
     let proseStart = 0;
     const publishProse = (): void => {
       if (prose.length) {
+        const copyText = prose.filter(section => section.kind === 'markdown').map(section => section.detail).join('\n\n');
         rows.push({ key: JSON.stringify(['message', item.itemId, proseStart]), role: item.body.role ?? '',
-          sections: prose, gap: transcriptGap(previous, prose[0].kind) });
+          sections: prose, gap: transcriptGap(previous, prose[0].kind), copyText: copyText.trim() ? copyText : undefined });
         previous = prose[prose.length - 1].kind;
         prose = [];
       }
