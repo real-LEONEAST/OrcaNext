@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { activityHeader, transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
 import { chatSections, parseInline, parseMarkdown } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { parseThemeMode, themeLabel } from '../entry/src/main/ets/ui/theme/Theme.ets';
 import { widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
@@ -56,6 +57,53 @@ test('chat keeps journal tool calls, tool results and reasoning from both wire s
   assert.equal(chatSections({ kind: 'message', role: 'reasoning', blocks: [
     { type: 'text', text: '思考' }
   ] })[0].kind, 'reasoning');
+});
+
+test('chat collapses consecutive tool work into one row and retains both output and file changes', () => {
+  const patch = 'diff --git a/demo.txt b/demo.txt\n--- a/demo.txt\n+++ b/demo.txt\n@@ -1 +1 @@\n-x\n+y';
+  const rows = [
+    { kind: 'message', role: 'user', text: '检查工作区' },
+    ...Array.from({ length: 12 }, (_, index) => ({ kind: 'tool-call', callId: 'call-' + index,
+      name: 'Read ' + index, input: 'demo.txt', state: 'running' })),
+    { kind: 'status' },
+    { kind: 'thinking', text: '核对结果' },
+    { kind: 'tool-result', callId: 'call-0', output: patch, state: 'completed' },
+    { kind: 'tool-result', callId: 'call-1', output: 'failed', isError: true },
+    { kind: 'message', role: 'assistant', text: '正文仍然可读' }
+  ].map((body, index) => ({
+    item: { itemId: 'item-' + index, sequence: index, revision: 1, body },
+    sections: chatSections(body)
+  }));
+  const display = transcriptRows(rows);
+  assert.equal(display.length, 3);
+  assert.equal(display[0].sections[0].detail, '检查工作区');
+  assert.equal(display[1].activityTitle, '工具活动');
+  assert.equal(display[1].activities.length, 13);
+  assert.equal(display[1].activitySummary, '12 项 · 10 项运行中 · 1 项异常');
+  assert.equal(activityHeader(display[1].activities[0]).summary, 'Read 0 · 已完成');
+  assert.deepEqual(display[1].activities[0].sections.map(section => section.kind), ['tool', 'tool', 'diff']);
+  assert.equal(display[1].activities[0].sections[2].summary, 'demo.txt');
+  assert.equal(display[2].sections[0].detail, '正文仍然可读');
+  assert.equal(transcriptRows(rows.slice(0, -3))[1].key, display[1].key);
+});
+
+test('chat keeps approval, standalone diffs, and tool work from different turns separate', () => {
+  const raw = [
+    { kind: 'tool-call', name: 'Read', callId: 'same' },
+    { kind: 'approval-request', title: '批准', text: '需要确认' },
+    { kind: 'tool-result', callId: 'same', output: 'later' },
+    { kind: 'tool-call', name: 'Search' },
+    { kind: 'diff', path: 'standalone.txt', text: '@@ -1 +1 @@\n-a\n+b' }
+  ];
+  const projected = transcriptRows(raw.map((body, index) => ({
+    item: { itemId: 'item-' + index, sequence: index, revision: 1, body,
+      turnScope: { kind: 'turn', turnItemId: index > 2 ? 'next' : 'current' } },
+    sections: chatSections(body)
+  })));
+  assert.deepEqual(projected.map(row => row.activityTitle || row.sections[0].kind),
+    ['工具活动', 'permission', '工具活动', '工具活动', 'diff']);
+  assert.equal(projected[0].activities[0].sections.length, 1);
+  assert.equal(projected[2].activities[0].sections[0].title, '工具结果');
 });
 
 test('chat shows image and file metadata and a useful fallback for future block types', () => {

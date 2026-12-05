@@ -24,10 +24,10 @@ import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmen
 import { ChatComposer } from './ChatComposer';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ChatDictation } from './ChatDictation';
-import { ChatMessage, TranscriptMessage } from './ChatMessage';
+import { ChatMessage } from './ChatMessage';
 import { ChatPromptCard } from './ChatPromptCard';
 import { interruptedTurnToContinue, latestChatTurn, legacyPendingPrompts } from './models/ChatActions';
-import { transcriptGap } from './models/UiPolish';
+import { sameTranscriptMessage, TranscriptItem, TranscriptMessage, transcriptRows } from './models/ChatTranscript';
 import { ActionIcon, LoadingSkeleton, Notice, actionFocus } from './Chrome';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
@@ -59,8 +59,8 @@ export struct ChatPane {
   @Prop hostInterrupted: boolean = false;
   onReady: () => void = () => {};
   @State private messageCount: number = 0;
-  private messages = new Map<string, TranscriptMessage>();
-  private readonly rows = new KeyedDataSource<TranscriptMessage>(message => message.item.itemId);
+  private messages = new Map<string, TranscriptItem>();
+  private readonly rows = new KeyedDataSource<TranscriptMessage>(message => message.key, sameTranscriptMessage);
   @State private loading: boolean = false;
   @State private loadingOlder: boolean = false;
   @State private hasOlder: boolean = false;
@@ -474,20 +474,15 @@ export struct ChatPane {
 
   private renderTimeline(scroll: boolean): void {
     const ordered = this.timeline.ordered();
-    const next = new Map<string, TranscriptMessage>();
-    let previousKind = '';
+    const next = new Map<string, TranscriptItem>();
     for (const item of ordered) {
       const cached = this.messages.get(item.itemId);
-      const sections = cached?.item === item ? cached.sections : chatSections(item.body);
-      if (sections.length) {
-        const gap = transcriptGap(previousKind, sections[0].kind);
-        next.set(item.itemId, cached?.item === item && cached.gap === gap ? cached : { item, sections, gap });
-        previousKind = sections[sections.length - 1].kind;
-      }
+      next.set(item.itemId, cached?.item === item ? cached : { item, sections: chatSections(item.body) });
     }
     this.messages = next;
-    this.rows.replace(Array.from(next.values()));
-    this.messageCount = next.size;
+    const display = transcriptRows(Array.from(next.values()));
+    this.rows.replace(display);
+    this.messageCount = display.length;
     this.updateContext(ordered);
     if (!this.readOnly) {
       this.updateWork(ordered);

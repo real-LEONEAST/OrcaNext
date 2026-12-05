@@ -290,6 +290,7 @@ export interface ChatHistoryParams {
 
 export interface ChatContentFields {
   text?: string;
+  callId?: string;
   path?: string;
   name?: string;
   title?: string;

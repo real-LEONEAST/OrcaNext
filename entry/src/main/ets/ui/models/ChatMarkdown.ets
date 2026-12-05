@@ -22,6 +22,11 @@ export interface ChatSection {
   summary: string;
   detail: string;
   image?: boolean;
+  toolType?: string;
+  callId?: string;
+  toolStatus?: string;
+  toolName?: string;
+  toolDiff?: boolean;
 }
 
 export function parseInline(text: string, bold: boolean = false, italic: boolean = false): MarkdownSpan[] {
@@ -270,7 +275,11 @@ function sectionsFor(kind: string, fields: ChatContentFields, role: string): Cha
     const detail = [diffs.length && !patch && !output ? '' : text, input ? '输入\n' + input : '',
       output && (!diffs.length || patch) ? '输出\n' + output : ''].filter(part => part).join('\n\n');
     return [{ kind: 'tool', title: type === 'tool-result' ? '工具结果' : '工具调用',
-      summary: [name || location, status].filter(part => part).join(' · '), detail }, ...diffs];
+      summary: [name || location, status].filter(part => part).join(' · '), detail,
+      toolType: type, callId: fields.callId, toolStatus: status, toolName: name || location },
+      ...diffs.map((section): ChatSection => ({
+        kind: section.kind, title: section.title, summary: section.summary, detail: section.detail, toolDiff: true
+      }))];
   }
   if (type === 'text' || (type === 'message' && text)) {
     return textSections(text);

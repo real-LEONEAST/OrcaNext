@@ -1,8 +1,8 @@
-import { ChatItem } from '../rpc/RuntimeRpc';
 import { CopyTextButton, DiffText, MarkdownText } from './ChatMarkdown';
 import { DisclosureState } from './models/DetailState';
 import { DataRow } from './models/KeyedDataSource';
 import { ChatSection } from './models/ChatMarkdown';
+import { ActivityEntry, TranscriptMessage, activityHeader } from './models/ChatTranscript';
 import { DisclosureArrow, actionFocus } from './Chrome';
 import { DISCLOSURE_GAP } from './models/UiPolish';
 import { workspacePath } from '../rpc/WorkspaceRpc';
@@ -10,6 +10,7 @@ import { workspacePath } from '../rpc/WorkspaceRpc';
 @Component
 struct ChatDisclosure {
   @Prop section: ChatSection = { kind: '', title: '', summary: '', detail: '' };
+  @Prop details: ChatSection[] = [];
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop disclosureKey: string = '';
   @Prop canOpenDiff: boolean = false;
@@ -28,6 +29,27 @@ struct ChatDisclosure {
       case 'permission': return $r('sys.symbol.lock');
       case 'attachment': return this.section.image ? $r('sys.symbol.picture') : $r('sys.symbol.paperclip');
       default: return $r('sys.symbol.doc');
+    }
+  }
+
+  @Builder
+  content(section: ChatSection) {
+    if (section.kind === 'diff') {
+      DiffText({ text: section.detail })
+      if (this.canOpenDiff && workspacePath(section.summary)) {
+        Button('查看工作区改动', { type: ButtonType.Normal }).margin({ left: 10, bottom: 8 })
+          .onClick(() => this.onDiff(section.summary))
+      }
+    } else if (section.kind === 'reasoning' && section.detail.trim()) {
+      Column() {
+        MarkdownText({ source: section.detail })
+      }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
+    } else if (section.detail.trim() || !this.details.length) {
+      Text(section.detail.trim() || '暂无更多详情')
+        .fontSize(13).lineHeight('20fp').fontColor($r('app.color.orca_muted'))
+        .fontFamily(section.kind === 'tool' ? 'monospace' : 'sans-serif')
+        .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL).width('100%')
+        .padding({ left: 12, right: 12, bottom: 12 })
     }
   }
 
@@ -52,22 +74,12 @@ struct ChatDisclosure {
           this.disclosures.setExpanded(this.disclosureKey, this.expanded);
         })
       if (this.expanded) {
-        if (this.section.kind === 'diff') {
-          DiffText({ text: this.section.detail })
-          if (this.canOpenDiff && workspacePath(this.section.summary)) {
-            Button('查看工作区改动', { type: ButtonType.Normal }).margin({ left: 10, bottom: 8 })
-              .onClick(() => this.onDiff(this.section.summary))
-          }
-        } else if (this.section.kind === 'reasoning' && this.section.detail.trim()) {
-          Column() {
-            MarkdownText({ source: this.section.detail })
-          }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
+        if (this.details.length) {
+          ForEach(this.details.map((_detail, index) => index), (index: number) => {
+            this.content(this.details[index])
+          }, (index: number) => index.toString())
         } else {
-          Text(this.section.detail.trim() || '暂无更多详情')
-            .fontSize(13).lineHeight('20fp').fontColor($r('app.color.orca_muted'))
-            .fontFamily(this.section.kind === 'tool' ? 'monospace' : 'sans-serif')
-            .copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL).width('100%')
-            .padding({ left: 12, right: 12, bottom: 12 })
+          this.content(this.section)
         }
       }
     }.width('100%').constraintSize({ maxWidth: '100%' }).borderRadius(9).clip(true)
@@ -75,10 +87,57 @@ struct ChatDisclosure {
   }
 }
 
-export interface TranscriptMessage {
-  item: ChatItem;
-  sections: ChatSection[];
-  gap: number;
+@Component
+struct ChatActivity {
+  @ObjectLink row: DataRow<TranscriptMessage>;
+  @Require disclosures: DisclosureState = new DisclosureState();
+  @Prop conversation: string = '';
+  @Prop canOpenDiff: boolean = false;
+  onDiff: (path: string) => void = () => {};
+  @State private expanded: boolean = false;
+
+  private disclosureKey(): string {
+    return JSON.stringify([this.conversation, this.row.key, 'activity-group']);
+  }
+
+  aboutToAppear(): void {
+    this.expanded = this.disclosures.isExpanded(this.disclosureKey());
+  }
+
+  build() {
+    Column() {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          SymbolGlyph(this.row.value.activityTitle === '思考过程' ?
+            $r('sys.symbol.lightbulb') : $r('sys.symbol.gearshape'))
+            .fontSize(15).fontColor([$r('app.color.orca_muted')])
+          Text(this.row.value.activityTitle ?? '').fontSize(13).fontColor($r('app.color.orca_muted')).maxLines(1)
+          Text(this.row.value.activitySummary ?? '').fontSize(12).fontColor($r('app.color.orca_muted'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          DisclosureArrow({ expanded: this.expanded })
+        }.width('100%').padding({ left: 10, right: 10 })
+      }.width('100%').constraintSize({ minHeight: 40 }).padding(0).borderRadius(8)
+        .backgroundColor($r('app.color.orca_chat_composer')).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .accessibilityText((this.row.value.activityTitle ?? '') + '，' + (this.row.value.activitySummary ?? '') +
+          (this.expanded ? '，收起' : '，展开'))
+        .onClick(() => {
+          this.expanded = !this.expanded;
+          this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
+        })
+      if (this.expanded) {
+        Scroll() {
+          Column({ space: 3 }) {
+            ForEach(this.row.value.activities ?? [], (entry: ActivityEntry) => {
+              ChatDisclosure({ section: activityHeader(entry), details: entry.sections,
+                disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+                disclosureKey: JSON.stringify([this.conversation, entry.key, 'activity-entry']) })
+            }, (entry: ActivityEntry) => entry.key)
+          }.width('100%').padding({ left: 6, right: 6, top: 4 })
+        }.width('100%').align(Alignment.Top).constraintSize({ maxHeight: 248 })
+          .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+      }
+    }.width('100%').constraintSize({ maxWidth: 780 }).margin({ top: this.row.value.gap })
+  }
 }
 
 @Component
@@ -94,7 +153,8 @@ export struct ChatMessage {
       .map(section => section.detail).join('\n\n');
   }
 
-  build() {
+  @Builder
+  message() {
     Row() {
       Column({ space: DISCLOSURE_GAP }) {
         ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
@@ -108,15 +168,24 @@ export struct ChatMessage {
         }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind]))
         if (this.prose()) {
           CopyTextButton({ text: this.prose(), label: '复制消息正文' })
-            .alignSelf(this.row.value.item.body.role === 'user' ? ItemAlign.End : ItemAlign.Start)
+            .alignSelf(this.row.value.role === 'user' ? ItemAlign.End : ItemAlign.Start)
         }
-      }.alignItems(HorizontalAlign.Start).width(this.row.value.item.body.role === 'user' ? '86%' : '100%')
+      }.alignItems(HorizontalAlign.Start).width(this.row.value.role === 'user' ? '86%' : '100%')
         .constraintSize({ maxWidth: '100%' })
-        .padding(this.row.value.item.body.role === 'user' ? { left: 14, right: 14, top: 10, bottom: 2 } : 0)
+        .padding(this.row.value.role === 'user' ? { left: 14, right: 14, top: 10, bottom: 2 } : 0)
         .borderRadius(14)
-        .backgroundColor(this.row.value.item.body.role === 'user' ? $r('app.color.orca_chat_user') : Color.Transparent)
+        .backgroundColor(this.row.value.role === 'user' ? $r('app.color.orca_chat_user') : Color.Transparent)
     }.width('100%').constraintSize({ maxWidth: 780 })
       .margin({ top: this.row.value.gap })
-      .justifyContent(this.row.value.item.body.role === 'user' ? FlexAlign.End : FlexAlign.Start)
+      .justifyContent(this.row.value.role === 'user' ? FlexAlign.End : FlexAlign.Start)
+  }
+
+  build() {
+    if (this.row.value.activities) {
+      ChatActivity({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
+        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff })
+    } else {
+      this.message()
+    }
   }
 }
