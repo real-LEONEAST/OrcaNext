@@ -1,3 +1,4 @@
+import { openBotHomeConversation, readBotConversations } from '../app/BotConversations';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { BOTS_ITEMS, BOTS_MOBILE } from '../rpc/BotRpc';
 import { BotConversation, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
@@ -18,10 +19,12 @@ export struct BotConversationsPage {
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop @Watch('syncHost') active: boolean = false;
   @Prop wide: boolean = false;
+  @Prop showBack: boolean = false;
   @Link botId: string;
   @Prop selectedChat: string = '';
   @Prop selectedHost: string = '';
   @Require scrollPosition: BotListPosition = new BotListPosition();
+  onBack: () => void = () => {};
   onOpen: (chat: BotConversation) => void = () => {};
   onItems: (bot: DesktopBot) => void = () => {};
   onGroups: () => void = () => {};
@@ -162,24 +165,13 @@ export struct BotConversationsPage {
       }, error => friendlyError(error, '无法读取 Bot 对话。'));
   }
 
-  private async fetchChats(bot: DesktopBot): Promise<BotConversation[]> {
-    const rpc = this.service!.rpcFor(this.hostId);
-    if (!this.capabilities.includes(BOTS_MOBILE)) {
-      return (await rpc.listBotConversations(bot.id)).chats;
-    }
-    const tree = await rpc.readBotChatTree(bot.id);
-    return tree.chats.filter(row => !row.run).map((row): BotConversation => ({
-      id: row.chatId, title: row.title, home: row.origin === 'home', closed: row.closed,
-      liveSessionId: row.liveSessionId ?? row.chatId, agent: bot.agent, worktreeId: bot.folderWorkspaceId
-    }));
-  }
-
   private readChats(bot: DesktopBot, force: boolean = false): Promise<BotConversation[]> {
     const pending = this.chatRequests.get(bot.id);
     if (pending && !force) {
       return pending;
     }
-    const request: Promise<BotConversation[]> = this.fetchChats(bot).finally(() => {
+    const request: Promise<BotConversation[]> = readBotConversations(
+      this.service!.rpcFor(this.hostId), bot, this.capabilities.includes(BOTS_MOBILE)).finally(() => {
       if (this.chatRequests.get(bot.id) === request) {
         this.chatRequests.delete(bot.id);
       }
@@ -300,16 +292,20 @@ export struct BotConversationsPage {
     this.actionBusy = true;
     try {
       const rpc = this.service!.rpcFor(host);
-      const isHome = home || chat?.home === true;
-      const opened = isHome ? await rpc.openBotHome(bot.id) : await rpc.startBotConversation(bot.id);
-      if (!opened.sessionId) {
-        throw new Error('Missing Bot session');
+      let target: BotConversation;
+      if (home || chat?.home === true) {
+        target = await openBotHomeConversation(rpc, bot, chat);
+      } else {
+        const opened = await rpc.startBotConversation(bot.id);
+        if (!opened.sessionId) {
+          throw new Error('Missing Bot session');
+        }
+        target = { id: opened.sessionId, liveSessionId: opened.sessionId, title: '新对话',
+          home: false, agent: bot.agent, worktreeId: bot.folderWorkspaceId };
       }
       if (current()) {
         this.loadChats(true);
-        this.onOpen({ id: chat?.id ?? opened.sessionId, liveSessionId: opened.sessionId,
-          title: chat?.title ?? (isHome ? '主对话' : '新对话'), home: isHome,
-          agent: bot.agent, worktreeId: bot.folderWorkspaceId });
+        this.onOpen(target);
       }
     } catch (error) {
       if (current()) {
@@ -493,8 +489,11 @@ export struct BotConversationsPage {
   build() {
     Column() {
       Row() {
+        if (this.showBack) {
+          ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
+        }
         Text('Bot').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-          .layoutWeight(1).padding({ left: 16 })
+          .layoutWeight(1).padding({ left: this.showBack ? 0 : 16 })
         if (this.hostId) {
           Button('群聊', { type: ButtonType.Normal }).height(36).backgroundColor(Color.Transparent)
             .fontColor($r('app.color.orca_accent')).onClick(this.onGroups).focusBox(actionFocus())

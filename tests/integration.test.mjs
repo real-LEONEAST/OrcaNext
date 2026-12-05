@@ -500,6 +500,8 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
   function host(name, state, sendLive) {
     let snapshot = 0;
     let unread = true;
+    let progress = sendLive ? 'working' : 'done';
+    let unavailable = false;
     let emit;
     const now = Date.now();
     const notice = { type: 'notification', source: 'agent-task-complete', title: name, body: 'Ready',
@@ -508,10 +510,14 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
     return {
       options: {
         machineName: name,
-        handle(request, ok) {
+        handle(request, ok, fail) {
           const { method, params } = request;
           switch (method) {
             case 'worktree.ps':
+              if (unavailable) {
+                fail('fixture_unavailable');
+                return true;
+              }
               if (params.afterSnapshotId === 'version-' + snapshot) {
                 ok({ unchanged: true, snapshotId: params.afterSnapshotId });
               } else {
@@ -519,7 +525,7 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
                   worktreeId: 'fixture-worktree', repoId: 'fixture-repo', displayName: 'Shared name', path: '/fixture',
                   agents: [
                     { paneKey, state, activity: { listed: true, unread, sortAt: now } },
-                    { paneKey: chatPaneKey('other-chat'), state: sendLive ? 'working' : 'done' }
+                    { paneKey: chatPaneKey('other-chat'), state: progress }
                   ]
                 }] });
               }
@@ -547,6 +553,8 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
           }
         }
       },
+      failRead: () => unavailable = true,
+      finish: () => { progress = 'done'; snapshot++; },
       dismiss: () => emit({ type: 'dismiss', notificationId: 'same-id', notificationSeq: 2,
         notificationEpoch: 'epoch' })
     };
@@ -581,6 +589,19 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
   await until(() => snapshot.notices.length === 0);
   assert.deepEqual(store.cursors.get(first.hostId), { epoch: 'epoch', sequence: 2 });
   assert.deepEqual(store.cursors.get(second.hostId), { epoch: 'epoch', sequence: 1 });
+  assert.equal(snapshot.activeRows.at(-1).status, 'working');
+  hostA.failRead();
+  feed.refreshHost(first.hostId);
+  await until(() => snapshot.errors === 1);
+  assert.ok(snapshot.activeRows.every(row => row.hostId === second.hostId));
+  assert.ok(snapshot.rows.some(row => row.hostId === first.hostId && row.status === 'unverifiable' && row.unread));
+  assert.ok(snapshot.rows.some(row => row.hostId === first.hostId && row.status === 'done'));
+  hostB.finish();
+  feed.refreshHost(second.hostId);
+  await until(() => snapshot.activeRows.length === 1);
+  assert.equal(snapshot.activeRows[0].status, 'waiting');
+  assert.equal(snapshot.rows.find(row => row.hostId === second.hostId &&
+    row.paneKey === chatPaneKey('other-chat')).status, 'done');
   feed.stop();
   await until(() => a.requests.some(request => request.method === 'notifications.unsubscribe') &&
     b.requests.some(request => request.method === 'notifications.unsubscribe'));

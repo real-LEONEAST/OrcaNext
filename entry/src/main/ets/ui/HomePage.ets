@@ -1,14 +1,11 @@
+import { HomeBotRow, HomeBots, previewBots } from '../app/HomeBots';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentActivityRow } from '../rpc/AgentActivity';
-import { RepoList, Worktree, WorktreeList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { ActionIcon, ConnectionBadge, ReadNotice, actionFocus } from './Chrome';
-import { PageRead, ReadState, nextReadPage } from './models/PageRead';
+import { ActionIcon, ConnectionBadge, actionFocus } from './Chrome';
 import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
-import { FeedCatalog, RecentWorktree, recentWorktrees } from './models/RecentWorktrees';
-import { isDetailSelected } from './models/UiPolish';
-import { AgentFeedSection } from './AgentFeedSection';
+import { ActiveConversationRow } from './AgentFeedSection';
 
 @Component
 export struct HostRow {
@@ -104,104 +101,89 @@ export struct HostRow {
 }
 
 @Component
+struct BotSummaryRow {
+  @Require @Prop row: HomeBotRow;
+  onOpen: (row: HomeBotRow) => void = () => {};
+
+  build() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.message')).fontSize(17).fontColor([$r('app.color.orca_muted')])
+        Column({ space: 3 }) {
+          Text(this.row.bot.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.row.hostName).fontSize(12).fontColor($r('app.color.orca_muted'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+    .backgroundColor(Color.Transparent)
+    .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+    .accessibilityText('打开 Bot ' + this.row.bot.name + '，' + this.row.hostName)
+    .onClick(() => this.onOpen(this.row)).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+  }
+}
+
+@Component
 export struct HomePage {
   @Require service?: OrcaClientService = undefined;
-  @Prop @Watch('syncFeed') shown: number = 0;
+  @Prop @Watch('refreshBots') shown: number = 0;
   @Prop wide: boolean = false;
-  @Prop selectedHost: string = '';
-  @Prop selectedWorktree: string = '';
-  @Prop agentRows: AgentActivityRow[] = [];
-  @Prop agentErrors: number = 0;
-  @Prop agentTruncated: boolean = false;
+  @Prop @Watch('rankBots') agentRows: AgentActivityRow[] = [];
+  @Prop activeRows: AgentActivityRow[] = [];
   onAdd: (scan: boolean) => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
-  onRecent: (host: HostProfile, worktree: Worktree) => void = () => {};
+  onBotOpen: (row: HomeBotRow) => void = () => {};
+  onAllBots: () => void = () => {};
   onAgentOpen: (row: AgentActivityRow) => void = () => {};
-  onAgentRead: (row: AgentActivityRow) => void = () => {};
+  onAllActivity: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
-  @State private recent: RecentWorktree[] = [];
-  @State private slowReads: number = 0;
-  @State private failedReads: number = 0;
+  @State private bots: HomeBotRow[] = [];
+  private botCatalog?: HomeBots;
+  private catalogRows: HomeBotRow[] = [];
   private stopObserving?: () => void;
-  private readonly reads = new Map<string, PageRead>();
-  private readonly repoReads = new Map<string, PageRead>();
-  private readonly states = new Map<string, ReadState>();
-  private readonly pageId = nextReadPage();
-  private visible = false;
 
   aboutToAppear(): void {
-    this.visible = true;
-    this.stopObserving = this.service!.observeHosts(() => this.syncFeed());
+    this.botCatalog = new HomeBots(this.service!, rows => {
+      this.catalogRows = rows;
+      this.rankBots();
+    });
+    this.stopObserving = this.service!.observeHosts(() => {
+      this.hosts = this.service!.listHostSnapshots();
+      this.botCatalog?.sync(this.hosts);
+    });
   }
 
   aboutToDisappear(): void {
-    this.visible = false;
     this.stopObserving?.();
-    this.reads.forEach(read => read.cancel());
-    this.reads.clear();
-    this.repoReads.forEach(read => read.cancel());
-    this.repoReads.clear();
-    this.states.clear();
+    this.botCatalog?.stop();
+    this.botCatalog = undefined;
   }
 
-  private refreshRecent(): void {
-    const catalogs = this.hosts.map((host: HostSnapshot): FeedCatalog => {
-      const hostId = host.profile.hostId;
-      const online = host.state === ConnectionState.Connected;
-      const rpc = online ? this.service!.rpcFor(hostId) : undefined;
-      return { hostId, hostName: host.profile.name, online, repos: rpc?.cachedRepos()?.repos,
-        worktrees: rpc?.cachedWorktrees()?.worktrees ?? [] };
-    });
-    this.recent = recentWorktrees(catalogs);
-    const states = Array.from(this.states.values());
-    this.slowReads = states.filter(state => state.phase === 'slow').length;
-    this.failedReads = states.filter(state => state.phase === 'failed').length;
+  private refreshBots(): void {
+    this.botCatalog?.sync(this.hosts, true);
   }
 
-  private syncFeed(): void {
-    if (!this.visible) {
-      return;
-    }
-    this.hosts = this.service!.listHostSnapshots();
-    const online = new Set(this.hosts.filter(host => host.state === ConnectionState.Connected)
-      .map(host => host.profile.hostId));
-    this.reads.forEach((read, id) => {
-      if (!online.has(id)) {
-        read.cancel();
-        this.reads.delete(id);
-        this.repoReads.get(id)?.cancel();
-        this.repoReads.delete(id);
-        this.states.delete(id);
-      }
-    });
-    this.hosts.forEach(host => this.load(host, false));
-    this.refreshRecent();
+  private rankBots(): void {
+    this.bots = previewBots(this.catalogRows, this.agentRows);
   }
 
-  private load(host: HostSnapshot, force: boolean): void {
-    if (host.state !== ConnectionState.Connected) {
-      return;
-    }
-    const id = host.profile.hostId;
-    const rpc = this.service!.rpcFor(id);
-    const read = this.reads.get(id) ?? new PageRead();
-    this.reads.set(id, read);
-    // A mounted workspace view can satisfy the same in-flight request.
-    read.ensure<WorktreeList>(this.pageId, 'worktree.list', host.connectionEpoch, true, force,
-      () => rpc.readWorktrees(), () => {}, state => {
-        this.states.set(id, state);
-        this.refreshRecent();
-      }, () => '无法读取部分电脑上的工作区。');
-
-    const repoRead = this.repoReads.get(id) ?? new PageRead();
-    this.repoReads.set(id, repoRead);
-    repoRead.ensure<RepoList>(this.pageId, 'repo.list', host.connectionEpoch, true, force,
-      () => rpc.readRepos(), () => this.refreshRecent(), () => {}, () => '无法读取仓库名称。');
+  @Builder
+  sectionAction(label: string, action: () => void) {
+    Button(label, { type: ButtonType.Normal }).constraintSize({ minHeight: 44 }).fontSize(13)
+      .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+      .onClick(action).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
   }
 
-  private isSelected(item: RecentWorktree): boolean {
-    return isDetailSelected(this.wide, item.hostId, this.selectedHost, item.worktree.id, this.selectedWorktree);
+  @Builder
+  sectionHeading(title: string, label: string, action: () => void) {
+    Row({ space: 4 }) {
+      Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        .layoutWeight(1)
+      this.sectionAction(label, action)
+    }.width('100%').padding({ left: 4, top: 6 })
   }
 
   build() {
@@ -235,8 +217,22 @@ export struct HomePage {
       } else {
         Scroll() {
           Column() {
-            AgentFeedSection({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
-              onOpen: this.onAgentOpen, onRead: this.onAgentRead })
+            if (this.bots.length) {
+              this.sectionHeading('Bots', '查看全部 Bots', this.onAllBots)
+              Column() {
+                ForEach(this.bots.map(row => row.key), (key: string) => {
+                  BotSummaryRow({ row: this.bots.find(row => row.key === key)!, onOpen: this.onBotOpen })
+                }, (key: string) => key)
+              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
+            }
+            if (this.activeRows.length) {
+              this.sectionHeading('活跃对话', '查看全部活动', this.onAllActivity)
+              Column() {
+                ForEach(this.activeRows.map(row => row.key), (key: string) => {
+                  ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
+                }, (key: string) => key)
+              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
+            }
             Text('电脑').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
               .padding({ left: 4, top: 16, bottom: 6 })
             Column() {
@@ -245,40 +241,15 @@ export struct HomePage {
                   onOpen: this.onOpen, onDiagnostics: this.onDiagnostics })
               }, (id: string) => id)
             }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
-            if (this.recent.length > 0) {
-              Text('最近活跃工作区').fontSize(13).fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.orca_ink')).padding({ left: 4, top: 18, bottom: 6 })
-              ForEach(this.recent, (item: RecentWorktree) => {
-                Button({ type: ButtonType.Normal }) {
-                  Column({ space: 4 }) {
-                    Text(item.title).fontSize(15)
-                      .fontWeight(this.isSelected(item) ? FontWeight.Medium : FontWeight.Regular)
-                      .fontColor(this.isSelected(item) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
-                      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text() {
-                      Span(item.subtitle).fontColor($r('app.color.orca_list_secondary'))
-                      Span(item.hostSuffix).fontColor($r('app.color.orca_muted'))
-                    }.fontSize(13).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }.width('100%').alignItems(HorizontalAlign.Start)
-                }.width('100%').constraintSize({ minHeight: 52 })
-                  .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(8)
-                  .backgroundColor(this.isSelected(item) ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
-                  .accessibilityText(item.title + '，' + item.subtitle + item.hostSuffix +
-                    (this.isSelected(item) ? '，当前工作区' : ''))
-                  .onClick(() => {
-                    const host = this.hosts.find(host => host.profile.hostId === item.hostId);
-                    if (host?.state === ConnectionState.Connected) {
-                      this.onRecent(host.profile, item.worktree);
-                    }
-                  })
-                  .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-                  .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 16, right: 16 })
-              }, (item: RecentWorktree) => item.key + JSON.stringify([item.title, item.subtitle, item.hostSuffix]))
-            }
-            if (this.slowReads || this.failedReads) {
-              ReadNotice({ read: new ReadState(this.slowReads ? 'slow' : 'failed', '无法读取部分电脑上的工作区。'),
-                subject: '最近活跃工作区', retry: () => this.hosts.forEach(host => this.load(host, true)) })
+            if (!this.bots.length || !this.activeRows.length) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                if (!this.bots.length) {
+                  this.sectionAction('查看全部 Bots', this.onAllBots)
+                }
+                if (!this.activeRows.length) {
+                  this.sectionAction('查看全部活动', this.onAllActivity)
+                }
+              }.width('100%').padding({ top: 4 })
             }
           }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
           .alignItems(HorizontalAlign.Start)

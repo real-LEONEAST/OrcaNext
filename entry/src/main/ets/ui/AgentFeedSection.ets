@@ -1,6 +1,52 @@
-import { AgentActivityRow, AgentNotice } from '../rpc/AgentActivity';
+import { agentRunning, AgentActivityRow, AgentNotice } from '../rpc/AgentActivity';
 import { ActionIcon, actionFocus } from './Chrome';
 import { worktreeTitle } from './models/RecentWorktrees';
+
+@Component
+export struct ActiveConversationRow {
+  @Require @Prop row: AgentActivityRow;
+  onOpen: (row: AgentActivityRow) => void = () => {};
+
+  private statusLabel(): string {
+    switch (this.row.status) {
+      case 'blocked': return '待审批';
+      case 'waiting': return '待回答';
+      case 'permission': return '待你处理';
+      case 'working': return '运行中';
+      case 'monitoring': return '监控中';
+      default: return '状态待确认';
+    }
+  }
+
+  build() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        Stack() {
+          if (agentRunning(this.row.status)) {
+            LoadingProgress().width(16).height(16).color($r('app.color.orca_accent'))
+          } else {
+            Blank().width(7).height(7).borderRadius(4).backgroundColor($r('app.color.orca_danger'))
+          }
+        }.width(16).height(16).accessibilityLevel('no-hide-descendants')
+        Column({ space: 3 }) {
+          Text(this.row.title).fontSize(14).fontWeight(this.row.unread ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor($r('app.color.orca_ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text() {
+            Span(this.statusLabel()).fontColor(agentRunning(this.row.status) ?
+              $r('app.color.orca_muted') : $r('app.color.orca_danger'))
+            Span(' · ' + this.row.hostName + ' · ' + worktreeTitle(this.row.tree))
+              .fontColor($r('app.color.orca_muted'))
+          }.fontSize(12).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+    .backgroundColor(Color.Transparent)
+    .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+    .accessibilityText(this.row.title + '，' + this.statusLabel() + '，' + this.row.hostName + '，' +
+      worktreeTitle(this.row.tree) + (this.row.unread ? '，未读' : ''))
+    .onClick(() => this.onOpen(this.row)).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+  }
+}
 
 @Component
 export struct AgentFeedSection {
@@ -51,13 +97,12 @@ export struct AgentFeedSection {
 
   build() {
     Column() {
-      Text('Agent 动态').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-        .padding({ left: 4, top: 10 })
       this.section('待审批', this.rows.filter(row => row.status === 'blocked'), $r('app.color.orca_danger'))
       this.section('待回答', this.rows.filter(row => row.status === 'waiting'), $r('app.color.orca_danger'))
       this.section('等待处理', this.rows.filter(row => row.status === 'permission'), $r('app.color.orca_warning'))
-      this.section('运行中', this.rows.filter(row => row.status === 'working'), $r('app.color.orca_warning'))
+      this.section('运行中', this.rows.filter(row => agentRunning(row.status)), $r('app.color.orca_warning'))
       this.section('已完成', this.rows.filter(row => row.status === 'done'), $r('app.color.orca_online'))
+      this.section('状态待确认', this.rows.filter(row => row.status === 'unverifiable'), $r('app.color.orca_muted'))
       if (!this.rows.length || this.errors || this.truncated) {
         Text(this.errors ? '部分电脑的 Agent 动态暂不可用。' :
           this.truncated ? '部分工作区的动态未列出。' : '暂无 Agent 动态。')

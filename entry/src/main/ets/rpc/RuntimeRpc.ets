@@ -161,6 +161,7 @@ export interface DesktopBotList {
   bots: DesktopBot[];
   botsEnabled?: boolean;
   capabilities?: string[];
+  needsYou?: Record<string, number>;
 }
 
 export interface BotConversation {

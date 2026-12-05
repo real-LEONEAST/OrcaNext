@@ -1,5 +1,5 @@
 import { OrcaClientService } from '../app/OrcaClientService';
-import type { AgentActivityRow } from '../rpc/AgentActivity';
+import { agentRunning, AgentActivityRow } from '../rpc/AgentActivity';
 import { agentTitle } from '../rpc/AgentControl';
 import { Repo, RepoList, Worktree, WorktreeList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
@@ -76,8 +76,9 @@ struct WorkspaceRowView {
           HarnessMark({ agent: this.row.value.agent.agentType ?? '' })
           Text(this.row.value.title).fontSize(14).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-          if (this.row.value.agent.unread || this.row.value.agent.status === 'working') {
-            Text(this.row.value.agent.unread ? '未读' : '运行中').fontSize(12)
+          if (this.row.value.agent.unread || agentRunning(this.row.value.agent.status)) {
+            Text(this.row.value.agent.unread ? '未读' :
+              this.row.value.agent.status === 'monitoring' ? '监控中' : '运行中').fontSize(12)
               .fontColor($r('app.color.orca_accent'))
           }
         }.width('100%')

@@ -23,7 +23,7 @@ export function replaceTopDetail(compact: boolean, top: string, fromNotice: bool
   if (compact) {
     return top === 'session' && fromNotice && topFromNotice;
   }
-  return top !== '' && top !== 'workspace';
+  return top !== '' && top !== 'workspace' && top !== 'agent-activity' && top !== 'home-bot-catalog';
 }
 
 export class DisclosureState {

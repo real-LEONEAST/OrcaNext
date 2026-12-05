@@ -22,6 +22,9 @@ interface HostAgentRow {
   interrupted?: boolean;
   updatedAt?: number;
   stateStartedAt?: number;
+  workingMode?: string;
+  restoredUnconfirmed?: boolean;
+  structuredHostOwned?: boolean;
 }
 
 interface HostActivityWorktree {
@@ -61,6 +64,7 @@ export interface AgentActivityRow extends AgentTarget {
   status: string;
   unread: boolean;
   time: number;
+  statusExpiresAt?: number;
 }
 
 interface NotificationOrigin {
@@ -107,6 +111,8 @@ export interface NotificationCatchup {
 }
 
 const CHAT_PANE_PREFIX = 'structured-agent-session-';
+// Legacy worktree.ps rows carry evidence timestamps instead of the desktop's activity verdict.
+const LEGACY_STATUS_MAX_AGE = 30 * 60 * 1000;
 
 export function chatPaneKey(sessionId: string): string {
   const hex = toHex(sha256(utf8(sessionId)).slice(0, 16));
@@ -125,6 +131,39 @@ export function activityKey(target: AgentTarget): string {
   return JSON.stringify([target.hostId, target.worktreeId, target.paneKey]);
 }
 
+export function agentNeedsYou(status: string): boolean {
+  return status === 'blocked' || status === 'waiting' || status === 'permission';
+}
+
+export function agentRunning(status: string): boolean {
+  return status === 'working' || status === 'monitoring';
+}
+
+export function copyAgentRow(row: AgentActivityRow, status: string, unread: boolean): AgentActivityRow {
+  return {
+    key: row.key, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
+    tree: row.tree, title: row.title, agentType: row.agentType, parentPaneKey: row.parentPaneKey,
+    time: row.time, statusExpiresAt: row.statusExpiresAt, status, unread
+  };
+}
+
+export function currentAgentRows(rows: AgentActivityRow[], now: number, readFailed: boolean): AgentActivityRow[] {
+  return rows.map(row => {
+    if ((agentNeedsYou(row.status) || agentRunning(row.status)) &&
+      (readFailed || (row.statusExpiresAt !== undefined && row.statusExpiresAt < now))) {
+      return copyAgentRow(row, 'unverifiable', row.unread);
+    }
+    return row;
+  });
+}
+
+export function activeConversationRows(rows: AgentActivityRow[]): AgentActivityRow[] {
+  return rows.filter(row => agentNeedsYou(row.status) || agentRunning(row.status))
+    .sort((left, right) => Number(agentNeedsYou(right.status)) - Number(agentNeedsYou(left.status)) ||
+      right.time - left.time || left.key.localeCompare(right.key))
+    .slice(0, 3);
+}
+
 export function agentActivityRows(hostId: string, hostName: string, reply: AgentActivityReply,
   includeIdle: boolean = false): AgentActivityRow[] {
   const rows: AgentActivityRow[] = [];
@@ -141,18 +180,29 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
     for (const agent of workspace.agents ?? []) {
       const state = agent.activity?.status ?? agent.state;
       if (!agent.paneKey || (!includeIdle && (agent.activity?.listed === false || agent.interrupted ||
-        !['blocked', 'waiting', 'permission', 'working', 'monitoring', 'done'].includes(state)))) {
+        !(agentNeedsYou(state) || agentRunning(state) || state === 'done')))) {
         continue;
       }
+      let status = state;
+      if (agent.interrupted) {
+        status = 'interrupted';
+      } else if (agent.restoredUnconfirmed && (agentNeedsYou(state) || agentRunning(state))) {
+        status = 'unverifiable';
+      } else if (!agent.activity?.status && state === 'working' && agent.workingMode === 'monitoring') {
+        status = 'monitoring';
+      }
+      const observedAt = agent.updatedAt ?? agent.stateStartedAt ?? 0;
       const target: AgentTarget = { hostId, worktreeId: tree.id, paneKey: agent.paneKey };
       rows.push({
         hostId, hostName, tree, worktreeId: tree.id, paneKey: agent.paneKey, key: activityKey(target),
         title: agent.activity?.title || agent.conversationName || agent.taskTitle || agent.displayName ||
           agent.agentType || 'Agent',
         agentType: agent.agentType, parentPaneKey: agent.parentPaneKey,
-        status: agent.interrupted ? 'interrupted' : state === 'monitoring' ? 'working' : state,
+        status,
         unread: agent.activity?.unread ?? (state !== 'working' && (workspace.unread ?? false)),
-        time: agent.activity?.sortAt ?? agent.stateStartedAt ?? agent.updatedAt ?? 0
+        time: agent.activity?.sortAt ?? agent.stateStartedAt ?? agent.updatedAt ?? 0,
+        statusExpiresAt: !agent.activity?.status && !agent.structuredHostOwned && observedAt > 0 ?
+          observedAt + LEGACY_STATUS_MAX_AGE : undefined
       });
     }
   }

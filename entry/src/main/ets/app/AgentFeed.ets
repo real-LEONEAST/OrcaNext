@@ -1,7 +1,7 @@
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import {
-  activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget, agentActivityRows, agentNotice,
-  NotificationCursor
+  activeConversationRows, activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget,
+  agentActivityRows, agentNotice, copyAgentRow, currentAgentRows, NotificationCursor
 } from '../rpc/AgentActivity';
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
@@ -11,6 +11,7 @@ const POLL_INTERVAL = 12000;
 
 interface FeedSnapshot {
   rows: AgentActivityRow[];
+  activeRows: AgentActivityRow[];
   worktreeRows: AgentActivityRow[];
   notices: AgentNotice[];
   errors: number;
@@ -104,10 +105,7 @@ export class AgentFeed {
     const key = activityKey(target);
     host.readVersion++;
     const markRow = (row: AgentActivityRow): AgentActivityRow =>
-      row.key === key && row.time <= through ?
-        { key: row.key, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
-          tree: row.tree, title: row.title, agentType: row.agentType, parentPaneKey: row.parentPaneKey,
-          status: row.status, unread: false, time: row.time } : row;
+      row.key === key && row.time <= through ? copyAgentRow(row, row.status, false) : row;
     host.rows = host.rows.map(markRow);
     host.worktreeRows = host.worktreeRows.map(markRow);
     this.notices = this.notices.filter(notice =>
@@ -300,9 +298,13 @@ export class AgentFeed {
 
   private update(): void {
     const hosts = Array.from(this.online.values());
+    const now = Date.now();
+    const rows = hosts.flatMap(host => currentAgentRows(host.rows, now, host.error))
+      .sort((left, right) => right.time - left.time);
     this.publish({
-      rows: hosts.flatMap(host => host.rows).sort((left, right) => right.time - left.time),
-      worktreeRows: hosts.flatMap(host => host.worktreeRows),
+      rows,
+      activeRows: activeConversationRows(rows),
+      worktreeRows: hosts.flatMap(host => currentAgentRows(host.worktreeRows, now, host.error)),
       notices: this.notices.filter(notice => this.online.has(notice.hostId)),
       errors: hosts.filter(host => host.error).length,
       truncated: hosts.some(host => host.truncated)

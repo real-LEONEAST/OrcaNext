@@ -15,6 +15,8 @@ test('a phone replaces consecutive notice sessions and retains ordinary back nav
   assert.equal(replaceTopDetail(true, '', true, false), false);
   assert.equal(replaceTopDetail(false, 'session', false, false), true);
   assert.equal(replaceTopDetail(false, 'workspace', true, false), false);
+  assert.equal(replaceTopDetail(false, 'agent-activity', false, false), false);
+  assert.equal(replaceTopDetail(false, 'home-bot-catalog', false, false), false);
 });
 import { FollowTail } from '../entry/src/main/ets/ui/models/FollowTail.ets';
 import { KeyedDataSource } from '../entry/src/main/ets/ui/models/KeyedDataSource.ets';
@@ -26,6 +28,7 @@ test('primary routes select exactly one rail item while settings returns to its 
   assert.equal(activeSection('feed', 'workspace'), 'workspace');
   assert.equal(activeSection('workspace', 'session'), 'workspace');
   assert.equal(activeSection('feed', 'bot-chat'), 'bot');
+  assert.equal(activeSection('feed', 'home-bot-chat'), 'feed');
   assert.equal(activeSection('workspace', 'settings'), 'settings');
   assert.equal(activeSection('workspace', 'workspace'), 'workspace');
   assert.equal(activeSection('bot', ''), 'bot');
