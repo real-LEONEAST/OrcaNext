@@ -11,6 +11,8 @@ test('explicit first-verified selection waits for encrypted status and keeps eve
   assert.deepEqual(new Set(sample('good-lan', racing).statusPaths), new Set(['lan', 'relay']));
   assert.equal(sample('good-lan', racing).writeLane, 'lan');
   assert.equal(sample('slow-lan', racing).writeLane, 'relay');
+  assert.ok(sample('lan-relay-install-unavailable', racing).ok);
+  assert.equal(sample('lan-relay-install-unavailable', racing).writeLane, 'lan');
   assert.equal(sample('lost-lan-status', racing).writeLane, 'relay');
   assert.equal(sample('lost-lan-status', sequential).elapsed - sample('lost-lan-status', racing).elapsed, 8000);
   assert.equal(sample('both-down', racing).error, 'relay/offline');

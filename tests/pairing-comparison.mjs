@@ -5,7 +5,7 @@ import { setImmediate as flush } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import nacl from 'tweetnacl';
 import WebSocket, { WebSocketServer } from 'ws';
-import { OrcaClientService, PairingPathPolicy } from '../entry/src/main/ets/app/OrcaClientService.ets';
+import * as clientModule from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
 import { LanWebSocketTransport } from '../entry/src/main/ets/transport/LanWebSocketTransport.ets';
 import { desktopSession } from './desktop-wire.mjs';
@@ -17,11 +17,13 @@ const scenarios = {
   'lost-lan-status': { lan: null, relay: 35 },
   'relay-only': { lanCutoff: 30, relay: 35 },
   'slow-relay': { lan: 15, relay: 180 },
+  'lan-relay-install-unavailable': { lan: 12, relay: 75, installRefusal: 'relay_unavailable' },
   'slow-relay-only': { lanCutoff: 30, relay: 180 },
   'both-down': { lanCutoff: 30, relayCutoff: 40 },
   'committed-then-cut': { lan: 100, relay: 28, cutAfterInstall: true }
 };
-const strategies = [PairingPathPolicy.LanFirst, PairingPathPolicy.FirstVerified];
+const { OrcaClientService, PairingPathPolicy } = clientModule;
+const strategies = PairingPathPolicy ? [PairingPathPolicy.LanFirst, PairingPathPolicy.FirstVerified] : ['lan-first'];
 const route = {
   v: 1, directorUrl: 'https://director.pairing-fixture.invalid', cellUrl: 'https://cell.pairing-fixture.invalid',
   assignmentEpoch: 1, relayHostId: 'PairingFixture01', e2eeFraming: 2
@@ -121,6 +123,11 @@ function desktop(plan, sample) {
           assert.ok(gaveStatus);
           assert.notEqual(basis, 'resume');
           state.writes.push(['install', lane]);
+          if (plan.installRefusal) {
+            peer.send(channel.seal({ id: request.id, ok: false,
+              error: { code: plan.installRefusal, message: 'Fixture Relay unavailable' } }));
+            break;
+          }
           const receipt = { v: 1, reqId: params.reqId, currentVersion: 1, resumeExpiresAt: Date.now() + 86400000,
             authorizationMode: lane === 'lan' ? 'authenticated-direct' : 'relay-basis' };
           state.install = { hash: params.newResumeTokenHash, receipt };
@@ -324,6 +331,7 @@ async function trial(mode, policy, plan, sample, now) {
     assert.equal(client.listHosts().length, host ? 1 : 0);
     assert.equal(stores.writes.device, host ? 1 : 0);
     if (host) assert.ok(writeLane && install.length === 1);
+    if (plan.installRefusal) assert.equal(mock.state.install, undefined);
     if (plan.relayCutoff) assert.equal(mock.state.writes.length, 0);
     return { elapsed, ok: !!host, error, recoveredFrom, duplicate, writeLane, statusPaths: mock.state.statusRequests };
   } finally {
@@ -334,11 +342,13 @@ async function trial(mode, policy, plan, sample, now) {
   }
 }
 
-export async function comparePairing(mode, samples) {
+export async function comparePairing(mode, samples, onlyScenario) {
   assert.ok(mode === 'model' || mode === 'loopback');
   assert.ok(Number.isInteger(samples) && samples >= 1);
+  assert.ok(onlyScenario === undefined || Object.hasOwn(scenarios, onlyScenario), 'Unknown scenario');
   const results = [];
   for (const [scenario, plan] of Object.entries(scenarios)) {
+    if (onlyScenario !== undefined && scenario !== onlyScenario) continue;
     for (let sample = 0; sample < samples; sample++) {
       const order = sample % 2 ? strategies.toReversed() : strategies;
       for (const policy of order) {
@@ -366,7 +376,7 @@ function printResults(mode, samples, results) {
   console.log(`${mode}, ${samples} samples per scenario and policy, milliseconds`);
   console.log('| Scenario | Policy | Success | Success P50 / P95 | Failure P50 / P95 | Failure / recovered from | LAN / Relay write wins | Duplicate trials |');
   console.log('|---|---|---:|---:|---:|---|---|---:|');
-  for (const scenario of Object.keys(scenarios)) {
+  for (const scenario of new Set(results.map(row => row.scenario))) {
     for (const policy of strategies) {
       const set = results.filter(row => row.scenario === scenario && row.policy === policy);
       const success = set.filter(row => row.ok).map(row => row.elapsed);
@@ -380,7 +390,7 @@ function printResults(mode, samples, results) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [mode = 'model', count = mode === 'model' ? '30' : '8'] = process.argv.slice(2);
+  const [mode = 'model', count = mode === 'model' ? '30' : '8', scenario] = process.argv.slice(2);
   const samples = Number(count);
-  printResults(mode, samples, await comparePairing(mode, samples));
+  printResults(mode, samples, await comparePairing(mode, samples, scenario));
 }

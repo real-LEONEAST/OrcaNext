@@ -100,6 +100,11 @@ async function fixture(t, options = {}) {
             assert.equal(expectedCurrentHash, state.current?.hash);
             if (!state.current) assert.equal(journal.invite.token, inviteToken);
             state.installCalls.push(request.params);
+            if (options.rejectProvision) {
+              peer.send(channel.seal({ id: request.id, ok: false,
+                error: { code: options.rejectProvision, message: 'Fixture Relay rejected installation' } }));
+              return;
+            }
             if (options.cutBeforeInstall) {
               options.cutBeforeInstall = false;
               peer.close(4408, 'fixture interrupted before commit');
@@ -128,10 +133,11 @@ async function fixture(t, options = {}) {
           const receipt = state.receipts.get(installReqId);
           const result = { v: 1, relay: state.endpoint };
           if (installReqId) {
-            result.installStatus = options.unknownInstall ? { v: 1, reqId: installReqId, state: 'unknown' } :
+            const reqId = options.wrongInstallStatusId ? 'unexpected-request-id' : installReqId;
+            result.installStatus = options.unknownInstall ? { v: 1, reqId, state: 'unknown' } :
               receipt && !options.uncommitted
-              ? { v: 1, reqId: installReqId, state: 'committed', result: receipt }
-              : { v: 1, reqId: installReqId, state: 'not-found' };
+              ? { v: 1, reqId, state: 'committed', result: receipt }
+              : { v: 1, reqId, state: 'not-found' };
           }
           if (resumeConfirmReqId) {
             assert.equal(mode, 'resume');
@@ -461,6 +467,110 @@ test('lost install reply recovers the same pending credential via resume and rem
   assert.equal(installed.current.token, staged.pending.token);
   assert.equal(installed.pending, undefined);
   assert.equal(installed.invite, undefined);
+});
+
+test('a live verified LAN pairs when Relay is unavailable and later retries the same request ID', async t => {
+  const options = { lan: true, rejectProvision: 'relay_unavailable' };
+  const mock = await fixture(t, options);
+  const client = mock.client();
+  const host = await client.pair(mock.pairingCode);
+  const { credentialSlot } = mock.row();
+  const staged = JSON.parse(await mock.credentials.getRelay(credentialSlot));
+  assert.equal(client.activeTransport, 'lan');
+  assert.equal((await client.rpc.status()).runtimeId, 'fixture');
+  assert.ok(await mock.credentials.get(credentialSlot));
+  assert.equal(staged.current, undefined);
+  assert.equal(staged.pending.reqId, mock.state.installCalls[0].reqId);
+  assert.equal(mock.state.dials.length, 0);
+
+  options.rejectProvision = undefined;
+  client.disconnectHost(host.hostId);
+  await client.connect(host.hostId);
+  assert.deepEqual(mock.state.installCalls.map(call => call.reqId), [staged.pending.reqId, staged.pending.reqId]);
+  const installed = JSON.parse(await mock.credentials.getRelay(credentialSlot));
+  assert.equal(installed.current.token, staged.pending.token);
+  assert.equal(installed.pending, undefined);
+});
+
+test('an unknown Relay receipt preserves the pending request on a paired LAN and recovers without a new install', async t => {
+  const options = { lan: true, unknownInstall: true };
+  const mock = await fixture(t, options);
+  const client = mock.client();
+  const host = await client.pair(mock.pairingCode);
+  const { credentialSlot } = mock.row();
+  const staged = JSON.parse(await mock.credentials.getRelay(credentialSlot));
+  assert.equal(staged.current, undefined);
+  assert.equal(staged.pending.reqId, mock.state.installCalls[0].reqId);
+  assert.equal(client.activeTransport, 'lan');
+  client.disconnectAll();
+
+  mock.state.lan = false;
+  options.unknownInstall = false;
+  const reopened = mock.client(await PreferencesHostStore.open({}));
+  await reopened.connect(host.hostId);
+  assert.equal(reopened.activeTransport, 'relay');
+  assert.equal(mock.state.installCalls.length, 1);
+  assert.equal(JSON.parse(await mock.credentials.getRelay(credentialSlot)).current.token, staged.pending.token);
+});
+
+test('Relay-first pairing still requires install confirmation when the service refuses it', async t => {
+  const mock = await fixture(t, { rejectProvision: 'relay_unavailable' });
+  await assert.rejects(mock.client().pair(mock.pairingCode), { kind: 'install' });
+  assert.equal(mock.row(), undefined);
+  const { slot } = await mock.attempt();
+  assert.equal(JSON.parse(await mock.credentials.getRelay(slot)).pending.reqId, mock.state.installCalls[0].reqId);
+});
+
+test('authorization failures and mismatched request IDs still block first pairing over LAN', async t => {
+  const options = { lan: true, rejectProvision: 'permission_denied' };
+  const mock = await fixture(t, options);
+  const client = mock.client();
+  await assert.rejects(client.pair(mock.pairingCode), { kind: 'install' });
+  assert.equal(mock.row(), undefined);
+  const { slot } = await mock.attempt();
+  const staged = await mock.credentials.getRelay(slot);
+  assert.equal(await mock.credentials.get(slot), undefined);
+
+  options.rejectProvision = undefined;
+  options.unknownInstall = true;
+  options.wrongInstallStatusId = true;
+  await assert.rejects(client.pair(mock.pairingCode), { kind: 'install' });
+  assert.equal(mock.row(), undefined);
+  assert.equal(await mock.credentials.getRelay(slot), staged);
+  assert.equal(mock.state.installCalls.length, 1);
+});
+
+test('a secure storage write failure blocks an otherwise verified LAN pairing', async t => {
+  const mock = await fixture(t, { lan: true });
+  const putRelay = mock.credentials.putRelay.bind(mock.credentials);
+  mock.credentials.putRelay = async (slot, value) => {
+    if (JSON.parse(value).current) throw new Error('Fixture credential storage failure');
+    await putRelay(slot, value);
+  };
+  await assert.rejects(mock.client().pair(mock.pairingCode), { message: 'Could not save the Relay credentials' });
+  assert.equal(mock.row(), undefined);
+  const { slot } = await mock.attempt();
+  assert.equal(JSON.parse(await mock.credentials.getRelay(slot)).pending.reqId, mock.state.installCalls[0].reqId);
+  assert.equal(await mock.credentials.get(slot), undefined);
+});
+
+test('an expired invitation with unknown install status stays unpublished on LAN and keeps its request ID', async t => {
+  const options = { lan: true, loseInstallReply: true, unknownInstall: true };
+  const mock = await fixture(t, options);
+  await assert.rejects(mock.client().pair(mock.pairingCode), { code: 'disconnected' });
+  const { slot } = await mock.attempt();
+  const staged = await mock.credentials.getRelay(slot);
+  const afterExpiry = Date.now() + 61000;
+  t.mock.method(Date, 'now', () => afterExpiry);
+  const client = mock.client(await PreferencesHostStore.open({}));
+  await assert.rejects(client.pair(mock.pairingCode), { kind: 'install' });
+  assert.equal(mock.row(), undefined);
+  assert.equal(await mock.credentials.getRelay(slot), staged);
+
+  options.unknownInstall = false;
+  await client.pair(mock.pairingCode);
+  assert.equal(mock.state.installCalls.length, 1);
+  assert.equal(JSON.parse(await mock.credentials.getRelay(slot)).current.token, JSON.parse(staged).pending.token);
 });
 
 test('install without a matching committed receipt keeps the pending token for recovery and deletion clears it', async t => {

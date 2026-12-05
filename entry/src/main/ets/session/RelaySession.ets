@@ -100,6 +100,34 @@ function sameReceipt(left: Receipt, right: Receipt): boolean {
     left.resumeExpiresAt === right.resumeExpiresAt && left.graceExpiresAt === right.graceExpiresAt;
 }
 
+class PendingRelayInstall extends RelayError {
+  constructor() {
+    super('install');
+  }
+}
+
+function canDeferInstall(error: Error): boolean {
+  return error instanceof PendingRelayInstall || (error instanceof RpcError &&
+    (error.code === 'timeout' || (error.remote && [
+      'relay_unavailable', 'service_unavailable', 'unavailable', 'rate_limit', 'internal', 'internal_error',
+      'method_not_found', 'method_not_supported', 'unknown_method'
+    ].includes(error.code))));
+}
+
+function verifiedInstallStatus(endpoints: Endpoints, reqId: string): InstallStatus {
+  const status = endpoints.installStatus;
+  if (status === undefined) {
+    throw new PendingRelayInstall();
+  }
+  if (!status || status.v !== 1 || status.reqId !== reqId || (status.state !== 'committed' && status.result !== undefined)) {
+    throw new RelayError('install');
+  }
+  if (status.state === 'unknown') {
+    throw new PendingRelayInstall();
+  }
+  return status;
+}
+
 export function initialRelayRecord(token: string, expiresAt: number): string {
   const bundle: Bundle = { v: 1, invite: { token, expiresAt } };
   return JSON.stringify(bundle);
@@ -175,17 +203,17 @@ export class RelaySession {
     const bundle = await this.read();
     if (candidate?.kind === 'resume') {
       await this.confirmResume(connection, bundle, candidate, outerVersion);
-    } else if (connection.transportType === TransportType.LAN && !firstPairing) {
-      try {
-        await this.install(connection, bundle);
-      } catch (error) {
-        if (!connection.isOpen || error instanceof LocalStorageError) {
-          throw error as Error;
-        }
-        // LAN remains usable while a transient Relay install or rotation is pending.
-      }
-    } else {
+      return;
+    }
+    try {
       await this.install(connection, bundle, firstPairing);
+    } catch (error) {
+      const problem = error as Error;
+      if (connection.transportType !== TransportType.LAN || !connection.isOpen || problem instanceof LocalStorageError ||
+        (firstPairing && (!canDeferInstall(problem) || !bundle.invite || bundle.invite.expiresAt <= Date.now()))) {
+        throw problem;
+      }
+      // The verified LAN connection can be saved while the secure record still holds the same install request.
     }
   }
 
@@ -212,10 +240,10 @@ export class RelaySession {
     if (recovering || (!bundle.invite && connection.transportType === TransportType.LAN)) {
       endpoints = await this.getEndpoints(connection, { installReqId: pending.reqId });
     }
+    const status = endpoints ? verifiedInstallStatus(endpoints, pending.reqId) : undefined;
     let installed: Receipt | undefined;
-    if (endpoints?.installStatus?.state !== 'committed') {
-      if (endpoints && (endpoints.installStatus?.state !== 'not-found' ||
-        endpoints.installStatus.v !== 1 || endpoints.installStatus.reqId !== pending.reqId)) {
+    if (!endpoints || status?.state !== 'committed') {
+      if (status && status.state !== 'not-found') {
         throw new RelayError('install');
       }
       if (firstPairing && (!bundle.invite || bundle.invite.expiresAt <= Date.now())) {
@@ -228,7 +256,13 @@ export class RelaySession {
       try {
         installed = await connection.call('pairing.provisionRelay', params) as Receipt;
       } catch (error) {
+        if (error instanceof RpcError && error.remote && error.code === 'invite_expired') {
+          throw new RelayError('invite_expired');
+        }
         if (error instanceof RpcError && error.code !== 'disconnected' && error.code !== 'timeout') {
+          if (canDeferInstall(error)) {
+            throw new PendingRelayInstall();
+          }
           throw new RelayError('install');
         }
         throw error as Error;
@@ -244,9 +278,12 @@ export class RelaySession {
   }
 
   private confirmedInstall(bundle: Bundle, pending: Pending, endpoints: Endpoints, first?: Receipt): Bundle {
-    const status = endpoints.installStatus;
-    const receipt = status?.result;
-    if (!status || status.v !== 1 || status.state !== 'committed' || status.reqId !== pending.reqId ||
+    const status = verifiedInstallStatus(endpoints, pending.reqId);
+    if (status.state === 'not-found') {
+      throw new PendingRelayInstall();
+    }
+    const receipt = status.result;
+    if (status.state !== 'committed' ||
       !receipt || !validReceipt(receipt, pending.reqId) ||
       (first && !sameReceipt(first, receipt)) ||
       (bundle.current && receipt.currentVersion !== bundle.current.version + 1)) {
