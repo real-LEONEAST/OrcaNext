@@ -14,7 +14,7 @@ OrcaNext 是使用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 客户端，参考�
 ## 快速开始
 
 1. 在电脑上运行 [Orca](https://github.com/stablyai/orca/releases)。在电脑 Orca 的设置里打开移动端配对。
-2. 从 [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest) 下载无签名 HAP 和 `SHA256SUMS.txt`。真机安装需要与目标设备匹配的调试签名。
+2. 从 [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest) 下载 v0.1.1 的无签名 HAP 和 `SHA256SUMS.txt`。真机安装需要与目标设备匹配的调试签名。
 3. 在 OrcaNext 空首页点「扫码配对」或「粘贴」，确认电脑后点「配对并连接」。已配对时从首页右上角的加号添加其他电脑。
 4. 局域网直连要求设备与电脑网络互通。配对码带官方中转时，可以在电脑卡片的菜单中选「自动」「仅局域网」或「仅中转」，也可以在这里打开「连接诊断」。
 
