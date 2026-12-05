@@ -24,6 +24,8 @@ export struct BotConversationsPage {
   @Require scrollPosition: BotListPosition = new BotListPosition();
   onOpen: (chat: BotConversation) => void = () => {};
   onItems: (bot: DesktopBot) => void = () => {};
+  onGroups: () => void = () => {};
+  onAutomations: () => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private bots: DesktopBot[] = [];
@@ -493,6 +495,12 @@ export struct BotConversationsPage {
       Row() {
         Text('Bot').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: 16 })
+        if (this.hostId) {
+          Button('群聊', { type: ButtonType.Normal }).height(36).backgroundColor(Color.Transparent)
+            .fontColor($r('app.color.orca_accent')).onClick(this.onGroups).focusBox(actionFocus())
+          Button('自动化', { type: ButtonType.Normal }).height(36).backgroundColor(Color.Transparent)
+            .fontColor($r('app.color.orca_accent')).onClick(this.onAutomations).focusBox(actionFocus())
+        }
         ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'), label: '刷新 Bot', action: () => this.refresh() })
       }.height(52).width('100%').padding({ right: 6 })
       if (this.hostId) {

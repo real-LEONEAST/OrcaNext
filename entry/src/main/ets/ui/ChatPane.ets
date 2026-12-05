@@ -38,7 +38,7 @@ import { ChatTimeline } from './models/ChatTimeline';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
-type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'permissions';
+type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort';
 
 @Component
 export struct ChatPane {
@@ -758,12 +758,12 @@ export struct ChatPane {
       case 'skills': return '技能';
       case 'model': return '选择模型';
       case 'effort': return '选择思考强度';
-      case 'permissions': return '选择权限模式';
-      default: return '会话设置';
+      default: return this.agent === 'codex' ? 'Codex' : this.agent === 'claude' ? 'Claude Code' : '会话设置';
     }
   }
 
   private openOptionPage(page: ComposerPage): void {
+    this.getUIContext().getFocusController().clearFocus();
     this.cancelSheetSearch();
     this.optionQuery = '';
     this.optionKind = page;
@@ -862,10 +862,12 @@ export struct ChatPane {
     }
   }
 
-  private async chooseOption(key: string, value: string): Promise<void> {
+  private async chooseOption(key: string, value: string, close: boolean = true): Promise<void> {
     const text = this.draft.text;
     if (await this.setChatOption(key, value)) {
-      this.optionOpen = false;
+      if (close) {
+        this.optionOpen = false;
+      }
       if (text === this.draft.text && commandInput(text)?.name === key) {
         this.draft.text = '';
       }
@@ -1513,21 +1515,31 @@ export struct ChatPane {
   }
 
   @Builder
-  optionRow(label: string, detail: string, enabled: boolean, action: () => void, selected: boolean = false) {
+  optionRow(label: string, detail: string, enabled: boolean, action: () => void, selected: boolean = false,
+    glyph?: Resource, navigates: boolean = false) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 10 }) {
-        Column({ space: 3 }) {
-          Text(label).fontSize(16).fontColor($r('app.color.orca_ink')).maxLines(2)
-          if (detail) {
-            Text(detail).fontSize(13).fontColor($r('app.color.orca_muted')).maxLines(3)
+        if (glyph) {
+          SymbolGlyph(glyph).fontSize(17).fontColor([$r('app.color.orca_muted')]).width(22).accessibilityLevel('no')
+        }
+        Column({ space: 2 }) {
+          Text(label).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
+          if (detail && !navigates) {
+            Text(detail).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(2)
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        if (selected) {
-          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
+        if (detail && navigates) {
+          Text(detail).fontSize(13).fontColor($r('app.color.orca_muted')).constraintSize({ maxWidth: '45%' })
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-      }.width('100%').padding({ left: 14, right: 14, top: 9, bottom: 9 })
-    }.width('100%').constraintSize({ minHeight: 46 }).padding(0).borderRadius(10)
-      .backgroundColor($r('app.color.orca_raised')).enabled(enabled)
+        if (selected || navigates) {
+          SymbolGlyph(selected ? $r('sys.symbol.checkmark') : $r('sys.symbol.chevron_right')).fontSize(14)
+            .fontColor([selected ? $r('app.color.orca_accent') : $r('app.color.orca_muted')])
+        }
+      }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
+    }.width('100%').constraintSize({ minHeight: 44 }).padding(0)
+      .backgroundColor(Color.Transparent).enabled(enabled)
+      .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
       .accessibilityText([label, detail, selected ? '当前选项' : ''].filter(value => value).join('，'))
       .onClick(action).focusBox(actionFocus())
   }
@@ -1539,45 +1551,70 @@ export struct ChatPane {
 
   @Builder
   composerAddOptions() {
-    if (this.phoneAttachments && this.chatOptions?.acceptsImages !== false) {
-      this.optionRow('添加图片', '', this.online, () => this.closeOptionFor(() => this.pickAttachments(true)))
-    }
     if (this.phoneAttachments) {
-      this.optionRow('添加文件', '', this.online, () => this.closeOptionFor(() => this.pickAttachments(false)))
+      Column() {
+        if (this.chatOptions?.acceptsImages !== false) {
+          this.optionRow('照片', '', this.online, () => this.closeOptionFor(() => this.pickAttachments(true)),
+            false, $r('sys.symbol.picture'))
+        }
+        this.optionRow('文件', '', this.online, () => this.closeOptionFor(() => this.pickAttachments(false)),
+          false, $r('sys.symbol.paperclip'))
+      }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     }
-    if (this.worktreeId) {
-      this.optionRow('引用工作区文件', '', this.online, () => this.openOptionPage('files'))
-    }
-    this.optionRow('斜杠命令', '', this.online, () => this.openOptionPage('commands'))
-    this.optionRow('技能', '', this.online, () => this.openOptionPage('skills'))
-    if (this.slashChoices('goal', 'command', 100).some(command => command.name === 'goal')) {
-      this.optionRow('设置目标', '', this.canInsertSlash(),
-        () => this.chooseComposerCommand({ name: 'goal', kind: 'command', argumentHint: '目标' }))
-    }
-    if (this.chatOptions?.current.interactionMode) {
-      Row({ space: 10 }) {
-        Text('计划模式').layoutWeight(1).fontSize(16).fontColor($r('app.color.orca_ink'))
-        Toggle({ type: ToggleType.Switch, isOn: this.chatOptions.current.interactionMode === 'plan' })
-          .accessibilityText('计划模式').enabled(this.canChangeOption())
-          .onChange((on: boolean) => this.chooseOption('interactionMode', on ? 'plan' : 'default'))
-      }.width('100%').padding({ left: 14, right: 14, top: 4, bottom: 4 }).borderRadius(10)
-        .backgroundColor($r('app.color.orca_raised'))
+    Column() {
+      if (this.worktreeId) {
+        this.optionRow('工作区文件', '', this.online, () => this.openOptionPage('files'),
+          false, $r('sys.symbol.doc'), true)
+      }
+      this.optionRow('技能', '', this.online, () => this.openOptionPage('skills'),
+        false, $r('sys.symbol.lightbulb'), true)
+      this.optionRow('命令', '', this.online, () => this.openOptionPage('commands'),
+        false, $r('sys.symbol.code_square'), true)
+    }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
+    if (this.chatOptions?.current.interactionMode ||
+      this.slashChoices('goal', 'command', 100).some(command => command.name === 'goal')) {
+      Column() {
+        if (this.chatOptions?.current.interactionMode) {
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.doc')).fontSize(17).fontColor([$r('app.color.orca_muted')]).width(22)
+            Text('先制定计划').layoutWeight(1).fontSize(15).fontColor($r('app.color.orca_ink'))
+            Toggle({ type: ToggleType.Switch, isOn: this.chatOptions.current.interactionMode === 'plan' })
+              .accessibilityText('先制定计划').enabled(this.canChangeOption())
+              .onChange((on: boolean) => this.chooseOption('interactionMode', on ? 'plan' : 'default', false))
+          }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+        }
+        if (this.slashChoices('goal', 'command', 100).some(command => command.name === 'goal')) {
+          this.optionRow('设置目标', '', this.canInsertSlash(),
+            () => this.chooseComposerCommand({ name: 'goal', kind: 'command', argumentHint: '目标' }),
+            false, $r('sys.symbol.checkmark'), true)
+        }
+      }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     }
   }
 
   @Builder
   composerSessionSettings() {
-    if (this.chatOptions?.models.length) {
-      this.optionRow('模型', this.chatOptions.models.find(model => model.id === this.chatOptions?.current.model)?.label
-        || this.chatOptions.current.model || '', true, () => this.openOptionPage('model'))
-    }
-    if (this.effortChoices().length) {
-      this.optionRow('思考强度', this.effortChoices().find(choice =>
-        choice.value === this.chatOptions?.current.effort)?.label || '', true, () => this.openOptionPage('effort'))
-    }
+    Column() {
+      if (this.chatOptions?.models.length) {
+        this.optionRow('模型', this.chatOptions.models.find(model =>
+          model.id === this.chatOptions?.current.model)?.label || this.chatOptions.current.model || '',
+          true, () => this.openOptionPage('model'), false, undefined, true)
+      }
+      if (this.effortChoices().length) {
+        this.optionRow('思考强度', this.effortChoices().find(choice =>
+          choice.value === this.chatOptions?.current.effort)?.label || '',
+          true, () => this.openOptionPage('effort'), false, undefined, true)
+      }
+    }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     if (this.permissionChoices().length) {
-      this.optionRow('权限模式', chatPermissionLabel(this.chatOptions?.current.permissionMode ?? ''), true,
-        () => this.openOptionPage('permissions'))
+      Text('权限').fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 12, top: 6 })
+      Column() {
+        ForEach(this.permissionChoices(), (choice: ChatPermissionChoice) => {
+          this.optionRow(choice.label, '', this.canChangeOption(),
+            () => this.chooseOption('permissionMode', choice.value, false),
+            choice.value === this.chatOptions?.current.permissionMode, $r('sys.symbol.lock'))
+        }, (choice: ChatPermissionChoice) => choice.value + ':' + this.chatOptions?.current.permissionMode)
+      }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     } else if (this.chatOptions?.current.permissionMode) {
       this.optionNote(chatPermissionLabel(this.chatOptions.current.permissionMode))
     }
@@ -1599,7 +1636,13 @@ export struct ChatPane {
             .onClick(() => this.openOptionPage(['files', 'skills', 'commands'].includes(this.optionKind) ?
               'add' : 'settings')).focusBox(actionFocus())
         }
-        Text(this.optionTitle()).fontSize(20).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_ink'))
+        Text(this.optionTitle()).fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .layoutWeight(1)
+        if (this.optionKind !== 'add') {
+          Button('完成', { type: ButtonType.Normal }).height(38).padding({ left: 12, right: 4 })
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+            .onClick(() => this.optionOpen = false).focusBox(actionFocus())
+        }
       }.width('100%')
       if (['model', 'files', 'commands', 'skills'].includes(this.optionKind)) {
         TextInput({ text: this.optionQuery, placeholder: '搜索' + this.optionTitle().replace('选择', '').replace('引用', '') })
@@ -1615,7 +1658,7 @@ export struct ChatPane {
         this.optionNote(this.sendProblem)
       }
       Scroll() {
-        Column({ space: 7 }) {
+        Column({ space: this.optionKind === 'add' || this.optionKind === 'settings' ? 10 : 0 }) {
           if (this.optionKind === 'add') {
             this.composerAddOptions()
           } else if (this.optionKind === 'settings') {
@@ -1633,12 +1676,6 @@ export struct ChatPane {
               this.optionRow(choice.label || choice.value, '', this.canChangeOption(),
                 () => this.chooseOption('effort', choice.value), choice.value === this.chatOptions?.current.effort)
             }, (choice: ChatOptionChoice) => choice.value)
-          } else if (this.optionKind === 'permissions') {
-            ForEach(this.permissionChoices(), (choice: ChatPermissionChoice) => {
-              this.optionRow(choice.label, '', this.canChangeOption(),
-                () => this.chooseOption('permissionMode', choice.value),
-                choice.value === this.chatOptions?.current.permissionMode)
-            }, (choice: ChatPermissionChoice) => choice.value)
           } else if (this.optionKind === 'files') {
             ForEach(this.sheetFiles, (path: string) => {
               this.optionRow(path, '', this.online, () => this.addSheetFile(path))
@@ -1661,8 +1698,10 @@ export struct ChatPane {
             }
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
+          .backgroundColor(this.optionKind === 'add' || this.optionKind === 'settings' ?
+            Color.Transparent : $r('app.color.orca_panel')).borderRadius(12).clip(true)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 14, bottom: 16 })
+    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 6, bottom: 12 })
   }
 
   @Builder
@@ -1797,7 +1836,9 @@ export struct ChatPane {
           })
         }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
         .bindSheet($$this.optionOpen, this.optionSheet(), {
-          height: SheetSize.LARGE, showClose: true, onDisappear: () => this.optionClosed()
+          height: this.optionKind === 'add' ? '57%' : this.optionKind === 'settings' ? '51%' : '60%',
+          preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_grouped'), showClose: false,
+          onDisappear: () => this.optionClosed()
         })
       }
     }

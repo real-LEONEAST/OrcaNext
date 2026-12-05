@@ -1,3 +1,5 @@
+import { BotGroupsRpc } from './BotGroupsRpc';
+import { AutomationRpc } from './AutomationRpc';
 import { RandomSource } from '../crypto/Random';
 import { sha256 } from '../crypto/vendor/noble/sha2';
 import { toBase64, toHex, utf8 } from '../protocol/Bytes';
@@ -45,6 +47,7 @@ export interface RepoIcon {
   emoji?: string;
   text?: string;
   src?: string;
+  label?: string;
 }
 
 export interface Repo {
@@ -54,10 +57,26 @@ export interface Repo {
   kind?: string;
   hostId?: string;
   repoIcon?: RepoIcon | null;
+  badgeColor?: string;
+  executionHostId?: string | null;
+  connectionId?: string | null;
 }
 
 export interface RepoList {
   repos: Repo[];
+  repoIconIds?: Record<string, string>;
+}
+
+interface RepoImageRequest { ids: string[] }
+interface RepoImageEntry { id: string; dataUrl: string | null }
+interface RepoImageResult { icons: RepoImageEntry[] }
+
+function repoImageId(catalog: RepoList, repo: Repo): string {
+  const explicit = repo.executionHostId?.trim() ?? '';
+  const connection = repo.connectionId?.trim() ?? '';
+  const host = /^(?:ssh|runtime):[^|]+$/.test(explicit) ? explicit :
+    explicit === 'local' || !connection ? 'local' : 'ssh:' + encodeURIComponent(connection);
+  return catalog.repoIconIds?.[host + '|' + repo.id] ?? '';
 }
 
 export interface WorktreePullRequest { number: number }
@@ -503,13 +522,18 @@ interface NotificationUnsubscribeParams { subscriptionId: string }
 
 export class RuntimeRpc {
   readonly workspace: WorkspaceRpc;
+  readonly groups: BotGroupsRpc;
+  readonly automations: AutomationRpc;
   private readonly session: HostSession;
   private readonly random: RandomSource;
   private readonly repoReads = new CatalogReads<RepoList>();
+  private readonly repoImages = new Map<string, string>();
   private readonly worktreeReads = new CatalogReads<WorktreeList>();
 
   constructor(session: HostSession, random: RandomSource) {
     this.workspace = new WorkspaceRpc(session);
+    this.groups = new BotGroupsRpc(session);
+    this.automations = new AutomationRpc(session);
     this.session = session;
     this.random = random;
   }
@@ -521,6 +545,48 @@ export class RuntimeRpc {
 
   async listRepos(): Promise<RepoList> {
     return await this.session.call('repo.list', undefined, this.readTimeout, false) as RepoList;
+  }
+
+  async readRepoImages(catalog: RepoList, current: () => boolean): Promise<Repo[]> {
+    const byRepo = catalog.repos.map(repo => repoImageId(catalog, repo));
+    const pending = Array.from(new Set(byRepo.filter(id => id.length > 0 && id.length <= 64 &&
+      !this.repoImages.has(id))));
+    const resolved = new Map<string, string>();
+    byRepo.forEach(id => {
+      const cached = this.repoImages.get(id);
+      if (cached) {
+        resolved.set(id, cached);
+      }
+    });
+    for (let index = 0; current() && index < pending.length; index += 16) {
+      const ids = pending.slice(index, index + 16);
+      const params: RepoImageRequest = { ids };
+      const reply = await this.session.call('sidebarInputs.repoIcons', params, this.readTimeout, false) as RepoImageResult;
+      for (const icon of reply.icons ?? []) {
+        if (ids.includes(icon.id) && typeof icon.dataUrl === 'string' && icon.dataUrl.length <= 16 * 1024) {
+          resolved.set(icon.id, icon.dataUrl);
+          this.repoImages.set(icon.id, icon.dataUrl);
+        }
+      }
+      if (this.repoImages.size > 256) {
+        Array.from(this.repoImages.keys()).slice(0, this.repoImages.size - 256).forEach(id => this.repoImages.delete(id));
+      }
+    }
+    if (!resolved.size) {
+      return catalog.repos;
+    }
+    return catalog.repos.map((repo, index): Repo => {
+      const dataUrl = resolved.get(byRepo[index]);
+      if (!dataUrl) {
+        return repo;
+      }
+      const icon: RepoIcon = { type: 'image', src: dataUrl, label: repo.repoIcon?.label };
+      return {
+        id: repo.id, path: repo.path, displayName: repo.displayName, kind: repo.kind, hostId: repo.hostId,
+        badgeColor: repo.badgeColor, connectionId: repo.connectionId, executionHostId: repo.executionHostId,
+        repoIcon: icon
+      };
+    });
   }
 
   async listWorktrees(repo?: string, limit?: number): Promise<WorktreeList> {

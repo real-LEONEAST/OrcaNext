@@ -203,6 +203,8 @@ export struct WorkspaceListPage {
   @State private confirmSleep: boolean = false;
   @State private workspaceStatuses: WorkspaceStatusChoice[] = [];
   private worktrees: Worktree[] = [];
+  private repoCatalog?: RepoList;
+  private repoCatalogVersion = 0;
   private stopObserving?: () => void;
   private epoch = 0;
   private scope?: string;
@@ -220,6 +222,8 @@ export struct WorkspaceListPage {
   }
 
   private cancelReads(): void {
+    this.repoCatalogVersion++;
+    this.repoCatalog = undefined;
     this.repoRead.cancel();
     this.treeRead.cancel();
     this.repoStatus = new ReadState();
@@ -296,19 +300,37 @@ export struct WorkspaceListPage {
     }
     const rpc = this.service!.rpcFor(this.hostId);
     const cached = rpc.cachedRepos();
-    if (cached && this.repos !== cached.repos) {
-      this.repos = cached.repos;
-      this.updateRows();
+    if (cached && cached !== this.repoCatalog) {
+      this.applyRepos(cached);
     }
     this.repoRead.ensure<RepoList>(this.pageId, 'repo.list', this.epoch, this.filters.repoIds.length === 0, force,
       () => rpc.readRepos(force), listing => {
-        this.repos = listing.repos;
+        this.applyRepos(listing);
         const selected = this.filters.repoIds.filter(id => this.repos.some(repo => repo.id === id));
         if (selected.length !== this.filters.repoIds.length) {
           this.filters.repoIds = selected;
         }
-        this.updateRows();
       }, status => this.repoStatus = status, error => friendlyError(error, '无法读取仓库名称。'));
+  }
+
+  private applyRepos(catalog: RepoList): void {
+    if (this.repoCatalog === catalog) {
+      return;
+    }
+    this.repoCatalog = catalog;
+    this.repos = catalog.repos;
+    this.updateRows();
+    if (!catalog.repoIconIds || Object.keys(catalog.repoIconIds).length === 0) {
+      return;
+    }
+    const version = ++this.repoCatalogVersion;
+    const current = (): boolean => this.visible && version === this.repoCatalogVersion && this.repoCatalog === catalog;
+    this.service!.rpcFor(this.hostId).readRepoImages(catalog, current).then(repos => {
+      if (current() && repos !== this.repos) {
+        this.repos = repos;
+        this.updateRows();
+      }
+    }).catch(() => {});
   }
 
   private applyWorktrees(listing: WorktreeList): void {

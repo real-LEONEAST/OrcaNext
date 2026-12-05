@@ -7,6 +7,8 @@ import { HostProfile } from '../storage/HostStores';
 import { AccountUsagePage } from '../ui/AccountUsageSheet';
 import { BotConversationsPage } from '../ui/BotConversationsPage';
 import { BotItemsPage } from '../ui/BotItemsPage';
+import { BotGroupsPage } from '../ui/BotGroupsPage';
+import { AutomationsPage } from '../ui/AutomationsPage';
 import { AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane } from '../ui/ChatPane';
 import { ActionIcon, Notice, actionFocus } from '../ui/Chrome';
@@ -65,6 +67,14 @@ class BotRoute {
   constructor(hostId: string, chat: BotConversation) {
     this.hostId = hostId;
     this.chat = chat;
+  }
+}
+
+class HostToolsRoute {
+  readonly hostId: string;
+
+  constructor(hostId: string) {
+    this.hostId = hostId;
   }
 }
 
@@ -456,7 +466,9 @@ struct Index {
       onOpen: (chat: BotConversation) => {
         this.openDetail('bot-chat', new BotRoute(this.hostId, chat));
       },
-      onItems: (bot: DesktopBot) => this.openDetail('bot-items', new BotItemsRoute(this.hostId, bot))
+      onItems: (bot: DesktopBot) => this.openDetail('bot-items', new BotItemsRoute(this.hostId, bot)),
+      onGroups: () => this.openDetail('bot-groups', new HostToolsRoute(this.hostId)),
+      onAutomations: () => this.openDetail('automations', new HostToolsRoute(this.hostId))
     })
   }
 
@@ -640,6 +652,12 @@ struct Index {
             this.paths.pushPathByName('bot-chat', new BotRoute((param as BotItemsRoute).hostId, chat));
             this.syncRoute();
           },
+          onBack: () => { this.paths.pop(); } })
+      } else if (name === 'bot-groups') {
+        BotGroupsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
+          onBack: () => { this.paths.pop(); } })
+      } else if (name === 'automations') {
+        AutomationsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'settings' && this.compact()) {
         SettingsPage({ service: this.client, onBack: () => { this.paths.pop(); },

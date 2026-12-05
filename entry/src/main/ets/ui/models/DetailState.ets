@@ -8,7 +8,8 @@ export function activeSection(section: PrimarySection, top?: string): PrimarySec
   if (top === 'settings') {
     return 'settings';
   }
-  if (top === 'workspace' || top === 'bot-chat' || top === 'bot-items') {
+  if (top === 'workspace' || top === 'bot-chat' || top === 'bot-items' ||
+    top === 'bot-groups' || top === 'automations') {
     return top === 'workspace' ? 'workspace' : 'bot';
   }
   return section;

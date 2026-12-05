@@ -3,6 +3,9 @@ import { agentActivityRows } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { workspaceConversationRows } from '../entry/src/main/ets/ui/models/WorkspaceConversationRows.ets';
 import { otherTerminalTabs } from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 import test from 'node:test';
+import { AutomationRpc, nextAutomationSchedule } from '../entry/src/main/ets/rpc/AutomationRpc.ets';
+import { BotGroupsRpc } from '../entry/src/main/ets/rpc/BotGroupsRpc.ets';
+import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { HandshakeError } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { chatContextLabel, chatPermissions, mergeChatContext } from '../entry/src/main/ets/rpc/ChatComposerOptions.ets';
@@ -20,6 +23,73 @@ const message = (itemId, sequence, revision = 1, sequenceIndex = 0) => ({
 const page = (items, { newest = 9, oldest = 4, epoch = 'fixture-epoch', hasOlder = true, fence = 1 } = {}) => ({
   items, epoch, fence, hasOlder, liveCursor: cursor(newest, epoch),
   window: { oldest: cursor(oldest, epoch), nextCursor: cursor(oldest, epoch) }
+});
+
+test('repository avatar ids remain bound to their execution host and resolve in one catalog read', async () => {
+  const calls = [];
+  const rpc = new RuntimeRpc({
+    activeTransport: 'lan',
+    async call(method, details) {
+      calls.push([method, details.ids]);
+      return { icons: [{ id: 'asset-local', dataUrl: 'data:image/png;base64,local' },
+        { id: 'asset-ssh', dataUrl: 'data:image/png;base64,remote' },
+        { id: 'other', dataUrl: 'data:image/png;base64,ignored' }] };
+    }
+  }, {});
+  const catalog = {
+    repos: [{ id: 'same', displayName: 'Local', path: '', badgeColor: '#123456' },
+      { id: 'same', displayName: 'Remote', path: '', executionHostId: 'ssh:target' }],
+    repoIconIds: { 'local|same': 'asset-local', 'ssh:target|same': 'asset-ssh' }
+  };
+  const resolved = await rpc.readRepoImages(catalog, () => true);
+  assert.deepEqual(resolved.map(row => row.repoIcon.src),
+    ['data:image/png;base64,local', 'data:image/png;base64,remote']);
+  assert.equal(resolved[0].badgeColor, '#123456');
+  await rpc.readRepoImages(catalog, () => true);
+  assert.deepEqual(calls, [['sidebarInputs.repoIcons', ['asset-local', 'asset-ssh']]]);
+});
+
+test('automation schedule selects the next local occurrence and rejects invalid input', () => {
+  const friday = new Date(2026, 11, 4, 15, 0);
+  const daily = nextAutomationSchedule('09:30', -1, 'Asia/Shanghai', friday);
+  assert.equal(daily.dtstart, new Date(2026, 11, 5, 9, 30).getTime());
+  assert.equal(daily.rrule, 'FREQ=DAILY;BYHOUR=9;BYMINUTE=30');
+  const weekly = nextAutomationSchedule('15:00', 5, 'Asia/Shanghai', friday);
+  assert.equal(weekly.dtstart, new Date(2026, 11, 11, 15, 0).getTime());
+  assert.equal(weekly.rrule, 'FREQ=WEEKLY;BYDAY=FR;BYHOUR=15;BYMINUTE=0');
+  assert.equal(nextAutomationSchedule('24:00', 5, 'Asia/Shanghai', friday), undefined);
+});
+
+test('automation lists a unique local owner and carries that owner through mutations', async () => {
+  const calls = [];
+  const self = { selector: { kind: 'self' } };
+  const rpc = new AutomationRpc({ async call(method, params) {
+    calls.push([method, params]);
+    if (method === 'automation.list') {
+      return { automations: [{ id: 'one' }, { id: 'duplicate' }, { id: 'remote' }], items: [
+        { automationId: 'one', ...self }, { automationId: 'duplicate', ...self },
+        { automationId: 'duplicate', ...self }, { automationId: 'remote', selector: { kind: 'ssh' } }
+      ] };
+    }
+    return { automation: { id: 'one', enabled: false } };
+  } });
+  assert.deepEqual(await rpc.list(), [{ id: 'one' }]);
+  await rpc.update('one', { enabled: false });
+  assert.deepEqual(calls, [
+    ['automation.list', self], ['automation.update', { id: 'one', expectedOwner: self, updates: { enabled: false } }]
+  ]);
+});
+
+test('a group retry requires the original message receipt', async () => {
+  const posted = { groupId: 'fixture', threadId: 'topic', revision: 2, messageId: 'stable-id', text: 'fixture' };
+  const calls = [];
+  const rpc = new BotGroupsRpc({ async call(method, params) {
+    calls.push([method, params]);
+    return { message: { id: calls.length === 1 ? 'unexpected' : posted.messageId, groupId: posted.groupId } };
+  } });
+  await assert.rejects(rpc.send(posted), error => error.code === 'protocol');
+  await rpc.send(posted);
+  assert.deepEqual(calls, [['bots.groups.send', posted], ['bots.groups.send', posted]]);
 });
 
 test('workspace sessions include idle children in order without adding them to the home feed', () => {
