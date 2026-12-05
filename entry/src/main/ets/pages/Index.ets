@@ -1,5 +1,6 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
+import { HarmonyPush } from '../app/HarmonyPush';
 import { readOrOpenBotHome } from '../app/BotConversations';
 import { HomeBotRow } from '../app/HomeBots';
 import { AgentActivityRow, AgentNotice, AgentTarget } from '../rpc/AgentActivity';
@@ -189,6 +190,7 @@ struct Index {
   @LocalStorageProp('clientFailed') clientFailed: boolean = false;
   @LocalStorageProp('orcaForeground') @Watch('resumeAgentFeed') foreground: number = 0;
   @LocalStorageLink('pairingUri') @Watch('receivePairing') pairingUri: string = '';
+  @LocalStorageLink('orcaPushClick') @Watch('receivePush') pushClick: string = '';
   @LocalStorageProp('orcaWindow') private metrics: WindowMetrics = {
     width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0, bottomSafeArea: 0, keyboardVisible: false
   };
@@ -233,6 +235,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.navigationRequest++;
     this.stopObserving?.();
     this.agentFeed?.stop();
   }
@@ -302,6 +305,7 @@ struct Index {
         this.agentFeed.start();
       }
       this.receivePairing();
+      this.receivePush();
     }
   }
 
@@ -311,6 +315,35 @@ struct Index {
       this.pairingUri = '';
       this.autoScan = false;
       this.sheetOpen = true;
+    }
+  }
+
+  private receivePush(): void {
+    const push = this.getUIContext().getSharedLocalStorage()?.get<HarmonyPush>('orcaHarmonyPush');
+    if (this.client && push && this.pushClick) {
+      const hint = this.pushClick;
+      this.pushClick = '';
+      this.openPush(push, hint, ++this.navigationRequest);
+    }
+  }
+
+  private async openPush(push: HarmonyPush, hint: string, request: number): Promise<void> {
+    const deadline = Date.now() + 20000;
+    let waiting = true;
+    while (waiting && Date.now() < deadline && request === this.navigationRequest) {
+      const result = await push.resolve(hint);
+      if (request !== this.navigationRequest) return;
+      if (result.target) {
+        const target = result.target;
+        this.agentFeed?.openedPush(target.hostId, target.epoch, target.sequence);
+        await this.openAgent(target, undefined, target.time, true);
+        return;
+      }
+      waiting = result.waiting;
+      if (waiting) await new Promise<void>(resolve => { setTimeout(resolve, 700); });
+    }
+    if (request === this.navigationRequest) {
+      this.agentProblem = waiting ? '电脑尚未连接。连接后可从活动列表打开会话。' : '这条离线通知已经处理或过期。';
     }
   }
 

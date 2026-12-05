@@ -1,0 +1,148 @@
+diff --git a/src/main/runtime/push/desktop-push-service.ts b/src/main/runtime/push/desktop-push-service.ts
+index cca7b4a..1de6cbc 100644
+--- a/src/main/runtime/push/desktop-push-service.ts
++++ b/src/main/runtime/push/desktop-push-service.ts
+@@ -25,6 +25,7 @@ import {
+   type MobilePushDeliveryMode
+ } from './mobile-push-delivery-policy'
+ import type { PushUnregisterOutbox } from './push-unregister-outbox'
++import { startHarmonyPush } from './harmony-push.mjs'
+
+ const OUTBOX_RETRY_BASE_MS = 30_000
+ const OUTBOX_RETRY_MAX_MS = 10 * 60_000
+@@ -55,6 +56,7 @@ export class DesktopPushService {
+   private readonly registerThrottle: PushRegisterThrottle
+   private readonly scheduleRetry: (run: () => void, delayMs: number) => void
+   private unsubscribe: (() => void) | null = null
++  private stopHarmonyPush?: () => void
+   private flushLoop: Promise<void> | null = null
+   private flushRequested = false
+   private retryArmed = false
+@@ -106,6 +108,10 @@ export class DesktopPushService {
+     this.stopped = false
+     this.dispatcher.start()
+     this.runtime.setMobilePushRegistrar(this)
++    this.stopHarmonyPush = startHarmonyPush(this.runtime, (deviceId) => {
++      const device = this.registry.getDevice(deviceId)
++      return device?.scope === 'mobile' && !device.parentDeviceId && !device.delegatedBrowser
++    })
+     this.unsubscribe = this.runtime.onNotificationDispatched((event) => {
+       this.dispatcher.enqueue(event)
+     })
+@@ -123,6 +129,8 @@ export class DesktopPushService {
+   stop(): void {
+     this.stopped = true
+     this.dispatcher.stop()
++    this.stopHarmonyPush?.()
++    this.stopHarmonyPush = undefined
+     this.unsubscribe?.()
+     this.unsubscribe = null
+     this.badgeSync.stop()
+diff --git a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
+index dbc21a2..d8fecc6 100644
+--- a/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
++++ b/src/main/runtime/rpc/dispatch/rpc-params-type-parity.ts
+@@ -7,8 +7,12 @@ import type { ALL_RPC_METHODS } from '../methods/rpc-method-registry'
+
+ type RegisteredMethod = (typeof ALL_RPC_METHODS)[number]
+
+-// These schemas reach into src/main and have no shared catalog entry.
+-type UncataloguedMethod = 'emulator.install' | 'orchestration.send' | 'orchestration.taskUpdate'
++// These host-side schemas have no shared catalog entry.
++type UncataloguedMethod =
++  | 'emulator.install'
++  | 'notifications.orcaNextHarmonyPush'
++  | 'orchestration.send'
++  | 'orchestration.taskUpdate'
+
+ type IsAny<T> = 0 extends 1 & T ? true : false
+
+diff --git a/src/main/runtime/rpc/methods/host-management/status.ts b/src/main/runtime/rpc/methods/host-management/status.ts
+index ce41eec..d691248 100644
+--- a/src/main/runtime/rpc/methods/host-management/status.ts
++++ b/src/main/runtime/rpc/methods/host-management/status.ts
+@@ -10,6 +10,7 @@ import { workspaceTeammateOf } from '../../../../bots/team-share/agent-workspace
+ import { ensureBundledMobileWebBundleCheckedAsync } from '../mobile-delivery/bundled-mobile-web-bundle'
+ import { warmGitBashAvailabilityWithin } from '../../../../pty/shell-startup/git-bash'
+ import { sessionTabsHideAllAgentSessions } from '../session-tabs/session-tab-agent-status-projection'
++import { harmonyPushStatus } from '../../../push/harmony-push.mjs'
+
+ export const STATUS_METHODS = [
+   defineMethod({
+@@ -19,9 +20,15 @@ export const STATUS_METHODS = [
+     params: StatusGetParams,
+     handler: async (params, context) => {
+       const { runtime, pairedDeviceId, clientKind, clientCapabilities } = context
++      const orcanextHarmonyPushV1 =
++        clientKind === 'mobile' && pairedDeviceId ? harmonyPushStatus(runtime, pairedDeviceId) : undefined
+       // Why: a liveness probe needs only an answer; the full status is ~12 KB on every idle probe.
+       if (params.probe === true) {
+-        return { runtimeId: runtime.getRuntimeId(), graphStatus: runtime.getGraphStatus() }
++        return {
++          runtimeId: runtime.getRuntimeId(),
++          graphStatus: runtime.getGraphStatus(),
++          ...(orcanextHarmonyPushV1 ? { orcanextHarmonyPushV1 } : {})
++        }
+       }
+       // A workspace teammate reads the host as a paired client does, all but the update offer
+       // (updates are the owner's); any other teammate, only what their Orca checks.
+diff --git a/src/main/runtime/rpc/methods/notifications/notifications.ts b/src/main/runtime/rpc/methods/notifications/notifications.ts
+index c5c0e20..3540aaa 100644
+--- a/src/main/runtime/rpc/methods/notifications/notifications.ts
++++ b/src/main/runtime/rpc/methods/notifications/notifications.ts
+@@ -1,7 +1,9 @@
+-import type { z } from 'zod'
++import { z } from 'zod'
++import { lazyZodSchema } from '../../../../../shared/schema/lazy-zod-schema'
+ import { createNotificationStreamFilter } from './notification-stream-policy'
+ import { defineStreamingMethod, defineMethod, type RpcContext } from '../../core'
+ import type { OrcaRuntimeService } from '../../../orca-runtime'
++import { callHarmonyPush } from '../../../push/harmony-push.mjs'
+ import {
+   NotificationGetMissedSinceParams,
+   NotificationPushCoverageParams,
+@@ -14,6 +16,13 @@ import {
+ // Use a per-process counter so same-millisecond subscriptions cannot collide.
+ let notificationsSubscriptionSeq = 0
+
++const HarmonyPushParams = lazyZodSchema(() => z.discriminatedUnion('op', [
++  z.object({ op: z.literal('register'), token: z.string().min(1).max(4096) }).strict(),
++  z.object({ op: z.literal('unregister') }).strict(),
++  z.object({ op: z.literal('test') }).strict(),
++  z.object({ op: z.literal('resolve'), hint: z.string().regex(/^[A-Za-z0-9_-]{22}$/) }).strict()
++]))
++
+ type DesktopPresenceReportContext = Pick<RpcContext, 'clientKind' | 'connectionId' | 'signal'> & {
+   runtime: Pick<OrcaRuntimeService, 'reportDesktopClientPresence' | 'registerSubscriptionCleanup'>
+ }
+@@ -50,6 +59,18 @@ export async function pushCoverage(
+
+ // Legacy callers retain filtered socket alerts; push clients opt into the full event stream.
+ export const NOTIFICATION_METHODS = [
++  defineMethod({
++    name: 'notifications.orcaNextHarmonyPush',
++    permission: 'pairing-admin',
++    share: 'not-shared',
++    params: HarmonyPushParams,
++    handler: async (params, { runtime, clientKind, pairedDeviceId }) => {
++      if (clientKind !== 'mobile' || !pairedDeviceId) {
++        return { ok: false, reason: 'denied' }
++      }
++      return await callHarmonyPush(runtime, pairedDeviceId, params)
++    }
++  }),
+   defineStreamingMethod({
+     name: 'notifications.subscribe',
+     permission: 'workspace',
+diff --git a/src/main/runtime/rpc/server/runtime-rpc-mobile-paired-desktop-methods.ts b/src/main/runtime/rpc/server/runtime-rpc-mobile-paired-desktop-methods.ts
+index a34807b..9954bfb 100644
+--- a/src/main/runtime/rpc/server/runtime-rpc-mobile-paired-desktop-methods.ts
++++ b/src/main/runtime/rpc/server/runtime-rpc-mobile-paired-desktop-methods.ts
+@@ -16,6 +16,7 @@ export const PAIRED_DESKTOP_METHODS = [
+   'mobileWeb.bundle.manifest',
+   'mobileWeb.bundle.range',
+   'notifications.getMissedSince',
++  'notifications.orcaNextHarmonyPush',
+   'notifications.registerPush',
+   'notifications.subscribe',
+   'notifications.testPush',

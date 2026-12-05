@@ -1,5 +1,6 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
+import { HarmonyPush } from '../app/HarmonyPush';
 import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
 import { ThemeMode, themeLabel } from './theme/Theme';
@@ -7,9 +8,10 @@ import { ThemeStore } from './theme/ThemeStore';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ConnectionState } from '../session/HostSession';
 import { IconListRow } from './IconControls';
+import { HarmonyPushSheet } from './HarmonyPushSheet';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
-type SettingsSheet = 'usage' | 'appearance' | 'computers' | 'about';
+type SettingsSheet = 'usage' | 'appearance' | 'computers' | 'about' | 'push';
 
 @Component
 export struct SettingsPage {
@@ -41,6 +43,10 @@ export struct SettingsPage {
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.set(mode).catch(() => {
       this.getUIContext().getPromptAction().showToast({ message: '无法保存外观设置' });
     });
+  }
+
+  private push(): HarmonyPush | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<HarmonyPush>('orcaHarmonyPush');
   }
 
   @Builder
@@ -105,6 +111,7 @@ export struct SettingsPage {
       case 'usage': return '账号用量';
       case 'computers': return '电脑连接偏好';
       case 'about': return '关于 OrcaNext';
+      case 'push': return '离线通知';
       default: return '外观';
     }
   }
@@ -117,6 +124,8 @@ export struct SettingsPage {
       this.computers()
     } else if (this.sheetKind === 'about') {
       this.about()
+    } else if (this.sheetKind === 'push') {
+      HarmonyPushSheet({ push: this.push() })
     } else {
       this.appearance()
     }
@@ -131,6 +140,8 @@ export struct SettingsPage {
           Column() {
             IconListRow({ glyph: $r('app.media.ui_sun'), label: '外观', detail: themeLabel(this.themeMode),
               action: () => this.openSheet('appearance') })
+            this.line()
+            IconListRow({ glyph: $r('app.media.nav_feed'), label: '离线通知', action: () => this.openSheet('push') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
           this.groupTitle('电脑')
@@ -159,8 +170,8 @@ export struct SettingsPage {
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
     .bindSheet($$this.sheetOpen, this.settingsSheet(), { title: { title: this.sheetTitle() },
-      height: this.sheetKind === 'usage' ? SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : 235,
-      showClose: true, preferType: SheetType.BOTTOM, backgroundColor: this.sheetKind === 'usage' ?
+      height: this.sheetKind === 'usage' || this.sheetKind === 'push' ? SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : 235,
+      showClose: true, preferType: SheetType.BOTTOM, backgroundColor: this.sheetKind === 'usage' || this.sheetKind === 'push' ?
         $r('app.color.orca_grouped') : $r('app.color.orca_panel'), onDisappear: () => {
         if (this.openDiagnosticAfterClose) {
           const id = this.openDiagnosticAfterClose;

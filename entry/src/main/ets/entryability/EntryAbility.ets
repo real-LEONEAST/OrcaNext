@@ -3,12 +3,17 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { OrcaClientService } from '../app/OrcaClientService';
+import { HarmonyPush } from '../app/HarmonyPush';
+import { HarmonyPushDevice } from '../app/HarmonyPushDevice';
 import { parsePairingUri } from '../protocol/PairingUri';
+import { pushHint } from '../rpc/HarmonyPushRpc';
+import { HarmonyPushSettings } from '../storage/HarmonyPushSettings';
 import { ThemeStore } from '../ui/theme/ThemeStore';
 import { WindowSafeArea } from '../ui/theme/WindowSafeArea';
 
 export default class EntryAbility extends UIAbility {
   private client?: OrcaClientService;
+  private push?: HarmonyPush;
   private readonly ui = new LocalStorage();
   private disposed = false;
   private openingClient = false;
@@ -19,15 +24,19 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want): void {
     this.ui.setOrCreate('pairingUri', '');
     this.ui.setOrCreate('orcaForeground', 0);
+    this.ui.setOrCreate('orcaPushClick', '');
     this.receivePairing(want);
+    this.receivePush(want);
   }
 
   onNewWant(want: Want): void {
     this.receivePairing(want);
+    this.receivePush(want);
   }
 
   onForeground(): void {
     this.client?.onForeground();
+    this.push?.refresh();
     this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
     this.safeArea?.refresh();
     this.theme?.syncBars();
@@ -88,6 +97,11 @@ export default class EntryAbility extends UIAbility {
         client.disconnectAll();
       } else {
         this.client = client;
+        const push = new HarmonyPush(client, new HarmonyPushDevice(this));
+        this.push = push;
+        this.ui.setOrCreate('orcaHarmonyPush', push);
+        client.onPushHostRemoval(hostId => push.beforeRemoveHost(hostId));
+        push.start(HarmonyPushSettings.open(this.context));
         this.ui.setOrCreate('orcaClient', client);
         this.ui.setOrCreate('clientFailed', false);
         this.ui.setOrCreate('clientReady', true);
@@ -103,7 +117,13 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     this.disposed = true;
+    this.push?.stop();
     this.client?.disconnectAll();
+  }
+
+  private receivePush(want: Want): void {
+    const hint = pushHint(want.parameters?.['orcanextPush']);
+    if (hint) this.ui.set('orcaPushClick', hint);
   }
 
   private receivePairing(want: Want): void {

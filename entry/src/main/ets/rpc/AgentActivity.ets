@@ -131,6 +131,10 @@ export function activityKey(target: AgentTarget): string {
   return JSON.stringify([target.hostId, target.worktreeId, target.paneKey]);
 }
 
+export function notificationKey(hostId: string, epoch: string, sequence: number): string {
+  return JSON.stringify([hostId, epoch, sequence]);
+}
+
 export function agentNeedsYou(status: string): boolean {
   return status === 'blocked' || status === 'waiting' || status === 'permission';
 }
@@ -219,7 +223,7 @@ export function agentNotice(hostId: string, hostName: string, event: AgentNotifi
     return undefined;
   }
   return {
-    key: JSON.stringify([hostId, event.notificationEpoch, event.notificationSeq]), hostId, hostName, worktreeId, paneKey,
+    key: notificationKey(hostId, event.notificationEpoch, event.notificationSeq!), hostId, hostName, worktreeId, paneKey,
     notificationId: event.notificationId, time: event.emittedAt, title: event.title, body: event.body ?? ''
   };
 }

@@ -6,6 +6,7 @@ import {
 } from '../protocol/PairingOffer';
 import { RpcConnection, RpcError, TransportFactory } from '../rpc/RpcConnection';
 import type { NotificationCursor } from '../rpc/AgentActivity';
+import { HarmonyPushRpc } from '../rpc/HarmonyPushRpc';
 import { RuntimeRpc, RuntimeStatus } from '../rpc/RuntimeRpc';
 import { ConnectionListener, ConnectionState, HostSession, SessionTarget } from '../session/HostSession';
 import {
@@ -37,6 +38,7 @@ interface HostConnection {
   lastError?: Error;
   session?: HostSession;
   rpc?: RuntimeRpc;
+  harmonyPush?: HarmonyPushRpc;
   ready?: Promise<RuntimeRpc>;
   stopObserving?: () => void;
 }
@@ -75,6 +77,7 @@ export class OrcaClientService {
   private readonly pairingKeys = new Set<string>();
   private readonly retiring = new Map<string, Promise<void>>();
   private readonly listeners = new Set<HostsListener>();
+  private pushHostRemoval?: (hostId: string) => Promise<void>;
 
   private readonly hosts: HostStore;
   private readonly credentials: CredentialStore;
@@ -118,6 +121,10 @@ export class OrcaClientService {
 
   async saveNotificationCursor(hostId: string, cursor: NotificationCursor): Promise<void> {
     await this.hosts.saveNotificationCursor?.(hostId, cursor);
+  }
+
+  harmonyPushFor(hostId: string): HarmonyPushRpc | undefined {
+    return this.connections.get(hostId)?.harmonyPush;
   }
 
   diagnosticsFor(hostId: string): ConnectionDiagnostics {
@@ -454,6 +461,10 @@ export class OrcaClientService {
     }));
   }
 
+  onPushHostRemoval(listener: (hostId: string) => Promise<void>): void {
+    this.pushHostRemoval = listener;
+  }
+
   async removeHost(hostId: string): Promise<void> {
     const stored = this.hosts.list().find(host => host.profile.hostId === hostId);
     if (!stored) {
@@ -461,6 +472,7 @@ export class OrcaClientService {
     }
     this.begin(hostId);
     try {
+      if (this.pushHostRemoval) await this.pushHostRemoval(hostId).catch(() => {});
       this.dropConnection(hostId);
       // Keep the catalog entry as a retry handle if secure storage fails partway through.
       await this.retiring.get(hostId);
@@ -650,6 +662,7 @@ export class OrcaClientService {
     const rpc = new RuntimeRpc(session, this.random);
     entry.session = session;
     entry.rpc = rpc;
+    entry.harmonyPush = new HarmonyPushRpc(session);
     const stop = session.observe(() => this.publish());
     if (this.connections.get(hostId) === entry) {
       entry.stopObserving = stop;

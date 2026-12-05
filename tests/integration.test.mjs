@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { constants, createHash, generateKeyPairSync, verify } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import nacl from 'tweetnacl';
 import { WebSocketServer } from 'ws';
 import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
+import { HarmonyPush } from '../entry/src/main/ets/app/HarmonyPush.ets';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { interruptedTurnToContinue, latestChatTurn, sessionTabForPane } from '../entry/src/main/ets/ui/models/ChatActions.ets';
@@ -13,6 +18,10 @@ import { canAnswerQuestions, legacyQuestionAnswer, questionFields } from '../ent
 import { LanWebSocketTransport } from '../entry/src/main/ets/transport/LanWebSocketTransport.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
+import { HarmonyPushSettings } from '../entry/src/main/ets/storage/HarmonyPushSettings.ets';
+import {
+  callHarmonyPush, createHuaweiSender, HarmonyPushBridge, harmonyPushStatus, startHarmonyPush
+} from '../host/harmony-push/harmony-push.mjs';
 import { desktopSession } from './desktop-wire.mjs';
 
 const firstTicket = ['fixture', 'initial', 'ticket'].join('-');
@@ -555,6 +564,7 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
       },
       failRead: () => unavailable = true,
       finish: () => { progress = 'done'; snapshot++; },
+      next: sequence => emit({ ...notice, notificationSeq: sequence, notificationId: `notice-${sequence}` }),
       dismiss: () => emit({ type: 'dismiss', notificationId: 'same-id', notificationSeq: 2,
         notificationEpoch: 'epoch' })
     };
@@ -589,6 +599,13 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
   await until(() => snapshot.notices.length === 0);
   assert.deepEqual(store.cursors.get(first.hostId), { epoch: 'epoch', sequence: 2 });
   assert.deepEqual(store.cursors.get(second.hostId), { epoch: 'epoch', sequence: 1 });
+  feed.openedPush(first.hostId, 'epoch', 4);
+  hostA.next(3);
+  hostA.next(4);
+  await until(() => store.cursors.get(first.hostId)?.sequence === 4);
+  assert.deepEqual(snapshot.notices.map(item => item.notificationId), ['notice-3']);
+  feed.openedPush(first.hostId, 'epoch', 3);
+  assert.equal(snapshot.notices.length, 0);
   assert.equal(snapshot.activeRows.at(-1).status, 'working');
   hostA.failRead();
   feed.refreshHost(first.hostId);
@@ -605,6 +622,250 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
   feed.stop();
   await until(() => a.requests.some(request => request.method === 'notifications.unsubscribe') &&
     b.requests.some(request => request.method === 'notifications.unsubscribe'));
+});
+
+async function mockHuawei(t) {
+  const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const requests = [];
+  const replies = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push({ method: request.method, url: request.url, headers: request.headers,
+      body: JSON.parse(Buffer.concat(chunks)) });
+    const reply = replies.shift() ?? { status: 200, code: '80000000' };
+    response.writeHead(reply.status, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ code: reply.code, msg: 'fixture response with internal diagnostics' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const scratch = await mkdtemp(join(tmpdir(), 'orcanext-push-test-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  let time = Date.now();
+  const now = () => time;
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+  const serviceAccount = {
+    key_id: 'fixture-key', sub_account: 'fixture-service-account',
+    private_key: key.privateKey.export({ format: 'pem', type: 'pkcs8' })
+  };
+  const send = createHuaweiSender({ projectId: '12345', serviceAccount, endpoint, now });
+  return { requests, replies, send, now, publicKey: key.publicKey, serviceAccount, endpoint, scratch,
+    stateFile: join(scratch, 'state.json'),
+    advance: milliseconds => time += milliseconds };
+}
+
+test('HarmonyOS push negotiates over paired E2EE and opens a private route from mock Huawei V3', async t => {
+  const huawei = await mockHuawei(t);
+  const bridge = new HarmonyPushBridge({ mode: 'work', stateFile: huawei.stateFile, send: huawei.send,
+    now: huawei.now, isPairedMobile: id => ['fixture-device', 'another-phone'].includes(id) });
+  const stock = await mock(t, { runtimeId: 'stock-push-host' });
+  const desktop = await mock(t, {
+    runtimeId: 'harmony-push-host',
+    handle(request, ok) {
+      if (request.method === 'status.get' && request.params.probe) {
+        ok({ runtimeId: 'harmony-push-host', orcanextHarmonyPushV1: bridge.status('fixture-device') });
+        return true;
+      }
+      if (request.method === 'notifications.orcaNextHarmonyPush') {
+        assert.equal(request.params.deviceId, undefined);
+        bridge.call('fixture-device', request.params).then(reply => ok(reply));
+        return true;
+      }
+      return false;
+    }
+  });
+  const store = stores();
+  const preferences = await HarmonyPushSettings.open({});
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  const supported = await client.pair(desktop.url);
+  const unsupported = await client.pair(stock.url);
+  const fakeToken = 'harmony-push-fixture-device';
+  let allowed = false;
+  let tokenReads = 0;
+  let rotation;
+  let currentToken = fakeToken;
+  const push = new HarmonyPush(client, {
+    watchToken(listener) { rotation = listener; return () => {}; },
+    async prepare() {
+      if (!allowed) return { phase: 'permission' };
+      tokenReads++;
+      return { phase: 'registered', token: currentToken };
+    }
+  });
+  t.after(() => { push.stop(); client.disconnectAll(); bridge.stop(); });
+  const view = profile => push.rows().find(row => row.hostId === profile.hostId);
+  await push.start(Promise.resolve(preferences));
+  push.inspect();
+  await until(() => view(supported)?.canEnable && view(unsupported)?.phase === 'unsupported');
+  assert.equal(view(supported).phase, 'off');
+  await push.enable(unsupported.hostId);
+  assert.equal(stock.requests.filter(request => request.method.startsWith('notifications.')).length, 0);
+  assert.equal(tokenReads, 0);
+  assert.equal(huawei.requests.length, 0);
+  await push.enable(supported.hostId);
+  assert.equal(view(supported).phase, 'permission');
+  assert.equal(huawei.requests.length, 0);
+  assert.equal(desktop.requests.filter(request => request.method === 'notifications.orcaNextHarmonyPush').length, 0);
+
+  allowed = true;
+  await push.retry(supported.hostId);
+  assert.equal(view(supported).phase, 'registered');
+  assert.equal(huawei.requests.length, 0);
+  assert.equal(preferences.get(supported.hostId, supported.pairedDeviceId), 'enabled');
+  assert.equal(preferences.get(supported.hostId, 'a-new-pairing'), undefined);
+  assert.equal(await push.test(supported.hostId), '华为已受理测试，送达请查看系统通知。');
+  assert.equal(view(supported).phase, 'accepted');
+  assert.equal(await push.test(supported.hostId), '测试间隔至少 30 秒。');
+  assert.equal(huawei.requests.length, 1);
+  const testRequest = huawei.requests[0];
+  assert.equal(testRequest.method, 'POST');
+  assert.equal(testRequest.url, '/v3/12345/messages:send');
+  assert.equal(testRequest.headers['push-type'], '0');
+  assert.deepEqual(testRequest.body.pushOptions, { testMessage: true, ttl: 300 });
+  assert.deepEqual(testRequest.body.payload.notification.clickAction, { actionType: 0 });
+  assert.equal(testRequest.body.payload.notification.foregroundShow, true);
+  const [header, claims, signature] = testRequest.headers.authorization.slice('Bearer '.length).split('.');
+  assert.deepEqual(JSON.parse(Buffer.from(header, 'base64url')), { alg: 'PS256', typ: 'JWT', kid: 'fixture-key' });
+  const iat = Math.floor(huawei.now() / 1000);
+  assert.deepEqual(JSON.parse(Buffer.from(claims, 'base64url')), {
+    iss: 'fixture-service-account', aud: 'https://oauth-login.cloud.huawei.com/oauth2/v3/token', iat, exp: iat + 3600
+  });
+  assert.equal(verify('sha256', Buffer.from(`${header}.${claims}`), {
+    key: huawei.publicKey, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: 32
+  }, Buffer.from(signature, 'base64url')), true);
+
+  currentToken = 'rotated-harmony-push-fixture-device';
+  rotation();
+  await until(() => !view(supported).busy && view(supported).phase === 'registered');
+  const event = {
+    type: 'notification', source: 'agent-task-complete', title: 'Private fixture title', body: 'Private fixture body',
+    worktreeId: 'private-fixture-worktree', structuredOrigin: { sessionId: 'private-fixture-session' },
+    notificationId: 'private-fixture-notification', notificationEpoch: 'private-fixture-epoch', notificationSeq: 3,
+    emittedAt: huawei.now()
+  };
+  bridge.notice({ ...event, executionHost: 'remote-fixture' });
+  bridge.notice({ ...event, desktopAllowed: false });
+  assert.equal(huawei.requests.length, 1);
+  bridge.notice(event);
+  bridge.notice(event);
+  await bridge.drain;
+  assert.equal(huawei.requests.length, 2);
+  const alert = huawei.requests[1].body;
+  const hint = alert.payload.notification.clickAction.data.orcanextPush;
+  assert.match(hint, /^[A-Za-z0-9_-]{22}$/);
+  assert.equal(alert.payload.notification.appMessageId, hint);
+  assert.equal(alert.payload.notification.foregroundShow, false);
+  assert.equal(alert.payload.notification.category, 'WORK');
+  assert.deepEqual(alert.pushOptions, { testMessage: false, ttl: 86400 });
+  assert.deepEqual(alert.target.token, [currentToken]);
+  assert.doesNotMatch(JSON.stringify(alert), /Private fixture|private-fixture|harmony-push-host/);
+
+  const lookup = await push.resolve(hint);
+  assert.deepEqual(lookup, { waiting: false, target: {
+    hostId: supported.hostId, worktreeId: event.worktreeId, paneKey: chatPaneKey(event.structuredOrigin.sessionId),
+    epoch: event.notificationEpoch, sequence: event.notificationSeq, time: event.emittedAt
+  } });
+  await bridge.call('another-phone', { op: 'register', token: 'fixture-other-device' });
+  assert.deepEqual(await bridge.call('another-phone', { op: 'resolve', hint }), { ok: false, reason: 'missing' });
+  assert.deepEqual(await bridge.call('not-paired', { op: 'register', token: fakeToken }), { ok: false, reason: 'denied' });
+  await bridge.call('another-phone', { op: 'unregister' });
+  bridge.notice({ type: 'dismiss', notificationId: event.notificationId, notificationEpoch: event.notificationEpoch });
+  assert.equal((await push.resolve(hint)).target, undefined);
+  assert.equal(huawei.requests.length, 2);
+
+  huawei.advance(31000);
+  huawei.replies.push({ status: 200, code: '80300007' });
+  assert.equal(await push.test(supported.hostId), '华为拒绝了测试请求。');
+  assert.equal(view(supported).phase, 'rejected');
+  assert.equal(view(supported).providerCode, '80300007');
+  client.disconnectHost(supported.hostId);
+  await push.disable(supported.hostId);
+  assert.equal(view(supported).phase, 'removing');
+  assert.equal((await HarmonyPushSettings.open({})).get(supported.hostId, supported.pairedDeviceId), 'removing');
+  await client.connect(supported.hostId);
+  await until(() => view(supported).phase === 'off');
+  assert.equal((await HarmonyPushSettings.open({})).get(supported.hostId, supported.pairedDeviceId), undefined);
+  bridge.notice({ ...event, notificationSeq: 4 });
+  assert.equal(huawei.requests.length, 3);
+});
+
+test('HarmonyOS push keeps host state across restart and expires or revokes offline registrations', async t => {
+  const huawei = await mockHuawei(t);
+  const runtime = {};
+  startHarmonyPush(runtime, () => true, {});
+  assert.equal(harmonyPushStatus(runtime, 'phone'), 'disabled');
+  const paired = new Set(['phone']);
+  const options = { mode: 'work', stateFile: huawei.stateFile, send: huawei.send,
+    now: huawei.now, isPairedMobile: id => paired.has(id) };
+  const first = new HarmonyPushBridge(options);
+  assert.equal((await first.call('phone', { op: 'register', token: 'fixture-only' })).outcome, 'unverified');
+  first.stop();
+  const restarted = new HarmonyPushBridge(options);
+  t.after(() => restarted.stop());
+  const event = { type: 'notification', source: 'agent-task-complete', notificationEpoch: 'fixture-epoch',
+    notificationSeq: 1, worktreeId: 'id:fixture-worktree', paneKey: 'fixture-terminal' };
+  huawei.replies.push({ status: 503 });
+  restarted.notice(event);
+  await restarted.drain;
+  assert.equal(huawei.requests.length, 2);
+  assert.equal(huawei.requests[0].body.payload.notification.appMessageId,
+    huawei.requests[1].body.payload.notification.appMessageId);
+  const key = huawei.requests[1].body.payload.notification.appMessageId;
+  assert.equal((await restarted.call('phone', { op: 'resolve', hint: key })).target.paneKey, 'fixture-terminal');
+  paired.delete('phone');
+  assert.deepEqual(await restarted.call('phone', { op: 'resolve', hint: key }), { ok: false, reason: 'denied' });
+  restarted.notice({ ...event, notificationSeq: 2 });
+  assert.equal(huawei.requests.length, 2);
+  paired.add('phone');
+  huawei.advance(8 * 86400000);
+  restarted.notice({ ...event, notificationSeq: 3 });
+  assert.equal(huawei.requests.length, 2);
+  assert.deepEqual(await restarted.call('phone', { op: 'test' }), { ok: false, reason: 'unregistered' });
+  restarted.stop();
+  const testing = new HarmonyPushBridge({ ...options, mode: 'test' });
+  t.after(() => testing.stop());
+  assert.equal(testing.status('phone'), 'test-only');
+  await testing.call('phone', { op: 'register', token: 'test-mode-token' });
+  testing.notice({ ...event, notificationSeq: 4 });
+  assert.equal(huawei.requests.length, 2);
+  assert.deepEqual(await testing.call('phone', { op: 'test' }), { ok: true, outcome: 'accepted' });
+  assert.equal(huawei.requests[2].body.pushOptions.testMessage, true);
+});
+
+test('HarmonyOS push deploys from an external host config and attaches to the runtime event source', async t => {
+  const huawei = await mockHuawei(t);
+  const configFile = join(huawei.scratch, 'settings.json');
+  const serviceAccountFile = join(huawei.scratch, 'fixture-service-account.json');
+  await writeFile(serviceAccountFile, JSON.stringify(huawei.serviceAccount), { mode: 0o600 });
+  await writeFile(configFile, JSON.stringify({ mode: 'work', projectId: '12345', serviceAccountFile,
+    stateFile: huawei.stateFile }), { mode: 0o600 });
+  const hostFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    assert.equal(url.origin, 'https://push-api.cloud.huawei.com');
+    return hostFetch(new URL(url.pathname, huawei.endpoint), init);
+  });
+  let listener;
+  const runtime = {
+    onNotificationDispatched(callback) {
+      listener = callback;
+      return () => { listener = undefined; };
+    }
+  };
+  const stop = startHarmonyPush(runtime, id => id === 'phone', { ORCANEXT_HARMONY_PUSH_CONFIG: configFile });
+  t.after(() => { if (listener) stop(); });
+  assert.equal(harmonyPushStatus(runtime, 'phone'), 'ready');
+  assert.equal(harmonyPushStatus(runtime, 'unknown'), undefined);
+  assert.equal((await callHarmonyPush(runtime, 'phone', { op: 'register', token: 'host-boot-fixture' })).ok, true);
+  listener({ type: 'notification', source: 'agent-task-complete', notificationEpoch: 'fresh', notificationSeq: 1,
+    worktreeId: worktree, paneKey: 'fixture-pane' });
+  await until(() => huawei.requests.length === 1);
+  const hint = huawei.requests[0].body.payload.notification.clickAction.data.orcanextPush;
+  assert.equal((await callHarmonyPush(runtime, 'phone', { op: 'resolve', hint })).target.worktreeId, worktree);
+  stop();
+  assert.equal(listener, undefined);
+  assert.equal(harmonyPushStatus(runtime, 'phone'), 'disabled');
 });
 
 test('actual loopback WebSocket pairs, exchanges the ticket, restores a stream and never replays a write', async t => {
