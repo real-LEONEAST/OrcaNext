@@ -13,6 +13,18 @@ export function normalizeTabName(value: string): string {
   return /^[\s\u200C\u200D]*$/u.test(name) ? '' : name;
 }
 
+export function otherTerminalTabs(tabs: SessionTab[], activeHandle: string): SessionTab[] {
+  const handles = new Set<string>([activeHandle]);
+  return tabs.filter(tab => {
+    const handle = tab.terminal;
+    if (!handle || tab.status === 'pending-handle' || handles.has(handle)) {
+      return false;
+    }
+    handles.add(handle);
+    return true;
+  });
+}
+
 export function publishedTab(tabs: SessionTab[], target: SessionTab): SessionTab | undefined {
   return tabs.find(tab => tab.id === target.id && tab.type === target.type && tab.sessionId === target.sessionId &&
     tab.terminal === target.terminal && tab.parentTabId === target.parentTabId && tab.leafId === target.leafId &&

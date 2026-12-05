@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { otherTerminalTabs } from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 import test from 'node:test';
 import { HandshakeError } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
@@ -113,4 +114,16 @@ test('connection and send messages use Chinese and hide raw desktop errors', () 
   assert.match(chatRefusalMessage('agent_session_checkpoint_stale'), /草稿已保留.*\n诊断码 C02/);
   assert.match(chatRefusalMessage('agent_session_operation_unknown'), /查看是否已发送/);
   assert.equal(pathSummary('projects\\orca\\example'), '…/orca/example');
+});
+
+test('dual terminal selection excludes the primary, duplicate, and pending handles', () => {
+  const tabs = [
+    { id: 'primary', type: 'terminal', terminal: 'first' },
+    { id: 'secondary', type: 'terminal', terminal: 'second' },
+    { id: 'duplicate', type: 'agent-session', terminal: 'second' },
+    { id: 'pending', type: 'terminal', terminal: 'waiting', status: 'pending-handle' },
+    { id: 'chat', type: 'agent-session', sessionId: 'conversation' },
+  ];
+  assert.deepEqual(otherTerminalTabs(tabs, 'first').map(tab => tab.id), ['secondary']);
+  assert.deepEqual(otherTerminalTabs(tabs, 'second').map(tab => tab.id), ['primary']);
 });

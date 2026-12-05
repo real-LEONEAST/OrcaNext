@@ -15,7 +15,7 @@ import { historyWorkspacePath } from './models/AgentHistoryRows';
 import { worktreeTitle } from './models/RecentWorktrees';
 import { connectionLabel, friendlyError, sendError } from './models/Presentation';
 import {
-  hasAuthoritativeTabRead, isPublishedTabSnapshot, missingSessionMethod, normalizeTabName, publishedTab,
+  hasAuthoritativeTabRead, isPublishedTabSnapshot, missingSessionMethod, normalizeTabName, otherTerminalTabs, publishedTab,
   reconcilePublishedTabs, SESSION_NAME_LIMIT, TabAction, tabActionKey, tabActionObserved, tabActionUnavailable,
   TERMINAL_CLOSE_TARGET, TERMINAL_NAME_LIMIT
 } from './models/SessionManagement';
@@ -100,6 +100,8 @@ export struct SessionDetailPage {
   @State private terminalBusy: boolean = false;
   @State private terminalCreateId: string = '';
   @State private terminalProblem: string = '';
+  @State private secondaryTerminal: string = '';
+  @State private wideTerminalArea: boolean = false;
   @State private capabilities?: string[] = undefined;
   @State private capabilitiesFailed: boolean = false;
   @State private tabsReady: boolean = false;
@@ -282,6 +284,9 @@ export struct SessionDetailPage {
     this.epoch = epoch;
     this.version = version;
     this.tabs = reconcilePublishedTabs(event, this.tabs);
+    if (this.secondaryTerminal && !otherTerminalTabs(this.tabs, '').some(tab => tab.terminal === this.secondaryTerminal)) {
+      this.secondaryTerminal = '';
+    }
     this.tabsReady = true;
     if (this.seekingPane) {
       const target = sessionTabForPane(this.tabs, this.seekingPane);
@@ -585,6 +590,9 @@ export struct SessionDetailPage {
       this.views = [];
       return;
     }
+    if (kind === 'terminal' && target === this.secondaryTerminal) {
+      this.secondaryTerminal = '';
+    }
     const key = JSON.stringify([this.selectedId, kind, target]);
     if (key !== this.views[0]?.key) {
       if (kind === 'chat') {
@@ -751,9 +759,70 @@ export struct SessionDetailPage {
         epoch: this.connectionEpoch, unavailable: this.historyReason(),
         canReveal: this.capabilities?.includes(REVEAL_AGENT_SESSION) === true,
         onOpened: (snapshot: SessionTabs, sessionId: string) => this.historyOpened(snapshot, sessionId) })
+    } else if (this.detailSheet === 'terminals') {
+      this.terminalLayoutSheet()
     } else {
       this.toolsSheet()
     }
+  }
+
+  @Builder
+  terminalLayoutSheet() {
+    Scroll() {
+      Column({ space: 8 }) {
+        Button('单终端', { type: ButtonType.Normal }).width('100%').height(44)
+          .backgroundColor(this.secondaryTerminal ? $r('app.color.orca_raised') : $r('app.color.orca_list_selected'))
+          .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
+          .onClick(() => {
+            this.secondaryTerminal = '';
+            this.detailSheetOpen = false;
+          })
+        ForEach(otherTerminalTabs(this.tabs, this.selected?.terminal ?? ''), (tab: SessionTab) => {
+          Button(tabTitle(tab), { type: ButtonType.Normal }).width('100%').height(44)
+            .backgroundColor(tab.terminal === this.secondaryTerminal ?
+              $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
+            .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
+            .accessibilityText('同时显示 ' + tabTitle(tab))
+            .onClick(() => {
+              this.secondaryTerminal = tab.terminal ?? '';
+              this.detailSheetOpen = false;
+            })
+        }, (tab: SessionTab) => JSON.stringify([tab.terminal, tabTitle(tab)]))
+      }.width('100%').padding(16)
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  private secondaryWindow(primary: string): SessionTab[] {
+    return otherTerminalTabs(this.tabs, primary).filter(tab => tab.terminal === this.secondaryTerminal);
+  }
+
+  @Builder
+  terminalColumn(terminal: string, title: string, labeled: boolean) {
+    Column() {
+      if (labeled) {
+        Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').padding(6)
+          .backgroundColor($r('app.color.orca_panel'))
+      }
+      TerminalPane({ service: this.service, hostId: this.hostId, terminal, drafts: this.drafts,
+        online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
+        .layoutWeight(1)
+    }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: 0 }).alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  terminalLayout(primary: string) {
+    Flex({ direction: this.wideTerminalArea ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
+      this.terminalColumn(primary, this.selected ? tabTitle(this.selected) : '终端',
+        this.secondaryTerminal.length > 0)
+      ForEach(this.secondaryWindow(primary), (tab: SessionTab) => {
+        Divider().vertical(this.wideTerminalArea).color($r('app.color.orca_outline'))
+        this.terminalColumn(tab.terminal!, tabTitle(tab), true)
+      }, (tab: SessionTab) => JSON.stringify([tab.terminal, tabTitle(tab)]))
+    }.width('100%').height('100%')
+      .onAreaChange((_, area) => {
+        this.wideTerminalArea = parseFloat(area.width.toString()) >= 720;
+      })
   }
 
   private addTabAction(actions: MenuElement[], action: TabAction, label: string, tab: SessionTab): void {
@@ -800,6 +869,12 @@ export struct SessionDetailPage {
     const tab = this.selected;
     if (tab) {
       this.addTabAction(actions, 'rename', '重命名', tab);
+      if (this.mode === 'terminal' && tab.terminal && otherTerminalTabs(this.tabs, tab.terminal).length) {
+        actions.push({ value: '终端布局', action: () => {
+          this.detailSheet = 'terminals';
+          this.detailSheetOpen = true;
+        } });
+      }
     }
     const historyReason = this.historyReason();
     actions.push({ value: historyReason ? '智能体历史 · ' + historyReason : '智能体历史',
@@ -889,8 +964,7 @@ export struct SessionDetailPage {
                 onReady: () => this.targetReady(),
                 online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
             } else {
-              TerminalPane({ service: this.service, hostId: this.hostId, terminal: view.target, drafts: this.drafts,
-                online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
+              this.terminalLayout(view.target)
             }
           }, (view: SessionView) => view.key)
         }.width('100%').layoutWeight(1)
@@ -919,7 +993,8 @@ export struct SessionDetailPage {
     .backgroundColor($r('app.color.orca_chat_canvas'))
     .bindSheet($$this.detailSheetOpen, this.detailSheetContent(), {
       title: { title: this.detailSheet === 'history' ? '智能体历史' : this.detailSheet === 'tab' ?
-        this.tabAction === 'close' ? '关闭标签' : '重命名' : '工作区' },
+        this.tabAction === 'close' ? '关闭标签' : '重命名' :
+        this.detailSheet === 'terminals' ? '终端布局' : '工作区' },
       height: this.detailSheet === 'tab' ? SheetSize.MEDIUM : SheetSize.LARGE,
       showClose: true, backgroundColor: $r('app.color.orca_background'),
       onWillDismiss: (action: DismissSheetAction) => {
