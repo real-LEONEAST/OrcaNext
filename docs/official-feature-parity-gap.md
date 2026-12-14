@@ -1,22 +1,28 @@
 # 官方移动版与 OrcaNext 源码差异审计
 
-可直接跳到 [v0.1.0 对齐情况](#v010-对齐情况)、[基线 RPC 清单](#2-桌面运行时-rpc-差集)、[功能对照](#3-逐模块功能对比)、[页面交互](#4-各级页面的组件和交互) 或 [原分批计划](#5-分批补齐建议)。
+> **统一参照**：上游 `stablyai/orca` 发布版 `v1.4.304`（提交 `4bc25c26e6925c18d440acee96522eb1917e4468`，2026-12-10）；本仓库 `7222d71`（2026-12-06）。README、[协议清单](protocol-checklist.md) 与本清单都以此为准。
+>
+> 第 1–5 节是 **2026-12-04** 的历史审计快照，源码链接固定到 `8fc0b6ee2fe5ee559959a41541b233b6ff7e32db` 以便复现；其中 537 / 26 / 511 等数字只代表当时口径，不是当前进度。
 
-## v0.1.0 对齐情况
+可直接跳到 [当前对齐情况](#当前对齐情况)、[历史 RPC 清单](#2-桌面运行时-rpc-差集)、[功能对照](#3-逐模块功能对比)、[页面交互](#4-各级页面的组件和交互) 或 [原分批计划](#5-分批补齐建议)。
 
-本节依据 [v0.1.0 发布说明][n-release]和该版本源码。第 1–5 节保留三批开发前的源码对照。537、26 和 511 是当时的统计数字。
+## 当前对齐情况
 
-| 模块 | v0.1.0 已提供 | 仍有差距或待复验 |
+本表按当前源码核查，只列模块级结论；逐项细节与官方源码链接见第 3 节。后续排期、上游对齐策略与验收节奏见 [后续开发路线图](roadmap-2026q4.md)。
+
+| 模块 | 已有能力 | 仍缺或待复验 |
 | --- | --- | --- |
-| 首页、配对与活动 | 空首页直接扫码或粘贴配对码。首页显示 Bot 头像和活跃对话，另有全部活动、前台提醒、重连补取及已读操作。[首页][r-home] · [活动与提醒][r-feed] | Mate 80 Pro Max 已实测首页扫码配对。首页直接粘贴仍待真机复验。两台真实电脑的活动汇总和已读同步仍待复验。主机编辑、代理服务器目录及远程执行目标仍有差距。 |
-| Agent 会话 | 可选工作区和 Agent 开会话、处理权限审批和提问、停止生成、浏览历史和打开可恢复的会话。支持的主机可继续中断的轮次。[会话页][r-session] · [审批与会话接口][r-rpc] | 正式 Agent 的审批、问答及停止已经实测。成功续接目前有自动化覆盖，仍待正式 Agent 真机复验。 |
-| 消息、队列和输入 | 有排队、立即发送、编辑、移除、调序和发送回执查询。支持斜杠命令、@ 文件与 Bot、附件和图片粘贴，连续工具活动和文件变更可折叠。[聊天页][r-chat] · [富文本输入][r-input] | 官方的旧消息回退改写及部分附件系统分享场景仍有差距。 |
-| 工作区、文件与 Git/PR | 可从已有仓库建工作区，查看文件、改动和 GitHub PR 检查，并在列表置顶、标记读状态。[工作区列表][r-trees] · [文件与 Git 工具][r-tools] | 项目接入与克隆、删除与独立归档/恢复、Git 写操作、PR/MR 审查与合并仍有差距。 |
-| Bot 和自动化 | 可发起 Bot 对话、搜索、查看和操作 Items。在兼容主机上可用群聊附件和成员提及、查看及管理自动化。[Bot 对话][r-bots] · [群聊][r-groups] · [自动化][r-automation] | 跨电脑群成员的增删由桌面 Orca 处理。官方连接器工单页和 Bot 管理操作仍有差距。 |
-| 终端与用量 | 可新建、重命名和关闭终端。兼容主机支持带颜色的终端画面、尺寸同步和双终端。用量页可查看 Codex、Antigravity 等主机返回的额度。[会话页][r-session] · [终端][r-terminal] · [用量][r-usage] | 官方的可编辑终端快捷键和完整账户管理仍有差距。 |
-| 远程浏览器和系统推送 | 可看和操作桌面 Orca 内置浏览器，已在真实主机上通过局域网联调。提供可选的华为推送适配，默认关闭。[浏览器联调](remote-browser-check.md) · [华为推送接入](harmony-push.md) | 官方中转上的浏览器画面仍待实测。华为后台通知仍待在已开通 Push Kit、签名匹配且已部署主机适配的环境中验证。 |
+| 首页、配对与连接 | 空首页扫码或粘贴配对；LAN、Relay、「自动/仅局域网/仅中转」；多主机切换、连接诊断、配对中断恢复；首页显示主机、Bot 和活跃对话。[首页][r-home] · [活动与提醒][r-feed] | 主机改名/编辑、代理服务器目录与远程执行目标；跨电脑「需要我处理」汇总和应用角标；两台真实电脑的活动同步仍待复验。 |
+| Agent 会话 | 建会话、审批与提问、停止/继续、模型与权限模式、消息队列增删改排序、发送回执、会话改名、历史浏览、附件上传与回读。[会话页][r-session] · [审批与会话接口][r-rpc] | 旧消息回退重写、重启后接着跑、模型目录与思考档位、工具图片回读、MCP/技能面板、会话删除；成功续接仍待正式 Agent 真机复验。 |
+| 工作区、文件与 Git/PR | 从已有仓库建工作区、休眠、置顶、标记读状态；文件浏览与预览；Git 状态、差异和历史；GitHub PR 检查。[工作区列表][r-trees] · [文件与 Git 工具][r-tools] | 文件编辑保存与系统分享；Git 暂存、提交、推送和切分支；PR 评论与合并、GitLab MR；项目接入与克隆、删除与归档/恢复。 |
+| Bot 与自动化 | Bot 对话、搜索、会话树；可写 Bot 会话；Items 列表、详情、留言、状态和延后；群聊成员、线程、附件与审批；自动化列表、创建、编辑、立即运行和删除。[Bot 对话][r-bots] · [群聊][r-groups] · [自动化][r-automation] | Bot 管理（身份、权限、连接器、共享、记忆、Webhook）；官方连接器工单页；跨电脑群成员增删。 |
+| 终端与用量 | 新建、重命名和关闭终端；尺寸同步；宽窗双终端；账号额度只读。[终端][r-terminal] · [用量][r-usage] | ANSI 颜色、光标定位和全屏 TUI；多终端并排/叠放；可编辑快捷键；账号登录与切换。 |
+| 远程浏览器与系统推送 | 桌面 Orca 内置浏览器的画面与输入；可选的华为推送适配，默认关闭；在线通知与重连补取。[浏览器联调](remote-browser-check.md) · [华为推送接入](harmony-push.md) | 官方中转上的浏览器画面、Push Kit 真机链路、未读角标和业务深链仍待实测。 |
+| 宽屏、折叠与输入 | 响应式分栏、可拖分隔线、折痕与安全区避让、部分焦点与悬停。[界面设计](ui-top-down-redesign.md) | 跨折痕双侧布局、会话内分屏、键鼠组合键与场景右键、列表拖拽重排。 |
 
-## 1. 版本基线与总体对齐度
+## 1. 历史审计基线与总体对齐度（2026-12-04）
+
+以下内容是历史快照，用于保留审计方法和逐方法证据；当前进度以开头的[当前对齐情况](#当前对齐情况)为准。
 
 **审计基线中的 OrcaNext 能配对电脑、浏览工作区、接续已有 Agent 对话，并收发终端文字。** 当时手机端尚缺创建会话、审批和提问答复、停止生成及系统提醒。官方移动端在本次基线有 **537 个有调用路径的桌面运行时 RPC**。当时 OrcaNext 的业务封装和配对服务直接使用 **23 个**，连接层另使用 **3 个**，合计 **26 个已接入、511 个待接入**。同名方法的接入情况与功能完成度分别核查。
 
@@ -45,7 +51,7 @@
 
 **统计口径**为方法名去重，覆盖 iOS/Android 原生路由、当前公开给手机的 Web Shell 页面路由和可到达的共享模块。用 TypeScript 语法解析查找 `defineRpcOperation` 等方法定义、直接请求和流式订阅，再追踪导入常量、运行时选择的方法、释放订阅映射和资源分段请求。以 `rpc-params-catalog.generated.ts`、移动端服务器路由及方法注册辅助辨认，另用 `mobile/rpc-foundation/goldens/` 中的 **88 个已录到的方法名**交叉核对，均可对应到结果。平台导入图用来找可达模块，方法纳入仍以各处实际请求为准。统计包括更新、诊断、登录、旧主机回退、可选能力及同一方法的取消端，实际手机是否出现入口取决于主机版本、开关、Agent 和权限。[上游参数目录][o-catalog] · [Web Shell 路由声明][o-routes] · [移动端路由表][o-routing] · [流释放映射][o-unsub] · [录制样本目录][o-gold]
 
-本节按第 1 节的两份源码快照统计。标为「待接入」的方法中，部分已在 v0.1.0 接入。
+本节按第 1 节的两份源码快照统计。标为「待接入」的方法中，部分已在后续版本接入。
 
 **需要区分的边界**
 
@@ -934,7 +940,7 @@ OrcaNext 证据见 [RuntimeRpc 业务方法][n-rpc]、[OrcaClientService 配对�
 
 ## 5. 分批补齐建议
 
-这是基线审计提出的开发顺序。各批已交付的范围和验收状态见开头的 [v0.1.0 对齐情况](#v010-对齐情况)。
+这是基线审计提出的开发顺序。各批已交付的范围和验收状态见开头的 [当前对齐情况](#当前对齐情况)。
 
 | 顺序 | 要交付的功能 | 完成标志 |
 | ---: | --- | --- |
@@ -955,22 +961,21 @@ OrcaNext 证据见 [RuntimeRpc 业务方法][n-rpc]、[OrcaClientService 配对�
 
 ## 基线审计范围
 
-基线审计记录了 537 个官方方法、26 个 OrcaNext 已接入方法和 511 项差集。真机验收和后续已交付的功能见 [v0.1.0 发布说明][n-release]。
+基线审计记录了 537 个官方方法、26 个 OrcaNext 已接入方法和 511 项差集。真机验收和后续交付情况见[当前对齐情况](#当前对齐情况)。
 
-[n-release]: https://github.com/real-LEONEAST/OrcaNext/releases/tag/v0.1.0
-[r-home]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/HomePage.ets
-[r-feed]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/app/AgentFeed.ets
-[r-session]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/SessionDetailPage.ets
-[r-rpc]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/rpc/RuntimeRpc.ets
-[r-chat]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/ChatPane.ets
-[r-input]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/ChatRichInput.ets
-[r-trees]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/WorkspaceListPage.ets
-[r-tools]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/WorkspaceTools.ets
-[r-bots]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/BotConversationsPage.ets
-[r-groups]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/BotGroupsPage.ets
-[r-automation]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/AutomationsPage.ets
-[r-terminal]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/TerminalPane.ets
-[r-usage]: https://github.com/real-LEONEAST/OrcaNext/blob/v0.1.0/entry/src/main/ets/ui/AccountUsageSheet.ets
+[r-home]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/HomePage.ets
+[r-feed]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/app/AgentFeed.ets
+[r-session]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/SessionDetailPage.ets
+[r-rpc]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/rpc/RuntimeRpc.ets
+[r-chat]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/ChatPane.ets
+[r-input]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/ChatRichInput.ets
+[r-trees]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/WorkspaceListPage.ets
+[r-tools]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/WorkspaceTools.ets
+[r-bots]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/BotConversationsPage.ets
+[r-groups]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/BotGroupsPage.ets
+[r-automation]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/AutomationsPage.ets
+[r-terminal]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/TerminalPane.ets
+[r-usage]: https://github.com/real-LEONEAST/OrcaNext/blob/7222d71879c96e080fbc1b6ee5d49db2eb3795c6/entry/src/main/ets/ui/AccountUsageSheet.ets
 
 [o-mobile]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/README.md
 [o-conf]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/app.json

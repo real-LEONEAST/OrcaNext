@@ -2,7 +2,9 @@
 
 ## 参考基线
 
-上游为 `stablyai/orca`（MIT），本次以 `643b8b30b85c68db339dcc29ae3f9a499c9ec527` 为基线，于 2026-12-04 核对源码。本文的 MVP 指完成配对、确认桌面在线、浏览仓库与工作区，以及订阅选中工作区的会话标签更新。各节末尾列出关键文件。 [固定提交][upstream]
+本文与 [功能差距清单](official-feature-parity-gap.md) 使用同一参照：上游 `stablyai/orca`（MIT）发布版 `v1.4.304`（提交 `4bc25c26e6925c18d440acee96522eb1917e4468`，2026-12-10）；本仓库 `7222d71`（2026-12-06）。正文的源码链接固定在上一次完整审计提交 `8fc0b6ee2fe5ee559959a41541b233b6ff7e32db`（2026-12-04），便于复现；协议若有变更，以新一轮巡检结果为准。[当前基线][upstream]
+
+本文的 MVP 指完成配对、确认桌面在线、浏览仓库与工作区，以及订阅选中工作区的会话标签更新。各节末尾列出关键文件。
 
 ## 1. 配对
 
@@ -108,51 +110,51 @@ OrcaNext 的自动模式先试 LAN，失败后转入 Relay。为慢网分别预�
 
 阶段 2 的测试覆盖配对 token 再登录、v2 两个方向的帧计数、二进制帧、降级拒绝、活跃探测和订阅重连。字节基准来自固定提交的 [v2 测试向量][fixtures] 与 [帧编码][frames]。联调通过本机回环 WebSocket 和 HarmonyOS API 测试替身执行，鸿蒙网络与凭证接口由 HAP 编译验证。
 
-[mobile-pair]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/pairing/pairing.ts
-[pair]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/pairing/pairing.ts
-[offer]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/pairing/mobile-relay-pairing-offer.ts
-[pair-flow]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/pairing/pre-profile-pairing-coordinator.ts
-[ticket]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/pairing/pairing-ticket-exchange.ts
-[desktop-ticket]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/server/pairing/pairing-ticket-exchange.ts
-[relay-credential]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/relay/mobile-relay-credential-contract.ts
-[profile]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/host-catalog/host-profile.ts
-[relay-storage]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/host-credentials/mobile-relay-credential-bundle.ts
-[resume]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/relay/mobile-relay-resume-confirmation.ts
-[legacy]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/encryption/e2ee.ts
-[handshake]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/e2ee/paired-e2ee-client-handshake.ts
-[direct-policy]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/e2ee/paired-e2ee-framing-policy.ts
-[channel]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/mobile/e2ee/e2ee-channel.ts
-[v2-contract]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/e2ee/mobile-e2ee-v2-contract.ts
-[desktop-v2]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/mobile/e2ee/mobile-e2ee-v2-desktop-session.ts
-[keys]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/e2ee/node/mobile-e2ee-v2-node-key-schedule.ts
-[frames]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/e2ee/mobile-e2ee-v2-framing.ts
-[gcm]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/e2ee/node/paired-e2ee-node-primitives.ts
-[fixtures]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/e2ee/mobile-e2ee-v2-fixtures.ts
-[direct-socket]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/rpc/rpc-client-socket-session.ts
-[relay-link]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/encryption/mobile-relay-e2ee-link.ts
-[relay-hello]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/relay/mobile-relay-phone-protocol.ts
-[director]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/cloud/apps/relay-edge/src/director.ts
-[relay-close]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/relay/mobile-relay-close-codes.ts
-[rpc-wire]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/rpc/rpc-wire-types.ts
-[dispatch]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/server/runtime-rpc-websocket-dispatch.ts
-[rpc-envelope]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/shared/remote-runtime/rpc/runtime-rpc-envelope.ts
-[heartbeat]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/transports/websocket/remote-runtime-server-heartbeat.ts
-[liveness]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/rpc/rpc-session-liveness-watchdog.ts
-[retry]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/rpc/rpc-client-reconnect-schedule.ts
-[relay-retry]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/relay/mobile-relay-retry-delays.ts
-[status]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/host-management/status.ts
-[repo]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/projects/repo.ts
-[worktree]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/workspaces/worktree-catalog-methods.ts
-[tabs]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/session-tabs/session-tabs.ts
-[unsubscribe]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/session-tabs/session-tabs-unsubscribe.ts
-[client-capabilities]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/mobile/src/transport/connection/mobile-runtime-client-capabilities.ts
-[agent-session]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/structured-sessions/structured-agent-session.ts
-[agent-subscribe]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/structured-sessions/subscriptions/structured-agent-session-subscribe-method.ts
-[terminal-read]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/terminal/terminal-query-methods.ts
-[terminal-subscribe]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/terminal/terminal-subscribe-method.ts
-[terminal-send]: https://github.com/stablyai/orca/blob/643b8b30b85c68db339dcc29ae3f9a499c9ec527/src/main/runtime/rpc/methods/terminal/terminal-send-method.ts
+[mobile-pair]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/pairing/pairing.ts
+[pair]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/pairing/pairing.ts
+[offer]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/pairing/mobile-relay-pairing-offer.ts
+[pair-flow]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/pairing/pre-profile-pairing-coordinator.ts
+[ticket]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/pairing/pairing-ticket-exchange.ts
+[desktop-ticket]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/server/pairing/pairing-ticket-exchange.ts
+[relay-credential]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/relay/mobile-relay-credential-contract.ts
+[profile]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/host-catalog/host-profile.ts
+[relay-storage]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/host-credentials/mobile-relay-credential-bundle.ts
+[resume]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/relay/mobile-relay-resume-confirmation.ts
+[legacy]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/encryption/e2ee.ts
+[handshake]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/e2ee/paired-e2ee-client-handshake.ts
+[direct-policy]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/e2ee/paired-e2ee-framing-policy.ts
+[channel]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/mobile/e2ee/e2ee-channel.ts
+[v2-contract]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/e2ee/mobile-e2ee-v2-contract.ts
+[desktop-v2]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/mobile/e2ee/mobile-e2ee-v2-desktop-session.ts
+[keys]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/e2ee/node/mobile-e2ee-v2-node-key-schedule.ts
+[frames]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/e2ee/mobile-e2ee-v2-framing.ts
+[gcm]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/e2ee/node/paired-e2ee-node-primitives.ts
+[fixtures]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/e2ee/mobile-e2ee-v2-fixtures.ts
+[direct-socket]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/rpc/rpc-client-socket-session.ts
+[relay-link]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/encryption/mobile-relay-e2ee-link.ts
+[relay-hello]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/relay/mobile-relay-phone-protocol.ts
+[director]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/cloud/apps/relay-edge/src/director.ts
+[relay-close]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/relay/mobile-relay-close-codes.ts
+[rpc-wire]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/rpc/rpc-wire-types.ts
+[dispatch]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/server/runtime-rpc-websocket-dispatch.ts
+[rpc-envelope]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/shared/remote-runtime/rpc/runtime-rpc-envelope.ts
+[heartbeat]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/transports/websocket/remote-runtime-server-heartbeat.ts
+[liveness]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/rpc/rpc-session-liveness-watchdog.ts
+[retry]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/rpc/rpc-client-reconnect-schedule.ts
+[relay-retry]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/relay/mobile-relay-retry-delays.ts
+[status]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/host-management/status.ts
+[repo]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/projects/repo.ts
+[worktree]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/workspaces/worktree-catalog-methods.ts
+[tabs]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/session-tabs/session-tabs.ts
+[unsubscribe]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/session-tabs/session-tabs-unsubscribe.ts
+[client-capabilities]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/mobile/src/transport/connection/mobile-runtime-client-capabilities.ts
+[agent-session]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/structured-sessions/structured-agent-session.ts
+[agent-subscribe]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/structured-sessions/subscriptions/structured-agent-session-subscribe-method.ts
+[terminal-read]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/terminal/terminal-query-methods.ts
+[terminal-subscribe]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/terminal/terminal-subscribe-method.ts
+[terminal-send]: https://github.com/stablyai/orca/blob/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db/src/main/runtime/rpc/methods/terminal/terminal-send-method.ts
 [asset-add]: https://developer.huawei.com/consumer/en/doc/harmonyos-guides/asset-js-add/
-[upstream]: https://github.com/stablyai/orca/commit/643b8b30b85c68db339dcc29ae3f9a499c9ec527
+[upstream]: https://github.com/stablyai/orca/commit/8fc0b6ee2fe5ee559959a41541b233b6ff7e32db
 [pair-timeout]: https://github.com/stablyai/orca/blob/fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2/mobile/app/pair-confirm.tsx
 [pair-relay-recovery]: https://github.com/stablyai/orca/blob/fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2/mobile/src/pairing/pairing-relay-candidate.ts
 [resume-director]: https://github.com/stablyai/orca/blob/fa71d2f0d1e935b1a6fa96435b61f7a001db1fc2/mobile/src/transport/relay/mobile-relay-resume-director.ts
