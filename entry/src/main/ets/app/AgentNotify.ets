@@ -8,6 +8,7 @@ import { AgentNotifyTarget, agentNotifyId, encodeAgentNotifyTarget } from './Age
 
 const STORE_NAME = 'orcanext-agent-notify';
 const ENABLED_KEY = 'systemNotifications';
+const PERMISSION_ASKED_KEY = 'permissionAsked';
 const DOMAIN = 0x0000;
 const TAG = 'OrcaNext';
 
@@ -15,20 +16,25 @@ export class AgentNotify {
   private readonly context: common.UIAbilityContext;
   private readonly prefs: preferences.Preferences;
   private enabledValue: boolean;
-  private badgeValue = -1;
+  private desiredBadge = -1;
+  private appliedBadge = -1;
   private badgePending: Promise<void> = Promise.resolve();
-  private asked = false;
+  private asked: boolean;
+  private asking = false;
 
-  private constructor(context: common.UIAbilityContext, prefs: preferences.Preferences, enabled: boolean) {
+  private constructor(context: common.UIAbilityContext, prefs: preferences.Preferences, enabled: boolean,
+    asked: boolean) {
     this.context = context;
     this.prefs = prefs;
     this.enabledValue = enabled;
+    this.asked = asked;
   }
 
   static async open(context: common.UIAbilityContext): Promise<AgentNotify> {
     const prefs = await preferences.getPreferences(context, STORE_NAME);
     const stored = await prefs.get(ENABLED_KEY, true);
-    return new AgentNotify(context, prefs, stored === true);
+    const asked = await prefs.get(PERMISSION_ASKED_KEY, false);
+    return new AgentNotify(context, prefs, stored === true, asked === true);
   }
 
   enabled(): boolean {
@@ -47,6 +53,8 @@ export class AgentNotify {
     this.enabledValue = value;
     if (!value) {
       await this.clear();
+    } else if (this.desiredBadge >= 0) {
+      await this.applyBadge(this.desiredBadge);
     }
     return true;
   }
@@ -59,15 +67,25 @@ export class AgentNotify {
     }
   }
 
-  async requestPermissionOnce(): Promise<void> {
-    if (this.asked || !this.enabledValue) {
+  // Both the host list and the notifier are initialized asynchronously, so callers may
+  // reach this before either exists. The request is deferred until both are ready, then
+  // recorded so later foregrounds or host changes never prompt the user again.
+  async requestPermissionOnce(hasHosts: boolean): Promise<void> {
+    if (this.asked || this.asking || !hasHosts || !this.enabledValue) {
       return;
     }
-    this.asked = true;
-    if (await this.permissionGranted()) {
-      return;
+    this.asking = true;
+    try {
+      if (await this.permissionGranted()) {
+        return;
+      }
+      this.asked = true;
+      await this.prefs.put(PERMISSION_ASKED_KEY, true);
+      await this.prefs.flush();
+      await notificationManager.requestEnableNotification(this.context).catch(() => {});
+    } finally {
+      this.asking = false;
     }
-    await notificationManager.requestEnableNotification(this.context).catch(() => {});
   }
 
   async post(notice: AgentNotice): Promise<void> {
@@ -103,21 +121,47 @@ export class AgentNotify {
 
   setBadge(count: number): Promise<void> {
     const next = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
-    if (next === this.badgeValue) {
+    if (next === this.desiredBadge) {
       return this.badgePending;
     }
-    this.badgeValue = next;
-    this.badgePending = this.badgePending.then(() => notificationManager.setBadgeNumber(next))
-      .catch((error: BusinessError) => {
-        hilog.debug(DOMAIN, TAG, 'Unable to set badge (%{public}d)', error.code);
-      });
+    this.desiredBadge = next;
+    if (!this.enabledValue) {
+      return this.badgePending;
+    }
+    return this.applyBadge(next);
+  }
+
+  private applyBadge(next: number): Promise<void> {
+    if (!this.enabledValue || next === this.appliedBadge) {
+      return this.badgePending;
+    }
+    this.badgePending = this.badgePending.then(async () => {
+      if (!this.enabledValue || next === this.appliedBadge) {
+        return;
+      }
+      try {
+        await notificationManager.setBadgeNumber(next);
+        this.appliedBadge = next;
+      } catch (error) {
+        const err = error as BusinessError;
+        hilog.debug(DOMAIN, TAG, 'Unable to set badge (%{public}d)', err.code);
+      }
+    });
     return this.badgePending;
   }
 
   async clear(): Promise<void> {
-    this.badgeValue = 0;
     await notificationManager.cancelAll().catch(() => {});
-    await notificationManager.setBadgeNumber(0).catch(() => {});
+    this.badgePending = this.badgePending.then(async () => {
+      try {
+        await notificationManager.setBadgeNumber(0);
+        this.appliedBadge = 0;
+      } catch (error) {
+        const err = error as BusinessError;
+        hilog.debug(DOMAIN, TAG, 'Unable to clear badge (%{public}d)', err.code);
+      }
+    });
+    await this.badgePending;
   }
 
   private async agentFor(id: number, hint: string): Promise<WantAgent> {

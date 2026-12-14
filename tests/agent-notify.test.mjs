@@ -2,8 +2,25 @@ import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
 import test from 'node:test';
 import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
+import { AgentNotify } from '../entry/src/main/ets/app/AgentNotify.ets';
 import { agentNotifyId, decodeAgentNotifyTarget, encodeAgentNotifyTarget } from '../entry/src/main/ets/app/AgentNotifyHint.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+import { notificationManager, resetNotifications } from './platform/notification.mjs';
+import { resetPreferences } from './platform/storage.mjs';
+
+const context = {};
+
+function freshNotifyState() {
+  resetPreferences();
+  resetNotifications();
+}
+
+function notice(hostId = 'host') {
+  return {
+    key: 'notice-key', hostId, worktreeId: 'tree', paneKey: 'pane', hostName: 'Desktop',
+    title: 'Agent finished', body: 'Open OrcaNext'
+  };
+}
 
 function notification(sequence) {
   return {
@@ -75,4 +92,76 @@ test('only live notifications reach the system notifier, catch-up stays in the f
 
   feed.dismissTarget({ hostId, worktreeId: 'worktree', paneKey: 'pane' });
   assert.deepEqual(feedSnapshot.notices, []);
+});
+
+test('permission request waits for hosts and notifier, then asks exactly once', async () => {
+  freshNotifyState();
+  notificationManager.enabled = false;
+  const notify = await AgentNotify.open(context);
+
+  // First pairing dialogs can open the app before a host is saved.
+  await notify.requestPermissionOnce(false);
+  assert.equal(notificationManager.permissionRequests, 0);
+
+  // Foreground may run before AgentNotify.open resolves; the post-init call still asks.
+  await notify.requestPermissionOnce(true);
+  assert.equal(notificationManager.permissionRequests, 1);
+
+  // Later foregrounds and host changes must not nag the user again.
+  await notify.requestPermissionOnce(true);
+  assert.equal(notificationManager.permissionRequests, 1);
+
+  const reopened = await AgentNotify.open(context);
+  await reopened.requestPermissionOnce(true);
+  assert.equal(notificationManager.permissionRequests, 1);
+});
+
+test('permission request is skipped when notifications are already allowed or disabled', async () => {
+  freshNotifyState();
+  notificationManager.enabled = true;
+  const allowed = await AgentNotify.open(context);
+  await allowed.requestPermissionOnce(true);
+  assert.equal(notificationManager.permissionRequests, 0);
+
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+  assert.equal(await notify.setEnabled(false), true);
+  await notify.requestPermissionOnce(true);
+  assert.equal(notificationManager.permissionRequests, 0);
+});
+
+test('badge updates are suppressed while notifications are off and resume when re-enabled', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+
+  assert.equal(await notify.setEnabled(false), true);
+  const callsWhileOff = notificationManager.badgeCalls.length;
+
+  await notify.setBadge(3);
+  assert.equal(notificationManager.badgeCalls.length, callsWhileOff);
+
+  await notify.setBadge(5);
+  assert.equal(notificationManager.badgeCalls.length, callsWhileOff);
+
+  assert.equal(await notify.setEnabled(true), true);
+  await Promise.resolve();
+  assert.equal(notificationManager.badgeCalls.at(-1), 5);
+
+  await notify.setBadge(2);
+  assert.equal(notificationManager.badgeCalls.at(-1), 2);
+});
+
+test('disabling notifications clears the badge and suppresses posting', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+
+  await notify.setBadge(1);
+  assert.equal(notificationManager.badgeCalls.at(-1), 1);
+
+  assert.equal(await notify.setEnabled(false), true);
+  assert.equal(notificationManager.cancelAllCalls, 1);
+  assert.equal(notificationManager.badgeCalls.at(-1), 0);
+
+  await notify.post(notice());
+  assert.equal(notificationManager.published.length, 0);
 });

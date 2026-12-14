@@ -22,6 +22,7 @@ export default class EntryAbility extends UIAbility {
   private stageGeneration = 0;
   private theme?: ThemeStore;
   private safeArea?: WindowSafeArea;
+  private stopHosts?: () => void;
 
   onCreate(want: Want): void {
     this.ui.setOrCreate('pairingUri', '');
@@ -45,11 +46,13 @@ export default class EntryAbility extends UIAbility {
     this.push?.refresh();
     this.ui.setOrCreate('orcaIsForeground', true);
     this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
-    if ((this.client?.listHosts().length ?? 0) > 0) {
-      this.notify?.requestPermissionOnce();
-    }
+    this.maybeRequestNotifyPermission();
     this.safeArea?.refresh();
     this.theme?.syncBars();
+  }
+
+  private maybeRequestNotifyPermission(): void {
+    this.notify?.requestPermissionOnce((this.client?.listHosts().length ?? 0) > 0);
   }
 
   onBackground(): void {
@@ -121,10 +124,12 @@ export default class EntryAbility extends UIAbility {
           if (!this.disposed) {
             this.notify = notify;
             this.ui.setOrCreate('orcaAgentNotify', notify);
+            this.maybeRequestNotifyPermission();
           }
         }).catch(() => {
           hilog.warn(0x0000, 'OrcaNext', 'Unable to open the system notification settings');
         });
+        this.stopHosts = client.observeHosts(() => this.maybeRequestNotifyPermission());
         this.ui.setOrCreate('orcaClient', client);
         this.ui.setOrCreate('clientFailed', false);
         this.ui.setOrCreate('clientReady', true);
@@ -140,6 +145,8 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     this.disposed = true;
+    this.stopHosts?.();
+    this.stopHosts = undefined;
     this.push?.stop();
     this.client?.disconnectAll();
   }

@@ -11,7 +11,10 @@ const shims = new Map([
   ['@kit.ArkData', 'storage'],
   ['@kit.AssetStoreKit', 'storage'],
   ['@kit.NetworkKit', 'websocket'],
-  ['@kit.CryptoArchitectureKit', 'crypto']
+  ['@kit.CryptoArchitectureKit', 'crypto'],
+  ['@kit.AbilityKit', 'ability'],
+  ['@kit.NotificationKit', 'notification'],
+  ['@kit.BasicServicesKit', 'basicservices']
 ]);
 
 // Transpile the same .ets files that go into the HAP. Only the platform APIs are replaced.

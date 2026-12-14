@@ -16,6 +16,10 @@ export const preferences = {
   }
 };
 
+export function resetPreferences() {
+  stores.clear();
+}
+
 export const asset = {
   Tag, ErrorCode: { NOT_FOUND: 24000002 }, ReturnType: { ALL: 0 }, ConflictResolution: { OVERWRITE: 0 },
   async add(attributes) {
