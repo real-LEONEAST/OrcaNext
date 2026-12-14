@@ -111,6 +111,7 @@
 - 场景值当前取 `TIMER`（计时），开通权益时 `event` 必须与 AGC 获批场景一致，只需改 `AgentLiveView.ets` 的 `SCENE_EVENT`。
 - 验证：协议与实况窗测试 178 项通过（新增 5 项）；`devecocli build` 成功。当前调试签名无实况窗权益，真机预期显示「未获实况窗权益」并走通知降级。
 - 未完成：AGC 权益、正式权限与 Profile 重签需项目方账号操作（见 [签名、安装与实况窗权益](signing.md)），权益通过后再补真机展示验收。
+- 申请底稿、文案、设计图与验收清单见 [实况窗权益申请材料](liveview-entitlement-application.md)。
 
 ### 第 3 批：安全与合规
 
