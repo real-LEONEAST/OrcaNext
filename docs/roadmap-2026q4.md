@@ -102,6 +102,16 @@
 - **验收**：有权益设备显示实况窗并能跳转；无权益设备回退为通知；任务结束自动收起。
 - **风险与回退**：权益申请周期不可控，本批可独立于其他批次暂停；降级路径必须默认可用。
 
+**落地记录（2026-12-14）**：
+
+- 新增 `app/AgentLiveView.ets`：`canIUse('SystemCapability.LiveView.LiveViewService')` 判定系统能力，前台才创建，`isLiveViewEnabled()` 判定用户开关，运行中/待处理变化时 `startLiveView` → `updateLiveView`，空闲或退出时 `stopLiveView`（`keepTime: 0` 立即收起）。
+- 点击动作复用通知的 `orcanextAgent` 路由参数，点击实况窗直达对应主机会话；无目标时只打开应用。
+- 失败降级：`1003500005`（未获权益）与 `1003500004`（开关关闭）只记录一次状态、不再重试，通知与角标路径不受影响；`1003500009/1003500010`（已结束）下次前台重新创建。
+- `EntryAbility` 注入 `LocalStorage('orcaAgentLiveView')` 并在 `onDestroy` 收起；`Index` 在角标更新和回前台时同步实况窗；设置页新增「实况窗」状态行。
+- 场景值当前取 `TIMER`（计时），开通权益时 `event` 必须与 AGC 获批场景一致，只需改 `AgentLiveView.ets` 的 `SCENE_EVENT`。
+- 验证：协议与实况窗测试 178 项通过（新增 5 项）；`devecocli build` 成功。当前调试签名无实况窗权益，真机预期显示「未获实况窗权益」并走通知降级。
+- 未完成：AGC 权益、正式权限与 Profile 重签需项目方账号操作（见 [签名、安装与实况窗权益](signing.md)），权益通过后再补真机展示验收。
+
 ### 第 3 批：安全与合规
 
 **目标**：可对外分发的安全基线。

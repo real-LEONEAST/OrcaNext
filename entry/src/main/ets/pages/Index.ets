@@ -1,11 +1,12 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
+import { AgentLiveView } from '../app/AgentLiveView';
 import { AgentNotify } from '../app/AgentNotify';
 import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import { HarmonyPush } from '../app/HarmonyPush';
 import { cachedBotHome, readOrOpenBotHome } from '../app/BotConversations';
 import { HomeBotRow } from '../app/HomeBots';
-import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou } from '../rpc/AgentActivity';
+import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
 import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
@@ -381,9 +382,20 @@ struct Index {
     return this.getUIContext().getSharedLocalStorage()?.get<AgentNotify>('orcaAgentNotify');
   }
 
+  private liveView(): AgentLiveView | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<AgentLiveView>('orcaAgentLiveView');
+  }
+
   private updateBadge(rows: AgentActivityRow[]): void {
-    const count = rows.filter(row => row.unread && agentNeedsYou(row.status)).length;
-    this.notifier()?.setBadge(count);
+    const needsYou = rows.filter(row => row.unread && agentNeedsYou(row.status));
+    const running = rows.filter(row => agentRunning(row.status));
+    this.notifier()?.setBadge(needsYou.length);
+    this.liveView()?.sync({
+      running: running.length,
+      pending: needsYou.length,
+      target: needsYou[0] ?? running[0],
+      foreground: this.isForeground
+    });
   }
 
   private deliverNotice(notice: AgentNotice): void {
@@ -492,6 +504,7 @@ struct Index {
 
   private resumeAgentFeed(): void {
     this.agentFeed?.refresh();
+    this.updateBadge(this.agentRows);
   }
 
   private selectHost(host: HostProfile): void {

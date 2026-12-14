@@ -1,5 +1,6 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
+import { AgentLiveView } from '../app/AgentLiveView';
 import { AgentNotify } from '../app/AgentNotify';
 import { HarmonyPush } from '../app/HarmonyPush';
 import { PageTitle } from './Chrome';
@@ -56,6 +57,11 @@ export struct SettingsPage {
 
   private notifier(): AgentNotify | undefined {
     return this.getUIContext().getSharedLocalStorage()?.get<AgentNotify>('orcaAgentNotify');
+  }
+
+  private liveViewStatus(): string {
+    return this.getUIContext().getSharedLocalStorage()?.get<AgentLiveView>('orcaAgentLiveView')?.statusLabel() ??
+      '不可用';
   }
 
   private async toggleNotify(): Promise<void> {
@@ -167,6 +173,9 @@ export struct SettingsPage {
             IconListRow({ glyph: $r('app.media.ui_activity'), label: '系统通知',
               detail: this.notifyEnabled ? (this.notifyPermission ? '已开启' : '待系统授权') : '已关闭', arrow: false,
               action: () => this.toggleNotify() })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_activity'), label: '实况窗', detail: this.liveViewStatus(),
+              arrow: false })
             this.line()
             IconListRow({ glyph: $r('app.media.nav_feed'), label: '离线通知', action: () => this.openSheet('push') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))

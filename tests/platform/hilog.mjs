@@ -1,1 +1,1 @@
-export const hilog = { debug() {} };
+export const hilog = { debug() {}, info() {}, warn() {}, error() {} };

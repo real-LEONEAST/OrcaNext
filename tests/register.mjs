@@ -4,6 +4,8 @@ import ts from 'typescript';
 
 // ArkUI provides this decorator at runtime on the device.
 globalThis.Observed = target => target;
+// The device answers syscap queries; tests flip this before opening a feature.
+globalThis.canIUse = () => true;
 
 const shims = new Map([
   ['@kit.PerformanceAnalysisKit', 'hilog'],
@@ -14,7 +16,8 @@ const shims = new Map([
   ['@kit.CryptoArchitectureKit', 'crypto'],
   ['@kit.AbilityKit', 'ability'],
   ['@kit.NotificationKit', 'notification'],
-  ['@kit.BasicServicesKit', 'basicservices']
+  ['@kit.BasicServicesKit', 'basicservices'],
+  ['@kit.LiveViewKit', 'liveview']
 ]);
 
 // Transpile the same .ets files that go into the HAP. Only the platform APIs are replaced.

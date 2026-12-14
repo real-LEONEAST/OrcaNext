@@ -3,6 +3,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { OrcaClientService } from '../app/OrcaClientService';
+import { AgentLiveView } from '../app/AgentLiveView';
 import { AgentNotify } from '../app/AgentNotify';
 import { HarmonyPush } from '../app/HarmonyPush';
 import { HarmonyPushDevice } from '../app/HarmonyPushDevice';
@@ -16,6 +17,7 @@ export default class EntryAbility extends UIAbility {
   private client?: OrcaClientService;
   private push?: HarmonyPush;
   private notify?: AgentNotify;
+  private liveView?: AgentLiveView;
   private readonly ui = new LocalStorage();
   private disposed = false;
   private openingClient = false;
@@ -130,6 +132,8 @@ export default class EntryAbility extends UIAbility {
           hilog.warn(0x0000, 'OrcaNext', 'Unable to open the system notification settings');
         });
         this.stopHosts = client.observeHosts(() => this.maybeRequestNotifyPermission());
+        this.liveView = AgentLiveView.open(this.context);
+        this.ui.setOrCreate('orcaAgentLiveView', this.liveView);
         this.ui.setOrCreate('orcaClient', client);
         this.ui.setOrCreate('clientFailed', false);
         this.ui.setOrCreate('clientReady', true);
@@ -148,6 +152,7 @@ export default class EntryAbility extends UIAbility {
     this.stopHosts?.();
     this.stopHosts = undefined;
     this.push?.stop();
+    this.liveView?.stop().catch(() => {});
     this.client?.disconnectAll();
   }
 
