@@ -45,6 +45,9 @@ export default class EntryAbility extends UIAbility {
     this.push?.refresh();
     this.ui.setOrCreate('orcaIsForeground', true);
     this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
+    if ((this.client?.listHosts().length ?? 0) > 0) {
+      this.notify?.requestPermissionOnce();
+    }
     this.safeArea?.refresh();
     this.theme?.syncBars();
   }

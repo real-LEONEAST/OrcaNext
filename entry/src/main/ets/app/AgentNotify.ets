@@ -17,6 +17,7 @@ export class AgentNotify {
   private enabledValue: boolean;
   private badgeValue = -1;
   private badgePending: Promise<void> = Promise.resolve();
+  private asked = false;
 
   private constructor(context: common.UIAbilityContext, prefs: preferences.Preferences, enabled: boolean) {
     this.context = context;
@@ -56,6 +57,17 @@ export class AgentNotify {
     } catch {
       return false;
     }
+  }
+
+  async requestPermissionOnce(): Promise<void> {
+    if (this.asked || !this.enabledValue) {
+      return;
+    }
+    this.asked = true;
+    if (await this.permissionGranted()) {
+      return;
+    }
+    await notificationManager.requestEnableNotification(this.context).catch(() => {});
   }
 
   async post(notice: AgentNotice): Promise<void> {
