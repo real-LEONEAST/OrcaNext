@@ -73,6 +73,7 @@ npm --prefix tests test
 ## 开发文档与许可
 
 - [协议与配对流程](docs/protocol-checklist.md)
+- [签名、安装与实况窗权益](docs/signing.md)
 - [上游协议巡检记录](docs/upstream-protocol-patrol.md)
 - [后续开发路线图](docs/roadmap-2026q4.md)
 - [与 PodPilot 的对比](docs/podpilot-comparison.md)

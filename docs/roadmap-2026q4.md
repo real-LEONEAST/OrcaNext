@@ -89,7 +89,8 @@
 - `EntryAbility.ets` 增加前台标记、通知点击 Want 解析；`Index.ets` 处理冷启动/热启动点击，等待主机连接后定位会话。
 - `SettingsPage.ets` 增加「系统通知」开关，显示系统授权状态。
 - 验证：`devecocli build` 成功；协议与通知测试 169 项通过（新增 2 项）；模拟器安装启动 Smoke PASS。
-- 待办：后台/冷启动点击与双主机角标仍需真机 + 真实 Orca 主机复验；已连接的 MateBook 因未配置调试签名，无法安装命令行构建的 HAP。
+- 验证（2026-12-14 晚）：配置调试签名后生成 `entry-default-signed.hap`，已在 MateBook Pro S 上安装并启动成功（Smoke PASS）。
+- 待办：后台/冷启动点击与双主机角标仍需真实 Orca 主机复验。签名步骤与 AGC 权益说明见 [签名、安装与实况窗权益](signing.md)。
 
 ### 第 2 批：实况窗
 
