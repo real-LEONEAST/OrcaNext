@@ -1,6 +1,7 @@
 export const BOTS_MOBILE = 'bots.mobile.v1';
 export const BOTS_ITEMS = 'bots.items.v1';
 export const ITEM_WAITING = 'bots.item-waiting.v1';
+export const PERSISTENT_NEEDS_YOU = 'bots.persistent-needs-you.v1';
 export const ITEM_COMMENT_ID = 'bots.item-comment-request-id.v1';
 export const ITEM_QUESTION_ID = 'bots.item-comment-question-id.v1';
 export const ITEM_PLAIN_COMMENT = 'bots.item-comment-plain.v1';

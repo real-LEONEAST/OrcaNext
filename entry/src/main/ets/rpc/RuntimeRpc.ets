@@ -522,6 +522,7 @@ interface RevealAgentSessionResult extends HistoryChat {
 }
 interface TabUnsubscribe { worktree: string; subscriptionId: string }
 interface TerminalParams { terminal: string }
+interface TerminalSubscribeParams extends TerminalParams { intent?: string }
 interface TerminalCreateParams extends WorktreeParams {
   activate: boolean;
   select: boolean;
@@ -538,6 +539,7 @@ interface TerminalStreamCapabilities { terminalBinaryStream: number; outputAck: 
 interface TerminalStreamParams extends TerminalViewportParams {
   capabilities: TerminalStreamCapabilities;
   snapshotByteBudget: number;
+  intent?: string;
 }
 interface TerminalOutputAck { streamToken: string; units: number }
 interface BotParams { botId: string }
@@ -924,9 +926,12 @@ export class RuntimeRpc {
   }
 
   subscribeFittedTerminal(terminal: string, viewport: TerminalViewport,
-    listener: (event?: TerminalEvent, error?: Error) => void): SessionSubscription {
+    listener: (event?: TerminalEvent, error?: Error) => void, userIntent: boolean = false): SessionSubscription {
     const params: TerminalStreamParams = { terminal, client: this.session.terminalClient(), viewport,
       capabilities: { terminalBinaryStream: 1, outputAck: 1 }, snapshotByteBudget: 512 * 1024 };
+    if (userIntent) {
+      params.intent = 'user';
+    }
     let stopBinary: (() => void) | undefined;
     const stream = this.session.subscribe('terminal.subscribe', params, 'terminal.unsubscribe',
       (id: string): TerminalUnsubscribe => ({ subscriptionId: terminal, requestId: id }),
@@ -959,9 +964,13 @@ export class RuntimeRpc {
     } };
   }
 
-  subscribeTerminal(terminal: string, listener: (event?: TerminalEvent, error?: Error) => void): SessionSubscription {
+  subscribeTerminal(terminal: string, listener: (event?: TerminalEvent, error?: Error) => void,
+    userIntent: boolean = false): SessionSubscription {
     // The upstream JSON stream takes a bare terminal handle. A mobile viewport client requires binary terminal framing.
-    const params: TerminalParams = { terminal };
+    const params: TerminalSubscribeParams = { terminal };
+    if (userIntent) {
+      params.intent = 'user';
+    }
     return this.session.subscribe('terminal.subscribe', params, 'terminal.unsubscribe',
       (id: string): TerminalUnsubscribe => ({ subscriptionId: terminal, requestId: id }),
       (value?: Object, error?: Error) => listener(value as TerminalEvent | undefined, error));

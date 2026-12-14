@@ -90,10 +90,12 @@ export struct TerminalPane {
   private viewTimer = -1;
   private creditTimer = -1;
   private credit = 0;
+  private openIntentPending = true;
 
   aboutToAppear(): void {
     this.draft = this.drafts?.terminal(this.hostId, this.terminal) ?? '';
     this.visible = true;
+    this.openIntentPending = true;
     this.bridge.viewportChanged = (cols, rows) => this.measure(cols, rows);
     this.bridge.inputReceived = (text, queryReply) => this.sendWebInput(text, queryReply);
     this.bridge.outputApplied = (epoch, units) => this.creditOutput(epoch, units);
@@ -175,11 +177,13 @@ export struct TerminalPane {
   private async loadText(rpc: RuntimeRpc, generation: number): Promise<void> {
     let received = false;
     try {
+      const userIntent = this.openIntentPending;
       this.stream = rpc.subscribeTerminal(this.terminal, (event, error) => {
         if (generation === this.generation) {
           received = this.receive(event, error) || received;
         }
-      });
+      }, userIntent);
+      this.openIntentPending = false;
       const result = await rpc.readTerminal({ terminal: this.terminal, limit: MAX_TERMINAL_LINES });
       if (generation === this.generation && !received) {
         this.buffer.replace(result.terminal.tail);
@@ -212,11 +216,13 @@ export struct TerminalPane {
     const generation = this.generation;
     this.subscribed = true;
     clearTimeout(this.viewTimer);
+    const userIntent = this.openIntentPending;
     this.stream = rpc.subscribeFittedTerminal(this.terminal, viewport, (event, error) => {
       if (generation === this.generation) {
         this.receiveFitted(event, error);
       }
-    });
+    }, userIntent);
+    this.openIntentPending = false;
   }
 
   private receiveFitted(event?: TerminalEvent, error?: Error): void {
