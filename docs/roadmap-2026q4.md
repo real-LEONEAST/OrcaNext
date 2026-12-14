@@ -90,6 +90,7 @@
 - `SettingsPage.ets` 增加「系统通知」开关，显示系统授权状态。
 - 验证：`devecocli build` 成功；协议与通知测试 169 项通过（新增 2 项）；模拟器安装启动 Smoke PASS。
 - 验证（2026-12-14 晚）：配置调试签名后生成 `entry-default-signed.hap`，已在 MateBook Pro S 上安装并启动成功（Smoke PASS）。
+- 修正（2026-12-14，`a1a7883`）：通知权限改为「主机就绪后才询问、且跨启动只问一次」；角标改为串行队列并按期望值应用，关闭通知时不再写入角标。`devecocli check arkts` 无错误，`devecocli build` 成功，`npm --prefix tests test` 173 项通过。
 - 待办：后台/冷启动点击与双主机角标仍需真实 Orca 主机复验。签名步骤与 AGC 权益说明见 [签名、安装与实况窗权益](signing.md)。
 
 ### 第 2 批：实况窗
