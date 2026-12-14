@@ -1,5 +1,6 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
+import { AgentNotify } from '../app/AgentNotify';
 import { HarmonyPush } from '../app/HarmonyPush';
 import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
@@ -26,11 +27,15 @@ export struct SettingsPage {
   @State private usageHost: string = '';
   @State private sheetOpen: boolean = false;
   @State private sheetKind: SettingsSheet = 'appearance';
+  @State private notifyEnabled: boolean = true;
+  @State private notifyPermission: boolean = false;
   private openDiagnosticAfterClose: string = '';
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
     this.stopObserving = this.service!.observeHosts(() => this.hosts = this.service!.listHostSnapshots());
+    this.notifyEnabled = this.notifier()?.enabled() ?? true;
+    this.notifier()?.permissionGranted().then(granted => this.notifyPermission = granted).catch(() => {});
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
       .then(info => this.version = info.versionName).catch(() => this.version = '无法读取');
   }
@@ -47,6 +52,24 @@ export struct SettingsPage {
 
   private push(): HarmonyPush | undefined {
     return this.getUIContext().getSharedLocalStorage()?.get<HarmonyPush>('orcaHarmonyPush');
+  }
+
+  private notifier(): AgentNotify | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<AgentNotify>('orcaAgentNotify');
+  }
+
+  private async toggleNotify(): Promise<void> {
+    const notify = this.notifier();
+    if (!notify) {
+      return;
+    }
+    const next = !this.notifyEnabled;
+    const changed = await notify.setEnabled(next);
+    this.notifyEnabled = changed ? next : notify.enabled();
+    this.notifyPermission = await notify.permissionGranted();
+    if (next && !changed) {
+      this.getUIContext().getPromptAction().showToast({ message: '请在系统设置中允许通知' });
+    }
   }
 
   @Builder
@@ -140,6 +163,10 @@ export struct SettingsPage {
           Column() {
             IconListRow({ glyph: $r('app.media.ui_sun'), label: '外观', detail: themeLabel(this.themeMode),
               action: () => this.openSheet('appearance') })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_activity'), label: '系统通知',
+              detail: this.notifyEnabled ? (this.notifyPermission ? '已开启' : '待系统授权') : '已关闭', arrow: false,
+              action: () => this.toggleNotify() })
             this.line()
             IconListRow({ glyph: $r('app.media.nav_feed'), label: '离线通知', action: () => this.openSheet('push') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))

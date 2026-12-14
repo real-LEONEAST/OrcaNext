@@ -1,9 +1,11 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
+import { AgentNotify } from '../app/AgentNotify';
+import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import { HarmonyPush } from '../app/HarmonyPush';
 import { cachedBotHome, readOrOpenBotHome } from '../app/BotConversations';
 import { HomeBotRow } from '../app/HomeBots';
-import { AgentActivityRow, AgentNotice, AgentTarget } from '../rpc/AgentActivity';
+import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou } from '../rpc/AgentActivity';
 import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
@@ -254,6 +256,8 @@ struct Index {
   @LocalStorageProp('orcaForeground') @Watch('resumeAgentFeed') foreground: number = 0;
   @LocalStorageLink('pairingUri') @Watch('receivePairing') pairingUri: string = '';
   @LocalStorageLink('orcaPushClick') @Watch('receivePush') pushClick: string = '';
+  @LocalStorageLink('orcaAgentClick') @Watch('receiveAgentClick') agentClick: string = '';
+  @LocalStorageProp('orcaIsForeground') private isForeground: boolean = false;
   @LocalStorageProp('orcaWindow') private metrics: WindowMetrics = {
     width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0, bottomSafeArea: 0, keyboardVisible: false
   };
@@ -363,11 +367,56 @@ struct Index {
           this.agentNotices = snapshot.notices;
           this.agentErrors = snapshot.errors;
           this.agentTruncated = snapshot.truncated;
-        });
+          this.updateBadge(snapshot.rows);
+        }, (notice: AgentNotice) => this.deliverNotice(notice));
         this.agentFeed.start();
       }
       this.receivePairing();
       this.receivePush();
+      this.receiveAgentClick();
+    }
+  }
+
+  private notifier(): AgentNotify | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<AgentNotify>('orcaAgentNotify');
+  }
+
+  private updateBadge(rows: AgentActivityRow[]): void {
+    const count = rows.filter(row => row.unread && agentNeedsYou(row.status)).length;
+    this.notifier()?.setBadge(count);
+  }
+
+  private deliverNotice(notice: AgentNotice): void {
+    if (this.isForeground) {
+      return;
+    }
+    this.notifier()?.post(notice);
+  }
+
+  private receiveAgentClick(): void {
+    if (!this.client || !this.agentClick) {
+      return;
+    }
+    const hint = this.agentClick;
+    this.agentClick = '';
+    const target = decodeAgentNotifyTarget(hint);
+    if (target) {
+      this.openAgentClick(target, ++this.navigationRequest);
+    }
+  }
+
+  private async openAgentClick(target: AgentTarget, request: number): Promise<void> {
+    const deadline = Date.now() + 20000;
+    while (request === this.navigationRequest && Date.now() < deadline) {
+      const host = this.client?.getHostSnapshot(target.hostId);
+      if (host?.state === ConnectionState.Connected) {
+        await this.openAgent(target, undefined, undefined, true);
+        return;
+      }
+      await new Promise<void>(resolve => { setTimeout(resolve, 700); });
+    }
+    if (request === this.navigationRequest) {
+      this.agentProblem = '电脑尚未连接。连接后可从活动列表打开会话。';
     }
   }
 
@@ -551,6 +600,8 @@ struct Index {
       route.target = target;
       route.targetTime = time;
       route.fromNotice = fromNotice;
+      this.notifier()?.cancel(target);
+      this.agentFeed?.dismissTarget(target);
       this.openDetail('session', route, fromNotice);
     } catch {
       if (request === this.navigationRequest) {

@@ -59,10 +59,13 @@ export class AgentFeed {
   private timer = -1;
   private readonly service: OrcaClientService;
   private readonly publish: (snapshot: FeedSnapshot) => void;
+  private readonly onNotice?: (notice: AgentNotice) => void;
 
-  constructor(service: OrcaClientService, publish: (snapshot: FeedSnapshot) => void) {
+  constructor(service: OrcaClientService, publish: (snapshot: FeedSnapshot) => void,
+    onNotice?: (notice: AgentNotice) => void) {
     this.service = service;
     this.publish = publish;
+    this.onNotice = onNotice;
   }
 
   start(): void {
@@ -125,6 +128,12 @@ export class AgentFeed {
 
   dismiss(key: string): void {
     this.notices = this.notices.filter(notice => notice.key !== key);
+    this.update();
+  }
+
+  dismissTarget(target: AgentTarget): void {
+    this.notices = this.notices.filter(notice => notice.hostId !== target.hostId ||
+      notice.worktreeId !== target.worktreeId || notice.paneKey !== target.paneKey);
     this.update();
   }
 
@@ -228,7 +237,7 @@ export class AgentFeed {
           this.catchUp(id, host);
         } else if (event) {
           if (host.caughtUp) {
-            this.acceptNotifications(id, host, [event]);
+            this.acceptNotifications(id, host, [event], true);
           } else {
             host.queued.push(event);
             if (host.queued.length > 256) {
@@ -270,7 +279,8 @@ export class AgentFeed {
     }
   }
 
-  private acceptNotifications(id: string, host: OnlineHost, events: AgentNotificationEvent[]): void {
+  private acceptNotifications(id: string, host: OnlineHost, events: AgentNotificationEvent[],
+    live: boolean = false): void {
     let cursor = this.cursors.get(id) ?? this.service.notificationCursor(id);
     let changed = false;
     for (const event of events.sort((left, right) => (left.notificationSeq ?? 0) - (right.notificationSeq ?? 0))) {
@@ -293,6 +303,9 @@ export class AgentFeed {
         if (notice && !this.openedPushes.includes(notice.key)) {
           this.notices = [notice, ...this.notices.filter(item =>
             item.hostId !== id || !notice.notificationId || item.notificationId !== notice.notificationId)].slice(0, 20);
+          if (live && this.notices[0].key === notice.key) {
+            this.onNotice?.(notice);
+          }
         }
       }
     }

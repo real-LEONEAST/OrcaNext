@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { setImmediate as flush } from 'node:timers/promises';
+import test from 'node:test';
+import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
+import { agentNotifyId, decodeAgentNotifyTarget, encodeAgentNotifyTarget } from '../entry/src/main/ets/app/AgentNotifyHint.ets';
+import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+
+function notification(sequence) {
+  return {
+    type: 'notification', source: 'agent-task-complete', notificationEpoch: 'epoch', notificationSeq: sequence,
+    worktreeId: 'worktree', paneKey: 'pane', title: 'Agent finished'
+  };
+}
+
+test('notification targets round-trip and keep a stable per-session id', () => {
+  const target = { hostId: 'host', worktreeId: 'tree', paneKey: 'pane' };
+  const hint = encodeAgentNotifyTarget(target);
+  assert.deepEqual(decodeAgentNotifyTarget(hint), target);
+  assert.equal(agentNotifyId(target), agentNotifyId({ ...target }));
+  assert.notEqual(agentNotifyId(target), agentNotifyId({ ...target, paneKey: 'other' }));
+  assert.equal(decodeAgentNotifyTarget('[]'), undefined);
+  assert.equal(decodeAgentNotifyTarget('not json'), undefined);
+  assert.equal(decodeAgentNotifyTarget(undefined), undefined);
+});
+
+test('only live notifications reach the system notifier, catch-up stays in the feed', async t => {
+  const hostId = 'host';
+  const snapshot = { profile: { hostId, name: 'Desktop' }, connectionEpoch: 1, state: ConnectionState.Connected };
+  let live;
+  let feedSnapshot;
+  const delivered = [];
+  const rpc = {
+    readAgentActivity() {
+      return Promise.resolve({ snapshotId: 'snapshot', worktrees: [] });
+    },
+    missedNotifications() {
+      return Promise.resolve({ epoch: 'epoch', notifications: [notification(1)] });
+    },
+    subscribeNotifications(listener) {
+      live = listener;
+      return { unsubscribe: () => Promise.resolve() };
+    }
+  };
+  const feed = new AgentFeed({
+    listHostSnapshots: () => [snapshot],
+    rpcFor: () => rpc,
+    observeHosts(listener) {
+      listener();
+      return () => {};
+    },
+    notificationCursor() {
+      return undefined;
+    },
+    saveNotificationCursor() {
+      return Promise.resolve();
+    }
+  }, value => feedSnapshot = value, notice => delivered.push(notice));
+  feed.start();
+  t.after(() => feed.stop());
+  await flush();
+
+  live({ type: 'ready', epoch: 'epoch' });
+  await flush();
+  assert.deepEqual(feedSnapshot.notices.map(notice => notice.title), ['Agent finished']);
+  assert.equal(delivered.length, 0);
+
+  live(notification(2));
+  await flush();
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].hostId, hostId);
+
+  live(notification(2));
+  await flush();
+  assert.equal(delivered.length, 1);
+
+  feed.dismissTarget({ hostId, worktreeId: 'worktree', paneKey: 'pane' });
+  assert.deepEqual(feedSnapshot.notices, []);
+});

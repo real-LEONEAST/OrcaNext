@@ -3,6 +3,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { OrcaClientService } from '../app/OrcaClientService';
+import { AgentNotify } from '../app/AgentNotify';
 import { HarmonyPush } from '../app/HarmonyPush';
 import { HarmonyPushDevice } from '../app/HarmonyPushDevice';
 import { parsePairingUri } from '../protocol/PairingUri';
@@ -14,6 +15,7 @@ import { WindowSafeArea } from '../ui/theme/WindowSafeArea';
 export default class EntryAbility extends UIAbility {
   private client?: OrcaClientService;
   private push?: HarmonyPush;
+  private notify?: AgentNotify;
   private readonly ui = new LocalStorage();
   private disposed = false;
   private openingClient = false;
@@ -25,24 +27,30 @@ export default class EntryAbility extends UIAbility {
     this.ui.setOrCreate('pairingUri', '');
     this.ui.setOrCreate('orcaForeground', 0);
     this.ui.setOrCreate('orcaPushClick', '');
+    this.ui.setOrCreate('orcaAgentClick', '');
+    this.ui.setOrCreate('orcaIsForeground', false);
     this.receivePairing(want);
     this.receivePush(want);
+    this.receiveAgent(want);
   }
 
   onNewWant(want: Want): void {
     this.receivePairing(want);
     this.receivePush(want);
+    this.receiveAgent(want);
   }
 
   onForeground(): void {
     this.client?.onForeground();
     this.push?.refresh();
+    this.ui.setOrCreate('orcaIsForeground', true);
     this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
     this.safeArea?.refresh();
     this.theme?.syncBars();
   }
 
   onBackground(): void {
+    this.ui.setOrCreate('orcaIsForeground', false);
     this.client?.chatTails.flush().catch(() => {});
   }
 
@@ -106,6 +114,14 @@ export default class EntryAbility extends UIAbility {
         this.ui.setOrCreate('orcaHarmonyPush', push);
         client.onPushHostRemoval(hostId => push.beforeRemoveHost(hostId));
         push.start(HarmonyPushSettings.open(this.context));
+        AgentNotify.open(this.context).then((notify: AgentNotify) => {
+          if (!this.disposed) {
+            this.notify = notify;
+            this.ui.setOrCreate('orcaAgentNotify', notify);
+          }
+        }).catch(() => {
+          hilog.warn(0x0000, 'OrcaNext', 'Unable to open the system notification settings');
+        });
         this.ui.setOrCreate('orcaClient', client);
         this.ui.setOrCreate('clientFailed', false);
         this.ui.setOrCreate('clientReady', true);
@@ -128,6 +144,13 @@ export default class EntryAbility extends UIAbility {
   private receivePush(want: Want): void {
     const hint = pushHint(want.parameters?.['orcanextPush']);
     if (hint) this.ui.set('orcaPushClick', hint);
+  }
+
+  private receiveAgent(want: Want): void {
+    const hint = want.parameters?.['orcanextAgent'];
+    if (typeof hint === 'string' && hint) {
+      this.ui.set('orcaAgentClick', hint);
+    }
   }
 
   private receivePairing(want: Want): void {

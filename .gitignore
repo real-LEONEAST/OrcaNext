@@ -1,5 +1,6 @@
 # HarmonyOS NEXT / DevEco Studio build artifacts & IDE state
 /.build/
+/.cache/
 /.hvigor-user/
 /.native/
 /.verify/
