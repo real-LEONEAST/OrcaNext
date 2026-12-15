@@ -9,16 +9,26 @@ import { BrowserCast, BrowserCredentials, BrowserNavigation } from '../rpc/Brows
 import { RpcError } from '../rpc/RpcConnection';
 import { Notice, actionFocus } from './Chrome';
 import { BrowserGeometry, BrowserPoint, browserGeometry, browserPoint, browserWheelDelta } from './models/BrowserViewport';
+import { localized } from './models/Localized';
 import { friendlyError, sendError } from './models/Presentation';
 
 const FIRST_FRAME_TIMEOUT = 12000;
 const TOUCH_DISTANCE = 7;
 const WHEEL_INTERVAL = 45;
-const PERMISSION_LABELS = new Map<string, string>([
-  ['camera', '摄像头'], ['microphone', '麦克风'], ['location', '位置'], ['notifications', '通知'],
-  ['clipboard', '剪贴板'], ['midi', '音乐设备'], ['window-management', '窗口管理'],
-  ['idle-detection', '空闲状态'], ['local-network', '本地网络']
-]);
+function permissionLabel(name: string): string {
+  switch (name) {
+    case 'camera': return localized($r('app.string.web_perm_camera'));
+    case 'microphone': return localized($r('app.string.web_perm_microphone'));
+    case 'location': return localized($r('app.string.web_perm_location'));
+    case 'notifications': return localized($r('app.string.web_perm_notifications'));
+    case 'clipboard': return localized($r('app.string.web_perm_clipboard'));
+    case 'midi': return localized($r('app.string.web_perm_midi'));
+    case 'window-management': return localized($r('app.string.web_perm_window'));
+    case 'idle-detection': return localized($r('app.string.web_perm_idle'));
+    case 'local-network': return localized($r('app.string.web_perm_local_network'));
+    default: return name;
+  }
+}
 
 interface PaintedGeometry {
   metadata: BrowserFrameMetadata;
@@ -46,13 +56,13 @@ function displayAddress(value?: string): string {
 function streamError(error: Error): string {
   if (error instanceof RpcError) {
     if (['method_not_found', 'unknown_method', 'browser_unavailable', 'forbidden'].includes(error.code)) {
-      return '这台电脑不支持远程浏览器画面，或未向当前配对设备开放。';
+      return localized($r('app.string.web_unsupported'));
     }
     if (error.code === 'browser_ended') {
-      return '电脑已结束画面共享。';
+      return localized($r('app.string.web_share_ended'));
     }
   }
-  return friendlyError(error, '无法读取电脑的网页画面。');
+  return friendlyError(error, localized($r('app.string.web_read_failed')));
 }
 
 @Component
@@ -156,7 +166,7 @@ export struct BrowserPane {
       }
     } catch (_) {
       if (this.appeared) {
-        this.fault = '无法确认手机窗口是否在前台。';
+        this.fault = localized($r('app.string.web_foreground_unknown'));
       }
     }
   }
@@ -297,7 +307,7 @@ export struct BrowserPane {
       this.frameTimer = setTimeout(() => {
         if (generation === this.generation) {
           this.release();
-          this.fault = '电脑已连接，等待网页画面超时。';
+          this.fault = localized($r('app.string.web_frame_timeout'));
         }
       }, FIRST_FRAME_TIMEOUT);
     } else if (event.type === 'dialog' || event.type === 'dialogClosed') {
@@ -326,7 +336,7 @@ export struct BrowserPane {
 
   private permissions(): string {
     const permissions = this.prompt?.request?.details.permissions;
-    return Array.isArray(permissions) ? permissions.map(item => PERMISSION_LABELS.get(item) ?? item).join('、') : '';
+    return Array.isArray(permissions) ? permissions.map(item => permissionLabel(item)).join('、') : '';
   }
 
   private async decodeFrame(): Promise<void> {
@@ -396,7 +406,7 @@ export struct BrowserPane {
     } catch (error) {
       if (cast === this.cast) {
         this.actionError = error instanceof RpcError && error.code === 'browser_address' ? error.message :
-          sendError(error as Error, '电脑未能完成网页操作。');
+          sendError(error as Error, localized($r('app.string.web_action_failed')));
       }
     } finally {
       if (cast === this.cast) {
@@ -545,7 +555,7 @@ export struct BrowserPane {
     } catch (error) {
       if (cast === this.cast) {
         this.clearPointer();
-        this.actionError = sendError(error as Error, '电脑未能滚动网页。');
+        this.actionError = sendError(error as Error, localized($r('app.string.web_scroll_failed')));
       }
     } finally {
       if (cast === this.cast) {
@@ -566,28 +576,29 @@ export struct BrowserPane {
   @Builder
   controls() {
     Row({ space: 6 }) {
-      TextInput({ text: this.address, placeholder: '输入网页地址' }).layoutWeight(1).height(44)
-        .type(InputType.URL).maxLength(8192).enterKeyType(EnterKeyType.Go).accessibilityText('网页地址')
+      TextInput({ text: this.address, placeholder: localized($r('app.string.web_address_placeholder')) }).layoutWeight(1).height(44)
+        .type(InputType.URL).maxLength(8192).enterKeyType(EnterKeyType.Go).accessibilityText(localized($r('app.string.web_address_a11y')))
         .enabled(this.canNavigate()).onSubmit(() => this.go()).onChange(value => {
           this.address = value;
           this.addressEdited = true;
         })
-      this.tool('前往', '打开网页地址', this.canNavigate(), () => this.go())
+      this.tool(localized($r('app.string.web_go')), localized($r('app.string.web_go_a11y')), this.canNavigate(), () => this.go())
     }.width('100%')
     Row({ space: 5 }) {
-      this.tool('←', '网页后退', this.canNavigate() && (!this.historyState || this.tabState?.canGoBack !== false),
+      this.tool('←', localized($r('app.string.web_back')), this.canNavigate() && (!this.historyState || this.tabState?.canGoBack !== false),
         () => this.navigate('back'))
-      this.tool('→', '网页前进', this.canNavigate() && (!this.historyState || this.tabState?.canGoForward !== false),
+      this.tool('→', localized($r('app.string.web_forward')), this.canNavigate() && (!this.historyState || this.tabState?.canGoForward !== false),
         () => this.navigate('forward'))
-      this.tool(this.canStop && this.tabState?.loading ? '停止' : '刷新', '停止加载或刷新网页', this.canNavigate(),
+      this.tool(this.canStop && this.tabState?.loading ? localized($r('app.string.web_stop')) :
+      localized($r('app.string.web_refresh')), localized($r('app.string.web_stop_refresh_a11y')), this.canNavigate(),
         () => this.navigate(this.canStop && this.tabState?.loading ? 'stop' : 'reload'))
       Blank().layoutWeight(1)
-      this.tool((this.zoom * 100).toString() + '%', '更改画面缩放', !!this.picture, () => {
+      this.tool((this.zoom * 100).toString() + '%', localized($r('app.string.web_zoom_a11y')), !!this.picture, () => {
         this.clearPointer();
         this.zoom = this.zoom === 1 ? 1.5 : this.zoom === 1.5 ? 2 : 1;
       })
-      this.tool('键盘', '网页输入键盘', this.canInteract(), () => { this.keyboard = !this.keyboard; })
-      this.tool('退出', '退出远程画面', true, () => this.stopViewing())
+      this.tool(localized($r('app.string.web_keyboard')), localized($r('app.string.web_keyboard_a11y')), this.canInteract(), () => { this.keyboard = !this.keyboard; })
+      this.tool(localized($r('app.string.web_exit')), localized($r('app.string.web_exit_a11y')), true, () => this.stopViewing())
     }.width('100%')
   }
 
@@ -595,16 +606,16 @@ export struct BrowserPane {
   keyboardControls() {
     Column({ space: 4 }) {
       Row({ space: 6 }) {
-        TextInput({ text: this.entry, placeholder: '输入到电脑网页的焦点' }).layoutWeight(1).height(44)
+        TextInput({ text: this.entry, placeholder: localized($r('app.string.web_entry_placeholder')) }).layoutWeight(1).height(44)
           .maxLength(4096).enterKeyType(EnterKeyType.Send).enabled(this.canInteract())
           .onChange(value => { this.entry = value; }).onSubmit(() => this.insert())
-        this.tool('发送', '发送文字到电脑网页', this.canInteract() && !!this.entry, () => this.insert())
+        this.tool(localized($r('app.string.web_send')), localized($r('app.string.web_send_a11y')), this.canInteract() && !!this.entry, () => this.insert())
       }.width('100%')
       Row({ space: 5 }) {
-        this.tool('Tab', '网页 Tab 键', this.canInteract(), () => this.keypress('Tab'))
-        this.tool('退格', '网页退格键', this.canInteract(), () => this.keypress('Backspace'))
-        this.tool('回车', '网页回车键', this.canInteract(), () => this.keypress('Enter'))
-        this.tool('Esc', '网页 Esc 键', this.canInteract(), () => this.keypress('Escape'))
+        this.tool('Tab', localized($r('app.string.web_tab_key')), this.canInteract(), () => this.keypress('Tab'))
+        this.tool(localized($r('app.string.web_backspace')), localized($r('app.string.web_backspace_a11y')), this.canInteract(), () => this.keypress('Backspace'))
+        this.tool(localized($r('app.string.web_enter')), localized($r('app.string.web_enter_a11y')), this.canInteract(), () => this.keypress('Enter'))
+        this.tool('Esc', localized($r('app.string.web_esc_a11y')), this.canInteract(), () => this.keypress('Escape'))
       }.width('100%')
     }.width('100%')
   }
@@ -613,55 +624,56 @@ export struct BrowserPane {
   promptCard() {
     if (this.dialog) {
       Column({ space: 6 }) {
-        Text('网页对话框').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Text($r('app.string.web_dialog')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
         if (this.dialog.origin) {
           Text(this.dialog.origin).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(2)
         }
         Text(this.dialog.message ?? '').fontSize(14).fontColor($r('app.color.orca_ink')).maxLines(4)
         if (this.dialog.dialogType === 'prompt') {
-          TextInput({ text: this.promptText, placeholder: '网页要求输入内容' }).width('100%').height(44)
+          TextInput({ text: this.promptText, placeholder: localized($r('app.string.web_dialog_placeholder')) }).width('100%').height(44)
             .maxLength(4096).enabled(!this.busy).onChange(value => { this.promptText = value; })
         }
         Row({ space: 8 }) {
           if (this.dialog.dialogType !== 'alert') {
-            this.tool('取消', '取消网页对话框', !this.busy, () => this.answerDialog(false))
+            this.tool(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_dialog_a11y')), !this.busy, () => this.answerDialog(false))
           }
-          this.tool('确定', '确认网页对话框', !this.busy, () => this.answerDialog(true))
+          this.tool(localized($r('app.string.web_confirm')), localized($r('app.string.web_confirm_dialog_a11y')), !this.busy, () => this.answerDialog(true))
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(8).backgroundColor($r('app.color.orca_raised'))
     } else if (this.prompt?.request) {
       Column({ space: 6 }) {
-        Text(this.prompt.request.kind === 'site-permission' ? '网页权限' :
-          this.prompt.request.kind === 'http-auth' ? '网页要求登录' : '网页请求打开外部应用')
+        Text(this.prompt.request.kind === 'site-permission' ? localized($r('app.string.web_permission')) :
+          this.prompt.request.kind === 'http-auth' ? localized($r('app.string.web_login_required')) :
+        localized($r('app.string.web_open_external')))
           .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-        Text(this.prompt.request.details.origin ?? '来源未知').fontSize(12)
+        Text(this.prompt.request.details.origin ?? localized($r('app.string.web_origin_unknown'))).fontSize(12)
           .fontColor($r('app.color.orca_muted')).maxLines(2)
         if (this.prompt.request.kind === 'site-permission') {
           Text(this.permissions()).fontSize(14)
             .fontColor($r('app.color.orca_ink')).maxLines(3)
           Row({ space: 8 }) {
-            this.tool('取消', '取消网页权限请求', !this.busy, () => this.answerPrompt(null))
-            this.tool('阻止并记住', '阻止并记住网页权限', !this.busy, () => this.answerPrompt('block'))
-            this.tool('允许并记住', '允许并记住网页权限', !this.busy &&
+            this.tool(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_permission_a11y')), !this.busy, () => this.answerPrompt(null))
+            this.tool(localized($r('app.string.web_block_remember')), localized($r('app.string.web_block_a11y')), !this.busy, () => this.answerPrompt('block'))
+            this.tool(localized($r('app.string.web_allow_remember')), localized($r('app.string.web_allow_a11y')), !this.busy &&
               !!this.prompt?.request?.details.origin && !!this.permissions(),
               () => this.answerPrompt('allow'))
           }.width('100%')
         } else if (this.prompt.request.kind === 'http-auth') {
           if (this.prompt.request.details.retry) {
-            Text('电脑上的网页未接受上次登录。').fontSize(12).fontColor($r('app.color.orca_muted'))
+            Text($r('app.string.web_login_rejected')).fontSize(12).fontColor($r('app.color.orca_muted'))
           }
-          TextInput({ text: this.username, placeholder: '用户名' }).width('100%').height(44)
+          TextInput({ text: this.username, placeholder: localized($r('app.string.web_username')) }).width('100%').height(44)
             .maxLength(512).enabled(!this.busy).onChange(value => { this.username = value; })
-          TextInput({ text: this.password, placeholder: '密码' }).width('100%').height(44).type(InputType.Password)
+          TextInput({ text: this.password, placeholder: localized($r('app.string.web_password')) }).width('100%').height(44).type(InputType.Password)
             .maxLength(4096).enabled(!this.busy).onChange(value => { this.password = value; })
           Row({ space: 8 }) {
-            this.tool('取消', '取消网页登录请求', !this.busy, () => this.answerPrompt(null))
-            this.tool('登录', '提交网页登录', !this.busy && !!this.prompt?.request?.details.origin,
+            this.tool(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_login_a11y')), !this.busy, () => this.answerPrompt(null))
+            this.tool(localized($r('app.string.web_login')), localized($r('app.string.web_login_a11y')), !this.busy && !!this.prompt?.request?.details.origin,
               () => this.answerPrompt('login'))
           }.width('100%')
         } else {
-          Text('请在电脑上处理此请求。').fontSize(13).fontColor($r('app.color.orca_muted'))
-          this.tool('取消请求', '取消外部应用请求', !this.busy, () => this.answerPrompt(null))
+          Text($r('app.string.web_handle_on_computer')).fontSize(13).fontColor($r('app.color.orca_muted'))
+          this.tool(localized($r('app.string.web_cancel_request')), localized($r('app.string.web_cancel_external_a11y')), !this.busy, () => this.answerPrompt(null))
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(8).backgroundColor($r('app.color.orca_raised'))
     }
@@ -672,7 +684,7 @@ export struct BrowserPane {
     if (geometry) {
       Image(picture).width(geometry.width).height(geometry.height).objectFit(ImageFit.Fill)
         .position({ x: geometry.left, y: geometry.top }).hitTestBehavior(HitTestMode.None)
-        .accessibilityText('电脑网页画面')
+        .accessibilityText(localized($r('app.string.web_canvas_a11y')))
     }
   }
 
@@ -681,9 +693,9 @@ export struct BrowserPane {
       if (this.wanted && !this.unavailable && this.online && !this.fault) {
         this.controls()
         if (this.tabState?.certificateFailure) {
-          Notice({ title: '电脑上的网页证书校验失败', detail: this.tabState?.certificateFailure?.displayHost ?? '' })
+          Notice({ title: localized($r('app.string.web_cert_failed')), detail: this.tabState?.certificateFailure?.displayHost ?? '' })
         } else if (this.tabState?.loadError) {
-          Notice({ title: '电脑未能加载网页', detail: '可刷新网页或输入其他地址。' })
+          Notice({ title: localized($r('app.string.web_load_failed')), detail: localized($r('app.string.web_load_failed_detail')) })
         }
         if (this.actionError) {
           Text(this.actionError).width('100%').fontSize(13).fontColor($r('app.color.orca_danger')).maxLines(2)
@@ -693,7 +705,7 @@ export struct BrowserPane {
           if (this.picture && !this.tabState?.certificateFailure) {
             this.frameImage(this.picture, this.geometry())
           } else if (!this.tabState?.certificateFailure) {
-            Text(this.ready ? '正在等待电脑画面…' : '正在连接电脑网页…').fontSize(14).fontColor('#dbe4eb')
+            Text(this.ready ? localized($r('app.string.web_waiting_frame')) : localized($r('app.string.web_connecting'))).fontSize(14).fontColor('#dbe4eb')
               .hitTestBehavior(HitTestMode.None)
           }
         }.width('100%').layoutWeight(1).constraintSize({ minHeight: 0 }).clip(true)
@@ -711,13 +723,14 @@ export struct BrowserPane {
         }
       } else {
         Column({ space: 8 }) {
-          Notice({ title: this.fault || (!this.online ? '连接恢复后可查看电脑网页' :
-            this.unavailable || '在手机上查看电脑网页') })
+          Notice({ title: this.fault || (!this.online ? localized($r('app.string.web_restore_hint')) :
+            this.unavailable || localized($r('app.string.web_view_hint'))) })
           if (this.foreground && this.online && !this.unavailable) {
-            this.tool(this.fault ? '重新连接画面' : '打开远程画面', '打开远程画面', true, () => this.startViewing())
+            this.tool(this.fault ? localized($r('app.string.web_reconnect_frame')) : localized($r('app.string.web_open_frame')),
+      localized($r('app.string.web_open_frame')), true, () => this.startViewing())
           }
           if (this.wanted) {
-            this.tool('退出', '退出远程画面', true, () => this.stopViewing())
+            this.tool(localized($r('app.string.web_exit')), localized($r('app.string.web_exit_a11y')), true, () => this.stopViewing())
           }
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
       }
