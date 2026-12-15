@@ -11,6 +11,10 @@
     {
       "name": "voice_permission_reason",
       "value": "将语音转换成对话草稿"
+    },
+    {
+      "name": "biometric_permission_reason",
+      "value": "用于解锁应用锁，验证仅在本机完成"
     }
   ]
 }

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { inspectPairingOffer, pairingAddress, parsePairingOffer } from '../entry/src/main/ets/protocol/PairingOffer.ets';
 import {
-  ConnectionDiagnostics, DiagnosticChannel, DiagnosticCode, DiagnosticPreference, DiagnosticStage, DiagnosticStatus
+  ConnectionDiagnostics, DiagnosticChannel, DiagnosticCode, DiagnosticPreference, DiagnosticStage, DiagnosticStatus,
+  setDiagnosticsRecording
 } from '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
 import {
   canSendDraft, disclosureDirection, DISCLOSURE_GAP, isDetailSelected, transcriptGap
@@ -25,6 +26,7 @@ function contrast(foreground, background) {
 }
 
 test('per-computer diagnostic history caps at thirty and preserves chronological order across pairing', () => {
+  setDiagnosticsRecording(true);
   const log = new ConnectionDiagnostics();
   const pairing = new ConnectionDiagnostics();
   const now = 1760000000000;
@@ -44,6 +46,7 @@ test('per-computer diagnostic history caps at thirty and preserves chronological
 });
 
 test('diagnostic collection and export reject credentials, addresses, paths and conversation text', () => {
+  setDiagnosticsRecording(true);
   const log = new ConnectionDiagnostics();
   const now = Date.parse('2026-12-04T00:00:00.000Z');
   const markers = [

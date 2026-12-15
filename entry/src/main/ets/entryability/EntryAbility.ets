@@ -10,6 +10,9 @@ import { HarmonyPushDevice } from '../app/HarmonyPushDevice';
 import { parsePairingUri } from '../protocol/PairingUri';
 import { pushHint } from '../rpc/HarmonyPushRpc';
 import { HarmonyPushSettings } from '../storage/HarmonyPushSettings';
+import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
+import { AppLock } from '../security/AppLock';
+import { SecurityPreferences } from '../security/SecurityPreferences';
 import { ThemeStore } from '../ui/theme/ThemeStore';
 import { WindowSafeArea } from '../ui/theme/WindowSafeArea';
 
@@ -25,6 +28,7 @@ export default class EntryAbility extends UIAbility {
   private theme?: ThemeStore;
   private safeArea?: WindowSafeArea;
   private stopHosts?: () => void;
+  private appLock?: AppLock;
 
   onCreate(want: Want): void {
     this.ui.setOrCreate('pairingUri', '');
@@ -32,9 +36,30 @@ export default class EntryAbility extends UIAbility {
     this.ui.setOrCreate('orcaPushClick', '');
     this.ui.setOrCreate('orcaAgentClick', '');
     this.ui.setOrCreate('orcaIsForeground', false);
+    this.ui.setOrCreate('orcaSecurityReady', false);
+    this.ui.setOrCreate('orcaLocked', false);
+    this.openSecurity();
     this.receivePairing(want);
     this.receivePush(want);
     this.receiveAgent(want);
+  }
+
+  private openSecurity(): void {
+    SecurityPreferences.open(this.context).then((prefs: SecurityPreferences) => {
+      const lock = AppLock.open(prefs);
+      this.appLock = lock;
+      setDiagnosticsRecording(prefs.diagnosticsEnabled());
+      this.ui.setOrCreate('orcaSecurity', prefs);
+      this.ui.setOrCreate('orcaAppLock', lock);
+      this.ui.set('orcaSecurityReady', true);
+      this.ui.set('orcaLocked', lock.isLocked());
+      hilog.info(0x0000, 'OrcaNext', 'Security ready: privacy=%{public}s lock=%{public}s',
+        prefs.privacyAccepted() ? 'yes' : 'no', lock.enabled() ? 'on' : 'off');
+    }).catch(() => {
+      // Fail open on local storage errors so a broken preference never traps the user.
+      hilog.warn(0x0000, 'OrcaNext', 'Unable to read security preferences');
+      this.ui.set('orcaSecurityReady', true);
+    });
   }
 
   onNewWant(want: Want): void {
@@ -59,6 +84,8 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     this.ui.setOrCreate('orcaIsForeground', false);
+    this.appLock?.background();
+    this.ui.set('orcaLocked', this.appLock?.isLocked() ?? false);
     this.client?.chatTails.flush().catch(() => {});
   }
 

@@ -112,6 +112,7 @@
 - 验证：协议与实况窗测试 178 项通过（新增 5 项）；`devecocli build` 成功。当前调试签名无实况窗权益，真机预期显示「未获实况窗权益」并走通知降级。
 - 未完成：AGC 权益、正式权限与 Profile 重签需项目方账号操作（见 [签名、安装与实况窗权益](signing.md)），权益通过后再补真机展示验收。
 - 申请底稿、文案、设计图与验收清单见 [实况窗权益申请材料](liveview-entitlement-application.md)。
+- 决策（2026-12-15）：**不等 AGC 权益**。代码与降级路径已就绪，权益申请并行推进；后续以第 3 批优先，权益通过后只补一次真机展示验收。
 
 ### 第 3 批：安全与合规
 
@@ -123,6 +124,18 @@
 - `entry/src/main/module.json5`：按需新增生物识别权限并在运行时请求；`resources/base/element/string.json` 补充权限用途文案。
 - **验收**：冷启动锁定、回前台重锁、关闭开关后不锁定；首次安装必现隐私页，二次启动不再出现；日志关闭时无敏感落盘。
 - **风险与回退**：应用锁可能影响通知点击后的直达体验，需在解锁后再恢复目标路由；开关关闭即回到当前行为。
+
+**落地记录（2026-12-15）**：
+
+- 新增 `security/SecurityPreferences.ets`：隐私同意版本、应用锁、诊断日志三个本地开关统一存放，默认全部关闭。
+- 新增 `security/AppLock.ets`：`userAuth` 人脸/指纹/锁屏口令（ATL2）验证；开启前先验证一次，退后台即锁定，验证通过才解锁；关闭开关立即生效。
+- 新增 `ui/PrivacyConsentPage.ets`：首次启动展示隐私政策与用户协议，同意后写入本地版本号，拒绝则退出应用。
+- 新增 `ui/AppLockPage.ets`：全屏锁屏遮罩，进入即拉起系统认证，失败可重试。
+- `EntryAbility.ets` 启动时读取安全偏好并写入共享存储，退后台时置锁；`Index.ets` 在内容层之上显示隐私页与锁屏页。
+- `ConnectionDiagnostics.ets` 增加全局 opt-in 记录开关，关闭时不收集任何事件；导出仍只含固定阶段与耗时。
+- `SettingsPage.ets` 增加「应用锁」「诊断日志」开关与「隐私政策」入口。
+- `module.json5` 新增 `ohos.permission.ACCESS_BIOMETRIC` 及用途文案；`string.json` 增加 `biometric_permission_reason`。
+- 验证：`npm --prefix tests test` 183 项通过（新增 5 项安全测试）；`devecocli build` 成功。真机界面验收因设备锁屏、按用户要求跳过，待下次亮屏补验。
 
 ### 第 4 批：国际化与演示模式
 

@@ -6,8 +6,9 @@ import nacl from 'tweetnacl';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { ClientHandshake } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
-import { DiagnosticChannel, DiagnosticCode, DiagnosticPreference, DiagnosticStage, DiagnosticStatus } from
-  '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
+import {
+  DiagnosticChannel, DiagnosticCode, DiagnosticPreference, DiagnosticStage, DiagnosticStatus, setDiagnosticsRecording
+} from '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { pairingAttemptId } from '../entry/src/main/ets/session/PairingRecovery.ets';
 import { AssetCredentialStore, PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
@@ -333,6 +334,7 @@ test('LAN failure pairs through Relay with forwarded v2 hello, installs durably,
 });
 
 test('live connection diagnostics capture LAN fallback through Relay and survive a manual reconnect', async t => {
+  setDiagnosticsRecording(true);
   const mock = await fixture(t, { endpoint: 'ws://192.0.2.18:6768/fixture?key=synthetic' });
   const client = mock.client();
   const host = await client.pair(mock.pairingCode, 'Q:\\fixture\\private.txt');

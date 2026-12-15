@@ -9,11 +9,18 @@ import { ThemeMode, themeLabel } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ConnectionState } from '../session/HostSession';
+import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
+import { AppLock } from '../security/AppLock';
+import { SecurityPreferences } from '../security/SecurityPreferences';
 import { IconListRow } from './IconControls';
 import { HarmonyPushSheet } from './HarmonyPushSheet';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
-type SettingsSheet = 'usage' | 'appearance' | 'computers' | 'about' | 'push';
+type SettingsSheet = 'usage' | 'appearance' | 'computers' | 'about' | 'push' | 'privacy';
+const PRIVACY_TEXT = 'OrcaNext 仅连接你主动配对的电脑。配对凭据保存在本机安全存储中；对话与工作区内容只在你与电脑之间传输；' +
+  '系统通知只含通用提醒；连接诊断默认关闭且只记录脱敏的连接阶段与耗时；应用锁使用系统人脸、指纹或锁屏口令验证。' +
+  '应用不接入广告或第三方统计 SDK，也不会向第三方出售或共享你的数据。\n\n' +
+  '你可以随时在此关闭系统通知、实况窗、应用锁与连接诊断，或解除电脑配对以删除本地凭据。';
 
 @Component
 export struct SettingsPage {
@@ -30,6 +37,8 @@ export struct SettingsPage {
   @State private sheetKind: SettingsSheet = 'appearance';
   @State private notifyEnabled: boolean = true;
   @State private notifyPermission: boolean = false;
+  @State private appLockEnabled: boolean = false;
+  @State private diagnosticsEnabled: boolean = false;
   private openDiagnosticAfterClose: string = '';
   private stopObserving?: () => void;
 
@@ -37,6 +46,8 @@ export struct SettingsPage {
     this.stopObserving = this.service!.observeHosts(() => this.hosts = this.service!.listHostSnapshots());
     this.notifyEnabled = this.notifier()?.enabled() ?? true;
     this.notifier()?.permissionGranted().then(granted => this.notifyPermission = granted).catch(() => {});
+    this.appLockEnabled = this.security()?.appLockEnabled() ?? false;
+    this.diagnosticsEnabled = this.security()?.diagnosticsEnabled() ?? false;
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
       .then(info => this.version = info.versionName).catch(() => this.version = '无法读取');
   }
@@ -62,6 +73,47 @@ export struct SettingsPage {
   private liveViewStatus(): string {
     return this.getUIContext().getSharedLocalStorage()?.get<AgentLiveView>('orcaAgentLiveView')?.statusLabel() ??
       '不可用';
+  }
+
+  private security(): SecurityPreferences | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<SecurityPreferences>('orcaSecurity');
+  }
+
+  private appLock(): AppLock | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<AppLock>('orcaAppLock');
+  }
+
+  private async toggleAppLock(): Promise<void> {
+    const lock = this.appLock();
+    const prefs = this.security();
+    if (!lock || !prefs) {
+      this.getUIContext().getPromptAction().showToast({ message: '安全设置尚未就绪' });
+      return;
+    }
+    const next = !this.appLockEnabled;
+    const changed = await lock.setEnabled(next);
+    this.appLockEnabled = prefs.appLockEnabled();
+    if (next && !changed) {
+      this.getUIContext().getPromptAction().showToast({ message: '未通过身份验证，应用锁未开启' });
+    }
+  }
+
+  private async toggleDiagnostics(): Promise<void> {
+    const prefs = this.security();
+    if (!prefs) {
+      return;
+    }
+    const next = !this.diagnosticsEnabled;
+    try {
+      await prefs.setDiagnostics(next);
+      this.diagnosticsEnabled = next;
+      setDiagnosticsRecording(next);
+      if (next) {
+        this.getUIContext().getPromptAction().showToast({ message: '仅记录脱敏的连接阶段与耗时' });
+      }
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: '无法保存诊断日志设置' });
+    }
   }
 
   private async toggleNotify(): Promise<void> {
@@ -141,8 +193,17 @@ export struct SettingsPage {
       case 'computers': return '电脑连接偏好';
       case 'about': return '关于 OrcaNext';
       case 'push': return '离线通知';
+      case 'privacy': return '隐私政策';
       default: return '外观';
     }
+  }
+
+  @Builder
+  privacy() {
+    Scroll() {
+      Text(PRIVACY_TEXT).fontSize(14).lineHeight(22).fontColor($r('app.color.orca_ink'))
+        .width('100%').padding(16)
+    }.width('100%').align(Alignment.Top)
   }
 
   @Builder
@@ -155,6 +216,8 @@ export struct SettingsPage {
       this.about()
     } else if (this.sheetKind === 'push') {
       HarmonyPushSheet({ push: this.push() })
+    } else if (this.sheetKind === 'privacy') {
+      this.privacy()
     } else {
       this.appearance()
     }
@@ -177,7 +240,16 @@ export struct SettingsPage {
             IconListRow({ glyph: $r('app.media.ui_activity'), label: '实况窗', detail: this.liveViewStatus(),
               arrow: false })
             this.line()
+            IconListRow({ glyph: $r('app.media.ui_settings'), label: '应用锁',
+              detail: this.appLockEnabled ? '已开启' : '已关闭', arrow: false, action: () => this.toggleAppLock() })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_activity'), label: '诊断日志',
+              detail: this.diagnosticsEnabled ? '已开启' : '已关闭', arrow: false,
+              action: () => this.toggleDiagnostics() })
+            this.line()
             IconListRow({ glyph: $r('app.media.nav_feed'), label: '离线通知', action: () => this.openSheet('push') })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_info'), label: '隐私政策', action: () => this.openSheet('privacy') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
           this.groupTitle('电脑')
@@ -206,8 +278,10 @@ export struct SettingsPage {
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
     .bindSheet($$this.sheetOpen, this.settingsSheet(), { title: { title: this.sheetTitle() },
-      height: this.sheetKind === 'usage' || this.sheetKind === 'push' ? SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : 235,
-      showClose: true, preferType: SheetType.BOTTOM, backgroundColor: this.sheetKind === 'usage' || this.sheetKind === 'push' ?
+      height: this.sheetKind === 'usage' || this.sheetKind === 'push' || this.sheetKind === 'privacy' ?
+        SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : 235,
+      showClose: true, preferType: SheetType.BOTTOM,
+      backgroundColor: this.sheetKind === 'usage' || this.sheetKind === 'push' || this.sheetKind === 'privacy' ?
         $r('app.color.orca_grouped') : $r('app.color.orca_panel'), onDisappear: () => {
         if (this.openDiagnosticAfterClose) {
           const id = this.openDiagnosticAfterClose;

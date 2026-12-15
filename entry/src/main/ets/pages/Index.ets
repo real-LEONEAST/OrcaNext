@@ -1,3 +1,4 @@
+import { common } from '@kit.AbilityKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
 import { AgentLiveView } from '../app/AgentLiveView';
@@ -9,9 +10,12 @@ import { HomeBotRow } from '../app/HomeBots';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
 import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
+import { AppLock } from '../security/AppLock';
+import { SecurityPreferences } from '../security/SecurityPreferences';
 import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
 import { AccountUsagePage } from '../ui/AccountUsageSheet';
+import { AppLockPage } from '../ui/AppLockPage';
 import { BotConversationsPage } from '../ui/BotConversationsPage';
 import { BotItemsPage } from '../ui/BotItemsPage';
 import { BotGroupsPage } from '../ui/BotGroupsPage';
@@ -30,6 +34,7 @@ import {
 } from '../ui/models/DetailState';
 import { connectionLabel, friendlyError } from '../ui/models/Presentation';
 import { PairingSheet } from '../ui/PairingSheet';
+import { PrivacyConsentPage } from '../ui/PrivacyConsentPage';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
 import { SettingsPage } from '../ui/SettingsPage';
 import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
@@ -259,6 +264,10 @@ struct Index {
   @LocalStorageLink('orcaPushClick') @Watch('receivePush') pushClick: string = '';
   @LocalStorageLink('orcaAgentClick') @Watch('receiveAgentClick') agentClick: string = '';
   @LocalStorageProp('orcaIsForeground') private isForeground: boolean = false;
+  @LocalStorageProp('orcaSecurityReady') @Watch('securityLoaded') private securityReady: boolean = false;
+  @LocalStorageLink('orcaLocked') private locked: boolean = false;
+  @State private privacyChecked: boolean = false;
+  @State private privacyAgreed: boolean = false;
   @LocalStorageProp('orcaWindow') private metrics: WindowMetrics = {
     width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0, bottomSafeArea: 0, keyboardVisible: false
   };
@@ -292,13 +301,60 @@ struct Index {
   private client?: OrcaClientService;
   private stopObserving?: () => void;
   private agentFeed?: AgentFeed;
+  private security?: SecurityPreferences;
+  private appLock?: AppLock;
   private navigationRequest = 0;
   private openingBotKey = '';
   private openingBotRequest = 0;
   private dragStartWidth: number = 0;
 
   aboutToAppear(): void {
+    this.readSecurity();
     this.clientAvailable();
+  }
+
+  private securityLoaded(): void {
+    this.readSecurity();
+  }
+
+  private readSecurity(): void {
+    if (!this.securityReady) {
+      return;
+    }
+    const storage = this.getUIContext().getSharedLocalStorage();
+    const prefs = storage?.get<SecurityPreferences>('orcaSecurity');
+    if (!prefs) {
+      // Storage failure already falls back to the normal app; never trap the user behind a gate.
+      this.privacyChecked = true;
+      this.privacyAgreed = true;
+      return;
+    }
+    this.security = prefs;
+    this.appLock = storage?.get<AppLock>('orcaAppLock');
+    this.privacyAgreed = prefs.privacyAccepted();
+    this.privacyChecked = true;
+    this.locked = this.appLock?.isLocked() ?? false;
+  }
+
+  private acceptPrivacy(): void {
+    if (!this.security) {
+      this.privacyAgreed = true;
+      return;
+    }
+    this.security.acceptPrivacy().then(() => {
+      this.privacyAgreed = true;
+    }).catch(() => {
+      this.getUIContext().getPromptAction().showToast({ message: '无法保存隐私设置，请重试' });
+    });
+  }
+
+  private declinePrivacy(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    context.terminateSelf().catch(() => {});
+  }
+
+  private unlockCompleted(): void {
+    this.locked = false;
   }
 
   aboutToDisappear(): void {
@@ -1042,6 +1098,12 @@ struct Index {
           this.agentFeedback()
         }.constraintSize({ maxWidth: 460 })
           .margin({ top: this.metrics.top + (this.metrics.desktopTitle?.height ?? 0) + 6, left: 12, right: 12 })
+      }
+      if (this.privacyChecked && !this.privacyAgreed) {
+        PrivacyConsentPage({ onAgree: () => this.acceptPrivacy(), onDecline: () => this.declinePrivacy() })
+      }
+      if (this.locked && this.appLock) {
+        AppLockPage({ appLock: this.appLock, onUnlocked: () => this.unlockCompleted() })
       }
     }
     .width('100%').height('100%')

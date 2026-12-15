@@ -1,5 +1,16 @@
 export const DIAGNOSTIC_LIMIT = 30;
 
+// Diagnostics are opt-in: nothing is collected until the user enables the switch.
+let recording = false;
+
+export function setDiagnosticsRecording(enabled: boolean): void {
+  recording = enabled;
+}
+
+export function diagnosticsRecording(): boolean {
+  return recording;
+}
+
 export enum DiagnosticChannel {
   Lan = '局域网直连',
   Relay = '官方中转'
@@ -88,6 +99,9 @@ export class ConnectionDiagnostics {
 
   record(channel: DiagnosticChannel, stage: DiagnosticStage, code: DiagnosticCode, startedAt: number,
     time: number = Date.now()): void {
+    if (!recording) {
+      return;
+    }
     if (!CHANNELS.includes(channel) || !STAGES.includes(stage) || !CODES.includes(code) ||
       !Number.isSafeInteger(time) || time < 0 || time > 8640000000000000) {
       return;
