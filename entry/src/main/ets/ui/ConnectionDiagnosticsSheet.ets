@@ -2,7 +2,7 @@ import { actionFocus } from './Chrome';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import {
-  DiagnosticChannel, DiagnosticEvent, DiagnosticPreference, DiagnosticStatus, diagnosticChannel
+  DiagnosticChannel, DiagnosticEvent, DiagnosticPreference, DiagnosticStage, DiagnosticStatus, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { ConnectionState } from '../session/HostSession';
 import { localized, localizedArgs } from './models/Localized';
@@ -54,6 +54,32 @@ export struct ConnectionDiagnosticsSheet {
     }
   }
 
+  private channelText(channel?: DiagnosticChannel): string {
+    switch (channel) {
+      case DiagnosticChannel.Lan: return localized($r('app.string.diag_channel_lan'));
+      case DiagnosticChannel.Relay: return localized($r('app.string.diag_channel_relay'));
+      default: return localized($r('app.string.aux_none'));
+    }
+  }
+
+  private stageText(stage: DiagnosticStage): string {
+    switch (stage) {
+      case DiagnosticStage.Dial: return localized($r('app.string.diag_stage_dial'));
+      case DiagnosticStage.Route: return localized($r('app.string.diag_stage_route'));
+      case DiagnosticStage.Handshake: return localized($r('app.string.diag_stage_handshake'));
+      case DiagnosticStage.Ready: return localized($r('app.string.diag_stage_ready'));
+      case DiagnosticStage.Reconnect: return localized($r('app.string.diag_stage_reconnect'));
+      default: return localized($r('app.string.diag_stage_error'));
+    }
+  }
+
+  private preferenceText(preference: DiagnosticPreference): string {
+    switch (preference) {
+      case DiagnosticPreference.Lan: return localized($r('app.string.diag_pref_lan'));
+      case DiagnosticPreference.Relay: return localized($r('app.string.diag_pref_relay'));
+      default: return localized($r('app.string.diag_pref_auto'));
+    }
+  }
   private async copy(): Promise<void> {
     try {
       const report = this.service!.diagnosticsFor(this.hostId).report(this.status(), this.preference(), this.channel());
@@ -84,8 +110,8 @@ export struct ConnectionDiagnosticsSheet {
           Text(localizedArgs($r('app.string.aux_status_label'), connectionLabel(this.host.state,
             this.host.state === ConnectionState.Connected ? undefined : this.host.connectionTransport)))
             .fontSize(15).fontColor($r('app.color.orca_ink'))
-          Text(localizedArgs($r('app.string.aux_channel_label'), this.channel() ?? localized($r('app.string.aux_none')))).fontSize(14).fontColor($r('app.color.orca_muted'))
-          Text(localizedArgs($r('app.string.aux_preference_label'), this.preference())).fontSize(14).fontColor($r('app.color.orca_muted'))
+          Text(localizedArgs($r('app.string.aux_channel_label'), this.channelText(this.channel()))).fontSize(14).fontColor($r('app.color.orca_muted'))
+          Text(localizedArgs($r('app.string.aux_preference_label'), this.preferenceText(this.preference()))).fontSize(14).fontColor($r('app.color.orca_muted'))
           Button(localized($r('app.string.aux_copy_diagnostics'))).width('100%').constraintSize({ minHeight: 48 })
             .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
             .onClick(() => this.copy())
@@ -106,7 +132,7 @@ export struct ConnectionDiagnosticsSheet {
           }
           ForEach(this.events, (event: DiagnosticEvent) => {
             Column({ space: 4 }) {
-              Text(event.channel + ' · ' + event.stage + ' · ' + event.code)
+              Text(this.channelText(event.channel) + ' · ' + this.stageText(event.stage) + ' · ' + event.code)
                 .fontSize(14).fontColor($r('app.color.orca_ink'))
               Text(localizedArgs($r('app.string.aux_event_ms'), new Date(event.time).toLocaleString(), event.elapsedMs))
                 .fontSize(13).fontColor($r('app.color.orca_muted'))

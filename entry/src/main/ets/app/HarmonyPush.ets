@@ -1,4 +1,5 @@
 import type { HostSnapshot, OrcaClientService } from './OrcaClientService';
+import { t } from '../ui/models/Localizer';
 import { ConnectionState } from '../session/HostSession';
 import {
   HarmonyPushRpc, PushCapability, PushReply, PushTarget, pushHint, pushTarget, supportsHarmonyPush
@@ -165,26 +166,26 @@ export class HarmonyPush {
     const link = this.links.get(hostId);
     const rpc = link?.rpc;
     if (!link || !rpc || link.job || !link.registered || this.preference(link) !== 'enabled') {
-      return '请先完成通知登记。';
+      return t('push_register_first', '请先完成通知登记。');
     }
-    let message = '测试请求失败，请检查电脑连接。';
+    let message: string = t('push_test_failed', '测试请求失败，请检查电脑连接。');
     await this.run(link, async () => {
       const reply = await rpc.test();
       if (!this.current(link)) return;
       if (reply.reason === 'rate-limited') {
-        message = '测试间隔至少 30 秒。';
+        message = t('push_test_interval', '测试间隔至少 30 秒。');
         return;
       }
       if (reply.reason === 'unregistered') link.registered = false;
       this.applyReply(link, reply);
       if (reply.ok && reply.outcome === 'accepted') {
-        message = '华为已受理测试，送达请查看系统通知。';
+        message = t('push_test_accepted', '华为已受理测试，送达请查看系统通知。');
       } else if (reply.outcome === 'rejected') {
-        message = '华为拒绝了测试请求。';
+        message = t('push_test_rejected', '华为拒绝了测试请求。');
       } else if (reply.outcome === 'unreachable') {
-        message = '电脑暂时无法连接华为推送服务。';
+        message = t('push_unreachable', '电脑暂时无法连接华为推送服务。');
       } else if (reply.reason === 'unregistered') {
-        message = '电脑上的通知登记已失效，请重试登记。';
+        message = t('push_registration_expired', '电脑上的通知登记已失效，请重试登记。');
       }
     });
     return message;
@@ -330,21 +331,21 @@ export class HarmonyPush {
 
 export function pushPhaseLabel(phase: PushPhase): string {
   switch (phase) {
-    case 'checking': return '正在检查';
-    case 'offline': return '等待电脑连接';
-    case 'unsupported': return '电脑未安装兼容适配';
-    case 'disabled': return '电脑未启用适配';
-    case 'misconfigured': return '电脑的华为配置不可用';
-    case 'permission': return '需要系统通知权限';
-    case 'device-config': return '当前应用签名或 Push Kit 权益未配置';
-    case 'device-unsupported': return '当前设备不支持 Push Kit';
-    case 'device-failed': return '无法获取系统推送 Token';
-    case 'host-failed': return '电脑未确认请求';
-    case 'registered': return '已登记 · 等待发送验证';
-    case 'accepted': return '最近的请求已由华为受理';
-    case 'rejected': return '华为拒绝最近的发送请求';
-    case 'unreachable': return '电脑无法连接华为推送服务';
-    case 'removing': return '等待电脑确认关闭';
-    default: return '未开启';
+    case 'checking': return t('push_checking', '正在检查');
+    case 'offline': return t('push_offline', '等待电脑连接');
+    case 'unsupported': return t('push_unsupported', '电脑未安装兼容适配');
+    case 'disabled': return t('push_disabled', '电脑未启用适配');
+    case 'misconfigured': return t('push_misconfigured', '电脑的华为配置不可用');
+    case 'permission': return t('push_permission', '需要系统通知权限');
+    case 'device-config': return t('push_device_config', '当前应用签名或 Push Kit 权益未配置');
+    case 'device-unsupported': return t('push_device_unsupported', '当前设备不支持 Push Kit');
+    case 'device-failed': return t('push_device_failed', '无法获取系统推送 Token');
+    case 'host-failed': return t('push_host_failed', '电脑未确认请求');
+    case 'registered': return t('push_registered', '已登记 · 等待发送验证');
+    case 'accepted': return t('push_accepted', '最近的请求已由华为受理');
+    case 'rejected': return t('push_rejected', '华为拒绝最近的发送请求');
+    case 'unreachable': return t('push_unreachable', '电脑无法连接华为推送服务');
+    case 'removing': return t('push_removing', '等待电脑确认关闭');
+    default: return t('push_off', '未开启');
   }
 }

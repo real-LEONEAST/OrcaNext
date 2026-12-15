@@ -1,6 +1,7 @@
 import { ConnectionState } from '../session/HostSession';
 import { TransportType } from '../transport/Transport';
 import { ActionIcon, connectionColor, actionFocus } from './Chrome';
+import { localized } from './models/Localized';
 import { connectionLabel } from './models/Presentation';
 
 @Component
@@ -36,7 +37,7 @@ export struct DetailHeader {
   }
 
   private moreActions(): MenuElement[] {
-    return this.actions.concat([{ value: '工作区信息', action: () => this.infoOpen = true }]);
+    return this.actions.concat([{ value: localized($r('app.string.detail_workspace_info')), action: () => this.infoOpen = true }]);
   }
 
   @Builder
@@ -69,7 +70,8 @@ export struct DetailHeader {
           .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice).width('100%')
       }
       Text(connectionLabel(this.state, this.transport)).fontSize(12).fontColor($r('app.color.orca_muted'))
-      Button(this.state === ConnectionState.Connected ? '刷新会话' : '重连', { type: ButtonType.Normal })
+      Button(this.state === ConnectionState.Connected ? localized($r('app.string.detail_refresh_session')) :
+      localized($r('app.string.action_reconnect')), { type: ButtonType.Normal })
         .height(36).fontSize(13).onClick(() => {
           this.infoOpen = false;
           this.onRefresh();
@@ -82,22 +84,22 @@ export struct DetailHeader {
   build() {
     Row() {
       if (this.showBack) {
-        ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
+        ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
       } else {
         Blank().width(44)
       }
       this.titleContent()
       if (this.readOnly) {
-        Text('只读').fontSize(12).fontColor($r('app.color.orca_muted')).margin({ right: 16 })
+        Text($r('app.string.detail_read_only')).fontSize(12).fontColor($r('app.color.orca_muted')).margin({ right: 16 })
       }
       if (this.actions.length) {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(21).fontColor([$r('app.color.orca_ink')])
         }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText('更多会话操作').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(localized($r('app.string.detail_more_actions'))).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .bindMenu(this.moreActions())
       } else if (this.infoTitle) {
-        ActionIcon({ glyph: $r('sys.symbol.ellipsis_circle'), label: '工作区信息',
+        ActionIcon({ glyph: $r('sys.symbol.ellipsis_circle'), label: localized($r('app.string.detail_workspace_info')),
           action: () => this.infoOpen = !this.infoOpen })
       } else if (!this.readOnly) {
         Blank().width(44)

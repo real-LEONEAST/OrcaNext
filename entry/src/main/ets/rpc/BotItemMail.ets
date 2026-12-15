@@ -1,5 +1,7 @@
 import { botItemStatusLabel } from './BotRpc';
 
+import { t } from '../ui/models/Localizer';
+
 export interface BotItemMailRef {
   eventId?: string;
   number?: number;
@@ -56,6 +58,19 @@ function answerPreview(text: string): string {
   return choices.length ? choices.join('、') : singleLine(text);
 }
 
+function mailActionText(action: string): string {
+  switch (action) {
+    case '回答了': return t('mail_answered', '回答了');
+    case '评论了': return t('mail_commented', '评论了');
+    case '变更了状态': return t('mail_status_changed', '变更了状态');
+    case '创建了任务项': return t('mail_created', '创建了任务项');
+    case '添加了关联': return t('mail_linked', '添加了关联');
+    case '调整了负责人': return t('mail_reassigned', '调整了负责人');
+    case '更新了任务项': return t('mail_updated', '更新了任务项');
+    default: return action;
+  }
+}
+
 function summarize(changes: ItemChange[], actor: string, itemEventId?: string): BotItemUpdate {
   const lead = changes.find(change => change.action === '回答了') ??
     changes.find(change => change.action === '评论了') ?? changes[0];
@@ -64,10 +79,10 @@ function summarize(changes: ItemChange[], actor: string, itemEventId?: string): 
   const excerpt = isAnswer ? answerPreview(lead.words) : singleLine(lead.words);
   const detail = changes.map(change => {
     const label = change.number ? '任务项 #' + change.number.toString() : '任务项';
-    return [change.title ? label + ' · ' + change.title : label, actor + separator + change.action,
+    return [change.title ? label + ' · ' + change.title : label, actor + separator + mailActionText(change.action),
       change.words].filter(value => value).join('\n');
   }).join('\n\n');
-  return { subject: [actor + separator + lead.action, excerpt].filter(value => value).join(' · ').slice(0, 180), detail,
+  return { subject: [actor + separator + mailActionText(lead.action), excerpt].filter(value => value).join(' · ').slice(0, 180), detail,
     itemEventId, answered: isAnswer && !!excerpt };
 }
 

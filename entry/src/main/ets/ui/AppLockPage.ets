@@ -1,4 +1,5 @@
 import { AppLock } from '../security/AppLock';
+import { localized } from './models/Localized';
 
 @Component
 export struct AppLockPage {
@@ -35,11 +36,11 @@ export struct AppLockPage {
       Stack() {
         SymbolGlyph($r('sys.symbol.lock')).fontSize(30).fontColor([$r('app.color.orca_ink')])
       }.width(68).height(68).borderRadius(20).backgroundColor($r('app.color.orca_panel'))
-      Text('OrcaNext 已锁定').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-      Text(this.failed ? '验证未通过，请重试。' : '使用系统人脸、指纹或锁屏口令继续。')
+      Text($r('app.string.lock_title')).fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+      Text(this.failed ? localized($r('app.string.lock_failed')) : localized($r('app.string.lock_hint')))
         .fontSize(14).fontColor(this.failed ? $r('app.color.orca_danger') : $r('app.color.orca_muted'))
         .textAlign(TextAlign.Center).constraintSize({ maxWidth: 300 })
-      Button(this.busy ? '验证中…' : '解锁')
+      Button(this.busy ? localized($r('app.string.lock_verifying')) : localized($r('app.string.lock_unlock')))
         .fontSize(15).fontWeight(FontWeight.Medium).height(46).width(180)
         .enabled(!this.busy).margin({ top: 6 }).onClick(() => this.requestUnlock())
     }
