@@ -10,6 +10,7 @@ import { ConnectionState } from '../session/HostSession';
 import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatPromptCard } from './ChatPromptCard';
 import { Notice, PageTitle, actionFocus } from './Chrome';
+import { localized, localizedArgs } from './models/Localized';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
 import { botMentionRank, chatMentionAt, editBotMentions } from './models/ChatMentions';
@@ -111,7 +112,7 @@ export struct BotGroupsPage {
       return;
     }
     const snapshot = this.service!.getHostSnapshot(this.hostId);
-    this.hostName = snapshot?.profile.name ?? '群聊所在电脑';
+    this.hostName = snapshot?.profile.name ?? localized($r('app.string.bg_host_default'));
     this.online = snapshot?.state === ConnectionState.Connected;
     const epoch = this.online ? snapshot?.connectionEpoch ?? 0 : 0;
     if (!this.online || epoch !== this.epoch) {
@@ -145,7 +146,7 @@ export struct BotGroupsPage {
       }
     } catch (_) {
       if (this.alive && connection === this.connection) {
-        this.editProblem = '无法读取 Bot 名单。';
+        this.editProblem = localized($r('app.string.bg_bots_read_failed'));
       }
     }
   }
@@ -269,7 +270,7 @@ export struct BotGroupsPage {
           this.closePrompts();
         }
         if (!quiet) {
-          this.problem = friendlyError(error as Error, '无法读取群聊。请检查电脑连接或更新 Orca。');
+          this.problem = friendlyError(error as Error, localized($r('app.string.bg_read_failed')));
         }
       }
     } finally {
@@ -310,7 +311,7 @@ export struct BotGroupsPage {
       }
     } catch (error) {
       if (this.alive && scope === this.roomScope()) {
-        this.editProblem = friendlyError(error as Error, '无法保存群聊。请关闭编辑后刷新群聊再试。');
+        this.editProblem = friendlyError(error as Error, localized($r('app.string.bg_save_failed')));
       }
     } finally {
       this.busy = false;
@@ -356,7 +357,7 @@ export struct BotGroupsPage {
       }
     } catch (_) {
       if (current()) {
-        this.problem = '无法选择附件，请重试。';
+        this.problem = localized($r('app.string.bg_attach_failed'));
       }
     } finally {
       this.picking = false;
@@ -371,7 +372,7 @@ export struct BotGroupsPage {
     const current = this.roomCurrent();
     const hostId = this.hostId;
     const thread = this.thread || undefined;
-    let fallback = '无法准备群消息。请检查附件后重试。';
+    let fallback = localized($r('app.string.bg_prepare_failed'));
     await this.perform(() => fallback, async () => {
       const rpc = this.service!.rpcFor(hostId);
       if (!this.held) {
@@ -385,7 +386,7 @@ export struct BotGroupsPage {
           }
           const text = groupPostText(group, this.bots, this.draft, this.contact);
           if (text.length > 100000) {
-            fallback = '群消息长度不能超过 10 万字符。';
+            fallback = localized($r('app.string.bg_too_long'));
             throw new RpcError('invalid_argument', 'Group message is too long');
           }
           const paths = await uploadGroupAttachments(rpc, group, this.capabilities, this.attachments, current,
@@ -397,26 +398,26 @@ export struct BotGroupsPage {
           }
           const post = rpc.groups.preparePost(group, thread, text, paths.images, paths.files);
           if (post.text.length > 100000) {
-            fallback = '含附件引用的群消息不能超过 10 万字符。';
+            fallback = localized($r('app.string.bg_attach_too_long'));
             throw new RpcError('invalid_argument', 'Group message is too long');
           }
           this.held = post;
         } catch (error) {
           if (error instanceof RpcError && error.code === 'group_contact_changed') {
-            fallback = '所选成员已变化，请重新选择。';
+            fallback = localized($r('app.string.bg_members_changed'));
           } else if (error instanceof RpcError && error.code === 'group_images_too_large') {
-            fallback = '一条群消息的图片合计不能超过 64 MiB。';
+            fallback = localized($r('app.string.bg_images_too_large'));
           }
           throw error as Error;
         }
       }
-      fallback = '发送结果待核对。刷新群聊后可用原请求重试。';
+      fallback = localized($r('app.string.bg_send_unconfirmed'));
       try {
         await rpc.groups.send(this.held!);
       } catch (error) {
         if (groupPostRefused(error as Error)) {
           this.held = undefined;
-          fallback = '电脑拒绝了这条消息。请检查成员、消息内容和附件后重试。';
+          fallback = localized($r('app.string.bg_send_rejected'));
         }
         throw error as Error;
       }
@@ -471,7 +472,7 @@ export struct BotGroupsPage {
       }
     } catch (_) {
       if (preview === this.preview && this.sheetOpen && this.sheet === 'image') {
-        this.imageProblem = '无法预览图片，图片可能已过期或超出电脑的预览大小限制。';
+        this.imageProblem = localized($r('app.string.bg_image_preview_failed'));
       }
     }
   }
@@ -479,7 +480,7 @@ export struct BotGroupsPage {
   private answer(prompt: GroupPrompt, option?: string, answers?: QuestionAnswer[]): void {
     const feed = this.promptFeed;
     if (this.roomReady && feed) {
-      this.perform('电脑未确认答复。请检查这条请求的最新状态。',
+      this.perform(localized($r('app.string.bg_answer_unconfirmed')),
         async () => feed.respond(prompt, option, answers));
     }
   }
@@ -488,7 +489,7 @@ export struct BotGroupsPage {
     const groupId = this.group?.id ?? '';
     if (groupId) {
       const scope = this.roomScope();
-      this.perform('无法新建话题。', async () => {
+      this.perform(localized($r('app.string.bg_new_topic_failed')), async () => {
         const created = await this.rpc().newThread(groupId);
         if (this.alive && scope === this.roomScope()) {
           this.pick(created.group, created.threadId);
@@ -500,7 +501,7 @@ export struct BotGroupsPage {
   private stop(): void {
     const groupId = this.group?.id ?? '';
     if (groupId) {
-      this.perform('部分 Bot 可能仍在运行。', async () => this.rpc().stop(groupId, this.thread || undefined));
+      this.perform(localized($r('app.string.bg_stop_partial')), async () => this.rpc().stop(groupId, this.thread || undefined));
     }
   }
 
@@ -509,13 +510,13 @@ export struct BotGroupsPage {
     if (group && this.online && !this.busy) {
       const scope = this.roomScope();
       this.getUIContext().showAlertDialog({
-        title: '删除群聊？', message: group.name,
-        primaryButton: { value: '取消', action: () => {} },
-        secondaryButton: { value: '删除', fontColor: $r('app.color.orca_danger'), action: () => {
+        title: localized($r('app.string.bg_delete_title')), message: group.name,
+        primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+        secondaryButton: { value: localized($r('app.string.action_delete')), fontColor: $r('app.color.orca_danger'), action: () => {
           if (scope !== this.roomScope()) {
             return;
           }
-          this.perform('无法删除这个群聊。', async () => {
+          this.perform(localized($r('app.string.bg_delete_failed')), async () => {
             await this.rpc().remove(group.id);
             if (this.alive && scope === this.roomScope()) {
               this.pick();
@@ -561,7 +562,7 @@ export struct BotGroupsPage {
     if (this.contactSuggestions().length) {
       Scroll() {
         Column() {
-          Text('群成员').fontSize(12).fontColor($r('app.color.orca_muted')).padding({ left: 14, top: 7 })
+          Text($r('app.string.bg_members')).fontSize(12).fontColor($r('app.color.orca_muted')).padding({ left: 14, top: 7 })
           ForEach(this.contactSuggestions(), (contact: GroupContact) => {
             IconListRow({ glyph: $r('app.media.nav_bots'), label: contact.name,
               detail: contact.computer ?? this.hostName, available: contact.mentionable, arrow: false,
@@ -588,8 +589,8 @@ export struct BotGroupsPage {
   @Builder
   editSheet() {
     Column({ space: 10 }) {
-      TextInput({ text: this.editName, placeholder: '群聊名称' }).maxLength(80).onChange(text => this.editName = text)
-      Button('保存群聊').width('100%').enabled(this.online && !this.busy && !!this.editName.trim() && this.members.length > 0)
+      TextInput({ text: this.editName, placeholder: localized($r('app.string.bg_name_placeholder')) }).maxLength(80).onChange(text => this.editName = text)
+      Button(localized($r('app.string.bg_save'))).width('100%').enabled(this.online && !this.busy && !!this.editName.trim() && this.members.length > 0)
         .onClick(() => this.save()).focusBox(actionFocus(true))
       if (this.editProblem) {
         Text(this.editProblem).fontColor($r('app.color.orca_danger')).fontSize(13)
@@ -605,16 +606,17 @@ export struct BotGroupsPage {
                 }
               }.width('100%')
             }.height(46).width('100%').padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
-              .accessibilityText(bot.name + (this.members.includes(bot.id) ? '，已选中' : '，未选中'))
+              .accessibilityText(bot.name + (this.members.includes(bot.id) ? ' · ' + localized($r('app.string.bg_selected')) :
+              ' · ' + localized($r('app.string.bg_not_selected'))))
               .enabled(!this.busy).onClick(() => this.changeMember(bot.id)).focusBox(actionFocus())
           }, (bot: DesktopBot) => bot.id)
           if (this.editing) {
             ForEach(this.editing.remoteMembers ?? [], (member: GroupRemoteMember) => {
-              Text(member.name + ' · ' + (member.computer || '其他电脑')).fontSize(15).width('100%')
+              Text(member.name + ' · ' + (member.computer || localized($r('app.string.bg_other_computer')))).fontSize(15).width('100%')
                 .padding(8).fontColor($r('app.color.orca_ink'))
             }, (member: GroupRemoteMember) => JSON.stringify([member.environmentId, member.botId]))
           }
-          Text('请在 ' + this.hostName + ' 的桌面 Orca 增删跨电脑成员。').fontSize(13).width('100%')
+          Text(localizedArgs($r('app.string.bg_cross_computer_hint'), this.hostName)).fontSize(13).width('100%')
             .fontColor($r('app.color.orca_muted')).padding(8)
         }.width('100%')
       }.layoutWeight(1).width('100%').align(Alignment.Top)
@@ -626,7 +628,7 @@ export struct BotGroupsPage {
     Scroll() {
       Column({ space: 6 }) {
         if (this.contact) {
-          Button('清除所选提及').width('100%').onClick(() => {
+          Button(localized($r('app.string.bg_clear_mentions'))).width('100%').onClick(() => {
             this.contact = undefined;
             this.sheetOpen = false;
           }).enabled(this.composerReady()).focusBox(actionFocus())
@@ -648,10 +650,12 @@ export struct BotGroupsPage {
     Scroll() {
       Column({ space: 10 }) {
         if (!this.prompts.length) {
-          Notice({ title: '当前话题没有待处理请求' })
+          Notice({ title: localized($r('app.string.bg_no_prompts')) })
         }
         ForEach(this.prompts, (prompt: GroupPrompt) => {
-          Button(this.botName(prompt.botId) + (prompt.item.body.kind === 'approval' ? ' · 权限审批' : ' · 等待回答'),
+          Button(this.botName(prompt.botId) + (prompt.item.body.kind === 'approval' ?
+            ' · ' + localized($r('app.string.bg_approval_suffix')) :
+            ' · ' + localized($r('app.string.bg_question_suffix'))),
             { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
             .backgroundColor(prompt.key === this.promptKey ?
               $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
@@ -677,10 +681,10 @@ export struct BotGroupsPage {
       } else if (this.imageSource) {
         Image(this.imageSource).width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
           .accessibilityText(this.imageTitle).onError(() => {
-            this.imageProblem = '无法显示这张图片。';
+            this.imageProblem = localized($r('app.string.bg_image_failed'));
           })
       } else {
-        Notice({ title: '正在读取图片' })
+        Notice({ title: localized($r('app.string.bg_reading_image')) })
       }
     }.width('100%').height('100%').padding(16)
   }
@@ -688,20 +692,20 @@ export struct BotGroupsPage {
   @Builder
   attachmentSheet() {
     Column({ space: 8 }) {
-      Button('选择图片').width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+      Button(localized($r('app.string.bg_choose_image'))).width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
         .enabled(this.composerReady()).onClick(() => this.pickAttachments(true))
-      Button('选择文件').width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+      Button(localized($r('app.string.bg_choose_file'))).width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
         .enabled(this.composerReady()).onClick(() => this.pickAttachments(false))
     }.width('100%').padding(16)
   }
 
   private sheetTitle(): string {
     switch (this.sheet) {
-      case 'edit': return '群聊设置';
-      case 'contacts': return '提及成员';
-      case 'prompts': return '待处理请求';
+      case 'edit': return localized($r('app.string.bg_settings'));
+      case 'contacts': return localized($r('app.string.bg_contacts'));
+      case 'prompts': return localized($r('app.string.bg_prompts'));
       case 'image': return this.imageTitle;
-      case 'attachments': return '添加附件';
+      case 'attachments': return localized($r('app.string.bg_attachments'));
       default: return '';
     }
   }
@@ -724,7 +728,7 @@ export struct BotGroupsPage {
   @Builder
   messageRow(message: GroupMessage) {
     Column({ space: 5 }) {
-      Text(message.author.name || '我').fontWeight(FontWeight.Medium).fontSize(13)
+      Text(message.author.name || localized($r('app.string.bg_me'))).fontWeight(FontWeight.Medium).fontSize(13)
         .fontColor($r('app.color.orca_muted'))
       if (message.text) {
         Text(groupTranscriptText(message.text)).fontSize(15).fontColor($r('app.color.orca_ink'))
@@ -732,18 +736,18 @@ export struct BotGroupsPage {
       }
       ForEach(message.images ?? [], (image: GroupImage) => {
         Button(image.name, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 })
-          .accessibilityText('预览图片 ' + image.name).focusBox(actionFocus()).onClick(() => this.previewImage(image))
+          .accessibilityText(localizedArgs($r('app.string.bg_preview_image'), image.name)).focusBox(actionFocus()).onClick(() => this.previewImage(image))
           .enabled(this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'))
       }, (image: GroupImage, index: number) => image.path + ':' + index.toString())
       ForEach(message.turns ?? [], (reply: GroupReply) => {
         if (reply.reply || reply.error || reply.revoked) {
-          Text(reply.botName + '  ' + (reply.reply || reply.error || '已停止')).fontSize(14)
+          Text(reply.botName + '  ' + (reply.reply || reply.error || localized($r('app.string.bg_stopped')))).fontSize(14)
             .fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
             .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
         }
       })
       ForEach(message.remoteAsks ?? [], (reply: GroupRemoteReply) => {
-        Text(reply.name + ' · ' + (reply.computer || '其他电脑') + '  ' + groupRemoteReplyText(reply))
+        Text(reply.name + ' · ' + (reply.computer || localized($r('app.string.bg_other_computer'))) + '  ' + groupRemoteReplyText(reply))
           .fontSize(14).fontColor($r('app.color.orca_ink'))
       })
     }.alignItems(HorizontalAlign.Start).width('100%').padding(12).borderRadius(9)
@@ -754,23 +758,23 @@ export struct BotGroupsPage {
   groupChat() {
     Scroll() {
       Row({ space: 4 }) {
-        Button('主话题').onClick(() => this.pick(this.group)).enabled(!this.busy)
+        Button(localized($r('app.string.bg_main_topic'))).onClick(() => this.pick(this.group)).enabled(!this.busy)
         ForEach(this.group?.threads ?? [], (topic: GroupThread) => {
-          Button(topic.title || '新话题').onClick(() => this.pick(this.group, topic.id)).enabled(!this.busy)
+          Button(topic.title || localized($r('app.string.bg_new_topic'))).onClick(() => this.pick(this.group, topic.id)).enabled(!this.busy)
         }, (topic: GroupThread) => topic.id + ':' + (topic.title ?? ''))
       }.padding({ left: 10, right: 10 })
     }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
     Row({ space: 6 }) {
       Text(this.contacts().map(contact => contact.name + (contact.computer ? ' (' + contact.computer + ')' : ''))
         .join(' · ')).maxLines(2).fontSize(13).layoutWeight(1).fontColor($r('app.color.orca_muted'))
-      Button(this.contact ? '@' + this.contact.name : '提及成员', { type: ButtonType.Normal })
+      Button(this.contact ? '@' + this.contact.name : localized($r('app.string.bg_mention')), { type: ButtonType.Normal })
         .constraintSize({ maxWidth: 160, minHeight: 40 }).enabled(this.composerReady() && this.botsReady)
         .focusBox(actionFocus()).onClick(() => this.showSheet('contacts'))
     }.width('100%').padding({ left: 10, right: 10 })
     Scroll() {
       Column({ space: 8 }) {
         if (this.hasEarlier) {
-          Button('更早消息').enabled(!this.loading && this.online && !this.busy).onClick(() => this.load(true))
+          Button(localized($r('app.string.bg_earlier'))).enabled(!this.loading && this.online && !this.busy).onClick(() => this.load(true))
         }
         ForEach(this.messages, (message: GroupMessage) => {
           this.messageRow(message)
@@ -779,7 +783,7 @@ export struct BotGroupsPage {
       }.width('100%').padding(10)
     }.width('100%').layoutWeight(1).align(Alignment.Top)
     if (this.prompts.length) {
-      Button('待处理请求（' + this.prompts.length.toString() + '）', { type: ButtonType.Normal })
+      Button(localizedArgs($r('app.string.bg_prompts_count'), this.prompts.length), { type: ButtonType.Normal })
         .height(44).enabled(this.online && this.roomReady && !this.busy).focusBox(actionFocus())
         .onClick(() => this.showSheet('prompts'))
     }
@@ -788,58 +792,58 @@ export struct BotGroupsPage {
         Row({ space: 5 }) {
           ForEach(this.attachments, (item: ChatDraftAttachment) => {
             Button(item.name + ' ×', { type: ButtonType.Normal }).height(40).constraintSize({ maxWidth: 200 })
-              .accessibilityText('移除附件 ' + item.name).enabled(!this.busy && !this.held && !this.picking)
+              .accessibilityText(localizedArgs($r('app.string.bg_remove_attachment'), item.name)).enabled(!this.busy && !this.held && !this.picking)
               .onClick(() => this.attachments = this.attachments.filter(row => row.uri !== item.uri))
               .focusBox(actionFocus())
           }, (image: ChatDraftAttachment) => image.uri)
         }.padding({ left: 10, right: 10 })
       }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
       if (this.group?.remoteMembers?.length) {
-        Text('附件留在群聊所在电脑。跨电脑成员收到文字和图片数量。').fontSize(12).width('100%')
+        Text($r('app.string.bg_attachment_hint')).fontSize(12).width('100%')
           .fontColor($r('app.color.orca_muted')).padding({ left: 10, right: 10 })
       }
     }
     this.contactCompletions()
     Row({ space: 6 }) {
       if (groupAcceptsAttachments(this.capabilities, this.group)) {
-        IconButton({ glyph: $r('app.media.ui_plus'), label: '添加附件',
+        IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_add_attachment')),
           available: this.composerReady() && this.attachments.length < MAX_GROUP_DRAFT_ATTACHMENTS,
           action: () => this.showSheet('attachments') })
       }
-      TextArea({ text: this.draft, placeholder: '输入群消息', controller: this.groupInput }).maxLength(100000)
+      TextArea({ text: this.draft, placeholder: localized($r('app.string.bg_input_placeholder')), controller: this.groupInput }).maxLength(100000)
         .constraintSize({ minHeight: 46, maxHeight: 100 }).layoutWeight(1).enabled(this.composerReady())
         .onChange(text => {
           this.mentionCaret = editBotMentions(this.draft, text).caret;
           this.draft = text;
         })
-      IconButton({ glyph: $r('app.media.ui_arrow_up'), label: this.held ? '重试发送' : '发送', solid: true,
+      IconButton({ glyph: $r('app.media.ui_arrow_up'), label: this.held ? localized($r('app.string.bg_retry_send')) : localized($r('app.string.composer_send')), solid: true,
         available: this.canSend(), action: () => this.send() })
     }.width('100%').padding(10)
   }
 
   build() {
     Column() {
-      PageTitle({ title: this.group?.name ?? 'Bot 群聊', onBack: () => this.back() })
+      PageTitle({ title: this.group?.name ?? localized($r('app.string.bg_title')), onBack: () => this.back() })
       Row({ space: 4 }) {
         Blank()
-        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新', available: this.online && !this.busy,
+        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.bg_refresh')), available: this.online && !this.busy,
           action: () => this.refresh() })
         if (this.group) {
-          IconButton({ glyph: $r('app.media.ui_users_round'), label: '成员', available: this.online && !this.busy,
+          IconButton({ glyph: $r('app.media.ui_users_round'), label: localized($r('app.string.bg_members_label')), available: this.online && !this.busy,
             action: () => this.beginEdit(this.group) })
-          IconButton({ glyph: $r('app.media.ui_message_square_plus'), label: '新话题',
+          IconButton({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.bg_new_topic_label')),
             available: this.online && !this.busy, action: () => this.newThread() })
-          IconButton({ glyph: $r('app.media.ui_square'), label: '停止', available: this.online && !this.busy,
+          IconButton({ glyph: $r('app.media.ui_square'), label: localized($r('app.string.bg_stop')), available: this.online && !this.busy,
             action: () => this.stop() })
-          IconButton({ glyph: $r('app.media.ui_trash_2'), label: '删除', danger: true, available: this.online && !this.busy,
+          IconButton({ glyph: $r('app.media.ui_trash_2'), label: localized($r('app.string.bg_delete')), danger: true, available: this.online && !this.busy,
             action: () => this.remove() })
         } else {
-          IconButton({ glyph: $r('app.media.ui_plus'), label: '新建群聊', solid: true, available: this.online && !this.busy,
+          IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_new_group')), solid: true, available: this.online && !this.busy,
             action: () => this.beginEdit() })
         }
       }.width('100%').padding({ left: 10, right: 10, bottom: 7 })
       if (!this.online || this.problem) {
-        Notice({ title: this.online ? this.problem : '等待连接电脑' })
+        Notice({ title: this.online ? this.problem : localized($r('app.string.bg_wait_connection')) })
       }
       if (this.group) {
         this.groupChat()
@@ -851,7 +855,7 @@ export struct BotGroupsPage {
                 action: () => this.pick(group) }).borderRadius(11).backgroundColor($r('app.color.orca_panel'))
             }, (group: BotGroup) => group.id + ':' + group.revision)
             if (!this.groups.length) {
-              Notice({ title: this.loading ? '正在读取群聊' : '还没有群聊' })
+              Notice({ title: this.loading ? localized($r('app.string.bg_loading')) : localized($r('app.string.bg_empty')) })
             }
           }.width('100%').padding(12)
         }.width('100%').layoutWeight(1).align(Alignment.Top)
