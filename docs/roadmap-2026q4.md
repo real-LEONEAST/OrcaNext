@@ -158,7 +158,8 @@
 - 第三批（2026-12-15）：`ChatPane` 已迁移——会话命令、发送/停止/续接错误、附件与剪贴板提示、待发队列全部操作、选项面板、待处理请求与历史加载。新增约 120 条 key。
 - 第四批（2026-12-15）：`WorkspaceListPage` 已迁移——分组/排序/筛选、整理与休眠、搜索、空态与错误提示。新增约 65 条 key。
 - 已迁移补充（2026-12-15）：`WorkspaceTools`、`TerminalPane`、`AutomationsPage`、`BotConversationsPage`、`BotItemsPage`；新增应用内语言切换（跟随系统/中文/English）。
-- 未迁移：`BotGroupsPage`、账号用量/配对/Agent 历史/浏览器/推送/诊断等弹窗，以及 `Presentation`/`Theme` 模型层派生文案；演示模式未开始。
+- 已迁移补充（2026-12-15）：`BotGroupsPage`、账号用量、Agent 历史/启动、连接诊断、离线推送弹窗；新增 `DemoShowcasePage` 演示模式（设置入口、固定脱敏样例、无 RPC）。
+- 未迁移：`BrowserPane`、`PairingSheet`、`ChatMessage`/`ChatPromptCard`/`WorkspaceCreateSheet` 等剩余界面，以及 `Presentation`/`Theme`/RPC 模型层派生文案。
 - 语言行为：应用跟随系统语言，中文环境使用 `base`（中文）资源；要看英文需把系统/应用语言切到 English，或在后续批次加应用内语言选择。
 
 ### 第 5 批：分发与质量门禁
