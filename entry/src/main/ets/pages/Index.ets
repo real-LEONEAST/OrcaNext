@@ -265,6 +265,7 @@ struct Index {
   @LocalStorageLink('orcaPushClick') @Watch('receivePush') pushClick: string = '';
   @LocalStorageLink('orcaAgentClick') @Watch('receiveAgentClick') agentClick: string = '';
   @LocalStorageProp('orcaIsForeground') private isForeground: boolean = false;
+  @StorageProp('orcaLanguageEpoch') private languageEpoch: number = 0;
   @LocalStorageProp('orcaSecurityReady') @Watch('securityLoaded') private securityReady: boolean = false;
   @LocalStorageLink('orcaLocked') private locked: boolean = false;
   @State private privacyChecked: boolean = false;
@@ -834,7 +835,7 @@ struct Index {
   }
 
   @Builder
-  bottomNavButton(title: string, section: PrimarySection, glyph: Resource, selectedGlyph: Resource) {
+  bottomNavButton(title: Resource, section: PrimarySection, glyph: Resource, selectedGlyph: Resource) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
         UiIcon({ glyph: this.isSectionActive(section) ? selectedGlyph : glyph, iconSize: 24,
@@ -844,13 +845,13 @@ struct Index {
       }.width('100%')
     }.layoutWeight(1).height(49).padding(0).borderRadius(10)
     .backgroundColor(Color.Transparent)
-    .accessibilityText(title + (this.isSectionActive(section) ? localized($r('app.string.a11y_selected')) : ''))
+    .accessibilityText(localized(title) + (this.isSectionActive(section) ? localized($r('app.string.a11y_selected')) : ''))
     .onClick(() => this.changeSection(section))
     .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
   }
 
   @Builder
-  sideNavButton(title: string, section: PrimarySection, glyph: Resource) {
+  sideNavButton(title: Resource, section: PrimarySection, glyph: Resource) {
     Button({ type: ButtonType.Normal }) {
       if (this.railExpanded) {
         Row({ space: 8 }) {
@@ -867,7 +868,7 @@ struct Index {
         }
       }
     }
-    .width('100%').height(this.railExpanded ? 48 : 54).padding(8).borderRadius(10).accessibilityText(title)
+    .width('100%').height(this.railExpanded ? 48 : 54).padding(8).borderRadius(10).accessibilityText(localized(title))
     .backgroundColor(this.isSectionActive(section) ? $r('app.color.orca_rail_selection') : Color.Transparent)
     .onClick(() => this.changeSection(section))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -876,11 +877,11 @@ struct Index {
 
   @Builder
   primaryNavItems() {
-    this.bottomNavButton(localized($r('app.string.nav_home')), 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
-    this.bottomNavButton(localized($r('app.string.nav_bots')), 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
-    this.bottomNavButton(localized($r('app.string.nav_workspace')), 'workspace', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
-    this.bottomNavButton(localized($r('app.string.nav_usage')), 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
-    this.bottomNavButton(localized($r('app.string.nav_automation')), 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
+    this.bottomNavButton($r('app.string.nav_home'), 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
+    this.bottomNavButton($r('app.string.nav_bots'), 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
+    this.bottomNavButton($r('app.string.nav_workspace'), 'workspace', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
+    this.bottomNavButton($r('app.string.nav_usage'), 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
+    this.bottomNavButton($r('app.string.nav_automation'), 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
   }
 
   private isSectionActive(section: PrimarySection): boolean {
@@ -1028,13 +1029,13 @@ struct Index {
           Column({ space: 4 }) {
             ActionIcon({ glyph: $r('sys.symbol.line_3_horizontal'), label: this.railExpanded ? localized($r('app.string.nav_collapse')) : localized($r('app.string.nav_expand')),
               action: () => this.railExpanded = !this.railExpanded })
-            this.sideNavButton(localized($r('app.string.nav_home')), 'feed', $r('app.media.nav_feed'))
-            this.sideNavButton(localized($r('app.string.nav_bots')), 'bot', $r('app.media.nav_bots'))
-            this.sideNavButton(localized($r('app.string.nav_workspace')), 'workspace', $r('app.media.nav_agents'))
-            this.sideNavButton(localized($r('app.string.nav_usage')), 'usage', $r('app.media.nav_usage'))
-            this.sideNavButton(localized($r('app.string.nav_automation')), 'automation', $r('app.media.nav_automation'))
+            this.sideNavButton($r('app.string.nav_home'), 'feed', $r('app.media.nav_feed'))
+            this.sideNavButton($r('app.string.nav_bots'), 'bot', $r('app.media.nav_bots'))
+            this.sideNavButton($r('app.string.nav_workspace'), 'workspace', $r('app.media.nav_agents'))
+            this.sideNavButton($r('app.string.nav_usage'), 'usage', $r('app.media.nav_usage'))
+            this.sideNavButton($r('app.string.nav_automation'), 'automation', $r('app.media.nav_automation'))
             Blank()
-            this.sideNavButton(localized($r('app.string.nav_settings')), 'settings', $r('app.media.ui_settings'))
+            this.sideNavButton($r('app.string.nav_settings'), 'settings', $r('app.media.ui_settings'))
           }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)
             .backgroundColor($r('app.color.orca_sidebar'))
             .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })

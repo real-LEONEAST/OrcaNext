@@ -1,4 +1,4 @@
-import { bundleManager } from '@kit.AbilityKit';
+import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentLiveView } from '../app/AgentLiveView';
 import { AgentNotify } from '../app/AgentNotify';
@@ -36,6 +36,7 @@ export struct SettingsPage {
   @State private notifyEnabled: boolean = true;
   @State private notifyPermission: boolean = false;
   @State private languageMode: AppLanguage = 'system';
+  @StorageProp('orcaLanguageEpoch') private languageEpoch: number = 0;
   @State private appLockEnabled: boolean = false;
   @State private diagnosticsEnabled: boolean = false;
   private openDiagnosticAfterClose: string = '';
@@ -100,6 +101,13 @@ export struct SettingsPage {
   private setLanguage(mode: AppLanguage): void {
     this.languageStore()?.set(mode);
     this.languageMode = mode;
+    const bump: () => void = () => AppStorage.setOrCreate('orcaLanguageEpoch',
+      (AppStorage.get<number>('orcaLanguageEpoch') ?? 0) + 1);
+    bump();
+    setTimeout(bump, 150);
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const want: Want = { bundleName: context.abilityInfo.bundleName, abilityName: context.abilityInfo.name };
+    context.restartApp(want).catch(() => {});
   }
 
   private liveViewStatus(): string {
@@ -288,6 +296,7 @@ export struct SettingsPage {
   build() {
     Column() {
       PageTitle({ title: localized($r('app.string.settings_title')), showBack: !this.wide && this.showBack, onBack: this.onBack })
+      Text(this.languageEpoch.toString()).visibility(Visibility.None).height(0)
       Scroll() {
         Column() {
           this.groupTitle(localized($r('app.string.settings_group_preferences')))

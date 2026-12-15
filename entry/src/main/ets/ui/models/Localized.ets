@@ -5,7 +5,7 @@ import { common } from '@kit.AbilityKit';
 export function localized(resource: Resource): string {
   try {
     const context = getContext() as common.UIAbilityContext;
-    return context.resourceManager.getStringSync(resource);
+    return context.resourceManager.getStringSync(resource.id);
   } catch {
     return '';
   }
@@ -14,7 +14,7 @@ export function localized(resource: Resource): string {
 export function localizedArgs(resource: Resource, ...args: Array<string | number>): string {
   try {
     const context = getContext() as common.UIAbilityContext;
-    return context.resourceManager.getStringSync(resource, ...args);
+    return context.resourceManager.getStringSync(resource.id, ...args);
   } catch {
     return '';
   }
