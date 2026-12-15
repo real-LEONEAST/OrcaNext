@@ -28,6 +28,7 @@ import {
 import { ChatComposer } from './ChatComposer';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ChatDictation } from './ChatDictation';
+import { localized, localizedArgs } from './models/Localized';
 import { ChatMessage } from './ChatMessage';
 import { ChatPromptCard } from './ChatPromptCard';
 import { interruptedTurnToContinue, latestChatTurn, legacyPendingPrompts } from './models/ChatActions';
@@ -276,7 +277,7 @@ export struct ChatPane {
 
   private receive(event?: ChatEvent, error?: Error): void {
     if (error || event?.type === 'end') {
-      this.problem = error ? friendlyError(error, '无法同步对话，请重试。') : '对话更新已结束，可以重新读取。';
+      this.problem = error ? friendlyError(error, localized($r('app.string.chat_sync_failed'))) : localized($r('app.string.chat_sync_ended'));
       this.canWrite = false;
       this.promptReady = false;
       this.closeQueueEdit();
@@ -362,7 +363,7 @@ export struct ChatPane {
           }
         }, 1600);
       } else if (active()) {
-        this.promptProblem = '暂时无法核对待处理请求。请刷新对话。';
+        this.promptProblem = localized($r('app.string.prompt_check_failed'));
       }
     }
   }
@@ -415,7 +416,7 @@ export struct ChatPane {
       const structured = answers && this.capabilities?.includes(QUESTION_ANSWERS);
       const selected = answers && !structured ? legacyQuestionAnswer(item.body, answers) : option;
       if (!structured && (!selected || selected.length > 1024)) {
-        this.promptProblem = '这台电脑暂时无法接收这份回答。请缩短文字或更新桌面 Orca。';
+        this.promptProblem = localized($r('app.string.prompt_unsupported'));
         return;
       }
       const result = await rpc.respondToPrompt(this.sessionId, this.timeline.fence, kind, item.itemId, item.revision,
@@ -430,13 +431,13 @@ export struct ChatPane {
         this.setPrompts(this.prompts.filter(prompt => prompt.itemId !== item.itemId || prompt.revision > item.revision));
       } else {
         await this.load();
-        this.promptProblem = '电脑未接受这次答复。请检查请求是否已在其他设备处理。';
+        this.promptProblem = localized($r('app.string.prompt_not_accepted'));
       }
     } catch (error) {
       if (generation === this.generation) {
         await this.load();
         this.promptProblem = error instanceof RpcError && ['timeout', 'disconnected'].includes(error.code) ?
-          '尚未收到电脑确认。请先查看最新请求状态。' : friendlyError(error as Error, '电脑未能处理这次答复。');
+          localized($r('app.string.prompt_no_confirm')) : friendlyError(error as Error, localized($r('app.string.prompt_process_failed')));
       }
     } finally {
       this.promptBusy = false;
@@ -461,12 +462,12 @@ export struct ChatPane {
       if (generation === this.generation) {
         this.timeline.trackFence(result?.fence);
         if (result?.ok !== true) {
-          this.sendProblem = '电脑未停止这次任务。请刷新后查看状态。';
+          this.sendProblem = localized($r('app.string.send_stop_failed'));
         }
       }
     } catch (error) {
       if (generation === this.generation) {
-        this.sendProblem = friendlyError(error as Error, '尚未确认是否已停止，请检查对话状态。');
+        this.sendProblem = friendlyError(error as Error, localized($r('app.string.send_stop_unknown')));
       }
     } finally {
       this.workBusy = false;
@@ -489,14 +490,14 @@ export struct ChatPane {
           this.continueRequested = turn;
         } else if (result?.outcome === 'unknown') {
           this.continueRequested = turn;
-          this.sendProblem = '电脑正在确认续接结果。请查看对话状态。';
+          this.sendProblem = localized($r('app.string.send_continue_checking'));
         } else {
-          this.sendProblem = '电脑当前无法续接这次任务。';
+          this.sendProblem = localized($r('app.string.send_continue_unavailable'));
         }
       }
     } catch (error) {
       if (generation === this.generation) {
-        this.sendProblem = friendlyError(error as Error, '未确认任务是否已续接。');
+        this.sendProblem = friendlyError(error as Error, localized($r('app.string.send_continue_unknown')));
       }
     } finally {
       this.workBusy = false;
@@ -607,7 +608,7 @@ export struct ChatPane {
       }
     } catch (error) {
       if (this.visible) {
-        this.sendProblem = friendlyError(error as Error, '切换失败，请重试。');
+        this.sendProblem = friendlyError(error as Error, localized($r('app.string.switch_failed')));
       }
     } finally {
       this.changingOption = false;
@@ -628,26 +629,26 @@ export struct ChatPane {
     limit: number = 8): SlashCommand[] {
     const choices: SlashCommand[] = [];
     if (this.chatOptions?.models.length) {
-      choices.push({ name: 'model', kind: 'command', description: '选择会话模型' });
+      choices.push({ name: 'model', kind: 'command', description: localized($r('app.string.cmd_model')) });
     }
     if (this.effortChoices().length) {
-      choices.push({ name: 'effort', kind: 'command', description: '选择思考强度' });
+      choices.push({ name: 'effort', kind: 'command', description: localized($r('app.string.cmd_effort')) });
     }
     if (this.chatOptions?.current.interactionMode) {
-      choices.push({ name: 'plan', kind: 'command', description: '切换到计划模式' });
-      choices.push({ name: 'default', kind: 'command', description: '切换到执行模式' });
+      choices.push({ name: 'plan', kind: 'command', description: localized($r('app.string.cmd_plan')) });
+      choices.push({ name: 'default', kind: 'command', description: localized($r('app.string.cmd_default')) });
     }
     if (this.canReadUsage()) {
-      choices.push({ name: 'usage', kind: 'command', description: '查看当前会话的账号用量' });
+      choices.push({ name: 'usage', kind: 'command', description: localized($r('app.string.cmd_usage')) });
     }
     if (this.chatOptions?.conversationCommands?.includes('compact')) {
-      choices.push({ name: 'compact', kind: 'command', description: '压缩会话上下文',
-        argumentHint: this.chatOptions.compactInstructions ? '可选说明' : undefined });
+      choices.push({ name: 'compact', kind: 'command', description: localized($r('app.string.cmd_compact')),
+        argumentHint: this.chatOptions.compactInstructions ? localized($r('app.string.cmd_compact_hint')) : undefined });
     }
     if (this.chatOptions?.conversationCommands?.includes('clear')) {
-      choices.push({ name: 'clear', kind: 'command', description: '清空会话上下文' });
+      choices.push({ name: 'clear', kind: 'command', description: localized($r('app.string.cmd_clear')) });
       if (this.agent === 'codex' || this.agent === 'antigravity') {
-        choices.push({ name: 'new', kind: 'command', description: '开始新的上下文' });
+        choices.push({ name: 'new', kind: 'command', description: localized($r('app.string.cmd_new')) });
       }
     }
     const owned = ['model', 'effort', 'usage', 'clear', 'compact', 'new', 'plan', 'default', 'mcp'];
@@ -842,11 +843,11 @@ export struct ChatPane {
         this.rememberFileReference(path);
         this.applyMention(mention, workspaceReference(path));
       } else {
-        this.sendProblem = '电脑找不到该工作区文件。';
+        this.sendProblem = localized($r('app.string.file_not_found'));
       }
     } catch (error) {
       if (this.visible && request === this.fileRequest) {
-        this.sendProblem = friendlyError(error as Error, '无法核对文件引用。');
+        this.sendProblem = friendlyError(error as Error, localized($r('app.string.file_ref_failed')));
       }
     }
   }
@@ -873,13 +874,13 @@ export struct ChatPane {
 
   private optionTitle(): string {
     switch (this.optionKind) {
-      case 'add': return '添加到对话';
-      case 'files': return '引用工作区文件';
-      case 'commands': return '斜杠命令';
-      case 'skills': return '技能';
-      case 'model': return '选择模型';
-      case 'effort': return '选择思考强度';
-      default: return this.agent === 'codex' ? 'Codex' : this.agent === 'claude' ? 'Claude Code' : '会话设置';
+      case 'add': return localized($r('app.string.option_add'));
+      case 'files': return localized($r('app.string.option_files'));
+      case 'commands': return localized($r('app.string.option_commands'));
+      case 'skills': return localized($r('app.string.option_skills'));
+      case 'model': return localized($r('app.string.option_model'));
+      case 'effort': return localized($r('app.string.option_effort'));
+      default: return this.agent === 'codex' ? 'Codex' : this.agent === 'claude' ? 'Claude Code' : localized($r('app.string.option_session'));
     }
   }
 
@@ -934,7 +935,7 @@ export struct ChatPane {
         }
       } catch (error) {
         if (request === this.sheetRequest) {
-          this.sheetStatus = friendlyError(error as Error, '无法读取工作区文件。');
+          this.sheetStatus = friendlyError(error as Error, localized($r('app.string.file_read_failed')));
         }
       } finally {
         if (request === this.sheetRequest) {
@@ -962,11 +963,11 @@ export struct ChatPane {
         this.draft.replaceText(text + separator + workspaceReference(path) + ' ');
         this.optionOpen = false;
       } else {
-        this.sheetStatus = '电脑找不到该工作区文件。';
+        this.sheetStatus = localized($r('app.string.file_not_found'));
       }
     } catch (error) {
       if (request === this.sheetRequest && this.optionOpen) {
-        this.sheetStatus = friendlyError(error as Error, '无法核对文件引用。');
+        this.sheetStatus = friendlyError(error as Error, localized($r('app.string.file_ref_failed')));
       }
     }
   }
@@ -1008,7 +1009,7 @@ export struct ChatPane {
     this.slashOpen = false;
     this.sendProblem = '';
     if (this.draft.attachments.length) {
-      this.sendProblem = '请移除附件后再执行此命令。';
+      this.sendProblem = localized($r('app.string.cmd_remove_attachments'));
       return true;
     }
     if (name === 'usage') {
@@ -1016,19 +1017,19 @@ export struct ChatPane {
         this.draft.replaceText('');
         this.usageOpen = true;
       } else {
-        this.sendProblem = '此会话暂未开放账号用量，或命令包含额外参数。';
+        this.sendProblem = localized($r('app.string.cmd_usage_unavailable'));
       }
     } else if (name === 'model' || name === 'effort') {
       const choices: ChatOptionChoice[] = name === 'model' ?
         (this.chatOptions?.models ?? []).map((model): ChatOptionChoice => ({ value: model.id, label: model.label })) :
         this.effortChoices();
       if (!choices.length) {
-        this.sendProblem = '电脑未提供这个会话的选项。';
+        this.sendProblem = localized($r('app.string.cmd_no_options'));
       } else if (input.argument) {
         const argument = input.argument.toLowerCase();
         const choice = choices.find(row => row.value.toLowerCase() === argument || row.label.toLowerCase() === argument);
         if (!choice) {
-          this.sendProblem = '电脑的会话选项中没有这个值。';
+          this.sendProblem = localized($r('app.string.cmd_value_missing'));
         } else {
           await this.chooseOption(name, choice.value);
         }
@@ -1041,17 +1042,17 @@ export struct ChatPane {
           this.draft.replaceText('');
         }
       } else {
-        this.sendProblem = '此会话暂未开放模式切换，或命令包含额外参数。';
+        this.sendProblem = localized($r('app.string.cmd_mode_unavailable'));
       }
     } else {
       if (!this.chatOptions?.conversationCommands?.includes(name)) {
-        this.sendProblem = '电脑暂未开放此会话命令。';
+        this.sendProblem = localized($r('app.string.cmd_unavailable'));
       } else if (input.argument && (name !== 'compact' || !this.chatOptions.compactInstructions)) {
-        this.sendProblem = '这个命令不接受附加参数。';
+        this.sendProblem = localized($r('app.string.cmd_no_args'));
       } else {
         const queue = name === 'compact' && this.queueWhileBusy() && this.capabilities?.includes(QUEUED_COMMANDS);
         if ((this.working || this.hostWorking || this.prompts.length) && !queue) {
-          this.sendProblem = '请先等待当前任务或处理待答请求。';
+          this.sendProblem = localized($r('app.string.cmd_wait_current'));
         } else {
           const rpc = this.service!.rpcFor(this.hostId);
           const command = rpc.prepareConversationCommand(this.sessionId, this.timeline.fence, name,
@@ -1077,7 +1078,7 @@ export struct ChatPane {
       const code = result.refusal?.code;
       if (result.value?.state === 'unknown' || code === 'agent_session_operation_unknown' ||
         code === 'agent_session_operation_in_progress' || (retry && code === 'agent_session_operation_expired')) {
-        this.sendProblem = '电脑尚未确认会话命令。';
+        this.sendProblem = localized($r('app.string.cmd_unconfirmed'));
         return;
       }
       this.draft.pendingCommand = undefined;
@@ -1088,13 +1089,13 @@ export struct ChatPane {
           this.onReplace(result.value.replacementSessionId);
         }
       } else {
-        this.sendProblem = result.value?.error ? 'Agent 未完成此会话命令。' : chatRefusalMessage(code);
+        this.sendProblem = result.value?.error ? localized($r('app.string.cmd_agent_incomplete')) : chatRefusalMessage(code);
       }
     } catch (error) {
       if (!this.deliveryUncertain(error as Error)) {
         this.draft.pendingCommand = undefined;
       }
-      this.sendProblem = sendError(error as Error, '无法执行会话命令。');
+      this.sendProblem = sendError(error as Error, localized($r('app.string.cmd_execute_failed')));
     } finally {
       this.draft.busy = false;
       this.draft.sending = false;
@@ -1108,7 +1109,7 @@ export struct ChatPane {
     }
     const limit = MAX_DRAFT_ATTACHMENTS - this.draft.attachments.length;
     if (limit <= 0) {
-      this.sendProblem = '最多可添加 20 个附件。';
+      this.sendProblem = localized($r('app.string.attach_limit'));
       return;
     }
     this.picking = true;
@@ -1121,7 +1122,7 @@ export struct ChatPane {
         picked.forEach(item => {
           if (!existing.has(item.uri)) {
             if (item.image && this.chatOptions?.acceptsImages === false) {
-              this.sendProblem = '当前模型不接收图片。';
+              this.sendProblem = localized($r('app.string.attach_no_image_model'));
             } else {
               this.draft.attachments = [...this.draft.attachments, item];
               existing.add(item.uri);
@@ -1131,7 +1132,7 @@ export struct ChatPane {
       }
     } catch {
       if (this.visible) {
-        this.sendProblem = '无法打开附件选择器，请重试。';
+        this.sendProblem = localized($r('app.string.attach_picker_failed'));
       }
     } finally {
       this.picking = false;
@@ -1146,12 +1147,12 @@ export struct ChatPane {
 
   private async pasteImages(picture?: image.PixelMap): Promise<void> {
     if (!this.canPasteImages()) {
-      this.sendProblem = '当前对话无法添加图片。';
+      this.sendProblem = localized($r('app.string.chat_no_image'));
       return;
     }
     const limit = MAX_DRAFT_ATTACHMENTS - this.draft.attachments.length;
     if (limit <= 0) {
-      this.sendProblem = '最多可添加 20 个附件。';
+      this.sendProblem = localized($r('app.string.attach_limit'));
       return;
     }
     this.picking = true;
@@ -1160,18 +1161,18 @@ export struct ChatPane {
     const budget = CHAT_ATTACHMENT_MAX_BYTES - this.draft.attachments.reduce((total, item) =>
       total + (item.bytes?.byteLength ?? 0), 0);
     try {
-      const attachments = picture ? [await packClipboardImage(picture, '粘贴图片.png', budget)] :
+      const attachments = picture ? [await packClipboardImage(picture, 'pasted-image.png', budget)] :
         await readClipboardImages(limit, budget);
       if (this.visible && generation === this.generation) {
         if (attachments.length) {
           this.draft.attachments = [...this.draft.attachments, ...attachments];
         } else {
-          this.sendProblem = '剪贴板里没有可添加的图片。';
+          this.sendProblem = localized($r('app.string.clipboard_no_image'));
         }
       }
     } catch {
       if (this.visible && generation === this.generation) {
-        this.sendProblem = '无法添加剪贴板图片，请尝试从照片或文件选取。';
+        this.sendProblem = localized($r('app.string.clipboard_failed'));
       }
     } finally {
       this.picking = false;
@@ -1222,13 +1223,13 @@ export struct ChatPane {
       }
       if (!result.ok || !this.timeline.prepend(result.page)) {
         this.historyExpired = true;
-        this.historyProblem = '电脑上的历史窗口已更新，可重新读取。';
+        this.historyProblem = localized($r('app.string.history_updated'));
       } else {
         this.renderTimeline(false);
       }
     } catch (error) {
       if (generation === this.generation && version === this.windowVersion) {
-        this.historyProblem = friendlyError(error as Error, '无法加载更早消息，请重试。');
+        this.historyProblem = friendlyError(error as Error, localized($r('app.string.history_load_failed')));
       }
     } finally {
       if (generation === this.generation && version === this.windowVersion) {
@@ -1289,7 +1290,7 @@ export struct ChatPane {
         () => this.visible && this.online && this.connectionEpoch === epoch);
     } catch (error) {
       if (this.visible) {
-        this.sendProblem = friendlyError(error as Error, '附件上传失败，可点重试。');
+        this.sendProblem = friendlyError(error as Error, localized($r('app.string.attach_upload_failed')));
       }
     } finally {
       this.draft.busy = false;
@@ -1312,7 +1313,7 @@ export struct ChatPane {
     }
     const edit = this.editing;
     if (edit && !this.queued.some(message => message.messageId === edit.messageId)) {
-      this.queueProblem = '这条消息已离开队列。编辑文字仍可复制。';
+      this.queueProblem = localized($r('app.string.queue_left'));
       this.closeQueueEdit(false);
     }
   }
@@ -1337,15 +1338,15 @@ export struct ChatPane {
         return false;
       }
       if (result.value?.disposition === 'dispatched') {
-        this.queueProblem = '电脑已开始处理这条消息。';
+        this.queueProblem = localized($r('app.string.queue_started'));
       } else if (result.value?.status === 'changed' || result.value?.status === 'stale' ||
         result.value?.status === 'gone' || result.value?.status === 'not-editable') {
-        this.queueProblem = '电脑上的队列已变化，请核对最新队列。';
+        this.queueProblem = localized($r('app.string.queue_changed'));
         return false;
       }
       return true;
     } catch (error) {
-      this.queueProblem = sendError(error as Error, '电脑无法完成队列操作。');
+      this.queueProblem = sendError(error as Error, localized($r('app.string.queue_op_failed')));
       return false;
     } finally {
       this.queueBusy = false;
@@ -1366,7 +1367,7 @@ export struct ChatPane {
     try {
       const lease = await rpc.holdQueueEdit(this.sessionId, edit, 'acquire');
       if (lease.status !== 'held') {
-        this.queueProblem = '消息已变化或在其他设备上编辑。';
+        this.queueProblem = localized($r('app.string.queue_message_changed'));
       } else if (!this.visible || generation !== this.generation) {
         await rpc.holdQueueEdit(this.sessionId, edit, 'release').catch(() => {});
       } else {
@@ -1376,7 +1377,7 @@ export struct ChatPane {
         this.renewQueueEdit(rpc, edit, lease.remainingMs);
       }
     } catch (error) {
-      this.queueProblem = friendlyError(error as Error, '无法打开队列编辑。');
+      this.queueProblem = friendlyError(error as Error, localized($r('app.string.queue_edit_failed')));
     } finally {
       this.queueBusy = false;
     }
@@ -1394,7 +1395,7 @@ export struct ChatPane {
       if (lease?.status === 'held') {
         this.renewQueueEdit(rpc, edit, lease.remainingMs);
       } else {
-        this.queueProblem = '队列编辑已失效。编辑文字仍可复制。';
+        this.queueProblem = localized($r('app.string.queue_edit_expired'));
         this.closeQueueEdit(false);
       }
     }, Math.max(500, Math.floor((remainingMs ?? 8000) / 2)));
@@ -1444,8 +1445,9 @@ export struct ChatPane {
       return false;
     }
     this.settleSend(message);
-    this.sendProblem = submission?.dispatchState === 'rejected' ? '电脑记录了这次发送，但 Agent 未接收。' :
-      submission?.dispatchState === 'unknown' ? '电脑已记录这次发送，Agent 接收状态仍待确认。' : '';
+    this.sendProblem = submission?.dispatchState === 'rejected' ?
+      localized($r('app.string.send_recorded_agent_rejected')) :
+      submission?.dispatchState === 'unknown' ? localized($r('app.string.send_recorded_unknown')) : '';
     return true;
   }
 
@@ -1464,17 +1466,17 @@ export struct ChatPane {
         const answer = await rpc.chatSendRecorded(this.sessionId, pending.envelope.clientOperationId);
         if (answer.recorded) {
           this.settleSend(pending);
-          this.sendProblem = '电脑已记录这次请求。请在对话或队列中查看状态。';
+          this.sendProblem = localized($r('app.string.send_recorded'));
           return;
         }
       }
       if (retry && this.visible && this.online && this.connectionEpoch === epoch && this.canWrite) {
         await this.submitChat(rpc, pending, true);
       } else {
-        this.sendProblem = '暂未查到发送结果。重试将沿用原请求。';
+        this.sendProblem = localized($r('app.string.send_result_unknown'));
       }
     } catch (error) {
-      this.sendProblem = sendError(error as Error, '暂时无法核对发送结果。');
+      this.sendProblem = sendError(error as Error, localized($r('app.string.send_check_failed')));
     } finally {
       draft.busy = false;
       this.settlePublishedSend();
@@ -1517,7 +1519,7 @@ export struct ChatPane {
       if (!this.deliveryUncertain(error as Error)) {
         this.draft.pendingSend = undefined;
       }
-      this.sendProblem = sendError(error as Error, '电脑拒绝了发送，草稿已保留。');
+      this.sendProblem = sendError(error as Error, localized($r('app.string.send_rejected_draft_kept')));
     } finally {
       this.draft.sending = false;
       this.draft.submitting = false;
@@ -1531,7 +1533,7 @@ export struct ChatPane {
       return;
     }
     if (this.chatOptions?.acceptsImages === false && this.draft.attachments.some(item => item.image)) {
-      this.sendProblem = '当前模型不接收图片，请切换模型或移除图片。';
+      this.sendProblem = localized($r('app.string.send_image_model'));
       return;
     }
     const text = this.draft.text;
@@ -1570,7 +1572,7 @@ export struct ChatPane {
       await this.submitChat(rpc, message, false);
     } catch (error) {
       if (this.visible) {
-        this.sendProblem = friendlyError(error as Error, '未能准备好消息或附件，草稿已保留。');
+        this.sendProblem = friendlyError(error as Error, localized($r('app.string.send_prepare_failed')));
       }
     } finally {
       this.draft.sending = false;
@@ -1602,14 +1604,14 @@ export struct ChatPane {
   private queueMenu(message: QueuedMessage, index: number): MenuElement[] {
     const actions: MenuElement[] = [];
     if (this.capabilities?.includes(QUEUE_EDIT) && editableQueueText(message) !== undefined && !message.steers) {
-      actions.push({ value: '编辑', icon: $r('app.media.ui_pencil'), action: () => this.startQueueEdit(message) });
+      actions.push({ value: localized($r('app.string.queue_edit')), icon: $r('app.media.ui_pencil'), action: () => this.startQueueEdit(message) });
     }
     if (this.capabilities?.includes(QUEUE_REORDER) && index > 0) {
-      actions.push({ value: '上移', icon: $r('app.media.ui_arrow_up_to_line'),
+      actions.push({ value: localized($r('app.string.queue_move_up')), icon: $r('app.media.ui_arrow_up_to_line'),
         action: () => this.queueAction('agentSession.queuedMessageMove', message.messageId,
           this.queued[index - 1]?.messageId) });
     }
-    actions.push({ value: '从队列移除', icon: $r('app.media.ui_trash_2'),
+    actions.push({ value: localized($r('app.string.queue_remove')), icon: $r('app.media.ui_trash_2'),
       action: () => this.queueAction('agentSession.queuedMessageDelete', message.messageId) });
     return actions;
   }
@@ -1619,7 +1621,7 @@ export struct ChatPane {
     Column() {
       Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
       if (this.editing?.messageId === message.messageId) {
-        TextArea({ text: visibleBotMentions(this.editing?.originalText ?? ''), placeholder: '编辑待发消息' })
+        TextArea({ text: visibleBotMentions(this.editing?.originalText ?? ''), placeholder: localized($r('app.string.queue_edit_placeholder')) })
           .enabled(!this.queueBusy)
           .fontSize(14).constraintSize({ minHeight: 62, maxHeight: 120 })
           .onChange((value, preview) => {
@@ -1629,26 +1631,26 @@ export struct ChatPane {
           })
         Row({ space: 4 }) {
           Blank()
-          IconButton({ glyph: $r('app.media.ui_x'), label: '取消编辑', available: !this.queueBusy,
+          IconButton({ glyph: $r('app.media.ui_x'), label: localized($r('app.string.queue_cancel_edit')), available: !this.queueBusy,
             action: () => this.closeQueueEdit() })
-          IconButton({ glyph: $r('app.media.ui_check'), label: '保存', solid: true,
+          IconButton({ glyph: $r('app.media.ui_check'), label: localized($r('app.string.queue_save')), solid: true,
             available: this.online && !this.queueBusy && !!this.queueText.trim(), action: () => this.saveQueueEdit() })
         }.width('100%').padding({ right: 6, bottom: 4 })
       } else {
         Row({ space: 4 }) {
           Column({ space: 3 }) {
             if (message.paused || message.state === 'returned') {
-              Text('等待手动处理').fontSize(12).fontColor($r('app.color.orca_muted'))
+              Text($r('app.string.queue_wait_manual')).fontSize(12).fontColor($r('app.color.orca_muted'))
             }
             Text(visibleBotMentions(queuedText(message))).fontSize(14).fontColor($r('app.color.orca_ink')).maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({ left: 12 })
-          IconButton({ glyph: $r('app.media.ui_send'), label: '立即发送', available: this.canManageQueue(),
+          IconButton({ glyph: $r('app.media.ui_send'), label: localized($r('app.string.queue_send_now')), available: this.canManageQueue(),
             action: () => this.queueAction('agentSession.queuedMessageSend', message.messageId) })
           Button({ type: ButtonType.Normal }) {
             UiIcon({ glyph: $r('app.media.ui_ellipsis'), tint: $r('app.color.orca_muted') })
           }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).enabled(this.canManageQueue())
-            .accessibilityText('更多队列操作').bindMenu(this.queueMenu(message, index)).focusBox(actionFocus())
+            .accessibilityText(localized($r('app.string.queue_more'))).bindMenu(this.queueMenu(message, index)).focusBox(actionFocus())
         }.width('100%').constraintSize({ minHeight: 48 })
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -1661,7 +1663,7 @@ export struct ChatPane {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 7 }) {
             UiIcon({ glyph: $r('app.media.ui_list_end'), iconSize: 16, tint: $r('app.color.orca_muted') })
-            Text((this.queuePaused ? '已暂停' : '待发队列') + ' · ' + this.queued.length.toString())
+            Text((this.queuePaused ? localized($r('app.string.queue_paused')) : localized($r('app.string.queue_title'))) + ' · ' + this.queued.length.toString())
               .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             if (!this.queueExpanded && this.queued.length) {
               Text(visibleBotMentions(queuedText(this.queued[0]))).fontSize(13).maxLines(1).layoutWeight(1)
@@ -1673,16 +1675,19 @@ export struct ChatPane {
               .fontSize(15).fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
           }.width('100%')
         }.height(44).layoutWeight(1).padding({ left: 12, right: 10 }).backgroundColor(Color.Transparent)
-          .enabled(!this.editing).accessibilityText((this.queueExpanded ? '收起' : '展开') + '待发队列，' +
-            this.queued.length.toString() + ' 条消息' + (this.queuePaused ? '，已暂停' : ''))
+          .enabled(!this.editing).accessibilityText((this.queueExpanded ?
+            localized($r('app.string.queue_collapse')) : localized($r('app.string.queue_expand'))) +
+            localized($r('app.string.queue_title')) + '，' +
+            localizedArgs($r('app.string.queue_messages'), this.queued.length) +
+            (this.queuePaused ? '，' + localized($r('app.string.queue_paused')) : ''))
           .onClick(() => this.queueExpanded = !this.queueExpanded).focusBox(actionFocus())
         if (this.queuePaused && this.queued.length) {
-          IconButton({ glyph: $r('app.media.ui_play'), label: '恢复自动发送', available: this.canManageQueue(),
+          IconButton({ glyph: $r('app.media.ui_play'), label: localized($r('app.string.queue_resume')), available: this.canManageQueue(),
             action: () => this.queueAction('agentSession.queuedMessagesResume') })
         }
       }.width('100%')
       if (this.queueProblem) {
-        Notice({ title: this.queueProblem, action: this.online ? '刷新' : '', onAction: () => this.load() })
+        Notice({ title: this.queueProblem, action: this.online ? localized($r('app.string.action_refresh')) : '', onAction: () => this.load() })
       }
       if (this.queueExpanded) {
         Scroll() {
@@ -1708,15 +1713,15 @@ export struct ChatPane {
       Scroll() {
         Column({ space: 3 }) {
           Row() {
-            Text('快捷命令').fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-            Button('关闭', { type: ButtonType.Normal }).height(36).fontSize(12)
+            Text($r('app.string.quick_commands')).fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+            Button(localized($r('app.string.action_close')), { type: ButtonType.Normal }).height(36).fontSize(12)
               .backgroundColor(Color.Transparent).onClick(() => this.closeCommandMenu())
           }.width('100%').padding({ left: 8, right: 4 })
           if (!this.canInsertSlash() && this.draft.text.trim()) {
-            Text('发送草稿后可选择命令').fontSize(12).fontColor($r('app.color.orca_muted')).padding(6)
+            Text($r('app.string.quick_commands_hint')).fontSize(12).fontColor($r('app.color.orca_muted')).padding(6)
           }
           if (this.commandsLoading) {
-            Text('正在读取命令…').fontSize(12).fontColor($r('app.color.orca_muted')).padding(6)
+            Text($r('app.string.quick_commands_loading')).fontSize(12).fontColor($r('app.color.orca_muted')).padding(6)
           }
           ForEach(this.slashChoices(), (command: SlashCommand) => {
             Button({ type: ButtonType.Normal }) {
@@ -1737,12 +1742,12 @@ export struct ChatPane {
           if (this.botMatches.length) {
             this.mentionHeading('Bots')
             ForEach(this.botMatches, (bot: DesktopBot) => {
-              this.mentionRow(bot.name, bot.paused ? '已暂停' : '', true, !bot.paused,
+              this.mentionRow(bot.name, bot.paused ? localized($r('app.string.queue_paused')) : '', true, !bot.paused,
                 () => this.insertBotReference(bot))
             }, (bot: DesktopBot) => bot.id + ':' + bot.name + ':' + (bot.paused ? 'paused' : 'active'))
           }
           if (this.fileMatches.length) {
-            this.mentionHeading('工作区文件')
+            this.mentionHeading(localized($r('app.string.workspace_files')))
             ForEach(this.fileMatches.slice(0, 12), (path: string) => {
               this.mentionRow(fileMentionLabel(path).name, fileMentionLabel(path).folder, false, true,
                 () => this.insertFileReference(path))
@@ -1811,7 +1816,7 @@ export struct ChatPane {
     }.width('100%').constraintSize({ minHeight: 44 }).padding(0)
       .backgroundColor(Color.Transparent).enabled(enabled)
       .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
-      .accessibilityText([label, detail, selected ? '当前选项' : ''].filter(value => value).join('，'))
+      .accessibilityText([label, detail, selected ? localized($r('app.string.option_current')) : ''].filter(value => value).join('，'))
       .onClick(action).focusBox(actionFocus())
   }
 
@@ -1825,21 +1830,21 @@ export struct ChatPane {
     if (this.phoneAttachments) {
       Column() {
         if (this.chatOptions?.acceptsImages !== false) {
-          this.optionRow('照片', '', this.online, () => this.closeOptionFor(() => this.pickAttachments(true)),
+          this.optionRow(localized($r('app.string.attach_photo')), '', this.online, () => this.closeOptionFor(() => this.pickAttachments(true)),
             false, $r('sys.symbol.picture'))
         }
-        this.optionRow('文件', '', this.online, () => this.closeOptionFor(() => this.pickAttachments(false)),
+        this.optionRow(localized($r('app.string.attach_file')), '', this.online, () => this.closeOptionFor(() => this.pickAttachments(false)),
           false, $r('sys.symbol.paperclip'))
       }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     }
     Column() {
       if (this.worktreeId) {
-        this.optionRow('工作区文件', '', this.online, () => this.openOptionPage('files'),
+        this.optionRow(localized($r('app.string.workspace_files')), '', this.online, () => this.openOptionPage('files'),
           false, $r('sys.symbol.doc'), true)
       }
-      this.optionRow('技能', '', this.online, () => this.openOptionPage('skills'),
+      this.optionRow(localized($r('app.string.option_skills')), '', this.online, () => this.openOptionPage('skills'),
         false, $r('sys.symbol.lightbulb'), true)
-      this.optionRow('命令', '', this.online, () => this.openOptionPage('commands'),
+      this.optionRow(localized($r('app.string.option_command_list')), '', this.online, () => this.openOptionPage('commands'),
         false, $r('sys.symbol.code_square'), true)
     }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     if (this.chatOptions?.current.interactionMode ||
@@ -1848,15 +1853,15 @@ export struct ChatPane {
         if (this.chatOptions?.current.interactionMode) {
           Row({ space: 10 }) {
             SymbolGlyph($r('sys.symbol.doc')).fontSize(17).fontColor([$r('app.color.orca_muted')]).width(22)
-            Text('先制定计划').layoutWeight(1).fontSize(15).fontColor($r('app.color.orca_ink'))
+            Text($r('app.string.option_plan_first')).layoutWeight(1).fontSize(15).fontColor($r('app.color.orca_ink'))
             Toggle({ type: ToggleType.Switch, isOn: this.chatOptions.current.interactionMode === 'plan' })
-              .accessibilityText('先制定计划').enabled(this.canChangeOption())
+              .accessibilityText($r('app.string.option_plan_first')).enabled(this.canChangeOption())
               .onChange((on: boolean) => this.chooseOption('interactionMode', on ? 'plan' : 'default', false))
           }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
         }
         if (this.slashChoices('goal', 'command', 100).some(command => command.name === 'goal')) {
-          this.optionRow('设置目标', '', this.canInsertSlash(),
-            () => this.chooseComposerCommand({ name: 'goal', kind: 'command', argumentHint: '目标' }),
+          this.optionRow(localized($r('app.string.option_set_goal')), '', this.canInsertSlash(),
+            () => this.chooseComposerCommand({ name: 'goal', kind: 'command', argumentHint: localized($r('app.string.option_goal_hint')) }),
             false, $r('sys.symbol.checkmark'), true)
         }
       }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
@@ -1867,18 +1872,18 @@ export struct ChatPane {
   composerSessionSettings() {
     Column() {
       if (this.chatOptions?.models.length) {
-        this.optionRow('模型', this.chatOptions.models.find(model =>
+        this.optionRow(localized($r('app.string.option_model')), this.chatOptions.models.find(model =>
           model.id === this.chatOptions?.current.model)?.label || this.chatOptions.current.model || '',
           true, () => this.openOptionPage('model'), false, undefined, true)
       }
       if (this.effortChoices().length) {
-        this.optionRow('思考强度', this.effortChoices().find(choice =>
+        this.optionRow(localized($r('app.string.option_effort')), this.effortChoices().find(choice =>
           choice.value === this.chatOptions?.current.effort)?.label || '',
           true, () => this.openOptionPage('effort'), false, undefined, true)
       }
     }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     if (this.permissionChoices().length) {
-      Text('权限').fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 12, top: 6 })
+      Text($r('app.string.permission')).fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 12, top: 6 })
       Column() {
         ForEach(this.permissionChoices(), (choice: ChatPermissionChoice) => {
           this.optionRow(choice.label, '', this.canChangeOption(),
@@ -1893,7 +1898,7 @@ export struct ChatPane {
       this.optionNote(this.contextText)
     }
     if (this.canReadUsage()) {
-      this.optionRow('会话用量', '', this.online, () => this.closeOptionFor(() => this.usageOpen = true))
+      this.optionRow(localized($r('app.string.session_usage')), '', this.online, () => this.closeOptionFor(() => this.usageOpen = true))
     }
   }
 
@@ -1902,7 +1907,7 @@ export struct ChatPane {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
         if (this.optionKind !== 'add' && this.optionKind !== 'settings') {
-          Button('返回', { type: ButtonType.Normal }).height(38).borderRadius(8)
+          Button(localized($r('app.string.action_back')), { type: ButtonType.Normal }).height(38).borderRadius(8)
             .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
             .onClick(() => this.openOptionPage(['files', 'skills', 'commands'].includes(this.optionKind) ?
               'add' : 'settings')).focusBox(actionFocus())
@@ -1910,13 +1915,13 @@ export struct ChatPane {
         Text(this.optionTitle()).fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1)
         if (this.optionKind !== 'add') {
-          Button('完成', { type: ButtonType.Normal }).height(38).padding({ left: 12, right: 4 })
+          Button(localized($r('app.string.action_done')), { type: ButtonType.Normal }).height(38).padding({ left: 12, right: 4 })
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
             .onClick(() => this.optionOpen = false).focusBox(actionFocus())
         }
       }.width('100%')
       if (['model', 'files', 'commands', 'skills'].includes(this.optionKind)) {
-        TextInput({ text: this.optionQuery, placeholder: '搜索' + this.optionTitle().replace('选择', '').replace('引用', '') })
+        TextInput({ text: this.optionQuery, placeholder: localizedArgs($r('app.string.search_placeholder'), this.optionTitle()) })
           .height(44).width('100%').fontColor($r('app.color.orca_ink')).maxLength(160)
           .onChange((query: string) => {
             this.optionQuery = query;
@@ -1940,7 +1945,7 @@ export struct ChatPane {
                 () => this.chooseOption('model', model.id), model.id === this.chatOptions?.current.model)
             }, (model: ChatModelChoice) => model.id + ':' + (model.id === this.chatOptions?.current.model))
             if (this.optionModels().length === 0) {
-              this.optionNote('没有匹配的模型')
+              this.optionNote(localized($r('app.string.no_matching_models')))
             }
           } else if (this.optionKind === 'effort') {
             ForEach(this.effortChoices(), (choice: ChatOptionChoice) => {
@@ -1952,11 +1957,11 @@ export struct ChatPane {
               this.optionRow(path, '', this.online, () => this.addSheetFile(path))
             }, (path: string) => path)
             if (this.sheetLoading || this.sheetStatus || this.sheetFiles.length === 0) {
-              this.optionNote(this.sheetLoading ? '正在读取工作区文件…' : this.sheetStatus || '没有匹配的文件')
+              this.optionNote(this.sheetLoading ? localized($r('app.string.loading_workspace_files')) : this.sheetStatus || localized($r('app.string.no_matching_files')))
             }
           } else {
             if (!this.canInsertSlash()) {
-              this.optionNote('发送或清空现有草稿后可插入命令。')
+              this.optionNote(localized($r('app.string.insert_after_draft')))
             }
             ForEach(this.slashChoices(this.optionQuery.trim().toLowerCase(),
               this.optionKind === 'skills' ? 'skill' : 'command', 100), (command: SlashCommand) => {
@@ -1965,7 +1970,7 @@ export struct ChatPane {
             }, (command: SlashCommand) => command.name)
             if (this.slashChoices(this.optionQuery.trim().toLowerCase(),
               this.optionKind === 'skills' ? 'skill' : 'command', 100).length === 0) {
-              this.optionNote(this.commandsLoading ? '正在读取会话提供的选项…' : '没有匹配的选项')
+              this.optionNote(this.commandsLoading ? localized($r('app.string.loading_session_options')) : localized($r('app.string.no_matching_options')))
             }
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
@@ -1985,7 +1990,7 @@ export struct ChatPane {
     List({ scroller: this.scroller, initialIndex: this.follow ? this.tailIndex() : 0 }) {
       if (this.hasOlder && this.online) {
         ListItem() {
-          Button(this.loadingOlder ? '正在加载…' : this.historyProblem ? '重试读取历史' : '加载更早消息')
+          Button(this.loadingOlder ? localized($r('app.string.loading')) : this.historyProblem ? localized($r('app.string.retry_history')) : localized($r('app.string.load_earlier')))
             .height(40).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
             .enabled(!this.loadingOlder).onClick(() => this.historyExpired ? this.load() : this.older())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -2024,31 +2029,31 @@ export struct ChatPane {
   build() {
     Column({ space: 8 }) {
       if (this.problem && this.online) {
-        Notice({ title: '对话同步失败', detail: this.problem, action: '重试', onAction: () => this.load() })
+        Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
       }
       if (this.slow) {
-        Notice({ title: '电脑响应较慢', action: '重试对话', onAction: () => this.load() })
+        Notice({ title: localized($r('app.string.read_slow')), action: localized($r('app.string.retry_chat')), onAction: () => this.load() })
       }
       Stack({ alignContent: Alignment.BottomEnd }) {
         if (this.messageCount > 0 || (this.hasOlder && this.online) || this.historyProblem) {
           this.transcript()
           if (!this.follow) {
-            ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: '回到底部', action: () => this.bottom() })
+            ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: localized($r('app.string.back_to_bottom')), action: () => this.bottom() })
               .margin({ right: 8, bottom: 8 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
           }
         } else {
           Column() {
             if (this.loading) {
-              LoadingSkeleton({ label: '正在读取对话', chat: true })
+              LoadingSkeleton({ label: localized($r('app.string.loading_chat')), chat: true })
             } else if (!this.problem) {
-              Text('暂无消息').fontSize(14).fontColor($r('app.color.orca_muted')).padding(10)
+              Text($r('app.string.no_messages')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(10)
             }
           }.width('100%').height('100%').padding({ left: 14, right: 14, top: 12, bottom: 8 })
         }
       }
       .width('100%').layoutWeight(1)
       .bindSheet($$this.promptOpen, this.promptSheet(), {
-        title: { title: '待处理请求' }, height: SheetSize.LARGE, showClose: true,
+        title: { title: localized($r('app.string.pending_requests')) }, height: SheetSize.LARGE, showClose: true,
         backgroundColor: $r('app.color.orca_background')
       })
       if (this.sendProblem) {
@@ -2057,30 +2062,30 @@ export struct ChatPane {
       }
       if (!this.readOnly) {
         if (this.draft.pendingSend && !this.draft.submitting) {
-          Notice({ title: '有一条消息待核对', action: this.online && !this.draft.busy && this.canWrite ? '核对并重试' : '',
+          Notice({ title: localized($r('app.string.chat_pending_review')), action: this.online && !this.draft.busy && this.canWrite ? localized($r('app.string.chat_confirm_retry')) : '',
             onAction: () => this.checkSend(true) })
         }
         if (this.draft.pendingCommand && !this.draft.busy) {
-          Notice({ title: '会话命令待确认', action: this.online && this.canWrite ? '用原请求重试' : '',
+          Notice({ title: localized($r('app.string.chat_command_pending')), action: this.online && this.canWrite ? localized($r('app.string.retry_with_original')) : '',
             onAction: () => this.submitCommand(this.draft.pendingCommand!) })
         }
         if (this.promptProblem && !this.promptOpen) {
-          Notice({ title: this.promptProblem, action: this.online ? '刷新' : '', onAction: () => this.load() })
+          Notice({ title: this.promptProblem, action: this.online ? localized($r('app.string.action_refresh')) : '', onAction: () => this.load() })
         }
         if (this.prompts.length) {
           Notice({
-            title: this.prompts.length > 1 ? this.prompts.length.toString() + ' 条待处理请求' :
-              this.prompts[0].body.kind === 'approval' ? '需要权限审批' : 'Agent 等待回答',
-            action: '查看', onAction: () => this.promptOpen = true
+            title: this.prompts.length > 1 ? localizedArgs($r('app.string.pending_count'), this.prompts.length) :
+              this.prompts[0].body.kind === 'approval' ? localized($r('app.string.approval_needed')) : localized($r('app.string.agent_waiting_answer')),
+            action: localized($r('app.string.action_view')), onAction: () => this.promptOpen = true
           })
         }
         if (this.online && !this.working && !this.hostWorking && !this.draft.submitting) {
           if (this.continueTurnId && this.capabilities?.includes(PHONE_CONTINUE) &&
             this.continueRequested !== this.continueTurnId) {
-            Notice({ title: '任务已中断', action: '继续任务', onAction: () => this.continueWork() })
+            Notice({ title: localized($r('app.string.task_interrupted')), action: localized($r('app.string.continue_task')), onAction: () => this.continueWork() })
           } else if ((this.hostInterrupted || this.interrupted) && this.capabilities &&
             !this.capabilities.includes(PHONE_CONTINUE)) {
-            Notice({ title: '任务已中断', detail: '当前电脑版本暂不支持从手机续接这次任务。' })
+            Notice({ title: localized($r('app.string.task_interrupted')), detail: localized($r('app.string.continue_unsupported')) })
           }
         }
         this.completions()
@@ -2125,7 +2130,7 @@ export struct ChatPane {
     }
     .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor($r('app.color.orca_chat_canvas'))
     .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
-      title: { title: '会话用量' }, height: SheetSize.LARGE, showClose: true
+      title: { title: localized($r('app.string.session_usage')) }, height: SheetSize.LARGE, showClose: true
     })
   }
 }
