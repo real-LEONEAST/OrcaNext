@@ -160,7 +160,8 @@
 - 已迁移补充（2026-12-15）：`WorkspaceTools`、`TerminalPane`、`AutomationsPage`、`BotConversationsPage`、`BotItemsPage`；新增应用内语言切换（跟随系统/中文/English）。
 - 已迁移补充（2026-12-15）：`BotGroupsPage`、账号用量、Agent 历史/启动、连接诊断、离线推送弹窗；新增 `DemoShowcasePage` 演示模式（设置入口、固定脱敏样例、无 RPC）。
 - 已迁移补充（2026-12-15）：`BrowserPane`、`PairingSheet`、`ChatMessage`、`ChatPromptCard`、`WorkspaceCreateSheet`、`ChatDictation`、`ChatMarkdown`。
-- 未迁移：`Presentation`/`Theme`/`SessionManagement`/`ConnectionDiagnostics`/`AgentLiveView` 等模型层派生文案（需资源注入改造）。
+- 模型层已接入 `Localizer`（启动时绑定 `resourceManager`，测试环境回退中文）：`Presentation`、`Theme`、`SessionManagement`、`AgentLiveView`、`ChatComposerOptions` 已迁移。
+- 未迁移：`PrivacyConsentPage`、`AppLockPage`、`DetailHeader`、`HarmonyPush` 状态文案，以及 `ConnectionDiagnostics` 枚举展示与 `BotItemMail` 内部动作文案。
 - 语言行为：应用跟随系统语言，中文环境使用 `base`（中文）资源；要看英文需把系统/应用语言切到 English，或在后续批次加应用内语言选择。
 
 ### 第 5 批：分发与质量门禁
