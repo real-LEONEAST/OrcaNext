@@ -445,6 +445,17 @@ export struct AutomationsPage {
       Scroll() {
         Column({ space: 8 }) {
           if (this.selected) {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(this.selected.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+                Text(this.selected.prompt).fontSize(13).fontColor($r('app.color.orca_muted'))
+                  .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled }).onChange(() => this.act('enable'))
+            }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.orca_panel'))
+            IconListRow({ glyph: $r('app.media.ui_pencil'), label: localized($r('app.string.auto_task_settings')),
+              detail: localized($r('app.string.auto_edit')), action: () => this.prepareForm(this.selected) })
+              .backgroundColor($r('app.color.orca_panel')).borderRadius(11)
             Text(this.selected.enabled ? localized($r('app.string.auto_enabled')) : localized($r('app.string.auto_paused'))).fontColor($r('app.color.orca_muted')).fontSize(13)
             if (this.selected.enabled && this.selected.nextRunAt > 0) {
               Text(localizedArgs($r('app.string.auto_next_run'), new Date(this.selected.nextRunAt).toLocaleString()))

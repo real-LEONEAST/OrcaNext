@@ -566,6 +566,7 @@
     { "name": "auto_empty", "value": "还没有自动化任务" },
     { "name": "auto_run_details", "value": "运行详情" },
     { "name": "auto_choose_for_runs", "value": "打开一个自动化查看运行记录" },
+    { "name": "auto_task_settings", "value": "任务设置" },
     { "name": "bot_connect_failed", "value": "无法连接电脑。" },
     { "name": "bot_read_failed", "value": "无法读取 Bot。" },
     { "name": "bot_read_chats_failed", "value": "无法读取 Bot 对话。" },

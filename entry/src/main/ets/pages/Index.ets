@@ -905,6 +905,10 @@ struct Index {
     this.bottomNavButton($r('app.string.nav_automation'), 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
   }
 
+  private fullWidthSection(): boolean {
+    return this.section === 'usage' || this.section === 'automation';
+  }
+
   private isSectionActive(section: PrimarySection): boolean {
     return activeSection(this.section, this.topRoute) === section;
   }
@@ -936,6 +940,14 @@ struct Index {
           .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
         }
       }.height('100%').width('100%')
+    } else if (this.fullWidthSection()) {
+      Column() {
+        if (this.section === 'usage') {
+          this.accountUsage()
+        } else {
+          this.automation()
+        }
+      }.width('100%').height('100%')
     } else {
       DetailPlaceholder()
     }
@@ -1065,7 +1077,7 @@ struct Index {
             .backgroundColor($r('app.color.orca_sidebar'))
             .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })
         }
-        if (!this.compact()) {
+        if (!this.compact() && !this.fullWidthSection()) {
           this.wideList()
           this.listDivider()
         }
