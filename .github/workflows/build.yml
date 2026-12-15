@@ -1,0 +1,24 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    # HarmonyOS builds need DevEco Studio/SDK installed. Use a self-hosted runner
+    # labelled `harmonyos`; GitHub-hosted runners do not ship the SDK.
+    runs-on: [self-hosted, harmonyos]
+    env:
+      DEVECO_SDK_HOME: ${{ vars.DEVECO_SDK_HOME }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: ohpm install
+      - name: Build HAP (no parallel, 16 GB friendly)
+        run: hvigorw assembleHap --no-parallel
+      - name: Protocol and UI model tests
+        run: npm --prefix tests test

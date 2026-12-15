@@ -168,6 +168,9 @@
 - Release 附带 HAP、校验文件与「重签安装」说明（沿用 README 现有口径）。
 - 列出 AppGallery 上架交付物清单：隐私声明、权限用途说明、商店截图（用演示模式生成）、应用信息与资质。**资质与账号由项目方提供，不在本仓库内保存。**
 - **验收**：CI 绿灯；Release 产物可安装；清单逐项有负责人。
+
+**落地记录（2026-12-15）**：新增 .github/workflows/build.yml（self-hosted harmonyos runner、ohpm install、hvigorw assembleHap --no-parallel、
+pm --prefix tests test）与 docs/release-checklist.md（发版、Release 内容、AppGallery 交付物、回滚）。CI 需项目方提供 runner 与 DEVECO_SDK_HOME 后才能实际亮绿灯。
 - **风险与回退**：CI 环境与本地 DevEco 版本需对齐；流水线可先只做构建与测试，不自动发布。
 
 ### 第 6 批（调研，不承诺排期）：私网直连
@@ -177,6 +180,8 @@
 - 在现有 `transport/Transport.ets` 抽象上评估 tsnet / UU 端口映射作为独立可选模块。
 - 前置产出：可行性报告（许可证、包体增量、主机构建要求、与 Orca 主机的协作方式、失败降级）。
 - **明确约束**：模块与核心解耦，不进入核心 MIT 层；报告通过评审后才排期实现。
+
+**落地记录（2026-12-15）**：产出 docs/private-network-transport.md，对比 tsnet、UU 隧道、自建 STUN/TURN 的许可、体积、账号依赖与降级；结论为暂不实现，触发条件为至少 3 个真实诉求。
 
 ## 4. 非目标
 
