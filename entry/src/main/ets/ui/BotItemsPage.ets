@@ -10,6 +10,7 @@ import { BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { Notice } from './Chrome';
 import { DetailHeader } from './DetailHeader';
+import { localized, localizedArgs } from './models/Localized';
 import { friendlyError, sendError } from './models/Presentation';
 
 @Component
@@ -79,7 +80,7 @@ export struct BotItemsPage {
       }
       this.caps = status.capabilities ?? [];
       if (!this.caps.includes(BOTS_ITEMS)) {
-        this.problem = '这台电脑暂未开放 Bot 任务项。';
+        this.problem = localized($r('app.string.bot_items_unavailable'));
         return;
       }
       const list = await rpc.readBotItems(this.bot!.id, older ? this.closedCursor : undefined);
@@ -97,7 +98,7 @@ export struct BotItemsPage {
       }
     } catch (error) {
       if (token === this.token) {
-        this.problem = friendlyError(error as Error, '无法读取任务项。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.bot_items_read_failed')));
       }
     } finally {
       if (token === this.token) {
@@ -113,7 +114,7 @@ export struct BotItemsPage {
     }
     if (data.item.uid !== uid || data.item.owner.botId !== this.bot!.id) {
       this.page = undefined;
-      this.problem = '任务项已移动，或当前 Bot 无权打开它。';
+      this.problem = localized($r('app.string.bot_item_moved'));
       return;
     }
     const current = this.page?.events ?? [];
@@ -139,7 +140,7 @@ export struct BotItemsPage {
         await this.readItem(uid, token, older ? this.page?.earlierCursor : undefined);
       } catch (error) {
         if (token === this.token) {
-          this.problem = friendlyError(error as Error, '无法打开任务项。');
+          this.problem = friendlyError(error as Error, localized($r('app.string.bot_item_open_failed')));
         }
       } finally {
         if (token === this.token) {
@@ -159,7 +160,7 @@ export struct BotItemsPage {
       await action();
     } catch (error) {
       if (this.visible) {
-        this.problem = sendError(error as Error, '电脑拒绝了这次操作。请刷新任务项并核对状态。');
+        this.problem = sendError(error as Error, localized($r('app.string.bot_item_rejected')));
       }
     } finally {
       if (this.visible) {
@@ -185,7 +186,7 @@ export struct BotItemsPage {
         const result = await rpc.commentOnBotItem(request);
         this.pending = undefined;
         if (result.eventId === null) {
-          this.problem = '电脑未添加新留言，已刷新任务项。';
+          this.problem = localized($r('app.string.bot_item_no_note'));
           return;
         }
         this.comment = '';
@@ -208,7 +209,7 @@ export struct BotItemsPage {
     if (status === 'waiting') {
       params.note = this.note.trim();
     } else if (status === 'canceled') {
-      params.reason = this.note.trim() || (this.caps.includes(ITEM_CANCEL_NO_REASON) ? undefined : '已取消');
+      params.reason = this.note.trim() || (this.caps.includes(ITEM_CANCEL_NO_REASON) ? undefined : localized($r('app.string.bot_cancel_reason')));
     }
     this.nextStatus = '';
     this.note = '';
@@ -243,7 +244,7 @@ export struct BotItemsPage {
         return;
       }
       if (!row) {
-        this.problem = '当前 Bot 的对话列表中没有这个会话。';
+        this.problem = localized($r('app.string.bot_chat_missing'));
         return;
       }
       this.onChat({ id: row.chatId, liveSessionId: row.liveSessionId ?? row.chatId,
@@ -251,7 +252,7 @@ export struct BotItemsPage {
         agent: this.bot!.agent, worktreeId: this.bot!.folderWorkspaceId });
     } catch (error) {
       if (token === this.token) {
-        this.problem = friendlyError(error as Error, '无法打开关联对话。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.bot_chat_open_failed')));
       }
     } finally {
       this.busy = false;
@@ -272,17 +273,18 @@ export struct BotItemsPage {
   @Builder
   statusControls() {
     Row({ space: 8 }) {
-      Button('更改状态').enabled(this.online() && !this.busy && !this.loading && !this.pending)
+      Button(localized($r('app.string.bot_change_status'))).enabled(this.online() && !this.busy && !this.loading && !this.pending)
         .bindMenu(this.statusMenu())
       if (this.nextStatus) {
-        Button('确认' + botItemStatusLabel(this.nextStatus))
+        Button(localizedArgs($r('app.string.bot_confirm_status'), botItemStatusLabel(this.nextStatus)))
           .enabled(this.online() && !this.busy && (this.nextStatus !== 'waiting' || !!this.note.trim()))
           .onClick(() => this.setStatus())
-        Button('返回').onClick(() => this.nextStatus = '')
+        Button(localized($r('app.string.tool_back'))).onClick(() => this.nextStatus = '')
       }
     }
     if (this.nextStatus === 'waiting' || this.nextStatus === 'canceled') {
-      TextInput({ text: this.note, placeholder: this.nextStatus === 'waiting' ? '等待什么' : '取消原因' })
+      TextInput({ text: this.note, placeholder: this.nextStatus === 'waiting' ? localized($r('app.string.bot_waiting_for')) :
+        localized($r('app.string.bot_cancel_reason_placeholder')) })
         .maxLength(200).onChange(value => this.note = value)
     }
   }
@@ -296,31 +298,33 @@ export struct BotItemsPage {
         Text(this.page.item.description).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
       }
       if (this.page.item.doneMeans) {
-        Text('完成条件\n' + this.page.item.doneMeans).fontColor($r('app.color.orca_ink'))
+        Text(localizedArgs($r('app.string.bot_done_means'), this.page.item.doneMeans))
+          .fontColor($r('app.color.orca_ink'))
       }
       if (this.page.item.wait?.text) {
         Text(this.page.item.wait.text).fontColor($r('app.color.orca_muted'))
       }
       if (this.page.item.question?.text) {
-        Notice({ title: 'Bot 等待回答', detail: this.page.item.question.text })
+        Notice({ title: localized($r('app.string.bot_waiting_answer')), detail: this.page.item.question.text })
       }
       Flex({ wrap: FlexWrap.Wrap }) {
-        IconButton({ glyph: $r('app.media.ui_message_circle'), label: '关联对话', showLabel: true, filled: true,
+        IconButton({ glyph: $r('app.media.ui_message_circle'), label: localized($r('app.string.bot_linked_chat')), showLabel: true, filled: true,
           available: this.online() && !this.busy && !this.pending, action: () => this.openChat() }).margin(4)
         if (this.page.item.status !== 'done' && this.page.item.status !== 'canceled') {
-          Button((this.page.item.snoozedUntil ?? 0) > Date.now() ? '取消延后' : '延后 1 小时')
+          Button((this.page.item.snoozedUntil ?? 0) > Date.now() ? localized($r('app.string.bot_snooze_cancel')) :
+          localized($r('app.string.bot_snooze_hour')))
             .margin(4).enabled(this.online() && !this.busy && !this.loading && !this.pending)
             .onClick(() => this.snooze(this.page!.item))
         }
       }
       this.statusControls()
       if (this.page.earlierCursor) {
-        Button('更早的活动').enabled(!this.loading && !this.busy && !this.pending)
+        Button(localized($r('app.string.bot_earlier_activity'))).enabled(!this.loading && !this.busy && !this.pending)
           .onClick(() => this.select(this.uid, true))
       }
       ForEach(this.page.events, (event: BotItemEvent) => {
         Column({ space: 3 }) {
-          Text(event.actor.name || (event.actor.kind === 'owner' ? '所有者' : 'Bot'))
+          Text(event.actor.name || (event.actor.kind === 'owner' ? localized($r('app.string.bot_owner')) : 'Bot'))
             .fontSize(12).fontColor($r('app.color.orca_muted'))
           Text(event.data.text || event.data.note || event.data.reason || event.data.title ||
             (event.data.to ? botItemStatusLabel(event.data.to) : event.kind))
@@ -328,16 +332,16 @@ export struct BotItemsPage {
         }.width('100%').alignItems(HorizontalAlign.Start).padding(8)
           .backgroundColor($r('app.color.orca_panel')).borderRadius(8)
       }, (event: BotItemEvent) => event.id)
-      TextArea({ text: this.comment, placeholder: '输入留言' }).maxLength(8000)
+      TextArea({ text: this.comment, placeholder: localized($r('app.string.bot_enter_note')) }).maxLength(8000)
         .constraintSize({ minHeight: 80, maxHeight: 150 }).enabled(!this.busy && !this.pending)
         .onChange(value => this.comment = value)
       Flex({ wrap: FlexWrap.Wrap }) {
         if (this.pending) {
           if (this.pending.requestId) {
-            Button('核对并重试原留言').margin(4).enabled(this.online() && !this.busy && !this.loading)
+            Button(localized($r('app.string.bot_retry_note'))).margin(4).enabled(this.online() && !this.busy && !this.loading)
               .onClick(() => this.post(false))
           }
-          Button('结束此次确认').margin(4).enabled(!this.busy)
+          Button(localized($r('app.string.bot_end_confirm'))).margin(4).enabled(!this.busy)
             .onClick(() => {
               this.pending = undefined;
               this.comment = '';
@@ -345,12 +349,12 @@ export struct BotItemsPage {
             })
         } else {
           if (!this.page.item.question || this.caps.includes(ITEM_PLAIN_COMMENT)) {
-            IconButton({ glyph: $r('app.media.ui_send'), label: '发表留言', showLabel: true, filled: true,
+            IconButton({ glyph: $r('app.media.ui_send'), label: localized($r('app.string.bot_post_note')), showLabel: true, filled: true,
               available: this.online() && !this.busy && !this.loading && !!this.comment.trim(),
               action: () => this.post(false) }).margin(4)
           }
           if (this.page.item.question) {
-            IconButton({ glyph: $r('app.media.ui_arrow_up'), label: '提交回答', showLabel: true, solid: true,
+            IconButton({ glyph: $r('app.media.ui_arrow_up'), label: localized($r('app.string.bot_submit_answer')), showLabel: true, solid: true,
               available: this.online() && !this.busy && !this.loading && !!this.comment.trim(),
               action: () => this.post(true) }).margin(4)
           }
@@ -361,18 +365,18 @@ export struct BotItemsPage {
 
   build() {
     Column() {
-      DetailHeader({ title: this.uid ? '任务详情' : '任务项', state: this.state, status: this.bot?.name ?? '',
+      DetailHeader({ title: this.uid ? localized($r('app.string.bot_task_details')) : localized($r('app.string.bot_items')), state: this.state, status: this.bot?.name ?? '',
         onBack: () => this.uid && !this.pending ? this.select('') : this.onBack(), readOnly: !this.online() })
       if (!this.online()) {
-        Notice({ title: '等待连接电脑' })
+        Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
       if (this.problem) {
-        Notice({ title: this.problem, action: this.online() && !this.busy ? '刷新' : '', onAction: () => this.refresh() })
+        Notice({ title: this.problem, action: this.online() && !this.busy ? localized($r('app.string.action_refresh')) : '', onAction: () => this.refresh() })
       }
       Scroll() {
         Column({ space: 10 }) {
           if (this.loading) {
-            Text('正在读取任务项…').fontColor($r('app.color.orca_muted'))
+            Text($r('app.string.bot_reading_items')).fontColor($r('app.color.orca_muted'))
           }
           if (this.uid) {
             this.itemDetail()
@@ -380,33 +384,33 @@ export struct BotItemsPage {
             if (this.items.length) {
               Row({ space: 8 }) {
                 Blank()
-                IconButton({ glyph: $r('app.media.ui_check'), label: '标记已读', available: this.online() &&
+                IconButton({ glyph: $r('app.media.ui_check'), label: localized($r('app.string.bot_mark_read')), available: this.online() &&
                   !this.busy && !this.loading, action: () => this.markRead() })
-                IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新', available: this.online() &&
+                IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.action_refresh')), available: this.online() &&
                   !this.busy && !this.loading, action: () => this.refresh() })
               }
               if (this.selected.length) {
                 this.statusControls()
               }
             } else if (!this.loading && !this.problem && this.online()) {
-              Notice({ title: '暂无任务项', action: '刷新', onAction: () => this.refresh() })
+              Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
             }
             ForEach(this.items, (item: BotItem) => {
               Row({ space: 6 }) {
-                Checkbox().select(this.selected.includes(item.uid)).accessibilityText('选择 ' + item.title)
+                Checkbox().select(this.selected.includes(item.uid)).accessibilityText(localizedArgs($r('app.string.bot_select_item'), item.title))
                   .enabled(!this.busy && !this.loading && (this.selected.length < 200 || this.selected.includes(item.uid)))
                   .onChange(checked => {
                     this.selected = checked ? this.selected.concat(item.uid) : this.selected.filter(uid => uid !== item.uid);
                   })
                 IconListRow({
                   glyph: item.status === 'done' ? $r('app.media.ui_check') : $r('app.media.ui_clipboard_list'),
-                  label: (itemEventNumber(item.lastEventId) > this.seen ? '未读 · ' : '') + item.title,
+                  label: (itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') + item.title,
                   detail: botItemStatusLabel(item.status), action: () => this.select(item.uid)
                 }).layoutWeight(1)
               }.width('100%').padding({ left: 8 }).borderRadius(10).backgroundColor($r('app.color.orca_panel'))
             }, (item: BotItem) => item.uid + '/' + item.lastEventId)
             if (this.closedCursor) {
-              Button('更多已关闭任务').enabled(!this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
+              Button(localized($r('app.string.bot_more_closed'))).enabled(!this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
             }
           }
         }.width('100%').constraintSize({ maxWidth: 780 }).padding(16).alignItems(HorizontalAlign.Start)

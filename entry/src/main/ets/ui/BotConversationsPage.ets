@@ -4,6 +4,7 @@ import { BOTS_ITEMS, BOTS_MOBILE } from '../rpc/BotRpc';
 import { BotConversation, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
+import { localized, localizedArgs } from './models/Localized';
 import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
 import { BotSearchCatalog, BotSearchRow, conversationTitle } from './models/BotSearch';
 import { BotListPosition } from './models/DetailState';
@@ -117,7 +118,7 @@ export struct BotConversationsPage {
       this.chats = [];
       this.cancelReads();
       this.resetAction();
-      this.problem = host?.lastError ? friendlyError(host.lastError, '无法连接电脑。') : '';
+      this.problem = host?.lastError ? friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
     }
   }
 
@@ -152,7 +153,7 @@ export struct BotConversationsPage {
         if (this.query.trim()) {
           this.loadSearchChats();
         }
-      }, status => this.botStatus = status, error => friendlyError(error, '无法读取 Bot。'));
+      }, status => this.botStatus = status, error => friendlyError(error, localized($r('app.string.bot_read_failed'))));
   }
 
   private loadChats(force: boolean): void {
@@ -170,7 +171,7 @@ export struct BotConversationsPage {
       }, status => {
         this.chatStatus = status;
         this.restorePosition();
-      }, error => friendlyError(error, '无法读取 Bot 对话。'));
+      }, error => friendlyError(error, localized($r('app.string.bot_read_chats_failed'))));
   }
 
   private readChats(bot: DesktopBot, force: boolean = false): Promise<BotConversation[]> {
@@ -326,7 +327,7 @@ export struct BotConversationsPage {
         if (!opened.sessionId) {
           throw new Error('Missing Bot session');
         }
-        target = { id: opened.sessionId, liveSessionId: opened.sessionId, title: '新对话',
+        target = { id: opened.sessionId, liveSessionId: opened.sessionId, title: localized($r('app.string.bot_new_chat')),
           home: false, agent: bot.agent, worktreeId: bot.folderWorkspaceId };
       }
       if (current()) {
@@ -335,7 +336,7 @@ export struct BotConversationsPage {
       }
     } catch (error) {
       if (current()) {
-        this.actionProblem = sendError(error as Error, '电脑无法打开此 Bot 对话。');
+        this.actionProblem = sendError(error as Error, localized($r('app.string.bot_open_failed')));
         this.loadChats(true);
       }
     } finally {
@@ -354,7 +355,8 @@ export struct BotConversationsPage {
           Text(bot.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (bot.paused || (this.needsYou[bot.id] ?? 0) > 0) {
-            Text(bot.paused ? '已暂停' : (this.needsYou[bot.id] ?? 0).toString() + ' 项待处理')
+            Text(bot.paused ? localized($r('app.string.queue_paused')) :
+          localizedArgs($r('app.string.bot_pending_items'), this.needsYou[bot.id] ?? 0))
               .fontSize(12).fontColor($r('app.color.orca_muted'))
           }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
@@ -362,7 +364,8 @@ export struct BotConversationsPage {
       }
     }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 10, right: 12, top: 6, bottom: 6 })
     .borderRadius(11).backgroundColor($r('app.color.orca_panel'))
-    .accessibilityText(bot.name + (bot.id === this.botId ? '，正在显示对话' : '，查看对话'))
+    .accessibilityText(bot.name + (bot.id === this.botId ? ' · ' + localized($r('app.string.bot_showing')) :
+          ' · ' + localized($r('app.string.bot_view'))))
     .onClick(() => {
       this.selectBot(bot.id);
       this.searchInput.stopEditing();
@@ -376,13 +379,13 @@ export struct BotConversationsPage {
     if (this.capabilities.includes(BOTS_MOBILE)) {
       Flex({ wrap: FlexWrap.Wrap }) {
         if (!this.chats.some(chat => chat.home && !chat.closed)) {
-          IconButton({ glyph: $r('app.media.ui_message_circle'), label: '打开主对话', showLabel: true, filled: true,
+          IconButton({ glyph: $r('app.media.ui_message_circle'), label: localized($r('app.string.bot_main_chat')), showLabel: true, filled: true,
             available: !this.actionBusy, action: () => this.openChat(bot, undefined, true) }).margin(4)
         }
-        IconButton({ glyph: $r('app.media.ui_message_square_plus'), label: '新建对话', showLabel: true,
+        IconButton({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.bot_new_conversation')), showLabel: true,
           filled: true, available: !this.actionBusy, action: () => this.openChat(bot) }).margin(4)
         if (this.capabilities.includes(BOTS_ITEMS)) {
-          IconButton({ glyph: $r('app.media.ui_clipboard_list'), label: '任务项', showLabel: true,
+          IconButton({ glyph: $r('app.media.ui_clipboard_list'), label: localized($r('app.string.bot_items')), showLabel: true,
             filled: true, available: !this.actionBusy, action: () => {
               this.searchInput.stopEditing();
               this.onItems(bot);
@@ -406,14 +409,14 @@ export struct BotConversationsPage {
           .fontColor(this.isSelected(chat) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         if (chat.closed || (chat.home && chat.title)) {
-          Text(chat.closed ? '已关闭' : '主对话').fontSize(12).fontColor($r('app.color.orca_muted'))
+          Text(chat.closed ? localized($r('app.string.bot_closed')) : localized($r('app.string.bot_main_chat'))).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
       }.width('100%')
     }.constraintSize({ minHeight: 46 }).width('100%')
     .padding({ left: 36, right: 12, top: 6, bottom: 6 }).borderRadius(8)
     .backgroundColor(this.isSelected(chat) ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
-    .accessibilityText(conversationTitle(chat) + (chat.closed ? '，已关闭' : '') +
-      (this.isSelected(chat) ? '，当前对话' : ''))
+    .accessibilityText(conversationTitle(chat) + (chat.closed ? ' · ' + localized($r('app.string.bot_closed')) : '') +
+      (this.isSelected(chat) ? ' · ' + localized($r('app.string.session_current_tab')) : ''))
     .onClick(() => this.openChat(bot, chat))
     .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
     .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -430,11 +433,11 @@ export struct BotConversationsPage {
           ListItem() {
             Column() {
               this.botActions(bot)
-              ReadNotice({ read: this.chatStatus, subject: 'Bot 对话', retry: () => this.loadChats(true) })
+              ReadNotice({ read: this.chatStatus, subject: localized($r('app.string.bot_chats')), retry: () => this.loadChats(true) })
               if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
-                LoadingSkeleton({ label: '正在读取 Bot 对话', rows: [0, 1] })
+                LoadingSkeleton({ label: localized($r('app.string.bot_loading_chats')), rows: [0, 1] })
               } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
-                Notice({ title: '还没有对话' })
+                Notice({ title: localized($r('app.string.bot_no_chats')) })
               }
             }
           }
@@ -446,7 +449,7 @@ export struct BotConversationsPage {
         }
       }, (bot: DesktopBot) => bot.id + '/' + bot.name)
       if (!this.displayedBots().length) {
-        ListItem() { Notice({ title: '没有符合筛选条件的 Bot' }) }
+        ListItem() { Notice({ title: localized($r('app.string.bot_no_filtered')) }) }
       }
     }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, bottom: 8 })
     .onAreaChange(() => this.restorePosition())
@@ -482,18 +485,18 @@ export struct BotConversationsPage {
       if (this.searchPhase === 'loading') {
         ListItem() {
           if (this.searchMatches.length) {
-            Notice({ title: '正在搜索 Bot 对话…' })
+            Notice({ title: localized($r('app.string.bot_searching')) })
           } else {
-            LoadingSkeleton({ label: '正在搜索 Bot 对话', rows: [0, 1] })
+            LoadingSkeleton({ label: localized($r('app.string.bot_searching')), rows: [0, 1] })
           }
         }
       } else if (this.searchPhase === 'incomplete') {
         ListItem() {
-          Notice({ title: '未能读取部分 Bot 对话', action: '重试', onAction: () => this.loadSearchChats() })
+          Notice({ title: localized($r('app.string.bot_search_failed')), action: localized($r('app.string.action_retry')), onAction: () => this.loadSearchChats() })
         }
       } else if (!this.searchMatches.length && this.searchPhase === 'ready') {
         ListItem() {
-          Notice({ title: '没有匹配的 Bot 或对话', action: '清空搜索', onAction: () => this.changeQuery('') })
+          Notice({ title: localized($r('app.string.bot_no_match')), action: localized($r('app.string.bot_clear_search')), onAction: () => this.changeQuery('') })
         }
       }
     }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, bottom: 8 })
@@ -504,14 +507,14 @@ export struct BotConversationsPage {
   filterSheet() {
     Column() {
       Row() {
-        Text('只看待处理').fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.needsOnly }).accessibilityText('只看待处理')
+        Text($r('app.string.bot_needs_only')).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.needsOnly }).accessibilityText($r('app.string.bot_needs_only'))
           .onChange(on => { this.needsOnly = on; this.filtersChanged(); })
       }.height(54).width('100%').padding({ left: 12, right: 12 })
       Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
       Row() {
-        Text('显示已暂停的 Bot').fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.showPaused }).accessibilityText('显示已暂停的 Bot')
+        Text($r('app.string.bot_show_paused')).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.showPaused }).accessibilityText($r('app.string.bot_show_paused'))
           .onChange(on => { this.showPaused = on; this.filtersChanged(); })
       }.height(54).width('100%').padding({ left: 12, right: 12 })
     }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
@@ -520,18 +523,18 @@ export struct BotConversationsPage {
   @Builder
   searchBar() {
     Row({ space: 8 }) {
-      IconButton({ glyph: $r('app.media.ui_list_filter'), label: '筛选 Bots',
+      IconButton({ glyph: $r('app.media.ui_list_filter'), label: localized($r('app.string.bot_filter')),
         filled: this.needsOnly || !this.showPaused, action: () => {
           this.searchInput.stopEditing();
           this.filterOpen = true;
         } })
-      Search({ value: this.query, placeholder: '搜索 Bot 或对话', controller: this.searchInput })
+      Search({ value: this.query, placeholder: localized($r('app.string.bot_search_placeholder')), controller: this.searchInput })
         .layoutWeight(1).height(44).borderRadius(22)
         .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
         .placeholderColor($r('app.color.orca_muted')).textFont({ size: 15 })
         .searchIcon({ size: 18, color: $r('app.color.orca_muted') })
         .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 16, color: $r('app.color.orca_muted') } })
-        .accessibilityText('搜索 Bot 或对话').focusBox(actionFocus())
+        .accessibilityText(localized($r('app.string.bot_search_placeholder'))).focusBox(actionFocus())
         .onChange(value => this.changeQuery(value)).onSubmit(() => this.searchInput.stopEditing())
     }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
     .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
@@ -541,32 +544,32 @@ export struct BotConversationsPage {
     Column() {
       Row() {
         if (this.showBack) {
-          ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
+          ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
         }
         Text('Bots').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: this.showBack ? 0 : 16 })
         if (this.hostId) {
-          IconButton({ glyph: $r('app.media.ui_users_round'), label: '群聊', action: this.onGroups })
-          IconButton({ glyph: $r('app.media.ui_zap'), label: '自动化', action: this.onAutomations })
+          IconButton({ glyph: $r('app.media.ui_users_round'), label: localized($r('app.string.bot_groups')), action: this.onGroups })
+          IconButton({ glyph: $r('app.media.ui_zap'), label: localized($r('app.string.bot_automations')), action: this.onAutomations })
         }
-        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新 Bot', action: () => this.refresh() })
+        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.bot_refresh')), action: () => this.refresh() })
       }.height(52).width('100%').padding({ right: 6 })
       if (this.hostId) {
         HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
           .constraintSize({ maxWidth: '80%' }).alignSelf(ItemAlign.Start).margin({ left: 8, bottom: 4 })
       }
       if (this.state !== ConnectionState.Connected) {
-        Notice({ title: this.hostId ? '等待连接电脑' : '配对电脑后可查看 Bot', detail: this.problem,
-          action: this.hostId ? '重连' : '', onAction: () => this.refresh() })
+        Notice({ title: this.hostId ? localized($r('app.string.bot_wait_connection')) : localized($r('app.string.bot_pair_hint')), detail: this.problem,
+          action: this.hostId ? localized($r('app.string.action_reconnect')) : '', onAction: () => this.refresh() })
       } else {
         ReadNotice({ read: this.botStatus, subject: 'Bot', retry: () => this.loadBots(true) })
         if (!this.botsEnabled) {
-          Notice({ title: '电脑上的 Bot 已关闭' })
+          Notice({ title: localized($r('app.string.bot_pc_closed')) })
         } else if (this.bots.length === 0) {
           if (this.botStatus.phase === 'loading' || this.botStatus.phase === 'slow') {
-            LoadingSkeleton({ label: '正在读取 Bot' })
+            LoadingSkeleton({ label: localized($r('app.string.bot_loading')) })
           } else if (this.botStatus.phase === 'ready') {
-            Notice({ title: '还没有 Bot' })
+            Notice({ title: localized($r('app.string.bot_empty')) })
           }
         } else {
           if (this.query.trim()) {
@@ -578,7 +581,7 @@ export struct BotConversationsPage {
         }
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
-    .bindSheet($$this.filterOpen, this.filterSheet(), { title: { title: '筛选 Bots' }, height: 185,
+    .bindSheet($$this.filterOpen, this.filterSheet(), { title: { title: localized($r('app.string.bot_filter')) }, height: 185,
       showClose: true, preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_panel') })
   }
 }
