@@ -5,6 +5,7 @@ import { AgentNotify } from '../app/AgentNotify';
 import { HarmonyPush } from '../app/HarmonyPush';
 import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
+import { AppLanguage, AppLanguageStore } from '../storage/AppLanguage';
 import { ThemeMode } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
 import { AccountUsageSheet } from './AccountUsageSheet';
@@ -17,7 +18,7 @@ import { HarmonyPushSheet } from './HarmonyPushSheet';
 import { localized, localizedArgs } from './models/Localized';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
-type SettingsSheet = 'usage' | 'appearance' | 'computers' | 'about' | 'push' | 'privacy';
+type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'push' | 'privacy';
 
 @Component
 export struct SettingsPage {
@@ -34,6 +35,7 @@ export struct SettingsPage {
   @State private sheetKind: SettingsSheet = 'appearance';
   @State private notifyEnabled: boolean = true;
   @State private notifyPermission: boolean = false;
+  @State private languageMode: AppLanguage = 'system';
   @State private appLockEnabled: boolean = false;
   @State private diagnosticsEnabled: boolean = false;
   private openDiagnosticAfterClose: string = '';
@@ -43,6 +45,7 @@ export struct SettingsPage {
     this.stopObserving = this.service!.observeHosts(() => this.hosts = this.service!.listHostSnapshots());
     this.notifyEnabled = this.notifier()?.enabled() ?? true;
     this.notifier()?.permissionGranted().then(granted => this.notifyPermission = granted).catch(() => {});
+    this.languageMode = this.languageStore()?.mode() ?? 'system';
     this.appLockEnabled = this.security()?.appLockEnabled() ?? false;
     this.diagnosticsEnabled = this.security()?.diagnosticsEnabled() ?? false;
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
@@ -77,6 +80,26 @@ export struct SettingsPage {
 
   private notifier(): AgentNotify | undefined {
     return this.getUIContext().getSharedLocalStorage()?.get<AgentNotify>('orcaAgentNotify');
+  }
+
+  private languageStore(): AppLanguageStore | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<AppLanguageStore>('orcaAppLanguage');
+  }
+
+  private languageText(mode: AppLanguage): string {
+    switch (mode) {
+      case 'zh-Hans':
+        return localized($r('app.string.language_zh'));
+      case 'en-US':
+        return localized($r('app.string.language_en'));
+      default:
+        return localized($r('app.string.language_system'));
+    }
+  }
+
+  private setLanguage(mode: AppLanguage): void {
+    this.languageStore()?.set(mode).catch(() => {});
+    this.languageMode = mode;
   }
 
   private liveViewStatus(): string {
@@ -216,8 +239,23 @@ export struct SettingsPage {
       case 'about': return localized($r('app.string.settings_about'));
       case 'push': return localized($r('app.string.settings_offline_notifications'));
       case 'privacy': return localized($r('app.string.settings_privacy'));
+      case 'language': return localized($r('app.string.settings_language'));
       default: return localized($r('app.string.settings_appearance'));
     }
+  }
+
+  @Builder
+  languageOptions() {
+    Column() {
+      IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.language_system')),
+        selected: this.languageMode === 'system', arrow: false, action: () => this.setLanguage('system') })
+      this.line()
+      IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.language_zh')),
+        selected: this.languageMode === 'zh-Hans', arrow: false, action: () => this.setLanguage('zh-Hans') })
+      this.line()
+      IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.language_en')),
+        selected: this.languageMode === 'en-US', arrow: false, action: () => this.setLanguage('en-US') })
+    }.width('100%').padding({ left: 12, right: 12 })
   }
 
   @Builder
@@ -240,6 +278,8 @@ export struct SettingsPage {
       HarmonyPushSheet({ push: this.push() })
     } else if (this.sheetKind === 'privacy') {
       this.privacy()
+    } else if (this.sheetKind === 'language') {
+      this.languageOptions()
     } else {
       this.appearance()
     }
@@ -254,6 +294,9 @@ export struct SettingsPage {
           Column() {
             IconListRow({ glyph: $r('app.media.ui_sun'), label: localized($r('app.string.settings_appearance')), detail: this.themeText(this.themeMode),
               action: () => this.openSheet('appearance') })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_language')),
+              detail: this.languageText(this.languageMode), action: () => this.openSheet('language') })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_system_notifications')),
               detail: this.notifyEnabled ? (this.notifyPermission ? localized($r('app.string.state_on')) : localized($r('app.string.state_pending_auth'))) : localized($r('app.string.state_off')), arrow: false,

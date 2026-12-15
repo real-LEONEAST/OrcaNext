@@ -9,6 +9,7 @@ import { HarmonyPush } from '../app/HarmonyPush';
 import { HarmonyPushDevice } from '../app/HarmonyPushDevice';
 import { parsePairingUri } from '../protocol/PairingUri';
 import { pushHint } from '../rpc/HarmonyPushRpc';
+import { AppLanguageStore } from '../storage/AppLanguage';
 import { HarmonyPushSettings } from '../storage/HarmonyPushSettings';
 import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
 import { AppLock } from '../security/AppLock';
@@ -29,6 +30,7 @@ export default class EntryAbility extends UIAbility {
   private safeArea?: WindowSafeArea;
   private stopHosts?: () => void;
   private appLock?: AppLock;
+  private language?: AppLanguageStore;
 
   onCreate(want: Want): void {
     this.ui.setOrCreate('pairingUri', '');
@@ -159,6 +161,12 @@ export default class EntryAbility extends UIAbility {
           hilog.warn(0x0000, 'OrcaNext', 'Unable to open the system notification settings');
         });
         this.stopHosts = client.observeHosts(() => this.maybeRequestNotifyPermission());
+        AppLanguageStore.open(this.context).then((language: AppLanguageStore) => {
+          if (!this.disposed) {
+            this.language = language;
+            this.ui.setOrCreate('orcaAppLanguage', language);
+          }
+        }).catch(() => {});
         this.liveView = AgentLiveView.open(this.context);
         this.ui.setOrCreate('orcaAgentLiveView', this.liveView);
         this.ui.setOrCreate('orcaClient', client);
