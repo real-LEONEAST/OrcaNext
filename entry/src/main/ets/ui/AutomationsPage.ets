@@ -18,6 +18,19 @@ function weekDays(): string[] {
     localized($r('app.string.weekday_4')), localized($r('app.string.weekday_5')),
     localized($r('app.string.weekday_6'))];
 }
+function scheduleText(row: Automation): string {
+  const day = /BYDAY=([A-Z,]+)/.exec(row.rrule)?.[1]?.split(',')[0];
+  const hour = Number(/BYHOUR=(\d+)/.exec(row.rrule)?.[1] ?? new Date(row.dtstart).getHours());
+  const minute = Number(/BYMINUTE=(\d+)/.exec(row.rrule)?.[1] ?? new Date(row.dtstart).getMinutes());
+  const clock = hour.toString().padStart(2, '0') + ':' + minute.toString().padStart(2, '0');
+  if (row.rrule.includes('FREQ=DAILY') || !day) {
+    return localizedArgs($r('app.string.auto_weekly'), weekDays()[new Date(row.dtstart).getDay()])
+      .replace(localized($r('app.string.weekday_0')), localized($r('app.string.auto_daily')).replace('%s', ''))
+      + ' ' + clock;
+  }
+  const index = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'].indexOf(day);
+  return localizedArgs($r('app.string.auto_weekly'), weekDays()[index < 0 ? 0 : index]) + ' ' + clock;
+}
 const AGENTS = ['codex', 'claude', 'antigravity'];
 const AGENT_NAMES = ['Codex', 'Claude Code', 'Antigravity'];
 function scheduleOptions(): SelectOption[] {
@@ -143,6 +156,29 @@ export struct AutomationsPage {
         this.loading = false;
       }
     }
+  }
+
+  private agentText(row: Automation): string {
+    const index = AGENTS.indexOf(row.agentId);
+    return index >= 0 ? AGENT_NAMES[index] : row.agentId;
+  }
+
+  private workspaceText(row: Automation): string {
+    if (!row.workspaceId) {
+      return localized($r('app.string.auto_unavailable'));
+    }
+    const tree = this.workspaces.find(item => item.id === row.workspaceId);
+    return tree ? worktreeTitle(tree) : row.workspaceId;
+  }
+
+  @Builder
+  infoRow(label: string, value: string) {
+    Row({ space: 10 }) {
+      Text(label).fontSize(15).fontColor($r('app.color.orca_ink'))
+      Blank()
+      Text(value).fontSize(14).fontColor($r('app.color.orca_muted')).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 12, right: 12 })
   }
 
   private toggleRow(row: Automation): void {
@@ -446,23 +482,36 @@ export struct AutomationsPage {
         Column({ space: 8 }) {
           if (this.selected) {
             Row({ space: 10 }) {
-              Column({ space: 2 }) {
-                Text(this.selected.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-                Text(this.selected.prompt).fontSize(13).fontColor($r('app.color.orca_muted'))
-                  .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-              Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled }).onChange(() => this.act('enable'))
-            }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.orca_panel'))
-            IconListRow({ glyph: $r('app.media.ui_pencil'), label: localized($r('app.string.auto_task_settings')),
-              detail: localized($r('app.string.auto_edit')), action: () => this.prepareForm(this.selected) })
-              .backgroundColor($r('app.color.orca_panel')).borderRadius(11)
-            Text(this.selected.enabled ? localized($r('app.string.auto_enabled')) : localized($r('app.string.auto_paused'))).fontColor($r('app.color.orca_muted')).fontSize(13)
-            if (this.selected.enabled && this.selected.nextRunAt > 0) {
-              Text(localizedArgs($r('app.string.auto_next_run'), new Date(this.selected.nextRunAt).toLocaleString()))
-                .fontColor($r('app.color.orca_ink')).fontSize(14)
+              Text($r('app.string.auto_enable_label')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled })
+                .onChange(() => this.act('enable'))
+            }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.orca_panel'))
+            if (!this.selected.enabled || this.selected.nextRunAt <= 0) {
+              Text($r('app.string.auto_no_next')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                .width('100%').padding({ left: 4 })
             }
-            Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14)
-            Text($r('app.string.auto_runs')).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            Text($r('app.string.auto_schedule')).fontSize(13).fontColor($r('app.color.orca_muted'))
+              .width('100%').padding({ left: 4, top: 6 })
+            Column() {
+              this.infoRow(localized($r('app.string.auto_repeat')), scheduleText(this.selected))
+              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+              this.infoRow(localized($r('app.string.auto_agent')), this.agentText(this.selected))
+              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+              this.infoRow(localized($r('app.string.auto_project')), localized($r('app.string.auto_unavailable')))
+              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+              this.infoRow(localized($r('app.string.auto_workspace_label')), this.workspaceText(this.selected))
+              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+              this.infoRow(localized($r('app.string.auto_run_location')), localized($r('app.string.auto_new_chat_each')))
+            }.width('100%').borderRadius(14).backgroundColor($r('app.color.orca_panel')).clip(true)
+            Text($r('app.string.auto_instruction')).fontSize(13).fontColor($r('app.color.orca_muted'))
+              .width('100%').padding({ left: 4, top: 6 })
+            Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14).lineHeight(20)
+              .width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.orca_panel'))
+            Text($r('app.string.auto_recent_runs')).fontSize(13).fontColor($r('app.color.orca_muted'))
+              .width('100%').padding({ left: 4, top: 6 })
+            Button(localized($r('app.string.auto_edit'))).width('100%').height(44)
+              .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+              .onClick(() => this.prepareForm(this.selected))
             ForEach(this.runRows, (run: AutomationRun) => {
               Button((run.title || localized($r('app.string.auto_run'))) + ' · ' + this.runStatus(run.status) + ' · ' +
                 new Date(run.createdAt).toLocaleString()).width('100%').constraintSize({ minHeight: 46 })
@@ -476,14 +525,20 @@ export struct AutomationsPage {
           } else if (this.autoTab === 'runs') {
             Notice({ title: localized($r('app.string.auto_choose_for_runs')) })
           } else {
+            if (this.automations.length) {
+              Text(localizedArgs($r('app.string.auto_scheduled'), this.automations.length)).fontSize(13)
+                .fontColor($r('app.color.orca_muted')).width('100%').padding({ left: 4 })
+            }
             ForEach(this.automations, (row: Automation) => {
               Row({ space: 10 }) {
                 SymbolGlyph($r('app.media.ui_zap')).fontSize(20).fontColor([$r('app.color.orca_muted')])
                 Column({ space: 2 }) {
                   Text(row.name).fontSize(15).fontColor($r('app.color.orca_ink'))
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(row.enabled ? localized($r('app.string.auto_enabled')) : localized($r('app.string.auto_paused')))
-                    .fontSize(12).fontColor($r('app.color.orca_muted'))
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.repeat')).fontSize(12).fontColor([$r('app.color.orca_muted')])
+                    Text(scheduleText(row)).fontSize(12).fontColor($r('app.color.orca_muted'))
+                  }
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: row.enabled }).onChange(() => this.toggleRow(row))
               }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
