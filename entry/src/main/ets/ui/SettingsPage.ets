@@ -14,12 +14,11 @@ import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
 import { IconListRow } from './IconControls';
-import { DemoShowcasePage } from './DemoShowcasePage';
 import { HarmonyPushSheet } from './HarmonyPushSheet';
 import { localized, localizedArgs } from './models/Localized';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
-type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'push' | 'privacy' | 'demo';
+type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'push' | 'privacy';
 
 @Component
 export struct SettingsPage {
@@ -99,7 +98,7 @@ export struct SettingsPage {
   }
 
   private setLanguage(mode: AppLanguage): void {
-    this.languageStore()?.set(mode).catch(() => {});
+    this.languageStore()?.set(mode);
     this.languageMode = mode;
   }
 
@@ -241,8 +240,6 @@ export struct SettingsPage {
       case 'push': return localized($r('app.string.settings_offline_notifications'));
       case 'privacy': return localized($r('app.string.settings_privacy'));
       case 'language': return localized($r('app.string.settings_language'));
-      case 'demo': return localized($r('app.string.demo_title'));
-      case 'demo': return localized($r('app.string.demo_title'));
       default: return localized($r('app.string.settings_appearance'));
     }
   }
@@ -283,8 +280,6 @@ export struct SettingsPage {
       this.privacy()
     } else if (this.sheetKind === 'language') {
       this.languageOptions()
-    } else if (this.sheetKind === 'demo') {
-      DemoShowcasePage({ onClose: () => this.sheetOpen = false })
     } else {
       this.appearance()
     }
@@ -320,9 +315,6 @@ export struct SettingsPage {
             IconListRow({ glyph: $r('app.media.nav_feed'), label: localized($r('app.string.settings_offline_notifications')), action: () => this.openSheet('push') })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_privacy')), action: () => this.openSheet('privacy') })
-            this.line()
-            IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.demo_title')),
-              detail: localized($r('app.string.demo_footer')), action: () => this.openSheet('demo') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
           this.groupTitle(localized($r('app.string.settings_group_computers')))

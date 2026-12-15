@@ -12,7 +12,11 @@ function isAppLanguage(value: Object | undefined): boolean {
 }
 
 export function applyAppLanguage(mode: AppLanguage): void {
-  i18n.System.setAppPreferredLanguage(mode === 'system' ? '' : mode);
+  try {
+    i18n.System.setAppPreferredLanguage(mode === 'system' ? '' : mode);
+  } catch {
+    // Keep the stored preference even if the platform rejects the request.
+  }
 }
 
 export class AppLanguageStore {
@@ -24,9 +28,10 @@ export class AppLanguageStore {
     this.modeValue = mode;
   }
 
-  static async open(context: common.UIAbilityContext): Promise<AppLanguageStore> {
-    const prefs = await preferences.getPreferences(context, STORE_NAME);
-    const stored = await prefs.get(KEY, 'system');
+  // Synchronous open so the language is applied before the first frame.
+  static open(context: common.UIAbilityContext): AppLanguageStore {
+    const prefs = preferences.getPreferencesSync(context, { name: STORE_NAME });
+    const stored = prefs.getSync(KEY, 'system');
     const mode: AppLanguage = isAppLanguage(stored) ? stored as AppLanguage : 'system';
     applyAppLanguage(mode);
     return new AppLanguageStore(prefs, mode);
@@ -36,9 +41,9 @@ export class AppLanguageStore {
     return this.modeValue;
   }
 
-  async set(mode: AppLanguage): Promise<void> {
-    await this.prefs.put(KEY, mode);
-    await this.prefs.flush();
+  set(mode: AppLanguage): void {
+    this.prefs.putSync(KEY, mode);
+    this.prefs.flush().catch(() => {});
     this.modeValue = mode;
     applyAppLanguage(mode);
   }

@@ -35,6 +35,8 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want): void {
     bindResourceManager(this.context.resourceManager);
+    this.language = AppLanguageStore.open(this.context);
+    this.ui.setOrCreate('orcaAppLanguage', this.language);
     this.ui.setOrCreate('pairingUri', '');
     this.ui.setOrCreate('orcaForeground', 0);
     this.ui.setOrCreate('orcaPushClick', '');
@@ -163,12 +165,7 @@ export default class EntryAbility extends UIAbility {
           hilog.warn(0x0000, 'OrcaNext', 'Unable to open the system notification settings');
         });
         this.stopHosts = client.observeHosts(() => this.maybeRequestNotifyPermission());
-        AppLanguageStore.open(this.context).then((language: AppLanguageStore) => {
-          if (!this.disposed) {
-            this.language = language;
-            this.ui.setOrCreate('orcaAppLanguage', language);
-          }
-        }).catch(() => {});
+
         this.liveView = AgentLiveView.open(this.context);
         this.ui.setOrCreate('orcaAgentLiveView', this.liveView);
         this.ui.setOrCreate('orcaClient', client);

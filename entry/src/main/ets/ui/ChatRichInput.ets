@@ -1,5 +1,6 @@
 import { image } from '@kit.ImageKit';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { KeyCode } from '@kit.InputKit';
 import { actionFocus } from './Chrome';
 import { ChatDraft } from './models/DetailState';
 import {
@@ -16,6 +17,7 @@ export struct ChatRichInput {
   onEditingFocus: (focused: boolean) => void = () => {};
   onImage: (picture: image.PixelMap) => void = () => {};
   onPasteImages: () => void = () => {};
+  onSend: () => void = () => {};
 
   // The span controller supports IME preview text on API 13.
   private readonly input = new RichEditorController();
@@ -120,6 +122,17 @@ export struct ChatRichInput {
   build() {
     RichEditor({ controller: this.input })
       .onPaste(event => this.pasteImages(event))
+      .onKeyEvent((event: KeyEvent): boolean => {
+        if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ENTER) {
+          return false;
+        }
+        // Shift+Enter keeps the platform newline; plain Enter sends.
+        if (event.getModifierKeyState?.(['shift'])) {
+          return false;
+        }
+        this.onSend();
+        return true;
+      })
       .onWillChange(change => this.acceptChange(change))
       .onDidChange(() => this.didChange())
       .enablePreviewText(true)

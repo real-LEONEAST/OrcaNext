@@ -265,7 +265,8 @@ export struct ChatComposer {
             this.onInput(raw, caret);
           },
           onEditingFocus: (focused: boolean) => this.focused = focused,
-          canPasteImages: this.canPasteImages, onImage: this.onImage, onPasteImages: this.onPasteImages
+          canPasteImages: this.canPasteImages, onImage: this.onImage, onPasteImages: this.onPasteImages,
+          onSend: () => { if (this.draftCanSend()) { this.onSend(); } }
         }).width(this.expanded() ? '100%' : 0).flexGrow(this.expanded() ? 0 : 1)
           .flexShrink(this.expanded() ? 0 : 1)
         if (this.expanded()) {
