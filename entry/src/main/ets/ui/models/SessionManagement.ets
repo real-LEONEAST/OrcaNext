@@ -1,3 +1,4 @@
+import { t } from './Localizer';
 import { RpcError } from '../../rpc/RpcConnection';
 import type { SessionTab, SessionTabs, SessionTabsEvent } from '../../rpc/RuntimeRpc';
 
@@ -76,46 +77,46 @@ export function tabActionObserved(tabs: SessionTab[], target: SessionTab, action
 export function tabActionUnavailable(action: TabAction, tab: SessionTab, tabs: SessionTab[],
   capabilities?: string[]): string {
   if (tab.type === 'agent-session' && !tab.sessionId) {
-    return '会话尚未就绪';
+    return t('pres_session_not_ready', '会话尚未就绪');
   }
   const split = tab.type === 'terminal' && (tab.parentLayout?.root?.type === 'split' ||
     (!!tab.parentTabId && tabs.some(row => row.id !== tab.id && row.parentTabId === tab.parentTabId)));
   if (action === 'rename') {
     switch (tab.type) {
       case 'agent-session':
-        return capabilities === undefined ? '正在确认电脑能力' :
-          capabilities.includes(PHONE_SESSION_RENAME) ? '' : '需更新桌面 Orca';
+        return capabilities === undefined ? t('pres_caps_checking', '正在确认电脑能力') :
+          capabilities.includes(PHONE_SESSION_RENAME) ? '' : t('pres_update_desktop', '需更新桌面 Orca');
       case 'terminal':
-        return split ? '请在电脑重命名分屏标签' : tab.terminal ? '' : '终端尚未就绪';
-      default: return '此标签不支持重命名';
+        return split ? t('pres_rename_split', '请在电脑重命名分屏标签') : tab.terminal ? '' : t('pres_terminal_not_ready', '终端尚未就绪');
+      default: return t('pres_rename_unsupported', '此标签不支持重命名');
     }
   }
   if (tab.isPinned) {
-    return '请先在电脑取消固定';
+    return t('pres_unpin_first', '请先在电脑取消固定');
   }
   if (tab.isDirty || tab.isUntitled) {
-    return '请先在电脑保存文件';
+    return t('pres_save_file_first', '请先在电脑保存文件');
   }
   if (tab.agentDriving) {
-    return '智能体正在使用此网页';
+    return t('pres_agent_using_page', '智能体正在使用此网页');
   }
   switch (tab.type) {
     case 'terminal':
       // Passing the parent ID can close every pane in a split.
       if (!tab.leafId || !tab.parentTabId || tab.id === tab.parentTabId) {
-        return '请在电脑关闭此终端';
+        return t('pres_close_terminal_on_desktop', '请在电脑关闭此终端');
       }
       if (split && !tab.terminal) {
-        return '终端尚未就绪';
+        return t('pres_terminal_not_ready', '终端尚未就绪');
       }
       return split && !capabilities?.includes(TERMINAL_CLOSE_TARGET) ?
-        capabilities === undefined ? '正在确认电脑能力' : '需更新桌面 Orca' : '';
+        capabilities === undefined ? t('pres_caps_checking', '正在确认电脑能力') : t('pres_update_desktop', '需更新桌面 Orca') : '';
     case 'agent-session':
     case 'file':
     case 'markdown':
     case 'browser':
       return '';
-    default: return '此标签不支持关闭';
+    default: return t('pres_close_unsupported', '此标签不支持关闭');
   }
 }
 

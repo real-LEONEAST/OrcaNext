@@ -1,3 +1,4 @@
+import { t } from '../ui/models/Localizer';
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { liveViewManager } from '@kit.LiveViewKit';
@@ -64,15 +65,15 @@ export class AgentLiveView {
   statusLabel(): string {
     switch (this.status()) {
       case 'unsupported':
-        return '系统不支持';
+        return t('pres_live_unsupported', '系统不支持');
       case 'disabled':
-        return '系统开关已关闭';
+        return t('pres_live_disabled', '系统开关已关闭');
       case 'unentitled':
-        return '未获实况窗权益';
+        return t('pres_live_unentitled', '未获实况窗权益');
       case 'active':
-        return '展示中';
+        return t('pres_live_active', '展示中');
       default:
-        return '已就绪';
+        return t('pres_live_ready', '已就绪');
     }
   }
 
@@ -226,19 +227,19 @@ export class AgentLiveView {
 
   private async build(running: number, pending: number, target: AgentTarget | undefined):
     Promise<liveViewManager.LiveView> {
-    const title = pending > 0 ? 'Agent 需要你处理' : 'Agent 正在运行';
+    const title = pending > 0 ? t('pres_live_title_pending', 'Agent 需要你处理') : t('pres_live_title_running', 'Agent 正在运行');
     const summary = pending > 0 ? pending + ' 个待处理 · ' + running + ' 个运行中' : running + ' 个运行中';
     const clickAction = await this.clickAction(target);
     const capsule: liveViewManager.TextCapsule = {
       type: liveViewManager.CapsuleType.CAPSULE_TYPE_TEXT,
       status: 1,
-      title: pending > 0 ? '待处理' : '运行中',
+      title: pending > 0 ? t('pres_live_capsule_pending', '待处理') : t('pres_live_capsule_running', '运行中'),
       content: summary,
       backgroundColor: pending > 0 ? '#FFF0F4FF' : '#FFEAF7EE'
     };
     const layout: liveViewManager.PickupLayout = {
       layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PICKUP,
-      title: pending > 0 ? '需要你处理' : '正在处理任务',
+      title: pending > 0 ? t('pres_live_layout_pending', '需要你处理') : t('pres_live_layout_running', '正在处理任务'),
       content: summary,
       underlineColor: pending > 0 ? '#FF0A59F7' : '#FF2E7D32'
     };
@@ -263,7 +264,7 @@ export class AgentLiveView {
       id: LIVE_VIEW_ID,
       event: SCENE_EVENT,
       isMute: true,
-      liveViewData: { primary: { title: 'Agent 已空闲', keepTime: 0 } }
+      liveViewData: { primary: { title: t('pres_live_idle', 'Agent 已空闲'), keepTime: 0 } }
     };
     return view;
   }

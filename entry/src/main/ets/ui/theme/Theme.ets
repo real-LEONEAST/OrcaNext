@@ -1,3 +1,4 @@
+import { t } from '../models/Localizer';
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export const PAGE_GAP = 14;
@@ -11,8 +12,8 @@ export function parseThemeMode(value: string): ThemeMode {
 
 export function themeLabel(mode: ThemeMode): string {
   switch (mode) {
-    case 'light': return '浅色';
-    case 'dark': return '深色';
-    default: return '跟随系统';
+    case 'light': return t('pres_theme_light', '浅色');
+    case 'dark': return t('pres_theme_dark', '深色');
+    default: return t('pres_theme_system', '跟随系统');
   }
 }

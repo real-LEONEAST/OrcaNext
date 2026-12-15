@@ -9,6 +9,7 @@ import { HarmonyPush } from '../app/HarmonyPush';
 import { HarmonyPushDevice } from '../app/HarmonyPushDevice';
 import { parsePairingUri } from '../protocol/PairingUri';
 import { pushHint } from '../rpc/HarmonyPushRpc';
+import { bindResourceManager } from '../ui/models/Localizer';
 import { AppLanguageStore } from '../storage/AppLanguage';
 import { HarmonyPushSettings } from '../storage/HarmonyPushSettings';
 import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
@@ -33,6 +34,7 @@ export default class EntryAbility extends UIAbility {
   private language?: AppLanguageStore;
 
   onCreate(want: Want): void {
+    bindResourceManager(this.context.resourceManager);
     this.ui.setOrCreate('pairingUri', '');
     this.ui.setOrCreate('orcaForeground', 0);
     this.ui.setOrCreate('orcaPushClick', '');

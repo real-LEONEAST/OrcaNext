@@ -1,3 +1,4 @@
+import { t } from '../ui/models/Localizer';
 export interface ChatModelChoice {
   id: string;
   label: string;
@@ -64,12 +65,12 @@ export interface ChatPermissionChoice {
 
 export function chatPermissionLabel(mode: string): string {
   switch (mode) {
-    case 'ask': return '先询问';
-    case 'accept-edits': return '允许文件编辑';
-    case 'auto': return '自动审批';
-    case 'full-access': return '完全访问（不询问）';
-    case 'own': return '使用代理自身设置';
-    default: return '权限';
+    case 'ask': return t('pres_permission_ask', '先询问');
+    case 'accept-edits': return t('pres_permission_accept_edits', '允许文件编辑');
+    case 'auto': return t('pres_permission_auto', '自动审批');
+    case 'full-access': return t('pres_permission_full', '完全访问（不询问）');
+    case 'own': return t('pres_permission_own', '使用代理自身设置');
+    default: return t('pres_permission', '权限');
   }
 }
 
@@ -123,16 +124,16 @@ function tokenLabel(value: number): string {
 export function chatContextLabel(usage?: ChatContextUsage): string {
   const used = usage?.used;
   if (!used || used.kind === 'unknown') {
-    return '上下文暂无数据';
+    return t('pres_context_none', '上下文暂无数据');
   }
   const count = used.kind === 'estimate' && used.usage
     ? used.usage.inputTokens + (used.usage.cacheCreationInputTokens ?? 0) + (used.usage.cacheReadInputTokens ?? 0)
     : used.usedTokens;
   const limit = used.windowTokens ?? usage?.window?.tokens;
   if (count === undefined || !Number.isFinite(count) || count < 0) {
-    return '上下文暂无数据';
+    return t('pres_context_none', '上下文暂无数据');
   }
-  const prefix = used.kind === 'estimate' ? '上下文约 ' : '上下文 ';
+  const prefix = used.kind === 'estimate' ? t('pres_context_estimate', '上下文约 ') : t('pres_context', '上下文 ');
   if (limit === undefined || !Number.isFinite(limit) || limit <= 0) {
     return prefix + tokenLabel(count) + ' tokens';
   }

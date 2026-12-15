@@ -6,99 +6,100 @@ import { PairingAttemptError } from '../../session/PairingRecovery';
 import { LocalStorageError } from '../../storage/HostStores';
 import { TransportPreference, TransportType } from '../../transport/Transport';
 import { RelayError } from '../../transport/relay/RelayProtocol';
+import { t } from './Localizer';
 
 export function transportLabel(transport: TransportPreference): string {
   switch (transport) {
-    case 'lan': return '局域网';
-    case 'relay': return '官方中转';
-    default: return '自动';
+    case 'lan': return t('pres_lan', '局域网');
+    case 'relay': return t('pres_relay', '官方中转');
+    default: return t('pres_auto', '自动');
   }
 }
 
 export function connectionLabel(state: ConnectionState, transport?: TransportType): string {
   switch (state) {
-    case ConnectionState.Connected: return transport ? transportLabel(transport) : '已连接';
-    case ConnectionState.Connecting: return transport === TransportType.RELAY ? '正在通过官方中转连接…' : '连接中';
-    case ConnectionState.Reconnecting: return transport === TransportType.RELAY ? '正在通过官方中转重连…' : '重连中';
-    case ConnectionState.Failed: return '出错';
-    default: return '未连接';
+    case ConnectionState.Connected: return transport ? transportLabel(transport) : t('pres_connected', '已连接');
+    case ConnectionState.Connecting: return transport === TransportType.RELAY ? t('pres_relay_connecting', '正在通过官方中转连接…') : t('pres_connecting', '连接中');
+    case ConnectionState.Reconnecting: return transport === TransportType.RELAY ? t('pres_relay_reconnecting', '正在通过官方中转重连…') : t('pres_reconnecting', '重连中');
+    case ConnectionState.Failed: return t('pres_error', '出错');
+    default: return t('pres_not_connected', '未连接');
   }
 }
 
 export function friendlyError(error: Error, fallback: string): string {
   if (error instanceof PairingAttemptError) {
-    return '这次配对已结束，请从桌面 Orca 获取新配对码。';
+    return t('pres_pairing_ended', '这次配对已结束，请从桌面 Orca 获取新配对码。');
   }
   if (error instanceof RelayError) {
     switch (error.kind) {
-      case 'connect': return '无法连接官方中转节点，请检查网络。\n诊断码 R01';
-      case 'timeout': return '连接官方中转节点超时，请检查网络。\n诊断码 R02';
-      case 'director_timeout': return '查询官方中转路由超时，请检查网络。\n诊断码 R03';
-      case 'route': return '官方中转返回的路由信息无效，请反馈诊断码。\n诊断码 R04';
-      case 'offline': return '电脑暂未接入官方中转，请确认桌面 Orca 正在运行。\n诊断码 R05';
-      case 'invite_expired': return '中转邀请码已过期或已使用。请从桌面 Orca 获取新配对码。\n诊断码 R06';
-      case 'director_connect': return '无法访问官方中转路由服务，请检查网络。\n诊断码 R07';
-      case 'credential': return '官方中转凭证已失效。请连接局域网，或重新配对这台电脑。\n诊断码 R08';
-      case 'rate_limit': return '官方中转正在限流，请稍后重试。\n诊断码 R09';
-      case 'wrong_cell': return '官方中转节点与电脑分配的节点不一致，请稍后重试。\n诊断码 R10';
-      case 'draining': return '官方中转节点正在切换，请稍后重试。\n诊断码 R11';
-      case 'attach_timeout': return '官方中转等待电脑接入超时，请确认桌面 Orca 正在运行。\n诊断码 R12';
-      case 'peer_dropped': return '官方中转与电脑的连接已中断。\n诊断码 R13';
-      case 'handshake_timeout': return '通过官方中转验证电脑身份超时。\n诊断码 R14';
-      case 'response_timeout': return '通过官方中转等待电脑响应超时。\n诊断码 R15';
-      case 'install': return '暂时无法设置官方中转凭证，请稍后重新连接。\n诊断码 R16';
-      case 'confirmation': return '暂时无法确认官方中转凭证，请稍后重新连接。\n诊断码 R17';
-      default: return '官方中转响应无法识别，请反馈诊断码。\n诊断码 R18';
+      case 'connect': return t('pres_r01', '无法连接官方中转节点，请检查网络。\n诊断码 R01');
+      case 'timeout': return t('pres_r02', '连接官方中转节点超时，请检查网络。\n诊断码 R02');
+      case 'director_timeout': return t('pres_r03', '查询官方中转路由超时，请检查网络。\n诊断码 R03');
+      case 'route': return t('pres_r04', '官方中转返回的路由信息无效，请反馈诊断码。\n诊断码 R04');
+      case 'offline': return t('pres_r05', '电脑暂未接入官方中转，请确认桌面 Orca 正在运行。\n诊断码 R05');
+      case 'invite_expired': return t('pres_r06', '中转邀请码已过期或已使用。请从桌面 Orca 获取新配对码。\n诊断码 R06');
+      case 'director_connect': return t('pres_r07', '无法访问官方中转路由服务，请检查网络。\n诊断码 R07');
+      case 'credential': return t('pres_r08', '官方中转凭证已失效。请连接局域网，或重新配对这台电脑。\n诊断码 R08');
+      case 'rate_limit': return t('pres_r09', '官方中转正在限流，请稍后重试。\n诊断码 R09');
+      case 'wrong_cell': return t('pres_r10', '官方中转节点与电脑分配的节点不一致，请稍后重试。\n诊断码 R10');
+      case 'draining': return t('pres_r11', '官方中转节点正在切换，请稍后重试。\n诊断码 R11');
+      case 'attach_timeout': return t('pres_r12', '官方中转等待电脑接入超时，请确认桌面 Orca 正在运行。\n诊断码 R12');
+      case 'peer_dropped': return t('pres_r13', '官方中转与电脑的连接已中断。\n诊断码 R13');
+      case 'handshake_timeout': return t('pres_r14', '通过官方中转验证电脑身份超时。\n诊断码 R14');
+      case 'response_timeout': return t('pres_r15', '通过官方中转等待电脑响应超时。\n诊断码 R15');
+      case 'install': return t('pres_r16', '暂时无法设置官方中转凭证，请稍后重新连接。\n诊断码 R16');
+      case 'confirmation': return t('pres_r17', '暂时无法确认官方中转凭证，请稍后重新连接。\n诊断码 R17');
+      default: return t('pres_r18', '官方中转响应无法识别，请反馈诊断码。\n诊断码 R18');
     }
   }
   if (error instanceof LocalStorageError) {
-    return '手机无法保存配对资料。请确认手机已解锁，然后重试。\n诊断码 S01';
+    return t('pres_s01', '手机无法保存配对资料。请确认手机已解锁，然后重试。\n诊断码 S01');
   }
   if (error instanceof RandomError) {
-    return '手机加密功能出错。请重新打开应用后重试。\n诊断码 H04';
+    return t('pres_h04', '手机加密功能出错。请重新打开应用后重试。\n诊断码 H04');
   }
   if (error instanceof HandshakeError) {
     switch (error.kind) {
-      case 'auth': return '电脑拒绝了配对凭证。请从桌面 Orca 获取新的配对码。\n诊断码 A01';
-      case 'auth_unconfirmed': return '电脑中断了配对验证。请用同一配对码重试，仍失败时反馈诊断码。\n诊断码 A02';
-      case 'desktop_storage': return '电脑暂时无法读取配对记录。请重新打开桌面 Orca 后重试。\n诊断码 A03';
-      case 'desktop_key': return '配对码中的电脑密钥无效或已变更。请从目标电脑获取新的配对码。\n诊断码 H01';
-      case 'downgrade': return '电脑未能使用之前确认过的加密方式。请更新桌面 Orca 后重试。\n诊断码 H02';
-      case 'decrypt': return '加密数据校验失败。请确认连接的是生成配对码的电脑，并反馈诊断码。\n诊断码 H03';
-      case 'crypto': return '手机加密功能出错。请重新打开应用后重试。\n诊断码 H04';
-      case 'storage': return '手机无法保存加密设置。请确认手机已解锁，然后重试。\n诊断码 S02';
-      case 'protocol': return '电脑返回的配对信息无法识别。请检查桌面 Orca 版本，并反馈诊断码。\n诊断码 H05';
+      case 'auth': return t('pres_a01', '电脑拒绝了配对凭证。请从桌面 Orca 获取新的配对码。\n诊断码 A01');
+      case 'auth_unconfirmed': return t('pres_a02', '电脑中断了配对验证。请用同一配对码重试，仍失败时反馈诊断码。\n诊断码 A02');
+      case 'desktop_storage': return t('pres_a03', '电脑暂时无法读取配对记录。请重新打开桌面 Orca 后重试。\n诊断码 A03');
+      case 'desktop_key': return t('pres_h01', '配对码中的电脑密钥无效或已变更。请从目标电脑获取新的配对码。\n诊断码 H01');
+      case 'downgrade': return t('pres_h02', '电脑未能使用之前确认过的加密方式。请更新桌面 Orca 后重试。\n诊断码 H02');
+      case 'decrypt': return t('pres_h03', '加密数据校验失败。请确认连接的是生成配对码的电脑，并反馈诊断码。\n诊断码 H03');
+      case 'crypto': return t('pres_h04', '手机加密功能出错。请重新打开应用后重试。\n诊断码 H04');
+      case 'storage': return t('pres_s02', '手机无法保存加密设置。请确认手机已解锁，然后重试。\n诊断码 S02');
+      case 'protocol': return t('pres_h05', '电脑返回的配对信息无法识别。请检查桌面 Orca 版本，并反馈诊断码。\n诊断码 H05');
       default: return fallback;
     }
   }
   if (error instanceof RpcError) {
     switch (error.code) {
-      case 'connect': return '连不上电脑。请确认桌面 Orca 正在运行、手机和电脑在同一局域网，并检查防火墙。\n诊断码 N01';
-      case 'connect_timeout': return '连接电脑超时。请检查手机和电脑能否在局域网互通，以及电脑防火墙。\n诊断码 N02';
-      case 'handshake_timeout': return '已连上电脑，但配对验证超时。请重新打开桌面 Orca 后重试。\n诊断码 N03';
-      case 'timeout': return '电脑响应超时。请检查局域网连接后重试。';
-      case 'disconnected': return '连接已断开。请让手机和电脑接入互通的局域网。';
-      case 'protocol': return '电脑返回了无法识别的信息。请检查桌面 Orca 版本。\n诊断码 H05';
+      case 'connect': return t('pres_n01', '连不上电脑。请确认桌面 Orca 正在运行、手机和电脑在同一局域网，并检查防火墙。\n诊断码 N01');
+      case 'connect_timeout': return t('pres_n02', '连接电脑超时。请检查手机和电脑能否在局域网互通，以及电脑防火墙。\n诊断码 N02');
+      case 'handshake_timeout': return t('pres_n03', '已连上电脑，但配对验证超时。请重新打开桌面 Orca 后重试。\n诊断码 N03');
+      case 'timeout': return t('pres_timeout', '电脑响应超时。请检查局域网连接后重试。');
+      case 'disconnected': return t('pres_dropped', '连接已断开。请让手机和电脑接入互通的局域网。');
+      case 'protocol': return t('pres_protocol', '电脑返回了无法识别的信息。请检查桌面 Orca 版本。\n诊断码 H05');
       case 'method_not_found':
-      case 'unknown_method': return '桌面 Orca 暂不支持此操作，请更新后重试。';
+      case 'unknown_method': return t('pres_unsupported', '桌面 Orca 暂不支持此操作，请更新后重试。');
       default: return fallback;
     }
   }
   switch (error.message) {
-    case 'Invalid Orca pairing offer': return '配对码无效，请从电脑重新获取。';
-    case 'Invalid direct WebSocket endpoint': return '配对码里的电脑地址无效，请重新获取配对码。';
+    case 'Invalid Orca pairing offer': return t('pres_invalid_offer', '配对码无效，请从电脑重新获取。');
+    case 'Invalid direct WebSocket endpoint': return t('pres_invalid_endpoint', '配对码里的电脑地址无效，请重新获取配对码。');
     case 'Saved pairing credential is unavailable':
-    case 'Missing credential asset': return '配对凭证不可用，请重新添加这台电脑。';
-    case 'Unknown paired host': return '这台电脑已移除，请重新添加。';
-    case 'A host operation is in progress': return '正在处理上一项电脑操作，请稍候。';
-    case 'Chat message is too large': return '消息太长，请分段发送。';
+    case 'Missing credential asset': return t('pres_credential_unavailable', '配对凭证不可用，请重新添加这台电脑。');
+    case 'Unknown paired host': return t('pres_unknown_host', '这台电脑已移除，请重新添加。');
+    case 'A host operation is in progress': return t('pres_busy', '正在处理上一项电脑操作，请稍候。');
+    case 'Chat message is too large': return t('pres_too_large', '消息太长，请分段发送。');
     default: return fallback;
   }
 }
 
 export function sendError(error: Error, fallback: string): string {
   if (error instanceof RpcError && (error.code === 'timeout' || error.code === 'disconnected')) {
-    return '未收到电脑的确认。请检查会话中的发送结果，再决定是否重试。';
+    return t('pres_send_unconfirmed', '未收到电脑的确认。请检查会话中的发送结果，再决定是否重试。');
   }
   return friendlyError(error, fallback);
 }
@@ -107,15 +108,15 @@ export function chatRefusalMessage(code?: string): string {
   switch (code) {
     case 'agent_session_operation_invalid':
     case 'agent_session_operation_expired':
-      return '电脑无法验证这次发送。请检查手机和电脑的系统时间，然后重试。\n诊断码 C01';
+      return t('pres_c01', '电脑无法验证这次发送。请检查手机和电脑的系统时间，然后重试。\n诊断码 C01');
     case 'agent_session_checkpoint_stale':
-      return '对话状态已变化，草稿已保留。对话刷新后可以重试。\n诊断码 C02';
+      return t('pres_c02', '对话状态已变化，草稿已保留。对话刷新后可以重试。\n诊断码 C02');
     case 'agent_session_ownership_unknown':
-      return '电脑暂时无法接收这个对话的消息。请在桌面 Orca 打开对应对话后重试。\n诊断码 C03';
+      return t('pres_c03', '电脑暂时无法接收这个对话的消息。请在桌面 Orca 打开对应对话后重试。\n诊断码 C03');
     case 'agent_session_operation_unknown':
-      return '电脑未能确认发送结果。请先在对话里查看是否已发送。\n诊断码 C04';
+      return t('pres_c04', '电脑未能确认发送结果。请先在对话里查看是否已发送。\n诊断码 C04');
     default:
-      return '电脑拒绝了这次发送。草稿已保留。\n诊断码 C05';
+      return t('pres_c05', '电脑拒绝了这次发送。草稿已保留。\n诊断码 C05');
   }
 }
 
