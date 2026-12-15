@@ -4,6 +4,7 @@ import { SessionTabs } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { Notice, actionFocus } from './Chrome';
 import { AgentHistoryRow, agentHistoryRows } from './models/AgentHistoryRows';
+import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { hasAuthoritativeTabRead, missingSessionMethod } from './models/SessionManagement';
 
@@ -75,18 +76,19 @@ export struct AgentHistorySheet {
         return;
       }
       if (result.cancelled) {
-        this.problem = '电脑中断了这次历史扫描，请刷新。';
+        this.problem = localized($r('app.string.aux_history_interrupted'));
         return;
       }
       const rows = agentHistoryRows(result.sessions, this.path, this.worktreeId);
       this.rows = rows;
-      this.warning = result.wslReaderPreparing ? '电脑仍在准备 WSL 历史，请稍后刷新。' :
-        result.issues.length ? (rows.length ? '部分智能体历史未能读取。' : '电脑有历史记录未能读取。') : '';
+      this.warning = result.wslReaderPreparing ? localized($r('app.string.aux_wsl_preparing')) :
+        result.issues.length ? (rows.length ? localized($r('app.string.aux_history_partial')) :
+        localized($r('app.string.aux_history_unreadable'))) : '';
       this.shown = HISTORY_PAGE_SIZE;
     } catch (error) {
       if (this.current(request, epoch)) {
-        this.problem = missingSessionMethod(error as Error) ? '请更新桌面 Orca 以读取智能体历史。' :
-          friendlyError(error as Error, '无法读取智能体历史，请刷新。');
+        this.problem = missingSessionMethod(error as Error) ? localized($r('app.string.aux_update_for_history')) :
+          friendlyError(error as Error, localized($r('app.string.aux_history_read_failed')));
       }
     } finally {
       if (this.current(request, epoch)) {
@@ -118,13 +120,14 @@ export struct AgentHistorySheet {
       if (!hasAuthoritativeTabRead(snapshot, 'agent-session') ||
         !snapshot.tabs.some(tab => tab.type === 'agent-session' && tab.sessionId === chat.sessionId) ||
         !this.onOpened(snapshot, chat.sessionId)) {
-        this.problem = '电脑尚未发布这个会话标签，请稍后重试。';
+        this.problem = localized($r('app.string.aux_tab_not_published'));
       }
     } catch (error) {
       if (this.current(request, epoch)) {
         this.problem = missingSessionMethod(error as Error) ||
           (error instanceof RpcError && error.code === 'structured_agent_session_unsupported') ?
-          '此会话可在电脑恢复。' : friendlyError(error as Error, '电脑无法打开这条历史会话。');
+          localized($r('app.string.aux_resume_on_desktop')) :
+        friendlyError(error as Error, localized($r('app.string.aux_open_history_failed')));
       }
     } finally {
       if (this.current(request, epoch)) {
@@ -152,7 +155,7 @@ export struct AgentHistorySheet {
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         if (this.opening === row.id || !row.chat || !this.canReveal) {
-          Text(this.opening === row.id ? '正在打开…' : '可在电脑恢复')
+          Text(this.opening === row.id ? localized($r('app.string.aux_opening')) : localized($r('app.string.aux_resumable')))
             .fontSize(12).fontColor($r('app.color.orca_muted'))
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
@@ -165,17 +168,17 @@ export struct AgentHistorySheet {
   build() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        TextInput({ text: this.query, placeholder: '搜索此工作区的历史' })
+        TextInput({ text: this.query, placeholder: localized($r('app.string.aux_search_history')) })
           .layoutWeight(1).maxLength(160).onChange(value => {
             this.query = value;
             this.shown = HISTORY_PAGE_SIZE;
           })
-        Button(this.loading ? '读取中…' : '刷新', { type: ButtonType.Normal })
+        Button(this.loading ? localized($r('app.string.aux_reading')) : localized($r('app.string.action_refresh')), { type: ButtonType.Normal })
           .height(44).enabled(this.online && !this.unavailable && !this.loading && !this.opening)
           .focusBox(actionFocus()).onClick(() => this.load(true))
       }.width('100%')
       if (!this.online) {
-        Notice({ title: '电脑连接已断开' })
+        Notice({ title: localized($r('app.string.session_disconnected')) })
       } else if (this.unavailable) {
         Notice({ title: this.unavailable })
       } else if (this.problem) {
@@ -190,14 +193,15 @@ export struct AgentHistorySheet {
           }, (row: AgentHistoryRow) => JSON.stringify(row))
           if (this.shown < this.matches().length) {
             ListItem() {
-              Button('显示更多', { type: ButtonType.Normal }).width('100%')
+              Button(localized($r('app.string.aux_show_more')), { type: ButtonType.Normal }).width('100%')
                 .onClick(() => this.shown += HISTORY_PAGE_SIZE)
             }
           }
         }.width('100%').layoutWeight(1)
       } else if (this.online && !this.unavailable && !this.problem && !this.warning) {
-        Notice({ title: this.loading ? '正在读取智能体历史…' :
-          this.query.trim() ? '没有匹配的历史会话' : '这个工作区还没有已保存的智能体会话' })
+        Notice({ title: this.loading ? localized($r('app.string.aux_loading_history')) :
+          this.query.trim() ? localized($r('app.string.aux_no_matching_history')) :
+        localized($r('app.string.aux_no_saved_history')) })
       }
     }.width('100%').height('100%').padding(12)
   }

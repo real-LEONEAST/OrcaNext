@@ -4,6 +4,7 @@ import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { HostSwitcher, Notice, PageTitle, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
+import { localized, localizedArgs } from './models/Localized';
 import { connectionLabel, friendlyError } from './models/Presentation';
 
 @Component
@@ -14,12 +15,12 @@ struct UsageReadingCard {
 
   private status(): string {
     if (this.reading.fetching || this.reading.rateLimits?.status === 'fetching') {
-      return '电脑正在读取用量';
+      return localized($r('app.string.aux_usage_reading'));
     }
     if (this.reading.rateLimits?.status === 'error') {
-      return '电脑未能读取用量';
+      return localized($r('app.string.aux_usage_failed'));
     }
-    return '这台电脑暂未提供用量';
+    return localized($r('app.string.aux_usage_unsupported'));
   }
 
   build() {
@@ -31,21 +32,22 @@ struct UsageReadingCard {
         Text(this.status()).fontSize(13).fontColor($r('app.color.orca_muted'))
       } else {
         if (this.reading.rateLimits?.status !== 'ok' && this.reading.rateLimits?.updatedAt) {
-          Text('上次读取于 ' + new Date(this.reading.rateLimits.updatedAt).toLocaleString())
+          Text(localizedArgs($r('app.string.aux_usage_updated'), new Date(this.reading.rateLimits.updatedAt).toLocaleString()))
             .fontSize(12).fontColor($r('app.color.orca_muted'))
         }
         ForEach(usageMeters(this.reading.rateLimits).slice(0, this.preview ? 2 : undefined), (meter: UsageMeter) => {
           Column({ space: 4 }) {
             Row({ space: 8 }) {
               Text(meter.label).fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-              Text('剩余 ' + Math.round(100 - meter.percent).toString() + '%')
+              Text(localizedArgs($r('app.string.aux_usage_remaining'), Math.round(100 - meter.percent)))
                 .fontSize(13).fontColor($r('app.color.orca_ink'))
             }.width('100%')
             Progress({ value: 100 - meter.percent, total: 100, type: ProgressType.Linear }).width('100%')
               .color($r('app.color.orca_primary'))
-              .accessibilityText(meter.label + '剩余' + Math.round(100 - meter.percent).toString() + '%')
+              .accessibilityText(localizedArgs($r('app.string.aux_usage_remaining_a11y'), meter.label,
+            Math.round(100 - meter.percent)))
             if (meter.reset) {
-              Text('重置于 ' + meter.reset).fontSize(12).fontColor($r('app.color.orca_muted'))
+              Text(localizedArgs($r('app.string.aux_usage_reset'), meter.reset)).fontSize(12).fontColor($r('app.color.orca_muted'))
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }, (meter: UsageMeter, index: number) => meter.label + '/' + index.toString())
@@ -84,7 +86,8 @@ struct UsageProviderCard {
             iconSize: 16, tint: $r('app.color.orca_muted') })
         }.width('100%')
       }.height(46).width('100%').padding({ left: 12, right: 12 }).backgroundColor(Color.Transparent)
-        .accessibilityText(this.provider.title + (this.expanded ? '，收起详情' : '，打开用量详情'))
+        .accessibilityText(this.provider.title + (this.expanded ? ' · ' + localized($r('app.string.aux_collapse_details')) :
+      ' · ' + localized($r('app.string.aux_expand_details'))))
         .onClick(() => this.expanded = !this.expanded).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       if (this.expanded) {
         ForEach(this.provider.readings, (row: UsageReading) => {
@@ -186,7 +189,7 @@ export struct AccountUsageSheet {
       }
     } catch (error) {
       if (current() && !this.providers.length) {
-        this.problem = friendlyError(error as Error, '无法读取这台电脑的账号用量。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.aux_usage_read_failed')));
       }
     } finally {
       if (current()) {
@@ -199,12 +202,12 @@ export struct AccountUsageSheet {
     Scroll() {
       Column({ space: 10 }) {
         Row() {
-          Text(this.sessionId ? '当前会话' : '智能体用量').fontSize(15).fontWeight(FontWeight.Medium)
+          Text(this.sessionId ? localized($r('app.string.aux_current_session')) : localized($r('app.string.aux_agent_usage'))).fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_muted')).layoutWeight(1)
           if (this.loading) {
-            LoadingProgress().width(20).height(20).margin({ right: 12 }).accessibilityText('正在读取用量')
+            LoadingProgress().width(20).height(20).margin({ right: 12 }).accessibilityText(localized($r('app.string.aux_usage_reading')))
           } else {
-            IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新用量', action: () => this.load(true) })
+            IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.aux_refresh_usage')), action: () => this.load(true) })
           }
         }.width('100%')
         if (this.problem) {
@@ -244,26 +247,27 @@ export struct AccountUsagePage {
   private syncHost(): void {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
-    this.problem = host?.lastError ? friendlyError(host.lastError, '无法连接电脑。') : '';
+    this.problem = host?.lastError ? friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
   }
 
   build() {
     Column() {
-      PageTitle({ title: '用量', showBack: false })
+      PageTitle({ title: localized($r('app.string.aux_usage_title')), showBack: false })
       if (this.hostId) {
         HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
           .constraintSize({ maxWidth: '100%' }).alignSelf(ItemAlign.Start).margin({ left: 8, bottom: 4 })
       }
       if (!this.hostId) {
-        Notice({ title: '配对电脑后可查看账号用量' })
+        Notice({ title: localized($r('app.string.aux_pair_for_usage')) })
       } else if (this.state === ConnectionState.Connected) {
         Column() {
           AccountUsageSheet({ service: this.service, hostId: this.hostId })
         }.width('100%').layoutWeight(1)
       } else {
-        Notice({ title: this.state === ConnectionState.Failed ? '无法连接电脑' : connectionLabel(this.state),
+        Notice({ title: this.state === ConnectionState.Failed ? localized($r('app.string.bot_connect_failed')) :
+        connectionLabel(this.state),
           detail: this.problem,
-          action: this.state === ConnectionState.Idle || this.state === ConnectionState.Failed ? '重连' : '',
+          action: this.state === ConnectionState.Idle || this.state === ConnectionState.Failed ? localized($r('app.string.action_reconnect')) : '',
           onAction: () => { this.service!.connect(this.hostId).catch(() => {}); } })
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_grouped'))
