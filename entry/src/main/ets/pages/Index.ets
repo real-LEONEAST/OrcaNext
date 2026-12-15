@@ -32,6 +32,7 @@ import {
   activeSection, BotListPosition, ChatDraft, detailKey, DisclosureState, Drafts, PrimarySection, replaceTopDetail,
   SessionSelection
 } from '../ui/models/DetailState';
+import { localized } from '../ui/models/Localized';
 import { connectionLabel, friendlyError } from '../ui/models/Presentation';
 import { PairingSheet } from '../ui/PairingSheet';
 import { PrivacyConsentPage } from '../ui/PrivacyConsentPage';
@@ -50,9 +51,9 @@ struct DetailPlaceholder {
         SymbolGlyph($r('sys.symbol.folder')).fontSize(28).fontColor([$r('app.color.orca_muted')])
       }.width(60).height(60).borderRadius(18).backgroundColor($r('app.color.orca_list_surface'))
         .margin({ bottom: 8 })
-      Text('选择一个工作区或会话开始').fontSize(18).fontWeight(FontWeight.Medium)
+      Text($r('app.string.home_hint_title')).fontSize(18).fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.orca_ink')).textAlign(TextAlign.Center)
-      Text('从首页打开活跃对话，或选择电脑查看工作区。')
+      Text($r('app.string.home_hint_body'))
         .fontSize(13).lineHeight(20).fontColor($r('app.color.orca_muted')).textAlign(TextAlign.Center)
         .constraintSize({ maxWidth: 320 })
     }.width('100%').height('100%').padding(24).justifyContent(FlexAlign.Center)
@@ -215,12 +216,12 @@ struct BotDetail {
           this.homeReady = true;
           this.onResolved();
         } else {
-          this.homeProblem = '电脑暂未发布此 Bot 的主对话。';
+          this.homeProblem = localized($r('app.string.bot_home_missing'));
         }
       }
     } catch (error) {
       if (current()) {
-        this.homeProblem = friendlyError(error as Error, '无法同步此 Bot 的主对话。');
+        this.homeProblem = friendlyError(error as Error, localized($r('app.string.bot_home_sync_failed')));
       }
     }
   }
@@ -235,10 +236,10 @@ struct BotDetail {
         transport: this.transport, showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly() })
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
-          connectionLabel(this.state, this.transport) : '等待电脑连接', action: '重连',
+          connectionLabel(this.state, this.transport) : localized($r('app.string.state_waiting_computer')), action: localized($r('app.string.action_reconnect')),
           onAction: () => this.service!.connect(this.route!.hostId).catch(() => {}) })
       } else if (this.homeProblem) {
-        Notice({ title: this.homeProblem, action: '重试', onAction: () => {
+        Notice({ title: this.homeProblem, action: localized($r('app.string.action_retry')), onAction: () => {
           this.homeEpoch = -1;
           this.verifyHome();
         } })
@@ -344,7 +345,7 @@ struct Index {
     this.security.acceptPrivacy().then(() => {
       this.privacyAgreed = true;
     }).catch(() => {
-      this.getUIContext().getPromptAction().showToast({ message: '无法保存隐私设置，请重试' });
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_save_privacy_failed')) });
     });
   }
 
@@ -484,7 +485,7 @@ struct Index {
       await new Promise<void>(resolve => { setTimeout(resolve, 700); });
     }
     if (request === this.navigationRequest) {
-      this.agentProblem = '电脑尚未连接。连接后可从活动列表打开会话。';
+      this.agentProblem = localized($r('app.string.agent_problem_not_connected'));
     }
   }
 
@@ -521,7 +522,7 @@ struct Index {
       if (waiting) await new Promise<void>(resolve => { setTimeout(resolve, 700); });
     }
     if (request === this.navigationRequest) {
-      this.agentProblem = waiting ? '电脑尚未连接。连接后可从活动列表打开会话。' : '这条离线通知已经处理或过期。';
+      this.agentProblem = waiting ? localized($r('app.string.agent_problem_not_connected')) : localized($r('app.string.agent_problem_notification_handled'));
     }
   }
 
@@ -605,7 +606,7 @@ struct Index {
     const request = ++this.navigationRequest;
     const host = this.client!.getHostSnapshot(row.hostId);
     if (host?.state !== ConnectionState.Connected) {
-      this.agentProblem = '目标电脑暂未连接。';
+      this.agentProblem = localized($r('app.string.agent_problem_target_not_connected'));
       return;
     }
     const cached = cachedBotHome(this.client!.chatTails, row.hostId, row.bot);
@@ -627,11 +628,11 @@ struct Index {
       if (current()) {
         this.showHomeBot(row, chat);
       } else if (request === this.navigationRequest) {
-        this.agentProblem = '目标电脑连接已变化，请重试。';
+        this.agentProblem = localized($r('app.string.agent_problem_target_changed'));
       }
     } catch (error) {
       if (request === this.navigationRequest) {
-        this.agentProblem = friendlyError(error as Error, '无法打开这个 Bot。');
+        this.agentProblem = friendlyError(error as Error, localized($r('app.string.agent_problem_open_bot_failed')));
       }
     } finally {
       if (this.openingBotRequest === request) {
@@ -655,7 +656,7 @@ struct Index {
     const request = ++this.navigationRequest;
     const host = this.client!.getHostSnapshot(target.hostId);
     if (host?.state !== ConnectionState.Connected) {
-      this.agentProblem = '目标电脑暂未连接。';
+      this.agentProblem = localized($r('app.string.agent_problem_target_not_connected'));
       return;
     }
     try {
@@ -674,7 +675,7 @@ struct Index {
       this.openDetail('session', route, fromNotice);
     } catch {
       if (request === this.navigationRequest) {
-        this.agentProblem = '无法打开目标工作区。请检查电脑连接和工作区状态。';
+        this.agentProblem = localized($r('app.string.agent_problem_open_workspace_failed'));
       }
     }
   }
@@ -684,7 +685,7 @@ struct Index {
     try {
       await this.agentFeed?.markRead(target, time);
     } catch {
-      this.agentProblem = '电脑未确认已读。请连接后重试。';
+      this.agentProblem = localized($r('app.string.agent_problem_read_unconfirmed'));
     }
   }
 
@@ -771,7 +772,7 @@ struct Index {
   @Builder
   allActivity() {
     Column() {
-      PageTitle({ title: 'Agent 动态', onBack: () => { this.paths.pop(); } })
+      PageTitle({ title: localized($r('app.string.agent_feed_title')), onBack: () => { this.paths.pop(); } })
       Scroll() {
         AgentFeedSection({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
           onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
@@ -843,7 +844,7 @@ struct Index {
       }.width('100%')
     }.layoutWeight(1).height(49).padding(0).borderRadius(10)
     .backgroundColor(Color.Transparent)
-    .accessibilityText(title + (this.isSectionActive(section) ? '，已选中' : ''))
+    .accessibilityText(title + (this.isSectionActive(section) ? localized($r('app.string.a11y_selected')) : ''))
     .onClick(() => this.changeSection(section))
     .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
   }
@@ -875,11 +876,11 @@ struct Index {
 
   @Builder
   primaryNavItems() {
-    this.bottomNavButton('首页', 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
-    this.bottomNavButton('Bots', 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
-    this.bottomNavButton('工作区', 'workspace', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
-    this.bottomNavButton('用量', 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
-    this.bottomNavButton('自动化', 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
+    this.bottomNavButton(localized($r('app.string.nav_home')), 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
+    this.bottomNavButton(localized($r('app.string.nav_bots')), 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
+    this.bottomNavButton(localized($r('app.string.nav_workspace')), 'workspace', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
+    this.bottomNavButton(localized($r('app.string.nav_usage')), 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
+    this.bottomNavButton(localized($r('app.string.nav_automation')), 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
   }
 
   private isSectionActive(section: PrimarySection): boolean {
@@ -1025,15 +1026,15 @@ struct Index {
       if (this.clientReady && this.client) {
         if (this.expanded()) {
           Column({ space: 4 }) {
-            ActionIcon({ glyph: $r('sys.symbol.line_3_horizontal'), label: this.railExpanded ? '收起导航' : '展开导航',
+            ActionIcon({ glyph: $r('sys.symbol.line_3_horizontal'), label: this.railExpanded ? localized($r('app.string.nav_collapse')) : localized($r('app.string.nav_expand')),
               action: () => this.railExpanded = !this.railExpanded })
-            this.sideNavButton('首页', 'feed', $r('app.media.nav_feed'))
-            this.sideNavButton('Bots', 'bot', $r('app.media.nav_bots'))
-            this.sideNavButton('工作区', 'workspace', $r('app.media.nav_agents'))
-            this.sideNavButton('用量', 'usage', $r('app.media.nav_usage'))
-            this.sideNavButton('自动化', 'automation', $r('app.media.nav_automation'))
+            this.sideNavButton(localized($r('app.string.nav_home')), 'feed', $r('app.media.nav_feed'))
+            this.sideNavButton(localized($r('app.string.nav_bots')), 'bot', $r('app.media.nav_bots'))
+            this.sideNavButton(localized($r('app.string.nav_workspace')), 'workspace', $r('app.media.nav_agents'))
+            this.sideNavButton(localized($r('app.string.nav_usage')), 'usage', $r('app.media.nav_usage'))
+            this.sideNavButton(localized($r('app.string.nav_automation')), 'automation', $r('app.media.nav_automation'))
             Blank()
-            this.sideNavButton('设置', 'settings', $r('app.media.ui_settings'))
+            this.sideNavButton(localized($r('app.string.nav_settings')), 'settings', $r('app.media.ui_settings'))
           }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)
             .backgroundColor($r('app.color.orca_sidebar'))
             .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })
@@ -1053,8 +1054,8 @@ struct Index {
           }
         })
       } else {
-        Notice({ title: this.clientFailed ? '无法读取电脑列表' : '正在读取电脑列表…',
-          detail: this.clientFailed ? '请退出并重新打开应用。' : '' })
+        Notice({ title: this.clientFailed ? localized($r('app.string.home_hosts_failed')) : localized($r('app.string.home_hosts_loading')),
+          detail: this.clientFailed ? localized($r('app.string.home_hosts_failed_hint')) : '' })
       }
     }.width('100%').layoutWeight(1)
     .bindSheet($$this.diagnosticsOpen, this.diagnosticsContent(), {
@@ -1065,7 +1066,7 @@ struct Index {
   @Builder
   agentFeedback() {
     if (this.agentProblem) {
-      Notice({ title: this.agentProblem, action: '关闭', onAction: () => this.agentProblem = '' })
+      Notice({ title: this.agentProblem, action: localized($r('app.string.action_close')), onAction: () => this.agentProblem = '' })
         .constraintSize({ maxWidth: 460 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
     } else if (this.agentNotices.length) {
       AgentNoticeBanner({ notice: this.agentNotices[0],

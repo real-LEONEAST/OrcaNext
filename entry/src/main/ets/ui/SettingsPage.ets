@@ -5,7 +5,7 @@ import { AgentNotify } from '../app/AgentNotify';
 import { HarmonyPush } from '../app/HarmonyPush';
 import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
-import { ThemeMode, themeLabel } from './theme/Theme';
+import { ThemeMode } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ConnectionState } from '../session/HostSession';
@@ -14,13 +14,10 @@ import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
 import { IconListRow } from './IconControls';
 import { HarmonyPushSheet } from './HarmonyPushSheet';
+import { localized, localizedArgs } from './models/Localized';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
 type SettingsSheet = 'usage' | 'appearance' | 'computers' | 'about' | 'push' | 'privacy';
-const PRIVACY_TEXT = 'OrcaNext 仅连接你主动配对的电脑。配对凭据保存在本机安全存储中；对话与工作区内容只在你与电脑之间传输；' +
-  '系统通知只含通用提醒；连接诊断默认关闭且只记录脱敏的连接阶段与耗时；应用锁使用系统人脸、指纹或锁屏口令验证。' +
-  '应用不接入广告或第三方统计 SDK，也不会向第三方出售或共享你的数据。\n\n' +
-  '你可以随时在此关闭系统通知、实况窗、应用锁与连接诊断，或解除电脑配对以删除本地凭据。';
 
 @Component
 export struct SettingsPage {
@@ -49,7 +46,8 @@ export struct SettingsPage {
     this.appLockEnabled = this.security()?.appLockEnabled() ?? false;
     this.diagnosticsEnabled = this.security()?.diagnosticsEnabled() ?? false;
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
-      .then(info => this.version = info.versionName).catch(() => this.version = '无法读取');
+      .then(info => this.version = info.versionName)
+      .catch(() => this.version = localized($r('app.string.settings_read_version_failed')));
   }
 
   aboutToDisappear(): void {
@@ -58,8 +56,19 @@ export struct SettingsPage {
 
   private setTheme(mode: ThemeMode): void {
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.set(mode).catch(() => {
-      this.getUIContext().getPromptAction().showToast({ message: '无法保存外观设置' });
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_save_appearance_failed')) });
     });
+  }
+
+  private themeText(mode: ThemeMode): string {
+    switch (mode) {
+      case 'light':
+        return localized($r('app.string.settings_theme_light'));
+      case 'dark':
+        return localized($r('app.string.settings_theme_dark'));
+      default:
+        return localized($r('app.string.settings_theme_system'));
+    }
   }
 
   private push(): HarmonyPush | undefined {
@@ -71,8 +80,21 @@ export struct SettingsPage {
   }
 
   private liveViewStatus(): string {
-    return this.getUIContext().getSharedLocalStorage()?.get<AgentLiveView>('orcaAgentLiveView')?.statusLabel() ??
-      '不可用';
+    const view = this.getUIContext().getSharedLocalStorage()?.get<AgentLiveView>('orcaAgentLiveView');
+    switch (view?.status()) {
+      case 'active':
+        return localized($r('app.string.liveview_active'));
+      case 'disabled':
+        return localized($r('app.string.liveview_disabled'));
+      case 'unentitled':
+        return localized($r('app.string.liveview_unentitled'));
+      case 'unsupported':
+        return localized($r('app.string.liveview_unsupported'));
+      case 'ready':
+        return localized($r('app.string.liveview_ready'));
+      default:
+        return localized($r('app.string.state_unavailable'));
+    }
   }
 
   private security(): SecurityPreferences | undefined {
@@ -87,14 +109,14 @@ export struct SettingsPage {
     const lock = this.appLock();
     const prefs = this.security();
     if (!lock || !prefs) {
-      this.getUIContext().getPromptAction().showToast({ message: '安全设置尚未就绪' });
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_security_not_ready')) });
       return;
     }
     const next = !this.appLockEnabled;
     const changed = await lock.setEnabled(next);
     this.appLockEnabled = prefs.appLockEnabled();
     if (next && !changed) {
-      this.getUIContext().getPromptAction().showToast({ message: '未通过身份验证，应用锁未开启' });
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_app_lock_auth_failed')) });
     }
   }
 
@@ -109,10 +131,10 @@ export struct SettingsPage {
       this.diagnosticsEnabled = next;
       setDiagnosticsRecording(next);
       if (next) {
-        this.getUIContext().getPromptAction().showToast({ message: '仅记录脱敏的连接阶段与耗时' });
+        this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_diagnostics_saved')) });
       }
     } catch {
-      this.getUIContext().getPromptAction().showToast({ message: '无法保存诊断日志设置' });
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_diagnostics_failed')) });
     }
   }
 
@@ -126,7 +148,7 @@ export struct SettingsPage {
     this.notifyEnabled = changed ? next : notify.enabled();
     this.notifyPermission = await notify.permissionGranted();
     if (next && !changed) {
-      this.getUIContext().getPromptAction().showToast({ message: '请在系统设置中允许通知' });
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_notifications_blocked')) });
     }
   }
 
@@ -148,7 +170,7 @@ export struct SettingsPage {
         if (index > 0) {
           this.line()
         }
-        IconListRow({ glyph: $r('app.media.ui_sun'), label: themeLabel(mode), selected: mode === this.themeMode,
+        IconListRow({ glyph: $r('app.media.ui_sun'), label: this.themeText(mode), selected: mode === this.themeMode,
           arrow: false, action: () => this.setTheme(mode) })
       }, (mode: ThemeMode) => mode)
     }.width('100%').padding({ left: 12, right: 12 })
@@ -166,7 +188,7 @@ export struct SettingsPage {
             } })
         }, (id: string) => id)
         if (!this.hosts.length) {
-          Text('配对电脑后可以选择连接方式。').fontSize(14).fontColor($r('app.color.orca_muted')).padding(16)
+          Text($r('app.string.settings_computers_hint')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(16)
         }
       }.width('100%')
     }.width('100%').align(Alignment.Top)
@@ -176,9 +198,9 @@ export struct SettingsPage {
   about() {
     Column({ space: 8 }) {
       Text('OrcaNext').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-      Text('HarmonyOS NEXT 原生伴侣').fontSize(14).fontColor($r('app.color.orca_muted'))
-      Text('版本 ' + this.version).fontSize(14).fontColor($r('app.color.orca_muted'))
-      Text('MIT 开源协议').fontSize(14).fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.settings_tagline')).fontSize(14).fontColor($r('app.color.orca_muted'))
+      Text(localizedArgs($r('app.string.settings_version'), this.version)).fontSize(14).fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.settings_license')).fontSize(14).fontColor($r('app.color.orca_muted'))
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
   }
 
@@ -189,19 +211,19 @@ export struct SettingsPage {
 
   private sheetTitle(): string {
     switch (this.sheetKind) {
-      case 'usage': return '账号用量';
-      case 'computers': return '电脑连接偏好';
-      case 'about': return '关于 OrcaNext';
-      case 'push': return '离线通知';
-      case 'privacy': return '隐私政策';
-      default: return '外观';
+      case 'usage': return localized($r('app.string.settings_usage'));
+      case 'computers': return localized($r('app.string.settings_host_preferences'));
+      case 'about': return localized($r('app.string.settings_about'));
+      case 'push': return localized($r('app.string.settings_offline_notifications'));
+      case 'privacy': return localized($r('app.string.settings_privacy'));
+      default: return localized($r('app.string.settings_appearance'));
     }
   }
 
   @Builder
   privacy() {
     Scroll() {
-      Text(PRIVACY_TEXT).fontSize(14).lineHeight(22).fontColor($r('app.color.orca_ink'))
+      Text($r('app.string.settings_privacy_text')).fontSize(14).lineHeight(22).fontColor($r('app.color.orca_ink'))
         .width('100%').padding(16)
     }.width('100%').align(Alignment.Top)
   }
@@ -225,52 +247,52 @@ export struct SettingsPage {
 
   build() {
     Column() {
-      PageTitle({ title: '设置', showBack: !this.wide && this.showBack, onBack: this.onBack })
+      PageTitle({ title: localized($r('app.string.settings_title')), showBack: !this.wide && this.showBack, onBack: this.onBack })
       Scroll() {
         Column() {
-          this.groupTitle('偏好设置')
+          this.groupTitle(localized($r('app.string.settings_group_preferences')))
           Column() {
-            IconListRow({ glyph: $r('app.media.ui_sun'), label: '外观', detail: themeLabel(this.themeMode),
+            IconListRow({ glyph: $r('app.media.ui_sun'), label: localized($r('app.string.settings_appearance')), detail: this.themeText(this.themeMode),
               action: () => this.openSheet('appearance') })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_activity'), label: '系统通知',
-              detail: this.notifyEnabled ? (this.notifyPermission ? '已开启' : '待系统授权') : '已关闭', arrow: false,
+            IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_system_notifications')),
+              detail: this.notifyEnabled ? (this.notifyPermission ? localized($r('app.string.state_on')) : localized($r('app.string.state_pending_auth'))) : localized($r('app.string.state_off')), arrow: false,
               action: () => this.toggleNotify() })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_activity'), label: '实况窗', detail: this.liveViewStatus(),
+            IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_live_view')), detail: this.liveViewStatus(),
               arrow: false })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_settings'), label: '应用锁',
-              detail: this.appLockEnabled ? '已开启' : '已关闭', arrow: false, action: () => this.toggleAppLock() })
+            IconListRow({ glyph: $r('app.media.ui_settings'), label: localized($r('app.string.settings_app_lock')),
+              detail: this.appLockEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false, action: () => this.toggleAppLock() })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_activity'), label: '诊断日志',
-              detail: this.diagnosticsEnabled ? '已开启' : '已关闭', arrow: false,
+            IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_diagnostics')),
+              detail: this.diagnosticsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false,
               action: () => this.toggleDiagnostics() })
             this.line()
-            IconListRow({ glyph: $r('app.media.nav_feed'), label: '离线通知', action: () => this.openSheet('push') })
+            IconListRow({ glyph: $r('app.media.nav_feed'), label: localized($r('app.string.settings_offline_notifications')), action: () => this.openSheet('push') })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_info'), label: '隐私政策', action: () => this.openSheet('privacy') })
+            IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_privacy')), action: () => this.openSheet('privacy') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
-          this.groupTitle('电脑')
+          this.groupTitle(localized($r('app.string.settings_group_computers')))
           Column() {
-            IconListRow({ glyph: $r('app.media.ui_monitor'), label: '电脑连接偏好', action: () => this.openSheet('computers') })
+            IconListRow({ glyph: $r('app.media.ui_monitor'), label: localized($r('app.string.settings_host_preferences')), action: () => this.openSheet('computers') })
             ForEach(this.hosts, (host: HostSnapshot) => {
               this.line()
-              IconListRow({ glyph: $r('app.media.nav_usage'), label: '账号用量', detail: host.profile.name,
+              IconListRow({ glyph: $r('app.media.nav_usage'), label: localized($r('app.string.settings_usage')), detail: host.profile.name,
                 available: host.state === ConnectionState.Connected, action: () => {
                   this.usageHost = host.profile.hostId;
                   this.openSheet('usage');
                 } })
               this.line()
-              IconListRow({ glyph: $r('app.media.ui_activity'), label: '连接诊断', detail: host.profile.name,
+              IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_connection_diagnostics')), detail: host.profile.name,
                 action: () => this.onDiagnostics(host.profile.hostId) })
             }, (host: HostSnapshot) => host.profile.hostId + '/' + host.state + '/' + host.profile.name)
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
-          this.groupTitle('关于')
+          this.groupTitle(localized($r('app.string.settings_group_about')))
           Column() {
-            IconListRow({ glyph: $r('app.media.ui_info'), label: '关于 OrcaNext', detail: this.version,
+            IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_about')), detail: this.version,
               action: () => this.openSheet('about') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
         }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })

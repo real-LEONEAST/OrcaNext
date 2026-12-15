@@ -4,6 +4,7 @@ import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
 import { connectionLabel } from './models/Presentation';
+import { localized } from './models/Localized';
 import { ReadState } from './models/PageRead';
 import { disclosureDirection } from './models/UiPolish';
 
@@ -94,7 +95,7 @@ export struct ConnectionBadge {
 export struct HostSwitcher {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('syncHosts') hostId: string = '';
-  @Prop placeholder: string = '选择电脑';
+  @Prop placeholder: string = '';
   @Prop showTransport: boolean = false;
   onSelect: (host: HostProfile) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
@@ -127,7 +128,7 @@ export struct HostSwitcher {
         if (this.selected) {
           Blank().width(7).height(7).borderRadius(4).backgroundColor(connectionColor(this.selected.state))
         }
-        Text(this.selected?.profile.name ?? this.placeholder).fontSize(17).fontWeight(FontWeight.Medium)
+        Text(this.selected?.profile.name ?? (this.placeholder || localized($r('app.string.host_placeholder')))).fontSize(17).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.showTransport && this.selected?.activeTransport) {
           Text(connectionLabel(this.selected.state, this.selected.activeTransport)).fontSize(12)
@@ -138,8 +139,9 @@ export struct HostSwitcher {
     }
     .constraintSize({ minHeight: 48 }).padding({ left: 8, right: 8, top: 6, bottom: 6 })
     .backgroundColor(Color.Transparent)
-    .accessibilityText(this.selected ? this.selected.profile.name + '，' +
-      connectionLabel(this.selected.state, this.selected.connectionTransport) + '，切换电脑' : this.placeholder)
+    .accessibilityText(this.selected ? this.selected.profile.name + ' · ' +
+      connectionLabel(this.selected.state, this.selected.connectionTransport) + ' · ' +
+      localized($r('app.string.host_switch')) : (this.placeholder || localized($r('app.string.host_placeholder'))))
     .bindMenu(this.menu())
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -155,7 +157,7 @@ export struct PageTitle {
   build() {
     Row() {
       if (this.showBack) {
-        ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
+        ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
       }
       Text(this.title).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
@@ -196,9 +198,9 @@ export struct ReadNotice {
   build() {
     if (this.read.phase === 'slow' || this.read.phase === 'failed') {
       Row({ space: 8 }) {
-        Text(this.read.phase === 'slow' ? '电脑响应较慢 · ' + this.subject : this.read.problem)
+        Text(this.read.phase === 'slow' ? localized($r('app.string.read_slow')) + ' · ' + this.subject : this.read.problem)
           .fontSize(13).fontColor($r('app.color.orca_muted')).layoutWeight(1)
-        Button('重试', { type: ButtonType.Normal }).height(44).fontSize(13)
+        Button(localized($r('app.string.action_retry')), { type: ButtonType.Normal }).height(44).fontSize(13)
           .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).onClick(() => this.retry())
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })

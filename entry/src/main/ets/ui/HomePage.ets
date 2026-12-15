@@ -4,6 +4,7 @@ import { AgentActivityRow } from '../rpc/AgentActivity';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, ConnectionBadge, actionFocus } from './Chrome';
+import { localized } from './models/Localized';
 import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
 import { ActiveConversationRow } from './AgentFeedSection';
 import { BotAvatar } from './BotAvatar';
@@ -30,10 +31,10 @@ export struct HostRow {
 
   private confirmRemoval(): void {
     this.getUIContext().showAlertDialog({
-      title: '删除这台电脑？',
-      message: '凭证将从本机移除。再次连接时需要重新配对。',
-      primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '删除', fontColor: $r('app.color.orca_danger'),
+      title: localized($r('app.string.host_delete_title')),
+      message: localized($r('app.string.host_delete_message')),
+      primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+      secondaryButton: { value: localized($r('app.string.action_delete')), fontColor: $r('app.color.orca_danger'),
         action: () => this.manage(() => this.service!.removeHost(this.host.profile.hostId)) }
     });
   }
@@ -42,21 +43,21 @@ export struct HostRow {
     const id = this.host.profile.hostId;
     const actions: MenuElement[] = [];
     if (this.host.profile.relay) {
-      actions.push({ value: '连接方式 · 自动', action: () =>
+      actions.push({ value: localized($r('app.string.host_connect_auto')), action: () =>
         this.manage(() => this.service!.setTransportPreference(id, 'auto')) });
     }
-    actions.push({ value: '连接方式 · 仅局域网', action: () =>
+    actions.push({ value: localized($r('app.string.host_connect_lan')), action: () =>
       this.manage(() => this.service!.setTransportPreference(id, 'lan')) });
     if (this.host.profile.relay) {
-      actions.push({ value: '连接方式 · 仅中转', action: () =>
+      actions.push({ value: localized($r('app.string.host_connect_relay')), action: () =>
         this.manage(() => this.service!.setTransportPreference(id, 'relay')) });
     }
-    actions.push({ value: '连接诊断', action: () => this.onDiagnostics(id) });
-    actions.push({ value: '重新连接', action: () => this.manage(() => this.service!.reconnectHost(id)) });
+    actions.push({ value: localized($r('app.string.host_connect_diagnostics')), action: () => this.onDiagnostics(id) });
+    actions.push({ value: localized($r('app.string.host_reconnect')), action: () => this.manage(() => this.service!.reconnectHost(id)) });
     if (this.host.state !== ConnectionState.Idle) {
-      actions.push({ value: '断开', action: () => this.service!.disconnectHost(id) });
+      actions.push({ value: localized($r('app.string.host_disconnect')), action: () => this.service!.disconnectHost(id) });
     }
-    actions.push({ value: '删除电脑', action: () => this.confirmRemoval() });
+    actions.push({ value: localized($r('app.string.host_delete')), action: () => this.confirmRemoval() });
     return actions;
   }
 
@@ -83,8 +84,9 @@ export struct HostRow {
             }.width('100%')
           }.constraintSize({ minHeight: 50 }).layoutWeight(1).padding({ left: 12, top: 6, bottom: 6 })
             .backgroundColor(Color.Transparent)
-            .accessibilityText(this.host.profile.name + '，' +
-              connectionLabel(this.host.state, this.host.connectionTransport) + '，打开工作区')
+            .accessibilityText(this.host.profile.name + ' · ' +
+              connectionLabel(this.host.state, this.host.connectionTransport) + ' · ' +
+              localized($r('app.string.host_open_workspace')))
             .onClick(() => this.onOpen(this.host.profile))
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -92,7 +94,7 @@ export struct HostRow {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(22).fontColor([$r('app.color.orca_ink')])
         }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText(this.host.profile.name + '，电脑操作').bindMenu(this.actions())
+        .accessibilityText(this.host.profile.name + ' · ' + localized($r('app.string.host_actions'))).bindMenu(this.actions())
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       }.width('100%')
@@ -125,7 +127,7 @@ struct BotSummaryRow {
     }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
     .backgroundColor(Color.Transparent)
     .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
-    .accessibilityText('打开 Bot ' + this.row.bot.name + '，' + this.row.hostName)
+    .accessibilityText(localized($r('app.string.bot_open')) + ' ' + this.row.bot.name + ' · ' + this.row.hostName)
     .onClick(() => this.onOpen(this.row)).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
   }
 }
@@ -210,10 +212,10 @@ export struct HomePage {
   build() {
     Column() {
       Row() {
-        Text('首页').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Text($r('app.string.nav_home')).fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: 16 })
-        IconButton({ glyph: $r('app.media.ui_plus'), label: '添加电脑', action: () => this.addComputer() })
-        IconButton({ glyph: $r('app.media.ui_settings'), label: '设置', action: this.onSettings })
+        IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.action_add_computer')), action: () => this.addComputer() })
+        IconButton({ glyph: $r('app.media.ui_settings'), label: localized($r('app.string.action_settings')), action: this.onSettings })
       }.height(52).width('100%').padding({ right: 6 })
       if (this.wide) {
         Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
@@ -227,13 +229,13 @@ export struct HomePage {
         }).layoutWeight(1)
         // Relay setup can fail after the computer is saved. Keep the pairing error on screen until the user leaves it.
         if (this.hosts.length && !this.pairing) {
-          this.sectionAction('返回电脑列表', () => this.showFirstPairing = false)
+          this.sectionAction(localized($r('app.string.home_back_hosts')), () => this.showFirstPairing = false)
         }
       } else {
         Scroll() {
           Column() {
             if (this.bots.length) {
-              this.sectionHeading('Bots', '查看全部 Bots', this.onAllBots)
+              this.sectionHeading('Bots', localized($r('app.string.home_view_all_bots')), this.onAllBots)
               Column() {
                 ForEach(this.bots.map(row => row.key), (key: string) => {
                   BotSummaryRow({ row: this.bots.find(row => row.key === key)!, service: this.service, onOpen: this.onBotOpen })
@@ -241,14 +243,14 @@ export struct HomePage {
               }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
             }
             if (this.activeRows.length) {
-              this.sectionHeading('活跃对话', '查看全部活动', this.onAllActivity)
+              this.sectionHeading(localized($r('app.string.home_active')), localized($r('app.string.home_view_all_activity')), this.onAllActivity)
               Column() {
                 ForEach(this.activeRows.map(row => row.key), (key: string) => {
                   ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
                 }, (key: string) => key)
               }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
             }
-            Text('电脑').fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            Text($r('app.string.home_computers')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
               .padding({ left: 4, top: 16, bottom: 6 })
             Column() {
               ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
@@ -259,10 +261,10 @@ export struct HomePage {
             if (!this.bots.length || !this.activeRows.length) {
               Flex({ wrap: FlexWrap.Wrap }) {
                 if (!this.bots.length) {
-                  this.sectionAction('查看全部 Bots', this.onAllBots)
+                  this.sectionAction(localized($r('app.string.home_view_all_bots')), this.onAllBots)
                 }
                 if (!this.activeRows.length) {
-                  this.sectionAction('查看全部活动', this.onAllActivity)
+                  this.sectionAction(localized($r('app.string.home_view_all_activity')), this.onAllActivity)
                 }
               }.width('100%').padding({ top: 4 })
             }
