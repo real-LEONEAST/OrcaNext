@@ -7,27 +7,29 @@ import {
 import { RpcError } from '../rpc/RpcConnection';
 import { DiffText } from './ChatMarkdown';
 import { Notice } from './Chrome';
+import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { workspaceDiff } from './models/WorkspaceDiff';
 
 function changeLabel(change: GitChange): string {
   if (change.conflictStatus === 'unresolved') {
-    return '有冲突';
+    return localized($r('app.string.tool_conflict'));
   }
-  return change.area === 'staged' ? '已暂存' : change.area === 'untracked' ? '未跟踪' :
-    change.area === 'unstaged' ? '未暂存' : change.status;
+  return change.area === 'staged' ? localized($r('app.string.tool_staged')) :
+    change.area === 'untracked' ? localized($r('app.string.tool_untracked')) :
+      change.area === 'unstaged' ? localized($r('app.string.tool_unstaged')) : change.status;
 }
 
 function checkLabel(check: PrCheck): string {
   switch (check.conclusion || check.status) {
-    case 'success': return '通过';
-    case 'failure': return '失败';
-    case 'queued': return '排队中';
-    case 'in_progress': return '运行中';
-    case 'action_required': return '需要处理';
-    case 'skipped': return '已跳过';
-    case 'cancelled': return '已取消';
-    case 'timed_out': return '超时';
+    case 'success': return localized($r('app.string.pr_success'));
+    case 'failure': return localized($r('app.string.pr_failure'));
+    case 'queued': return localized($r('app.string.pr_queued'));
+    case 'in_progress': return localized($r('app.string.pr_running'));
+    case 'action_required': return localized($r('app.string.pr_action'));
+    case 'skipped': return localized($r('app.string.pr_skipped'));
+    case 'cancelled': return localized($r('app.string.pr_cancelled'));
+    case 'timed_out': return localized($r('app.string.pr_timeout'));
     default: return check.conclusion || check.status;
   }
 }
@@ -127,9 +129,9 @@ export struct WorkspaceTools {
     } catch (error) {
       if (current()) {
         if (error instanceof RpcError && error.code === 'binary_file') {
-          this.hint = '此文件是二进制文件。';
+          this.hint = localized($r('app.string.tool_binary'));
         } else {
-          this.problem = friendlyError(error as Error, '电脑无法读取这里的内容。');
+          this.problem = friendlyError(error as Error, localized($r('app.string.tool_read_failed')));
         }
       }
     } finally {
@@ -160,7 +162,7 @@ export struct WorkspaceTools {
           if (current()) {
             this.status = status;
             if (status.readError) {
-              this.problem = '电脑未能完整读取 Git 状态。';
+              this.problem = localized($r('app.string.tool_git_partial'));
             }
           }
         });
@@ -246,7 +248,7 @@ export struct WorkspaceTools {
       if (current() && exists) {
         this.onReference(path);
       } else if (current()) {
-        this.problem = '电脑找不到该工作区文件。';
+        this.problem = localized($r('app.string.tool_file_not_found'));
       }
     });
   }
@@ -291,7 +293,7 @@ export struct WorkspaceTools {
         return;
       }
       if (!slug?.owner || !slug.repo) {
-        this.hint = '这座仓库没有可读取的 GitHub 远端。';
+        this.hint = localized($r('app.string.tool_no_github'));
         return;
       }
       const git = await rpc.gitStatus(this.selector());
@@ -300,7 +302,7 @@ export struct WorkspaceTools {
         return;
       }
       if (!branch || branch === 'HEAD') {
-        this.hint = '当前工作区没有可查询的分支。';
+        this.hint = localized($r('app.string.tool_no_branches'));
         return;
       }
       const link = this.tree!.linkedPR;
@@ -312,18 +314,18 @@ export struct WorkspaceTools {
       }
       this.pr = pr;
       if (!pr) {
-        this.hint = '电脑没有找到此分支关联的 PR。';
+        this.hint = localized($r('app.string.tool_no_pr'));
       } else if (!pr.headSha) {
-        this.hint = '电脑未返回 PR 的头提交，无法核对检查结果。';
+        this.hint = localized($r('app.string.tool_no_head'));
       } else {
         const checks = await rpc.pullRequestChecks(this.repo(), pr, force);
         if (current()) {
           this.checks = checks.filter(check => !check.observedHeadSha ||
             check.observedHeadSha.toLowerCase() === pr.headSha?.toLowerCase());
           if (checks.length !== this.checks.length) {
-            this.hint = '有检查结果来自其他提交，已跳过。';
+            this.hint = localized($r('app.string.tool_other_commit'));
           } else if (!checks.length) {
-            this.hint = '此提交没有检查记录。';
+            this.hint = localized($r('app.string.tool_no_checks'));
           }
         }
       }
@@ -340,7 +342,7 @@ export struct WorkspaceTools {
       if (current() && detail) {
         this.detail = detail;
       } else if (current()) {
-        this.hint = '电脑未返回检查详情。';
+        this.hint = localized($r('app.string.tool_no_details'));
       }
     });
   }
@@ -359,30 +361,30 @@ export struct WorkspaceTools {
   @Builder
   fileList() {
     Row({ space: 8 }) {
-      TextInput({ text: this.query, placeholder: '搜索文件名或路径' }).layoutWeight(1)
+      TextInput({ text: this.query, placeholder: localized($r('app.string.tool_search_placeholder')) }).layoutWeight(1)
         .onChange(value => this.query = value).onSubmit(() => this.search())
-      Button('搜索').enabled(this.online && !!this.query.trim()).onClick(() => this.search())
+      Button(localized($r('app.string.tool_search'))).enabled(this.online && !!this.query.trim()).onClick(() => this.search())
     }.width('100%')
     if (this.searching) {
-      Button('返回目录').onClick(() => this.goFolder(this.folder))
+      Button(localized($r('app.string.tool_back_dir'))).onClick(() => this.goFolder(this.folder))
       ForEach(this.matches, (path: string) => {
-        this.row(path, '打开文件', () => this.preview(path))
+        this.row(path, localized($r('app.string.tool_open_file')), () => this.preview(path))
       }, (path: string) => path)
       if (!this.loading && !this.matches.length && !this.problem) {
-        Text('没有匹配的文件').fontColor($r('app.color.orca_muted'))
+        Text($r('app.string.tool_no_files')).fontColor($r('app.color.orca_muted'))
       }
     } else {
-      Text(this.folder || '工作区根目录').fontColor($r('app.color.orca_muted'))
+      Text(this.folder || localized($r('app.string.tool_root'))).fontColor($r('app.color.orca_muted'))
       if (this.folder) {
-        Button('上一级').onClick(() => this.goFolder(this.folder.split('/').slice(0, -1).join('/')))
+        Button(localized($r('app.string.tool_up'))).onClick(() => this.goFolder(this.folder.split('/').slice(0, -1).join('/')))
       }
       ForEach(this.entries, (entry: DirectoryEntry) => {
-        this.row(entry.name, entry.isDirectory ? '目录' : '文件', () => this.openRow(entry))
+        this.row(entry.name, entry.isDirectory ? localized($r('app.string.tool_dir')) : localized($r('app.string.tool_file')), () => this.openRow(entry))
       }, (entry: DirectoryEntry) => entry.name)
       if (this.moreEntries) {
-        Button('更多文件').enabled(this.online && !this.loading).onClick(() => this.load(true))
+        Button(localized($r('app.string.tool_more'))).enabled(this.online && !this.loading).onClick(() => this.load(true))
       } else if (!this.entries.length && !this.loading && !this.problem) {
-        Text('此目录没有文件').fontColor($r('app.color.orca_muted'))
+        Text($r('app.string.tool_empty_dir')).fontColor($r('app.color.orca_muted'))
       }
     }
   }
@@ -402,24 +404,24 @@ export struct WorkspaceTools {
   @Builder
   filePreview() {
     Row({ space: 8 }) {
-      Button('返回').onClick(() => this.backFromFile())
+      Button(localized($r('app.string.tool_back'))).onClick(() => this.backFromFile())
       Text(this.path).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.canReference && this.file) {
-        Button('引用到对话').enabled(this.online && !this.loading).onClick(() => this.reference())
+        Button(localized($r('app.string.tool_reference'))).enabled(this.online && !this.loading).onClick(() => this.reference())
       }
     }.width('100%')
     if (this.file?.truncated) {
-      Text('仅显示电脑返回的预览部分。').fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.tool_preview_partial')).fontColor($r('app.color.orca_muted'))
     }
     if (this.file?.isImage && this.file.mimeType && /^image\/(png|jpeg|gif|webp|bmp)$/.test(this.file.mimeType) &&
       this.file.content && this.file.content.length < 700000) {
       Image('data:' + this.file.mimeType + ';base64,' + this.file.content).width('100%')
         .constraintSize({ maxHeight: 400 }).objectFit(ImageFit.Contain)
     } else if (this.file?.isBinary || this.file?.isImage) {
-      Text('此文件没有可显示的文本预览。').fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.tool_no_preview')).fontColor($r('app.color.orca_muted'))
     } else if (this.file?.content !== undefined) {
-      this.source(this.file.content || '空文件')
+      this.source(this.file.content || localized($r('app.string.tool_empty_file')))
     }
   }
 
@@ -429,31 +431,31 @@ export struct WorkspaceTools {
       .fontColor($r('app.color.orca_ink')).wordBreak(WordBreak.BREAK_ALL).width('100%')
       .copyOption(CopyOptions.LocalDevice)
     if (text.length > 120000) {
-      Text('内容较长，仅显示开头。').fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.tool_long_file')).fontColor($r('app.color.orca_muted'))
     }
   }
 
   @Builder
   diffPreview() {
     Row({ space: 8 }) {
-      Button('返回').onClick(() => this.backFromFile())
+      Button(localized($r('app.string.tool_back'))).onClick(() => this.backFromFile())
       Text(this.path).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
     }.width('100%')
     if (this.diff?.kind === 'too-large' || this.diff?.tooLarge) {
-      Text('文件超出电脑允许的比较大小。').fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.tool_diff_too_large')).fontColor($r('app.color.orca_muted'))
     } else if (this.diff?.kind === 'binary') {
-      Text('该文件是二进制文件。').fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.tool_diff_binary')).fontColor($r('app.color.orca_muted'))
     } else if (this.patch) {
       DiffText({ text: this.patch })
     } else if (this.patch === '') {
-      Text('当前比较范围内没有文本变化。').fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.tool_no_diff')).fontColor($r('app.color.orca_muted'))
     } else if (this.diff?.kind === 'text') {
       Row({ space: 8 }) {
-        Button('改动前').enabled(!this.oldSide).onClick(() => this.oldSide = true)
-        Button('改动后').enabled(this.oldSide).onClick(() => this.oldSide = false)
+        Button(localized($r('app.string.tool_before'))).enabled(!this.oldSide).onClick(() => this.oldSide = true)
+        Button(localized($r('app.string.tool_after'))).enabled(this.oldSide).onClick(() => this.oldSide = false)
       }
-      this.source((this.oldSide ? this.diff.originalContent : this.diff.modifiedContent) || '空文件')
+      this.source((this.oldSide ? this.diff.originalContent : this.diff.modifiedContent) || localized($r('app.string.tool_empty_file')))
     }
   }
 
@@ -462,17 +464,17 @@ export struct WorkspaceTools {
     if (this.path) {
       this.diffPreview()
     } else if (this.mode === 'history' && this.commit) {
-      Button('返回提交记录').onClick(() => this.commit = undefined)
+      Button(localized($r('app.string.tool_back_commits'))).onClick(() => this.commit = undefined)
       Text(this.commit.subject || this.commit.id.slice(0, 12)).fontColor($r('app.color.orca_ink'))
       ForEach(this.changes, (change: GitChange) => {
         this.row(change.path, changeLabel(change), () => this.openDiff(change.path, change))
       }, (change: GitChange) => change.path)
     } else if (this.mode === 'history') {
       ForEach(this.commits, (commit: GitCommit) => {
-        this.row(commit.subject || '无标题提交', commit.displayId || commit.id.slice(0, 10), () => this.loadCommit(commit))
+        this.row(commit.subject || localized($r('app.string.tool_untitled_commit')), commit.displayId || commit.id.slice(0, 10), () => this.loadCommit(commit))
       }, (commit: GitCommit) => commit.id)
       if (this.historyMore) {
-        Button('更早的提交').enabled(!this.loading && this.online).onClick(() => this.load(true))
+        Button(localized($r('app.string.tool_earlier_commits'))).enabled(!this.loading && this.online).onClick(() => this.load(true))
       }
     } else {
       if (this.status?.branch) {
@@ -482,7 +484,7 @@ export struct WorkspaceTools {
         this.row(change.path, changeLabel(change), () => this.openDiff(change.path, change))
       }, (change: GitChange) => change.path + '/' + (change.area ?? ''))
       if (this.status && !this.status.entries.length && !this.status.readError) {
-        Text('没有未提交的改动').fontColor($r('app.color.orca_muted'))
+        Text($r('app.string.tool_no_changes')).fontColor($r('app.color.orca_muted'))
       }
     }
   }
@@ -490,7 +492,7 @@ export struct WorkspaceTools {
   @Builder
   prView() {
     if (this.detail) {
-      Button('返回检查列表').onClick(() => this.detail = undefined)
+      Button(localized($r('app.string.tool_back_checks'))).onClick(() => this.detail = undefined)
       Text(this.detail.title || this.detail.name).fontColor($r('app.color.orca_ink')).fontSize(17)
       this.source(this.detail.summary ?? this.detail.text ?? '')
       ForEach(this.detail.jobs ?? [], (job: CheckJob) => {
@@ -515,17 +517,17 @@ export struct WorkspaceTools {
   build() {
     Column({ space: 8 }) {
       Flex({ wrap: FlexWrap.Wrap }) {
-        Button('文件').margin(3).enabled(this.mode !== 'files').onClick(() => this.switchMode('files'))
-        Button('改动').margin(3).enabled(this.mode !== 'git').onClick(() => this.switchMode('git'))
-        Button('提交').margin(3).enabled(this.mode !== 'history').onClick(() => this.switchMode('history'))
-        Button('PR 检查').margin(3).enabled(this.mode !== 'pr').onClick(() => this.switchMode('pr'))
-        Button('刷新').margin(3).enabled(this.online && !this.loading).onClick(() => this.switchModeRefresh())
+        Button(localized($r('app.string.tool_tab_files'))).margin(3).enabled(this.mode !== 'files').onClick(() => this.switchMode('files'))
+        Button(localized($r('app.string.tool_tab_changes'))).margin(3).enabled(this.mode !== 'git').onClick(() => this.switchMode('git'))
+        Button(localized($r('app.string.tool_tab_commits'))).margin(3).enabled(this.mode !== 'history').onClick(() => this.switchMode('history'))
+        Button(localized($r('app.string.tool_tab_pr'))).margin(3).enabled(this.mode !== 'pr').onClick(() => this.switchMode('pr'))
+        Button(localized($r('app.string.tool_refresh'))).margin(3).enabled(this.online && !this.loading).onClick(() => this.switchModeRefresh())
       }.width('100%').padding({ left: 12, right: 12 })
       if (!this.online) {
-        Notice({ title: '等待连接电脑' })
+        Notice({ title: localized($r('app.string.tool_wait_connection')) })
       }
       if (this.loading) {
-        Text('正在读取…').fontColor($r('app.color.orca_muted'))
+        Text($r('app.string.tool_loading')).fontColor($r('app.color.orca_muted'))
       }
       if (this.problem || this.hint) {
         Notice({ title: this.problem || this.hint })
