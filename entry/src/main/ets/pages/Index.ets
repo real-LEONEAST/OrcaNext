@@ -22,7 +22,7 @@ import { BotGroupsPage } from '../ui/BotGroupsPage';
 import { AutomationsPage } from '../ui/AutomationsPage';
 import { AgentFeedSection, AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane } from '../ui/ChatPane';
-import { ActionIcon, Notice, PageTitle, actionFocus } from '../ui/Chrome';
+import { ActionIcon, HostSwitcher, Notice, PageTitle, actionFocus } from '../ui/Chrome';
 import { UiIcon } from '../ui/IconControls';
 import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader } from '../ui/DetailHeader';
@@ -784,6 +784,27 @@ struct Index {
   }
 
   @Builder
+  agentsSection() {
+    Column() {
+      PageTitle({ title: localized($r('app.string.nav_agents')), showBack: false })
+      Scroll() {
+        Column({ space: 8 }) {
+          Row() {
+            if (this.client) {
+              HostSwitcher({ service: this.client, hostId: this.hostId,
+                onSelect: (host: HostProfile) => this.selectHost(host) }).constraintSize({ maxWidth: '100%' })
+            }
+          }.width('100%').padding({ left: 12, right: 12, bottom: 4 })
+          AgentFeedSection({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
+            onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
+            onRead: (row: AgentActivityRow) => this.markRead(row, row.time)
+          }).width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
   bots(active: boolean) {
     BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(), botId: this.$botId,
       selectedChat: this.selectedBotChat, selectedHost: this.detailHost, scrollPosition: this.botScroll,
@@ -879,7 +900,7 @@ struct Index {
   primaryNavItems() {
     this.bottomNavButton($r('app.string.nav_home'), 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
     this.bottomNavButton($r('app.string.nav_bots'), 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
-    this.bottomNavButton($r('app.string.nav_workspace'), 'workspace', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
+    this.bottomNavButton($r('app.string.nav_agents'), 'agents', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
     this.bottomNavButton($r('app.string.nav_usage'), 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
     this.bottomNavButton($r('app.string.nav_automation'), 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
   }
@@ -893,7 +914,9 @@ struct Index {
     if (this.compact()) {
       Column() {
         Column() {
-          if (this.section === 'workspace') {
+          if (this.section === 'agents') {
+            this.agentsSection()
+          } else if (this.section === 'workspace') {
             this.workspace(false)
           } else if (this.section === 'bot') {
             this.bots(true)
@@ -931,6 +954,8 @@ struct Index {
       Column() {
         if (activeSection(this.section, this.topRoute) === 'settings') {
           SettingsPage({ service: this.client, wide: true, onDiagnostics: (id: string) => this.openDiagnostics(id) })
+        } else if (activeSection(this.section, this.topRoute) === 'agents') {
+          this.agentsSection()
         } else if (activeSection(this.section, this.topRoute) === 'workspace') {
           this.workspace(false)
         } else if (activeSection(this.section, this.topRoute) === 'bot') {
@@ -1031,7 +1056,7 @@ struct Index {
               action: () => this.railExpanded = !this.railExpanded })
             this.sideNavButton($r('app.string.nav_home'), 'feed', $r('app.media.nav_feed'))
             this.sideNavButton($r('app.string.nav_bots'), 'bot', $r('app.media.nav_bots'))
-            this.sideNavButton($r('app.string.nav_workspace'), 'workspace', $r('app.media.nav_agents'))
+            this.sideNavButton($r('app.string.nav_agents'), 'agents', $r('app.media.nav_agents'))
             this.sideNavButton($r('app.string.nav_usage'), 'usage', $r('app.media.nav_usage'))
             this.sideNavButton($r('app.string.nav_automation'), 'automation', $r('app.media.nav_automation'))
             Blank()

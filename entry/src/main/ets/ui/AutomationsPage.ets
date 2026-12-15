@@ -38,6 +38,7 @@ export struct AutomationsPage {
   @State private problem: string = '';
   @State private automations: Automation[] = [];
   @State private selected?: Automation = undefined;
+  @State private autoTab: string = 'automations';
   @State private runRows: AutomationRun[] = [];
   @State private runDetail?: AutomationRun = undefined;
   @State private runOpen: boolean = false;
@@ -142,6 +143,14 @@ export struct AutomationsPage {
         this.loading = false;
       }
     }
+  }
+
+  private toggleRow(row: Automation): void {
+    this.selected = row;
+    this.act('enable').finally(() => {
+      this.selected = undefined;
+      this.refresh();
+    });
   }
 
   private open(row?: Automation): void {
@@ -417,7 +426,20 @@ export struct AutomationsPage {
       }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
         .bindSheet($$this.formOpen, this.form(), { title: { title: this.editing ? localized($r('app.string.auto_edit_title')) : localized($r('app.string.auto_new')) },
           height: '75%', onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
-      if (!this.online || this.problem) {
+      if (!this.selected) {
+        Row({ space: 6 }) {
+          Button(localized($r('app.string.auto_title')), { type: ButtonType.Normal }).layoutWeight(1).height(38)
+            .fontSize(14).backgroundColor(this.autoTab === 'automations' ?
+              $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
+            .fontColor(this.autoTab === 'automations' ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+            .onClick(() => this.autoTab = 'automations')
+          Button(localized($r('app.string.auto_runs')), { type: ButtonType.Normal }).layoutWeight(1).height(38)
+            .fontSize(14).backgroundColor(this.autoTab === 'runs' ?
+              $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
+            .fontColor(this.autoTab === 'runs' ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+            .onClick(() => this.autoTab = 'runs')
+        }.width('100%').padding({ left: 10, right: 10, bottom: 6 })
+      }      if (!this.online || this.problem) {
         Notice({ title: this.online ? this.problem : localized($r('app.string.auto_wait_connection')) })
       }
       Scroll() {
@@ -440,10 +462,21 @@ export struct AutomationsPage {
             } else if (!this.runRows.length) {
               Notice({ title: this.loading ? localized($r('app.string.auto_loading_runs')) : localized($r('app.string.auto_no_runs')) })
             }
+          } else if (this.autoTab === 'runs') {
+            Notice({ title: localized($r('app.string.auto_choose_for_runs')) })
           } else {
             ForEach(this.automations, (row: Automation) => {
-              IconListRow({ glyph: $r('app.media.ui_zap'), label: row.name, detail: row.enabled ? localized($r('app.string.auto_enabled')) : localized($r('app.string.auto_paused')),
-                action: () => this.open(row) }).backgroundColor($r('app.color.orca_panel')).borderRadius(11)
+              Row({ space: 10 }) {
+                SymbolGlyph($r('app.media.ui_zap')).fontSize(20).fontColor([$r('app.color.orca_muted')])
+                Column({ space: 2 }) {
+                  Text(row.name).fontSize(15).fontColor($r('app.color.orca_ink'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(row.enabled ? localized($r('app.string.auto_enabled')) : localized($r('app.string.auto_paused')))
+                    .fontSize(12).fontColor($r('app.color.orca_muted'))
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: row.enabled }).onChange(() => this.toggleRow(row))
+              }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .backgroundColor($r('app.color.orca_panel')).borderRadius(11).onClick(() => this.open(row))
             }, (row: Automation) => row.id + ':' + row.name + ':' + row.enabled)
             if (!this.automations.length) {
               Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })

@@ -788,8 +788,9 @@ export struct WorkspaceListPage {
       .width('100%').layoutWeight(1).cachedCount(3).padding({ left: 12, right: 12, bottom: 8 })
       .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
       Row({ space: 8 }) {
-        Button(localized($r('app.string.ws_filter')), { type: ButtonType.Normal }).height(44).fontSize(14)
-          .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(22).fontColor([$r('app.color.orca_ink')])
+        }.width(46).height(46).backgroundColor($r('app.color.orca_raised'))
           .accessibilityText(localized($r('app.string.ws_filter_title'))).focusBox(actionFocus()).onClick(() => {
             this.projectPickerOpen = false;
             this.projectQuery = '';
@@ -799,9 +800,10 @@ export struct WorkspaceListPage {
             backgroundColor: $r('app.color.orca_panel') })
         Blank()
         if (this.state === ConnectionState.Connected && this.repos.some(creatableRepo)) {
-          Button(localized($r('app.string.ws_new')), { type: ButtonType.Normal }).height(44).fontSize(14)
-            .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
-            .focusBox(actionFocus(true)).onClick(() => this.openCreate())
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.plus')).fontSize(26).fontColor([$r('app.color.orca_on_primary')])
+          }.width(52).height(52).backgroundColor($r('app.color.orca_primary'))
+            .accessibilityText(localized($r('app.string.ws_new'))).focusBox(actionFocus(true)).onClick(() => this.openCreate())
         }
       }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
       .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })

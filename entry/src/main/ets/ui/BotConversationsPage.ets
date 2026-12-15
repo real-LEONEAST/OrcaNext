@@ -24,6 +24,7 @@ export struct BotConversationsPage {
   @Prop wide: boolean = false;
   @Prop showBack: boolean = false;
   @Link botId: string;
+  @State private botCollapsed: boolean = false;
   @Prop selectedChat: string = '';
   @Prop selectedHost: string = '';
   @Require scrollPosition: BotListPosition = new BotListPosition();
@@ -135,7 +136,8 @@ export struct BotConversationsPage {
         this.botsEnabled = listing.botsEnabled !== false;
         this.bots = listing.bots;
         this.needsYou = listing.needsYou ?? {};
-        const selected = this.bots.find(bot => bot.id === this.botId)?.id ?? this.bots[0]?.id ?? '';
+        const selected = this.botCollapsed ? '' :
+          (this.bots.find(bot => bot.id === this.botId)?.id ?? this.bots[0]?.id ?? '');
         if (selected !== this.botId || !this.botsEnabled) {
           this.chatRead.cancel();
           this.chats = [];
@@ -266,6 +268,15 @@ export struct BotConversationsPage {
   }
 
   private selectBot(id: string): void {
+    if (this.botId === id) {
+      this.chatRead.cancel();
+      this.chats = [];
+      this.resetAction();
+      this.botId = '';
+      this.botCollapsed = true;
+      return;
+    }
+    this.botCollapsed = false;
     if (this.botId !== id && this.state === ConnectionState.Connected) {
       this.chatRead.cancel();
       this.restoreOffset = true;
