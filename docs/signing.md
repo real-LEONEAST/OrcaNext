@@ -1,6 +1,8 @@
 # 签名、安装与实况窗权益
 
-> 核对日期：2026-12-14。适用于本机 DevEco Studio `26.0.0.865`、HarmonyOS SDK `26.0.0.105`。
+> 核对日期：2026-12-15。适用于本机 DevEco Studio `26.0.0.865`、HarmonyOS SDK `26.0.0.105`。
+
+> **改包名提示（2026-12-15）**：应用包名已改为 `com.leoneast.orcanext`（AGC 登记见 [实况窗申请记录](liveview-agc-submission/README.md)）。本机旧的 `default_OrcaNext_*.p7b` 仍是 `dev.orcanext.mobile`，直接构建会在 `SignHap` 报 `00303074 Configuration Error`（bundleName 与 Profile 不一致）。需在 DevEco Studio 对**新包名**重新自动签名，或由项目方在 AGC 重新生成 Profile；命令行 `devecocli signature generate` 需先 `devecocli auth login`。未签名编译可通过临时移除 product 的 `signingConfig` 验证。
 
 ## 1. 为什么命令行构建没有签名
 
