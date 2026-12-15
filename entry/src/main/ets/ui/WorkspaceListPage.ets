@@ -15,12 +15,22 @@ import { isDetailSelected } from './models/UiPolish';
 import { WorkspaceCreateDraft, WorkspaceCreateSheet, creatableRepo } from './WorkspaceCreateSheet';
 import { workspaceConversationRows } from './models/WorkspaceConversationRows';
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
+import { localized, localizedArgs } from './models/Localized';
 
 enum WorkspaceGrouping { Repository, Unread, None }
 enum WorkspaceOrder { Host, Activity, Name }
 
-const GROUPING_OPTIONS: SelectOption[] = [{ value: '按项目' }, { value: '按未读状态' }, { value: '不分组' }];
-const ORDER_OPTIONS: SelectOption[] = [{ value: '电脑列表顺序' }, { value: '最近活动' }, { value: '名称' }];
+function groupingOptions(): SelectOption[] {
+  return [{ value: localized($r('app.string.ws_group_project')) },
+    { value: localized($r('app.string.ws_group_unread')) },
+    { value: localized($r('app.string.ws_group_none')) }];
+}
+
+function orderOptions(): SelectOption[] {
+  return [{ value: localized($r('app.string.ws_order_computer')) },
+    { value: localized($r('app.string.ws_order_recent')) },
+    { value: localized($r('app.string.ws_order_name')) }];
+}
 
 @Observed
 export class WorkspaceFilters {
@@ -78,8 +88,9 @@ struct WorkspaceRowView {
           Text(this.row.value.title).fontSize(14).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           if (this.row.value.agent.unread || agentRunning(this.row.value.agent.status)) {
-            Text(this.row.value.agent.unread ? '未读' :
-              this.row.value.agent.status === 'monitoring' ? '监控中' : '运行中').fontSize(12)
+            Text(this.row.value.agent.unread ? localized($r('app.string.ws_unread')) :
+              this.row.value.agent.status === 'monitoring' ? localized($r('app.string.ws_monitoring')) :
+                localized($r('app.string.ws_running'))).fontSize(12)
               .fontColor($r('app.color.orca_accent'))
           }
         }.width('100%')
@@ -111,11 +122,13 @@ struct WorkspaceRowView {
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               }
               if (this.row.value.showBadges && this.row.value.worktree.isPinned) {
-                Text('置顶').fontSize(12).fontColor($r('app.color.orca_accent'))
+                Text($r('app.string.ws_pinned')).fontSize(12).fontColor($r('app.color.orca_accent'))
               }
               if (this.row.value.showBadges && (this.row.value.worktree.isArchived || this.row.value.worktree.isUnread ||
                 this.row.value.worktree.isMainWorktree)) {
-                Text(this.row.value.worktree.isArchived ? '已归档' : this.row.value.worktree.isUnread ? '有未读' : '主工作区')
+                Text(this.row.value.worktree.isArchived ? localized($r('app.string.ws_archived')) :
+                  this.row.value.worktree.isUnread ? localized($r('app.string.ws_has_unread')) :
+                    localized($r('app.string.ws_main')))
                   .fontSize(12).fontColor(this.row.value.worktree.isUnread && !this.row.value.worktree.isArchived ?
                     $r('app.color.orca_accent') : $r('app.color.orca_muted'))
               }
@@ -124,7 +137,7 @@ struct WorkspaceRowView {
         }.layoutWeight(1).constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
         .borderRadius(8).backgroundColor(this.isSelected() ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
         .accessibilityText(this.row.value.title + '，' + distinctWorktreeBranch(this.row.value.worktree) +
-          (this.isSelected() ? '，当前工作区' : ''))
+          (this.isSelected() ? ' · ' + localized($r('app.string.ws_current')) : ''))
         .onClick(() => this.onOpen(this.row.value.worktree!))
         .gesture(LongPressGesture().onAction(() => this.onManage(this.row.value.worktree!)))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -133,7 +146,9 @@ struct WorkspaceRowView {
           Button({ type: ButtonType.Normal }) {
             DisclosureArrow({ expanded: !this.row.value.collapsed })
           }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
-            .accessibilityText((this.row.value.collapsed ? '展开' : '折叠') + this.row.value.title + '的会话')
+            .accessibilityText(localizedArgs($r('app.string.ws_conversations_a11y'),
+              this.row.value.collapsed ? localized($r('app.string.ws_expand')) : localized($r('app.string.ws_collapse')),
+              this.row.value.title))
             .focusBox(actionFocus()).onClick(() => this.onToggleWorktree(this.row.value.worktree!))
         }
       }.width('100%').padding({ left: (this.row.value.depth ?? 0) * 15 })
@@ -149,7 +164,8 @@ struct WorkspaceRowView {
         }
       }.constraintSize({ minHeight: 44 }).width('100%').padding({ left: 4, right: 8, top: 6, bottom: 6 })
       .backgroundColor(Color.Transparent)
-      .accessibilityText(this.row.value.title + (this.row.value.collapsed ? '，展开' : '，折叠'))
+      .accessibilityText(this.row.value.title + (this.row.value.collapsed ? ' · ' + localized($r('app.string.ws_expand')) :
+        ' · ' + localized($r('app.string.ws_collapse'))))
       .onClick(() => this.onToggle(this.row.value.group ?? ''))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -264,7 +280,7 @@ export struct WorkspaceListPage {
       this.ensureCatalog();
     } else {
       this.cancelReads();
-      this.connectionProblem = host?.lastError ? friendlyError(host.lastError, '无法连接电脑。') : '';
+      this.connectionProblem = host?.lastError ? friendlyError(host.lastError, localized($r('app.string.ws_connect_failed'))) : '';
     }
   }
 
@@ -295,7 +311,7 @@ export struct WorkspaceListPage {
         if (!scope && listing.truncated && onlyRepo) {
           this.loadWorktrees(false);
         }
-      }, status => this.treeStatus = status, error => friendlyError(error, '无法读取工作区。'));
+      }, status => this.treeStatus = status, error => friendlyError(error, localized($r('app.string.ws_read_failed'))));
   }
 
   private loadRepos(force: boolean): void {
@@ -314,7 +330,7 @@ export struct WorkspaceListPage {
         if (selected.length !== this.filters.repoIds.length) {
           this.filters.repoIds = selected;
         }
-      }, status => this.repoStatus = status, error => friendlyError(error, '无法读取仓库名称。'));
+      }, status => this.repoStatus = status, error => friendlyError(error, localized($r('app.string.ws_read_repo_failed'))));
   }
 
   private applyRepos(catalog: RepoList): void {
@@ -401,7 +417,8 @@ export struct WorkspaceListPage {
       if (this.filters.grouping === WorkspaceGrouping.Repository && repos.has(tree.repoId)) {
         group = tree.repoId;
       } else if (this.filters.grouping === WorkspaceGrouping.Unread) {
-        group = tree.isArchived ? '已归档' : tree.isUnread ? '有未读' : '其他工作区';
+        group = tree.isArchived ? localized($r('app.string.ws_archived')) : tree.isUnread ?
+          localized($r('app.string.ws_has_unread')) : localized($r('app.string.ws_other'));
       }
       const items = groups.get(group) ?? [];
       items.push(tree);
@@ -421,7 +438,7 @@ export struct WorkspaceListPage {
       const repo = projectGroups ? repos.get(group) : undefined;
       if (grouped) {
         rows.push({ key: 'group:' + groupKey, group: groupKey,
-          title: repo?.displayName ?? (group || '工作区'), collapsed: closed, repo });
+          title: repo?.displayName ?? (group || localized($r('app.string.ws_workspace'))), collapsed: closed, repo });
       }
       if (!closed) {
         const items = groups.get(group)!;
@@ -520,7 +537,7 @@ export struct WorkspaceListPage {
       }
     } catch (error) {
       if (this.visible && this.hostId === host) {
-        this.organizeProblem = sendError(error as Error, '电脑未能更新工作区。');
+        this.organizeProblem = sendError(error as Error, localized($r('app.string.ws_update_failed')));
       }
     } finally {
       this.organizeBusy = false;
@@ -532,8 +549,10 @@ export struct WorkspaceListPage {
 
   @Builder
   swipeButton(tree: Worktree, action: string) {
-    Button(action === 'pin' ? (tree.isPinned ? '取消置顶' : '置顶') :
-      (tree.isUnread ? '标为已读' : '标为未读'), { type: ButtonType.Normal })
+    Button(action === 'pin' ? (tree.isPinned ? localized($r('app.string.ws_unpin')) :
+      localized($r('app.string.ws_pin'))) :
+      (tree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread'))),
+      { type: ButtonType.Normal })
       .height('100%').padding(12).backgroundColor($r('app.color.orca_soft_accent'))
       .fontColor($r('app.color.orca_ink')).enabled(!this.organizeBusy && this.state === ConnectionState.Connected)
       .onClick(() => this.organize(tree, action))
@@ -547,29 +566,29 @@ export struct WorkspaceListPage {
           Notice({ title: this.organizeProblem })
         }
         Flex({ wrap: FlexWrap.Wrap }) {
-          Button(this.organizeTree.isPinned ? '取消置顶' : '置顶').margin(4).enabled(!this.organizeBusy)
+          Button(this.organizeTree.isPinned ? localized($r('app.string.ws_unpin')) : localized($r('app.string.ws_pin'))).margin(4).enabled(!this.organizeBusy)
             .onClick(() => this.organize(this.organizeTree!, 'pin'))
-          Button(this.organizeTree.isUnread ? '标为已读' : '标为未读').margin(4).enabled(!this.organizeBusy)
+          Button(this.organizeTree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread'))).margin(4).enabled(!this.organizeBusy)
             .onClick(() => this.organize(this.organizeTree!, 'read'))
         }
         if (!this.organizeTree.isArchived) {
           if (this.workspaceStatuses.length) {
             Select(this.workspaceStatuses.map((choice): SelectOption => ({ value: choice.label })))
               .selected(this.workspaceStatuses.findIndex(choice => choice.id === this.organizeTree?.workspaceStatus))
-              .value(this.workspaceStatuses.find(choice => choice.id === this.organizeTree?.workspaceStatus)?.label ?? '移动状态')
-              .enabled(!this.organizeBusy).accessibilityText('移动工作区状态').onSelect(index => {
+              .value(this.workspaceStatuses.find(choice => choice.id === this.organizeTree?.workspaceStatus)?.label ?? localized($r('app.string.ws_move_status_short')))
+              .enabled(!this.organizeBusy).accessibilityText(localized($r('app.string.ws_move_status'))).onSelect(index => {
                 this.organize(this.organizeTree!, 'status', this.workspaceStatuses[index]?.id);
               })
           }
-          TextInput({ text: this.organizeName, placeholder: '工作区名称' }).maxLength(160)
+          TextInput({ text: this.organizeName, placeholder: localized($r('app.string.ws_name_placeholder')) }).maxLength(160)
             .enabled(!this.organizeBusy).onChange(value => this.organizeName = value)
-          Button('保存名称').enabled(!this.organizeBusy && !!this.organizeName.trim())
+          Button(localized($r('app.string.ws_save_name'))).enabled(!this.organizeBusy && !!this.organizeName.trim())
             .onClick(() => this.organize(this.organizeTree!, 'rename'))
           if (this.confirmSleep) {
-            Text('休眠会停止该工作区活动中的终端和 Agent。').fontColor($r('app.color.orca_ink'))
-            Button('确认休眠').enabled(!this.organizeBusy).onClick(() => this.organize(this.organizeTree!, 'sleep'))
+            Text($r('app.string.ws_sleep_hint')).fontColor($r('app.color.orca_ink'))
+            Button(localized($r('app.string.ws_sleep_confirm'))).enabled(!this.organizeBusy).onClick(() => this.organize(this.organizeTree!, 'sleep'))
           } else {
-            Button('休眠工作区', { type: ButtonType.Normal }).enabled(!this.organizeBusy).onClick(() => this.confirmSleep = true)
+            Button(localized($r('app.string.ws_sleep')), { type: ButtonType.Normal }).enabled(!this.organizeBusy).onClick(() => this.confirmSleep = true)
           }
         }
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
@@ -626,10 +645,10 @@ export struct WorkspaceListPage {
     if (this.projectPickerOpen) {
       Scroll() {
         Column({ space: 8 }) {
-          Button('返回筛选').height(44).focusBox(actionFocus()).onClick(() => this.projectPickerOpen = false)
-          TextInput({ text: this.projectQuery, placeholder: '搜索项目' }).height(44).width('100%')
+          Button(localized($r('app.string.ws_back_filters'))).height(44).focusBox(actionFocus()).onClick(() => this.projectPickerOpen = false)
+          TextInput({ text: this.projectQuery, placeholder: localized($r('app.string.ws_search_projects')) }).height(44).width('100%')
             .onChange(text => this.projectQuery = text)
-          Button('选择全部项目').width('100%').height(44).onClick(() => this.filters.repoIds = [])
+          Button(localized($r('app.string.ws_select_all_projects'))).width('100%').height(44).onClick(() => this.filters.repoIds = [])
           ForEach(this.repos.filter(repo => this.matchesProject(repo)), (repo: Repo) => {
             Row({ space: 8 }) {
               ProjectMark({ repo })
@@ -641,7 +660,7 @@ export struct WorkspaceListPage {
             }.width('100%').constraintSize({ minHeight: 44 })
           }, (repo: Repo) => repo.id)
           if (this.projectQuery && !this.repos.some(repo => this.matchesProject(repo))) {
-            Text('没有匹配的项目').fontColor($r('app.color.orca_muted'))
+            Text($r('app.string.ws_no_matching_projects')).fontColor($r('app.color.orca_muted'))
           }
         }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
       }
@@ -654,39 +673,46 @@ export struct WorkspaceListPage {
   filterOverview() {
     Scroll() {
       Column({ space: 10 }) {
-        Text('筛选工作区').fontSize(18).fontColor($r('app.color.orca_ink'))
-        Button(this.filters.repoIds.length ? '项目 · 已选 ' + this.filters.repoIds.length.toString() : '项目 · 全部')
+        Text($r('app.string.ws_filter_title')).fontSize(18).fontColor($r('app.color.orca_ink'))
+        Button(this.filters.repoIds.length ?
+          localizedArgs($r('app.string.ws_projects_selected'), this.filters.repoIds.length) :
+          localized($r('app.string.ws_projects_all')))
           .height(44).width('100%').focusBox(actionFocus()).onClick(() => {
             this.projectQuery = '';
             this.projectPickerOpen = true;
           })
-        Text('状态').fontSize(13).fontColor($r('app.color.orca_muted'))
-        Select([{ value: '全部' }, { value: '有未读' }, { value: '已归档' }])
+        Text($r('app.string.ws_status')).fontSize(13).fontColor($r('app.color.orca_muted'))
+        Select([{ value: localized($r('app.string.ws_all')) }, { value: localized($r('app.string.ws_has_unread')) },
+          { value: localized($r('app.string.ws_archived')) }])
           .selected(this.filters.status === 'archived' ? 2 : this.filters.status === 'unread' ? 1 : 0)
-          .value(this.filters.status === 'archived' ? '已归档' : this.filters.status === 'unread' ? '有未读' : '全部')
-          .width('100%').accessibilityText('筛选工作区状态').focusBox(actionFocus())
+          .value(this.filters.status === 'archived' ? localized($r('app.string.ws_archived')) :
+            this.filters.status === 'unread' ? localized($r('app.string.ws_has_unread')) : localized($r('app.string.ws_all')))
+          .width('100%').accessibilityText(localized($r('app.string.ws_filter_status_a11y'))).focusBox(actionFocus())
           .onSelect((index: number) => this.filters.status = ['', 'unread', 'archived'][index])
-        Text('分组').fontSize(13).fontColor($r('app.color.orca_muted'))
-        Select(GROUPING_OPTIONS)
-          .selected(this.filters.grouping).value(GROUPING_OPTIONS[this.filters.grouping].value)
-          .width('100%').accessibilityText('工作区分组').focusBox(actionFocus())
+        Text($r('app.string.ws_group')).fontSize(13).fontColor($r('app.color.orca_muted'))
+        Select(groupingOptions())
+          .selected(this.filters.grouping).value(groupingOptions()[this.filters.grouping].value)
+          .width('100%').accessibilityText(localized($r('app.string.ws_group_a11y'))).focusBox(actionFocus())
           .onSelect((index: number) => this.filters.grouping = index as WorkspaceGrouping)
-        Text('排序').fontSize(13).fontColor($r('app.color.orca_muted'))
-        Select(ORDER_OPTIONS)
-          .selected(this.filters.order).value(ORDER_OPTIONS[this.filters.order].value)
-          .width('100%').accessibilityText('工作区排序').focusBox(actionFocus())
+        Text($r('app.string.ws_sort')).fontSize(13).fontColor($r('app.color.orca_muted'))
+        Select(orderOptions())
+          .selected(this.filters.order).value(orderOptions()[this.filters.order].value)
+          .width('100%').accessibilityText(localized($r('app.string.ws_sort_a11y'))).focusBox(actionFocus())
           .onSelect((index: number) => this.filters.order = index as WorkspaceOrder)
         if (this.filters.grouping === WorkspaceGrouping.Repository) {
-          Text('项目排序').fontSize(13).fontColor($r('app.color.orca_muted'))
-          Select([{ value: '电脑列表顺序' }, { value: '项目名称' }])
-            .selected(this.filters.projectByName ? 1 : 0).value(this.filters.projectByName ? '项目名称' : '电脑列表顺序')
-            .width('100%').accessibilityText('项目排序').onSelect(index => this.filters.projectByName = index === 1)
+          Text($r('app.string.ws_project_sort')).fontSize(13).fontColor($r('app.color.orca_muted'))
+          Select([{ value: localized($r('app.string.ws_order_computer')) },
+            { value: localized($r('app.string.ws_project_name')) }])
+            .selected(this.filters.projectByName ? 1 : 0).value(this.filters.projectByName ? localized($r('app.string.ws_project_name')) :
+              localized($r('app.string.ws_order_computer')))
+            .width('100%').accessibilityText(localized($r('app.string.ws_project_sort')))
+            .onSelect(index => this.filters.projectByName = index === 1)
         }
-        Text('卡片显示').fontSize(13).fontColor($r('app.color.orca_muted'))
-        this.cardOption('会话', this.filters.showAgents, (on: boolean) => this.filters.showAgents = on)
-        this.cardOption('分支', this.filters.showBranch, (on: boolean) => this.filters.showBranch = on)
-        this.cardOption('状态标记', this.filters.showBadges, (on: boolean) => this.filters.showBadges = on)
-        Button('完成').height(48).width('100%').fontColor($r('app.color.orca_on_primary'))
+        Text($r('app.string.ws_cards')).fontSize(13).fontColor($r('app.color.orca_muted'))
+        this.cardOption(localized($r('app.string.ws_agents')), this.filters.showAgents, (on: boolean) => this.filters.showAgents = on)
+        this.cardOption(localized($r('app.string.ws_branch')), this.filters.showBranch, (on: boolean) => this.filters.showBranch = on)
+        this.cardOption(localized($r('app.string.ws_badges')), this.filters.showBadges, (on: boolean) => this.filters.showBadges = on)
+        Button(localized($r('app.string.action_done'))).height(48).width('100%').fontColor($r('app.color.orca_on_primary'))
           .backgroundColor($r('app.color.orca_primary')).onClick(() => this.filterOpen = false)
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -699,50 +725,50 @@ export struct WorkspaceListPage {
     Column() {
       Row() {
         if (this.showBack) {
-          ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: '返回', action: this.onBack })
+          ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
         }
-        Text('工作区').fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Text($r('app.string.ws_title')).fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: this.showBack ? 0 : 16 })
         ActionIcon({ glyph: this.filters.searching ? $r('sys.symbol.xmark') : $r('sys.symbol.magnifyingglass'),
-          label: this.filters.searching ? '关闭搜索' : '搜索工作区', action: () => {
+          label: this.filters.searching ? localized($r('app.string.ws_close_search')) : localized($r('app.string.ws_search')), action: () => {
             this.filters.searching = !this.filters.searching;
             if (!this.filters.searching) {
               this.filters.query = '';
             }
           } })
         ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'),
-          label: this.state === ConnectionState.Connected ? '刷新工作区' : '重连', action: () => this.refresh() })
+          label: this.state === ConnectionState.Connected ? localized($r('app.string.ws_refresh')) : localized($r('app.string.ws_reconnect')), action: () => this.refresh() })
       }.height(52).width('100%')
         Row() {
         HostSwitcher({ service: this.service, hostId: this.hostId, showTransport: true, onSelect: this.onSwitchHost })
           .constraintSize({ maxWidth: '100%' })
       }.width('100%').padding({ left: 8, right: 12, bottom: 4 })
       if (this.filters.searching) {
-        TextInput({ text: this.filters.query, placeholder: '搜索工作区、分支或路径' })
-          .accessibilityText('搜索工作区').constraintSize({ minHeight: 44 }).fontSize(15).borderRadius(12)
+        TextInput({ text: this.filters.query, placeholder: localized($r('app.string.ws_search_placeholder')) })
+          .accessibilityText(localized($r('app.string.ws_search'))).constraintSize({ minHeight: 44 }).fontSize(15).borderRadius(12)
           .focusBox(actionFocus())
           .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
           .margin({ left: 12, right: 12, bottom: 4 }).onChange(value => this.filters.query = value)
       }
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
-          connectionLabel(this.state, this.transport) : '等待连接电脑',
-          detail: this.connectionProblem, action: this.hostId ? '重连' : '', onAction: () => this.refresh() })
+          connectionLabel(this.state, this.transport) : localized($r('app.string.ws_wait_connection')),
+          detail: this.connectionProblem, action: this.hostId ? localized($r('app.string.ws_reconnect')) : '', onAction: () => this.refresh() })
       } else {
-        ReadNotice({ read: this.treeStatus, subject: '工作区', retry: () => this.loadWorktrees(true) })
-        ReadNotice({ read: this.repoStatus, subject: '仓库', retry: () => this.loadRepos(true) })
+        ReadNotice({ read: this.treeStatus, subject: localized($r('app.string.ws_workspace')), retry: () => this.loadWorktrees(true) })
+        ReadNotice({ read: this.repoStatus, subject: localized($r('app.string.ws_repo')), retry: () => this.loadRepos(true) })
         if (this.organizeProblem && !this.organizeOpen) {
-          Notice({ title: this.organizeProblem, action: '刷新', onAction: () => this.refresh() })
+          Notice({ title: this.organizeProblem, action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
         }
         if (this.truncated) {
-          Text('仅显示部分工作区，可按仓库缩小范围。').fontSize(12).fontColor($r('app.color.orca_muted'))
+          Text($r('app.string.ws_partial')).fontSize(12).fontColor($r('app.color.orca_muted'))
             .padding({ left: 16, right: 16, top: 4, bottom: 4 })
         }
         if (this.rowCount === 0 && (this.treeStatus.phase === 'loading' || this.treeStatus.phase === 'slow')) {
-          LoadingSkeleton({ label: '正在读取工作区' })
+          LoadingSkeleton({ label: localized($r('app.string.ws_loading')) })
         } else if (this.rowCount === 0 && this.hasWorktrees && this.treeStatus.phase === 'ready') {
           Notice({ title: this.filters.query || this.filters.repoIds.length || this.filters.status ?
-            '没有匹配的工作区' : '还没有工作区' })
+            localized($r('app.string.ws_no_match')) : localized($r('app.string.ws_empty')) })
         }
       }
       List() {
@@ -762,9 +788,9 @@ export struct WorkspaceListPage {
       .width('100%').layoutWeight(1).cachedCount(3).padding({ left: 12, right: 12, bottom: 8 })
       .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
       Row({ space: 8 }) {
-        Button('筛选', { type: ButtonType.Normal }).height(44).fontSize(14)
+        Button(localized($r('app.string.ws_filter')), { type: ButtonType.Normal }).height(44).fontSize(14)
           .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-          .accessibilityText('筛选工作区').focusBox(actionFocus()).onClick(() => {
+          .accessibilityText(localized($r('app.string.ws_filter_title'))).focusBox(actionFocus()).onClick(() => {
             this.projectPickerOpen = false;
             this.projectQuery = '';
             this.filterOpen = true;
@@ -773,14 +799,14 @@ export struct WorkspaceListPage {
             backgroundColor: $r('app.color.orca_panel') })
         Blank()
         if (this.state === ConnectionState.Connected && this.repos.some(creatableRepo)) {
-          Button('新建工作区', { type: ButtonType.Normal }).height(44).fontSize(14)
+          Button(localized($r('app.string.ws_new')), { type: ButtonType.Normal }).height(44).fontSize(14)
             .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
             .focusBox(actionFocus(true)).onClick(() => this.openCreate())
         }
       }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
       .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
       .bindSheet($$this.createOpen, this.createSheet(), {
-        title: { title: '新建工作区' }, height: SheetSize.MEDIUM, showClose: true,
+        title: { title: localized($r('app.string.ws_new')) }, height: SheetSize.MEDIUM, showClose: true,
         backgroundColor: $r('app.color.orca_panel'),
         onWillDismiss: (action: DismissSheetAction) => {
           if (!this.createDraft.busy) {
@@ -790,7 +816,7 @@ export struct WorkspaceListPage {
       })
     }
     .alignItems(HorizontalAlign.Start).width('100%').height('100%')
-    .bindSheet($$this.organizeOpen, this.organizeSheet(), { title: { title: '整理工作区' }, height: SheetSize.MEDIUM,
+    .bindSheet($$this.organizeOpen, this.organizeSheet(), { title: { title: localized($r('app.string.ws_organize')) }, height: SheetSize.MEDIUM,
       showClose: true, backgroundColor: $r('app.color.orca_panel') })
   }
 }
