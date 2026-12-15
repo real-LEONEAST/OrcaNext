@@ -1,5 +1,7 @@
 # 实况窗服务权益申请材料（OrcaNext）
 
+> **2026-12-15 更新（优先阅读）**：本文件仅为早期 TIMER 底稿，已被本次实际提交取代，请以 [实况窗申请记录](liveview-agc-submission/README.md) 为准。实际结果：已在账号 LEONEAST 下改用新包名 `com.leoneast.orcanext` 登记 OrcaNext（APP ID `6917624500891684140`），并以「进度类型（PROGRESS）」提交实况窗服务申请，受理单号 `461323199070383015`，平台状态为处理中。本文以下“计时胶囊 / 已运行时长”等均为废弃的早期方案，不再代表本次申请或目标实现；现行 `entry/src/main/ets/app/AgentLiveView.ets` 仍为 `TIMER` + `TextCapsule` 基线，需在获批后按 PROGRESS 方案实现并完成真机验收，详见提交记录。
+
 > 准备日期：2026-12-14。用途：在 AppGallery Connect 提交「实况窗服务」权益申请时的填写与附件底稿。
 > 代码侧降级已实现，见 `docs/signing.md#6-实况窗降级方案` 与 `entry/src/main/ets/app/AgentLiveView.ets`。
 

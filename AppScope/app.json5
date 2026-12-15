@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "dev.orcanext.mobile",
+    "bundleName": "com.leoneast.orcanext",
     "vendor": "OrcaNext",
     "versionCode": 1000001,
     "versionName": "0.1.1",
