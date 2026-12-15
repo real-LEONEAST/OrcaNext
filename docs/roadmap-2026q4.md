@@ -135,7 +135,7 @@
 - `ConnectionDiagnostics.ets` 增加全局 opt-in 记录开关，关闭时不收集任何事件；导出仍只含固定阶段与耗时。
 - `SettingsPage.ets` 增加「应用锁」「诊断日志」开关与「隐私政策」入口。
 - `module.json5` 新增 `ohos.permission.ACCESS_BIOMETRIC` 及用途文案；`string.json` 增加 `biometric_permission_reason`。
-- 验证（2026-12-15）：`npm --prefix tests test` 183 项通过（新增 5 项安全测试）；临时移除签名引用后 `devecocli build` 成功，证明代码可编译。正式签名构建暂被新包名 `com.leoneast.orcanext` 与旧 Profile 不匹配阻塞（`SignHap` 00303074），需重新生成 Profile。真机界面验收因设备锁屏、按用户要求跳过，待下次亮屏补验。
+- 验证（2026-12-15）：`npm --prefix tests test` 183 项通过（新增 5 项安全测试）；在 DevEco 为新包名重新自动签名后，正式 `devecocli build` 成功。真机界面验收因设备锁屏、按用户要求跳过，待下次亮屏补验。
 - 提交：`feat: add app lock, privacy consent and opt-in diagnostics`；包名与 AGC 记录见 `chore: register com.leoneast.orcanext and record live view application`。
 
 ### 第 4 批：国际化与演示模式
