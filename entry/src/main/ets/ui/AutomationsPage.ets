@@ -9,13 +9,21 @@ import { HostSwitcher, Notice, PageTitle, actionFocus } from './Chrome';
 import { IconButton, IconListRow } from './IconControls';
 import { HostProfile } from '../storage/HostStores';
 import { friendlyError } from './models/Presentation';
+import { localized, localizedArgs } from './models/Localized';
 import { worktreeTitle } from './models/RecentWorktrees';
 
-const WEEK = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+function weekDays(): string[] {
+  return [localized($r('app.string.weekday_0')), localized($r('app.string.weekday_1')),
+    localized($r('app.string.weekday_2')), localized($r('app.string.weekday_3')),
+    localized($r('app.string.weekday_4')), localized($r('app.string.weekday_5')),
+    localized($r('app.string.weekday_6'))];
+}
 const AGENTS = ['codex', 'claude', 'antigravity'];
 const AGENT_NAMES = ['Codex', 'Claude Code', 'Antigravity'];
-const SCHEDULE_OPTIONS: SelectOption[] = ['每天', ...WEEK.map(day => '每周' + day.slice(2))]
-  .map((label): SelectOption => ({ value: label }));
+function scheduleOptions(): SelectOption[] {
+  return [{ value: localized($r('app.string.auto_daily')) },
+    ...weekDays().map((day: string): SelectOption => ({ value: localizedArgs($r('app.string.auto_weekly'), day) }))];
+}
 
 @Component
 export struct AutomationsPage {
@@ -127,7 +135,7 @@ export struct AutomationsPage {
       }
     } catch (error) {
       if (this.visible && revision === this.revision) {
-        this.problem = friendlyError(error as Error, '无法读取自动化。请检查连接或更新电脑端 Orca。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.auto_read_failed')));
       }
     } finally {
       if (this.visible && revision === this.revision) {
@@ -183,7 +191,7 @@ export struct AutomationsPage {
         this.workspaces = (results[0]?.worktrees ?? []).filter(tree => !tree.isArchived);
         this.bots = results[1]?.bots ?? [];
         if (!results[0] && !results[1]) {
-          this.formProblem = '没有读到可以运行任务的工作区或 Bot。';
+          this.formProblem = localized($r('app.string.auto_no_targets'));
         }
       }
     }
@@ -196,7 +204,7 @@ export struct AutomationsPage {
     const schedule = this.formChangeTime ?
       nextAutomationSchedule(this.formClock, this.formDay, i18n.getTimeZone().getID()) : undefined;
     if (this.formChangeTime && !schedule) {
-      this.formProblem = '请输入有效时间，例如 09:30。';
+      this.formProblem = localized($r('app.string.auto_invalid_time'));
       return;
     }
     const row = this.editing;
@@ -204,7 +212,7 @@ export struct AutomationsPage {
     const prompt = this.formPrompt.trim();
     const target = this.formBot ? this.bots[this.botIndex] : this.workspaces[this.workspaceIndex];
     if (!row && (!target || !schedule)) {
-      this.formProblem = '请选择工作区或 Bot 与运行时间。';
+      this.formProblem = localized($r('app.string.auto_select_target'));
       return;
     }
     this.busy = true;
@@ -235,7 +243,7 @@ export struct AutomationsPage {
       }
     } catch (error) {
       if (this.visible) {
-        this.formProblem = friendlyError(error as Error, '保存结果待核对。可以用同一个请求重试。');
+        this.formProblem = friendlyError(error as Error, localized($r('app.string.auto_save_pending')));
       }
     } finally {
       this.busy = false;
@@ -268,7 +276,7 @@ export struct AutomationsPage {
       }
     } catch (error) {
       if (this.visible) {
-        this.problem = friendlyError(error as Error, '操作结果待核对。请查看执行记录后再重试。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.auto_op_pending')));
       }
     } finally {
       this.busy = false;
@@ -282,34 +290,34 @@ export struct AutomationsPage {
     if (!this.selected || this.busy) {
       return;
     }
-    this.getUIContext().showAlertDialog({ title: '删除自动化？', message: this.selected.name,
-      primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '删除', fontColor: $r('app.color.orca_danger'), action: () => this.act('remove') } });
+    this.getUIContext().showAlertDialog({ title: localized($r('app.string.auto_delete_title')), message: this.selected.name,
+      primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+      secondaryButton: { value: localized($r('app.string.action_delete')), fontColor: $r('app.color.orca_danger'), action: () => this.act('remove') } });
   }
 
   private runStatus(status: string): string {
     switch (status) {
       case 'completed':
-      case 'succeeded': return '成功';
-      case 'running': return '运行中';
-      case 'failed': return '失败';
+      case 'succeeded': return localized($r('app.string.auto_status_success'));
+      case 'running': return localized($r('app.string.auto_status_running'));
+      case 'failed': return localized($r('app.string.auto_status_failed'));
       case 'cancelled':
-      case 'canceled': return '已取消';
-      case 'queued': return '排队中';
+      case 'canceled': return localized($r('app.string.auto_status_canceled'));
+      case 'queued': return localized($r('app.string.auto_status_queued'));
       default: return status;
     }
   }
 
   @Builder
   targetFields() {
-    Select([{ value: '工作区' }, { value: 'Bot' }]).selected(this.formBot ? 1 : 0)
-      .value(this.formBot ? 'Bot' : '工作区').width('100%').onSelect(index => this.formBot = index === 1)
+    Select([{ value: localized($r('app.string.auto_workspace')) }, { value: 'Bot' }]).selected(this.formBot ? 1 : 0)
+      .value(this.formBot ? 'Bot' : localized($r('app.string.auto_workspace'))).width('100%').onSelect(index => this.formBot = index === 1)
     if (this.formBot) {
       Select(this.bots.map((bot): SelectOption => ({ value: bot.name }))).selected(this.botIndex)
-        .value(this.bots[this.botIndex]?.name ?? '暂无可用 Bot').width('100%').onSelect(index => this.botIndex = index)
+        .value(this.bots[this.botIndex]?.name ?? localized($r('app.string.auto_no_bots'))).width('100%').onSelect(index => this.botIndex = index)
     } else {
       Select(this.workspaces.map((tree): SelectOption => ({ value: worktreeTitle(tree) }))).selected(this.workspaceIndex)
-        .value(this.workspaces[this.workspaceIndex] ? worktreeTitle(this.workspaces[this.workspaceIndex]) : '暂无可用工作区')
+        .value(this.workspaces[this.workspaceIndex] ? worktreeTitle(this.workspaces[this.workspaceIndex]) : localized($r('app.string.auto_no_workspaces')))
         .width('100%').onSelect(index => this.workspaceIndex = index)
       Select(AGENT_NAMES.map((label): SelectOption => ({ value: label }))).selected(this.agentIndex).value(AGENT_NAMES[this.agentIndex])
         .width('100%').onSelect(index => this.agentIndex = index)
@@ -319,7 +327,7 @@ export struct AutomationsPage {
   @Builder
   form() {
     Column({ space: 10 }) {
-      Button(this.pendingCreate ? '用原请求重试' : '保存自动化').width('100%')
+      Button(this.pendingCreate ? localized($r('app.string.auto_retry_original')) : localized($r('app.string.auto_save'))).width('100%')
         .enabled(this.online && !this.busy && !!this.formName.trim() && !!this.formPrompt.trim())
         .onClick(() => this.save()).focusBox(actionFocus(true))
       if (this.formProblem) {
@@ -328,28 +336,30 @@ export struct AutomationsPage {
       if (!this.pendingCreate) {
         Scroll() {
           Column({ space: 9 }) {
-            TextInput({ text: this.formName, placeholder: '任务名称' }).maxLength(160)
+            TextInput({ text: this.formName, placeholder: localized($r('app.string.auto_name_placeholder')) }).maxLength(160)
               .onChange(text => this.formName = text)
-            TextArea({ text: this.formPrompt, placeholder: '要执行的任务' }).maxLength(12000).height(88)
+            TextArea({ text: this.formPrompt, placeholder: localized($r('app.string.auto_prompt_placeholder')) }).maxLength(12000).height(88)
               .onChange(text => this.formPrompt = text)
             if (!this.editing) {
               this.targetFields()
             } else {
               Row() {
-                Text('更改运行时间').layoutWeight(1).fontColor($r('app.color.orca_ink'))
+                Text($r('app.string.auto_change_time')).layoutWeight(1).fontColor($r('app.color.orca_ink'))
                 Toggle({ type: ToggleType.Switch, isOn: this.formChangeTime })
                   .onChange(on => this.formChangeTime = on)
               }.width('100%')
             }
             if (this.formChangeTime) {
-              Select(SCHEDULE_OPTIONS)
-                .selected(this.formDay + 1).value(this.formDay === -1 ? '每天' : '每周' + WEEK[this.formDay].slice(2))
+              Select(scheduleOptions())
+                .selected(this.formDay + 1).value(this.formDay === -1 ?
+                  localized($r('app.string.auto_daily')) :
+                  localizedArgs($r('app.string.auto_weekly'), weekDays()[this.formDay]))
                 .width('100%').onSelect(index => this.formDay = index - 1)
-              TextInput({ text: this.formClock, placeholder: '运行时间，例如 09:00' }).maxLength(5)
+              TextInput({ text: this.formClock, placeholder: localized($r('app.string.auto_time_placeholder')) }).maxLength(5)
                 .onChange(text => this.formClock = text)
             }
             Row() {
-              Text('启用计划').layoutWeight(1).fontColor($r('app.color.orca_ink'))
+              Text($r('app.string.auto_enable_schedule')).layoutWeight(1).fontColor($r('app.color.orca_ink'))
               Toggle({ type: ToggleType.Switch, isOn: this.formEnabled }).onChange(on => this.formEnabled = on)
             }.width('100%')
           }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
@@ -368,10 +378,10 @@ export struct AutomationsPage {
         if (this.runDetail?.error) {
           Text(this.runDetail.error).fontColor($r('app.color.orca_danger')).copyOption(CopyOptions.LocalDevice)
         }
-        Text(this.runDetail?.outputSnapshot?.content || '暂时没有运行输出')
+        Text(this.runDetail?.outputSnapshot?.content || localized($r('app.string.auto_no_output')))
           .fontSize(14).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
         if (this.runDetail?.outputSnapshot?.truncated) {
-          Text('输出过长，当前显示部分内容').fontSize(12).fontColor($r('app.color.orca_muted'))
+          Text($r('app.string.auto_output_partial')).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top)
@@ -379,7 +389,7 @@ export struct AutomationsPage {
 
   build() {
     Column() {
-      PageTitle({ title: this.selected?.name ?? '自动化', showBack: !!this.selected || !this.root, onBack: () => {
+      PageTitle({ title: this.selected?.name ?? localized($r('app.string.auto_title')), showBack: !!this.selected || !this.root, onBack: () => {
         if (!this.busy) { this.selected ? this.open() : this.onBack(); }
       } })
       Row({ space: 4 }) {
@@ -388,60 +398,60 @@ export struct AutomationsPage {
             .enabled(!this.busy).constraintSize({ maxWidth: '62%' })
         }
         Blank()
-        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: '刷新', available: this.online && !this.busy,
+        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.auto_refresh')), available: this.online && !this.busy,
           action: () => { this.problem = ''; this.refresh(); } })
         if (this.selected) {
-          IconButton({ glyph: $r('app.media.ui_play'), label: '立即运行', available: this.online && !this.busy,
+          IconButton({ glyph: $r('app.media.ui_play'), label: localized($r('app.string.auto_run_now')), available: this.online && !this.busy,
             action: () => this.act('run') })
           IconButton({ glyph: this.selected.enabled ? $r('app.media.ui_pause') : $r('app.media.ui_check'),
-            label: this.selected.enabled ? '暂停' : '启用', available: this.online && !this.busy,
+            label: this.selected.enabled ? localized($r('app.string.auto_pause')) : localized($r('app.string.auto_enable')), available: this.online && !this.busy,
             action: () => this.act('enable') })
-          IconButton({ glyph: $r('app.media.ui_pencil'), label: '编辑', available: this.online && !this.busy,
+          IconButton({ glyph: $r('app.media.ui_pencil'), label: localized($r('app.string.auto_edit')), available: this.online && !this.busy,
             action: () => this.prepareForm(this.selected) })
-          IconButton({ glyph: $r('app.media.ui_trash_2'), label: '删除', danger: true, available: this.online && !this.busy,
+          IconButton({ glyph: $r('app.media.ui_trash_2'), label: localized($r('app.string.auto_delete')), danger: true, available: this.online && !this.busy,
             action: () => this.requestDelete() })
         } else {
-          IconButton({ glyph: $r('app.media.ui_plus'), label: '新建自动化', solid: true,
+          IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.auto_new')), solid: true,
             available: this.online && !this.busy, action: () => this.prepareForm() })
         }
       }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
-        .bindSheet($$this.formOpen, this.form(), { title: { title: this.editing ? '编辑自动化' : '新建自动化' },
+        .bindSheet($$this.formOpen, this.form(), { title: { title: this.editing ? localized($r('app.string.auto_edit_title')) : localized($r('app.string.auto_new')) },
           height: '75%', onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
       if (!this.online || this.problem) {
-        Notice({ title: this.online ? this.problem : '等待连接电脑' })
+        Notice({ title: this.online ? this.problem : localized($r('app.string.auto_wait_connection')) })
       }
       Scroll() {
         Column({ space: 8 }) {
           if (this.selected) {
-            Text(this.selected.enabled ? '已启用' : '已暂停').fontColor($r('app.color.orca_muted')).fontSize(13)
+            Text(this.selected.enabled ? localized($r('app.string.auto_enabled')) : localized($r('app.string.auto_paused'))).fontColor($r('app.color.orca_muted')).fontSize(13)
             if (this.selected.enabled && this.selected.nextRunAt > 0) {
-              Text('下次运行  ' + new Date(this.selected.nextRunAt).toLocaleString())
+              Text(localizedArgs($r('app.string.auto_next_run'), new Date(this.selected.nextRunAt).toLocaleString()))
                 .fontColor($r('app.color.orca_ink')).fontSize(14)
             }
             Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14)
-            Text('运行记录').fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            Text($r('app.string.auto_runs')).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             ForEach(this.runRows, (run: AutomationRun) => {
-              Button((run.title || '运行') + ' · ' + this.runStatus(run.status) + ' · ' +
+              Button((run.title || localized($r('app.string.auto_run'))) + ' · ' + this.runStatus(run.status) + ' · ' +
                 new Date(run.createdAt).toLocaleString()).width('100%').constraintSize({ minHeight: 46 })
                 .onClick(() => this.openRun(run)).focusBox(actionFocus())
             }, (run: AutomationRun) => run.id + ':' + run.status)
             if (this.canPage) {
-              Button('更早记录').enabled(!this.loading && this.online).onClick(() => this.refresh(true))
+              Button(localized($r('app.string.auto_earlier'))).enabled(!this.loading && this.online).onClick(() => this.refresh(true))
             } else if (!this.runRows.length) {
-              Notice({ title: this.loading ? '正在读取运行记录' : '还没有运行记录' })
+              Notice({ title: this.loading ? localized($r('app.string.auto_loading_runs')) : localized($r('app.string.auto_no_runs')) })
             }
           } else {
             ForEach(this.automations, (row: Automation) => {
-              IconListRow({ glyph: $r('app.media.ui_zap'), label: row.name, detail: row.enabled ? '已启用' : '已暂停',
+              IconListRow({ glyph: $r('app.media.ui_zap'), label: row.name, detail: row.enabled ? localized($r('app.string.auto_enabled')) : localized($r('app.string.auto_paused')),
                 action: () => this.open(row) }).backgroundColor($r('app.color.orca_panel')).borderRadius(11)
             }, (row: Automation) => row.id + ':' + row.name + ':' + row.enabled)
             if (!this.automations.length) {
-              Notice({ title: this.loading ? '正在读取自动化' : '还没有自动化任务' })
+              Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })
             }
           }
         }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
-      .bindSheet($$this.runOpen, this.runSheet(), { title: { title: '运行详情' }, height: '65%' })
+      .bindSheet($$this.runOpen, this.runSheet(), { title: { title: localized($r('app.string.auto_run_details')) }, height: '65%' })
   }
 }

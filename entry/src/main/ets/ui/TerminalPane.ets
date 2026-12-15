@@ -5,6 +5,7 @@ import { BINARY_TERMINAL, TerminalViewport, terminalViewport } from '../rpc/Term
 import { SessionSubscription } from '../session/HostSession';
 import { Notice, actionFocus } from './Chrome';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
+import { localized, localizedArgs } from './models/Localized';
 import { FollowTail, isUserScroll } from './models/FollowTail';
 import { Drafts } from './models/DetailState';
 import { friendlyError, sendError } from './models/Presentation';
@@ -191,7 +192,7 @@ export struct TerminalPane {
       }
     } catch (error) {
       if (generation === this.generation && !received && !this.problem) {
-        this.problem = friendlyError(error as Error, '无法读取终端，请重试。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.term_read_failed')));
       }
     } finally {
       if (generation === this.generation) {
@@ -205,7 +206,7 @@ export struct TerminalPane {
       return;
     }
     this.webFailed = true;
-    this.fitProblem = '终端画面暂不可用，已切换为文本输出。';
+    this.fitProblem = localized($r('app.string.term_fit_unavailable'));
     this.load();
   }
 
@@ -293,7 +294,7 @@ export struct TerminalPane {
         this.refreshViewport(next);
       }
     } catch (_) {
-      this.fitProblem = '无法同步终端尺寸。';
+      this.fitProblem = localized($r('app.string.term_size_sync_failed'));
     }
   }
 
@@ -307,11 +308,11 @@ export struct TerminalPane {
       try {
         const result = await this.service!.rpcFor(this.hostId).updateTerminalViewport(this.terminal, view);
         if (epoch === this.generation) {
-          this.fitProblem = result.applied ? '' : '电脑保留了当前终端尺寸。';
+          this.fitProblem = result.applied ? '' : localized($r('app.string.term_size_kept'));
         }
       } catch (_) {
         if (epoch === this.generation) {
-          this.fitProblem = '电脑未能确认新的终端尺寸。';
+          this.fitProblem = localized($r('app.string.term_size_unconfirmed'));
         }
       }
     }, 150);
@@ -330,7 +331,7 @@ export struct TerminalPane {
       }
     } catch (error) {
       if (epoch === this.generation) {
-        this.fitProblem = friendlyError(error as Error, '电脑无法应用窗口尺寸。');
+        this.fitProblem = friendlyError(error as Error, localized($r('app.string.term_size_apply_failed')));
       }
     }
   }
@@ -375,18 +376,18 @@ export struct TerminalPane {
         inputKind: queryReply ? 'query-reply' : undefined };
       const result = await this.service!.rpcFor(this.hostId).sendFittedTerminal(input);
       if (!result.send.accepted && epoch === this.generation && !queryReply) {
-        this.sendProblem = '电脑未接受终端输入。';
+        this.sendProblem = localized($r('app.string.term_input_rejected'));
       }
     }).catch(() => {
       if (epoch === this.generation) {
-        this.sendProblem = '电脑未确认终端输入。';
+        this.sendProblem = localized($r('app.string.term_input_unconfirmed'));
       }
     }).finally(() => this.outstandingInput -= text.length);
   }
 
   private receive(event?: TerminalEvent, error?: Error): boolean {
     if (error || event?.type === 'end') {
-      this.problem = error ? friendlyError(error, '无法同步终端，请重试。') : '终端已关闭，可以重新读取。';
+      this.problem = error ? friendlyError(error, localized($r('app.string.term_sync_failed'))) : localized($r('app.string.term_closed'));
       this.ready = false;
       return false;
     }
@@ -442,7 +443,7 @@ export struct TerminalPane {
         return;
       }
       if (!result.send.accepted) {
-        this.sendProblem = '电脑未接受输入。请确认终端仍在运行后重试。';
+        this.sendProblem = localized($r('app.string.term_input_rejected_running'));
       } else {
         if (shortcut === undefined) {
           this.draft = '';
@@ -451,7 +452,7 @@ export struct TerminalPane {
       }
     } catch (error) {
       if (this.visible) {
-        this.sendProblem = sendError(error as Error, '无法发送到终端，请重试。');
+        this.sendProblem = sendError(error as Error, localized($r('app.string.term_send_failed')));
       }
     } finally {
       this.pending = false;
@@ -469,7 +470,7 @@ export struct TerminalPane {
   shortcut(title: string, text: string) {
     Button(title, { type: ButtonType.Normal }).constraintSize({ minHeight: 34 }).fontSize(12).fontFamily('monospace')
       .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
-      .accessibilityText('发送按键 ' + title).enabled(this.online && this.ready && !this.pending).onClick(() => this.send(text))
+      .accessibilityText(localizedArgs($r('app.string.term_send_key'), title)).enabled(this.online && this.ready && !this.pending).onClick(() => this.send(text))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
   }
@@ -477,7 +478,7 @@ export struct TerminalPane {
   build() {
     Column() {
       if (this.problem && this.online) {
-        Notice({ title: '终端同步失败', detail: this.problem, action: '重试', onAction: () => this.load() })
+        Notice({ title: localized($r('app.string.term_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
       }
       if (this.fitProblem) {
         Notice({ title: this.fitProblem })
@@ -492,7 +493,7 @@ export struct TerminalPane {
         List({ scroller: this.scroller }) {
         if (this.outputCount === 0) {
           ListItem() {
-            Text(this.loading ? '正在读取终端…' : '暂无终端输出').fontSize(14)
+            Text(this.loading ? localized($r('app.string.term_loading')) : localized($r('app.string.term_empty'))).fontSize(14)
               .fontColor($r('app.color.orca_console_muted'))
           }
         }
@@ -517,13 +518,14 @@ export struct TerminalPane {
       }
       Scroll() {
         Row({ space: 3 }) {
-          Button(this.fontSize === 12 ? '字号 小' : this.fontSize === 17 ? '字号 大' : '字号 中', { type: ButtonType.Normal })
+          Button(this.fontSize === 12 ? localized($r('app.string.term_font_small')) :
+            this.fontSize === 17 ? localized($r('app.string.term_font_large')) : localized($r('app.string.term_font_medium')), { type: ButtonType.Normal })
             .height(34).fontSize(12).padding({ left: 8, right: 8 })
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
             .bindMenu([
-              { value: '小', action: () => this.changeFont(12) },
-              { value: '中', action: () => this.changeFont(14) },
-              { value: '大', action: () => this.changeFont(17) }
+              { value: localized($r('app.string.term_font_small_only')), action: () => this.changeFont(12) },
+              { value: localized($r('app.string.term_font_medium_only')), action: () => this.changeFont(14) },
+              { value: localized($r('app.string.term_font_large_only')), action: () => this.changeFont(17) }
             ])
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -531,15 +533,15 @@ export struct TerminalPane {
           this.shortcut('Tab', '\t')
           this.shortcut('Esc', '\u001B')
           if (this.showWeb) {
-            Button(this.dimensions || '适应窗口', { type: ButtonType.Normal })
+            Button(this.dimensions || localized($r('app.string.term_fit')), { type: ButtonType.Normal })
               .height(34).fontSize(12).padding({ left: 8, right: 8 })
               .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
-              .accessibilityText('适应窗口 ' + this.dimensions).enabled(this.online && this.ready)
+              .accessibilityText(localizedArgs($r('app.string.term_fit_a11y'), this.dimensions)).enabled(this.online && this.ready)
               .onClick(() => this.fitViewport())
           }
-          Button('清屏', { type: ButtonType.Normal }).height(34).fontSize(12).padding({ left: 8, right: 8 })
+          Button(localized($r('app.string.term_clear')), { type: ButtonType.Normal }).height(34).fontSize(12).padding({ left: 8, right: 8 })
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
-            .accessibilityText('清空本地终端输出').onClick(() => {
+            .accessibilityText(localized($r('app.string.term_clear_a11y'))).onClick(() => {
               if (this.showWeb) {
                 this.runWeb('clear()');
               } else {
@@ -554,7 +556,7 @@ export struct TerminalPane {
             SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([this.follow ?
               $r('app.color.orca_console_muted') : $r('app.color.orca_console_text')])
           }.width(34).height(34).padding(0).backgroundColor(Color.Transparent)
-            .accessibilityText('回到底部').onClick(() => this.showWeb ? this.runWeb('bottom()') : this.bottom())
+            .accessibilityText(localized($r('app.string.term_bottom'))).onClick(() => this.showWeb ? this.runWeb('bottom()') : this.bottom())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }.padding({ left: 6, right: 6 })
@@ -564,15 +566,15 @@ export struct TerminalPane {
         Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 12, top: 4 })
       }
       Row({ space: 6 }) {
-        TextInput({ text: this.draft, placeholder: '输入终端命令' })
-          .accessibilityText('终端命令').constraintSize({ minHeight: 38 }).layoutWeight(1).borderRadius(8)
+        TextInput({ text: this.draft, placeholder: localized($r('app.string.term_input_placeholder')) })
+          .accessibilityText(localized($r('app.string.term_command_a11y'))).constraintSize({ minHeight: 38 }).layoutWeight(1).borderRadius(8)
           .focusBox(actionFocus())
           .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
           .placeholderColor($r('app.color.orca_weak')).fontFamily('monospace')
           .enterKeyType(EnterKeyType.Send)
           .enabled(!this.pending).onChange((value: string) => this.draft = value)
           .onSubmit(() => this.send())
-        Button(this.pending ? '发送中' : '发送').height(38).backgroundColor($r('app.color.orca_primary'))
+        Button(this.pending ? localized($r('app.string.term_sending')) : localized($r('app.string.composer_send'))).height(38).backgroundColor($r('app.color.orca_primary'))
           .fontColor($r('app.color.orca_on_primary'))
           .enabled(this.online && this.ready && !this.pending && this.draft.trim().length > 0)
           .onClick(() => this.send())
