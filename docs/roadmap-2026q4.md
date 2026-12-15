@@ -24,7 +24,7 @@
   2. **已实现模块的交互修正**：例如手机聊天消息操作、审批卡布局、未读与通知行为。
   3. **明确高频的新能力**：有真实使用诉求、且能在两台设备上验收。
 - **当前待办**：
-  - `P1-3` 设备钥注册：**设备名上报已接**（`crypto/DeviceKey.ets`，在 `pairing.device-key.v1` 能力下注册 `deviceLabel`，鉴权仍用 token）；**设备钥鉴权尚未切换**，重配对后可在桌面设备列表看到真实机型名。
+  - `P1-3` 设备钥注册：**设备名上报已接**（`crypto/DeviceKey.ets`，在 `pairing.device-key.v1` 能力下注册 `deviceLabel`，鉴权仍用 token）；**设备钥鉴权尚未切换**。2026-12-15 重配对后桌面已显示真实机型名。
   - `agentSession.respondToApproval` 的 `feedback`、`respondToQuestion` 的 `attachments`，随「拒绝并说明」「回答带文件」交互一起做。
   - 每次巡检复核能力位声明，坚持「只声明真正实现的项」。
 

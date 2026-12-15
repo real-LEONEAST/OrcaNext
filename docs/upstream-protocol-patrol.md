@@ -85,7 +85,7 @@ bots.persistent-needs-you.v1
 | --- | --- | --- | --- |
 | P1-1 | 补 Needs You 能力位 | 在 `HostSession.announceOn` 的能力列表加入 `bots.persistent-needs-you.v1` | 已完成 |
 | P1-2 | 终端主动打开时清除桌面 Restore | 用户点开/切换终端时，`terminal.subscribe` 参数增加 `intent: 'user'` | 已完成 |
-| P1-3 | 设备钥注册与设备名刷新 | 接 `pairing.registerDeviceKey`，并按 `pairing.device-key.v1` / `pairing.device-label-refresh.v1` 协商 | 待排期；从 token 鉴权升级为设备钥鉴权，主机设备列表显示真实设备名 |
+| P1-3 | 设备钥注册与设备名刷新 | 接 `pairing.registerDeviceKey`，并按 `pairing.device-key.v1` / `pairing.device-label-refresh.v1` 协商 | 部分完成：设备名已上报并真机验证（2026-12-15），鉴权仍用 token，设备钥鉴权待排期 |
 
 ### 落地记录（2026-12-11）
 
