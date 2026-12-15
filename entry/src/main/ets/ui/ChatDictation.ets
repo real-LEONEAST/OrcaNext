@@ -1,6 +1,7 @@
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { speechRecognizer } from '@kit.CoreSpeechKit';
 import { audio } from '@kit.AudioKit';
+import { localized } from './models/Localized';
 
 const SPEECH_FRAME_BYTES = 640;
 
@@ -16,7 +17,7 @@ export class ChatDictation {
   async start(context: common.UIAbilityContext, onText: (text: string) => void,
     onEnd: () => void, onError: (message: string) => void): Promise<void> {
     if (!canIUse('SystemCapability.AI.SpeechRecognizer')) {
-      onError('这台设备不支持鸿蒙语音识别，可以使用输入法的语音功能。');
+      onError(localized($r('app.string.dictation_unsupported')));
       return;
     }
     const generation = ++this.generation;
@@ -36,7 +37,7 @@ export class ChatDictation {
         return;
       }
       if (permission.authResults[0] !== 0) {
-        fail('需要麦克风权限才能语音输入。');
+        fail(localized($r('app.string.dictation_mic_permission')));
         return;
       }
       const engine = await speechRecognizer.createEngine({ language: 'zh-CN', online: 1 });
@@ -65,7 +66,7 @@ export class ChatDictation {
       const listener: speechRecognizer.RecognitionListener = {
         onStart: (id: string) => {
           if (id === sessionId && current() && !this.finishing) {
-            capture.start().catch(() => fail('无法启动麦克风。'));
+            capture.start().catch(() => fail(localized($r('app.string.dictation_mic_start'))));
           }
         },
         onEvent: () => {},
@@ -81,7 +82,7 @@ export class ChatDictation {
         },
         onError: (id: string) => {
           if (id === sessionId) {
-            fail('语音识别失败，请重试。');
+            fail(localized($r('app.string.dictation_failed')));
           }
         }
       };
@@ -91,7 +92,7 @@ export class ChatDictation {
       });
       this.timer = setTimeout(() => this.finish(), 58000);
     } catch {
-      fail('无法开始语音输入，请检查麦克风权限和设备的语音识别支持。');
+      fail(localized($r('app.string.dictation_start_failed')));
     }
   }
 
@@ -144,7 +145,7 @@ export class ChatDictation {
           }
         }
       } catch {
-        fail('无法读取录音，请重试。');
+        fail(localized($r('app.string.dictation_read_failed')));
       }
     });
   }

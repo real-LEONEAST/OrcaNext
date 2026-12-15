@@ -3,6 +3,7 @@ import {
 } from '../rpc/AgentControl';
 import { ChatItem } from '../rpc/RuntimeRpc';
 import { actionFocus } from './Chrome';
+import { localized } from './models/Localized';
 
 @Component
 struct PromptText {
@@ -13,7 +14,7 @@ struct PromptText {
 
   build() {
     TextArea({ text: this.initialText, placeholder: this.placeholder })
-      .constraintSize({ minHeight: 48, maxHeight: 136 }).width('100%').accessibilityText('输入回答')
+      .constraintSize({ minHeight: 48, maxHeight: 136 }).width('100%').accessibilityText(localized($r('app.string.prompt_input_answer')))
       .fontSize(15).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
       .enabled(this.editable).focusBox(actionFocus()).onChange((value, preview) => {
         if (!preview?.value) {
@@ -69,7 +70,7 @@ export struct ChatPromptCard {
 
   @Builder
   approval() {
-    Text(this.item!.body.title || this.item!.body.toolName || '权限审批').fontSize(17)
+    Text(this.item!.body.title || this.item!.body.toolName || localized($r('app.string.prompt_permission'))).fontSize(17)
       .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
     this.detail(this.item!.body.description)
     if (typeof this.item!.body.detail === 'string') {
@@ -82,7 +83,7 @@ export struct ChatPromptCard {
     }
     if (this.item!.body.subject && this.item!.body.subject?.kind !== 'plan') {
       this.detail(this.item!.body.subject?.url)
-      Text('请在桌面 Orca 查看并处理这条请求。').fontSize(14).fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.prompt_handle_on_desktop')).fontSize(14).fontColor($r('app.color.orca_muted'))
     } else {
       ForEach(this.item!.body.options ?? [], (option: PromptOption) => {
         Column({ space: 5 }) {
@@ -106,7 +107,8 @@ export struct ChatPromptCard {
       }
       Text(question.question).fontSize(16).fontColor($r('app.color.orca_ink')).width('100%')
       if (question.multiSelect || question.skippable) {
-        Text(question.multiSelect ? (question.skippable ? '可多选，也可跳过' : '可多选') : '可跳过')
+        Text(question.multiSelect ? (question.skippable ? localized($r('app.string.prompt_multi_skip')) :
+          localized($r('app.string.prompt_multi'))) : localized($r('app.string.prompt_skippable')))
           .fontSize(12).fontColor($r('app.color.orca_muted'))
       }
       ForEach(question.options, (option: PromptOption) => {
@@ -122,7 +124,7 @@ export struct ChatPromptCard {
           }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .backgroundColor(this.answer(question).optionIds.includes(option.id) ?
               $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
-            .accessibilityText(option.label + (this.answer(question).optionIds.includes(option.id) ? '，已选' : ''))
+            .accessibilityText(option.label + (this.answer(question).optionIds.includes(option.id) ? ' · ' + localized($r('app.string.prompt_selected')) : ''))
             .enabled(this.canRespond).focusBox(actionFocus()).onClick(() => this.select(question, option.id))
           this.detail(option.description)
           this.detail(option.preview)
@@ -131,15 +133,15 @@ export struct ChatPromptCard {
       if (question.freeTextQuestionId) {
         if (this.answer(question).other !== undefined || !question.options.length) {
           PromptText({ initialText: this.answer(question).other ?? '', editable: this.canRespond,
-            placeholder: question.freeTextInput?.placeholder || '输入回答',
+            placeholder: question.freeTextInput?.placeholder || localized($r('app.string.prompt_input_answer')),
             onInput: value => this.type(question, value) })
           if (question.options.length) {
-            Button('取消自行填写', { type: ButtonType.Normal }).height(44)
+            Button(localized($r('app.string.prompt_cancel_custom')), { type: ButtonType.Normal }).height(44)
               .fontColor($r('app.color.orca_muted')).backgroundColor(Color.Transparent)
               .enabled(this.canRespond).onClick(() => this.type(question))
           }
         } else {
-          Button('自行填写', { type: ButtonType.Normal }).height(44)
+          Button(localized($r('app.string.prompt_custom')), { type: ButtonType.Normal }).height(44)
             .fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
             .enabled(this.canRespond).focusBox(actionFocus())
             .onClick(() => this.type(question, question.freeTextInput?.initialValue ?? ''))
@@ -156,7 +158,7 @@ export struct ChatPromptCard {
         ForEach(questionFields(this.item!.body), (question: AgentQuestion) => {
           this.question(question)
         }, (question: AgentQuestion) => question.id)
-        Button('提交回答').width('100%').height(48).backgroundColor($r('app.color.orca_primary'))
+        Button(localized($r('app.string.bot_submit_answer'))).width('100%').height(48).backgroundColor($r('app.color.orca_primary'))
           .fontColor($r('app.color.orca_on_primary')).focusBox(actionFocus(true))
           .enabled(this.canRespond && canAnswerQuestions(questionFields(this.item!.body), this.orderedAnswers()))
           .onClick(() => this.onAnswer(this.item!, this.orderedAnswers()))

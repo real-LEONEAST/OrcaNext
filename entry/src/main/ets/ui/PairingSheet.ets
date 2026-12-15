@@ -6,6 +6,7 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { PAIRING_CODE_MAX } from '../protocol/PairingUri';
 import { inspectPairingOffer, pairingAddress } from '../protocol/PairingOffer';
 import { HostProfile } from '../storage/HostStores';
+import { localized } from './models/Localized';
 import { HandshakeError } from '../crypto/ClientHandshake';
 import { RelayError } from '../transport/relay/RelayProtocol';
 import { connectionLabel, friendlyError } from './models/Presentation';
@@ -23,7 +24,7 @@ export struct PairingSheet {
   @Prop inline: boolean = false;
   @Prop @Watch('focusManualCode') showInput: boolean = false;
   @Link pairing: boolean;
-  @State private pairingLabel: string = '正在配对…';
+  @State private pairingLabel: string = '';
   onPaired: (host: HostProfile) => void = () => {};
   @State private code: string = '';
   @State private name: string = '';
@@ -64,8 +65,8 @@ export struct PairingSheet {
     const offer = result.offer;
     this.endpoint = offer ? pairingAddress(offer.endpoint) : '';
     this.hasRelay = !!offer?.relay;
-    this.problem = result.expired ? '中转邀请码已过期，可以检查这次配对是否还能恢复。' :
-      !this.endpoint && code.trim() ? '配对码无效，请重新扫码或粘贴完整的配对码。' : '';
+    this.problem = result.expired ? localized($r('app.string.pairing_expired')) :
+      !this.endpoint && code.trim() ? localized($r('app.string.pairing_invalid')) : '';
     this.recovery = result.expired ? 'retry' : this.problem ? 'replace' : '';
   }
 
@@ -106,7 +107,7 @@ export struct PairingSheet {
       this.setCode('');
       this.focusPaste();
     } catch (error) {
-      this.problem = friendlyError(error as Error, '暂时无法取消配对，请重试。');
+      this.problem = friendlyError(error as Error, localized($r('app.string.pairing_cancel_failed')));
     } finally {
       this.canceling = false;
     }
@@ -136,7 +137,7 @@ export struct PairingSheet {
       this.paste();
     } else {
       this.cancelRead();
-      this.problem = '无法读取剪贴板，可以长按输入框手动粘贴。';
+      this.problem = localized($r('app.string.pairing_clipboard_failed'));
       this.recovery = 'paste';
       this.focusPaste();
     }
@@ -153,13 +154,13 @@ export struct PairingSheet {
         if (text) {
           this.setCode(text);
         } else {
-          this.problem = '剪贴板里没有配对码，请先复制。';
+          this.problem = localized($r('app.string.pairing_no_code'));
           this.recovery = 'paste';
         }
       }
     } catch {
       if (this.currentRead(attempt)) {
-        this.problem = '无法读取剪贴板，可以长按输入框手动粘贴。';
+        this.problem = localized($r('app.string.pairing_clipboard_failed'));
         this.recovery = 'paste';
       }
     } finally {
@@ -174,7 +175,7 @@ export struct PairingSheet {
 
   private async scan(): Promise<void> {
     if (!this.canScan()) {
-      this.problem = '此设备不支持扫码，可以粘贴配对码。';
+      this.problem = localized($r('app.string.pairing_scan_unsupported'));
       this.recovery = 'paste';
       this.focusPaste();
       return;
@@ -187,7 +188,7 @@ export struct PairingSheet {
         if (result.originalValue?.trim()) {
           this.setCode(result.originalValue);
         } else {
-          this.problem = '没有识别到配对码，重试扫码或粘贴配对码。';
+          this.problem = localized($r('app.string.pairing_scan_no_code'));
           this.recovery = 'scan';
         }
       }
@@ -195,13 +196,13 @@ export struct PairingSheet {
       if (this.currentRead(attempt)) {
         const failure = error as BusinessError;
         if (failure.code === 1000500002) {
-          this.problem = '已取消扫码，可重新扫码或粘贴配对码。';
+          this.problem = localized($r('app.string.pairing_scan_cancelled'));
           this.recovery = 'scan';
         } else if (failure.code === 201 || /permission|denied/i.test(failure.message ?? '')) {
-          this.problem = '相机权限未开启。可在系统设置中打开权限，也可直接粘贴配对码。';
+          this.problem = localized($r('app.string.pairing_camera_denied'));
           this.recovery = 'paste';
         } else {
-          this.problem = '相机暂时无法扫码，可重试或改用粘贴。';
+          this.problem = localized($r('app.string.pairing_camera_failed'));
           this.recovery = 'scan';
         }
       }
@@ -220,7 +221,7 @@ export struct PairingSheet {
       return;
     }
     this.cancelRead();
-    this.pairingLabel = '正在配对…';
+    this.pairingLabel = localized($r('app.string.pairing_in_progress'));
     this.pairing = true;
     this.problem = '';
     this.recovery = '';
@@ -228,7 +229,7 @@ export struct PairingSheet {
       const host = await this.service!.pair(this.code, this.name, (state, _error, transport) => {
         if (this.visible) {
           this.pairingLabel = state === ConnectionState.Connecting && transport === TransportType.RELAY ?
-            connectionLabel(state, transport) : '正在配对…';
+            connectionLabel(state, transport) : localized($r('app.string.pairing_in_progress'));
         }
       });
       if (this.visible) {
@@ -237,7 +238,7 @@ export struct PairingSheet {
       }
     } catch (error) {
       if (!this.canceling) {
-        this.problem = friendlyError(error as Error, '配对未完成，请用同一配对码重试。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.pairing_incomplete')));
         this.recovery = error instanceof PairingAttemptError ||
           (error instanceof RelayError && error.kind === 'invite_expired') ||
           (error instanceof HandshakeError && error.kind === 'auth') ? 'replace' : 'retry';
@@ -260,23 +261,26 @@ export struct PairingSheet {
         if (this.inline && !this.endpoint) {
           Image($r('app.media.app_icon')).width(56).height(56).borderRadius(14).accessibilityLevel('no')
         }
-        Text(this.endpoint ? '确认配对' : this.inline ? '连接你的电脑' : '添加电脑')
+        Text(this.endpoint ? localized($r('app.string.pairing_confirm')) :
+        this.inline ? localized($r('app.string.pairing_connect_your_computer')) :
+          localized($r('app.string.pairing_add_computer')))
           .fontSize(this.inline && !this.endpoint ? 18 : 22).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_ink'))
         if (this.problem) {
           Text(this.problem).fontSize(14).fontColor($r('app.color.orca_danger'))
             .textAlign(this.inline ? TextAlign.Center : TextAlign.Start)
         } else if (this.reading) {
-          Text(this.reading === 'scan' ? '等待扫码结果，也可直接粘贴配对码。' : '正在读取配对码…')
+          Text(this.reading === 'scan' ? localized($r('app.string.pairing_wait_scan')) :
+          localized($r('app.string.pairing_reading_code')))
             .fontSize(14).fontColor($r('app.color.orca_muted'))
         }
         if (!this.endpoint) {
-          Text(this.inline ? '在电脑的 Orca 设置中打开移动端配对。扫码，或复制配对码后在这里粘贴。' :
-            '在电脑的 Orca 设置中打开移动端配对。')
+          Text(this.inline ? localized($r('app.string.pairing_hint_inline')) :
+            localized($r('app.string.pairing_hint')))
             .fontSize(14).fontColor($r('app.color.orca_muted')).textAlign(this.inline ? TextAlign.Center : TextAlign.Start)
             .constraintSize({ maxWidth: this.inline ? 280 : 560 })
           if (this.canScan()) {
-            Button(this.reading === 'scan' || this.recovery === 'scan' || this.recovery === 'replace' ? '重新扫码' : '扫码配对')
+            Button(this.reading === 'scan' || this.recovery === 'scan' || this.recovery === 'replace' ? localized($r('app.string.pairing_rescan')) : localized($r('app.string.pairing_scan')))
               .constraintSize({ minHeight: 48 }).width(this.inline ? undefined : '100%').borderRadius(CHIP_RADIUS)
               .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
               .enabled(!this.pairing).onClick(() => this.scan())
@@ -287,14 +291,14 @@ export struct PairingSheet {
             this.pasteButton()
           } else {
             Row({ space: 8 }) {
-              Text('配对码').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+              Text($r('app.string.pairing_code')).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
               Blank()
               this.pasteButton()
             }.width('100%')
           }
           if (this.inputVisible()) {
-            TextArea({ text: this.code, placeholder: '在此输入或粘贴配对码' })
-              .id('orcaPairCode').accessibilityText('配对码').fontSize(14).height(90).focusBox(actionFocus())
+            TextArea({ text: this.code, placeholder: localized($r('app.string.pairing_code_placeholder')) })
+              .id('orcaPairCode').accessibilityText($r('app.string.pairing_code')).fontSize(14).height(90).focusBox(actionFocus())
               .defaultFocus(!this.inline).width('100%')
               .maxLength(PAIRING_CODE_MAX + 1024).fontColor($r('app.color.orca_ink'))
               .placeholderColor($r('app.color.orca_weak')).borderRadius(CHIP_RADIUS)
@@ -308,13 +312,14 @@ export struct PairingSheet {
           }
         } else {
           Column({ space: 5 }) {
-            Text('电脑地址').fontSize(13).fontColor($r('app.color.orca_accent'))
+            Text($r('app.string.pairing_address')).fontSize(13).fontColor($r('app.color.orca_accent'))
             Text(this.endpoint).fontSize(15).fontColor($r('app.color.orca_ink'))
               .width('100%').wordBreak(WordBreak.BREAK_ALL)
-            Text(this.hasRelay ? '支持官方中转' : '仅支持局域网').fontSize(13)
+            Text(this.hasRelay ? localized($r('app.string.pairing_relay_supported')) :
+            localized($r('app.string.pairing_lan_only'))).fontSize(13)
               .fontColor($r('app.color.orca_muted'))
-            TextInput({ text: this.name, placeholder: '备注名（可选）' })
-              .accessibilityText('电脑备注名').constraintSize({ minHeight: 46 }).fontSize(15).maxLength(80)
+            TextInput({ text: this.name, placeholder: localized($r('app.string.pairing_name_placeholder')) })
+              .accessibilityText(localized($r('app.string.pairing_name_a11y'))).constraintSize({ minHeight: 46 }).fontSize(15).maxLength(80)
               .focusBox(actionFocus())
               .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
               .placeholderColor($r('app.color.orca_weak')).borderRadius(CHIP_RADIUS)
@@ -326,14 +331,15 @@ export struct PairingSheet {
         }
         if (this.endpoint) {
           if (this.recovery !== 'replace') {
-            Button(this.pairing ? this.pairingLabel : this.recovery === 'retry' ? '重试配对' : '配对并连接')
+            Button(this.pairing ? this.pairingLabel : this.recovery === 'retry' ? localized($r('app.string.pairing_retry')) :
+        localized($r('app.string.pairing_pair_connect')))
               .width('100%').constraintSize({ minHeight: 48 }).backgroundColor($r('app.color.orca_primary'))
               .fontColor($r('app.color.orca_on_primary')).enabled(!this.pairing && !this.canceling)
               .onClick(() => this.pair())
               .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
               .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           }
-          Button(this.pairing ? '取消配对' : '更换配对码', { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
+          Button(this.pairing ? localized($r('app.string.pairing_cancel')) : localized($r('app.string.pairing_change_code')), { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
             .width('100%').fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
             .enabled(!this.canceling).onClick(() => this.useNewCode())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())

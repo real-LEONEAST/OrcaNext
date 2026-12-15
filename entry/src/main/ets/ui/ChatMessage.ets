@@ -5,6 +5,7 @@ import { DataRow } from './models/KeyedDataSource';
 import { ChatSection } from './models/ChatMarkdown';
 import { ActivityEntry, TranscriptMessage, activityHeader } from './models/ChatTranscript';
 import { DisclosureArrow, actionFocus } from './Chrome';
+import { localized } from './models/Localized';
 import { DISCLOSURE_GAP } from './models/UiPolish';
 import { workspacePath } from '../rpc/WorkspaceRpc';
 
@@ -38,7 +39,7 @@ struct ChatDisclosure {
     if (section.kind === 'diff') {
       DiffText({ text: section.detail })
       if (this.canOpenDiff && workspacePath(section.summary)) {
-        Button('查看工作区改动', { type: ButtonType.Normal }).margin({ left: 10, bottom: 8 })
+        Button(localized($r('app.string.chat_view_changes')), { type: ButtonType.Normal }).margin({ left: 10, bottom: 8 })
           .onClick(() => this.onDiff(section.summary))
       }
     } else if (section.kind === 'reasoning' && section.detail.trim()) {
@@ -46,7 +47,7 @@ struct ChatDisclosure {
         MarkdownText({ source: section.detail })
       }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
     } else if (section.detail.trim() || !this.details.length) {
-      Text(section.detail.trim() || '暂无更多详情')
+      Text(section.detail.trim() || localized($r('app.string.chat_no_details')))
         .fontSize(13).lineHeight('20fp').fontColor($r('app.color.orca_muted'))
         .fontFamily(section.kind === 'tool' ? 'monospace' : 'sans-serif')
         .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
@@ -70,7 +71,8 @@ struct ChatDisclosure {
         .backgroundColor(Color.Transparent)
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-        .accessibilityText(this.section.title + '，' + this.section.summary + (this.expanded ? '，收起' : '，展开'))
+        .accessibilityText(this.section.title + '，' + this.section.summary + (this.expanded ? ' · ' + localized($r('app.string.chat_collapse')) :
+        ' · ' + localized($r('app.string.chat_expand'))))
         .onClick(() => {
           this.expanded = !this.expanded;
           this.disclosures.setExpanded(this.disclosureKey, this.expanded);
@@ -127,7 +129,8 @@ struct ChatActivity {
       }.width('100%').constraintSize({ minHeight: 40 }).padding(0).borderRadius(8)
         .backgroundColor($r('app.color.orca_chat_composer')).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
         .accessibilityText((this.row.value.activityTitle ?? '') + '，' + (this.row.value.activitySummary ?? '') +
-          (this.expanded ? '，收起' : '，展开'))
+          (this.expanded ? ' · ' + localized($r('app.string.chat_collapse')) :
+        ' · ' + localized($r('app.string.chat_expand'))))
         .onClick(() => {
           this.expanded = !this.expanded;
           this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
@@ -174,7 +177,7 @@ struct ChatMailRow {
     const now = new Date();
     const clock = date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');
     return date.toDateString() === now.toDateString() ? clock :
-      (date.getMonth() + 1).toString() + '月' + date.getDate().toString() + '日 ' + clock;
+      date.toLocaleDateString() + ' ' + clock;
   }
 
   @Builder
@@ -210,7 +213,8 @@ struct ChatMailRow {
       }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10, top: 5, bottom: 5 })
         .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
         .accessibilityText([this.row.value.mail?.sender, this.row.value.mail?.subject, this.timeLabel(),
-          this.expanded ? '收起协作详情' : '展开协作详情'].filter(part => part).join('，'))
+          this.expanded ? localized($r('app.string.chat_collapse_collab')) :
+      localized($r('app.string.chat_expand_collab'))].filter(part => part).join('，'))
         .onClick(() => {
           this.expanded = !this.expanded;
           this.disclosures.setExpanded(this.disclosureKey(), this.expanded);

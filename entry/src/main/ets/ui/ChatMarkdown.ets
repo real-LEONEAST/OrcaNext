@@ -1,4 +1,5 @@
 import { actionFocus } from './Chrome';
+import { localized } from './models/Localized';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, markdownBlockHasText,
   parseMarkdown } from './models/ChatMarkdown';
@@ -7,9 +8,9 @@ import { CHIP_RADIUS } from './theme/Theme';
 export async function copyChatText(context: UIContext, text: string): Promise<void> {
   try {
     await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
-    context.getPromptAction().showToast({ message: '已复制' });
+    context.getPromptAction().showToast({ message: localized($r('app.string.md_copied')) });
   } catch {
-    context.getPromptAction().showToast({ message: '无法写入剪贴板' });
+    context.getPromptAction().showToast({ message: localized($r('app.string.md_clipboard_failed')) });
   }
 }
 
@@ -51,10 +52,10 @@ export struct MarkdownText {
   code(block: MarkdownBlock) {
     Column() {
       Row() {
-        Text(block.language || '代码').fontSize(12).fontFamily('monospace').fontColor($r('app.color.orca_muted'))
+        Text(block.language || localized($r('app.string.md_code'))).fontSize(12).fontFamily('monospace').fontColor($r('app.color.orca_muted'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         if (markdownBlockHasText(block)) {
-          CopyTextButton({ text: block.text, label: '复制代码' })
+          CopyTextButton({ text: block.text, label: localized($r('app.string.md_copy_code')) })
         }
       }.width('100%').constraintSize({ minHeight: 36 }).padding({ left: 12, right: 4 })
         .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
@@ -96,7 +97,7 @@ export struct MarkdownText {
         if (index === this.firstContent && this.messageCopy.trim()) {
           Row({ space: 4 }) {
             Column() { this.content(block) }.layoutWeight(1)
-            CopyTextButton({ text: this.messageCopy, label: '复制消息正文' })
+            CopyTextButton({ text: this.messageCopy, label: localized($r('app.string.md_copy_body')) })
           }.width('100%').alignItems(VerticalAlign.Top)
         } else {
           this.content(block)
@@ -110,7 +111,7 @@ export struct MarkdownText {
 @Component
 export struct CopyTextButton {
   @Prop text: string = '';
-  @Prop label: string = '复制';
+  @Prop label: string = '';
 
   build() {
     Button({ type: ButtonType.Normal }) {
