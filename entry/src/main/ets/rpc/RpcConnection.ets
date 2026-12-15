@@ -97,6 +97,10 @@ export class RpcConnection {
     return this.transport.type;
   }
 
+  transcriptHashB64(): string | undefined {
+    return this.handshake.transcriptHashB64();
+  }
+
   open(): Promise<void> {
     this.phase = 'opening';
     return new Promise<void>((resolve, reject) => {

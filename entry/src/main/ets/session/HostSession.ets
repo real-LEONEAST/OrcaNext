@@ -228,6 +228,10 @@ export class HostSession {
     }
   }
 
+  transcriptHashB64(): string | undefined {
+    return this.connection?.transcriptHashB64();
+  }
+
   observeBinary(listener: BinaryListener): () => void {
     return this.connection?.observeBinary(listener) ?? (() => {});
   }

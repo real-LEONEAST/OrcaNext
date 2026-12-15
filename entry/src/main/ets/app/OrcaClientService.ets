@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
+import { buildDeviceKeyRegistration, defaultDeviceLabel, REGISTER_DEVICE_KEY_METHOD } from '../crypto/DeviceKey';
 import { RandomSource, SystemRandom } from '../crypto/Random';
 import { toHex } from '../protocol/Bytes';
 import {
@@ -485,7 +486,10 @@ export class OrcaClientService {
           await savePairingAttempt(this.credentials, run.id, attempt);
         }
       }
-      this.checkOperation(operation);
+      if (!savedToken) {
+        await this.registerDeviceLabel(session, status);
+        this.checkOperation(operation);
+      }
       await session.announceCapabilities();
       if (relay) {
         this.checkOperation(operation);
@@ -560,6 +564,20 @@ export class OrcaClientService {
       await this.credentials.putRelay(slot, initialRelayRecord(invite.token, invite.expiresAt));
     } catch {
       throw new LocalStorageError('Could not save the Relay pairing record');
+    }
+  }
+
+  // Device label is cosmetic and only accepted by hosts that advertise device-key.v1.
+  // Any failure keeps the existing token-based pair rather than aborting it.
+  private async registerDeviceLabel(session: HostSession, status: RuntimeStatus): Promise<void> {
+    try {
+      const registration = buildDeviceKeyRegistration(status.capabilities, session.transcriptHashB64(),
+        defaultDeviceLabel(), this.random);
+      if (registration) {
+        await session.call(REGISTER_DEVICE_KEY_METHOD, registration, 8000);
+      }
+    } catch {
+      // Older or restricted hosts keep the token-only path.
     }
   }
 

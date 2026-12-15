@@ -107,6 +107,10 @@ export class ClientHandshake {
     return JSON.stringify(this.hello);
   }
 
+  transcriptHashB64(): string | undefined {
+    return this.digest;
+  }
+
   acceptReady(text: string, token: string): string {
     let ready: V2Ready;
     try {
