@@ -7,6 +7,7 @@ import { ChatDraft } from './models/DetailState';
 import { canSendDraft } from './models/UiPolish';
 import { image } from '@kit.ImageKit';
 import { ChatRichInput } from './ChatRichInput';
+import { localized, localizedArgs } from './models/Localized';
 
 @Component
 struct AttachmentChip {
@@ -60,10 +61,10 @@ struct AttachmentChip {
 
   private status(): string {
     switch (this.item.transfer.phase) {
-      case 'uploading': return '上传中 ' + this.item.transfer.percent.toString() + '%';
-      case 'failed': return '上传失败';
-      case 'ready': return '已上传';
-      default: return '待上传';
+      case 'uploading': return localizedArgs($r('app.string.upload_uploading'), this.item.transfer.percent);
+      case 'failed': return localized($r('app.string.upload_failed'));
+      case 'ready': return localized($r('app.string.upload_ready'));
+      default: return localized($r('app.string.upload_pending'));
     }
   }
 
@@ -86,14 +87,14 @@ struct AttachmentChip {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(16).fontColor([$r('app.color.orca_accent')])
         }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText('重试上传 ' + this.item.name).enabled(this.canRetry).onClick(() => this.onRetry(this.item))
+          .accessibilityText(localizedArgs($r('app.string.upload_retry'), this.item.name)).enabled(this.canRetry).onClick(() => this.onRetry(this.item))
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       }
       Button({ type: ButtonType.Normal }) {
         SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([$r('app.color.orca_muted')])
       }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText('撤销附件 ' + this.item.name).enabled(this.canRemove).onClick(() => this.onRemove(this.item.uri))
+        .accessibilityText(localizedArgs($r('app.string.attachment_remove'), this.item.name)).enabled(this.canRemove).onClick(() => this.onRemove(this.item.uri))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
     }.height(40).padding({ left: 8, right: 3 }).borderRadius(9).backgroundColor($r('app.color.orca_raised'))
@@ -131,7 +132,7 @@ export struct ChatComposer {
   onStop: () => void = () => {};
 
   private currentModelLabel(): string {
-    return this.models.find(model => model.id === this.modelId)?.label || this.modelId || '模型';
+    return this.models.find(model => model.id === this.modelId)?.label || this.modelId || localized($r('app.string.composer_model'));
   }
 
   private draftCanSend(): boolean {
@@ -146,7 +147,7 @@ export struct ChatComposer {
   @Builder
   addControl() {
     if (this.canAdd || this.picking) {
-      IconButton({ glyph: $r('app.media.ui_plus'), label: '添加到对话', filled: true,
+      IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.composer_add')), filled: true,
         available: this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand,
         action: this.onAdd })
     }
@@ -168,7 +169,7 @@ export struct ChatComposer {
       }.height(44).constraintSize({ minWidth: 44, maxWidth: compact ? 44 : '47%' })
         .padding({ left: compact ? 0 : 10, right: compact ? 0 : 10 }).borderRadius(22)
         .backgroundColor(compact ? Color.Transparent : $r('app.color.orca_raised'))
-        .accessibilityText(['会话设置', this.currentModelLabel(), this.permissionLabel, this.contextText]
+        .accessibilityText([localized($r('app.string.composer_settings')), this.currentModelLabel(), this.permissionLabel, this.contextText]
           .filter(part => part).join('，')).onClick(this.onOptions).focusBox(actionFocus())
     }
   }
@@ -180,7 +181,7 @@ export struct ChatComposer {
         $r('app.color.orca_danger') : $r('app.color.orca_muted')])
     }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(this.dictating ?
       $r('app.color.orca_danger_surface') : $r('app.color.orca_raised'))
-      .accessibilityText(this.dictating ? '结束录音' : '离线中文语音输入')
+      .accessibilityText(this.dictating ? localized($r('app.string.composer_stop_recording')) : localized($r('app.string.composer_dictate')))
       .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking)
       .onClick(this.onDictate).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
   }
@@ -191,8 +192,8 @@ export struct ChatComposer {
       Button({ type: ButtonType.Normal }) {
         UiIcon({ glyph: $r('app.media.ui_arrow_up'), tint: $r('app.color.orca_send_ink'), iconSize: 22 })
       }.width(44).height(44).padding(0).borderRadius(22).backgroundColor($r('app.color.orca_primary'))
-        .accessibilityText(this.queueSend ? '发送到待发队列' : '发送')
-        .accessibilityDescription(this.canChooseDelivery ? '长按选择排队或立即发送' : '')
+        .accessibilityText(this.queueSend ? localized($r('app.string.composer_queue_send')) : localized($r('app.string.composer_send')))
+        .accessibilityDescription(this.canChooseDelivery ? localized($r('app.string.composer_delivery_hint')) : '')
         .onClick(() => { if (!this.deliveryOpen) { this.onSend(); } })
         .priorityGesture(LongPressGesture({ repeat: false }).onAction(() => {
           if (this.canChooseDelivery && this.draftCanSend()) {
@@ -205,7 +206,7 @@ export struct ChatComposer {
       Button({ type: ButtonType.Normal }) {
         Stack().width(13).height(13).borderRadius(3).backgroundColor($r('app.color.orca_ink'))
       }.width(44).height(44).padding(0).borderRadius(22).backgroundColor($r('app.color.orca_raised'))
-        .accessibilityText('停止生成').enabled(this.canStop).onClick(this.onStop).focusBox(actionFocus())
+        .accessibilityText(localized($r('app.string.composer_stop'))).enabled(this.canStop).onClick(this.onStop).focusBox(actionFocus())
     } else if (this.draft.text.trim() || this.draft.attachments.length || this.draft.sending) {
       Stack() {
         if (this.draft.sending) {
@@ -214,20 +215,20 @@ export struct ChatComposer {
           UiIcon({ glyph: $r('app.media.ui_arrow_up'), tint: $r('app.color.orca_send_disabled_ink'), iconSize: 22 })
         }
       }.width(44).height(44).borderRadius(22).backgroundColor($r('app.color.orca_send_disabled'))
-        .accessibilityGroup(true).accessibilityText(this.draft.sending ? '发送中' : '发送不可用')
+        .accessibilityGroup(true).accessibilityText(this.draft.sending ? localized($r('app.string.composer_sending')) : localized($r('app.string.composer_send_unavailable')))
     }
   }
 
   @Builder
   deliveryChoices() {
     Column() {
-      IconListRow({ glyph: $r('app.media.ui_list_end'), label: '排队', detail: '当前回复结束后发送',
+      IconListRow({ glyph: $r('app.media.ui_list_end'), label: localized($r('app.string.composer_queue')), detail: localized($r('app.string.composer_queue_detail')),
         selected: true, arrow: false, action: () => {
           this.deliveryOpen = false;
           this.onSend(true);
         } })
       Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
-      IconListRow({ glyph: $r('app.media.ui_corner_down_right'), label: '立即发送', detail: '加入当前任务',
+      IconListRow({ glyph: $r('app.media.ui_corner_down_right'), label: localized($r('app.string.composer_send_now')), detail: localized($r('app.string.composer_send_now_detail')),
         arrow: false, action: () => {
           this.deliveryOpen = false;
           this.onSend(false);
@@ -285,7 +286,7 @@ export struct ChatComposer {
     .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
     .padding(5).borderRadius(this.expanded() ? 18 : 28).backgroundColor($r('app.color.orca_chat_composer'))
     .border({ width: 1, color: $r('app.color.orca_outline') })
-    .bindSheet($$this.deliveryOpen, this.deliveryChoices(), { title: { title: '发送方式' }, height: 190,
+    .bindSheet($$this.deliveryOpen, this.deliveryChoices(), { title: { title: localized($r('app.string.composer_delivery')) }, height: 190,
       backgroundColor: $r('app.color.orca_panel'), preferType: SheetType.BOTTOM, showClose: true })
   }
 }

@@ -28,6 +28,7 @@ import {
 import { TerminalPane } from './TerminalPane';
 import { WorkspaceTools } from './WorkspaceTools';
 import { workspacePath, workspaceReference } from '../rpc/WorkspaceRpc';
+import { localized, localizedArgs } from './models/Localized';
 
 interface SessionView {
   kind: string;
@@ -37,32 +38,32 @@ interface SessionView {
 
 function typeLabel(tab: SessionTab): string {
   if (tab.sessionId) {
-    return tab.terminal ? 'Agent / 终端' : 'Agent';
+    return tab.terminal ? localized($r('app.string.session_tab_agent_terminal')) : 'Agent';
   }
   switch (tab.type) {
-    case 'terminal': return '终端';
+    case 'terminal': return localized($r('app.string.session_tab_terminal'));
     case 'file':
-    case 'markdown': return '文件';
-    case 'browser': return '网页';
-    default: return '标签';
+    case 'markdown': return localized($r('app.string.session_tab_file'));
+    case 'browser': return localized($r('app.string.session_tab_page'));
+    default: return localized($r('app.string.session_tab_label'));
   }
 }
 
 function tabState(tab: SessionTab): string {
   const status = tab.chatStatus ?? tab.agentStatus;
   if (status?.interrupted) {
-    return '已中断';
+    return localized($r('app.string.session_state_interrupted'));
   }
   switch (status?.state ?? tab.status) {
-    case 'working': return '运行中';
+    case 'working': return localized($r('app.string.session_state_working'));
     case 'waiting':
-    case 'blocked': return '等待操作';
-    case 'done': return '已完成';
-    case 'ready': return '就绪';
+    case 'blocked': return localized($r('app.string.session_state_blocked'));
+    case 'done': return localized($r('app.string.session_state_done'));
+    case 'ready': return localized($r('app.string.session_state_ready'));
     case 'error':
-    case 'failed': return '出错';
-    case 'pending-handle': return '等待终端';
-    default: return tab.isActive ? '桌面当前标签' : '空闲';
+    case 'failed': return localized($r('app.string.session_state_failed'));
+    case 'pending-handle': return localized($r('app.string.session_state_pending_terminal'));
+    default: return tab.isActive ? localized($r('app.string.session_state_active_desktop')) : localized($r('app.string.session_state_idle'));
   }
 }
 
@@ -274,7 +275,8 @@ export struct SessionDetailPage {
             return;
           }
           if (error || event?.type === 'end') {
-            this.problem = error ? friendlyError(error, '无法同步会话标签，请重试。') : '会话标签更新已结束。';
+            this.problem = error ? friendlyError(error, localized($r('app.string.session_sync_tabs_failed'))) :
+              localized($r('app.string.session_sync_ended'));
           } else if (event && isPublishedTabSnapshot(event)) {
             received = true;
             this.applyTabs(event);
@@ -284,7 +286,7 @@ export struct SessionDetailPage {
           }
         });
       } catch (error) {
-        this.problem = friendlyError(error as Error, '无法同步会话标签，请重试。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.session_sync_tabs_failed')));
       }
       const snapshot = await rpc.listTabs(worktree);
       if (generation === this.generation && !received && isPublishedTabSnapshot(snapshot)) {
@@ -292,7 +294,7 @@ export struct SessionDetailPage {
       }
     } catch (error) {
       if (generation === this.generation && !received) {
-        this.problem = friendlyError(error as Error, '无法读取会话标签，请重试。');
+        this.problem = friendlyError(error as Error, localized($r('app.string.session_read_tabs_failed')));
       }
     } finally {
       if (generation === this.generation) {
@@ -382,7 +384,7 @@ export struct SessionDetailPage {
     this.seekingPane = '';
     this.missingTarget = false;
     const published = this.tabs.find(tab => tab.sessionId === sessionId);
-    this.created = published ? undefined : { id: sessionId, type: 'agent-session', title: '新会话', isActive: true,
+    this.created = published ? undefined : { id: sessionId, type: 'agent-session', title: localized($r('app.string.session_new_title')), isActive: true,
       sessionId, agent };
     this.select(published ?? this.created, 'chat');
     this.loadTabs();
@@ -394,19 +396,19 @@ export struct SessionDetailPage {
 
   private browserSupport(): string {
     if (!this.capabilities) {
-      return this.capabilitiesFailed ? '请刷新会话确认电脑的浏览器能力' : '正在确认电脑的浏览器能力';
+      return this.capabilitiesFailed ? localized($r('app.string.browser_caps_refresh')) : localized($r('app.string.browser_caps_checking'));
     }
-    return this.capabilities.includes(BROWSER_SCREENCAST) ? '' : '这台电脑暂不支持远程浏览器画面';
+    return this.capabilities.includes(BROWSER_SCREENCAST) ? '' : localized($r('app.string.browser_unsupported'));
   }
 
   private browserViewReason(): string {
     if (!this.tabsReady) {
-      return '正在等待电脑同步网页标签';
+      return localized($r('app.string.browser_wait_tabs'));
     }
     if (this.selected?.clientHost || this.selected?.placement?.kind === 'client') {
-      return '该网页由另一台桌面设备显示，请在对应电脑上打开。';
+      return localized($r('app.string.browser_other_desktop'));
     }
-    return this.browserSupport() || (this.selected?.browserPageId ? '' : '电脑尚未提供这个网页的标识');
+    return this.browserSupport() || (this.selected?.browserPageId ? '' : localized($r('app.string.browser_missing_id')));
   }
 
   private canCreateBrowser(): boolean {
@@ -457,7 +459,7 @@ export struct SessionDetailPage {
           this.browserFocusTimer = setTimeout(() => {
             if (current()) {
               this.cancelBrowserFocus();
-              this.browserProblem = '电脑已创建网页标签。请刷新会话后从标签列表打开。';
+              this.browserProblem = localized($r('app.string.browser_created'));
             }
           }, 12000);
           this.loadTabs();
@@ -466,11 +468,11 @@ export struct SessionDetailPage {
     } catch (error) {
       if (current()) {
         this.browserCreateUnavailable = missingSessionMethod(error as Error);
-        this.browserProblem = this.browserCreateUnavailable ? '请更新桌面 Orca 以从手机新建网页标签。' :
-          sendError(error as Error, '电脑未确认新建网页标签，请检查标签列表。');
+        this.browserProblem = this.browserCreateUnavailable ? localized($r('app.string.browser_update_desktop')) :
+          sendError(error as Error, localized($r('app.string.browser_unconfirmed_create')));
         this.loadTabs();
       } else if (sameWorkspace() && error instanceof RpcError && ['timeout', 'disconnected'].includes(error.code)) {
-        this.browserProblem = '未收到电脑确认。请在连接恢复后查看网页标签。';
+        this.browserProblem = localized($r('app.string.browser_no_confirm'));
       }
     } finally {
       if (sameWorkspace()) {
@@ -535,7 +537,7 @@ export struct SessionDetailPage {
         this.terminalCreateId = '';
       }
       if (this.visible) {
-        this.terminalProblem = sendError(error as Error, '未能确认终端已创建。请查看电脑返回的标签。');
+        this.terminalProblem = sendError(error as Error, localized($r('app.string.terminal_unconfirmed_create')));
         this.loadTabs();
       }
     } finally {
@@ -545,13 +547,13 @@ export struct SessionDetailPage {
 
   private tabActionReason(action: TabAction, tab: SessionTab, tabs: SessionTab[]): string {
     if (this.worktree?.isArchived) {
-      return '工作区已归档';
+      return localized($r('app.string.session_workspace_archived'));
     }
     if (this.unavailableWrites.includes(tabActionKey(action, tab))) {
-      return '需更新桌面 Orca';
+      return localized($r('app.string.session_need_update_desktop'));
     }
     if (action === 'rename' && tab.type === 'agent-session' && !this.capabilities && this.capabilitiesFailed) {
-      return '请刷新会话确认电脑能力';
+      return localized($r('app.string.session_refresh_caps'));
     }
     return tabActionUnavailable(action, tab, tabs, this.capabilities);
   }
@@ -595,7 +597,7 @@ export struct SessionDetailPage {
     const reset = resetTerminalName && target.type === 'terminal';
     const limit = target.type === 'terminal' ? TERMINAL_NAME_LIMIT : SESSION_NAME_LIMIT;
     if (!this.tabActionCheck && action === 'rename' && !reset && (!name || name.length > limit)) {
-      this.tabActionProblem = '请输入 1 到 ' + limit.toString() + ' 个字符的名称。';
+      this.tabActionProblem = localizedArgs($r('app.string.session_tab_name_invalid'), limit);
       return;
     }
     const hostId = this.hostId;
@@ -614,12 +616,12 @@ export struct SessionDetailPage {
           return;
         }
         if (!hasAuthoritativeTabRead(before, target.type)) {
-          this.tabActionProblem = '电脑尚未同步这个标签，请稍后重试。';
+          this.tabActionProblem = localized($r('app.string.session_tab_not_synced'));
           return;
         }
         const tab = publishedTab(before.tabs, target);
         if (!tab) {
-          this.tabActionProblem = '这个标签已变化，请刷新会话后重新打开此操作。';
+          this.tabActionProblem = localized($r('app.string.session_tab_changed'));
           return;
         }
         const unavailable = this.tabActionReason(action, tab, before.tabs);
@@ -649,7 +651,7 @@ export struct SessionDetailPage {
 
       if (!this.connectedTo(hostId, epoch) || !currentPage()) {
         if (currentPage()) {
-          this.tabActionProblem = '连接有变化，请在连接恢复后核对结果。';
+          this.tabActionProblem = localized($r('app.string.session_connection_changed'));
         }
         return;
       }
@@ -667,7 +669,7 @@ export struct SessionDetailPage {
           return;
         }
       }
-      this.tabActionProblem = '电脑尚未同步本次结果，请稍后核对。';
+      this.tabActionProblem = localized($r('app.string.session_result_not_synced'));
     } catch (error) {
       if (!currentPage()) {
         return;
@@ -676,16 +678,16 @@ export struct SessionDetailPage {
         if (this.connectionEpoch === epoch) {
           this.unavailableWrites = this.unavailableWrites.concat([tabActionKey(action, target)]);
         }
-        this.tabActionProblem = '请更新桌面 Orca 以使用此操作。';
+        this.tabActionProblem = localized($r('app.string.session_update_for_action'));
       } else if (writing && error instanceof RpcError &&
         ['timeout', 'disconnected', 'protocol'].includes(error.code)) {
         this.tabActionCheck = true;
-        this.tabActionProblem = '未收到电脑的确认，请核对结果。';
+        this.tabActionProblem = localized($r('app.string.session_no_confirmation'));
       } else if (error instanceof RpcError && error.code === 'tab_close_refused' && error.message === 'stale-terminal') {
-        this.tabActionProblem = '终端已变化，请刷新会话后再操作。';
+        this.tabActionProblem = localized($r('app.string.session_terminal_changed'));
       } else {
-        this.tabActionProblem = friendlyError(error as Error, this.tabActionCheck ? '无法核对结果，请重试。' :
-          action === 'close' ? '电脑未能关闭这个标签。' : '电脑未能保存新名称。');
+        this.tabActionProblem = friendlyError(error as Error, this.tabActionCheck ? localized($r('app.string.session_check_failed')) :
+          action === 'close' ? localized($r('app.string.session_close_failed')) : localized($r('app.string.session_rename_failed')));
       }
     } finally {
       this.tabActionBusy = false;
@@ -754,11 +756,12 @@ export struct SessionDetailPage {
           $r('sys.symbol.code_square') : $r('sys.symbol.doc'))
           .fontSize(21).fontColor([$r('app.color.orca_muted')])
         Column({ space: 3 }) {
-          Text(tabTitle(tab) + (mode === 'terminal' && tab.sessionId ? ' · 终端' : ''))
+          Text(tabTitle(tab) + (mode === 'terminal' && tab.sessionId ? ' · ' + localized($r('app.string.session_tab_terminal')) : ''))
             .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          Text([tabAgent(tab), tabState(tab), tab.isActive && tabState(tab) !== '桌面当前标签' ?
-            '桌面当前标签' : ''].filter(part => part).join(' · '))
+          Text([tabAgent(tab), tabState(tab), tab.isActive &&
+            tabState(tab) !== localized($r('app.string.session_state_active_desktop')) ?
+            localized($r('app.string.session_state_active_desktop')) : ''].filter(part => part).join(' · '))
             .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
@@ -769,8 +772,9 @@ export struct SessionDetailPage {
     }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .backgroundColor(tab.id === this.selectedId && mode === this.mode ?
         $r('app.color.orca_soft_accent') : Color.Transparent)
-      .accessibilityText(tabTitle(tab) + (mode === 'terminal' ? '，终端' : '') +
-        '，' + tabState(tab) + (tab.id === this.selectedId && mode === this.mode ? '，当前标签' : ''))
+      .accessibilityText(tabTitle(tab) + (mode === 'terminal' ? ' · ' + localized($r('app.string.session_tab_terminal')) : '') +
+        ' · ' + tabState(tab) + (tab.id === this.selectedId && mode === this.mode ?
+          ' · ' + localized($r('app.string.session_current_tab')) : ''))
       .onClick(() => {
         this.cancelBrowserFocus();
         this.seekingPane = '';
@@ -789,7 +793,7 @@ export struct SessionDetailPage {
     List() {
       if (this.canCreateBrowser()) {
         ListItem() {
-          Button(this.browserBusy ? '正在新建网页标签…' : '新建网页标签', { type: ButtonType.Normal })
+          Button(this.browserBusy ? localized($r('app.string.session_new_web_tab_busy')) : localized($r('app.string.session_new_web_tab')), { type: ButtonType.Normal })
             .width('100%').height(44).enabled(!this.browserBusy && !this.tabActionBusy)
             .focusBox(actionFocus()).onClick(() => this.createBrowser())
         }
@@ -804,14 +808,14 @@ export struct SessionDetailPage {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 12 }) {
               SymbolGlyph($r('sys.symbol.plus')).fontSize(19).fontColor([$r('app.color.orca_accent')])
-              Text('新建 Agent 会话').fontSize(15).fontColor($r('app.color.orca_accent'))
+              Text($r('app.string.session_new_agent')).fontSize(15).fontColor($r('app.color.orca_accent'))
             }.width('100%')
           }.width('100%').height(48).padding({ left: 12, right: 12 }).backgroundColor(Color.Transparent)
-            .accessibilityText('新建 Agent 会话').focusBox(actionFocus())
+            .accessibilityText($r('app.string.session_new_agent')).focusBox(actionFocus())
             .onClick(() => this.closeTabsForLaunch())
         }
         ListItem() {
-          Button(this.terminalCreateId ? '核对新建终端' : '新建终端', { type: ButtonType.Normal })
+          Button(this.terminalCreateId ? localized($r('app.string.session_check_new_terminal')) : localized($r('app.string.session_new_terminal')), { type: ButtonType.Normal })
             .width('100%').height(44).enabled(!this.terminalBusy).onClick(() => this.createTerminal())
         }
       }
@@ -843,8 +847,8 @@ export struct SessionDetailPage {
           Text(tabTitle(this.tabActionTarget)).width('100%').fontSize(16).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.tabAction === 'rename') {
-            TextInput({ text: this.tabName, placeholder: '输入新名称' }).width('100%')
-              .accessibilityText('新名称')
+            TextInput({ text: this.tabName, placeholder: localized($r('app.string.session_tab_name_placeholder')) }).width('100%')
+              .accessibilityText(localized($r('app.string.session_tab_name_label')))
               .maxLength(this.tabActionTarget.type === 'terminal' ? TERMINAL_NAME_LIMIT : SESSION_NAME_LIMIT)
               .enabled(this.canSubmitTabAction() && !this.tabActionCheck)
               .onChange(value => {
@@ -852,31 +856,33 @@ export struct SessionDetailPage {
                 this.tabActionProblem = '';
               })
           } else {
-            Text(this.tabActionTarget.type === 'terminal' ? '关闭后，此终端及其中运行的程序将结束。' :
-              this.tabActionTarget.type === 'agent-session' ? '关闭后，此会话中运行的智能体可能停止。' :
-                '确认关闭这个标签。')
+            Text(this.tabActionTarget.type === 'terminal' ? localized($r('app.string.session_close_terminal_hint')) :
+              this.tabActionTarget.type === 'agent-session' ? localized($r('app.string.session_close_agent_hint')) :
+                localized($r('app.string.session_close_tab_hint')))
               .fontSize(14).fontColor($r('app.color.orca_muted')).width('100%')
           }
         }
         if (this.tabActionProblem) {
           Text(this.tabActionProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
         } else if (this.state !== ConnectionState.Connected) {
-          Text('电脑连接已断开。').fontSize(13).fontColor($r('app.color.orca_muted'))
+          Text($r('app.string.session_disconnected')).fontSize(13).fontColor($r('app.color.orca_muted'))
         } else if (this.tabActionEpoch !== this.connectionEpoch && !this.tabActionCheck) {
-          Text('连接已切换，请重新打开此操作。').fontSize(13).fontColor($r('app.color.orca_muted'))
+          Text($r('app.string.session_switch_reopen')).fontSize(13).fontColor($r('app.color.orca_muted'))
         }
-        Button(this.tabActionBusy ? '正在向电脑确认…' : this.tabActionCheck ? '核对结果' :
-          this.tabAction === 'close' ? '确认关闭标签' : '保存名称')
+        Button(this.tabActionBusy ? localized($r('app.string.session_confirming')) :
+          this.tabActionCheck ? localized($r('app.string.session_check_result')) :
+            this.tabAction === 'close' ? localized($r('app.string.session_confirm_close_tab')) :
+              localized($r('app.string.session_save_name')))
           .width('100%').constraintSize({ minHeight: 44 })
           .backgroundColor(this.tabAction === 'close' && !this.tabActionCheck ?
             $r('app.color.orca_danger') : $r('app.color.orca_primary'))
           .fontColor($r('app.color.orca_on_primary')).enabled(this.canSubmitTabAction())
           .focusBox(actionFocus(true)).onClick(() => this.submitTabAction())
         if (this.tabAction === 'rename' && this.tabActionTarget?.type === 'terminal' && !this.tabActionCheck) {
-          Button('恢复终端默认名称', { type: ButtonType.Normal }).width('100%').height(44)
+          Button(localized($r('app.string.session_restore_terminal_name')), { type: ButtonType.Normal }).width('100%').height(44)
             .enabled(this.canSubmitTabAction()).focusBox(actionFocus()).onClick(() => this.submitTabAction(true))
         }
-        Button('取消', { type: ButtonType.Normal }).width('100%').height(44)
+        Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal }).width('100%').height(44)
           .enabled(!this.tabActionBusy).focusBox(actionFocus()).onClick(() => this.detailSheetOpen = false)
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top)
@@ -884,12 +890,12 @@ export struct SessionDetailPage {
 
   private historyReason(): string {
     if (!historyWorkspacePath(this.worktree)) {
-      return '当前工作区暂不支持';
+      return localized($r('app.string.session_workspace_unsupported'));
     }
     if (!this.capabilities) {
-      return this.capabilitiesFailed ? '请刷新会话确认电脑能力' : '正在确认电脑能力';
+      return this.capabilitiesFailed ? localized($r('app.string.session_refresh_caps')) : localized($r('app.string.session_caps_checking'));
     }
-    return this.capabilities.includes(AGENT_HISTORY) ? '' : '需更新桌面 Orca';
+    return this.capabilities.includes(AGENT_HISTORY) ? '' : localized($r('app.string.session_need_update_desktop'));
   }
 
   private historyOpened(snapshot: SessionTabs, sessionId: string): boolean {
@@ -929,7 +935,7 @@ export struct SessionDetailPage {
   terminalLayoutSheet() {
     Scroll() {
       Column({ space: 8 }) {
-        Button('单终端', { type: ButtonType.Normal }).width('100%').height(44)
+        Button(localized($r('app.string.session_single_terminal')), { type: ButtonType.Normal }).width('100%').height(44)
           .backgroundColor(this.secondaryTerminal ? $r('app.color.orca_raised') : $r('app.color.orca_list_selected'))
           .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
           .onClick(() => {
@@ -941,7 +947,7 @@ export struct SessionDetailPage {
             .backgroundColor(tab.terminal === this.secondaryTerminal ?
               $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
             .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
-            .accessibilityText('同时显示 ' + tabTitle(tab))
+            .accessibilityText(localizedArgs($r('app.string.session_show_tab'), tabTitle(tab)))
             .onClick(() => {
               this.secondaryTerminal = tab.terminal ?? '';
               this.detailSheetOpen = false;
@@ -972,7 +978,7 @@ export struct SessionDetailPage {
   @Builder
   terminalLayout(primary: string) {
     Flex({ direction: this.wideTerminalArea ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
-      this.terminalColumn(primary, this.selected ? tabTitle(this.selected) : '终端',
+      this.terminalColumn(primary, this.selected ? tabTitle(this.selected) : localized($r('app.string.session_tab_terminal')),
         this.secondaryTerminal.length > 0)
       ForEach(this.secondaryWindow(primary), (tab: SessionTab) => {
         Divider().vertical(this.wideTerminalArea).color($r('app.color.orca_outline'))
@@ -986,7 +992,7 @@ export struct SessionDetailPage {
 
   private addTabAction(actions: MenuElement[], action: TabAction, label: string, tab: SessionTab): void {
     const reason = this.tabsReady && publishedTab(this.tabs, tab) ? this.tabActionReason(action, tab, this.tabs) :
-      '等待电脑同步标签';
+      localized($r('app.string.session_wait_tabs'));
     const epoch = this.connectionEpoch;
     const scope = this.tabScope();
     actions.push({
@@ -1018,35 +1024,35 @@ export struct SessionDetailPage {
       return actions;
     }
     if (!this.tabs.length && !this.tabsReady && this.canCreateBrowser()) {
-      actions.push({ value: '新建网页标签', enabled: !this.browserBusy && !this.tabActionBusy,
+      actions.push({ value: localized($r('app.string.session_new_web_tab')), enabled: !this.browserBusy && !this.tabActionBusy,
         action: () => this.createBrowser() });
     }
     if (this.mode === 'chat' && this.selected?.sessionId) {
-      actions.push({ value: '快捷命令', action: () => this.commandMenuRequest++ });
+      actions.push({ value: localized($r('app.string.session_command_palette')), action: () => this.commandMenuRequest++ });
     }
     if (this.selected?.sessionId && this.selected.terminal) {
       const mode = this.mode === 'chat' ? 'terminal' : 'chat';
-      actions.push({ value: mode === 'terminal' ? '查看会话终端' : '返回 Agent 聊天',
+      actions.push({ value: mode === 'terminal' ? localized($r('app.string.session_view_terminal')) : localized($r('app.string.session_back_chat')),
         action: () => this.select(this.selected, mode) });
     }
     const tab = this.selected;
     if (tab) {
-      this.addTabAction(actions, 'rename', '重命名', tab);
+      this.addTabAction(actions, 'rename', localized($r('app.string.session_rename')), tab);
       if (this.mode === 'terminal' && tab.terminal && otherTerminalTabs(this.tabs, tab.terminal).length) {
-        actions.push({ value: '终端布局', action: () => {
+        actions.push({ value: localized($r('app.string.session_terminal_layout')), action: () => {
           this.detailSheet = 'terminals';
           this.detailSheetOpen = true;
         } });
       }
     }
     const historyReason = this.historyReason();
-    actions.push({ value: historyReason ? '智能体历史 · ' + historyReason : '智能体历史',
+    actions.push({ value: historyReason ? localizedArgs($r('app.string.session_agent_history_reason'), historyReason) : localized($r('app.string.session_agent_history')),
       enabled: !historyReason, action: () => this.openHistory() });
-    actions.push({ value: '文件', action: () => this.openTools('files') },
-      { value: 'Git 改动', action: () => this.openTools('git') },
-      { value: 'PR 检查', action: () => this.openTools('pr') });
+    actions.push({ value: localized($r('app.string.session_tab_file')), action: () => this.openTools('files') },
+      { value: localized($r('app.string.session_git_changes')), action: () => this.openTools('git') },
+      { value: localized($r('app.string.session_pr_checks')), action: () => this.openTools('pr') });
     if (tab) {
-      this.addTabAction(actions, 'close', '关闭标签', tab);
+      this.addTabAction(actions, 'close', localized($r('app.string.session_close_tab')), tab);
     }
     return actions;
   }
@@ -1067,7 +1073,7 @@ export struct SessionDetailPage {
           actions: this.sessionActions(), onBack: this.onBack, onRefresh: () => this.refresh()
         })
         .bindSheet($$this.launchOpen, this.launchSheet(), {
-          title: { title: '新建 Agent 会话' }, height: SheetSize.MEDIUM, showClose: true,
+          title: { title: localized($r('app.string.session_new_agent')) }, height: SheetSize.MEDIUM, showClose: true,
           backgroundColor: $r('app.color.orca_panel'),
           onWillDismiss: (action: DismissSheetAction) => {
             if (!this.launchDraft.busy) {
@@ -1077,16 +1083,16 @@ export struct SessionDetailPage {
         })
       }.width('100%')
       .bindSheet($$this.tabsOpen, this.tabSheet(), {
-        title: { title: '会话标签' }, height: SheetSize.MEDIUM, showClose: true,
+        title: { title: localized($r('app.string.session_tabs')) }, height: SheetSize.MEDIUM, showClose: true,
         backgroundColor: $r('app.color.orca_background'), onDisappear: () => this.tabsClosed()
       })
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
-          connectionLabel(this.state, this.transport) : '连接已断开',
-          action: '重连', onAction: () => this.refresh() })
+          connectionLabel(this.state, this.transport) : localized($r('app.string.session_disconnected_short')),
+          action: localized($r('app.string.action_reconnect')), onAction: () => this.refresh() })
       } else if (this.slow || this.problem) {
-        Notice({ title: this.slow ? '电脑响应较慢' : '会话同步遇到问题', detail: this.problem,
-          action: '重试', onAction: () => this.refresh() })
+        Notice({ title: this.slow ? localized($r('app.string.read_slow')) : localized($r('app.string.session_sync_problem')), detail: this.problem,
+          action: localized($r('app.string.action_retry')), onAction: () => this.refresh() })
       }
       if (this.terminalProblem) {
         Notice({ title: this.terminalProblem })
@@ -1099,7 +1105,7 @@ export struct SessionDetailPage {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               Text(this.selected ? tabTitle(this.selected) +
-                (this.mode === 'terminal' && this.selected.sessionId ? ' · 终端' : '') : '会话标签')
+                (this.mode === 'terminal' && this.selected.sessionId ? ' · ' + localized($r('app.string.session_tab_terminal')) : '') : localized($r('app.string.session_tabs')))
                 .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
               Text(this.tabs.length.toString()).fontSize(12).fontColor($r('app.color.orca_muted'))
@@ -1107,7 +1113,7 @@ export struct SessionDetailPage {
                 .border({ width: 1, color: $r('app.color.orca_outline') })
             }.width('100%')
           }.layoutWeight(1).height(44).padding({ left: 10, right: 10 }).borderRadius(5)
-            .backgroundColor($r('app.color.orca_raised')).accessibilityText('切换会话标签')
+            .backgroundColor($r('app.color.orca_raised')).accessibilityText(localized($r('app.string.session_switch_tabs')))
             .onClick(() => this.tabsOpen = true).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         }.width('100%').padding({ left: 8, right: 8, top: 2, bottom: 2 })
         .backgroundColor($r('app.color.orca_panel'))
@@ -1146,26 +1152,26 @@ export struct SessionDetailPage {
           }, (view: SessionView) => view.key)
         }.width('100%').layoutWeight(1)
       } else if (this.loading && !this.slow) {
-        Notice({ title: '正在读取会话标签…' })
+        Notice({ title: localized($r('app.string.session_read_tabs')) })
       } else if (this.missingTarget) {
-        Notice({ title: '目标会话暂不可用', detail: '会话可能已在电脑上关闭。', action: '刷新',
+        Notice({ title: localized($r('app.string.session_target_unavailable')), detail: localized($r('app.string.session_target_closed')), action: localized($r('app.string.action_refresh')),
           onAction: () => this.refresh() })
       } else if (this.selected) {
-        Notice({ title: this.selected.type === 'terminal' ? '等待终端就绪' : '此标签暂不支持打开' })
+        Notice({ title: this.selected.type === 'terminal' ? localized($r('app.string.session_wait_terminal_ready')) : localized($r('app.string.session_tab_unsupported')) })
       } else if (this.state === ConnectionState.Connected && !this.tabsReady && !this.problem && !this.slow) {
-        Notice({ title: '等待电脑发布会话标签', action: '刷新', onAction: () => this.refresh() })
+        Notice({ title: localized($r('app.string.session_wait_tabs_publish')), action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
       } else if (this.state === ConnectionState.Connected && !this.problem && !this.slow) {
         Column({ space: 12 }) {
-          Text('这个工作区还没有会话').fontSize(15).fontColor($r('app.color.orca_muted'))
+          Text($r('app.string.session_empty')).fontSize(15).fontColor($r('app.color.orca_muted'))
           if (this.canLaunch()) {
-            Button('新建 Agent 会话').height(48).padding({ left: 20, right: 20 })
+            Button(localized($r('app.string.session_new_agent'))).height(48).padding({ left: 20, right: 20 })
               .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
               .focusBox(actionFocus(true)).onClick(() => this.launchOpen = true)
-            Button(this.terminalCreateId ? '核对新建终端' : '新建终端', { type: ButtonType.Normal })
+            Button(this.terminalCreateId ? localized($r('app.string.session_check_new_terminal')) : localized($r('app.string.session_new_terminal')), { type: ButtonType.Normal })
               .enabled(!this.terminalBusy).onClick(() => this.createTerminal())
           }
           if (this.canCreateBrowser()) {
-            Button(this.browserBusy ? '正在新建网页标签…' : '新建网页标签', { type: ButtonType.Normal })
+            Button(this.browserBusy ? localized($r('app.string.session_new_web_tab_busy')) : localized($r('app.string.session_new_web_tab')), { type: ButtonType.Normal })
               .enabled(!this.browserBusy && !this.tabActionBusy).focusBox(actionFocus()).onClick(() => this.createBrowser())
           }
         }.width('100%').layoutWeight(1).padding(16).justifyContent(FlexAlign.Center)
@@ -1173,9 +1179,12 @@ export struct SessionDetailPage {
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
     .backgroundColor($r('app.color.orca_chat_canvas'))
     .bindSheet($$this.detailSheetOpen, this.detailSheetContent(), {
-      title: { title: this.detailSheet === 'history' ? '智能体历史' : this.detailSheet === 'tab' ?
-        this.tabAction === 'close' ? '关闭标签' : '重命名' :
-        this.detailSheet === 'terminals' ? '终端布局' : '工作区' },
+      title: { title: this.detailSheet === 'history' ? localized($r('app.string.session_agent_history')) :
+        this.detailSheet === 'tab' ?
+          this.tabAction === 'close' ? localized($r('app.string.session_close_tab')) :
+            localized($r('app.string.session_rename')) :
+          this.detailSheet === 'terminals' ? localized($r('app.string.session_terminal_layout')) :
+            localized($r('app.string.session_workspace')) },
       height: this.detailSheet === 'tab' ? SheetSize.MEDIUM : SheetSize.LARGE,
       showClose: true, backgroundColor: $r('app.color.orca_background'),
       onWillDismiss: (action: DismissSheetAction) => {

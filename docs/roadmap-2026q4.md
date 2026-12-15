@@ -154,7 +154,8 @@
 - 新增 `ui/models/Localized.ets`：给只能接收 `string` 的组件（`IconListRow`、`PageTitle`、菜单项、toast）解析资源。
 - 已迁移：底部/侧边导航、首页标题与空态、电脑菜单、设置页全部条目与开关状态、实况窗状态、Agent 动态标题与常见错误提示、`Chrome` 的返回/重试/慢响应提示。
 - 验证：`npm --prefix tests test` 185 项通过（新增 2 项）；`devecocli build` 成功；已安装启动 Smoke PASS。设备当前锁屏，英文界面与实际换语言未做视觉确认。
-- 未迁移：会话主流程、工作区、Bot、终端等页面，以及 `Presentation`/`Theme` 等模型层派生文案（仍为中文）；演示模式未开始。
+- 第二批（2026-12-15）：会话外壳已迁移——`SessionDetailPage`（标签类型/状态、关闭与重命名提示、浏览器与终端错误、空态）、`AgentFeedSection`（状态与分组、未读、空态）、`ChatComposer`（上传状态、发送方式、按钮语义）。新增约 120 条 key，仍保持中英对齐。
+- 未迁移：`ChatPane`（消息流/审批卡，最大块）、工作区、Bot、终端渲染、自动任务页，以及 `Presentation`/`Theme` 等模型层派生文案（仍为中文）；演示模式未开始。
 - 语言行为：应用跟随系统语言，中文环境使用 `base`（中文）资源；要看英文需把系统/应用语言切到 English，或在后续批次加应用内语言选择。
 
 ### 第 5 批：分发与质量门禁
