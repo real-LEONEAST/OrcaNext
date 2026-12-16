@@ -52,6 +52,7 @@ export struct AutomationsPage {
   @State private automations: Automation[] = [];
   @State private selected?: Automation = undefined;
   @State private autoTab: string = 'automations';
+  @State private searchQuery: string = '';
   @State private runRows: AutomationRun[] = [];
   @State private runDetail?: AutomationRun = undefined;
   @State private runOpen: boolean = false;
@@ -156,6 +157,12 @@ export struct AutomationsPage {
         this.loading = false;
       }
     }
+  }
+
+  private visibleAutomations(): Automation[] {
+    const query = this.searchQuery.trim().toLowerCase();
+    return query ? this.automations.filter(row =>
+      row.name.toLowerCase().includes(query) || row.prompt.toLowerCase().includes(query)) : this.automations;
   }
 
   private agentText(row: Automation): string {
@@ -371,20 +378,67 @@ export struct AutomationsPage {
 
   @Builder
   form() {
-    Column({ space: 10 }) {
-      Button(this.pendingCreate ? localized($r('app.string.auto_retry_original')) : localized($r('app.string.auto_save'))).width('100%')
-        .enabled(this.online && !this.busy && !!this.formName.trim() && !!this.formPrompt.trim())
-        .onClick(() => this.save()).focusBox(actionFocus(true))
+    Column() {
+      Row({ space: 10 }) {
+        Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).height(40)
+          .onClick(() => this.formOpen = false)
+        Column({ space: 2 }) {
+          Text(this.editing ? localized($r('app.string.auto_edit_title')) : localized($r('app.string.auto_new')))
+            .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          Text(this.formName || localized($r('app.string.auto_new'))).fontSize(12).fontColor($r('app.color.orca_muted'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+        Button(this.pendingCreate ? localized($r('app.string.auto_retry_original')) :
+          localized($r('app.string.auto_save_short')), { type: ButtonType.Normal })
+          .backgroundColor(Color.Transparent)
+          .fontColor(this.online && !this.busy && !!this.formName.trim() && !!this.formPrompt.trim() ?
+            $r('app.color.orca_accent') : $r('app.color.orca_muted')).height(40)
+          .enabled(this.online && !this.busy && !!this.formName.trim() && !!this.formPrompt.trim())
+          .onClick(() => this.save())
+      }.width('100%').padding({ left: 4, right: 4, bottom: 8 })
       if (this.formProblem) {
         Notice({ title: this.formProblem })
       }
-      if (!this.pendingCreate) {
-        Scroll() {
-          Column({ space: 9 }) {
-            TextInput({ text: this.formName, placeholder: localized($r('app.string.auto_name_placeholder')) }).maxLength(160)
-              .onChange(text => this.formName = text)
-            TextArea({ text: this.formPrompt, placeholder: localized($r('app.string.auto_prompt_placeholder')) }).maxLength(12000).height(88)
-              .onChange(text => this.formPrompt = text)
+      Scroll() {
+        Column({ space: 8 }) {
+          Text($r('app.string.auto_name_label')).fontSize(13).fontColor($r('app.color.orca_muted'))
+            .width('100%').padding({ left: 4 })
+          TextInput({ text: this.formName, placeholder: localized($r('app.string.auto_name_placeholder')) })
+            .maxLength(160).onChange(text => this.formName = text)
+          Text($r('app.string.auto_what_it_does')).fontSize(13).fontColor($r('app.color.orca_muted'))
+            .width('100%').padding({ left: 4, top: 6 })
+          TextArea({ text: this.formPrompt, placeholder: localized($r('app.string.auto_prompt_placeholder')) })
+            .maxLength(12000).height(132).onChange(text => this.formPrompt = text)
+          Text($r('app.string.auto_run_timing')).fontSize(13).fontColor($r('app.color.orca_muted'))
+            .width('100%').padding({ left: 4, top: 6 })
+          Column() {
+            Row({ space: 8 }) {
+              Text($r('app.string.auto_cadence')).fontSize(15).fontColor($r('app.color.orca_ink'))
+              Blank()
+              Select(scheduleOptions()).selected(this.formDay + 1)
+                .value(this.formDay === -1 ? localized($r('app.string.auto_daily')) : localized($r('app.string.auto_weekly_only')))
+                .onSelect(index => this.formDay = index - 1)
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
+            Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+            Row({ space: 8 }) {
+              Text($r('app.string.auto_day')).fontSize(15).fontColor($r('app.color.orca_ink'))
+              Blank()
+              Select(weekDays().map((day): SelectOption => ({ value: day })))
+                .selected(this.formDay < 0 ? 0 : this.formDay)
+                .value(this.formDay < 0 ? localized($r('app.string.auto_daily')) : weekDays()[this.formDay])
+                .onSelect(index => this.formDay = index)
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
+            Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+            Row({ space: 8 }) {
+              Text($r('app.string.auto_time')).fontSize(15).fontColor($r('app.color.orca_ink'))
+              Blank()
+              TextInput({ text: this.formClock, placeholder: '09:00' }).width(100).maxLength(5)
+                .onChange(text => this.formClock = text)
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
+          }.width('100%').borderRadius(14).backgroundColor($r('app.color.orca_panel')).clip(true)
+          Text($r('app.string.auto_run_settings')).fontSize(13).fontColor($r('app.color.orca_muted'))
+            .width('100%').padding({ left: 4, top: 6 })
+          Column({ space: 8 }) {
             if (!this.editing) {
               this.targetFields()
             } else {
@@ -393,25 +447,21 @@ export struct AutomationsPage {
                 Toggle({ type: ToggleType.Switch, isOn: this.formChangeTime })
                   .onChange(on => this.formChangeTime = on)
               }.width('100%')
+              Row() {
+                Text($r('app.string.auto_enable_label')).layoutWeight(1).fontColor($r('app.color.orca_ink'))
+                Toggle({ type: ToggleType.Switch, isOn: this.formEnabled })
+                  .onChange(on => this.formEnabled = on)
+              }.width('100%')
             }
-            if (this.formChangeTime) {
-              Select(scheduleOptions())
-                .selected(this.formDay + 1).value(this.formDay === -1 ?
-                  localized($r('app.string.auto_daily')) :
-                  localizedArgs($r('app.string.auto_weekly'), weekDays()[this.formDay]))
-                .width('100%').onSelect(index => this.formDay = index - 1)
-              TextInput({ text: this.formClock, placeholder: localized($r('app.string.auto_time_placeholder')) }).maxLength(5)
-                .onChange(text => this.formClock = text)
-            }
+          }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.orca_panel'))
+          if (!this.editing) {
             Row() {
               Text($r('app.string.auto_enable_schedule')).layoutWeight(1).fontColor($r('app.color.orca_ink'))
               Toggle({ type: ToggleType.Switch, isOn: this.formEnabled }).onChange(on => this.formEnabled = on)
-            }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
-      } else {
-        Text(this.pendingCreate.name).layoutWeight(1).fontColor($r('app.color.orca_ink'))
-      }
+            }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.orca_panel'))
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').padding(16)
   }
 
@@ -460,8 +510,9 @@ export struct AutomationsPage {
             available: this.online && !this.busy, action: () => this.prepareForm() })
         }
       }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
-        .bindSheet($$this.formOpen, this.form(), { title: { title: this.editing ? localized($r('app.string.auto_edit_title')) : localized($r('app.string.auto_new')) },
-          height: '75%', onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
+        .bindSheet($$this.formOpen, this.form(), { showClose: false, height: '88%',
+          backgroundColor: $r('app.color.orca_grouped'),
+          onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
       if (!this.selected) {
         Row({ space: 6 }) {
           Button(localized($r('app.string.auto_title')), { type: ButtonType.Normal }).layoutWeight(1).height(38)
@@ -529,7 +580,7 @@ export struct AutomationsPage {
               Text(localizedArgs($r('app.string.auto_scheduled'), this.automations.length)).fontSize(13)
                 .fontColor($r('app.color.orca_muted')).width('100%').padding({ left: 4 })
             }
-            ForEach(this.automations, (row: Automation) => {
+            ForEach(this.visibleAutomations(), (row: Automation) => {
               Row({ space: 10 }) {
                 SymbolGlyph($r('app.media.ui_zap')).fontSize(20).fontColor([$r('app.color.orca_muted')])
                 Column({ space: 2 }) {
@@ -547,6 +598,15 @@ export struct AutomationsPage {
             if (!this.automations.length) {
               Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })
             }
+            Row({ space: 10 }) {
+              TextInput({ text: this.searchQuery, placeholder: localized($r('app.string.auto_search_placeholder')) })
+                .layoutWeight(1).height(46).borderRadius(23).onChange(text => this.searchQuery = text)
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.plus')).fontSize(26).fontColor([$r('app.color.orca_on_primary')])
+              }.width(52).height(52).backgroundColor($r('app.color.orca_primary'))
+                .accessibilityText(localized($r('app.string.auto_new')))
+                .enabled(this.online && !this.busy).onClick(() => this.prepareForm())
+            }.width('100%').padding({ top: 8 })
           }
         }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
