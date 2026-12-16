@@ -8,6 +8,7 @@ export interface Automation {
   agentId: string;
   workspaceId?: string | null;
   workspaceMode: string;
+  projectId?: string;
   reuseSession?: boolean;
   timezone: string;
   rrule: string;
@@ -24,6 +25,14 @@ interface AutomationListInput { selector: OwnerSelector }
 interface AutomationListOwner { automationId: string; selector: OwnerSelector }
 interface AutomationListReply { automations: Automation[]; items?: AutomationListOwner[] }
 interface AutomationReply { automation: Automation }
+
+export interface AutomationProject {
+  id: string;
+  displayName: string;
+  kind?: string;
+}
+
+interface ProjectReply { projects?: AutomationProject[] }
 
 export interface AutomationSchedule { rrule: string; dtstart: number; timezone: string }
 export interface AutomationChanges {
@@ -43,6 +52,7 @@ export interface AutomationCreate {
   workspace?: string;
   repo?: string;
   workspaceMode?: string;
+  projectId?: string;
   bot?: AutomationBotTarget;
   enabled: boolean;
   rrule: string;
@@ -104,6 +114,12 @@ export class AutomationRpc {
   private readonly session: HostSession;
   constructor(session: HostSession) {
     this.session = session;
+  }
+
+  async projects(): Promise<AutomationProject[]> {
+    const params: Record<string, Object> = {};
+    const reply = await this.session.call('project.list', params, 20000, false) as ProjectReply;
+    return Array.isArray(reply.projects) ? reply.projects.filter(row => !!row?.id && !!row?.displayName) : [];
   }
 
   async list(): Promise<Automation[]> {

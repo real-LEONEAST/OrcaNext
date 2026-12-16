@@ -1,7 +1,7 @@
 import { i18n } from '@kit.LocalizationKit';
 import { util } from '@kit.ArkTS';
 import { OrcaClientService } from '../app/OrcaClientService';
-import { Automation, AutomationChanges, AutomationCreate, AutomationRpc, AutomationRun,
+import { Automation, AutomationChanges, AutomationCreate, AutomationProject, AutomationRpc, AutomationRun,
   nextAutomationSchedule } from '../rpc/AutomationRpc';
 import { DesktopBot, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
@@ -50,6 +50,7 @@ export struct AutomationsPage {
   @State private busy: boolean = false;
   @State private problem: string = '';
   @State private automations: Automation[] = [];
+  @State private projects: AutomationProject[] = [];
   @State private selected?: Automation = undefined;
   @State private autoTab: string = 'automations';
   @State private searchQuery: string = '';
@@ -70,6 +71,7 @@ export struct AutomationsPage {
   @State private botIndex: number = 0;
   @State private workspaceIndex: number = 0;
   @State private agentIndex: number = 0;
+  @State private projectIndex: number = 0;
   @State private workspaces: Worktree[] = [];
   @State private bots: DesktopBot[] = [];
   @State private editing?: Automation = undefined;
@@ -144,9 +146,10 @@ export struct AutomationsPage {
             !this.runRows.some(current => current.id === row.id))] : result.runs;
         }
       } else {
-        const rows = await this.rpc().list();
+        const results = await Promise.all([this.rpc().list(), this.rpc().projects().catch(() => [])]);
         if (this.visible && revision === this.revision) {
-          this.automations = rows;
+          this.automations = results[0];
+          this.projects = results[1];
         }
       }
     } catch (error) {
@@ -164,6 +167,11 @@ export struct AutomationsPage {
     const query = this.searchQuery.trim().toLowerCase();
     return query ? this.automations.filter(row =>
       row.name.toLowerCase().includes(query) || row.prompt.toLowerCase().includes(query)) : this.automations;
+  }
+
+  private projectText(row: Automation): string {
+    const project = this.projects.find(item => item.id === row.projectId);
+    return project ? project.displayName : localized($r('app.string.auto_unavailable'));
   }
 
   private agentText(row: Automation): string {
@@ -232,6 +240,7 @@ export struct AutomationsPage {
     this.botIndex = 0;
     this.workspaceIndex = 0;
     this.agentIndex = 0;
+    this.projectIndex = Math.max(0, this.projects.findIndex(item => item.id === row?.projectId));
     this.formProblem = '';
     this.formOpen = true;
     if (!row) {
@@ -289,6 +298,7 @@ export struct AutomationsPage {
           workspace: this.formBot || this.formRunMode === 'new_per_run' ? undefined : 'id:' + target.id,
           repo: this.formBot ? undefined : 'id:' + this.workspaces[this.workspaceIndex].repoId,
           workspaceMode: this.formBot ? undefined : this.formRunMode === 'new_per_run' ? 'new_per_run' : 'existing',
+          projectId: this.projects[this.projectIndex]?.id,
           bot: this.formBot ? { botId: target.id, runsIn: 'new', resultsTo: 'none' } : undefined
         };
         this.pendingCreate = request;
@@ -374,6 +384,13 @@ export struct AutomationsPage {
       Select([{ value: localized($r('app.string.auto_workspace')) }, { value: 'Bot' }]).selected(this.formBot ? 1 : 0)
         .value(this.formBot ? 'Bot' : localized($r('app.string.auto_workspace')))
         .onSelect(index => this.formBot = index === 1)
+    }.width('100%').constraintSize({ minHeight: 48 })
+    Row({ space: 8 }) {
+      Text($r('app.string.auto_project')).fontSize(15).fontColor($r('app.color.orca_ink'))
+      Blank()
+      Select(this.projects.map((item): SelectOption => ({ value: item.displayName }))).selected(this.projectIndex)
+        .value(this.projects[this.projectIndex]?.displayName ?? localized($r('app.string.auto_unavailable')))
+        .onSelect(index => this.projectIndex = index)
     }.width('100%').constraintSize({ minHeight: 48 })
     if (this.formBot) {
       Select(this.bots.map((bot): SelectOption => ({ value: bot.name }))).selected(this.botIndex)
@@ -572,7 +589,7 @@ export struct AutomationsPage {
               Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
               this.infoRow(localized($r('app.string.auto_agent')), this.agentText(this.selected))
               Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
-              this.infoRow(localized($r('app.string.auto_project')), localized($r('app.string.auto_unavailable')))
+              this.infoRow(localized($r('app.string.auto_project')), this.projectText(this.selected))
               Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
               this.infoRow(localized($r('app.string.auto_workspace_label')), this.workspaceText(this.selected))
               Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
