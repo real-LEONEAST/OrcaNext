@@ -562,6 +562,7 @@
     { "name": "auto_enabled", "value": "Enabled" },
     { "name": "auto_paused", "value": "Paused" },
     { "name": "auto_next_run", "value": "Next run %s" },
+    { "name": "auto_execute", "value": "Runs" },
     { "name": "auto_runs", "value": "Run history" },
     { "name": "auto_run", "value": "Run" },
     { "name": "auto_earlier", "value": "Earlier runs" },

@@ -55,6 +55,8 @@ export struct AutomationsPage {
   @State private autoTab: string = 'automations';
   @State private searchQuery: string = '';
   @State private runRows: AutomationRun[] = [];
+  @State private allRuns: AutomationRun[] = [];
+  @State private runsLoading: boolean = false;
   @State private runDetail?: AutomationRun = undefined;
   @State private runOpen: boolean = false;
   @State private canPage: boolean = false;
@@ -195,6 +197,29 @@ export struct AutomationsPage {
       Text(value).fontSize(14).fontColor($r('app.color.orca_muted')).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 12, right: 12 })
+  }
+
+  private async loadAllRuns(): Promise<void> {
+    if (this.runsLoading) {
+      return;
+    }
+    this.runsLoading = true;
+    const all: AutomationRun[] = [];
+    for (const row of this.automations) {
+      try {
+        const page = await this.rpc().runs(row.id);
+        all.push(...page.runs);
+      } catch {
+        // Skip a host that cannot list one automation's runs.
+      }
+    }
+    this.allRuns = all.sort((left, right) => right.createdAt - left.createdAt);
+    this.runsLoading = false;
+  }
+
+  private automationName(id: string): string {
+    const row = this.automations.find(item => item.id === id);
+    return row ? row.name : id;
   }
 
   private toggleRow(row: Automation): void {
@@ -561,11 +586,11 @@ export struct AutomationsPage {
               $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
             .fontColor(this.autoTab === 'automations' ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
             .onClick(() => this.autoTab = 'automations')
-          Button(localized($r('app.string.auto_runs')), { type: ButtonType.Normal }).layoutWeight(1).height(38)
+          Button(localized($r('app.string.auto_execute')), { type: ButtonType.Normal }).layoutWeight(1).height(38)
             .fontSize(14).backgroundColor(this.autoTab === 'runs' ?
               $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
             .fontColor(this.autoTab === 'runs' ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
-            .onClick(() => this.autoTab = 'runs')
+            .onClick(() => { this.autoTab = 'runs'; this.loadAllRuns(); })
         }.width('100%').padding({ left: 10, right: 10, bottom: 6 })
       }      if (!this.online || this.problem) {
         Notice({ title: this.online ? this.problem : localized($r('app.string.auto_wait_connection')) })
@@ -619,7 +644,27 @@ export struct AutomationsPage {
               Notice({ title: this.loading ? localized($r('app.string.auto_loading_runs')) : localized($r('app.string.auto_no_runs')) })
             }
           } else if (this.autoTab === 'runs') {
-            Notice({ title: localized($r('app.string.auto_choose_for_runs')) })
+            if (this.runsLoading) {
+              Notice({ title: localized($r('app.string.auto_loading_runs')) })
+            } else if (!this.allRuns.length) {
+              Notice({ title: localized($r('app.string.auto_no_runs_yet')) })
+            } else {
+              ForEach(this.allRuns, (run: AutomationRun) => {
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 10 }) {
+                    Column({ space: 3 }) {
+                      Text(this.automationName(run.automationId)).fontSize(15).fontColor($r('app.color.orca_ink'))
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      Text(new Date(run.createdAt).toLocaleString()).fontSize(12)
+                        .fontColor($r('app.color.orca_muted'))
+                    }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                    Text(this.runStatus(run.status)).fontSize(12).fontColor($r('app.color.orca_muted'))
+                  }.width('100%')
+                }.width('100%').constraintSize({ minHeight: 54 }).padding(12)
+                .backgroundColor($r('app.color.orca_panel')).borderRadius(11)
+                .onClick(() => this.openRun(run)).focusBox(actionFocus())
+              }, (run: AutomationRun) => run.id)
+            }
           } else {
             if (this.automations.length) {
               Text(localizedArgs($r('app.string.auto_scheduled'), this.automations.length)).fontSize(13)

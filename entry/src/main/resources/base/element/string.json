@@ -562,6 +562,7 @@
     { "name": "auto_enabled", "value": "已启用" },
     { "name": "auto_paused", "value": "已暂停" },
     { "name": "auto_next_run", "value": "下次运行  %s" },
+    { "name": "auto_execute", "value": "执行" },
     { "name": "auto_runs", "value": "运行记录" },
     { "name": "auto_run", "value": "运行" },
     { "name": "auto_earlier", "value": "更早记录" },
