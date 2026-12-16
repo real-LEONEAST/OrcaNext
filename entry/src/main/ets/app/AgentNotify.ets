@@ -5,10 +5,12 @@ import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AgentNotice } from '../rpc/AgentActivity';
 import { AgentNotifyTarget, agentNotifyId, encodeAgentNotifyTarget } from './AgentNotifyHint';
+import { t } from '../ui/models/Localizer';
 
 const STORE_NAME = 'orcanext-agent-notify';
 const ENABLED_KEY = 'systemNotifications';
 const PERMISSION_ASKED_KEY = 'permissionAsked';
+const STATUS_NOTIFICATION_ID = 7001;
 const DOMAIN = 0x0000;
 const TAG = 'OrcaNext';
 
@@ -88,6 +90,38 @@ export class AgentNotify {
     }
   }
 
+  async syncStatus(running: number, pending: number, target?: AgentNotifyTarget): Promise<void> {
+    if (!this.enabledValue || running + pending === 0) {
+      await notificationManager.cancel(STATUS_NOTIFICATION_ID).catch(() => {});
+      return;
+    }
+    const title = pending > 0 ? t('push_status_pending', 'Agent 需要你处理') :
+      t('push_status_running', 'Agent 正在运行');
+    const text = pending > 0 ?
+      pending + ' ' + t('push_status_pending_label', '待处理') + ' · ' +
+        running + ' ' + t('push_status_running_label', '运行中') :
+      running + ' ' + t('push_status_running_label', '运行中');
+    try {
+      const agent = await this.agentFor(STATUS_NOTIFICATION_ID,
+        target ? encodeAgentNotifyTarget(target) : '');
+      const request: notificationManager.NotificationRequest = {
+        id: STATUS_NOTIFICATION_ID,
+        content: {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+          normal: { title, text, additionalText: t('push_status_open', '打开 OrcaNext 查看进度') }
+        },
+        notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+        wantAgent: agent,
+        isOngoing: true,
+        tapDismissed: false
+      };
+      await notificationManager.publish(request);
+    } catch (error) {
+      const err = error as BusinessError;
+      hilog.debug(DOMAIN, TAG, 'Unable to show status notification (%{public}d)', err.code);
+    }
+  }
+
   async post(notice: AgentNotice): Promise<void> {
     if (!this.enabledValue) {
       return;
@@ -151,6 +185,7 @@ export class AgentNotify {
   }
 
   async clear(): Promise<void> {
+    await notificationManager.cancel(STATUS_NOTIFICATION_ID).catch(() => {});
     await notificationManager.cancelAll().catch(() => {});
     this.badgePending = this.badgePending.then(async () => {
       try {

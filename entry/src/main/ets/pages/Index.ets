@@ -450,6 +450,7 @@ struct Index {
     const needsYou = rows.filter(row => row.unread && agentNeedsYou(row.status));
     const running = rows.filter(row => agentRunning(row.status));
     this.notifier()?.setBadge(needsYou.length);
+    this.notifier()?.syncStatus(running.length, needsYou.length, needsYou[0] ?? running[0]).catch(() => {});
     this.liveView()?.sync({
       running: running.length,
       pending: needsYou.length,
