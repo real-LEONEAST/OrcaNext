@@ -12,7 +12,7 @@ const CAPABILITY = 'SystemCapability.LiveView.LiveViewService';
 const LIVE_VIEW_ID = 7311;
 // The event must match the scenario approved for the app in AppGallery Connect.
 // TIMER fits an agent task that runs for a while and reports elapsed progress.
-const SCENE_EVENT = 'TIMER';
+const SCENE_EVENT = 'PROGRESS';
 
 const NO_RIGHTS = 1003500005;
 const DISABLED = 1003500004;
@@ -230,18 +230,21 @@ export class AgentLiveView {
     const title = pending > 0 ? t('pres_live_title_pending', 'Agent 需要你处理') : t('pres_live_title_running', 'Agent 正在运行');
     const summary = pending > 0 ? pending + ' 个待处理 · ' + running + ' 个运行中' : running + ' 个运行中';
     const clickAction = await this.clickAction(target);
-    const capsule: liveViewManager.TextCapsule = {
-      type: liveViewManager.CapsuleType.CAPSULE_TYPE_TEXT,
+    const progress = pending > 0 ? 60 : Math.min(90, 20 + running * 10);
+    const capsule: liveViewManager.ProgressCapsule = {
+      type: liveViewManager.CapsuleType.CAPSULE_TYPE_PROGRESS,
       status: 1,
-      title: pending > 0 ? t('pres_live_capsule_pending', '待处理') : t('pres_live_capsule_running', '运行中'),
+      max: 100,
+      progress,
       content: summary,
       backgroundColor: pending > 0 ? '#FFF0F4FF' : '#FFEAF7EE'
     };
-    const layout: liveViewManager.PickupLayout = {
-      layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PICKUP,
-      title: pending > 0 ? t('pres_live_layout_pending', '需要你处理') : t('pres_live_layout_running', '正在处理任务'),
-      content: summary,
-      underlineColor: pending > 0 ? '#FF0A59F7' : '#FF2E7D32'
+    const layout: liveViewManager.ProgressLayout = {
+      layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PROGRESS,
+      progress,
+      color: pending > 0 ? '#FF0A59F7' : '#FF2E7D32',
+      backgroundColor: '#19000000',
+      lineType: liveViewManager.LineType.LINE_TYPE_DOTTED_LINE
     };
     const primary: liveViewManager.PrimaryData = {
       title,

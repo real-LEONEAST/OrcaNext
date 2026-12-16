@@ -1,4 +1,5 @@
 import { bundleManager, common, Want } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentLiveView } from '../app/AgentLiveView';
 import { AgentNotify } from '../app/AgentNotify';
@@ -170,6 +171,21 @@ export struct SettingsPage {
     }
   }
 
+  private async copyPushToken(): Promise<void> {
+    const token = (await this.push()?.deviceToken().catch(() => '')) ?? '';
+    if (!token) {
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_push_token_failed')) });
+      return;
+    }
+    try {
+      await pasteboard.getSystemPasteboard().setData(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, token));
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_push_token_copied')) });
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_push_token_failed')) });
+    }
+  }
+
   private async toggleNotify(): Promise<void> {
     const notify = this.notifier();
     if (!notify) {
@@ -323,6 +339,9 @@ export struct SettingsPage {
               action: () => this.toggleDiagnostics() })
             this.line()
             IconListRow({ glyph: $r('app.media.nav_feed'), label: localized($r('app.string.settings_offline_notifications')), action: () => this.openSheet('push') })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_send'), label: localized($r('app.string.settings_push_token')),
+              arrow: false, action: () => this.copyPushToken() })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_privacy')), action: () => this.openSheet('privacy') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))

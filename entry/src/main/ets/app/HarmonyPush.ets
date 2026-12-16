@@ -100,6 +100,11 @@ export class HarmonyPush {
     this.listeners.clear();
   }
 
+  async deviceToken(): Promise<string> {
+    const result = await this.device.prepare(false);
+    return result.token ?? '';
+  }
+
   observe(listener: () => void): () => void {
     this.listeners.add(listener);
     listener();
