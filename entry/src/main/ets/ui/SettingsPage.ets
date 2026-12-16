@@ -104,7 +104,8 @@ export struct SettingsPage {
     const bump: () => void = () => AppStorage.setOrCreate('orcaLanguageEpoch',
       (AppStorage.get<number>('orcaLanguageEpoch') ?? 0) + 1);
     bump();
-    setTimeout(bump, 150);
+    setTimeout(bump, 400);
+    setTimeout(bump, 1000);
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const want: Want = { bundleName: context.abilityInfo.bundleName, abilityName: context.abilityInfo.name };
     context.restartApp(want).catch(() => {});

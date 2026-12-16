@@ -745,7 +745,7 @@ export struct WorkspaceListPage {
       }.width('100%').padding({ left: 8, right: 12, bottom: 4 })
       if (this.filters.searching) {
         TextInput({ text: this.filters.query, placeholder: localized($r('app.string.ws_search_placeholder')) })
-          .accessibilityText(localized($r('app.string.ws_search'))).constraintSize({ minHeight: 44 }).fontSize(15).borderRadius(12)
+          .accessibilityText(localized($r('app.string.ws_search'))).constraintSize({ minHeight: 44 }).fontSize(15).borderRadius(16)
           .focusBox(actionFocus())
           .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
           .margin({ left: 12, right: 12, bottom: 4 }).onChange(value => this.filters.query = value)

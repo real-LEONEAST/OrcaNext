@@ -267,7 +267,7 @@ export struct ChatMessage {
       }.alignItems(HorizontalAlign.Start).width(this.row.value.role === 'user' ? '86%' : '100%')
         .constraintSize({ maxWidth: '100%' })
         .padding(this.row.value.role === 'user' ? { left: 14, right: 14, top: 10, bottom: 2 } : 0)
-        .borderRadius(14)
+        .borderRadius(16)
         .backgroundColor(this.row.value.role === 'user' ? $r('app.color.orca_chat_user') : Color.Transparent)
     }.width('100%').constraintSize({ maxWidth: 780 })
       .margin({ top: this.row.value.gap })

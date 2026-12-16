@@ -504,7 +504,7 @@ export struct AutomationsPage {
               TextInput({ text: this.formClock, placeholder: '09:00' }).width(100).maxLength(5)
                 .onChange(text => this.formClock = text)
             }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
-          }.width('100%').borderRadius(14).backgroundColor($r('app.color.orca_panel')).clip(true)
+          }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
           Text($r('app.string.auto_run_settings')).fontSize(13).fontColor($r('app.color.orca_muted'))
             .width('100%').padding({ left: 4, top: 6 })
           Column({ space: 8 }) {
@@ -519,12 +519,12 @@ export struct AutomationsPage {
               Toggle({ type: ToggleType.Switch, isOn: this.formEnabled })
                 .onChange(on => this.formEnabled = on)
             }.width('100%')
-          }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.orca_panel'))
+          }.width('100%').padding(12).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
           if (!this.editing) {
             Row() {
               Text($r('app.string.auto_enable_schedule')).layoutWeight(1).fontColor($r('app.color.orca_ink'))
               Toggle({ type: ToggleType.Switch, isOn: this.formEnabled }).onChange(on => this.formEnabled = on)
-            }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.orca_panel'))
+            }.width('100%').padding(12).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
           }
         }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
@@ -602,7 +602,7 @@ export struct AutomationsPage {
               Text($r('app.string.auto_enable_label')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
               Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled })
                 .onChange(() => this.act('enable'))
-            }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.orca_panel'))
+            }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
             if (!this.selected.enabled || this.selected.nextRunAt <= 0) {
               Text($r('app.string.auto_no_next')).fontSize(12).fontColor($r('app.color.orca_muted'))
                 .width('100%').padding({ left: 4 })
@@ -623,11 +623,11 @@ export struct AutomationsPage {
             (this.selected.reuseSession ? localized($r('app.string.auto_reuse_existing')) :
               localized($r('app.string.auto_existing_workspace'))) :
             localized($r('app.string.auto_new_chat_each')))
-            }.width('100%').borderRadius(14).backgroundColor($r('app.color.orca_panel')).clip(true)
+            }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
             Text($r('app.string.auto_instruction')).fontSize(13).fontColor($r('app.color.orca_muted'))
               .width('100%').padding({ left: 4, top: 6 })
             Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14).lineHeight(20)
-              .width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.orca_panel'))
+              .width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
             Text($r('app.string.auto_recent_runs')).fontSize(13).fontColor($r('app.color.orca_muted'))
               .width('100%').padding({ left: 4, top: 6 })
             Button(localized($r('app.string.auto_edit'))).width('100%').height(44)
@@ -661,7 +661,7 @@ export struct AutomationsPage {
                     Text(this.runStatus(run.status)).fontSize(12).fontColor($r('app.color.orca_muted'))
                   }.width('100%')
                 }.width('100%').constraintSize({ minHeight: 54 }).padding(12)
-                .backgroundColor($r('app.color.orca_panel')).borderRadius(11)
+                .backgroundColor($r('app.color.orca_panel')).borderRadius(16)
                 .onClick(() => this.openRun(run)).focusBox(actionFocus())
               }, (run: AutomationRun) => run.id)
             }
@@ -683,7 +683,7 @@ export struct AutomationsPage {
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: row.enabled }).onChange(() => this.toggleRow(row))
               }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-              .backgroundColor($r('app.color.orca_panel')).borderRadius(11).onClick(() => this.open(row))
+              .backgroundColor($r('app.color.orca_panel')).borderRadius(16).onClick(() => this.open(row))
             }, (row: Automation) => row.id + ':' + row.name + ':' + row.enabled)
             if (!this.automations.length) {
               Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })

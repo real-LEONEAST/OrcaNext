@@ -98,7 +98,7 @@ struct UsageProviderCard {
         UsageReadingCard({ reading: this.current()!, showAccount: false, preview: true })
           .padding({ left: 12, right: 12, bottom: 12 })
       }
-    }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
+    }.width('100%').borderRadius(16).clip(true).backgroundColor($r('app.color.orca_panel'))
   }
 }
 
@@ -215,7 +215,7 @@ export struct AccountUsageSheet {
         }
         if (this.reading) {
           UsageReadingCard({ reading: { key: 'current', rateLimits: this.reading, label: this.accountLabel,
-            fetching: false } }).padding(12).backgroundColor($r('app.color.orca_panel')).borderRadius(13)
+            fetching: false } }).padding(12).backgroundColor($r('app.color.orca_panel')).borderRadius(16)
         } else if (!this.sessionId) {
           ForEach(this.providers, (provider: UsageProvider) => {
             UsageProviderCard({ provider })

@@ -163,7 +163,7 @@ export struct ChatPromptCard {
           .enabled(this.canRespond && canAnswerQuestions(questionFields(this.item!.body), this.orderedAnswers()))
           .onClick(() => this.onAnswer(this.item!, this.orderedAnswers()))
       }
-    }.width('100%').padding(14).borderRadius(12).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding(14).borderRadius(16).alignItems(HorizontalAlign.Start)
     .backgroundColor($r('app.color.orca_panel'))
   }
 }
