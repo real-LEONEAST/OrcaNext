@@ -279,6 +279,8 @@ struct Index {
   @State private filters: WorkspaceFilters = new WorkspaceFilters();
   @State private botId: string = '';
   @State private section: PrimarySection = 'feed';
+  @State private agentFilterHost: string = '';
+  @State private agentSortMode: string = 'recent';
   @State private topRoute: string = '';
   @State private selectedBotChat: string = '';
   @State private railExpanded: boolean = false;
@@ -787,19 +789,48 @@ struct Index {
   agentsSection() {
     Column() {
       PageTitle({ title: localized($r('app.string.nav_agents')), showBack: false })
+      Row({ space: 8 }) {
+        Select([{ value: localized($r('app.string.agents_all_computers')) },
+          ...this.agentHosts().map((host): SelectOption => ({ value: host.name }))])
+          .selected(this.agentFilterHost ? this.agentHosts().findIndex(host => host.hostId === this.agentFilterHost) + 1 : 0)
+          .value(this.agentFilterHost ?
+            (this.agentHosts().find(host => host.hostId === this.agentFilterHost)?.name ??
+              localized($r('app.string.agents_all_computers'))) :
+            localized($r('app.string.agents_all_computers')))
+          .layoutWeight(1).height(40)
+          .onSelect(index => this.agentFilterHost = index === 0 ? '' : this.agentHosts()[index - 1]?.hostId ?? '')
+        if (this.agentFilterHost) {
+          Button(localized($r('app.string.agents_clear_filter')), { type: ButtonType.Normal }).height(40)
+            .fontSize(13).backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_accent'))
+            .onClick(() => this.agentFilterHost = '')
+        }
+        Select([{ value: localized($r('app.string.agents_sort_recent')) },
+          { value: localized($r('app.string.agents_sort_name')) }])
+          .selected(this.agentSortMode === 'recent' ? 0 : 1)
+          .value(this.agentSortMode === 'recent' ? localized($r('app.string.agents_sort_recent')) :
+            localized($r('app.string.agents_sort_name')))
+          .width(118).height(40).onSelect(index => this.agentSortMode = index === 0 ? 'recent' : 'name')
+      }.width('100%').padding({ left: 12, right: 12, bottom: 6 })
       Scroll() {
-        Column({ space: 8 }) {
-          Row() {
-            if (this.client) {
-              HostSwitcher({ service: this.client, hostId: this.hostId,
-                onSelect: (host: HostProfile) => this.selectHost(host) }).constraintSize({ maxWidth: '100%' })
-            }
-          }.width('100%').padding({ left: 12, right: 12, bottom: 4 })
-          AgentFeedSection({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
-            onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
-            onRead: (row: AgentActivityRow) => this.markRead(row, row.time)
-          }).width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
-        }.width('100%').alignItems(HorizontalAlign.Start)
+        Column({ space: 6 }) {
+          ForEach(this.agentsListed(), (row: AgentActivityRow) => {
+            Row({ space: 10 }) {
+              Column({ space: 3 }) {
+                Text(row.title).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(row.hostName + ' · ' + row.tree.displayName).fontSize(12).fontColor($r('app.color.orca_muted'))
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              Text(this.agentStatusText(row.status)).fontSize(12)
+                .fontColor(agentNeedsYou(row.status) ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
+            }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .backgroundColor($r('app.color.orca_panel')).borderRadius(11)
+            .onClick(() => this.openAgent(row, row.tree, row.time || undefined)).focusBox(actionFocus())
+          }, (row: AgentActivityRow) => row.hostId + ':' + row.key)
+          if (!this.agentsListed().length) {
+            Notice({ title: localized($r('app.string.agent_empty')) })
+          }
+        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%')
   }
@@ -905,6 +936,26 @@ struct Index {
     this.bottomNavButton($r('app.string.nav_automation'), 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
   }
 
+  private agentHosts(): HostProfile[] {
+    return this.client?.listHosts() ?? [];
+  }
+
+  private agentsListed(): AgentActivityRow[] {
+    const rows = this.agentRows.filter(row => !this.agentFilterHost || row.hostId === this.agentFilterHost);
+    return rows.sort((left, right) => this.agentSortMode === 'name' ?
+      left.title.localeCompare(right.title) : (right.time || 0) - (left.time || 0));
+  }
+
+  private agentStatusText(status: string): string {
+    switch (status) {
+      case 'blocked': return localized($r('app.string.agent_status_blocked'));
+      case 'waiting': return localized($r('app.string.agent_status_waiting'));
+      case 'permission': return localized($r('app.string.agent_status_permission'));
+      case 'working': return localized($r('app.string.agent_status_working'));
+      case 'monitoring': return localized($r('app.string.agent_status_monitoring'));
+      default: return localized($r('app.string.agent_status_unknown'));
+    }
+  }
   private fullWidthSection(): boolean {
     return this.section === 'usage' || this.section === 'automation';
   }
