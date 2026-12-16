@@ -66,6 +66,7 @@ export struct AutomationsPage {
   @State private formClock: string = '09:00';
   @State private formDay: number = -1;
   @State private formBot: boolean = false;
+  @State private formRunMode: string = 'new_per_run';
   @State private botIndex: number = 0;
   @State private workspaceIndex: number = 0;
   @State private agentIndex: number = 0;
@@ -227,6 +228,7 @@ export struct AutomationsPage {
     this.formClock = '09:00';
     this.formDay = -1;
     this.formBot = false;
+    this.formRunMode = row?.workspaceMode === 'existing' ? (row.reuseSession ? 'reuse' : 'existing') : 'new_per_run';
     this.botIndex = 0;
     this.workspaceIndex = 0;
     this.agentIndex = 0;
@@ -274,15 +276,19 @@ export struct AutomationsPage {
       if (row) {
         const changes: AutomationChanges = { name, prompt, enabled: this.formEnabled,
           rrule: schedule?.rrule, dtstart: schedule?.dtstart, timezone: schedule?.timezone };
+        if (!this.formBot) {
+          changes.workspaceMode = this.formRunMode === 'new_per_run' ? 'new_per_run' : 'existing';
+          changes.reuseSession = this.formRunMode === 'reuse';
+        }
         saved = await this.rpc().update(row.id, changes);
       } else {
         const request: AutomationCreate = this.pendingCreate ?? {
           name, prompt, enabled: this.formEnabled, rrule: schedule!.rrule, dtstart: schedule!.dtstart,
           timezone: schedule!.timezone, creationKey: util.generateRandomUUID(true),
           agentId: (this.formBot ? this.bots[this.botIndex]?.agent : undefined) || AGENTS[this.agentIndex],
-          workspace: this.formBot ? undefined : 'id:' + target.id,
+          workspace: this.formBot || this.formRunMode === 'new_per_run' ? undefined : 'id:' + target.id,
           repo: this.formBot ? undefined : 'id:' + this.workspaces[this.workspaceIndex].repoId,
-          workspaceMode: this.formBot ? undefined : 'existing',
+          workspaceMode: this.formBot ? undefined : this.formRunMode === 'new_per_run' ? 'new_per_run' : 'existing',
           bot: this.formBot ? { botId: target.id, runsIn: 'new', resultsTo: 'none' } : undefined
         };
         this.pendingCreate = request;
@@ -381,8 +387,13 @@ export struct AutomationsPage {
     Row({ space: 8 }) {
       Text($r('app.string.auto_run_location')).fontSize(15).fontColor($r('app.color.orca_ink'))
       Blank()
-      Select([{ value: localized($r('app.string.auto_new_chat_each')) }]).selected(0)
-        .value(localized($r('app.string.auto_new_chat_each')))
+      Select([{ value: localized($r('app.string.auto_new_chat_each')) },
+        { value: localized($r('app.string.auto_reuse_existing')) }])
+        .selected(this.formRunMode === 'new_per_run' ? 0 : 1)
+        .value(this.formRunMode === 'new_per_run' ? localized($r('app.string.auto_new_chat_each')) :
+          localized($r('app.string.auto_reuse_existing')))
+        .enabled(!this.formBot)
+        .onSelect(index => this.formRunMode = index === 1 ? 'reuse' : 'new_per_run')
     }.width('100%').constraintSize({ minHeight: 48 })
     Row({ space: 8 }) {
       Text($r('app.string.auto_agent')).fontSize(15).fontColor($r('app.color.orca_ink'))
@@ -565,7 +576,11 @@ export struct AutomationsPage {
               Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
               this.infoRow(localized($r('app.string.auto_workspace_label')), this.workspaceText(this.selected))
               Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
-              this.infoRow(localized($r('app.string.auto_run_location')), localized($r('app.string.auto_new_chat_each')))
+              this.infoRow(localized($r('app.string.auto_run_location')),
+          this.selected.workspaceMode === 'existing' ?
+            (this.selected.reuseSession ? localized($r('app.string.auto_reuse_existing')) :
+              localized($r('app.string.auto_existing_workspace'))) :
+            localized($r('app.string.auto_new_chat_each')))
             }.width('100%').borderRadius(14).backgroundColor($r('app.color.orca_panel')).clip(true)
             Text($r('app.string.auto_instruction')).fontSize(13).fontColor($r('app.color.orca_muted'))
               .width('100%').padding({ left: 4, top: 6 })

@@ -8,6 +8,7 @@ export interface Automation {
   agentId: string;
   workspaceId?: string | null;
   workspaceMode: string;
+  reuseSession?: boolean;
   timezone: string;
   rrule: string;
   dtstart: number;
@@ -32,6 +33,8 @@ export interface AutomationChanges {
   rrule?: string;
   dtstart?: number;
   timezone?: string;
+  workspaceMode?: string;
+  reuseSession?: boolean;
 }
 export interface AutomationCreate {
   name: string;
