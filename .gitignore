@@ -45,3 +45,6 @@ Desktop.ini
 *.swp
 *.swo
 *.tmp
+
+# Local DevEco signing/build profile
+/build-profile.json5
