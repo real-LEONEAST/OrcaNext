@@ -85,7 +85,7 @@
 
 ### 阶段 E：工程与发布（P2）
 - CI 自托管 runner、Release 清单、AppGallery 截图更新。
-- 实况窗 PROGRESS 等 AGC 权益通过后单独验收。
+- 实况窗、Push 与角标已移除（2026-12-17）。
 
 ## 9. 约束
 

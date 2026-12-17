@@ -1,7 +1,6 @@
 export const notificationManager = {
   enabled: true,
   permissionRequests: 0,
-  badgeCalls: [],
   published: [],
   cancelled: [],
   cancelAllCalls: 0,
@@ -10,9 +9,6 @@ export const notificationManager = {
   },
   async requestEnableNotification() {
     notificationManager.permissionRequests++;
-  },
-  async setBadgeNumber(value) {
-    notificationManager.badgeCalls.push(value);
   },
   async cancelAll() {
     notificationManager.cancelAllCalls++;
@@ -30,7 +26,6 @@ export const notificationManager = {
 export function resetNotifications() {
   notificationManager.enabled = true;
   notificationManager.permissionRequests = 0;
-  notificationManager.badgeCalls.length = 0;
   notificationManager.published.length = 0;
   notificationManager.cancelled.length = 0;
   notificationManager.cancelAllCalls = 0;

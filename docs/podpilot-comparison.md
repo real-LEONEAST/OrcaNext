@@ -63,4 +63,4 @@
 - PodPilot 的 RPC 覆盖范围与上游版本跟随策略（README 未列出方法级清单）。
 - PodPilot 是否实现应用角标、通知去重与多主机未读汇总的内部机制。
 
-> 相关文档：[功能差异清单](official-feature-parity-gap.md)、[上游协议巡检](upstream-protocol-patrol.md)、[鸿蒙离线通知](harmony-push.md)、[后续开发路线图](roadmap-2026q4.md)。
+> 相关文档：[功能差异清单](official-feature-parity-gap.md)、[上游协议巡检](upstream-protocol-patrol.md)、[后续开发路线图](roadmap-2026q4.md)。

@@ -1,7 +1,7 @@
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import {
   activeConversationRows, activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget,
-  agentActivityRows, agentNotice, copyAgentRow, currentAgentRows, NotificationCursor, notificationKey
+  agentActivityRows, agentNotice, copyAgentRow, currentAgentRows, NotificationCursor
 } from '../rpc/AgentActivity';
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
@@ -54,7 +54,6 @@ export class AgentFeed {
   private readonly online = new Map<string, OnlineHost>();
   private readonly cursors = new Map<string, NotificationCursor>();
   private notices: AgentNotice[] = [];
-  private openedPushes: string[] = [];
   private stopObserving?: () => void;
   private timer = -1;
   private readonly service: OrcaClientService;
@@ -135,12 +134,6 @@ export class AgentFeed {
     this.notices = this.notices.filter(notice => notice.hostId !== target.hostId ||
       notice.worktreeId !== target.worktreeId || notice.paneKey !== target.paneKey);
     this.update();
-  }
-
-  openedPush(hostId: string, epoch: string, sequence: number): void {
-    const key = notificationKey(hostId, epoch, sequence);
-    this.openedPushes = [key, ...this.openedPushes.filter(value => value !== key)].slice(0, 64);
-    this.dismiss(key);
   }
 
   private syncHosts(): void {
@@ -300,7 +293,7 @@ export class AgentFeed {
           notice.hostId !== id || notice.notificationId !== event.notificationId);
       } else {
         const notice = agentNotice(id, host.name, event);
-        if (notice && !this.openedPushes.includes(notice.key)) {
+        if (notice) {
           this.notices = [notice, ...this.notices.filter(item =>
             item.hostId !== id || !notice.notificationId || item.notificationId !== notice.notificationId)].slice(0, 20);
           if (live && this.notices[0].key === notice.key) {

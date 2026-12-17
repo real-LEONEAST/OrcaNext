@@ -1,9 +1,6 @@
 import { bundleManager, common, Want } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
-import { AgentLiveView } from '../app/AgentLiveView';
 import { AgentNotify } from '../app/AgentNotify';
-import { HarmonyPush } from '../app/HarmonyPush';
 import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
 import { AppLanguage, AppLanguageStore } from '../storage/AppLanguage';
@@ -15,11 +12,10 @@ import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
 import { IconListRow } from './IconControls';
-import { HarmonyPushSheet } from './HarmonyPushSheet';
 import { localized, localizedArgs } from './models/Localized';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
-type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'push' | 'privacy';
+type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'privacy';
 
 @Component
 export struct SettingsPage {
@@ -76,10 +72,6 @@ export struct SettingsPage {
     }
   }
 
-  private push(): HarmonyPush | undefined {
-    return this.getUIContext().getSharedLocalStorage()?.get<HarmonyPush>('orcaHarmonyPush');
-  }
-
   private notifier(): AgentNotify | undefined {
     return this.getUIContext().getSharedLocalStorage()?.get<AgentNotify>('orcaAgentNotify');
   }
@@ -110,24 +102,6 @@ export struct SettingsPage {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const want: Want = { bundleName: context.abilityInfo.bundleName, abilityName: context.abilityInfo.name };
     context.restartApp(want).catch(() => {});
-  }
-
-  private liveViewStatus(): string {
-    const view = this.getUIContext().getSharedLocalStorage()?.get<AgentLiveView>('orcaAgentLiveView');
-    switch (view?.status()) {
-      case 'active':
-        return localized($r('app.string.liveview_active'));
-      case 'disabled':
-        return localized($r('app.string.liveview_disabled'));
-      case 'unentitled':
-        return localized($r('app.string.liveview_unentitled'));
-      case 'unsupported':
-        return localized($r('app.string.liveview_unsupported'));
-      case 'ready':
-        return localized($r('app.string.liveview_ready'));
-      default:
-        return localized($r('app.string.state_unavailable'));
-    }
   }
 
   private security(): SecurityPreferences | undefined {
@@ -168,21 +142,6 @@ export struct SettingsPage {
       }
     } catch {
       this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_diagnostics_failed')) });
-    }
-  }
-
-  private async copyPushToken(): Promise<void> {
-    const token = (await this.push()?.deviceToken().catch(() => '')) ?? '';
-    if (!token) {
-      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_push_token_failed')) });
-      return;
-    }
-    try {
-      await pasteboard.getSystemPasteboard().setData(
-        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, token));
-      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_push_token_copied')) });
-    } catch {
-      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_push_token_failed')) });
     }
   }
 
@@ -262,7 +221,6 @@ export struct SettingsPage {
       case 'usage': return localized($r('app.string.settings_usage'));
       case 'computers': return localized($r('app.string.settings_host_preferences'));
       case 'about': return localized($r('app.string.settings_about'));
-      case 'push': return localized($r('app.string.settings_offline_notifications'));
       case 'privacy': return localized($r('app.string.settings_privacy'));
       case 'language': return localized($r('app.string.settings_language'));
       default: return localized($r('app.string.settings_appearance'));
@@ -299,8 +257,6 @@ export struct SettingsPage {
       this.computers()
     } else if (this.sheetKind === 'about') {
       this.about()
-    } else if (this.sheetKind === 'push') {
-      HarmonyPushSheet({ push: this.push() })
     } else if (this.sheetKind === 'privacy') {
       this.privacy()
     } else if (this.sheetKind === 'language') {
@@ -334,11 +290,6 @@ export struct SettingsPage {
               detail: this.diagnosticsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false,
               action: () => this.toggleDiagnostics() })
             this.line()
-            IconListRow({ glyph: $r('app.media.nav_feed'), label: localized($r('app.string.settings_offline_notifications')), action: () => this.openSheet('push') })
-            this.line()
-            IconListRow({ glyph: $r('app.media.ui_send'), label: localized($r('app.string.settings_push_token')),
-              arrow: false, action: () => this.copyPushToken() })
-            this.line()
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_privacy')), action: () => this.openSheet('privacy') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
@@ -368,10 +319,10 @@ export struct SettingsPage {
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
     .bindSheet($$this.sheetOpen, this.settingsSheet(), { title: { title: this.sheetTitle() },
-      height: this.sheetKind === 'usage' || this.sheetKind === 'push' || this.sheetKind === 'privacy' ?
+      height: this.sheetKind === 'usage' || this.sheetKind === 'privacy' ?
         SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : 235,
       showClose: true, preferType: SheetType.BOTTOM,
-      backgroundColor: this.sheetKind === 'usage' || this.sheetKind === 'push' || this.sheetKind === 'privacy' ?
+      backgroundColor: this.sheetKind === 'usage' || this.sheetKind === 'privacy' ?
         $r('app.color.orca_grouped') : $r('app.color.orca_panel'), onDisappear: () => {
         if (this.openDiagnosticAfterClose) {
           const id = this.openDiagnosticAfterClose;

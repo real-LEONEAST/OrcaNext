@@ -220,4 +220,4 @@ pm --prefix tests test）与 docs/release-checklist.md（发版、Release 内容
 
 汇报沿用 AGENTS.md 的三段式：**已完成 / 未完成 / 下一步建议**。
 
-> 相关文档：[PodPilot 对比](podpilot-comparison.md)、[功能差异清单](official-feature-parity-gap.md)、[上游协议巡检](upstream-protocol-patrol.md)、[鸿蒙离线通知](harmony-push.md)、[界面设计与分轮验收](ui-top-down-redesign.md)。
+> 相关文档：[PodPilot 对比](podpilot-comparison.md)、[功能差异清单](official-feature-parity-gap.md)、[上游协议巡检](upstream-protocol-patrol.md)、[界面设计与分轮验收](ui-top-down-redesign.md)。

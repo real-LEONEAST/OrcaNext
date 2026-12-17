@@ -130,37 +130,12 @@ test('permission request is skipped when notifications are already allowed or di
   assert.equal(notificationManager.permissionRequests, 0);
 });
 
-test('badge updates are suppressed while notifications are off and resume when re-enabled', async () => {
+test('disabling notifications clears notifications and suppresses posting', async () => {
   freshNotifyState();
   const notify = await AgentNotify.open(context);
-
-  assert.equal(await notify.setEnabled(false), true);
-  const callsWhileOff = notificationManager.badgeCalls.length;
-
-  await notify.setBadge(3);
-  assert.equal(notificationManager.badgeCalls.length, callsWhileOff);
-
-  await notify.setBadge(5);
-  assert.equal(notificationManager.badgeCalls.length, callsWhileOff);
-
-  assert.equal(await notify.setEnabled(true), true);
-  await Promise.resolve();
-  assert.equal(notificationManager.badgeCalls.at(-1), 5);
-
-  await notify.setBadge(2);
-  assert.equal(notificationManager.badgeCalls.at(-1), 2);
-});
-
-test('disabling notifications clears the badge and suppresses posting', async () => {
-  freshNotifyState();
-  const notify = await AgentNotify.open(context);
-
-  await notify.setBadge(1);
-  assert.equal(notificationManager.badgeCalls.at(-1), 1);
 
   assert.equal(await notify.setEnabled(false), true);
   assert.equal(notificationManager.cancelAllCalls, 1);
-  assert.equal(notificationManager.badgeCalls.at(-1), 0);
 
   await notify.post(notice());
   assert.equal(notificationManager.published.length, 0);

@@ -23,7 +23,7 @@ test('base and en_US string resources expose the same keys', () => {
 
 test('English strings are actually translated for navigation and settings', () => {
   const english = strings('en_US');
-  for (const key of ['nav_home', 'nav_workspace', 'settings_title', 'settings_app_lock', 'liveview_unentitled']) {
+  for (const key of ['nav_home', 'nav_workspace', 'settings_title', 'settings_app_lock', 'settings_system_notifications']) {
     assert.match(english.get(key), /[A-Za-z]/);
   }
 });

@@ -44,7 +44,7 @@ OrcaNext 是使用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 客户端，参考�
 ## 已知限制
 
 - 内置浏览器已通过局域网联调，经官方中转显示画面仍待复验。[浏览器复验记录](docs/remote-browser-check.md)
-- 华为后台通知默认关闭，启用需要 Push Kit 权限、匹配签名和兼容的主机适配。[鸿蒙离线通知说明](docs/harmony-push.md)
+- 系统通知为应用内本地通知：只有应用进程存活时才会更新，应用关闭后收不到提醒；不使用华为 Push，也没有实况窗或应用角标。
 - 各模块已实现的范围与待复验项见 [功能差异清单](docs/official-feature-parity-gap.md#当前对齐情况)。
 
 ## 从源码构建
@@ -73,7 +73,7 @@ npm --prefix tests test
 ## 开发文档与许可
 
 - [协议与配对流程](docs/protocol-checklist.md)
-- [签名、安装与实况窗权益](docs/signing.md)
+- [签名与安装](docs/signing.md)
 - [上游协议巡检记录](docs/upstream-protocol-patrol.md)
 - [后续开发路线图](docs/roadmap-2026q4.md)
 - [与 PodPilot 的对比](docs/podpilot-comparison.md)

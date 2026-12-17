@@ -17,7 +17,6 @@ const shims = new Map([
   ['@kit.AbilityKit', 'ability'],
   ['@kit.NotificationKit', 'notification'],
   ['@kit.BasicServicesKit', 'basicservices'],
-  ['@kit.LiveViewKit', 'liveview'],
   ['@kit.UserAuthenticationKit', 'userauth']
 ]);
 

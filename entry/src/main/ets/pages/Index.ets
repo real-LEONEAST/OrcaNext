@@ -1,10 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
-import { AgentLiveView } from '../app/AgentLiveView';
 import { AgentNotify } from '../app/AgentNotify';
 import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
-import { HarmonyPush } from '../app/HarmonyPush';
 import { cachedBotHome, readOrOpenBotHome } from '../app/BotConversations';
 import { HomeBotRow } from '../app/HomeBots';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
@@ -262,7 +260,6 @@ struct Index {
   @LocalStorageProp('clientFailed') clientFailed: boolean = false;
   @LocalStorageProp('orcaForeground') @Watch('resumeAgentFeed') foreground: number = 0;
   @LocalStorageLink('pairingUri') @Watch('receivePairing') pairingUri: string = '';
-  @LocalStorageLink('orcaPushClick') @Watch('receivePush') pushClick: string = '';
   @LocalStorageLink('orcaAgentClick') @Watch('receiveAgentClick') agentClick: string = '';
   @LocalStorageProp('orcaIsForeground') private isForeground: boolean = false;
   @StorageProp('orcaLanguageEpoch') private languageEpoch: number = 0;
@@ -428,12 +425,11 @@ struct Index {
           this.agentNotices = snapshot.notices;
           this.agentErrors = snapshot.errors;
           this.agentTruncated = snapshot.truncated;
-          this.updateBadge(snapshot.rows);
+          this.syncAgentStatus(snapshot.rows);
         }, (notice: AgentNotice) => this.deliverNotice(notice));
         this.agentFeed.start();
       }
       this.receivePairing();
-      this.receivePush();
       this.receiveAgentClick();
     }
   }
@@ -442,21 +438,10 @@ struct Index {
     return this.getUIContext().getSharedLocalStorage()?.get<AgentNotify>('orcaAgentNotify');
   }
 
-  private liveView(): AgentLiveView | undefined {
-    return this.getUIContext().getSharedLocalStorage()?.get<AgentLiveView>('orcaAgentLiveView');
-  }
-
-  private updateBadge(rows: AgentActivityRow[]): void {
+  private syncAgentStatus(rows: AgentActivityRow[]): void {
     const needsYou = rows.filter(row => row.unread && agentNeedsYou(row.status));
     const running = rows.filter(row => agentRunning(row.status));
-    this.notifier()?.setBadge(needsYou.length);
     this.notifier()?.syncStatus(running.length, needsYou.length, needsYou[0] ?? running[0]).catch(() => {});
-    this.liveView()?.sync({
-      running: running.length,
-      pending: needsYou.length,
-      target: needsYou[0] ?? running[0],
-      foreground: this.isForeground
-    });
   }
 
   private deliverNotice(notice: AgentNotice): void {
@@ -501,35 +486,6 @@ struct Index {
     }
   }
 
-  private receivePush(): void {
-    const push = this.getUIContext().getSharedLocalStorage()?.get<HarmonyPush>('orcaHarmonyPush');
-    if (this.client && push && this.pushClick) {
-      const hint = this.pushClick;
-      this.pushClick = '';
-      this.openPush(push, hint, ++this.navigationRequest);
-    }
-  }
-
-  private async openPush(push: HarmonyPush, hint: string, request: number): Promise<void> {
-    const deadline = Date.now() + 20000;
-    let waiting = true;
-    while (waiting && Date.now() < deadline && request === this.navigationRequest) {
-      const result = await push.resolve(hint);
-      if (request !== this.navigationRequest) return;
-      if (result.target) {
-        const target = result.target;
-        this.agentFeed?.openedPush(target.hostId, target.epoch, target.sequence);
-        await this.openAgent(target, undefined, target.time, true);
-        return;
-      }
-      waiting = result.waiting;
-      if (waiting) await new Promise<void>(resolve => { setTimeout(resolve, 700); });
-    }
-    if (request === this.navigationRequest) {
-      this.agentProblem = waiting ? localized($r('app.string.agent_problem_not_connected')) : localized($r('app.string.agent_problem_notification_handled'));
-    }
-  }
-
   private syncRoute(): void {
     this.topRoute = this.paths.getAllPathName().pop() ?? '';
     const session = this.topRoute === 'session' ?
@@ -565,7 +521,7 @@ struct Index {
 
   private resumeAgentFeed(): void {
     this.agentFeed?.refresh();
-    this.updateBadge(this.agentRows);
+    this.syncAgentStatus(this.agentRows);
   }
 
   private selectHost(host: HostProfile): void {

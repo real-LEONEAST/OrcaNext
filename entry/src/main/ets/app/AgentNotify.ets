@@ -18,9 +18,6 @@ export class AgentNotify {
   private readonly context: common.UIAbilityContext;
   private readonly prefs: preferences.Preferences;
   private enabledValue: boolean;
-  private desiredBadge = -1;
-  private appliedBadge = -1;
-  private badgePending: Promise<void> = Promise.resolve();
   private asked: boolean;
   private asking = false;
 
@@ -55,8 +52,6 @@ export class AgentNotify {
     this.enabledValue = value;
     if (!value) {
       await this.clear();
-    } else if (this.desiredBadge >= 0) {
-      await this.applyBadge(this.desiredBadge);
     }
     return true;
   }
@@ -153,50 +148,9 @@ export class AgentNotify {
     });
   }
 
-  setBadge(count: number): Promise<void> {
-    const next = Math.max(0, Math.floor(Number.isFinite(count) ? count : 0));
-    if (next === this.desiredBadge) {
-      return this.badgePending;
-    }
-    this.desiredBadge = next;
-    if (!this.enabledValue) {
-      return this.badgePending;
-    }
-    return this.applyBadge(next);
-  }
-
-  private applyBadge(next: number): Promise<void> {
-    if (!this.enabledValue || next === this.appliedBadge) {
-      return this.badgePending;
-    }
-    this.badgePending = this.badgePending.then(async () => {
-      if (!this.enabledValue || next === this.appliedBadge) {
-        return;
-      }
-      try {
-        await notificationManager.setBadgeNumber(next);
-        this.appliedBadge = next;
-      } catch (error) {
-        const err = error as BusinessError;
-        hilog.debug(DOMAIN, TAG, 'Unable to set badge (%{public}d)', err.code);
-      }
-    });
-    return this.badgePending;
-  }
-
   async clear(): Promise<void> {
     await notificationManager.cancel(STATUS_NOTIFICATION_ID).catch(() => {});
     await notificationManager.cancelAll().catch(() => {});
-    this.badgePending = this.badgePending.then(async () => {
-      try {
-        await notificationManager.setBadgeNumber(0);
-        this.appliedBadge = 0;
-      } catch (error) {
-        const err = error as BusinessError;
-        hilog.debug(DOMAIN, TAG, 'Unable to clear badge (%{public}d)', err.code);
-      }
-    });
-    await this.badgePending;
   }
 
   private async agentFor(id: number, hint: string): Promise<WantAgent> {

@@ -2,6 +2,8 @@
 
 > 整理与提交日期：2026-12-15。用途：记录本次在 HarmonyOS 开发者中心（原 AppGallery Connect，AGC）实际提交的申请、回执、附件和后续待办。
 
+> 2026-12-17 更新：实况窗、Push 与角标代码已从应用移除；本目录仅保留 AGC 申请历史记录。
+
 ## 1. 审批状态：已通过（调测权益），待申请正式权限
 
 - **平台入口**：HarmonyOS 开发者中心 → 应用管理 → OrcaNext → 基础信息 → 开放能力管理 → 开放能力申请 → 实况窗服务 → 申请。
@@ -81,7 +83,7 @@
 2. **代码与方案对齐情况**：`entry/src/main/ets/app/AgentLiveView.ets` 已使用 `PROGRESS` 事件 + `ProgressLayout` + `ProgressCapsule`，单实例 ID 保持 7311，空闲时 `keepTime=0` 收起。调测中发现系统强制要求 `ProgressLayout.nodeIcons`（2~5 个 rawfile 图标）与 `ProgressCapsule.icon`，已补充 `liveview_node_start.png`、`liveview_node_finish.png`、`liveview_capsule.png`。进度仍为按运行/待处理数量估算的临时值，尚未接入真实步骤计划/步骤进度。
 3. **获批后的签测**：已完成新调试 Profile（`OrcaNext-liveview-debug`）、推送服务开通、中国数据位置、调试证书指纹关联、调测设备白名单；在 Mate 80 Pro Max 真机验证到通知中心卡片「Agent 正在运行 / 2 个运行中」、状态栏胶囊与进度节点图标。仍待验证：等待处理状态、锁屏、点击后会话内容同步、系统开关关闭 / 未获权益降级、8 小时上限。
 4. **验收材料**：按华为要求提交每个状态节点的真机卡片、胶囊、锁屏截图与展示时机说明，替换本次申请阶段的设计示意；现有真机截图保存在本机 `.cache/liveview-evidence/`（含真实主机名和会话标题，提交前需脱敏）。正式权限还需配合方案评审与测试验收。
-5. **旧文档与旧包名**：`docs/liveview-entitlement-application.md` 是早期 TIMER 底稿，已被本次提交取代；`docs/harmony-push.md`、`docs/signing.md` 中出现的 `dev.orcanext.mobile` 是改包名前的历史记录。旧 TIMER 示意图已从本目录移除，避免误用。
+5. **旧文档与旧包名**：`docs/liveview-entitlement-application.md` 是早期 TIMER 底稿，已被本次提交取代；`docs/signing.md` 中出现的 `dev.orcanext.mobile` 是改包名前的历史记录（原 `docs/harmony-push.md` 已随 Push 代码移除）。旧 TIMER 示意图已从本目录移除，避免误用。
 6. **未做事项**：真实步骤进度尚未接入；正式权限尚未申请；应用尚未提交 AppGallery；未做 git commit 或 push。
 
 ## 6. 获批后落地记录（2026-12-17）
