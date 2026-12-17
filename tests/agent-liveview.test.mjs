@@ -5,6 +5,8 @@ import { decodeAgentNotifyTarget } from '../entry/src/main/ets/app/AgentNotifyHi
 import { wantAgent } from './platform/ability.mjs';
 import { liveViewManager, resetLiveView } from './platform/liveview.mjs';
 
+AgentLiveView.featureEnabled = true;
+
 const context = { abilityInfo: { bundleName: 'com.leoneast.orcanext', name: 'EntryAbility' } };
 const target = { hostId: 'host', worktreeId: 'tree', paneKey: 'pane' };
 

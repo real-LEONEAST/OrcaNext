@@ -327,10 +327,6 @@ export struct SettingsPage {
             IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_system_notifications')),
               detail: this.notifyEnabled ? (this.notifyPermission ? localized($r('app.string.state_on')) : localized($r('app.string.state_pending_auth'))) : localized($r('app.string.state_off')), arrow: false,
               action: () => this.toggleNotify() })
-            this.line()
-            IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_live_view')), detail: this.liveViewStatus(),
-              arrow: false })
-            this.line()
             IconListRow({ glyph: $r('app.media.ui_settings'), label: localized($r('app.string.settings_app_lock')),
               detail: this.appLockEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false, action: () => this.toggleAppLock() })
             this.line()

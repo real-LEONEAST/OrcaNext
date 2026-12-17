@@ -13,6 +13,7 @@ const LIVE_VIEW_ID = 7311;
 // The event must match the scenario approved for the app in AppGallery Connect.
 // PROGRESS matches the approved progress scenario for running agent tasks.
 const SCENE_EVENT = 'PROGRESS';
+// Release builds keep Live View off until the formal AGC permission is approved.
 // Node icons are required by the system progress layout; keep them in /resources/rawfile.
 const NODE_ICONS: string[] = ['liveview_node_start.png', 'liveview_node_finish.png'];
 
@@ -39,6 +40,8 @@ function errorCode(error: BusinessError): number {
 // AGC live view entitlement for SCENE_EVENT, and the user must leave the live view switch
 // on. Every failure degrades to the existing notification + badge path instead of throwing.
 export class AgentLiveView {
+  // Tests flip this on; release builds keep Live View off until formal AGC approval.
+  static featureEnabled = false;
   private readonly context: common.UIAbilityContext;
   private stateValue: AgentLiveViewState;
   private active = false;
