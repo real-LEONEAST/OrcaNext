@@ -56,9 +56,14 @@ test('a foreground task starts one live view, updates on change and stops when i
     await view.sync({ running: 2, pending: 0, target, foreground: true });
     assert.equal(liveViewManager.startCalls.length, 1);
     const started = liveViewManager.startCalls[0];
-    assert.equal(started.event, 'TIMER');
+    assert.equal(started.event, 'PROGRESS');
     assert.equal(started.id, 7311);
     assert.match(started.liveViewData.primary.title, /正在运行/);
+    assert.equal(started.liveViewData.primary.layoutData.layoutType,
+      liveViewManager.LayoutType.LAYOUT_TYPE_PROGRESS);
+    assert.equal(started.liveViewData.primary.layoutData.nodeIcons.length, 2);
+    assert.equal(started.liveViewData.capsule.type, liveViewManager.CapsuleType.CAPSULE_TYPE_PROGRESS);
+    assert.equal(started.liveViewData.capsule.icon, 'liveview_capsule.png');
     assert.equal(wantAgent.calls.length, 1);
     assert.deepEqual(decodeAgentNotifyTarget(wantAgent.calls[0].wants[0].parameters.orcanextAgent), target);
     assert.equal(view.status(), 'active');

@@ -11,8 +11,10 @@ const TAG = 'OrcaNext';
 const CAPABILITY = 'SystemCapability.LiveView.LiveViewService';
 const LIVE_VIEW_ID = 7311;
 // The event must match the scenario approved for the app in AppGallery Connect.
-// TIMER fits an agent task that runs for a while and reports elapsed progress.
+// PROGRESS matches the approved progress scenario for running agent tasks.
 const SCENE_EVENT = 'PROGRESS';
+// Node icons are required by the system progress layout; keep them in /resources/rawfile.
+const NODE_ICONS: string[] = ['liveview_node_start.png', 'liveview_node_finish.png'];
 
 const NO_RIGHTS = 1003500005;
 const DISABLED = 1003500004;
@@ -234,6 +236,7 @@ export class AgentLiveView {
     const capsule: liveViewManager.ProgressCapsule = {
       type: liveViewManager.CapsuleType.CAPSULE_TYPE_PROGRESS,
       status: 1,
+      icon: 'liveview_capsule.png',
       max: 100,
       progress,
       content: summary,
@@ -244,7 +247,8 @@ export class AgentLiveView {
       progress,
       color: pending > 0 ? '#FF0A59F7' : '#FF2E7D32',
       backgroundColor: '#19000000',
-      lineType: liveViewManager.LineType.LINE_TYPE_DOTTED_LINE
+      lineType: liveViewManager.LineType.LINE_TYPE_DOTTED_LINE,
+      nodeIcons: NODE_ICONS
     };
     const primary: liveViewManager.PrimaryData = {
       title,

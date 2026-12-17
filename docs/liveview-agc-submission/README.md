@@ -2,19 +2,19 @@
 
 > 整理与提交日期：2026-12-15。用途：记录本次在 HarmonyOS 开发者中心（原 AppGallery Connect，AGC）实际提交的申请、回执、附件和后续待办。
 
-## 1. 提交状态：已提交，平台处理中
+## 1. 审批状态：已通过（调测权益），待申请正式权限
 
 - **平台入口**：HarmonyOS 开发者中心 → 应用管理 → OrcaNext → 基础信息 → 开放能力管理 → 开放能力申请 → 实况窗服务 → 申请。
 - **申请能力**：实况窗服务（Live View Kit）。
 - **应用名称**：OrcaNext。
 - **业务场景**：进度类型（PROGRESS）。
 - **提交时间**：2026-12-15 10:54（Asia/Shanghai）。
-- **平台状态**：处理中。
+- **平台状态**：审核通过（调测权益，2026-12-16 09:20:09 更新）。
 - **受理单号**：`461323199070383015`。
-- **平台提示**：我们将在 3 个工作日内处理完毕，请耐心等待；申请已提交，请耐心等待审核结果。
+- **获批通知**：2026-12-16 收到华为邮件，已开通实况窗功能入口；需先添加调测设备联调，再提交现网截图申请正式权限。
 - **回执证据**：[AGC 申请回执截图](<./AGC_实况窗申请回执_461323199070383015.png>)。
 
-> 尚未获得审批通过结果，当前为“处理中”。最终结果以 HarmonyOS 开发者中心申请详情和华为通知为准。
+> 已获得“服务权益 / 调测权益”，不等于公开分发的“正式权限”；正式权限仍需方案评审与测试验收。
 
 ## 2. 应用登记信息
 
@@ -77,13 +77,22 @@
 
 ## 5. 重要说明与后续待办
 
-1. **本申请是申请阶段材料，不是已验收的实况窗上线证明。** 业务场景描述、Word 与设计图均明确：当前为申请阶段 / 开发中版本，实况窗 PROGRESS 形态尚未实现和真机验收。
-2. **代码与方案差异**：当前 `entry/src/main/ets/app/AgentLiveView.ets` 仍为 `TIMER` 事件 + `TextCapsule` 文本胶囊 + `PickupLayout`（状态与数量），未使用 `ProgressLayout` / `ProgressCapsule`，也没有真实步骤进度数据。本次没有修改 App 源码。获批后需按 Word 第三节实现：
-   - 事件改为 `PROGRESS`，单实例 ID 保持 7311；
-   - 卡片使用 `ProgressLayout`，胶囊使用 `ProgressCapsule`；
-   - 从 Orca 任务计划 / Agent 上报实现真实步骤进度 `p = min(99, floor(D / T × 100))`，等待处理时进度保持，真实失败/结束/取消/停止时结束并 `keepTime=0`；
-   - 去除不适用的计时语义与文本模板，避免申请方案与上屏行为不一致。
-3. **获批后的签测**：新包名 `com.leoneast.orcanext` 需在开发者中心完成对应调试证书、设备、调试 Profile 配置；在 HarmonyOS 5 及以上手机 / 平板真机完成联调：前台主动触发、后台与锁屏、通知中心卡片、状态栏胶囊同步、等待 / 恢复、点击回到对应主机 / 工作区 / 会话、多任务聚合、全部结束收起、系统开关关闭 / 未获权益降级、8 小时上限。
-4. **验收材料**：按华为要求提交每个状态节点的真机卡片、胶囊、锁屏截图与展示时机说明，替换本次申请阶段的设计示意；以平台回执和邮件为准配合验收。
+1. **本申请是申请阶段材料，不是已验收的实况窗上线证明。** 业务场景描述、Word 与设计图均明确：当时为申请阶段 / 开发中版本。当前已在调测设备上完成 PROGRESS 实况窗首次真机验证，但正式权限尚未申请。
+2. **代码与方案对齐情况**：`entry/src/main/ets/app/AgentLiveView.ets` 已使用 `PROGRESS` 事件 + `ProgressLayout` + `ProgressCapsule`，单实例 ID 保持 7311，空闲时 `keepTime=0` 收起。调测中发现系统强制要求 `ProgressLayout.nodeIcons`（2~5 个 rawfile 图标）与 `ProgressCapsule.icon`，已补充 `liveview_node_start.png`、`liveview_node_finish.png`、`liveview_capsule.png`。进度仍为按运行/待处理数量估算的临时值，尚未接入真实步骤计划/步骤进度。
+3. **获批后的签测**：已完成新调试 Profile（`OrcaNext-liveview-debug`）、推送服务开通、中国数据位置、调试证书指纹关联、调测设备白名单；在 Mate 80 Pro Max 真机验证到通知中心卡片「Agent 正在运行 / 2 个运行中」、状态栏胶囊与进度节点图标。仍待验证：等待处理状态、锁屏、点击后会话内容同步、系统开关关闭 / 未获权益降级、8 小时上限。
+4. **验收材料**：按华为要求提交每个状态节点的真机卡片、胶囊、锁屏截图与展示时机说明，替换本次申请阶段的设计示意；现有真机截图保存在本机 `.cache/liveview-evidence/`（含真实主机名和会话标题，提交前需脱敏）。正式权限还需配合方案评审与测试验收。
 5. **旧文档与旧包名**：`docs/liveview-entitlement-application.md` 是早期 TIMER 底稿，已被本次提交取代；`docs/harmony-push.md`、`docs/signing.md` 中出现的 `dev.orcanext.mobile` 是改包名前的历史记录。旧 TIMER 示意图已从本目录移除，避免误用。
-6. **未做事项**：未执行 App 构建、未配置签名 / Profile、未上真机、未做 git commit 或 push；当前申请的审批结果尚未返回。
+6. **未做事项**：真实步骤进度尚未接入；正式权限尚未申请；应用尚未提交 AppGallery；未做 git commit 或 push。
+
+## 6. 获批后落地记录（2026-12-17）
+
+| 项目 | 结果 |
+| --- | --- |
+| 开放能力审批 | 实况窗服务 · 审核通过（2026-12-16 09:20:09 更新） |
+| 新 Profile | 新建 `OrcaNext-liveview-debug`（调试，`com.leoneast.orcanext`，含 MateBook Pro S 与 Mate 80 Pro Max，有效期至 2027-12-15）；能力包含 `com.huawei.service.liveView.entry`；已下载并接入本机 `build-profile.json5`（不入库） |
+| 推送服务 | 已开通；项目数据处理位置设为「中国」；APP ID 已关联调试证书 SHA256 指纹 `41:29:C9:4A:4D:12:56:56:6D:0C:50:8F:1C:9A:6A:6F:10:1E:B8:8D:53:77:62:D2:61:83:BA:D2:4A:B5:8B:AF` |
+| 调测设备 | 推送服务 → 配置 → 实况窗 → 调测设备管理中添加 Mate 80 Pro Max（按 Push Token 登记，别名 Mate 80 Pro Max）；添加时间 2026-12-17 09:47:58，状态「生效中」，有效期至 2027-03-17 |
+| 代码修复 | `ProgressLayout` 增加 `nodeIcons`（rawfile：`liveview_node_start.png`、`liveview_node_finish.png`）；`ProgressCapsule` 增加 `icon`（rawfile：`liveview_capsule.png`）；修复系统 401 参数校验错误 |
+| 真机验证 | Mate 80 Pro Max（0.1.1 调试包）通知中心显示「Agent 正在运行 / 2 个运行中」实况窗卡片，状态栏胶囊出现，进度条与节点图标正常；系统日志确认 `StartLiveView` 成功 |
+| 单元测试 | `node --import ./tests/register.mjs --test --test-concurrency=1 tests/agent-liveview.test.mjs` 5 项通过（已更新 PROGRESS、nodeIcons、capsule.icon 断言） |
+| 未完成 | 真实步骤进度仍为估算值；等待处理状态、锁屏、特殊场景与 8 小时上限未验证；正式权限未申请 |
