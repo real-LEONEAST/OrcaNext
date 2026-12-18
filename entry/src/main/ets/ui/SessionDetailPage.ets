@@ -2,6 +2,7 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentLaunchDraft, AgentLaunchSheet } from './AgentLaunchSheet';
 import { AgentHistorySheet } from './AgentHistorySheet';
 import { AGENT_HISTORY, REVEAL_AGENT_SESSION } from '../rpc/AgentHistory';
+import { PHONE_DELETE, PHONE_RESTART_RESUME, chatDeleteRefusal } from '../rpc/AgentSessionExtras';
 import { sessionIdForPane } from '../rpc/AgentActivity';
 import {
   BROWSER_FLOATING_WORKSPACE, BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP
@@ -582,6 +583,53 @@ export struct SessionDetailPage {
     this.detailSheetOpen = true;
   }
 
+  private confirmChatDelete(tab: SessionTab): void {
+    if (!tab.sessionId || tab.type !== 'agent-session' || !this.tabsReady || !this.canLaunch() ||
+      this.tabActionBusy || !this.capabilities?.includes(PHONE_DELETE)) {
+      return;
+    }
+    const epoch = this.connectionEpoch;
+    const scope = this.tabScope();
+    this.getUIContext().showAlertDialog({
+      title: localized($r('app.string.agent22_delete_title')),
+      message: localizedArgs($r('app.string.agent22_delete_message'), tabTitle(tab)),
+      primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+      secondaryButton: { value: localized($r('app.string.agent22_delete_action')), fontColor: $r('app.color.orca_danger'),
+        action: () => this.deleteChat(tab, scope, epoch) }
+    });
+  }
+
+  private async deleteChat(tab: SessionTab, scope: string, epoch: number): Promise<void> {
+    const hostId = this.hostId;
+    const sessionId = tab.sessionId;
+    if (!sessionId || this.tabActionBusy || !this.visible || scope !== this.tabScope() ||
+      !this.connectedTo(hostId, epoch) || this.selectedId !== tab.id ||
+      !publishedTab(this.tabs, tab) || !this.capabilities?.includes(PHONE_DELETE)) {
+      return;
+    }
+    this.tabActionBusy = true;
+    let problem = '';
+    try {
+      const result = await this.service!.rpcFor(hostId).deleteChat(sessionId);
+      if (result.outcome === 'deleted' || result.reason === 'not-found') {
+        this.service!.chatTails.remove(hostId, sessionId);
+      } else {
+        problem = chatDeleteRefusal(result.reason);
+      }
+    } catch {
+      problem = localized($r('app.string.agent22_delete_tabs_unknown'));
+    } finally {
+      this.tabActionBusy = false;
+    }
+    if (this.visible && scope === this.tabScope() && this.connectedTo(hostId, epoch)) {
+      if (problem) {
+        this.getUIContext().showAlertDialog({ title: localized($r('app.string.agent22_delete_action')), message: problem,
+          confirm: { value: localized($r('app.string.action_done')), action: () => {} } });
+      }
+      this.refresh();
+    }
+  }
+
   private canSubmitTabAction(): boolean {
     return this.canLaunch() && !this.terminalBusy && !this.tabActionBusy &&
       this.tabActionScope === this.tabScope() && (this.tabActionCheck || this.tabActionEpoch === this.connectionEpoch);
@@ -923,6 +971,8 @@ export struct SessionDetailPage {
         path: historyWorkspacePath(this.worktree), online: this.state === ConnectionState.Connected,
         epoch: this.connectionEpoch, unavailable: this.historyReason(),
         canReveal: this.capabilities?.includes(REVEAL_AGENT_SESSION) === true,
+        canResume: this.capabilities?.includes(PHONE_RESTART_RESUME) === true,
+        canDelete: this.capabilities?.includes(PHONE_DELETE) === true,
         onOpened: (snapshot: SessionTabs, sessionId: string) => this.historyOpened(snapshot, sessionId) })
     } else if (this.detailSheet === 'terminals') {
       this.terminalLayoutSheet()
@@ -1053,6 +1103,10 @@ export struct SessionDetailPage {
       { value: localized($r('app.string.session_pr_checks')), action: () => this.openTools('pr') });
     if (tab) {
       this.addTabAction(actions, 'close', localized($r('app.string.session_close_tab')), tab);
+      if (tab.type === 'agent-session' && tab.sessionId && this.capabilities?.includes(PHONE_DELETE)) {
+        actions.push({ value: localized($r('app.string.agent22_delete_title')), enabled: this.canLaunch() && this.tabsReady && !this.tabActionBusy,
+          action: () => this.confirmChatDelete(tab) });
+      }
     }
     return actions;
   }

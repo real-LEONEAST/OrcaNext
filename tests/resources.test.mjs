@@ -27,3 +27,19 @@ test('English strings are actually translated for navigation and settings', () =
     assert.match(english.get(key), /[A-Za-z]/);
   }
 });
+
+test('Agent session release strings have English translations, matching format arguments and a call site', () => {
+  const base = strings('base');
+  const english = strings('en_US');
+  const files = ['ui/AgentHistorySheet', 'ui/SessionDetailPage', 'ui/ChatPane', 'ui/ChatMediaSheet',
+    'ui/ChatMessage', 'ui/models/ChatMarkdown', 'rpc/AgentSessionExtras'];
+  const code = files.map(file => readFileSync(new URL(
+    '../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')).join('\n');
+  for (const [key, value] of base) {
+    if (!key.startsWith('agent22_')) continue;
+    assert.match(english.get(key), /[A-Za-z]/, key);
+    assert.doesNotMatch(english.get(key), /\p{Script=Han}/u, key);
+    assert.deepEqual(value.match(/%[ds]/g), english.get(key).match(/%[ds]/g), key);
+    assert.ok(code.includes("'" + key + "'") || code.includes("'app.string." + key + "'"), key);
+  }
+});

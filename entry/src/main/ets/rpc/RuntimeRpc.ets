@@ -20,9 +20,17 @@ import {
   TurnState, WorktreeCreateParams
 } from './AgentControl';
 import { RpcError } from './RpcConnection';
-import { WorkspaceRpc, workspaceReference } from './WorkspaceRpc';
+import { FilePreview, WorkspaceRpc, workspaceReference } from './WorkspaceRpc';
 import { TerminalClient, TerminalStreamDecoder, TerminalStreamEvent, TerminalViewport } from './TerminalStream';
 import { HistoryChat, HistoryScan } from './AgentHistory';
+import {
+  AttachmentImagePage, CHAT_IMAGE_MAX_BYTES, IMAGE_RANGE_BYTES, VISUAL_MAX_BYTES, VisualImagePage, VisualReply,
+  base64Size, imageData, imageDataSource, inlineVisualImages, storedImageMime, visualImageSources
+} from './ChatMedia';
+import {
+  ChatStatus, ChatStatusEvent, DeleteChatResult, GoalChange, GoalFields, GoalReceipt, McpOperation, McpResult, ModelCatalogParams,
+  ModelCatalogResult, RestartOffers, RewindCheckpoint, RewindFields, RewindReceipt, ThreadGoalTransition
+} from './AgentSessionExtras';
 import {
   ChatUsage, ConversationCommand, ConversationCommandFields, ConversationCommandReceipt,
   HostUsage, HostUsageEvent, HostUsageParams, SlashCommand, SlashCommandReply
@@ -292,6 +300,18 @@ export interface JournalCursor {
   sequence: number;
 }
 
+interface RewindParams extends RewindFields { envelope: MutationEnvelope }
+interface GoalParams extends GoalFields { envelope: MutationEnvelope }
+interface SessionItemParams { sessionId: string; itemId: string }
+interface SessionIdParams { sessionId: string }
+interface RestartParams { sessionIds: string[] }
+interface McpParams { sessionId: string; operation: McpOperation }
+interface OkResult { ok: boolean }
+interface AttachmentImageParams { path: string; offset?: number; length?: number; expectedSnapshot?: string }
+interface HostChatImageParams { worktree: string; path: string }
+interface VisualParams { sessionId: string; file: string }
+interface VisualImageParams { sessionId: string; src: string; offset: number; maxBytes: number }
+
 export interface ChatHistoryParams {
   sessionId: string;
   direction: string;
@@ -340,6 +360,7 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
   blocks?: ChatTextBlock[];
   contextUsage?: ChatContextUsage;
   contextClear?: Object;
+  threadGoal?: ThreadGoalTransition;
   turnLifecycle?: ChatTurnContext;
   turnId?: string;
   outcome?: string;
@@ -365,6 +386,7 @@ interface ChatMessageAuthor {
 
 export interface ChatItem {
   itemId: string;
+  agentId?: string;
   sequence: number;
   sequenceIndex?: number;
   revision: number;
@@ -559,6 +581,9 @@ interface NotificationGetMissedParams extends NotificationSubscribeParams { last
 interface NotificationUnsubscribeParams { subscriptionId: string }
 
 export class RuntimeRpc {
+  private chatStatusStream?: SessionSubscription;
+  private chatStatuses = new Map<string, ChatStatus>();
+  private chatStatusListeners = new Set<() => void>();
   readonly workspace: WorkspaceRpc;
   readonly groups: BotGroupsRpc;
   readonly automations: AutomationRpc;
@@ -988,6 +1013,184 @@ export class RuntimeRpc {
 
   async readChat(params: ChatHistoryParams): Promise<ChatHistoryResult> {
     return await this.session.call('agentSession.history', params, this.readTimeout, false) as ChatHistoryResult;
+  }
+
+  async rewindCheckpoint(sessionId: string, itemId: string): Promise<RewindCheckpoint> {
+    const params: SessionItemParams = { sessionId, itemId };
+    return await this.session.call('agentSession.rewindCheckpoint', params, this.readTimeout, false) as RewindCheckpoint;
+  }
+
+  async rewindChat(sessionId: string, fence: number, fields: RewindFields): Promise<AgentMutationResult<RewindReceipt>> {
+    const method = 'agentSession.rewind';
+    // The host's restoreFiles branch can overwrite newer edits. This client only rewinds chat.
+    const ordered: RewindFields = { expectedEpoch: fields.expectedEpoch, itemId: fields.itemId };
+    const params: RewindParams = { envelope: this.chatEnvelope(sessionId, fence, method, ordered),
+      expectedEpoch: ordered.expectedEpoch, itemId: ordered.itemId };
+    return await this.session.call(method, params, 195000, false) as AgentMutationResult<RewindReceipt>;
+  }
+
+  async restartOffers(): Promise<RestartOffers> {
+    return await this.session.call('agentSession.restartResumable', undefined, this.readTimeout, false) as RestartOffers;
+  }
+
+  async resumeChats(sessionIds: string[]): Promise<RestartOffers> {
+    const params: RestartParams = { sessionIds };
+    return await this.session.call('agentSession.restartContinue', params, 600000, false) as RestartOffers;
+  }
+
+  async deleteChat(sessionId: string): Promise<DeleteChatResult> {
+    const params: SessionIdParams = { sessionId };
+    return await this.session.call('agentSession.delete', params, 120000, false) as DeleteChatResult;
+  }
+
+  async modelCatalog(params: ModelCatalogParams): Promise<ModelCatalogResult> {
+    return await this.session.call('agentSession.modelCatalog', params, params.waitForListing ? 65000 : 15000,
+      false) as ModelCatalogResult;
+  }
+
+  async chatMcp(sessionId: string, operation: McpOperation): Promise<McpResult> {
+    const params: McpParams = { sessionId, operation };
+    return await this.session.call('agentSession.mcp', params, 45000, false) as McpResult;
+  }
+
+  async changeThreadGoal(sessionId: string, fence: number, change: GoalChange): Promise<AgentMutationResult<GoalReceipt>> {
+    const method = 'agentSession.threadGoal';
+    const ordered: GoalChange = { kind: change.kind, objective: change.objective, status: change.status };
+    const fields: GoalFields = { change: ordered };
+    const params: GoalParams = { envelope: this.chatEnvelope(sessionId, fence, method, fields), change: ordered };
+    return await this.session.call(method, params, 195000, false) as AgentMutationResult<GoalReceipt>;
+  }
+
+  async skipAsyncQuestions(sessionId: string, itemId: string): Promise<OkResult> {
+    const params: SessionItemParams = { sessionId, itemId };
+    return await this.session.call('agentSession.skipAsyncQuestions', params, this.readTimeout, false) as OkResult;
+  }
+
+  async readChatImage(worktreeId: string, source: string, active: () => boolean): Promise<string> {
+    if (source.startsWith('data:')) {
+      return imageDataSource(source);
+    }
+    if (!source || source.length > 4096 || /^(?:https?:|content:|blob:)/i.test(source)) {
+      return '';
+    }
+    if (!source.split(/[\\/]/).includes('agent-session-attachments')) {
+      const params: HostChatImageParams = { worktree: 'id:' + worktreeId, path: source };
+      const result = worktreeId ?
+        await this.session.call('files.readChatImage', params, 15000, false) as FilePreview : undefined;
+      return result?.isImage ? imageData(result.mimeType ?? '', result.content ?? '') : '';
+    }
+    const params: AttachmentImageParams = { path: source };
+    try {
+      const result = await this.session.call('agentSessionAttachment.read', params, 15000, false) as FilePreview;
+      return result?.isImage ? imageData(result.mimeType ?? '', result.content ?? '') : '';
+    } catch (error) {
+      if (!(error instanceof RpcError) || error.message !== 'file_too_large') {
+        throw error as Error;
+      }
+    }
+    const mime = storedImageMime(source);
+    if (!mime || !active()) {
+      return '';
+    }
+    const probe = await this.readAttachmentImagePage({ path: source, offset: 0, length: 1 });
+    if (!Number.isSafeInteger(probe.size) || probe.size <= 0 || probe.size > CHAT_IMAGE_MAX_BYTES ||
+      !/^[a-f0-9]{64}$/.test(probe.snapshot)) {
+      return '';
+    }
+    const parts: string[] = [];
+    for (let offset = 0; offset < probe.size; offset += IMAGE_RANGE_BYTES) {
+      if (!active()) {
+        return '';
+      }
+      const page = await this.readAttachmentImagePage({ path: source, offset, length: IMAGE_RANGE_BYTES,
+        expectedSnapshot: probe.snapshot });
+      const expected = Math.min(probe.size - offset, IMAGE_RANGE_BYTES);
+      if (page.snapshot !== probe.snapshot || page.size !== probe.size || page.bytesRead !== expected ||
+        page.eof !== (offset + expected === probe.size) || base64Size(page.contentBase64) !== expected) {
+        return '';
+      }
+      parts.push(page.contentBase64);
+    }
+    return imageData(mime, parts.join(''));
+  }
+
+  private async readAttachmentImagePage(params: AttachmentImageParams): Promise<AttachmentImagePage> {
+    return await this.session.call('agentSessionAttachment.readTextChunk', params, 15000, false) as AttachmentImagePage;
+  }
+
+  async readChatVisual(sessionId: string, file: string, active: () => boolean): Promise<string> {
+    const params: VisualParams = { sessionId, file };
+    const result = await this.session.call('agentSession.readVisual', params, 15000, false) as VisualReply;
+    if (!result?.ok || typeof result.html !== 'string' || utf8(result.html).length > VISUAL_MAX_BYTES) {
+      return '';
+    }
+    const images = new Map<string, string>();
+    let remaining = 2 * 1024 * 1024;
+    for (const src of visualImageSources(result.html)) {
+      if (!active() || remaining <= 0) {
+        break;
+      }
+      const data = await this.readVisualImage(sessionId, src, remaining, active).catch(() => '');
+      if (data) {
+        remaining -= Math.ceil(data.length * 3 / 4);
+        images.set(src, data);
+      }
+    }
+    return inlineVisualImages(result.html, images);
+  }
+
+  private async readVisualImage(sessionId: string, src: string, maxBytes: number, active: () => boolean): Promise<string> {
+    let offset = 0;
+    let revision = '';
+    let size = 0;
+    let mimeType = '';
+    const parts: string[] = [];
+    do {
+      if (!active()) {
+        return '';
+      }
+      const params: VisualImageParams = { sessionId, src, maxBytes, offset };
+      const page = await this.session.call('agentSession.readVisualImage', params, 15000, false) as VisualImagePage;
+      const length = base64Size(page?.base64);
+      if (!page?.ok || !page.revision || page.offset !== offset || !Number.isSafeInteger(page.sizeBytes) ||
+        page.sizeBytes > maxBytes || length <= 0 || offset + length > page.sizeBytes ||
+        (offset + length < page.sizeBytes && length % 3 !== 0) ||
+        (offset > 0 && (page.revision !== revision || page.sizeBytes !== size || page.mimeType !== mimeType))) {
+        return '';
+      }
+      revision = page.revision;
+      size = page.sizeBytes;
+      mimeType = page.mimeType;
+      parts.push(page.base64);
+      offset += length;
+    } while (offset < size);
+    return imageData(mimeType, parts.join(''));
+  }
+
+  observeChatStatus(sessionId: string, listener: (status?: ChatStatus) => void): () => void {
+    const notify = (): void => listener(this.chatStatuses.get(sessionId));
+    if (!this.chatStatusStream) {
+      this.chatStatusStream = this.session.subscribe('agentSession.subscribeStatus', undefined, '', () => undefined,
+        (value?: Object, error?: Error) => {
+          const event = value as ChatStatusEvent | undefined;
+          if (error || event?.type === 'end') {
+            this.chatStatusStream?.unsubscribe().catch(() => {});
+            this.chatStatusStream = undefined;
+            this.chatStatuses.clear();
+          } else if (event?.type === 'snapshot') {
+            this.chatStatuses.clear();
+            event.sessions?.forEach(status => this.chatStatuses.set(status.sessionId, status));
+          } else if (event?.type === 'status' && event.session) {
+            this.chatStatuses.set(event.session.sessionId, event.session);
+          } else if (event?.type === 'removed') {
+            event.sessionIds?.forEach(id => this.chatStatuses.delete(id));
+          }
+          this.chatStatusListeners.forEach(read => read());
+        });
+    }
+    this.chatStatusListeners.add(notify);
+    notify();
+    return () => { this.chatStatusListeners.delete(notify); };
   }
 
   async readChatOptions(sessionId: string): Promise<ChatOptions> {

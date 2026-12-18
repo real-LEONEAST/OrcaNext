@@ -463,7 +463,9 @@ async function mock(t, options = {}) {
               'agent-session.structured.registered-agents.v1', 'agent-session.current-requests.v1',
               'agent-session.turn-item.v1', 'agent-session.structured.client-launch-mode.v1',
               'bots.item-waiting.v1', 'bots.persistent-needs-you.v1',
-              'agent-session.queued-image-cards.v1', 'agent-session.commands-on-request.v1'
+              'agent-session.queued-image-cards.v1', 'agent-session.commands-on-request.v1',
+              'agent-session.coherent-model-catalog.v1', 'agent-session.model-catalog.progress.v1',
+              'agent-session.model-catalog.model-efforts.v1'
             ]);
             return ok(params);
           case 'repo.list':
@@ -1462,4 +1464,53 @@ test('session detail RPCs resume at the chat cursor and explicitly release chat 
   await shell.unsubscribe();
   assert.deepEqual(desktop.requests.slice(-2).map(request => request.method),
     ['agentSession.unsubscribe', 'terminal.unsubscribe']);
+});
+
+test('chat-only rewind leaves manual edits untouched, and reconnect after a lost reply does not replay it', async t => {
+  let epoch = 'before';
+  let refuse = true;
+  let rewinds = 0;
+  const edits = new Map([['notes.md', 'manual changes made after the checkpoint']]);
+  const desktop = await mock(t, {
+    capabilities: ['agent-session.rewind.phone.v1', 'agent-session.rewind-files.v1'],
+    handle(request, ok, _fail, socket) {
+      if (request.method === 'agentSession.rewindCheckpoint') {
+        ok({ canRestoreFiles: true });
+      } else if (request.method === 'agentSession.rewind') {
+        rewinds++;
+        assert.equal(request.params.expectedEpoch, epoch);
+        if (request.params.restoreFiles === true) edits.set('notes.md', 'checkpoint contents');
+        assert.equal(Object.hasOwn(request.params, 'restoreFiles'), false);
+        if (refuse) {
+          ok({ ok: false, refusal: { code: 'agent_session_operation_invalid' } });
+        } else {
+          epoch = 'after';
+          socket.close(1012, 'rewind reply lost');
+        }
+      } else if (request.method === 'agentSession.history') {
+        ok({ ok: true, page: { sessionId: request.params.sessionId, epoch, fence: 12,
+          items: [], liveCursor: { epoch, sequence: 7 } } });
+      } else {
+        return false;
+      }
+      return true;
+    },
+  });
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  await client.pair(desktop.url);
+  const rpc = client.rpc;
+  const sessionId = 'fixture-chat';
+  assert.equal((await rpc.rewindCheckpoint(sessionId, 'one')).canRestoreFiles, true);
+  assert.equal((await rpc.rewindChat(sessionId, 12, { itemId: 'one', expectedEpoch: 'before' })).ok, false);
+  assert.equal((await rpc.sendChat(rpc.prepareChatMessage(sessionId, 12, 'Chat still accepts messages'))).ok, true);
+  refuse = false;
+  await assert.rejects(rpc.rewindChat(sessionId, 12, { itemId: 'one', expectedEpoch: 'before' }), { code: 'disconnected' });
+  await until(() => client.state === 'connected');
+  assert.equal((await rpc.readChat({ sessionId, direction: 'tail' })).page.epoch, 'after');
+  assert.equal((await rpc.sendChat(rpc.prepareChatMessage(sessionId, 12, 'Continue from fresh history'))).ok, true);
+  assert.equal(rewinds, 2);
+  assert.equal(edits.get('notes.md'), 'manual changes made after the checkpoint');
 });

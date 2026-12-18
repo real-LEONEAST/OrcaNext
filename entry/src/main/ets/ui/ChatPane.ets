@@ -3,6 +3,14 @@ import { image } from '@kit.ImageKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
 import { BOTS_MOBILE } from '../rpc/BotRpc';
+import { ChatMediaRef } from '../rpc/ChatMedia';
+import { ChatMediaSheet } from './ChatMediaSheet';
+import {
+  AsyncQuestion, CHAT_MCP, CHAT_STATUS_FEED, ChatStatus, GoalChange, McpOperation, McpResult, McpServer,
+  MODEL_CATALOG, MODEL_EFFORTS, MODEL_PROGRESS, MODEL_SAVED, ModelCatalogParams, ModelCatalogResult,
+  PHONE_REWIND, PHONE_THREAD_GOAL, REWIND_FILES, SKIP_ASYNC_QUESTIONS, ThreadGoal, currentThreadGoal,
+  mergeCatalogModels, rewindFloor, rewindTarget
+} from '../rpc/AgentSessionExtras';
 import {
   ChatSubmissionState, ChatWorkState, CONVERSATION_STOP, CURRENT_REQUESTS, CurrentRequestsMarker,
   legacyQuestionAnswer, PHONE_CONTINUE, QUESTION_ANSWERS, QuestionAnswer
@@ -49,7 +57,7 @@ import {
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
-type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort';
+type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'mcp' | 'goal';
 
 @Component
 export struct ChatPane {
@@ -84,6 +92,27 @@ export struct ChatPane {
   @State private historyProblem: string = '';
   @State private historyExpired: boolean = false;
   @State private chatOptions?: ChatOptions = undefined;
+  @State private catalog?: ModelCatalogResult = undefined;
+  @State private catalogLoading: boolean = false;
+  private catalogRequest = 0;
+  @State private rewindOpen: boolean = false;
+  @State private rewindChecking: boolean = false;
+  @State private rewindFiles?: boolean = undefined;
+  @State private rewindBusy: boolean = false;
+  @State private rewindBlocked: boolean = false;
+  private rewindItem?: ChatItem;
+  private rewindEpoch = '';
+  private rewindScope = 0;
+  @State private asyncQuestion?: AsyncQuestion = undefined;
+  @State private skippedQuestion: string = '';
+  @State private skippingQuestion: boolean = false;
+  private stopChatStatus?: () => void;
+  @State private goalText: string = '';
+  @State private liveGoal: ThreadGoal | null = null;
+  @State private goalBusy: boolean = false;
+  @State private mcp?: McpResult = undefined;
+  @State private mcpBusy: boolean = false;
+  @State private mcpCallback: string = '';
   @State private phoneAttachments: boolean = false;
   @State private permissionModes: boolean = false;
   @State private permissionOwn: boolean = false;
@@ -130,6 +159,9 @@ export struct ChatPane {
   private sheetRequest = 0;
   private afterOptionClose?: () => void;
   @State private usageOpen: boolean = false;
+  @State private mediaOpen: boolean = false;
+  @State private media?: ChatMediaRef = undefined;
+  private mediaRpc?: RuntimeRpc;
   private commandTimer = -1;
   private fileTimer = -1;
   private commandRequest = 0;
@@ -174,6 +206,13 @@ export struct ChatPane {
   }
 
   private stopStream(): void {
+    this.stopChatStatus?.();
+    this.stopChatStatus = undefined;
+    this.asyncQuestion = undefined;
+    this.rewindBlocked = false;
+    this.rewindOpen = false;
+    this.catalogRequest++;
+    this.catalogLoading = false;
     this.closeQueueEdit();
     this.cancelSheetSearch();
     clearTimeout(this.commandTimer);
@@ -192,6 +231,14 @@ export struct ChatPane {
     this.requestMarker = undefined;
     this.requestItems = undefined;
     this.promptReady = false;
+  }
+
+  private openMedia(media: ChatMediaRef): void {
+    if (this.online && this.visible) {
+      this.mediaRpc = this.service!.rpcFor(this.hostId);
+      this.media = media;
+      this.mediaOpen = true;
+    }
   }
 
   private syncConnection(): void {
@@ -379,9 +426,13 @@ export struct ChatPane {
   }
 
   private rememberPromptEpoch(epoch: string): void {
+    if (this.draft.unconfirmedRewindEpoch && this.draft.unconfirmedRewindEpoch !== epoch) {
+      this.draft.unconfirmedRewindEpoch = '';
+    }
     if (this.journalEpoch !== epoch) {
       this.journalEpoch = epoch;
       this.settledPrompts.clear();
+      this.skippedQuestion = '';
     }
   }
 
@@ -521,6 +572,7 @@ export struct ChatPane {
     this.updateContext(ordered);
     if (!this.readOnly) {
       this.updateWork(ordered);
+      this.updateGoal(ordered);
     }
     this.hasOlder = this.timeline.olderCursor !== undefined;
     this.canWrite = !this.readOnly && this.timeline.fence > 0;
@@ -570,6 +622,17 @@ export struct ChatPane {
       this.phoneAttachments = capabilities.includes('agent-session.attachments.phone.v1');
       this.permissionModes = capabilities.includes('agent-session.permission-modes.v1');
       this.permissionOwn = capabilities.includes('agent-session.permission-own.v1');
+      if (!this.stopChatStatus && capabilities.includes(CHAT_STATUS_FEED) &&
+        (capabilities.includes(SKIP_ASYNC_QUESTIONS) || capabilities.includes(PHONE_REWIND))) {
+        this.stopChatStatus = rpc.observeChatStatus(this.sessionId, (status?: ChatStatus) => {
+          if (generation === this.generation) {
+            const question = status?.awaitsQuestion;
+            this.asyncQuestion = question?.itemId && question.text &&
+              question.itemId !== status?.asyncQuestionsSkippedThrough ? question : undefined;
+            this.rewindBlocked = !!status?.rewindBlockedReason;
+          }
+        });
+      }
       if (this.draft.pendingSend && !this.draft.busy) {
         this.checkSend();
       }
@@ -578,6 +641,252 @@ export struct ChatPane {
       this.loadCommands();
     }
     this.updateContext();
+    this.updateGoal();
+    if (this.optionOpen && ['model', 'effort'].includes(this.optionKind)) {
+      this.loadModelCatalog();
+    }
+  }
+
+  private models(): ChatModelChoice[] {
+    return mergeCatalogModels(this.chatOptions?.models ?? [], this.catalog);
+  }
+
+  private async loadModelCatalog(): Promise<void> {
+    if (!this.online || !this.agent || !this.capabilities?.some(value =>
+      [MODEL_CATALOG, MODEL_SAVED, MODEL_PROGRESS, MODEL_EFFORTS].includes(value))) {
+      return;
+    }
+    const request = ++this.catalogRequest;
+    const params: ModelCatalogParams = { agent: this.agent, sessionId: this.sessionId,
+      selectedModel: this.capabilities.includes(MODEL_EFFORTS) ? this.chatOptions?.current.model || undefined : undefined };
+    const rpc = this.service!.rpcFor(this.hostId);
+    this.catalogLoading = true;
+    try {
+      let result = await rpc.modelCatalog(params);
+      for (let attempt = 0; request === this.catalogRequest; attempt++) {
+        if (result.origin !== 'unknown') {
+          this.catalog = result;
+        }
+        if (!result.listingInProgress || !this.capabilities.includes(MODEL_PROGRESS) || attempt >= 2 ||
+          !this.optionOpen || !['model', 'effort'].includes(this.optionKind)) {
+          break;
+        }
+        params.waitForListing = true;
+        result = await rpc.modelCatalog(params);
+      }
+    } catch {
+      // The per-chat options remain available when the host cannot provide a separate catalog.
+    } finally {
+      if (request === this.catalogRequest) {
+        this.catalogLoading = false;
+      }
+    }
+  }
+
+  private canRewind(): boolean {
+    return this.canChangeOption() && this.capabilities?.includes(PHONE_REWIND) === true &&
+      this.chatOptions?.rewind?.supported === true && !this.rewindBlocked && !this.working && !this.hostWorking &&
+      !this.workBusy && !this.queueBusy && !this.prompts.length && !this.queued.length && !this.editing &&
+      !this.picking && !this.dictating && !this.draft.unconfirmedRewindEpoch;
+  }
+
+  private async offerRewind(id: string): Promise<void> {
+    const item = this.messages.get(id)?.item;
+    if (!this.canRewind() || !item || !this.canRewindItem(item)) {
+      if (this.canRewind()) {
+        this.sendProblem = localized($r('app.string.agent22_rewind_unavailable'));
+      }
+      return;
+    }
+    this.rewindItem = item;
+    this.rewindEpoch = this.timeline.journalEpoch;
+    const scope = ++this.rewindScope;
+    const generation = this.generation;
+    this.rewindFiles = undefined;
+    this.rewindOpen = true;
+    this.rewindChecking = this.capabilities?.includes(REWIND_FILES) === true;
+    if (!this.rewindChecking) {
+      return;
+    }
+    try {
+      const result = await this.service!.rpcFor(this.hostId).rewindCheckpoint(this.sessionId, id);
+      if (scope === this.rewindScope && generation === this.generation && this.rewindOpen) {
+        this.rewindFiles = result.canRestoreFiles;
+      }
+    } catch {
+      // Chat rewind is offered independently from the file snapshot read.
+    } finally {
+      if (scope === this.rewindScope && generation === this.generation) {
+        this.rewindChecking = false;
+      }
+    }
+  }
+
+  private canRewindItem(item: ChatItem): boolean {
+    const items = this.timeline.ordered();
+    const floor = rewindFloor(items, this.timeline.journalEpoch, this.chatOptions?.contextUsage?.contextFloor);
+    return rewindTarget(item, items, floor);
+  }
+
+  private async rewind(): Promise<void> {
+    const item = this.rewindItem;
+    const expectedEpoch = this.rewindEpoch;
+    if (!this.rewindOpen || !this.canRewind() || !item || !this.canRewindItem(item) ||
+      expectedEpoch !== this.timeline.journalEpoch) {
+      this.rewindOpen = false;
+      return;
+    }
+    const generation = this.generation;
+    this.rewindOpen = false;
+    this.rewindBusy = true;
+    this.draft.busy = true;
+    this.draft.unconfirmedRewindEpoch = expectedEpoch;
+    this.sendProblem = '';
+    try {
+      const result = await this.service!.rpcFor(this.hostId).rewindChat(this.sessionId, this.timeline.fence, {
+        itemId: item.itemId, expectedEpoch
+      });
+      if (result?.ok === false && result.refusal?.code &&
+        !['agent_session_operation_unknown', 'agent_session_operation_expired'].includes(result.refusal.code)) {
+        this.draft.unconfirmedRewindEpoch = '';
+        if (this.visible) {
+          this.sendProblem = chatRefusalMessage(result.refusal.code);
+        }
+      } else if (result?.ok === true && result.value?.itemId === item.itemId && result.value.epoch &&
+        result.value.epoch !== expectedEpoch) {
+        this.draft.unconfirmedRewindEpoch = '';
+        this.service!.chatTails.remove(this.hostId, this.sessionId);
+        const text = (item.body.blocks ?? []).filter(block => block.type === 'text')
+          .map(block => block.text ?? '').join('\n\n') || item.body.text || '';
+        this.draft.replaceText([text, this.draft.text].filter(value => value).join('\n\n'));
+        const images = (item.body.blocks ?? []).filter(block => block.type === 'image-ref' && !!block.path);
+        const held = new Set(this.draft.attachments.map(value => value.uri));
+        const restored: ChatDraftAttachment[] = [];
+        for (const block of images) {
+          const path = block.path!;
+          if (held.has(path) || held.size >= MAX_DRAFT_ATTACHMENTS) {
+            continue;
+          }
+          held.add(path);
+          const name = path.split(/[\\/]/).pop() || localized($r('app.string.agent22_media_image'));
+          restored.push({ uri: path, name, image: true, transfer: { phase: 'ready', percent: 100,
+            uploaded: { path, name, byteLength: 0 } } });
+        }
+        this.draft.attachments = [...restored, ...this.draft.attachments];
+      } else if (this.visible) {
+        this.sendProblem = localized($r('app.string.agent22_rewind_unknown'));
+      }
+    } catch {
+      if (this.visible) {
+        this.sendProblem = localized($r('app.string.agent22_rewind_unknown'));
+      }
+    } finally {
+      if (this.online && this.visible && generation === this.generation) {
+        await this.load();
+      }
+      this.rewindBusy = false;
+      this.draft.busy = false;
+    }
+  }
+
+  private async skipQuestion(): Promise<void> {
+    const itemId = this.asyncQuestion?.itemId;
+    if (!itemId || this.skippingQuestion || !this.online || !this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
+      return;
+    }
+    const generation = this.generation;
+    this.skippingQuestion = true;
+    try {
+      if ((await this.service!.rpcFor(this.hostId).skipAsyncQuestions(this.sessionId, itemId)).ok &&
+        generation === this.generation) {
+        this.skippedQuestion = itemId;
+      }
+    } catch {
+      if (generation === this.generation) {
+        this.sendProblem = localized($r('app.string.agent22_question_unknown'));
+      }
+    } finally {
+      this.skippingQuestion = false;
+    }
+  }
+
+  private goal(): ThreadGoal | null {
+    return this.liveGoal;
+  }
+
+  private updateGoal(items: ChatItem[] = this.timeline.ordered()): void {
+    this.liveGoal = currentThreadGoal(items, this.timeline.journalEpoch,
+      this.chatOptions?.threadGoal ?? this.chatOptions?.reportedThreadGoal);
+  }
+
+  private goalStatusChange(): string {
+    const status = this.goal()?.status ?? '';
+    return status === 'active' ? 'paused' : ['paused', 'blocked', 'usageLimited'].includes(status) ? 'active' : '';
+  }
+
+  private goalStatusLabel(status: string): string {
+    switch (status) {
+      case 'active': return localized($r('app.string.agent22_goal_active'));
+      case 'paused': return localized($r('app.string.agent22_goal_paused'));
+      case 'blocked': return localized($r('app.string.agent22_goal_blocked'));
+      case 'usageLimited': return localized($r('app.string.agent22_goal_limit'));
+      case 'budgetLimited': return localized($r('app.string.agent22_goal_budget'));
+      case 'complete': return localized($r('app.string.agent22_goal_complete'));
+      default: return localized($r('app.string.agent22_goal_status_unknown'));
+    }
+  }
+
+  private async changeGoal(change: GoalChange): Promise<void> {
+    if (!this.canChangeOption() || this.goalBusy || !this.chatOptions?.threadGoal ||
+      !this.capabilities?.includes(PHONE_THREAD_GOAL) || (change.kind === 'set' && !change.objective)) {
+      return;
+    }
+    const generation = this.generation;
+    this.goalBusy = true;
+    this.sendProblem = '';
+    try {
+      const result = await this.service!.rpcFor(this.hostId).changeThreadGoal(this.sessionId, this.timeline.fence, change);
+      if (generation === this.generation) {
+        this.timeline.trackFence(result.fence);
+        if (!result.ok) {
+          this.sendProblem = chatRefusalMessage(result.refusal?.code);
+        }
+        await this.loadChatOptions(generation);
+      }
+    } catch {
+      if (generation === this.generation) {
+        this.sendProblem = localized($r('app.string.agent22_goal_unknown'));
+        await this.loadChatOptions(generation);
+      }
+    } finally {
+      this.goalBusy = false;
+    }
+  }
+
+  private async requestMcp(operation: McpOperation): Promise<void> {
+    if (!this.online || this.mcpBusy || !this.capabilities?.includes(CHAT_MCP)) {
+      return;
+    }
+    const generation = this.generation;
+    this.mcpBusy = true;
+    this.sendProblem = '';
+    try {
+      const result = await this.service!.rpcFor(this.hostId).chatMcp(this.sessionId, operation);
+      if (generation === this.generation) {
+        if (result.status === 'failed') {
+          this.sendProblem = result.message || localized($r('app.string.agent22_mcp_failed'));
+        } else {
+          this.mcp = result;
+          this.mcpCallback = '';
+        }
+      }
+    } catch {
+      if (generation === this.generation) {
+        this.sendProblem = localized($r('app.string.agent22_mcp_unknown'));
+      }
+    } finally {
+      this.mcpBusy = false;
+    }
   }
 
   private async setChatOption(key: string, value: string): Promise<boolean> {
@@ -621,7 +930,7 @@ export struct ChatPane {
   }
 
   private effortChoices(): ChatOptionChoice[] {
-    const model = this.chatOptions?.models.find(row => row.id === this.chatOptions?.current.model);
+    const model = this.models().find(row => row.id === this.chatOptions?.current.model);
     return (model?.efforts ?? []).concat(model?.chatEfforts ?? []);
   }
 
@@ -860,7 +1169,7 @@ export struct ChatPane {
   }
 
   private canChangeOption(): boolean {
-    return this.online && this.canWrite && !this.draft.busy && !this.changingOption &&
+    return this.online && this.canWrite && !this.draft.busy && !this.changingOption && !this.rewindBusy && !this.goalBusy &&
       !this.draft.pendingSend && !this.draft.pendingCommand;
   }
 
@@ -880,6 +1189,8 @@ export struct ChatPane {
       case 'skills': return localized($r('app.string.option_skills'));
       case 'model': return localized($r('app.string.option_model'));
       case 'effort': return localized($r('app.string.option_effort'));
+      case 'mcp': return localized($r('app.string.agent22_mcp_title'));
+      case 'goal': return localized($r('app.string.agent22_goal_title'));
       default: return this.agent === 'codex' ? 'Codex' : this.agent === 'claude' ? 'Claude Code' : localized($r('app.string.option_session'));
     }
   }
@@ -893,6 +1204,12 @@ export struct ChatPane {
     this.sendProblem = '';
     if (page === 'files') {
       this.searchSheetFiles('');
+    } else if (page === 'model' || page === 'effort') {
+      this.loadModelCatalog();
+    } else if (page === 'mcp') {
+      this.requestMcp({ action: 'status' });
+    } else if (page === 'goal') {
+      this.goalText = this.goal()?.objective ?? '';
     }
     if (this.wantsCommands()) {
       this.loadCommands();
@@ -974,7 +1291,7 @@ export struct ChatPane {
 
   private optionModels(): ChatModelChoice[] {
     const query = this.optionQuery.trim().toLowerCase();
-    return (this.chatOptions?.models ?? []).filter(model => model.label.toLowerCase().includes(query) ||
+    return this.models().filter(model => model.label.toLowerCase().includes(query) ||
       model.id.toLowerCase().includes(query));
   }
 
@@ -1003,6 +1320,12 @@ export struct ChatPane {
       return false;
     }
     const name = input.name === 'new' && (this.agent === 'codex' || this.agent === 'antigravity') ? 'clear' : input.name;
+    if (name === 'mcp' && !input.argument && this.capabilities?.includes(CHAT_MCP)) {
+      this.draft.replaceText('');
+      this.slashOpen = false;
+      this.openOptionPage('mcp');
+      return true;
+    }
     if (!['model', 'effort', 'plan', 'default', 'usage', 'clear', 'compact'].includes(name)) {
       return false;
     }
@@ -1021,9 +1344,11 @@ export struct ChatPane {
       }
     } else if (name === 'model' || name === 'effort') {
       const choices: ChatOptionChoice[] = name === 'model' ?
-        (this.chatOptions?.models ?? []).map((model): ChatOptionChoice => ({ value: model.id, label: model.label })) :
+        this.models().map((model): ChatOptionChoice => ({ value: model.id, label: model.label })) :
         this.effortChoices();
-      if (!choices.length) {
+      if (!input.argument) {
+        this.openOptionPage(name);
+      } else if (!choices.length) {
         this.sendProblem = localized($r('app.string.cmd_no_options'));
       } else if (input.argument) {
         const argument = input.argument.toLowerCase();
@@ -1033,8 +1358,6 @@ export struct ChatPane {
         } else {
           await this.chooseOption(name, choice.value);
         }
-      } else {
-        this.openOptionPage(name);
       }
     } else if (name === 'plan' || name === 'default') {
       if (this.chatOptions?.current.interactionMode && !input.argument) {
@@ -1527,8 +1850,8 @@ export struct ChatPane {
   }
 
   private async send(queue?: boolean): Promise<void> {
-    if (this.readOnly || !this.online || !this.canWrite || this.draft.busy || this.picking || this.dictating ||
-      this.changingOption || this.draft.pendingSend || this.draft.pendingCommand ||
+    if (this.readOnly || !this.online || !this.canWrite || this.draft.busy || this.picking || this.dictating || this.rewindBusy ||
+      this.changingOption || this.goalBusy || this.draft.pendingSend || this.draft.pendingCommand ||
       (!this.draft.text.trim() && this.draft.attachments.length === 0)) {
       return;
     }
@@ -1871,9 +2194,9 @@ export struct ChatPane {
   @Builder
   composerSessionSettings() {
     Column() {
-      if (this.chatOptions?.models.length) {
-        this.optionRow(localized($r('app.string.option_model')), this.chatOptions.models.find(model =>
-          model.id === this.chatOptions?.current.model)?.label || this.chatOptions.current.model || '',
+      if (this.models().length || this.capabilities?.includes(MODEL_CATALOG)) {
+        this.optionRow(localized($r('app.string.option_model')), this.models().find(model =>
+          model.id === this.chatOptions?.current.model)?.label || this.chatOptions?.current.model || '',
           true, () => this.openOptionPage('model'), false, undefined, true)
       }
       if (this.effortChoices().length) {
@@ -1899,6 +2222,91 @@ export struct ChatPane {
     }
     if (this.canReadUsage()) {
       this.optionRow(localized($r('app.string.session_usage')), '', this.online, () => this.closeOptionFor(() => this.usageOpen = true))
+    }
+    if (this.capabilities?.includes(CHAT_MCP)) {
+      this.optionRow(localized($r('app.string.agent22_mcp_title')), '', this.online, () => this.openOptionPage('mcp'), false, undefined, true)
+    }
+    if (this.chatOptions?.threadGoal || this.chatOptions?.reportedThreadGoal) {
+      this.optionRow(localized($r('app.string.agent22_goal_title')), this.goal()?.objective ?? '', this.online,
+        () => this.openOptionPage('goal'), false, undefined, true)
+    }
+  }
+
+  @Builder
+  goalSettings() {
+    if (this.goal()) {
+      this.optionNote(this.goalStatusLabel(this.goal()!.status) + ' · ' + this.goal()!.objective)
+    }
+    if (this.chatOptions?.threadGoal && this.capabilities?.includes(PHONE_THREAD_GOAL)) {
+      TextArea({ text: this.goalText, placeholder: localized($r('app.string.agent22_goal_placeholder')) }).maxLength(4000)
+        .constraintSize({ minHeight: 80, maxHeight: 180 }).onChange(value => this.goalText = value)
+      this.optionRow(localized($r('app.string.agent22_goal_save')), '', !this.goalBusy && !!this.goalText.trim() && this.canChangeOption(),
+        () => this.changeGoal({ kind: 'set', objective: this.goalText.trim() }))
+      if (this.goalStatusChange()) {
+        this.optionRow(this.goalStatusChange() === 'paused' ? localized($r('app.string.agent22_goal_pause')) : localized($r('app.string.agent22_goal_resume')), '',
+          !this.goalBusy && this.canChangeOption(), () => this.changeGoal({ kind: 'status',
+            status: this.goalStatusChange() }))
+      }
+      if (this.goal()) {
+        this.optionRow(localized($r('app.string.agent22_goal_clear')), '', !this.goalBusy && this.canChangeOption(), () => this.changeGoal({ kind: 'clear' }))
+      }
+    }
+  }
+
+  @Builder
+  mcpSettings() {
+    this.optionRow(this.mcpBusy ? localized($r('app.string.agent22_mcp_busy')) : localized($r('app.string.agent22_mcp_refresh')), '', this.online && !this.mcpBusy,
+      () => this.requestMcp({ action: 'status' }))
+    if (this.mcp?.status === 'unsupported') {
+      this.optionNote(localized($r('app.string.agent22_mcp_unsupported')))
+    } else if (this.mcp?.status === 'not-running') {
+      this.optionNote(localized($r('app.string.agent22_mcp_inactive')))
+    } else if (this.mcp?.status === 'ok' && !this.mcp.servers?.length) {
+      this.optionNote(localized($r('app.string.agent22_mcp_empty')))
+    }
+    ForEach(this.mcp?.servers ?? [], (server: McpServer) => {
+      Text(server.name).fontSize(16).fontWeight(FontWeight.Medium).padding({ left: 12, top: 10 })
+      this.optionNote(this.mcpStatusLabel(server.status) +
+        (typeof server.toolCount === 'number' ? ' · ' + localizedArgs($r('app.string.agent22_mcp_tools'), server.toolCount) : '') +
+        (server.error ? ' · ' + server.error : ''))
+      if (server.canToggle) {
+        this.optionRow(server.status === 'disabled' ? localized($r('app.string.agent22_mcp_enable')) : localized($r('app.string.agent22_mcp_disable')), '', this.online && !this.mcpBusy,
+          () => this.requestMcp({ action: 'toggle', server: server.name, enabled: server.status === 'disabled' }))
+      }
+      if (server.canReconnect) {
+        this.optionRow(localized($r('app.string.agent22_mcp_reconnect')), '', this.online && !this.mcpBusy,
+          () => this.requestMcp({ action: 'reconnect', server: server.name }))
+      }
+      if (server.canSignIn) {
+        this.optionRow(localized($r('app.string.agent22_mcp_signin')), '', this.online && !this.mcpBusy,
+          () => this.requestMcp({ action: 'signIn', server: server.name }))
+      }
+    }, (server: McpServer) => JSON.stringify(server))
+    if (this.mcp?.signIn && /^https?:\/\//i.test(this.mcp.signIn.url)) {
+      Text(localized($r('app.string.agent22_mcp_copy_url'))).fontSize(14).padding(12)
+      Text(this.mcp.signIn.url).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL).padding(12)
+      if (this.mcp.signIn.finish === 'callback') {
+        TextInput({ text: this.mcpCallback, placeholder: localized($r('app.string.agent22_mcp_callback')) })
+          .maxLength(8192).onChange(value => this.mcpCallback = value)
+        this.optionRow(localized($r('app.string.agent22_mcp_finish')), '', this.online && !this.mcpBusy && /^https?:\/\//i.test(this.mcpCallback.trim()),
+          () => this.requestMcp({ action: 'finishSignIn', server: this.mcp?.signIn?.server,
+            callbackUrl: this.mcpCallback.trim() }))
+      } else {
+        this.optionRow(localized($r('app.string.agent22_mcp_reconnect_signin')), '', this.online && !this.mcpBusy,
+          () => this.requestMcp({ action: 'reconnect', server: this.mcp?.signIn?.server }))
+      }
+    }
+  }
+
+  private mcpStatusLabel(status: string): string {
+    switch (status) {
+      case 'connected': return localized($r('app.string.agent22_mcp_connected'));
+      case 'pending': return localized($r('app.string.agent22_mcp_connecting'));
+      case 'needs-auth': return localized($r('app.string.agent22_mcp_auth'));
+      case 'failed': return localized($r('app.string.agent22_mcp_connect_failed'));
+      case 'disabled': return localized($r('app.string.agent22_mcp_disabled'));
+      case 'not-started': return localized($r('app.string.agent22_mcp_waiting'));
+      default: return localized($r('app.string.agent22_goal_status_unknown'));
     }
   }
 
@@ -1939,12 +2347,18 @@ export struct ChatPane {
             this.composerAddOptions()
           } else if (this.optionKind === 'settings') {
             this.composerSessionSettings()
+          } else if (this.optionKind === 'goal') {
+            this.goalSettings()
+          } else if (this.optionKind === 'mcp') {
+            this.mcpSettings()
           } else if (this.optionKind === 'model') {
             ForEach(this.optionModels(), (model: ChatModelChoice) => {
               this.optionRow(model.label || model.id, model.label !== model.id ? model.id : '', this.canChangeOption(),
                 () => this.chooseOption('model', model.id), model.id === this.chatOptions?.current.model)
             }, (model: ChatModelChoice) => model.id + ':' + (model.id === this.chatOptions?.current.model))
-            if (this.optionModels().length === 0) {
+            if (this.catalogLoading) {
+              this.optionNote(localized($r('app.string.agent22_model_loading')))
+            } else if (this.optionModels().length === 0) {
               this.optionNote(localized($r('app.string.no_matching_models')))
             }
           } else if (this.optionKind === 'effort') {
@@ -1986,6 +2400,25 @@ export struct ChatPane {
   }
 
   @Builder
+  rewindSheet() {
+    Column({ space: 10 }) {
+      Text(localized($r('app.string.agent22_rewind_explanation')))
+        .width('100%').fontColor($r('app.color.orca_ink'))
+      if (this.rewindChecking) {
+        Text(localized($r('app.string.agent22_rewind_checking'))).fontColor($r('app.color.orca_muted'))
+      } else if (this.rewindFiles === true) {
+        Text(localized($r('app.string.agent22_rewind_checkpoint_readonly'))).fontColor($r('app.color.orca_warning'))
+      } else if (this.capabilities?.includes(REWIND_FILES)) {
+        Text(this.rewindFiles === false ? localized($r('app.string.agent22_rewind_no_checkpoint')) :
+          localized($r('app.string.agent22_rewind_checkpoint_unconfirmed'))).fontColor($r('app.color.orca_muted'))
+      }
+      Button(localized($r('app.string.agent22_rewind_chat_only')), { type: ButtonType.Normal }).width('100%').enabled(this.canRewind())
+        .onClick(() => this.rewind())
+      Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal }).width('100%').onClick(() => this.rewindOpen = false)
+    }.padding(16).width('100%')
+  }
+
+  @Builder
   transcript() {
     List({ scroller: this.scroller, initialIndex: this.follow ? this.tailIndex() : 0 }) {
       if (this.hasOlder && this.online) {
@@ -2005,6 +2438,8 @@ export struct ChatPane {
           Row() {
             ChatMessage({ row: message, disclosures: this.disclosures,
               conversation: detailKey(this.hostId, this.sessionId),
+              canRewind: this.canRewind(), onRewind: (id: string) => this.offerRewind(id),
+              canOpenMedia: this.online, onMedia: (media: ChatMediaRef) => this.openMedia(media),
               canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
           }.width('100%').justifyContent(FlexAlign.Center)
         }
@@ -2061,6 +2496,18 @@ export struct ChatPane {
           .constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 16 })
       }
       if (!this.readOnly) {
+        if (this.rewindBusy) {
+          Notice({ title: localized($r('app.string.agent22_rewind_running')) })
+        } else if (this.draft.unconfirmedRewindEpoch) {
+          Notice({ title: localized($r('app.string.agent22_rewind_pending')),
+            action: this.online ? localized($r('app.string.action_refresh')) : '', onAction: () => this.load() })
+        }
+        if (this.asyncQuestion && this.asyncQuestion.itemId !== this.skippedQuestion &&
+          this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
+          Notice({ title: localized($r('app.string.agent22_question_title')), detail: this.asyncQuestion.text,
+            action: this.online && !this.skippingQuestion ? localized($r('app.string.agent22_question_skip')) : '',
+            onAction: () => this.skipQuestion() })
+        }
         if (this.draft.pendingSend && !this.draft.submitting) {
           Notice({ title: localized($r('app.string.chat_pending_review')), action: this.online && !this.draft.busy && this.canWrite ? localized($r('app.string.chat_confirm_retry')) : '',
             onAction: () => this.checkSend(true) })
@@ -2094,7 +2541,7 @@ export struct ChatPane {
             this.queueCard()
           }
           ChatComposer({
-            draft: this.draft, models: this.chatOptions?.models ?? [],
+            draft: this.draft, models: this.models(),
             modelId: this.chatOptions?.current?.model ?? '',
             permissionLabel: this.chatOptions?.current.permissionMode ?
               chatPermissionLabel(this.chatOptions.current.permissionMode) : '',
@@ -2104,7 +2551,7 @@ export struct ChatPane {
             canAttach: this.online && this.phoneAttachments && !this.dictating,
             onAdd: () => this.openOptionPage('add'),
             onOptions: () => this.openOptionPage('settings'),
-            canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption &&
+            canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption && !this.rewindBusy && !this.goalBusy &&
               !this.draft.pendingSend && !this.draft.pendingCommand,
             queueSend: this.queueWhileBusy(),
             canChooseDelivery: this.queueWhileBusy() && (this.working || this.hostWorking) &&
@@ -2132,5 +2579,18 @@ export struct ChatPane {
     .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
       title: { title: localized($r('app.string.session_usage')) }, height: SheetSize.LARGE, showClose: true
     })
+    .bindSheet($$this.rewindOpen, this.rewindSheet(), {
+      title: { title: localized($r('app.string.agent22_rewind_title')) }, height: '48%', showClose: true
+    })
+    .bindSheet($$this.mediaOpen, this.mediaSheet(), {
+      title: { title: this.media?.title ?? localized($r('app.string.agent22_media_title')) }, height: SheetSize.LARGE, showClose: true,
+      onDisappear: () => { this.media = undefined; }
+    })
+  }
+
+  @Builder
+  mediaSheet() {
+    ChatMediaSheet({ rpc: this.mediaRpc, media: this.media, sessionId: this.sessionId,
+      worktreeId: this.worktreeId, online: this.online, connectionEpoch: this.connectionEpoch })
   }
 }

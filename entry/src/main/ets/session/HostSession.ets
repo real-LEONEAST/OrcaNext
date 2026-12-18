@@ -2,6 +2,7 @@ import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
 import { RandomSource } from '../crypto/Random';
 import { BinaryListener, RpcConnection, RpcError, StreamListener, TransportFactory } from '../rpc/RpcConnection';
 import { CHAT_LAUNCH_CHOICE, CURRENT_REQUESTS, REGISTERED_AGENTS, TURN_ITEMS } from '../rpc/AgentControl';
+import { MODEL_CATALOG, MODEL_EFFORTS, MODEL_PROGRESS } from '../rpc/AgentSessionExtras';
 import { ITEM_WAITING, PERSISTENT_NEEDS_YOU } from '../rpc/BotRpc';
 import { QUEUE_IMAGE_CARDS } from '../rpc/ChatDelivery';
 import { COMMANDS_ON_REQUEST } from '../rpc/ChatCommands';
@@ -254,7 +255,7 @@ export class HostSession {
       clientCapabilities: [
         'agent-session.structured.v1', 'agent-session.structured.claude.v1',
         REGISTERED_AGENTS, CURRENT_REQUESTS, TURN_ITEMS, CHAT_LAUNCH_CHOICE, ITEM_WAITING, PERSISTENT_NEEDS_YOU,
-        QUEUE_IMAGE_CARDS, COMMANDS_ON_REQUEST
+        QUEUE_IMAGE_CARDS, COMMANDS_ON_REQUEST, MODEL_CATALOG, MODEL_PROGRESS, MODEL_EFFORTS
       ]
     };
     try {

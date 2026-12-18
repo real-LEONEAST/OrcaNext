@@ -4,7 +4,8 @@ import { SessionTabs } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { Notice, actionFocus } from './Chrome';
 import { AgentHistoryRow, agentHistoryRows } from './models/AgentHistoryRows';
-import { localized } from './models/Localized';
+import { chatDeleteRefusal, RestartOffer } from '../rpc/AgentSessionExtras';
+import { localized, localizedArgs } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { hasAuthoritativeTabRead, missingSessionMethod } from './models/SessionManagement';
 
@@ -20,6 +21,8 @@ export struct AgentHistorySheet {
   @Prop @Watch('connectionChanged') epoch: number = 0;
   @Prop @Watch('connectionChanged') unavailable: string = '';
   @Prop canReveal: boolean = false;
+  @Prop canResume: boolean = false;
+  @Prop canDelete: boolean = false;
   onOpened: (snapshot: SessionTabs, sessionId: string) => boolean = () => false;
   @State private rows: AgentHistoryRow[] = [];
   @State private query: string = '';
@@ -28,6 +31,8 @@ export struct AgentHistorySheet {
   @State private problem: string = '';
   @State private warning: string = '';
   @State private opening: string = '';
+  @State private restartOffers: RestartOffer[] = [];
+  @State private restartFailures: number = 0;
   private visible = false;
   private startedEpoch = 0;
   private request = 0;
@@ -49,6 +54,8 @@ export struct AgentHistorySheet {
       this.startedEpoch = 0;
       this.loading = false;
       this.opening = '';
+      this.restartOffers = [];
+      this.restartFailures = 0;
     } else if (this.visible && this.startedEpoch !== this.epoch) {
       this.startedEpoch = this.epoch;
       this.opening = '';
@@ -71,7 +78,16 @@ export struct AgentHistorySheet {
     this.loading = true;
     this.problem = '';
     try {
-      const result = await this.service!.rpcFor(this.hostId).listAgentHistory(this.path, force);
+      const rpc = this.service!.rpcFor(this.hostId);
+      if (this.canResume) {
+        rpc.restartOffers().then(offers => {
+          if (this.current(request, epoch)) {
+            this.restartOffers = this.inWorkspace(offers.sessions);
+            this.restartFailures = this.inWorkspace(offers.failed).length;
+          }
+        }).catch(() => {});
+      }
+      const result = await rpc.listAgentHistory(this.path, force);
       if (!this.current(request, epoch)) {
         return;
       }
@@ -93,6 +109,84 @@ export struct AgentHistorySheet {
     } finally {
       if (this.current(request, epoch)) {
         this.loading = false;
+      }
+    }
+  }
+
+  private inWorkspace(rows?: RestartOffer[]): RestartOffer[] {
+    return (rows ?? []).filter(row => !!row?.sessionId && row.workspaceId === this.worktreeId &&
+      row.surface !== 'terminal');
+  }
+
+  private async resume(): Promise<void> {
+    if (!this.canResume || !this.online || this.loading || this.opening || !this.restartOffers.length) {
+      return;
+    }
+    const request = ++this.request;
+    const epoch = this.epoch;
+    const rpc = this.service!.rpcFor(this.hostId);
+    this.opening = 'restart';
+    this.problem = '';
+    try {
+      const result = await rpc.resumeChats(this.restartOffers.map(row => row.sessionId));
+      const offers = Array.isArray(result.sessions) ? result : await rpc.restartOffers();
+      if (this.current(request, epoch)) {
+        this.restartOffers = this.inWorkspace(offers.sessions);
+        this.restartFailures = this.inWorkspace(offers.failed).length;
+      }
+    } catch {
+      if (this.current(request, epoch)) {
+        this.restartOffers = [];
+        this.problem = localized($r('app.string.agent22_restart_unknown'));
+      }
+    } finally {
+      if (this.current(request, epoch)) {
+        this.opening = '';
+      }
+    }
+  }
+
+  private confirmDelete(row: AgentHistoryRow): void {
+    if (!row.chat || !this.canDelete || !this.online || this.loading || this.opening) {
+      return;
+    }
+    const epoch = this.epoch;
+    this.getUIContext().showAlertDialog({
+      title: localized($r('app.string.agent22_delete_title')),
+      message: localizedArgs($r('app.string.agent22_delete_message'), row.title),
+      primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+      secondaryButton: { value: localized($r('app.string.agent22_delete_action')), fontColor: $r('app.color.orca_danger'),
+        action: () => this.delete(row, epoch) }
+    });
+  }
+
+  private async delete(row: AgentHistoryRow, epoch: number): Promise<void> {
+    const chat = row.chat;
+    if (!chat || !this.canDelete || !this.current(this.request, epoch) || this.loading || this.opening ||
+      !this.rows.some(value => value.chat?.sessionId === chat.sessionId)) {
+      return;
+    }
+    const request = ++this.request;
+    this.opening = row.id;
+    this.problem = '';
+    try {
+      const result = await this.service!.rpcFor(this.hostId).deleteChat(chat.sessionId);
+      if (result.outcome === 'deleted' || result.reason === 'not-found') {
+        this.service!.chatTails.remove(this.hostId, chat.sessionId);
+        if (this.current(request, epoch)) {
+          this.rows = this.rows.filter(value => value.chat?.sessionId !== chat.sessionId);
+          this.restartOffers = this.restartOffers.filter(value => value.sessionId !== chat.sessionId);
+        }
+      } else if (this.current(request, epoch)) {
+        this.problem = chatDeleteRefusal(result.reason);
+      }
+    } catch {
+      if (this.current(request, epoch)) {
+        this.problem = localized($r('app.string.agent22_delete_unknown'));
+      }
+    } finally {
+      if (this.current(request, epoch)) {
+        this.opening = '';
       }
     }
   }
@@ -186,10 +280,25 @@ export struct AgentHistorySheet {
       } else if (this.warning) {
         Notice({ title: this.warning })
       }
+      if (this.online && this.canResume && (this.restartOffers.length || this.restartFailures)) {
+        Notice({ title: localized($r('app.string.agent22_restart_title')),
+          detail: localizedArgs($r('app.string.agent22_restart_counts'), this.restartOffers.length, this.restartFailures),
+          action: !this.loading && !this.opening && this.restartOffers.length ? localized($r('app.string.agent22_restart_action')) : '',
+          onAction: () => this.resume() })
+      }
       if (this.matches().length > 0) {
         List({ space: 6 }) {
           ForEach(this.matches().slice(0, this.shown), (row: AgentHistoryRow) => {
-            ListItem() { this.historyRow(row) }
+            ListItem() {
+              Column({ space: 2 }) {
+                this.historyRow(row)
+                if (row.chat && this.canDelete && this.online) {
+                  Button(localized($r('app.string.agent22_delete_action')), { type: ButtonType.Normal }).height(40).fontColor($r('app.color.orca_danger'))
+                    .backgroundColor(Color.Transparent).enabled(!this.loading && !this.opening)
+                    .onClick(() => this.confirmDelete(row))
+                }
+              }.width('100%').alignItems(HorizontalAlign.End)
+            }
           }, (row: AgentHistoryRow) => JSON.stringify(row))
           if (this.shown < this.matches().length) {
             ListItem() {
