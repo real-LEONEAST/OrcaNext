@@ -19,7 +19,13 @@ export interface RewindFields { itemId: string; expectedEpoch: string }
 export interface RewindReceipt { itemId: string; epoch: string }
 export interface RewindCheckpoint { canRestoreFiles: boolean; reason?: string }
 export interface RewindSupport { supported: boolean; reason?: string; portable?: boolean }
-export interface RestartOffer { sessionId: string; workspaceId: string; surface?: string }
+export interface RestartOffer {
+  sessionId: string;
+  workspaceId: string;
+  surface?: string;
+  agent?: string;
+  latestPrompt?: string;
+}
 export interface RestartOffers { sessions?: RestartOffer[]; failed?: RestartOffer[] }
 export interface DeleteChatResult { outcome: string; reason?: string }
 export interface ModelCatalogParams {

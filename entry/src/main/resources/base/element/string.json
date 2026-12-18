@@ -1161,6 +1161,17 @@
     { "name": "agent22_media_connection_changed", "value": "连接已变化，请重试。" },
     { "name": "agent22_media_dimensions", "value": "图片尺寸超出预览范围。" },
     { "name": "agent22_media_open_error", "value": "可视化内容无法打开。" },
-    { "name": "agent22_media_static", "value": "静态预览。依赖脚本的图表请在桌面端查看。" }
+    { "name": "agent22_media_static", "value": "手机仅提供静态预览。动态图表和交互内容请在桌面端查看。" },
+    { "name": "agent22_rewind_check_status", "value": "核对主机状态" },
+    { "name": "agent22_rewind_status_checking", "value": "正在读取主机的最新对话…" },
+    { "name": "agent22_rewind_status_same", "value": "主机返回的对话历史尚未切换，当前仍无法确认回退结果。" },
+    { "name": "agent22_rewind_status_failed", "value": "未能读取主机的最新对话，请重试核对。" },
+    { "name": "agent22_rewind_release", "value": "解除待确认" },
+    { "name": "agent22_rewind_release_confirm", "value": "上一次回退可能仍会生效。解除待确认只清除手机上的等待状态，不会重新发送回退请求。" },
+    { "name": "agent22_restart_read_failed", "value": "无法读取可续跑会话，请重试。" },
+    { "name": "agent22_restart_reading", "value": "正在读取可续跑会话…" },
+    { "name": "agent22_restart_running", "value": "正在等待主机续跑会话…" },
+    { "name": "agent22_restart_one", "value": "续跑此会话" },
+    { "name": "agent22_restart_confirm", "value": "要续跑此工作区中已列出的 %d 个会话吗？" }
   ]
 }

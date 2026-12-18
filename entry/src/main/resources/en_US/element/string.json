@@ -1161,6 +1161,17 @@
     { "name": "agent22_media_connection_changed", "value": "The connection changed. Try again." },
     { "name": "agent22_media_dimensions", "value": "The image dimensions are too large to preview." },
     { "name": "agent22_media_open_error", "value": "Could not open the visualization." },
-    { "name": "agent22_media_static", "value": "Static preview. Open script-based charts on the desktop." }
+    { "name": "agent22_media_static", "value": "Static preview on mobile. Open dynamic charts and interactive content on the desktop." },
+    { "name": "agent22_rewind_check_status", "value": "Check host status" },
+    { "name": "agent22_rewind_status_checking", "value": "Reading the latest chat from the host…" },
+    { "name": "agent22_rewind_status_same", "value": "The host still shows the same chat history. The rewind outcome remains unconfirmed." },
+    { "name": "agent22_rewind_status_failed", "value": "Could not read the latest chat from the host. Try checking again." },
+    { "name": "agent22_rewind_release", "value": "Clear pending status" },
+    { "name": "agent22_rewind_release_confirm", "value": "The earlier rewind may still take effect. This clears the pending status on your phone without resending the rewind request." },
+    { "name": "agent22_restart_read_failed", "value": "Could not read resumable chats. Try again." },
+    { "name": "agent22_restart_reading", "value": "Reading resumable chats…" },
+    { "name": "agent22_restart_running", "value": "Waiting for the host to resume the chats…" },
+    { "name": "agent22_restart_one", "value": "Resume this chat" },
+    { "name": "agent22_restart_confirm", "value": "Resume the %d listed chats in this workspace?" }
   ]
 }

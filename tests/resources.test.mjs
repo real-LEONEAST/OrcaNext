@@ -31,7 +31,7 @@ test('English strings are actually translated for navigation and settings', () =
 test('Agent session release strings have English translations, matching format arguments and a call site', () => {
   const base = strings('base');
   const english = strings('en_US');
-  const files = ['ui/AgentHistorySheet', 'ui/SessionDetailPage', 'ui/ChatPane', 'ui/ChatMediaSheet',
+  const files = ['ui/AgentHistorySheet', 'ui/SessionDetailPage', 'ui/ChatPane', 'ui/ChatMediaSheet', 'ui/ChatRewindPanel',
     'ui/ChatMessage', 'ui/models/ChatMarkdown', 'rpc/AgentSessionExtras'];
   const code = files.map(file => readFileSync(new URL(
     '../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')).join('\n');

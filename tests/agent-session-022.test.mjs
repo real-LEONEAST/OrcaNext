@@ -8,6 +8,9 @@ import { inlineVisualImages, visualDirective, visualDocument, visualNavigationAl
   VISUAL_INLINE_MAX_CHARS } from '../entry/src/main/ets/rpc/ChatMedia.ets';
 import { chatSections } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
+import { offeredRestartIds, workspaceRestartOffers } from '../entry/src/main/ets/ui/models/AgentRestart.ets';
+import { canReleaseRewind, restoreRewindDraft } from '../entry/src/main/ets/ui/models/ChatRewind.ets';
+import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
 
 function mockRpc(handler) {
   const calls = [];
@@ -56,6 +59,48 @@ test('restart, deletion, MCP and skip requests send scoped parameters without re
     ['agentSession.mcp', { sessionId: 's', operation: { action: 'toggle', server: 'local', enabled: false } }, false],
     ['agentSession.skipAsyncQuestions', { sessionId: 's', itemId: 'question' }, false],
   ]);
+});
+
+test('restart selections are scoped to current chat offers and incomplete replies cannot reuse stale data', async () => {
+  const a = { sessionId: 'a', workspaceId: 'work' };
+  const b = { sessionId: 'b', workspaceId: 'work' };
+  const foreign = { sessionId: 'foreign', workspaceId: 'other' };
+  const terminal = { sessionId: 'shell', workspaceId: 'work', surface: 'terminal' };
+  const offer = workspaceRestartOffers({ sessions: [a, a, foreign, terminal, b], failed: [b, foreign] }, 'work');
+  assert.deepEqual(offer, { sessions: [a, b], failed: 1 });
+  assert.equal(workspaceRestartOffers(undefined, 'work'), undefined);
+  assert.equal(workspaceRestartOffers({ failed: [b] }, 'work'), undefined);
+  assert.deepEqual(workspaceRestartOffers({ sessions: [] }, 'work'), { sessions: [], failed: 0 });
+  assert.deepEqual(offeredRestartIds(offer.sessions, ['b', foreign.sessionId]), []);
+  assert.deepEqual(offeredRestartIds([a], ['a', 'b']), []);
+  const { rpc, calls } = mockRpc(() => ({ sessions: [] }));
+  await rpc.resumeChats(offeredRestartIds(offer.sessions, ['b']));
+  await rpc.resumeChats(offeredRestartIds(offer.sessions, ['a', 'b']));
+  assert.deepEqual(calls.map(call => call.params.sessionIds), [['b'], ['a', 'b']]);
+});
+
+test('a fresh same-epoch check allows manual release without altering the draft or calling rewind', async () => {
+  const { rpc, calls } = mockRpc(() => ({ ok: true, page: { epoch: 'before' } }));
+  const draft = new ChatDraft();
+  draft.replaceText('existing draft');
+  draft.unconfirmedRewindEpoch = 'before';
+  assert.equal(canReleaseRewind(draft.unconfirmedRewindEpoch, '', 3, 3), false);
+  const { page } = await rpc.readChat({ sessionId: 's', direction: 'tail' });
+  assert.equal(canReleaseRewind(draft.unconfirmedRewindEpoch, page.epoch, 3, 4), false);
+  assert.equal(canReleaseRewind(draft.unconfirmedRewindEpoch, 'after', 3, 3), false);
+  assert.equal(canReleaseRewind(draft.unconfirmedRewindEpoch, page.epoch, 3, 3), true);
+  assert.equal(draft.text, 'existing draft');
+  assert.deepEqual(calls.map(call => call.method), ['agentSession.history']);
+});
+
+test('a confirmed rewind hands text and unique stored images back to the composer', () => {
+  const draft = new ChatDraft();
+  draft.replaceText('current text');
+  const path = '/host/attachments/image.png';
+  restoreRewindDraft(draft, { body: { blocks: [{ type: 'text', text: 'old text' },
+    { type: 'image-ref', path }, { type: 'image-ref', path }] } }, 2, 'Image');
+  assert.equal(draft.text, 'old text\n\ncurrent text');
+  assert.deepEqual(draft.attachments.map(item => [item.name, item.transfer.uploaded.path]), [['image.png', path]]);
 });
 
 test('rewind candidates exclude mid-turn messages and old epochs do not merge into a reset journal', () => {

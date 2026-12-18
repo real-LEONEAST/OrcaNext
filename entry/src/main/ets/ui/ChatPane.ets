@@ -5,6 +5,8 @@ import { CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatItem, ChatSendParams, Desktop
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { ChatMediaRef } from '../rpc/ChatMedia';
 import { ChatMediaSheet } from './ChatMediaSheet';
+import { PendingRewindNotice, RewindConfirmation } from './ChatRewindPanel';
+import { canReleaseRewind, restoreRewindDraft } from './models/ChatRewind';
 import {
   AsyncQuestion, CHAT_MCP, CHAT_STATUS_FEED, ChatStatus, GoalChange, McpOperation, McpResult, McpServer,
   MODEL_CATALOG, MODEL_EFFORTS, MODEL_PROGRESS, MODEL_SAVED, ModelCatalogParams, ModelCatalogResult,
@@ -103,6 +105,10 @@ export struct ChatPane {
   private rewindItem?: ChatItem;
   private rewindEpoch = '';
   private rewindScope = 0;
+  @State private rewindStatusChecking: boolean = false;
+  @State private rewindStatusFailed: boolean = false;
+  @State private rewindCheckedEpoch: string = '';
+  @State private rewindCheckedConnection: number = 0;
   @State private asyncQuestion?: AsyncQuestion = undefined;
   @State private skippedQuestion: string = '';
   @State private skippingQuestion: boolean = false;
@@ -740,6 +746,8 @@ export struct ChatPane {
     this.rewindOpen = false;
     this.rewindBusy = true;
     this.draft.busy = true;
+    this.rewindCheckedEpoch = '';
+    this.rewindStatusFailed = false;
     this.draft.unconfirmedRewindEpoch = expectedEpoch;
     this.sendProblem = '';
     try {
@@ -756,23 +764,7 @@ export struct ChatPane {
         result.value.epoch !== expectedEpoch) {
         this.draft.unconfirmedRewindEpoch = '';
         this.service!.chatTails.remove(this.hostId, this.sessionId);
-        const text = (item.body.blocks ?? []).filter(block => block.type === 'text')
-          .map(block => block.text ?? '').join('\n\n') || item.body.text || '';
-        this.draft.replaceText([text, this.draft.text].filter(value => value).join('\n\n'));
-        const images = (item.body.blocks ?? []).filter(block => block.type === 'image-ref' && !!block.path);
-        const held = new Set(this.draft.attachments.map(value => value.uri));
-        const restored: ChatDraftAttachment[] = [];
-        for (const block of images) {
-          const path = block.path!;
-          if (held.has(path) || held.size >= MAX_DRAFT_ATTACHMENTS) {
-            continue;
-          }
-          held.add(path);
-          const name = path.split(/[\\/]/).pop() || localized($r('app.string.agent22_media_image'));
-          restored.push({ uri: path, name, image: true, transfer: { phase: 'ready', percent: 100,
-            uploaded: { path, name, byteLength: 0 } } });
-        }
-        this.draft.attachments = [...restored, ...this.draft.attachments];
+        restoreRewindDraft(this.draft, item, MAX_DRAFT_ATTACHMENTS, localized($r('app.string.agent22_media_image')));
       } else if (this.visible) {
         this.sendProblem = localized($r('app.string.agent22_rewind_unknown'));
       }
@@ -787,6 +779,72 @@ export struct ChatPane {
       this.rewindBusy = false;
       this.draft.busy = false;
     }
+  }
+
+  private canReleasePendingRewind(): boolean {
+    return this.online && !this.rewindStatusChecking && canReleaseRewind(this.draft.unconfirmedRewindEpoch,
+      this.rewindCheckedEpoch, this.rewindCheckedConnection, this.connectionEpoch);
+  }
+
+  private async checkPendingRewind(): Promise<void> {
+    const pending = this.draft.unconfirmedRewindEpoch;
+    if (!pending || !this.online || this.rewindBusy || this.rewindStatusChecking) {
+      return;
+    }
+    const connection = this.connectionEpoch;
+    this.rewindCheckedEpoch = '';
+    this.rewindStatusChecking = true;
+    this.rewindStatusFailed = false;
+    try {
+      const result = await this.service!.rpcFor(this.hostId)
+        .readChat({ sessionId: this.sessionId, direction: 'tail', limit: 1 });
+      if (!this.visible || !this.online || connection !== this.connectionEpoch ||
+        pending !== this.draft.unconfirmedRewindEpoch) {
+        return;
+      }
+      const page = result?.page;
+      if (!result?.ok || !page?.epoch || (page.sessionId && page.sessionId !== this.sessionId)) {
+        this.rewindStatusFailed = true;
+        return;
+      }
+      if (this.sendProblem === localized($r('app.string.agent22_rewind_unknown'))) {
+        this.sendProblem = '';
+      }
+      if (page.epoch === pending) {
+        this.rewindCheckedEpoch = page.epoch;
+        this.rewindCheckedConnection = connection;
+      } else {
+        await this.load();
+        this.rewindStatusFailed = !!this.draft.unconfirmedRewindEpoch;
+      }
+    } catch {
+      this.rewindStatusFailed = true;
+    } finally {
+      this.rewindStatusChecking = false;
+    }
+  }
+
+  private confirmPendingRewindRelease(): void {
+    if (!this.canReleasePendingRewind()) {
+      return;
+    }
+    const connection = this.connectionEpoch;
+    const pending = this.draft.unconfirmedRewindEpoch;
+    this.getUIContext().showAlertDialog({
+      title: localized($r('app.string.agent22_rewind_release')),
+      message: localized($r('app.string.agent22_rewind_release_confirm')),
+      primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+      secondaryButton: { value: localized($r('app.string.agent22_rewind_release')), action: () => {
+        if (this.visible && connection === this.connectionEpoch &&
+          pending === this.draft.unconfirmedRewindEpoch && this.canReleasePendingRewind()) {
+          this.draft.unconfirmedRewindEpoch = '';
+          this.rewindCheckedEpoch = '';
+          if (this.sendProblem === localized($r('app.string.agent22_rewind_unknown'))) {
+            this.sendProblem = '';
+          }
+        }
+      } }
+    });
   }
 
   private async skipQuestion(): Promise<void> {
@@ -2401,21 +2459,9 @@ export struct ChatPane {
 
   @Builder
   rewindSheet() {
-    Column({ space: 10 }) {
-      Text(localized($r('app.string.agent22_rewind_explanation')))
-        .width('100%').fontColor($r('app.color.orca_ink'))
-      if (this.rewindChecking) {
-        Text(localized($r('app.string.agent22_rewind_checking'))).fontColor($r('app.color.orca_muted'))
-      } else if (this.rewindFiles === true) {
-        Text(localized($r('app.string.agent22_rewind_checkpoint_readonly'))).fontColor($r('app.color.orca_warning'))
-      } else if (this.capabilities?.includes(REWIND_FILES)) {
-        Text(this.rewindFiles === false ? localized($r('app.string.agent22_rewind_no_checkpoint')) :
-          localized($r('app.string.agent22_rewind_checkpoint_unconfirmed'))).fontColor($r('app.color.orca_muted'))
-      }
-      Button(localized($r('app.string.agent22_rewind_chat_only')), { type: ButtonType.Normal }).width('100%').enabled(this.canRewind())
-        .onClick(() => this.rewind())
-      Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal }).width('100%').onClick(() => this.rewindOpen = false)
-    }.padding(16).width('100%')
+    RewindConfirmation({ checking: this.rewindChecking, files: this.rewindFiles,
+      supportsCheckpoints: this.capabilities?.includes(REWIND_FILES) === true, available: this.canRewind(),
+      onRewind: () => this.rewind(), onCancel: () => { this.rewindOpen = false; } })
   }
 
   @Builder
@@ -2499,8 +2545,9 @@ export struct ChatPane {
         if (this.rewindBusy) {
           Notice({ title: localized($r('app.string.agent22_rewind_running')) })
         } else if (this.draft.unconfirmedRewindEpoch) {
-          Notice({ title: localized($r('app.string.agent22_rewind_pending')),
-            action: this.online ? localized($r('app.string.action_refresh')) : '', onAction: () => this.load() })
+          PendingRewindNotice({ online: this.online, checking: this.rewindStatusChecking,
+            canRelease: this.canReleasePendingRewind(), checkFailed: this.rewindStatusFailed,
+            onCheck: () => this.checkPendingRewind(), onRelease: () => this.confirmPendingRewindRelease() })
         }
         if (this.asyncQuestion && this.asyncQuestion.itemId !== this.skippedQuestion &&
           this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
