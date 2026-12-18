@@ -3,6 +3,7 @@ import type { ChatItem } from './RuntimeRpc';
 
 export const CURRENT_REQUESTS = 'agent-session.current-requests.v1';
 export const REGISTERED_AGENTS = 'agent-session.structured.registered-agents.v1';
+export const PI_DIALOGS = 'agent-session.structured.pi-dialogs.v1';
 export const CHAT_LAUNCH_CHOICE = 'agent-session.structured.client-launch-mode.v1';
 export const TURN_ITEMS = 'agent-session.turn-item.v1';
 export const QUESTION_ANSWERS = 'agent-session.question-answers.v1';
@@ -241,6 +242,18 @@ export function questionFields(body: PromptFields): AgentQuestion[] {
     id: body.freeTextQuestionId ?? 'q1', question: body.question ?? '', multiSelect: false,
     options: body.options ?? [], freeTextQuestionId: body.freeTextQuestionId, freeTextInput: body.freeTextInput
   }];
+}
+
+export function initialQuestionAnswers(body: PromptFields): QuestionAnswer[] {
+  const answers: QuestionAnswer[] = [];
+  for (const question of questionFields(body)) {
+    const input = question.freeTextInput;
+    if (question.options.length === 0 && question.freeTextQuestionId && input &&
+      (input.initialValue !== undefined || input.allowEmpty)) {
+      answers.push({ questionId: question.id, optionIds: [], other: input.initialValue ?? '' });
+    }
+  }
+  return answers;
 }
 
 export function canAnswerQuestions(questions: AgentQuestion[], answers: QuestionAnswer[]): boolean {

@@ -176,6 +176,7 @@ export struct WorkspaceFileAction {
     Column({ space: 12 }) {
       Text((this.folder ? this.folder + '/' : '') + this.source || localized($r('app.string.tool_root')))
         .fontColor($r('app.color.orca_ink')).wordBreak(WordBreak.BREAK_ALL)
+        .maxLines(this.action === 'edit' ? 2 : 4096).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.action === 'menu') {
         Flex({ wrap: FlexWrap.Wrap }) {
           if (fileCapability(this.caps, 'rename')) {
@@ -190,10 +191,17 @@ export struct WorkspaceFileAction {
           }
         }
       } else if (this.action === 'edit') {
-        TextArea({ text: this.draft }).height(310).fontFamily('monospace').fontSize(14).enabled(!this.busy)
-          .onChange(value => this.draft = value)
+        // Keep both controls ahead of the scrollable editor even in a height-limited sheet.
+        Row({ space: 10 }) {
+          Button(localized($r('app.string.action_cancel'))).layoutWeight(1).enabled(!this.busy)
+            .onClick(() => { if (this.canDismiss()) this.finish(false); })
+          Button(actionLabel('edit')).layoutWeight(1)
+            .enabled(!this.busy && this.online && this.draft !== this.baseline && fileCapability(this.caps, 'edit'))
+            .onClick(() => this.submit())
+        }.width('100%').height(44)
         if (this.draft !== this.baseline) {
-          Text($r('app.string.fm_unsaved')).fontColor($r('app.color.orca_muted'))
+          Text($r('app.string.fm_unsaved')).fontColor($r('app.color.orca_muted')).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       } else if (this.action === 'delete') {
         Text(this.directory ? $r('app.string.fm_recursive') : $r('app.string.fm_delete'))
@@ -203,7 +211,8 @@ export struct WorkspaceFileAction {
           .enabled(!this.busy && !this.reselect).onChange(value => this.name = value)
       }
       if (this.problem) {
-        Text(this.problem).fontColor($r('app.color.orca_danger'))
+        Text(this.problem).fontColor($r('app.color.orca_danger')).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       if (this.busy) {
         Text(localized($r('app.string.fm_wait')) + (this.action === 'upload' ? ' ' + this.percent + '%' : ''))
@@ -212,17 +221,21 @@ export struct WorkspaceFileAction {
       } else if (this.action === 'edit' && !fileCapability(this.caps, 'edit')) {
         Text($r('app.string.fm_upgrade'))
       }
-      Flex({ wrap: FlexWrap.Wrap }) {
-        Button(localized($r('app.string.action_cancel'))).margin(4).enabled(!this.busy)
-          .onClick(() => { if (this.canDismiss()) this.finish(false); })
-        if (this.action !== 'menu' && !this.reselect) {
-          Button(actionLabel(this.action)).margin(4)
-            .enabled(!this.busy && this.online && (this.action === 'edit' ?
-              this.draft !== this.baseline && fileCapability(this.caps, 'edit') : this.started === this.epoch) &&
-              (this.action !== 'upload' || !!this.uri))
-            .onClick(() => this.submit())
+      if (this.action === 'edit') {
+        TextArea({ text: this.draft }).width('100%').layoutWeight(1)
+          .fontFamily('monospace').fontSize(14).enabled(!this.busy)
+          .onChange(value => this.draft = value)
+      } else {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          Button(localized($r('app.string.action_cancel'))).margin(4).enabled(!this.busy)
+            .onClick(() => { if (this.canDismiss()) this.finish(false); })
+          if (this.action !== 'menu' && !this.reselect) {
+            Button(actionLabel(this.action)).margin(4)
+              .enabled(!this.busy && this.online && this.started === this.epoch && (this.action !== 'upload' || !!this.uri))
+              .onClick(() => this.submit())
+          }
         }
       }
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').layoutWeight(this.action === 'edit' ? 1 : 0).alignItems(HorizontalAlign.Start)
   }
 }

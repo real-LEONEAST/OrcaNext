@@ -86,6 +86,23 @@ test('all file action messages have Chinese and English translations', () => {
     }
   }
 });
+test('the editor fills the remaining height and keeps the action bar outside the text area', () => {
+  const tools = source('ets/ui/WorkspaceTools.ets');
+  assert.equal(form.includes('.height(310)'), false);
+  assert.match(form, /TextArea\(\{ text: this\.draft \}\)[\s\S]{0,160}\.layoutWeight\(1\)/);
+  assert.match(form, /\.layoutWeight\(this\.action === 'edit' \? 1 : 0\)/);
+  assert.ok(form.includes(".maxLines(this.action === 'edit' ? 2 : 4096)"), 'only shorten paths in the editor');
+  assert.match(form, /\.maxLines\(2\)[\s\S]{0,80}TextOverflow\.Ellipsis/);
+  assert.match(tools, /if \(this\.operation !== 'edit'\) \{\s*Flex/);
+  assert.match(tools, /if \(this\.mode === 'files' && this\.operation === 'edit'\) \{\s*Column\(\) \{\s*this\.fileAction\(\)/);
+  const edit = form.indexOf('} else if (this.action === \'edit\') {');
+  const save = form.indexOf("Button(actionLabel('edit'))", edit);
+  const cancel = form.indexOf('app.string.action_cancel', edit);
+  const area = form.indexOf('TextArea({ text: this.draft })', edit);
+  assert.ok(edit > 0 && cancel > edit && save > edit && area > save && area > cancel);
+  assert.match(form.slice(edit, area), /Row\([\s\S]+\.height\(44\)/);
+});
+
 function setup(answer = () => ({ ok: true }), capabilities = caps) {
   const calls = [];
   const session = { connectionEpoch: 7, current: true, rpcAtEpoch(epoch) {

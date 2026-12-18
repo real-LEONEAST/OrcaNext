@@ -13,6 +13,15 @@ export const preferences = {
       async put(key, value) { values.set(key, value); },
       async flush() {}
     };
+  },
+  getPreferencesSync(_context, options) {
+    const values = stores.get(options?.name) ?? new Map();
+    stores.set(options?.name, values);
+    return {
+      getSync(key, fallback) { return values.has(key) ? values.get(key) : fallback; },
+      putSync(key, value) { values.set(key, value); },
+      flush() { return Promise.resolve(); }
+    };
   }
 };
 

@@ -1,9 +1,9 @@
-import { bundleManager, common, Want } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentNotify } from '../app/AgentNotify';
 import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
-import { AppLanguage, AppLanguageStore } from '../storage/AppLanguage';
+import { AppLanguage, AppLanguageStore, restartAppForLanguage } from '../storage/AppLanguage';
 import { ThemeMode } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
 import { AccountUsageSheet } from './AccountUsageSheet';
@@ -91,17 +91,24 @@ export struct SettingsPage {
     }
   }
 
+  private bumpLanguage(): void {
+    AppStorage.setOrCreate('orcaLanguageEpoch', (AppStorage.get<number>('orcaLanguageEpoch') ?? 0) + 1);
+  }
+
+  private restartForLanguage(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    restartAppForLanguage(context, () => {
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_language_restart')) });
+    });
+  }
+
   private setLanguage(mode: AppLanguage): void {
     this.languageStore()?.set(mode);
     this.languageMode = mode;
-    const bump: () => void = () => AppStorage.setOrCreate('orcaLanguageEpoch',
-      (AppStorage.get<number>('orcaLanguageEpoch') ?? 0) + 1);
-    bump();
-    setTimeout(bump, 400);
-    setTimeout(bump, 1000);
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const want: Want = { bundleName: context.abilityInfo.bundleName, abilityName: context.abilityInfo.name };
-    context.restartApp(want).catch(() => {});
+    this.bumpLanguage();
+    setTimeout(() => this.bumpLanguage(), 400);
+    setTimeout(() => this.bumpLanguage(), 1000);
+    this.restartForLanguage();
   }
 
   private security(): SecurityPreferences | undefined {
@@ -157,12 +164,6 @@ export struct SettingsPage {
     if (next && !changed) {
       this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_notifications_blocked')) });
     }
-  }
-
-  @Builder
-  groupTitle(title: string) {
-    Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_muted'))
-      .padding({ left: 10, top: 16, bottom: 6 })
   }
 
   @Builder
@@ -272,7 +273,8 @@ export struct SettingsPage {
       Text(this.languageEpoch.toString()).visibility(Visibility.None).height(0)
       Scroll() {
         Column() {
-          this.groupTitle(localized($r('app.string.settings_group_preferences')))
+          Text(localized($r('app.string.settings_group_preferences'))).fontSize(13).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_muted')).padding({ left: 10, top: 16, bottom: 6 })
           Column() {
             IconListRow({ glyph: $r('app.media.ui_sun'), label: localized($r('app.string.settings_appearance')), detail: this.themeText(this.themeMode),
               action: () => this.openSheet('appearance') })
@@ -293,7 +295,8 @@ export struct SettingsPage {
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_privacy')), action: () => this.openSheet('privacy') })
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
-          this.groupTitle(localized($r('app.string.settings_group_computers')))
+          Text(localized($r('app.string.settings_group_computers'))).fontSize(13).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_muted')).padding({ left: 10, top: 16, bottom: 6 })
           Column() {
             IconListRow({ glyph: $r('app.media.ui_monitor'), label: localized($r('app.string.settings_host_preferences')), action: () => this.openSheet('computers') })
             ForEach(this.hosts, (host: HostSnapshot) => {
@@ -309,7 +312,8 @@ export struct SettingsPage {
             }, (host: HostSnapshot) => host.profile.hostId + '/' + host.state + '/' + host.profile.name)
           }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
 
-          this.groupTitle(localized($r('app.string.settings_group_about')))
+          Text(localized($r('app.string.settings_group_about'))).fontSize(13).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_muted')).padding({ left: 10, top: 16, bottom: 6 })
           Column() {
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_about')), detail: this.version,
               action: () => this.openSheet('about') })

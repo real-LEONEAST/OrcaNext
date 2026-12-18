@@ -1,4 +1,4 @@
-import { common } from '@kit.AbilityKit';
+import { common, Want } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { i18n } from '@kit.LocalizationKit';
 
@@ -11,11 +11,26 @@ function isAppLanguage(value: Object | undefined): boolean {
   return value === 'system' || value === 'zh-Hans' || value === 'en-US';
 }
 
+export const SYSTEM_LANGUAGE = 'default';
+
 export function applyAppLanguage(mode: AppLanguage): void {
   try {
-    i18n.System.setAppPreferredLanguage(mode === 'system' ? '' : mode);
+    i18n.System.setAppPreferredLanguage(mode === 'system' ? SYSTEM_LANGUAGE : mode);
   } catch {
     // Keep the stored preference even if the platform rejects the request.
+  }
+}
+
+export function restartAppForLanguage(context: common.UIAbilityContext, onUnavailable: () => void): void {
+  if (typeof context.restartApp !== 'function') {
+    onUnavailable();
+    return;
+  }
+  const want: Want = { bundleName: context.abilityInfo.bundleName, abilityName: context.abilityInfo.name };
+  try {
+    context.restartApp(want).catch(() => onUnavailable());
+  } catch {
+    onUnavailable();
   }
 }
 

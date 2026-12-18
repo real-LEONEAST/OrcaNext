@@ -600,15 +600,29 @@ export struct WorkspaceTools {
     }
   }
 
+  @Builder
+  fileAction() {
+    if (this.tree) {
+      WorkspaceFileAction({ service: this.service, hostId: this.hostId, treeId: this.tree.id,
+        epoch: this.epoch, online: this.online, caps: this.caps, initial: this.operation,
+        folder: this.folder, source: this.target, directory: this.directory, baseline: this.file?.content ?? '',
+        guard: this.guard, sameWorkspace: (action: string) => this.visible && this.owner === this.hostId &&
+          this.treeId === this.tree?.id && !!this.operation && (!this.tree?.isArchived || action === 'share'),
+        finish: (refresh: boolean) => this.endAction(refresh) })
+    }
+  }
+
   build() {
     Column({ space: 8 }) {
-      Flex({ wrap: FlexWrap.Wrap }) {
-        Button(localized($r('app.string.tool_tab_files'))).margin(3).enabled(this.mode !== 'files').onClick(() => this.switchMode('files'))
-        Button(localized($r('app.string.tool_tab_changes'))).margin(3).enabled(this.mode !== 'git').onClick(() => this.switchMode('git'))
-        Button(localized($r('app.string.tool_tab_commits'))).margin(3).enabled(this.mode !== 'history').onClick(() => this.switchMode('history'))
-        Button(localized($r('app.string.tool_tab_pr'))).margin(3).enabled(this.mode !== 'pr').onClick(() => this.switchMode('pr'))
-        Button(localized($r('app.string.tool_refresh'))).margin(3).enabled(this.online && !this.loading).onClick(() => this.switchModeRefresh())
-      }.width('100%').padding({ left: 12, right: 12 }).enabled(!this.operation)
+      if (this.operation !== 'edit') {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          Button(localized($r('app.string.tool_tab_files'))).margin(3).enabled(this.mode !== 'files').onClick(() => this.switchMode('files'))
+          Button(localized($r('app.string.tool_tab_changes'))).margin(3).enabled(this.mode !== 'git').onClick(() => this.switchMode('git'))
+          Button(localized($r('app.string.tool_tab_commits'))).margin(3).enabled(this.mode !== 'history').onClick(() => this.switchMode('history'))
+          Button(localized($r('app.string.tool_tab_pr'))).margin(3).enabled(this.mode !== 'pr').onClick(() => this.switchMode('pr'))
+          Button(localized($r('app.string.tool_refresh'))).margin(3).enabled(this.online && !this.loading).onClick(() => this.switchModeRefresh())
+        }.width('100%').padding({ left: 12, right: 12 }).enabled(!this.operation)
+      }
       if (!this.online) {
         Notice({ title: localized($r('app.string.tool_wait_connection')) })
       }
@@ -618,28 +632,30 @@ export struct WorkspaceTools {
       if (this.problem || this.hint) {
         Notice({ title: this.problem || this.hint })
       }
-      Scroll() {
-        Column({ space: 9 }) {
-          if (this.mode === 'files') {
-            if (this.operation) {
-              WorkspaceFileAction({ service: this.service, hostId: this.hostId, treeId: this.tree!.id,
-                epoch: this.epoch, online: this.online, caps: this.caps, initial: this.operation,
-                folder: this.folder, source: this.target, directory: this.directory, baseline: this.file?.content ?? '',
-                guard: this.guard, sameWorkspace: (action: string) => this.visible && this.owner === this.hostId &&
-                  this.treeId === this.tree?.id && !!this.operation && (!this.tree?.isArchived || action === 'share'),
-                finish: (refresh: boolean) => this.endAction(refresh) })
-            } else if (this.path) {
-              this.filePreview()
+      if (this.mode === 'files' && this.operation === 'edit') {
+        Column() {
+          this.fileAction()
+        }.width('100%').layoutWeight(1).constraintSize({ maxWidth: 850 }).padding(14)
+          .alignItems(HorizontalAlign.Start)
+      } else {
+        Scroll() {
+          Column({ space: 9 }) {
+            if (this.mode === 'files') {
+              if (this.operation) {
+                this.fileAction()
+              } else if (this.path) {
+                this.filePreview()
+              } else {
+                this.fileList()
+              }
+            } else if (this.mode === 'pr') {
+              this.prView()
             } else {
-              this.fileList()
+              this.gitList()
             }
-          } else if (this.mode === 'pr') {
-            this.prView()
-          } else {
-            this.gitList()
-          }
-        }.width('100%').constraintSize({ maxWidth: 850 }).alignItems(HorizontalAlign.Start).padding(14)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+          }.width('100%').constraintSize({ maxWidth: 850 }).alignItems(HorizontalAlign.Start).padding(14)
+        }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
   }
 

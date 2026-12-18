@@ -460,7 +460,8 @@ async function mock(t, options = {}) {
           case 'runtime.clientCapabilities.update':
             assert.deepEqual(params.clientCapabilities, [
               'agent-session.structured.v1', 'agent-session.structured.claude.v1',
-              'agent-session.structured.registered-agents.v1', 'agent-session.current-requests.v1',
+              'agent-session.structured.registered-agents.v1', 'agent-session.structured.pi-dialogs.v1',
+              'agent-session.current-requests.v1',
               'agent-session.turn-item.v1', 'agent-session.structured.client-launch-mode.v1',
               'bots.item-waiting.v1', 'bots.persistent-needs-you.v1',
               'agent-session.queued-image-cards.v1', 'agent-session.commands-on-request.v1',

@@ -92,6 +92,7 @@
     { "name": "toast_diagnostics_saved", "value": "仅记录脱敏的连接阶段与耗时" },
     { "name": "toast_diagnostics_failed", "value": "无法保存诊断日志设置" },
     { "name": "toast_notifications_blocked", "value": "请在系统设置中允许通知" },
+    { "name": "toast_language_restart", "value": "请重新打开应用以应用语言设置" },
     { "name": "agent_problem_not_connected", "value": "电脑尚未连接。连接后可从活动列表打开会话。" },
     { "name": "agent_problem_target_not_connected", "value": "目标电脑暂未连接。" },
     { "name": "agent_problem_target_changed", "value": "目标电脑连接已变化，请重试。" },

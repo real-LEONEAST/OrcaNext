@@ -17,7 +17,8 @@ const shims = new Map([
   ['@kit.AbilityKit', 'ability'],
   ['@kit.NotificationKit', 'notification'],
   ['@kit.BasicServicesKit', 'basicservices'],
-  ['@kit.UserAuthenticationKit', 'userauth']
+  ['@kit.UserAuthenticationKit', 'userauth'],
+  ['@kit.LocalizationKit', 'localization']
 ]);
 
 // Transpile the same .ets files that go into the HAP. Only the platform APIs are replaced.

@@ -92,6 +92,7 @@
     { "name": "toast_diagnostics_saved", "value": "Only anonymized connection stages and timings are recorded" },
     { "name": "toast_diagnostics_failed", "value": "Unable to save diagnostic log settings" },
     { "name": "toast_notifications_blocked", "value": "Allow notifications in system settings" },
+    { "name": "toast_language_restart", "value": "Reopen the app to apply the language" },
     { "name": "agent_problem_not_connected", "value": "The computer is not connected. Once connected, open the session from the activity list." },
     { "name": "agent_problem_target_not_connected", "value": "The target computer is not connected." },
     { "name": "agent_problem_target_changed", "value": "The target computer connection changed. Try again." },

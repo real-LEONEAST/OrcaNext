@@ -1,5 +1,5 @@
 import {
-  AgentQuestion, canAnswerQuestions, PromptOption, questionFields, QuestionAnswer
+  AgentQuestion, canAnswerQuestions, initialQuestionAnswers, PromptOption, questionFields, QuestionAnswer
 } from '../rpc/AgentControl';
 import { ChatItem } from '../rpc/RuntimeRpc';
 import { actionFocus } from './Chrome';
@@ -31,6 +31,13 @@ export struct ChatPromptCard {
   onDecision: (item: ChatItem, option: string) => void = () => {};
   onAnswer: (item: ChatItem, answers: QuestionAnswer[]) => void = () => {};
   @State private answers: QuestionAnswer[] = [];
+
+  aboutToAppear(): void {
+    const body = this.item?.body;
+    if (body && body.kind === 'question') {
+      this.answers = initialQuestionAnswers(body);
+    }
+  }
 
   private answer(question: AgentQuestion): QuestionAnswer {
     return this.answers.find(item => item.questionId === question.id) ??

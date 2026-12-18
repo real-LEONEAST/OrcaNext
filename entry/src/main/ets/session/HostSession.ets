@@ -1,7 +1,7 @@
 import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
 import { RandomSource } from '../crypto/Random';
 import { BinaryListener, RpcConnection, RpcError, StreamListener, TransportFactory } from '../rpc/RpcConnection';
-import { CHAT_LAUNCH_CHOICE, CURRENT_REQUESTS, REGISTERED_AGENTS, TURN_ITEMS } from '../rpc/AgentControl';
+import { CHAT_LAUNCH_CHOICE, CURRENT_REQUESTS, PI_DIALOGS, REGISTERED_AGENTS, TURN_ITEMS } from '../rpc/AgentControl';
 import { MODEL_CATALOG, MODEL_EFFORTS, MODEL_PROGRESS } from '../rpc/AgentSessionExtras';
 import { ITEM_WAITING, PERSISTENT_NEEDS_YOU } from '../rpc/BotRpc';
 import { QUEUE_IMAGE_CARDS } from '../rpc/ChatDelivery';
@@ -66,6 +66,12 @@ interface Probe {
 interface ProbeStatus {
   runtimeId: string;
 }
+
+export const CLIENT_CAPABILITIES: string[] = [
+  'agent-session.structured.v1', 'agent-session.structured.claude.v1',
+  REGISTERED_AGENTS, PI_DIALOGS, CURRENT_REQUESTS, TURN_ITEMS, CHAT_LAUNCH_CHOICE, ITEM_WAITING, PERSISTENT_NEEDS_YOU,
+  QUEUE_IMAGE_CARDS, COMMANDS_ON_REQUEST, MODEL_CATALOG, MODEL_PROGRESS, MODEL_EFFORTS
+];
 
 export function reconnectDelay(failures: number): number {
   return Math.min(60000, 500 * Math.pow(2, failures));
@@ -251,13 +257,7 @@ export class HostSession {
   }
 
   private async announceOn(connection: RpcConnection): Promise<void> {
-    const params: ClientCapabilities = {
-      clientCapabilities: [
-        'agent-session.structured.v1', 'agent-session.structured.claude.v1',
-        REGISTERED_AGENTS, CURRENT_REQUESTS, TURN_ITEMS, CHAT_LAUNCH_CHOICE, ITEM_WAITING, PERSISTENT_NEEDS_YOU,
-        QUEUE_IMAGE_CARDS, COMMANDS_ON_REQUEST, MODEL_CATALOG, MODEL_PROGRESS, MODEL_EFFORTS
-      ]
-    };
+    const params: ClientCapabilities = { clientCapabilities: CLIENT_CAPABILITIES };
     try {
       await connection.call('runtime.clientCapabilities.update', params);
     } catch (error) {
