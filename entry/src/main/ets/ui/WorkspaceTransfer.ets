@@ -1,0 +1,77 @@
+import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
+import { systemShare } from '@kit.ShareKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
+import { FileOperations, safeFilePath } from '../rpc/FileOperations';
+import { RpcError } from '../rpc/RpcConnection';
+
+export interface UploadSelection { uri: string; name: string }
+
+export async function chooseUpload(context: common.UIAbilityContext): Promise<UploadSelection | undefined> {
+  const options = new picker.DocumentSelectOptions();
+  options.maxSelectNumber = 1;
+  const uris = await new picker.DocumentViewPicker(context).select(options);
+  if (!uris.length) return undefined;
+  return { uri: uris[0], name: new fileUri.FileUri(uris[0]).name };
+}
+
+export async function uploadDocument(files: FileOperations, uri: string, path: string,
+  progress: (percent: number) => void): Promise<void> {
+  const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+  try {
+    const stat = await fileIo.stat(file.fd);
+    await files.upload(path, stat.size, async (length: number) => {
+      const data = new ArrayBuffer(length);
+      const received = await fileIo.read(file.fd, data);
+      if (!received) {
+        const end = await fileIo.stat(file.fd);
+        if (end.size !== stat.size || end.mtime !== stat.mtime) throw new RpcError('source_changed', 'Changed');
+      }
+      return new Uint8Array(data, 0, received);
+    }, sent => progress(Math.floor(sent * 100 / stat.size)));
+  } finally {
+    await fileIo.close(file).catch(() => {});
+  }
+}
+
+// Keep a successful handoff readable while the receiving application opens the URI.
+async function pruneShares(cache: string): Promise<void> {
+  const names = await fileIo.listFile(cache);
+  for (const name of names) {
+    const match = /^orca-share-(\d+)-[a-f0-9-]+$/i.exec(name);
+    if (match && Number(match[1]) < Date.now() - 86400000) {
+      await fileIo.rmdir(cache + '/' + name).catch(() => {});
+    }
+  }
+}
+
+export async function shareDocument(context: common.UIAbilityContext, files: FileOperations, path: string,
+  active: () => boolean): Promise<void> {
+  if (!safeFilePath(path)) throw new RpcError('invalid_path', 'Invalid path');
+  const name = path.split('/').pop()!;
+  await pruneShares(context.cacheDir).catch(() => {});
+  const dir = context.cacheDir + '/orca-share-' + Date.now() + '-' + util.generateRandomUUID();
+  const local = dir + '/' + name;
+  await fileIo.mkdir(dir);
+  let shown = false;
+  try {
+    const file = await fileIo.open(local, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
+    try {
+      await files.download(path, async (bytes: Uint8Array) => {
+        const written = await fileIo.write(file.fd, bytes.slice().buffer as ArrayBuffer);
+        if (written !== bytes.length) throw new Error('Incomplete file');
+      });
+    } finally {
+      await fileIo.close(file);
+    }
+    if (!active()) return;
+    const dot = name.lastIndexOf('.');
+    const utd = dot > 0 ? uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(name.slice(dot)) : 'general.file';
+    const data = new systemShare.SharedData({ utd: utd || 'general.file', uri: fileUri.getUriFromPath(local), title: name });
+    await new systemShare.ShareController(data).show(context, {});
+    shown = true;
+  } finally {
+    if (!shown) await fileIo.rmdir(dir).catch(() => {});
+  }
+}

@@ -129,6 +129,7 @@ export struct SessionDetailPage {
   @State private detailSheetOpen: boolean = false;
   @State private detailSheet: string = 'workspace';
   @State private toolsMode: string = 'files';
+  private canCloseFiles: () => boolean = () => true;
   @State private requestedDiff: string = '';
   private submittedTabName: string | null = null;
   private capabilityRequest = 0;
@@ -1012,6 +1013,7 @@ export struct SessionDetailPage {
   @Builder
   toolsSheet() {
     WorkspaceTools({ service: this.service, tree: this.worktree, hostId: this.hostId, initialMode: this.toolsMode,
+      caps: this.capabilities ?? [], guard: (check: () => boolean) => this.canCloseFiles = check,
       requestedDiff: this.requestedDiff, online: this.state === ConnectionState.Connected, epoch: this.connectionEpoch,
       canReference: this.mode === 'chat' && !!this.selected?.sessionId && !this.activeDraft.busy &&
         !this.activeDraft.pendingSend && !this.activeDraft.pendingCommand,
@@ -1188,7 +1190,7 @@ export struct SessionDetailPage {
       height: this.detailSheet === 'tab' ? SheetSize.MEDIUM : SheetSize.LARGE,
       showClose: true, backgroundColor: $r('app.color.orca_background'),
       onWillDismiss: (action: DismissSheetAction) => {
-        if (!this.tabActionBusy) {
+        if (!this.tabActionBusy && (this.detailSheet !== 'workspace' || this.canCloseFiles())) {
           action.dismiss();
         }
       }
