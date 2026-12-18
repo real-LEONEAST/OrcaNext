@@ -1,0 +1,17 @@
+{
+  "string": [
+    { "name": "term_paused_rejected", "value": "Input paused. The host rejected input. Queued keys were discarded and will not be replayed. Check the terminal before resuming." },
+    { "name": "term_paused_unknown", "value": "Input paused. Delivery is uncertain. Queued keys were discarded and will not be replayed. Check the terminal before resuming." },
+    { "name": "term_paused_overflow", "value": "Input paused. The queue was full. Unsent keys were discarded and will not be replayed. Check the terminal before resuming." },
+    { "name": "term_resume", "value": "Resume input" },
+    { "name": "term_direct", "value": "Live" },
+    { "name": "term_line", "value": "Line" },
+    { "name": "term_direct_help", "value": "Send as you type. Enter sends a return." },
+    { "name": "term_keys_edit", "value": "Edit keys" },
+    { "name": "term_keys_help", "value": "Separate up to 24 keys with spaces in display order. Use Esc Tab Shift+Tab ↑ ↓ ← → Enter Space Backspace Del Home End PgUp PgDn, Ctrl+A to Ctrl+Z or Alt+A to Alt+Z." },
+    { "name": "term_keys_reset", "value": "Reset" },
+    { "name": "term_keys_save", "value": "Save" },
+    { "name": "term_keys_invalid", "value": "Check key names, case and count. Empty lists and duplicates are invalid." },
+    { "name": "term_keys_failed", "value": "Could not save keys. Try again." }
+  ]
+}
