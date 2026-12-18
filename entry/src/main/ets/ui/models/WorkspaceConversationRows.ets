@@ -1,5 +1,13 @@
 import type { AgentActivityRow } from '../../rpc/AgentActivity';
 
+// The authoritative host list owns archived and hidden-project state; older hosts simply omit hiddenAt.
+export function workspaceVisible(status: string, archived?: boolean, unread?: boolean, hiddenAt?: number): boolean {
+  if (typeof hiddenAt === 'number') {
+    return false;
+  }
+  return status === 'archived' ? archived === true : !archived && (status !== 'unread' || unread === true);
+}
+
 export interface WorkspaceConversationRow {
   agent: AgentActivityRow;
   depth: number;

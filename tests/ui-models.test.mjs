@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { agentActivityRows } from '../entry/src/main/ets/rpc/AgentActivity.ets';
-import { workspaceConversationRows } from '../entry/src/main/ets/ui/models/WorkspaceConversationRows.ets';
+import { workspaceConversationRows, workspaceVisible } from '../entry/src/main/ets/ui/models/WorkspaceConversationRows.ets';
 import { otherTerminalTabs } from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 import test from 'node:test';
 import { AutomationRpc, nextAutomationSchedule } from '../entry/src/main/ets/rpc/AutomationRpc.ets';
@@ -39,7 +39,7 @@ test('repository avatar ids remain bound to their execution host and resolve in 
     }
   }, {});
   const catalog = {
-    repos: [{ id: 'same', displayName: 'Local', path: '', badgeColor: '#123456' },
+    repos: [{ id: 'same', displayName: 'Local', path: '', badgeColor: '#123456', hiddenAt: 42 },
       { id: 'same', displayName: 'Remote', path: '', executionHostId: 'ssh:target' }],
     repoIconIds: { 'local|same': 'asset-local', 'ssh:target|same': 'asset-ssh' }
   };
@@ -47,6 +47,7 @@ test('repository avatar ids remain bound to their execution host and resolve in 
   assert.deepEqual(resolved.map(row => row.repoIcon.src),
     ['data:image/png;base64,local', 'data:image/png;base64,remote']);
   assert.equal(resolved[0].badgeColor, '#123456');
+  assert.equal(resolved[0].hiddenAt, 42);
   await rpc.readRepoImages(catalog, () => true);
   assert.deepEqual(calls, [['sidebarInputs.repoIcons', ['asset-local', 'asset-ssh']]]);
 });
@@ -320,4 +321,26 @@ test('dual terminal selection excludes the primary, duplicate, and pending handl
   ];
   assert.deepEqual(otherTerminalTabs(tabs, 'first').map(tab => tab.id), ['secondary']);
   assert.deepEqual(otherTerminalTabs(tabs, 'second').map(tab => tab.id), ['primary']);
+});
+
+test('workspace hides archived branches by default and respects hidden projects', () => {
+  assert.equal(workspaceVisible('', true, true), false);
+  assert.equal(workspaceVisible('unread', true, true), false);
+  assert.equal(workspaceVisible('archived', true), true);
+  assert.equal(workspaceVisible('archived', false), false);
+  assert.equal(workspaceVisible('', false, true, 123), false);
+  assert.equal(workspaceVisible('archived', true, false, 123), false);
+  assert.equal(workspaceVisible('', false, false, 'stale'), true);
+  assert.equal(workspaceVisible(''), true);
+  assert.equal(workspaceVisible('unread', false, true), true);
+  assert.equal(workspaceVisible('', false, false), true);
+});
+
+test('workspace excludes explicitly unlisted parents but keeps idle children and old hosts', () => {
+  const agents = [
+    { paneKey: 'hidden', state: 'done', activity: { listed: false } },
+    { paneKey: 'child', state: 'ready', parentPaneKey: 'hidden' }
+  ];
+  const rows = agentActivityRows('host', 'Host', { worktrees: [{ worktreeId: 'w', agents }] }, true);
+  assert.deepEqual(workspaceConversationRows(rows).map(r => [r.agent.paneKey, r.depth]), [['child', 0]]);
 });

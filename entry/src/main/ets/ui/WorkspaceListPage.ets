@@ -13,7 +13,7 @@ import { distinctWorktreeBranch, worktreeTitle } from './models/RecentWorktrees'
 import { connectionLabel, friendlyError, sendError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
 import { WorkspaceCreateDraft, WorkspaceCreateSheet, creatableRepo } from './WorkspaceCreateSheet';
-import { workspaceConversationRows } from './models/WorkspaceConversationRows';
+import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceConversationRows';
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { localized, localizedArgs } from './models/Localized';
 
@@ -306,7 +306,16 @@ export struct WorkspaceListPage {
       this.applyWorktrees(cached);
     }
     this.treeRead.ensure<WorktreeList>(this.pageId, 'worktree.list', this.epoch, !onlyRepo, force,
-      () => rpc.readWorktrees(scope, force), listing => {
+      () => {
+        const epoch = this.epoch;
+        const host = this.hostId;
+        rpc.refreshSidebarOptions().then(() => {
+          if (this.visible && this.hostId === host && this.epoch === epoch && this.state === ConnectionState.Connected) {
+            this.updateRows();
+          }
+        }).catch(() => {});
+        return rpc.readWorktrees(scope, force);
+      }, listing => {
         this.applyWorktrees(listing);
         if (!scope && listing.truncated && onlyRepo) {
           this.loadWorktrees(false);
@@ -334,6 +343,7 @@ export struct WorkspaceListPage {
   }
 
   private applyRepos(catalog: RepoList): void {
+    this.service!.rpcFor(this.hostId).visibility.setProjects(this.epoch, catalog.repos);
     if (this.repoCatalog === catalog) {
       return;
     }
@@ -403,13 +413,19 @@ export struct WorkspaceListPage {
       });
     }
     const query = this.filters.query.trim().toLowerCase();
+    const visibility = this.hostId && this.state === ConnectionState.Connected ?
+      this.service?.rpcFor(this.hostId).visibility : undefined;
     for (const tree of this.worktrees) {
-      if ((this.filters.repoIds.length && !this.filters.repoIds.includes(tree.repoId)) ||
-        (this.filters.status === 'unread' && (!tree.isUnread || tree.isArchived)) ||
-        (this.filters.status === 'archived' && !tree.isArchived)) {
+      if (this.filters.status !== 'archived' && visibility && !visibility.visible(this.epoch, tree)) {
         continue;
       }
-      if (query && ![tree.displayName, tree.name, tree.branch, tree.path, repos.get(tree.repoId)?.displayName]
+      if ((this.filters.repoIds.length && !this.filters.repoIds.includes(tree.repoId)) ||
+        !workspaceVisible(this.filters.status, tree.isArchived, tree.isUnread,
+          repos.get(tree.repoId)?.hiddenAt)) {
+        continue;
+      }
+      if (query && ![tree.displayName, tree.name, tree.branch, tree.path, repos.get(tree.repoId)?.displayName,
+        ...(conversations.get(tree.id) ?? []).map(agent => agent.title)]
         .some(value => value?.toLowerCase().includes(query))) {
         continue;
       }

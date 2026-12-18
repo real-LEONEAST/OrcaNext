@@ -1,6 +1,7 @@
 import { sha256 } from '../crypto/vendor/noble/sha2';
 import { toHex, utf8 } from '../protocol/Bytes';
 import type { Worktree } from './RuntimeRpc';
+import type { SidebarFacts } from './WorkspaceVisibility';
 
 interface HostAgentVerdict {
   listed: boolean;
@@ -27,17 +28,11 @@ interface HostAgentRow {
   structuredHostOwned?: boolean;
 }
 
-interface HostActivityWorktree {
-  worktreeId: string;
+interface HostActivityWorktree extends SidebarFacts {
   repoId: string;
-  hostId?: string;
   displayName: string;
   path: string;
   branch?: string;
-  isMainWorktree?: boolean;
-  isArchived?: boolean;
-  removing?: boolean;
-  unread?: boolean;
   agents?: HostAgentRow[];
 }
 
@@ -183,7 +178,7 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
     };
     for (const agent of workspace.agents ?? []) {
       const state = agent.activity?.status ?? agent.state;
-      if (!agent.paneKey || (!includeIdle && (agent.activity?.listed === false || agent.interrupted ||
+      if (!agent.paneKey || agent.activity?.listed === false || (!includeIdle && (agent.interrupted ||
         !(agentNeedsYou(state) || agentRunning(state) || state === 'done')))) {
         continue;
       }

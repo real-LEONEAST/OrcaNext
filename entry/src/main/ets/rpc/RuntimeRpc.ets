@@ -1,4 +1,5 @@
 import { BotGroupsRpc } from './BotGroupsRpc';
+import { SidebarOptions, WorkspaceVisibility } from './WorkspaceVisibility';
 import { AutomationRpc } from './AutomationRpc';
 import { BrowserRpc } from './BrowserRpc';
 import type { BrowserTabInfo } from './BrowserProtocol';
@@ -63,6 +64,7 @@ export interface RepoIcon {
 }
 
 export interface Repo {
+  hiddenAt?: number;
   id: string;
   displayName: string;
   path: string;
@@ -580,7 +582,11 @@ interface NotificationSubscribeParams { includeDesktopSuppressed: boolean }
 interface NotificationGetMissedParams extends NotificationSubscribeParams { lastSeenSeq: number; epoch?: string }
 interface NotificationUnsubscribeParams { subscriptionId: string }
 
+interface SidebarViewReply { ui?: SidebarOptions }
+
 export class RuntimeRpc {
+  readonly visibility = new WorkspaceVisibility();
+  private viewRequest = 0;
   private chatStatusStream?: SessionSubscription;
   private chatStatuses = new Map<string, ChatStatus>();
   private chatStatusListeners = new Set<() => void>();
@@ -650,7 +656,7 @@ export class RuntimeRpc {
       return {
         id: repo.id, path: repo.path, displayName: repo.displayName, kind: repo.kind, hostId: repo.hostId,
         badgeColor: repo.badgeColor, connectionId: repo.connectionId, executionHostId: repo.executionHostId,
-        repoIcon: icon
+        hiddenAt: repo.hiddenAt, repoIcon: icon
       };
     });
   }
@@ -859,9 +865,23 @@ export class RuntimeRpc {
     return result.worktree;
   }
 
+  async refreshSidebarOptions(): Promise<void> {
+    const epoch = this.session.connectionEpoch;
+    const request = ++this.viewRequest;
+    const reply = await this.session.call('ui.get', undefined, this.readTimeout, false) as SidebarViewReply;
+    if (epoch === this.session.connectionEpoch && request === this.viewRequest && reply?.ui) {
+      this.visibility.setOptions(epoch, reply.ui);
+    }
+  }
+
   async readAgentActivity(afterSnapshotId: string | null): Promise<AgentActivityReply> {
     const params: AgentActivityParams = { limit: 500, afterSnapshotId };
-    return await this.session.call('worktree.ps', params, this.readTimeout, false) as AgentActivityReply;
+    const epoch = this.session.connectionEpoch;
+    const reply = await this.session.call('worktree.ps', params, this.readTimeout, false) as AgentActivityReply;
+    if (epoch === this.session.connectionEpoch && !reply?.unchanged && Array.isArray(reply?.worktrees)) {
+      this.visibility.setSnapshot(epoch, reply.worktrees);
+    }
+    return reply;
   }
 
   async markAgentRead(paneKey: string, through: number): Promise<void> {

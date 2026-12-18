@@ -5,6 +5,8 @@ import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, MarkdownTable, M
   markdownBlockHasText, parseMarkdown } from './models/ChatMarkdown';
 import { CHIP_RADIUS } from './theme/Theme';
 
+const TABLE_CELL_WIDTH: number = 168;
+
 function tableTextAlign(align: string): TextAlign {
   if (align === 'right') {
     return TextAlign.End;
@@ -95,7 +97,7 @@ export struct MarkdownText {
       .textAlign(tableTextAlign(cell.align)).wordBreak(WordBreak.BREAK_WORD)
       .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
     }
-    .width(168)
+    .width(TABLE_CELL_WIDTH)
     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
     .alignItems(HorizontalAlign.Start)
     .border({ width: { right: last ? 0 : 0.5 }, color: $r('app.color.orca_outline') })
@@ -125,7 +127,7 @@ export struct MarkdownText {
       .alignItems(HorizontalAlign.Start)
     }
     .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
-    .width('100%').constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
+    .width(table.header.length * TABLE_CELL_WIDTH + 2).constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
     .border({ width: 1, color: $r('app.color.orca_outline') }).borderRadius(8)
   }
 
