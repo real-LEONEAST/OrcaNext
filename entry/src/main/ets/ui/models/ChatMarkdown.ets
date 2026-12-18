@@ -10,6 +10,17 @@ export interface MarkdownSpan {
   code: boolean;
 }
 
+export interface MarkdownTableCell {
+  text: string;
+  spans: MarkdownSpan[];
+  align: string;
+}
+
+export interface MarkdownTable {
+  header: MarkdownTableCell[];
+  rows: MarkdownTableCell[][];
+}
+
 export interface MarkdownBlock {
   kind: string;
   text: string;
@@ -17,6 +28,7 @@ export interface MarkdownBlock {
   marker: string;
   language: string;
   spans: MarkdownSpan[];
+  table?: MarkdownTable;
 }
 
 export interface ChatSection {
@@ -67,6 +79,134 @@ function prose(kind: string, text: string, level: number = 0, marker: string = '
   return { kind, text, level, marker, language: '', spans: parseInline(text) };
 }
 
+function endsWithRowPipe(text: string): boolean {
+  if (!text.endsWith('|')) {
+    return false;
+  }
+  let escapes = 0;
+  let index = text.length - 2;
+  while (index >= 0 && text.charAt(index) === '\\') {
+    escapes++;
+    index--;
+  }
+  return escapes % 2 === 0;
+}
+
+function hasTablePipe(line: string): boolean {
+  let ticks = 0;
+  for (let index = 0; index < line.length; index++) {
+    const char = line.charAt(index);
+    if (char === '\\') {
+      index++;
+      continue;
+    }
+    if (char === '`') {
+      let run = 1;
+      while (index + run < line.length && line.charAt(index + run) === '`') {
+        run++;
+      }
+      if (ticks === 0) {
+        ticks = run;
+      } else if (ticks === run) {
+        ticks = 0;
+      }
+      index += run - 1;
+      continue;
+    }
+    if (char === '|' && ticks === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function splitTableRow(line: string): string[] {
+  let text = line.trim();
+  if (text.startsWith('|')) {
+    text = text.slice(1);
+  }
+  if (endsWithRowPipe(text)) {
+    text = text.slice(0, text.length - 1);
+  }
+  const cells: string[] = [];
+  let current = '';
+  let ticks = 0;
+  for (let index = 0; index < text.length; index++) {
+    const char = text.charAt(index);
+    if (char === '\\' && index + 1 < text.length) {
+      const next = text.charAt(index + 1);
+      if (next === '|') {
+        current += '|';
+      } else {
+        current += char + next;
+      }
+      index++;
+      continue;
+    }
+    if (char === '`') {
+      let run = 1;
+      while (index + run < text.length && text.charAt(index + run) === '`') {
+        run++;
+      }
+      if (ticks === 0) {
+        ticks = run;
+      } else if (ticks === run) {
+        ticks = 0;
+      }
+      for (let tick = 0; tick < run; tick++) {
+        current += '`';
+      }
+      index += run - 1;
+      continue;
+    }
+    if (char === '|' && ticks === 0) {
+      cells.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  cells.push(current);
+  return cells.map((cell: string): string => cell.trim());
+}
+
+function tableAlign(cell: string): string {
+  const left = cell.startsWith(':');
+  const right = cell.endsWith(':');
+  if (left && right) {
+    return 'center';
+  }
+  return right ? 'right' : 'left';
+}
+
+function isTableDivider(cells: string[], count: number): boolean {
+  if (count < 2 || count > 4096 || cells.length !== count) {
+    return false;
+  }
+  for (const cell of cells) {
+    if (!/^:?-+:?$/.test(cell)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildTableCell(text: string, align: string): MarkdownTableCell {
+  const spans = parseInline(text);
+  if (!spans.length) {
+    spans.push({ text: ' ', bold: false, italic: false, code: false });
+  }
+  return { text, spans, align };
+}
+
+function buildTableRow(cells: string[], aligns: string[], count: number): MarkdownTableCell[] {
+  const result: MarkdownTableCell[] = [];
+  for (let index = 0; index < count; index++) {
+    result.push(buildTableCell(cells[index] ?? '', aligns[index] ?? 'left'));
+  }
+  return result;
+}
+
 export function parseMarkdown(source: string): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
@@ -87,6 +227,14 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
     const heading = /^ {0,3}(#{1,6})[ \t]+(.+)$/.exec(line);
     const quote = /^ {0,3}>[ \t]?(.*)$/.exec(line);
     const list = /^([ \t]*)([-+*]|\d{1,9}[.)])[ \t]+(.+)$/.exec(line);
+    let tableHeader: string[] = [];
+    let tableDivider: string[] = [];
+    if (!fence && hasTablePipe(line)) {
+      tableHeader = splitTableRow(line);
+      if (index + 1 < lines.length) {
+        tableDivider = splitTableRow(lines[index + 1]);
+      }
+    }
     if (fence) {
       flush();
       const code: string[] = [];
@@ -99,6 +247,30 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
       }
       blocks.push({ kind: 'code', text: code.join('\n'), level: 0,
         marker: '', language: fence[2], spans: [] });
+    } else if (isTableDivider(tableDivider, tableHeader.length)) {
+      flush();
+      const tableStart = index;
+      const aligns = tableDivider.map(tableAlign);
+      const header = buildTableRow(tableHeader, aligns, tableHeader.length);
+      const rows: MarkdownTableCell[][] = [];
+      let end = index + 2;
+      while (end < lines.length) {
+        const rowLine = lines[end];
+        if (!rowLine.trim() || !hasTablePipe(rowLine) || /^ {0,3}(`{3,}|~{3,})/.test(rowLine)) {
+          break;
+        }
+        const cells = splitTableRow(rowLine);
+        // Preserve surplus text and avoid expanding sparse input into unbounded UI nodes.
+        if (cells.length > aligns.length || (rows.length + 2) * aligns.length > 4096 ||
+          /^ {0,3}(#{1,6}\s|>|[-+*]\s|\d+\.\s)/.test(rowLine)) {
+          break;
+        }
+        rows.push(buildTableRow(cells, aligns, tableHeader.length));
+        end++;
+      }
+      blocks.push({ kind: 'table', text: lines.slice(tableStart, end).join('\n'), level: 0,
+        marker: '', language: '', spans: [], table: { header, rows } });
+      index = end - 1;
     } else if (heading) {
       flush();
       blocks.push(prose('heading', heading[2].replace(/[ \t]+#+[ \t]*$/, ''), heading[1].length));
@@ -124,9 +296,36 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
   return blocks;
 }
 
-export function markdownBlockHasText(block: MarkdownBlock): boolean {
+function spansHaveText(spans: MarkdownSpan[]): boolean {
   const visible = /[^\s\u200B-\u200F\u202A-\u202E\u2060-\u206F]/;
-  return block.kind === 'code' ? visible.test(block.text) : block.spans.some(span => visible.test(span.text));
+  for (const span of spans) {
+    if (visible.test(span.text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function markdownBlockHasText(block: MarkdownBlock): boolean {
+  if (block.kind === 'code') {
+    return spansHaveText([{ text: block.text, bold: false, italic: false, code: true }]);
+  }
+  if (block.table) {
+    for (const cell of block.table.header) {
+      if (spansHaveText(cell.spans)) {
+        return true;
+      }
+    }
+    for (const row of block.table.rows) {
+      for (const cell of row) {
+        if (spansHaveText(cell.spans)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  return spansHaveText(block.spans);
 }
 
 interface BoundedText {

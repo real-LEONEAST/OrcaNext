@@ -1,9 +1,19 @@
 import { actionFocus } from './Chrome';
 import { localized } from './models/Localized';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, markdownBlockHasText,
-  parseMarkdown } from './models/ChatMarkdown';
+import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, MarkdownTable, MarkdownTableCell,
+  markdownBlockHasText, parseMarkdown } from './models/ChatMarkdown';
 import { CHIP_RADIUS } from './theme/Theme';
+
+function tableTextAlign(align: string): TextAlign {
+  if (align === 'right') {
+    return TextAlign.End;
+  }
+  if (align === 'center') {
+    return TextAlign.Center;
+  }
+  return TextAlign.Start;
+}
 
 export async function copyChatText(context: UIContext, text: string): Promise<void> {
   try {
@@ -70,9 +80,65 @@ export struct MarkdownText {
   }
 
   @Builder
+  tableCell(cell: MarkdownTableCell, header: boolean, last: boolean) {
+    Column() {
+      Text() {
+        ForEach(cell.spans, (span: MarkdownSpan) => {
+          Span(span.text).fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontWeight(span.bold || header ? FontWeight.Bold : FontWeight.Regular)
+            .fontFamily(span.code ? 'monospace' : 'sans-serif')
+            .fontColor(span.code ? $r('app.color.orca_code_ink') : $r('app.color.orca_ink'))
+            .textBackgroundStyle({ color: span.code ? $r('app.color.orca_code_surface') : Color.Transparent, radius: 4 })
+        }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
+      }
+      .width('100%').fontSize(14).lineHeight('21fp')
+      .textAlign(tableTextAlign(cell.align)).wordBreak(WordBreak.BREAK_WORD)
+      .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+    }
+    .width(168)
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    .alignItems(HorizontalAlign.Start)
+    .border({ width: { right: last ? 0 : 0.5 }, color: $r('app.color.orca_outline') })
+  }
+
+  @Builder
+  tableRow(cells: MarkdownTableCell[], header: boolean) {
+    Row() {
+      ForEach(cells, (cell: MarkdownTableCell, index: number) => {
+        this.tableCell(cell, header, index === cells.length - 1)
+      }, (cell: MarkdownTableCell, index?: number) => JSON.stringify([index, cell.text, header]))
+    }
+    .alignItems(VerticalAlign.Top)
+    .backgroundColor(header ? $r('app.color.orca_raised') : Color.Transparent)
+    .border({ width: { bottom: header ? 1 : 0.5 }, color: $r('app.color.orca_outline') })
+  }
+
+  @Builder
+  table(table: MarkdownTable) {
+    Scroll() {
+      Column() {
+        this.tableRow(table.header, true)
+        ForEach(table.rows, (row: MarkdownTableCell[]) => {
+          this.tableRow(row, false)
+        }, (row: MarkdownTableCell[], index?: number) => JSON.stringify([index, row.map((cell: MarkdownTableCell): string => cell.text)]))
+      }
+      .alignItems(HorizontalAlign.Start)
+    }
+    .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
+    .width('100%').constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
+    .border({ width: 1, color: $r('app.color.orca_outline') }).borderRadius(8)
+  }
+
+  @Builder
   content(block: MarkdownBlock) {
     if (block.kind === 'code') {
       this.code(block)
+    } else if (block.kind === 'table') {
+      if (block.table) {
+        this.table(block.table)
+      } else {
+        this.prose(block)
+      }
     } else if (block.kind === 'quote') {
       Row({ space: 8 }) {
         Column() { this.prose(block) }.layoutWeight(1)
