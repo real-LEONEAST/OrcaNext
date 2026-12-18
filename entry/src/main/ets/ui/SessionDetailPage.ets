@@ -1013,7 +1013,8 @@ export struct SessionDetailPage {
   @Builder
   toolsSheet() {
     WorkspaceTools({ service: this.service, tree: this.worktree, hostId: this.hostId, initialMode: this.toolsMode,
-      caps: this.capabilities ?? [], guard: (check: () => boolean) => this.canCloseFiles = check,
+      caps: this.worktree?.isArchived ? [] : this.capabilities ?? [],
+      guard: (check: () => boolean) => this.canCloseFiles = check,
       requestedDiff: this.requestedDiff, online: this.state === ConnectionState.Connected, epoch: this.connectionEpoch,
       canReference: this.mode === 'chat' && !!this.selected?.sessionId && !this.activeDraft.busy &&
         !this.activeDraft.pendingSend && !this.activeDraft.pendingCommand,

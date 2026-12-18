@@ -33,10 +33,28 @@ export function editablePreview(file: FilePreview): boolean {
     file.content.length <= 120000 && !/[\x00\ufffd]/.test(file.content);
 }
 
+export function nameCollision(error: Error): boolean {
+  return error instanceof RpcError && error.remote &&
+    /already exists|EEXIST|file_exists/i.test(error.code + ' ' + error.message);
+}
+
+// Only a definite refusal permits reusing a mutation form. An unanswered delete may already have succeeded.
+export function requiresReselection(action: string, error: Error): boolean {
+  if (action === 'delete') return true;
+  if (action === 'edit' || action === 'share' || nameCollision(error)) return false;
+  return !(error instanceof RpcError && error.code === 'invalid_path');
+}
+
+export function validEntry(name: string, directory: boolean, link?: boolean): boolean {
+  return typeof name === 'string' && !!name && name !== '.' && name !== '..' &&
+    !/[\x00-\x1f\x7f\\/:]/.test(name) && typeof directory === 'boolean' &&
+    (link === undefined || typeof link === 'boolean');
+}
+
 export function safeFileName(name: string): boolean {
-  return !!name && name.length <= 255 && name.trim() === name && !name.endsWith('.') &&
+  return typeof name === 'string' && !!name && name.length <= 255 && name.trim() === name && !name.endsWith('.') &&
     !/[\x00-\x1f\x7f\\/:*?"<>|\u202a-\u202e\u2066-\u2069]/.test(name) &&
-    !/^(?:\.git|(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?)$/i.test(name);
+    !/^(?:\.git|git~1|(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\..*)?)$/i.test(name);
 }
 
 export function safeFilePath(path: string): boolean {
@@ -113,7 +131,7 @@ export class FileOperations {
     if (!safeFileName(source)) fail('invalid_path');
     const original = parent + source;
     this.validate(action, original);
-    if (action === 'delete' && source === name) {
+    if (action === 'delete' && source === name && typeof directory === 'boolean') {
       const remove: DeleteTarget = { worktree, expectedExecutionHostId, relativePath, recursive: directory };
       return this.send('files.delete', remove);
     }
@@ -137,7 +155,7 @@ export class FileOperations {
       diskPrecondition: { expectedSignature: diskSignature(baseline), requireLosslessUtf8: true } };
     const result = await this.connection.call('files.writeIfUnchanged', params, 30000) as Receipt;
     this.check();
-    if (result?.ok !== true) {
+    if (result?.ok !== true || result.diskConflict !== undefined) {
       if (result?.ok === false && ['changed', 'missing', 'not-utf8'].includes(result.diskConflict ?? '')) {
         fail(result.diskConflict!);
       }

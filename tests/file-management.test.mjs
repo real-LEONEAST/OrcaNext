@@ -1,11 +1,91 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkspaceRpc } from '../entry/src/main/ets/rpc/WorkspaceRpc.ets';
-import { safeFilePath, copyName, diskSignature, editablePreview, fileCapability } from '../entry/src/main/ets/rpc/FileOperations.ets';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
+import * as operations from '../entry/src/main/ets/rpc/FileOperations.ets';
+const { safeFilePath, copyName, diskSignature, editablePreview, fileCapability, validEntry } = operations;
 
 const caps = ['files.mutation-ownership.v1', 'files.mobile-write-if-unchanged.v1', 'files.write.identical-noop.v1',
   'files.mobile-explorer-mutations.v1', 'files.upload.staged.v1'];
 const owned = { worktree: 'id:first', expectedExecutionHostId: 'local' };
+const source = file => readFileSync(new URL('../entry/src/main/' + file, import.meta.url), 'utf8');
+const form = source('ets/ui/WorkspaceFileAction.ets');
+
+// Run the component's actual event handlers with the ArkUI view and platform bindings removed.
+function actionForm(initial, files, uploadDocument = async () => {}) {
+  const script = form.slice(form.indexOf('function actionLabel'), form.indexOf('  @Builder'))
+    .replace('@Component', '').replace('export struct', 'class').replace(/@(Prop|State|Require) /g, '') + '\n}';
+  const js = ts.transpileModule(script, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const bindings = { ...operations, RpcError, uploadDocument, ConnectionState: { Connected: 1 }, localized: x => x, $r: x => x };
+  const Form = Function(...Object.keys(bindings), js + '\nreturn WorkspaceFileAction;')(...Object.values(bindings));
+  const events = [];
+  const model = Object.assign(new Form(), { initial, baseline: 'old', hostId: 'host', treeId: 'first', source: 'a',
+    epoch: 7, online: true, caps, sameWorkspace: () => true, finish: refresh => events.push(refresh),
+    service: { getHostSnapshot: () => ({ state: 1, connectionEpoch: 7 }), rpcFor: () => ({ workspace: { files: () => files } }) },
+    getUIContext: () => ({ showAlertDialog: dialog => events.push(dialog) }) });
+  model.aboutToAppear();
+  return { model, events };
+}
+
+test('dirty drafts survive conflict, cancelled dismissal and stale discard callbacks', async () => {
+  const { files } = setup(() => ({ ok: false, diskConflict: 'changed' }));
+  const { model, events } = actionForm('edit', files);
+  model.draft = 'draft';
+  await model.submit();
+  assert.equal(model.problem, 'app.string.fm_changed');
+  assert.equal(model.canDismiss(), false);
+  events.pop().primaryButton.action();
+  assert.equal(model.draft, 'draft');
+  model.canDismiss();
+  model.draft = 'newer';
+  events.pop().secondaryButton.action();
+  assert.deepEqual(events, []);
+  model.canDismiss();
+  events.pop().secondaryButton.action();
+  assert.deepEqual(events, [true]);
+});
+
+test('choosing delete only opens confirmation, an unanswered delete cannot be resubmitted', async () => {
+  const { files, calls } = setup(() => { throw new Error('timeout'); });
+  const { model } = actionForm('menu', files);
+  model.choose('delete');
+  assert.equal(calls.length, 0);
+  model.sameWorkspace = () => false;
+  await model.submit();
+  assert.equal(calls.length, 0);
+  model.sameWorkspace = () => true;
+  await model.submit();
+  await model.submit();
+  assert.deepEqual(calls.map(([method]) => method), ['files.delete']);
+});
+
+test('only a confirmed collision offers a new upload name, unknown delivery requires reselection', async () => {
+  const attempts = [];
+  const { model } = actionForm('menu', {}, async (_files, _uri, path) => {
+    attempts.push(path);
+    throw new RpcError('rpc_error', 'EEXIST', undefined, attempts.length === 1);
+  });
+  Object.assign(model, { action: 'upload', folder: 'docs', name: 'a.txt', uri: 'test' });
+  await model.submit();
+  assert.equal(model.name, 'a copy.txt');
+  await model.submit();
+  await model.submit();
+  assert.deepEqual(attempts, ['docs/a.txt', 'docs/a copy.txt']);
+});
+
+test('all file action messages have Chinese and English translations', () => {
+  const code = form + source('ets/ui/WorkspaceTools.ets');
+  for (const language of ['base', 'en_US']) {
+    const strings = JSON.parse(source(`resources/${language}/element/string.json`)).string;
+    for (const [, key] of code.matchAll(/app\.string\.(fm_\w+)/g)) {
+      const text = strings.find(item => item.name === key)?.value;
+      assert.ok(text, key);
+      assert.equal(/\p{Script=Han}/u.test(text), language === 'base', key);
+    }
+  }
+});
 function setup(answer = () => ({ ok: true }), capabilities = caps) {
   const calls = [];
   const session = { connectionEpoch: 7, current: true, rpcAtEpoch(epoch) {
@@ -22,7 +102,7 @@ function setup(answer = () => ({ ok: true }), capabilities = caps) {
 test('file mutations reject traversal, ambiguous names and nested leaf input before RPC', async () => {
   const { files, calls } = setup();
   for (const path of ['', '.', '..', 'a/../b', '/etc', 'a//b', 'x\\y', 'C:dir', 'x\0', 'file:stream',
-    'con.txt', '.Git/config', 'foo/bar.', 'a/.. ', 'a/\u202eexe', 'x'.repeat(256)]) {
+    'con.txt', 'CON .txt', 'lpt².txt', 'GIT~1/config', '.Git/config', 'foo/bar.', 'a/.. ', 'a/\u202eexe', 'x'.repeat(256)]) {
     assert.equal(safeFilePath(path), false, path);
     await assert.rejects(files.save(path, 'a', 'b'), { code: 'invalid_path' });
   }
@@ -34,6 +114,16 @@ test('file mutations reject traversal, ambiguous names and nested leaf input bef
   assert.equal(safeFilePath('代码/测试 文件.md'), true);
   assert.equal(copyName('.env'), '.env copy');
   assert.equal(copyName('a.b.txt'), 'a.b copy.txt');
+});
+
+test('malformed directory metadata cannot authorize a recursive delete', async () => {
+  assert.equal(validEntry('folder', true), true);
+  for (const row of [['bad', 'false'], ['bad', false, 'false'], ['..', true], ['other/name', false], [3, false]]) {
+    assert.equal(validEntry(...row), false);
+  }
+  const { files, calls } = setup();
+  await assert.rejects(files.mutate('delete', '', 'a', 'a', 'false'));
+  assert.deepEqual(calls, []);
 });
 
 test('explorer calls pin local execution and scope both ends to the displayed directory', async () => {
@@ -98,6 +188,8 @@ test('late save receipts cannot mark a draft saved in a replaced session or work
 });
 
 test('ambiguous replies and oversized writes fail closed', async () => {
+  const inconsistent = setup(() => ({ ok: true, diskConflict: 'changed' }));
+  await assert.rejects(inconsistent.files.save('a', 'old', 'new'), { code: 'protocol' });
   const { files, calls } = setup(() => ({}));
   await assert.rejects(files.save('a', 'old', 'new'), { code: 'protocol' });
   await assert.rejects(files.mutate('folder', '', 'docs', '', false), { code: 'refused' });
