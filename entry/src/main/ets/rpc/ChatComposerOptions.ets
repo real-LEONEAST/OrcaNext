@@ -1,4 +1,5 @@
 import { t } from '../ui/models/Localizer';
+import type { JournalPosition, RewindSupport, ThreadGoalReport } from './AgentSessionExtras';
 export interface ChatModelChoice {
   id: string;
   label: string;
@@ -46,6 +47,9 @@ export interface ChatContextUsage {
 
 export interface ChatOptions {
   models: ChatModelChoice[];
+  rewind?: RewindSupport;
+  threadGoal?: ThreadGoalReport;
+  reportedThreadGoal?: ThreadGoalReport;
   current: ChatOptionValues;
   acceptsImages?: boolean;
   contextUsage?: ChatContextSnapshot;
@@ -56,6 +60,7 @@ export interface ChatOptions {
 
 export interface ChatContextSnapshot {
   current: ChatContextUsage;
+  contextFloor?: JournalPosition;
 }
 
 export interface ChatPermissionChoice {

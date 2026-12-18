@@ -8,6 +8,7 @@ import { DisclosureArrow, actionFocus } from './Chrome';
 import { localized } from './models/Localized';
 import { DISCLOSURE_GAP } from './models/UiPolish';
 import { workspacePath } from '../rpc/WorkspaceRpc';
+import { ChatMediaRef } from '../rpc/ChatMedia';
 
 @Component
 struct ChatDisclosure {
@@ -17,6 +18,8 @@ struct ChatDisclosure {
   @Prop disclosureKey: string = '';
   @Prop canOpenDiff: boolean = false;
   onDiff: (path: string) => void = () => {};
+  @Prop canOpenMedia: boolean = false;
+  onMedia: (media: ChatMediaRef) => void = () => {};
   @State private expanded: boolean = false;
 
   aboutToAppear(): void {
@@ -36,6 +39,10 @@ struct ChatDisclosure {
 
   @Builder
   content(section: ChatSection) {
+    if (section.media && this.canOpenMedia) {
+      Button(section.media.kind === 'image' ? localized($r('app.string.agent22_media_open_image')) : localized($r('app.string.agent22_media_open_visual')), { type: ButtonType.Normal })
+        .margin({ left: 10, bottom: 8 }).onClick(() => this.onMedia(section.media!))
+    }
     if (section.kind === 'diff') {
       DiffText({ text: section.detail })
       if (this.canOpenDiff && workspacePath(section.summary)) {
@@ -98,6 +105,8 @@ struct ChatActivity {
   @Prop conversation: string = '';
   @Prop canOpenDiff: boolean = false;
   onDiff: (path: string) => void = () => {};
+  @Prop canOpenMedia: boolean = false;
+  onMedia: (media: ChatMediaRef) => void = () => {};
   @State private expanded: boolean = false;
 
   private disclosureKey(): string {
@@ -141,6 +150,7 @@ struct ChatActivity {
             ForEach(this.row.value.activities ?? [], (entry: ActivityEntry) => {
               ChatDisclosure({ section: activityHeader(entry), details: entry.sections,
                 disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+                canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
                 disclosureKey: JSON.stringify([this.conversation, entry.key, 'activity-entry']) })
             }, (entry: ActivityEntry) => entry.key)
           }.width('100%').padding({ left: 6, right: 6, top: 4 })
@@ -158,6 +168,8 @@ struct ChatMailRow {
   @Prop conversation: string = '';
   @Prop canOpenDiff: boolean = false;
   onDiff: (path: string) => void = () => {};
+  @Prop canOpenMedia: boolean = false;
+  onMedia: (media: ChatMediaRef) => void = () => {};
   @State private expanded: boolean = false;
 
   private disclosureKey(): string {
@@ -228,6 +240,7 @@ struct ChatMailRow {
             ForEach(this.row.value.activities ?? [], (entry: ActivityEntry) => {
               ChatDisclosure({ section: activityHeader(entry), details: entry.sections,
                 disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+                canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
                 disclosureKey: JSON.stringify([this.disclosureKey(), entry.key]) })
             }, (entry: ActivityEntry) => entry.key)
           }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
@@ -244,7 +257,11 @@ export struct ChatMessage {
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop conversation: string = '';
   @Prop canOpenDiff: boolean = false;
+  @Prop canRewind: boolean = false;
+  onRewind: (id: string) => void = () => {};
   onDiff: (path: string) => void = () => {};
+  @Prop canOpenMedia: boolean = false;
+  onMedia: (media: ChatMediaRef) => void = () => {};
 
   private copyAt(index: number): string {
     return index === this.row.value.sections.findIndex(section => section.kind === 'markdown') ?
@@ -258,12 +275,22 @@ export struct ChatMessage {
         ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
           if (this.row.value.sections[index].kind === 'markdown') {
             MarkdownText({ source: this.row.value.sections[index].detail, messageCopy: this.copyAt(index) })
+          } else if (this.row.value.sections[index].media && this.canOpenMedia) {
+            Button(this.row.value.sections[index].title + ' · ' + this.row.value.sections[index].media!.title,
+              { type: ButtonType.Normal }).height(42).constraintSize({ maxWidth: '100%' })
+              .onClick(() => this.onMedia(this.row.value.sections[index].media!))
           } else {
             ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
               canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+              canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
               disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
           }
         }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind]))
+        if (this.canRewind && this.row.value.role === 'user' && this.row.value.itemId) {
+          Button(localized($r('app.string.agent22_rewind_action')), { type: ButtonType.Normal }).height(38).fontSize(12)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+            .onClick(() => this.onRewind(this.row.value.itemId!))
+        }
       }.alignItems(HorizontalAlign.Start).width(this.row.value.role === 'user' ? '86%' : '100%')
         .constraintSize({ maxWidth: '100%' })
         .padding(this.row.value.role === 'user' ? { left: 14, right: 14, top: 10, bottom: 2 } : 0)
@@ -277,10 +304,10 @@ export struct ChatMessage {
   build() {
     if (this.row.value.mail) {
       ChatMailRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
-        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff })
+        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
     } else if (this.row.value.activities) {
       ChatActivity({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
-        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff })
+        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
     } else if (this.row.value.sections.length) {
       this.message()
     }

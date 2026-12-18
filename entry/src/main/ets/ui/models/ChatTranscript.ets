@@ -16,6 +16,7 @@ export interface ActivityEntry {
 
 export interface TranscriptMessage {
   key: string;
+  itemId?: string;
   role: string;
   sections: ChatSection[];
   gap: number;
@@ -280,7 +281,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     const publishProse = (): void => {
       if (prose.length) {
         const copyText = prose.filter(section => section.kind === 'markdown').map(section => section.detail).join('\n\n');
-        rows.push({ key: JSON.stringify(['message', item.itemId, proseStart]), role: item.body.role ?? '',
+        rows.push({ key: JSON.stringify(['message', item.itemId, proseStart]), itemId: item.itemId, role: item.body.role ?? '',
           sections: prose, gap: transcriptGap(previous, prose[0].kind), copyText: copyText.trim() ? copyText : undefined });
         previous = prose[prose.length - 1].kind;
         prose = [];

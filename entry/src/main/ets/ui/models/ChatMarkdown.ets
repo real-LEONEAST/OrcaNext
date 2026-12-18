@@ -1,5 +1,7 @@
+import { t } from './Localizer';
 import type { ChatContentFields, ChatItemBody } from '../../rpc/RuntimeRpc';
 import { visibleBotMentions } from './ChatMentions';
+import { ChatMediaRef, visualDirective } from '../../rpc/ChatMedia';
 
 export interface MarkdownSpan {
   text: string;
@@ -23,6 +25,7 @@ export interface ChatSection {
   summary: string;
   detail: string;
   image?: boolean;
+  media?: ChatMediaRef;
   toolType?: string;
   callId?: string;
   toolStatus?: string;
@@ -222,7 +225,7 @@ function diffSections(source: string, fallback: string = '', explicit: boolean =
   return result;
 }
 
-function textSections(source: string): ChatSection[] {
+function textSections(source: string, allowVisuals: boolean): ChatSection[] {
   const text = source.replace(/\r\n?/g, '\n');
   const trimmed = text.trimStart();
   if (/^(?:diff --git |--- [^\n]+\n[+]{3} |@@ -\d)/.test(trimmed)) {
@@ -231,6 +234,7 @@ function textSections(source: string): ChatSection[] {
   const lines = text.split('\n');
   const sections: ChatSection[] = [];
   let start = 0;
+  let visuals = 0;
   const emitProse = (end: number): void => {
     const detail = lines.slice(start, end).join('\n');
     if (detail.trim() && parseMarkdown(detail).some(markdownBlockHasText)) {
@@ -240,6 +244,13 @@ function textSections(source: string): ChatSection[] {
   for (let index = 0; index < lines.length; index++) {
     const fence = /^ {0,3}(`{3,}|~{3,})\s*([^\s`~]*)/.exec(lines[index]);
     if (!fence) {
+      const media = allowVisuals && visuals < 8 ? visualDirective(lines[index]) : undefined;
+      if (media) {
+        emitProse(index);
+        sections.push({ kind: 'visual', title: t('agent22_media_visual', "Visualization"), summary: media.title, detail: '', media });
+        start = index + 1;
+        visuals++;
+      }
       continue;
     }
     const first = index;
@@ -290,13 +301,15 @@ function sectionsFor(kind: string, fields: ChatContentFields, role: string): Cha
       }))];
   }
   if (type === 'text' || (type === 'message' && text)) {
-    return textSections(role === 'user' ? visibleBotMentions(text) : text);
+    return textSections(role === 'user' ? visibleBotMentions(text) : text, role === 'assistant');
   }
   if (type === 'attachment' || type === 'file' || type === 'file-ref' || type === 'image' || type === 'image-ref') {
     const image = type.startsWith('image');
     const summary = name || (typeof fields.alt === 'string' ? fields.alt : '') || location.split(/[\\/]/).pop() || '';
-    const detail = [text, location].filter(part => part).join('\n');
-    return [{ kind: 'attachment', title: image ? '图片附件' : '文件附件', summary, detail, image }];
+    const detail = [text, location.startsWith('data:') ? '' : location].filter(part => part).join('\n');
+    const media: ChatMediaRef | undefined = image && location ?
+      { kind: 'image', source: location, title: summary || t('agent22_media_image', "Image") } : undefined;
+    return [{ kind: 'attachment', title: image ? t('agent22_media_image_attachment', "Image attachment") : t('agent22_media_file_attachment', "File attachment"), summary, detail, image, media }];
   }
   if (type === 'permission' || type === 'permission-request' || type === 'permission-prompt' ||
     type === 'approval' || type === 'approval-request' || type === 'approval-prompt') {
