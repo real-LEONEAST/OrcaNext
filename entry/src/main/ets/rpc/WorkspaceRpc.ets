@@ -1,3 +1,4 @@
+import { FileOperations } from './FileOperations';
 import { HostSession } from '../session/HostSession';
 import type { Worktree, WorktreeCreateResult } from './RuntimeRpc';
 import { RpcError } from './RpcConnection';
@@ -137,6 +138,10 @@ export class WorkspaceRpc {
 
   constructor(session: HostSession) {
     this.session = session;
+  }
+
+  files(worktree: string, epoch: number, caps: string[], active: () => boolean): FileOperations {
+    return new FileOperations(this.session, worktree, epoch, caps, active);
   }
 
   async readDir(worktree: string, path: string, after?: DirectoryEntry): Promise<DirectoryPage> {

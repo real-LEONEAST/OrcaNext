@@ -5,6 +5,8 @@ import {
   PrCheckDetails, PullRequest, WorkspaceRpc, workspacePath
 } from '../rpc/WorkspaceRpc';
 import { RpcError } from '../rpc/RpcConnection';
+import { editablePreview, fileCapability, safeFilePath, validEntry } from '../rpc/FileOperations';
+import { WorkspaceFileAction } from './WorkspaceFileAction';
 import { DiffText } from './ChatMarkdown';
 import { Notice } from './Chrome';
 import { localized } from './models/Localized';
@@ -40,6 +42,14 @@ export struct WorkspaceTools {
   @Require tree?: Worktree = undefined;
   @Prop hostId: string = '';
   @Prop initialMode: string = 'files';
+  @Prop caps: string[] = [];
+  guard: (check: () => boolean) => void = () => {};
+  @State private operation: string = '';
+  @State private target: string = '';
+  @State private directory: boolean = false;
+  @State private linked: boolean = false;
+  private owner = '';
+  private treeId = '';
   @Prop requestedDiff: string = '';
   @Prop canReference: boolean = false;
   @Prop @Watch('connectionChanged') online: boolean = false;
@@ -53,6 +63,7 @@ export struct WorkspaceTools {
   @State private folder: string = '';
   @State private path: string = '';
   @State private entries: DirectoryEntry[] = [];
+  @State private directoryEpoch: number = -1;
   @State private moreEntries: boolean = false;
   @State private file?: FilePreview = undefined;
   @State private query: string = '';
@@ -76,6 +87,8 @@ export struct WorkspaceTools {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.owner = this.hostId;
+    this.treeId = this.tree!.id;
     this.mode = this.initialMode;
     this.lastEpoch = this.epoch;
     if (this.requestedDiff && this.mode === 'git') {
@@ -100,6 +113,13 @@ export struct WorkspaceTools {
   }
 
   private connectionChanged(): void {
+    this.directoryEpoch = -1;
+    if (this.operation) {
+      this.lastEpoch = this.epoch;
+      this.generation++;
+      this.loading = false;
+      return;
+    }
     if (!this.online) {
       this.generation++;
       this.loading = false;
@@ -120,7 +140,9 @@ export struct WorkspaceTools {
       return;
     }
     const generation = ++this.generation;
-    const current = (): boolean => this.visible && this.generation === generation;
+    const epoch = this.epoch;
+    const current = (): boolean => this.visible && this.generation === generation && this.online &&
+      this.epoch === epoch && this.owner === this.hostId && this.treeId === this.tree?.id;
     this.loading = true;
     this.problem = '';
     this.hint = '';
@@ -144,12 +166,18 @@ export struct WorkspaceTools {
   private load(more: boolean = false, force: boolean = false): void {
     switch (this.mode) {
       case 'files':
+        if (!more) {
+          this.directoryEpoch = -1;
+          this.entries = [];
+          this.moreEntries = false;
+        }
         this.read(async (rpc, current) => {
           const after = more ? this.entries[this.entries.length - 1] : undefined;
           const listing = await rpc.readDir(this.selector(), this.folder, after);
           if (current()) {
-            const rows = listing.entries.filter(row => !!workspacePath(row.name) && !row.name.includes('/') &&
-              !row.name.includes('\\'));
+            const rows = listing.entries.filter(row => !!row && validEntry(row.name, row.isDirectory, row.isSymlink) &&
+              !!workspacePath(row.name));
+            this.directoryEpoch = this.epoch;
             const previous = more ? this.entries : [];
             this.entries = previous.concat(rows.filter(row => !previous.some(old => old.name === row.name)));
             this.moreEntries = listing.hasMore && rows.length > 0;
@@ -205,6 +233,11 @@ export struct WorkspaceTools {
   }
 
   private openRow(row: DirectoryEntry): void {
+    if (row.isSymlink && row.isDirectory) {
+      this.hint = localized($r('app.string.fm_link'));
+      return;
+    }
+    this.linked = !!row.isSymlink;
     const path = this.folder ? this.folder + '/' + row.name : row.name;
     if (row.isDirectory) {
       this.goFolder(path);
@@ -353,8 +386,32 @@ export struct WorkspaceTools {
     this.diff = undefined;
     this.file = undefined;
     this.problem = '';
-    if (this.mode === 'git' && !this.status) {
+    if (this.mode === 'files') {
+      this.generation++;
+      this.loading = false;
+      if (!this.searching && this.directoryEpoch !== this.epoch) this.load();
+    } else if (this.mode === 'git' && !this.status) {
       this.load();
+    }
+  }
+
+  private startAction(kind: string, source: string = '', directory: boolean = false): void {
+    if (!this.online || this.loading || this.operation || this.owner !== this.hostId || this.treeId !== this.tree?.id) return;
+    this.problem = '';
+    this.hint = '';
+    if (!this.path && (this.directoryEpoch !== this.epoch || (this.folder && !safeFilePath(this.folder)))) return;
+    this.target = source;
+    this.directory = directory;
+    this.operation = kind;
+  }
+
+  private endAction(refresh: boolean): void {
+    this.operation = '';
+    if (!this.online || this.owner !== this.hostId || this.treeId !== this.tree?.id) return;
+    if (this.path && refresh) {
+      this.preview(this.path);
+    } else if (!this.path) {
+      this.goFolder(this.folder);
     }
   }
 
@@ -378,9 +435,30 @@ export struct WorkspaceTools {
       if (this.folder) {
         Button(localized($r('app.string.tool_up'))).onClick(() => this.goFolder(this.folder.split('/').slice(0, -1).join('/')))
       }
+      Flex({ wrap: FlexWrap.Wrap }) {
+        if (fileCapability(this.caps, 'file')) {
+          Button(localized($r('app.string.fm_file'))).margin(3).onClick(() => this.startAction('file'))
+          Button(localized($r('app.string.fm_folder'))).margin(3).onClick(() => this.startAction('folder'))
+        }
+        if (fileCapability(this.caps, 'upload')) {
+          Button(localized($r('app.string.fm_upload'))).margin(3).onClick(() => this.startAction('upload'))
+        }
+      }.enabled(this.online && !this.loading && this.directoryEpoch === this.epoch && (!this.folder || safeFilePath(this.folder)))
+      if (!fileCapability(this.caps, 'file')) {
+        Text($r('app.string.fm_upgrade')).fontSize(13).fontColor($r('app.color.orca_muted'))
+      }
       ForEach(this.entries, (entry: DirectoryEntry) => {
-        this.row(entry.name, entry.isDirectory ? localized($r('app.string.tool_dir')) : localized($r('app.string.tool_file')), () => this.openRow(entry))
-      }, (entry: DirectoryEntry) => entry.name)
+        Row({ space: 5 }) {
+          Column() {
+            this.row(entry.name, entry.isDirectory ? localized($r('app.string.tool_dir')) : localized($r('app.string.tool_file')), () => this.openRow(entry))
+          }.layoutWeight(1)
+          if (!entry.isSymlink && safeFilePath(entry.name) && (!this.folder || safeFilePath(this.folder)) &&
+            (!entry.isDirectory || fileCapability(this.caps, 'rename'))) {
+            Button('…').accessibilityText(localized($r('app.string.fm_actions')) + ' ' + entry.name)
+              .enabled(this.online && !this.loading).onClick(() => this.startAction('menu', entry.name, entry.isDirectory))
+          }
+        }.width('100%')
+      }, (entry: DirectoryEntry) => this.folder + '/' + entry.name + ':' + entry.isDirectory + ':' + entry.isSymlink)
       if (this.moreEntries) {
         Button(localized($r('app.string.tool_more'))).enabled(this.online && !this.loading).onClick(() => this.load(true))
       } else if (!this.entries.length && !this.loading && !this.problem) {
@@ -411,6 +489,14 @@ export struct WorkspaceTools {
         Button(localized($r('app.string.tool_reference'))).enabled(this.online && !this.loading).onClick(() => this.reference())
       }
     }.width('100%')
+    if (this.file && !this.searching && !this.linked && safeFilePath(this.path)) {
+      Row({ space: 8 }) {
+        if (editablePreview(this.file) && fileCapability(this.caps, 'edit')) {
+          Button(localized($r('app.string.fm_edit'))).onClick(() => this.startAction('edit', this.path.split('/').pop()!))
+        }
+        Button(localized($r('app.string.fm_share'))).onClick(() => this.startAction('share', this.path.split('/').pop()!))
+      }.enabled(this.online && !this.loading)
+    }
     if (this.file?.truncated) {
       Text($r('app.string.tool_preview_partial')).fontColor($r('app.color.orca_muted'))
     }
@@ -522,7 +608,7 @@ export struct WorkspaceTools {
         Button(localized($r('app.string.tool_tab_commits'))).margin(3).enabled(this.mode !== 'history').onClick(() => this.switchMode('history'))
         Button(localized($r('app.string.tool_tab_pr'))).margin(3).enabled(this.mode !== 'pr').onClick(() => this.switchMode('pr'))
         Button(localized($r('app.string.tool_refresh'))).margin(3).enabled(this.online && !this.loading).onClick(() => this.switchModeRefresh())
-      }.width('100%').padding({ left: 12, right: 12 })
+      }.width('100%').padding({ left: 12, right: 12 }).enabled(!this.operation)
       if (!this.online) {
         Notice({ title: localized($r('app.string.tool_wait_connection')) })
       }
@@ -535,7 +621,14 @@ export struct WorkspaceTools {
       Scroll() {
         Column({ space: 9 }) {
           if (this.mode === 'files') {
-            if (this.path) {
+            if (this.operation) {
+              WorkspaceFileAction({ service: this.service, hostId: this.hostId, treeId: this.tree!.id,
+                epoch: this.epoch, online: this.online, caps: this.caps, initial: this.operation,
+                folder: this.folder, source: this.target, directory: this.directory, baseline: this.file?.content ?? '',
+                guard: this.guard, sameWorkspace: (action: string) => this.visible && this.owner === this.hostId &&
+                  this.treeId === this.tree?.id && !!this.operation && (!this.tree?.isArchived || action === 'share'),
+                finish: (refresh: boolean) => this.endAction(refresh) })
+            } else if (this.path) {
               this.filePreview()
             } else {
               this.fileList()
