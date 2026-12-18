@@ -1,3 +1,6 @@
+import { KeyCode } from '@kit.InputKit';
+import { preferences } from '@kit.ArkData';
+import { DEFAULT_KEYS, isTerminalReply, keyBytes, parseKeys } from './models/TerminalKeys';
 import { webview } from '@kit.ArkWeb';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { RuntimeRpc, TerminalEvent, TerminalSendParams } from '../rpc/RuntimeRpc';
@@ -8,7 +11,8 @@ import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { localized, localizedArgs } from './models/Localized';
 import { FollowTail, isUserScroll } from './models/FollowTail';
 import { Drafts } from './models/DetailState';
-import { friendlyError, sendError } from './models/Presentation';
+import { friendlyError } from './models/Presentation';
+import { InputPause, TerminalComposition, TerminalInputQueue } from './models/TerminalInput';
 import { TerminalBuffer } from './models/TerminalBuffer';
 
 const MAX_TERMINAL_LINES = 1500;
@@ -20,15 +24,27 @@ interface OutputLine {
 
 class TerminalBridge {
   viewportChanged: (cols: number, rows: number) => void = () => {};
-  inputReceived: (text: string, queryReply: boolean) => void = () => {};
+  replyReceived: (epoch: number, text: string) => void = () => {};
+  modeChanged: (epoch: number, application: boolean) => void = () => {};
+  renderFailed: () => void = () => {};
   outputApplied: (epoch: number, units: number) => void = () => {};
 
   viewport(cols: number, rows: number): void {
     this.viewportChanged(cols, rows);
   }
 
-  input(text: string, queryReply: boolean): void {
-    this.inputReceived(text, queryReply);
+  reply(epoch: number, text: string): void {
+    if (isTerminalReply(text)) {
+      this.replyReceived(epoch, text);
+    }
+  }
+
+  cursorMode(epoch: number, application: boolean): void {
+    this.modeChanged(epoch, application === true);
+  }
+
+  failed(): void {
+    this.renderFailed();
   }
 
   applied(epoch: number, units: number): void {
@@ -64,7 +80,7 @@ export struct TerminalPane {
   @State private ready: boolean = false;
   @State private loading: boolean = false;
   @State private problem: string = '';
-  @State private sendProblem: string = '';
+  @State private pauseReason: InputPause = InputPause.None;
   @State private fontSize: number = 14;
   @State private showWeb: boolean = false;
   @State private fitProblem: string = '';
@@ -80,9 +96,14 @@ export struct TerminalPane {
   private readonly browser = new webview.WebviewController();
   private readonly bridge = new TerminalBridge();
   private renderTail: Promise<void> = Promise.resolve();
-  private inputTail: Promise<void> = Promise.resolve();
-  private outstandingInput = 0;
+  private readonly inputQueue = new TerminalInputQueue((reason: InputPause) => {
+    this.pending = false;
+    this.pauseReason = reason;
+    this.resetComposition();
+  });
+  private viewportTail: Promise<void> = Promise.resolve();
   private viewport?: TerminalViewport;
+  private initialViewport?: TerminalViewport;
   private subscribed = false;
   private hasSnapshot = false;
   private webFailed = false;
@@ -92,13 +113,48 @@ export struct TerminalPane {
   private creditTimer = -1;
   private credit = 0;
   private openIntentPending = true;
+  private applicationCursor = false;
+  private unacknowledged = 0;
+  private composition = new TerminalComposition();
+  @State private directText: string = this.composition.seed;
+  @State private composing: boolean = false;
+  private prefs?: preferences.Preferences;
+  @State private direct: boolean = false;
+  @State private editing: boolean = false;
+  @StorageLink('orcaTerminalKeys') private keyLayout: string = '';
+  @State private keyDraft: string = '';
+  @State private keyError: string = '';
 
   aboutToAppear(): void {
     this.draft = this.drafts?.terminal(this.hostId, this.terminal) ?? '';
     this.visible = true;
     this.openIntentPending = true;
     this.bridge.viewportChanged = (cols, rows) => this.measure(cols, rows);
-    this.bridge.inputReceived = (text, queryReply) => this.sendWebInput(text, queryReply);
+    this.bridge.replyReceived = (epoch, text) => {
+      if (epoch === this.generation && this.showWeb && this.hasSnapshot) {
+        this.queueInput(text, true);
+      }
+    };
+    this.bridge.modeChanged = (epoch, application) => {
+      if (epoch === this.generation && this.showWeb) {
+        this.applicationCursor = application;
+        if (this.hasSnapshot) {
+          this.ready = true;
+          this.loading = false;
+        }
+      }
+    };
+    this.bridge.renderFailed = () => this.rendererLost();
+    try {
+      this.prefs = preferences.getPreferencesSync(this.getUIContext().getHostContext()!, { name: 'terminal-keys' });
+      if (!this.keyLayout) {
+        const stored = this.prefs.getSync('keys', DEFAULT_KEYS);
+        const keys = typeof stored === 'string' ? parseKeys(stored) : [];
+        this.keyLayout = keys.length ? keys.join(' ') : DEFAULT_KEYS;
+      }
+    } catch (_) {
+      this.prefs = undefined;
+    }
     this.bridge.outputApplied = (epoch, units) => this.creditOutput(epoch, units);
     this.syncConnection();
   }
@@ -117,6 +173,13 @@ export struct TerminalPane {
 
   private stopStream(): void {
     this.generation++;
+    this.applicationCursor = false;
+    this.unacknowledged = 0;
+    this.inputQueue.disconnect();
+    this.resetComposition();
+    this.direct = false;
+    this.pending = false;
+    this.viewportTail = Promise.resolve();
     clearTimeout(this.viewportTimer);
     clearTimeout(this.creditTimer);
     clearTimeout(this.viewTimer);
@@ -201,13 +264,24 @@ export struct TerminalPane {
     }
   }
 
+  private rendererLost(): void {
+    if (this.visible && this.showWeb) {
+      this.stopStream();
+      this.viewport = undefined;
+      this.showWeb = false;
+      this.webFailed = true;
+      this.fitProblem = localized($r('app.string.term_fit_unavailable'));
+      if (this.online) {
+        this.load();
+      }
+    }
+  }
+
   private failWeb(): void {
     if (!this.visible || !this.showWeb || !this.online || this.subscribed) {
       return;
     }
-    this.webFailed = true;
-    this.fitProblem = localized($r('app.string.term_fit_unavailable'));
-    this.load();
+    this.rendererLost();
   }
 
   private startFittedStream(rpc: RuntimeRpc, viewport: TerminalViewport): void {
@@ -216,6 +290,7 @@ export struct TerminalPane {
     }
     const generation = this.generation;
     this.subscribed = true;
+    this.initialViewport = viewport;
     clearTimeout(this.viewTimer);
     const userIntent = this.openIntentPending;
     this.stream = rpc.subscribeFittedTerminal(this.terminal, viewport, (event, error) => {
@@ -241,6 +316,9 @@ export struct TerminalPane {
     } else if (event?.type === 'scrollback') {
       this.renderWebReset(event);
     } else if (event?.type === 'data' && event.chunk) {
+      if (this.streamToken) {
+        this.unacknowledged += event.chunk.length;
+      }
       this.runWeb('write(' + this.generation.toString() + ',' + JSON.stringify(event.chunk) + ',' +
         (this.streamToken ? 'true' : 'false') + ')');
     } else if (event?.type === 'resized' && event.cols && event.rows) {
@@ -250,14 +328,15 @@ export struct TerminalPane {
   }
 
   private renderWebReset(event: TerminalEvent): void {
-    const size = event.cols && event.rows ? terminalViewport(event.cols, event.rows) : this.viewport;
+    const size = event.cols && event.rows ? terminalViewport(event.cols, event.rows) : this.initialViewport ?? this.viewport;
+    this.initialViewport = undefined;
     this.dimensions = size ? size.cols.toString() + ' × ' + size.rows.toString() : '';
     const text = event.serialized ?? (event.lines ?? []).join('\r\n');
     this.runWeb('reset(' + this.generation.toString() + ',' + JSON.stringify(size ?? null) + ',' +
       JSON.stringify(text) + ')');
+    // The renderer reports its cursor mode after the snapshot has actually been parsed.
     this.hasSnapshot = true;
-    this.ready = true;
-    this.loading = false;
+    this.ready = false;
     this.problem = '';
     if (this.viewport && size && (this.viewport.cols !== size.cols || this.viewport.rows !== size.rows)) {
       this.refreshViewport(this.viewport);
@@ -268,29 +347,34 @@ export struct TerminalPane {
     const generation = this.generation;
     this.renderTail = this.renderTail.then(async () => {
       if (this.visible && this.showWeb && this.generation === generation) {
-        await this.browser.runJavaScript('window.orcaTerminal?.' + call);
+        await this.browser.runJavaScript('void window.orcaTerminal.' + call);
       }
     }).catch(() => {
       if (this.visible && this.generation === generation) {
-        this.stopStream();
-        this.failWeb();
+        this.rendererLost();
       }
     });
   }
 
   private measure(cols: number, rows: number): void {
-    if (!this.visible || !this.showWeb || !this.online ||
-      !Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1) {
+    if (!this.visible || !this.showWeb ||
+      !Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) {
       return;
     }
     const next = terminalViewport(cols, rows);
     const previous = this.viewport;
+    if (this.subscribed && next.cols === previous?.cols && next.rows === previous?.rows) {
+      return;
+    }
     this.viewport = next;
+    if (!this.online) {
+      return;
+    }
     try {
       const rpc = this.service!.rpcFor(this.hostId);
       if (!this.subscribed && this.loading) {
         this.startFittedStream(rpc, next);
-      } else if (this.subscribed && (next.cols !== previous?.cols || next.rows !== previous?.rows)) {
+      } else if (this.subscribed) {
         this.refreshViewport(next);
       }
     } catch (_) {
@@ -299,47 +383,48 @@ export struct TerminalPane {
   }
 
   private refreshViewport(view: TerminalViewport): void {
-    const epoch = this.generation;
     clearTimeout(this.viewportTimer);
-    this.viewportTimer = setTimeout(async () => {
-      if (epoch !== this.generation || !this.hasSnapshot || !this.online) {
-        return;
-      }
-      try {
-        const result = await this.service!.rpcFor(this.hostId).updateTerminalViewport(this.terminal, view);
-        if (epoch === this.generation) {
-          this.fitProblem = result.applied ? '' : localized($r('app.string.term_size_kept'));
-        }
-      } catch (_) {
-        if (epoch === this.generation) {
-          this.fitProblem = localized($r('app.string.term_size_unconfirmed'));
-        }
-      }
-    }, 150);
+    this.viewportTimer = setTimeout(() => this.fitViewport(view), 150);
   }
 
-  private async fitViewport(): Promise<void> {
-    const view = this.viewport;
-    if (!view || !this.ready || !this.online) {
-      return;
+  private fitViewport(automatic?: TerminalViewport): void {
+    if (!automatic) {
+      clearTimeout(this.viewportTimer);
     }
     const epoch = this.generation;
-    try {
-      await this.service!.rpcFor(this.hostId).fitTerminalViewport(this.terminal, view);
-      if (epoch === this.generation) {
-        this.fitProblem = '';
+    // Serialize automatic updates and manual fits. Skip superseded keyboard frames.
+    this.viewportTail = this.viewportTail.then(async () => {
+      const view = this.viewport;
+      if (!view || epoch !== this.generation || !this.hasSnapshot || !this.online || (automatic && automatic !== view)) {
+        return;
       }
-    } catch (error) {
-      if (epoch === this.generation) {
-        this.fitProblem = friendlyError(error as Error, localized($r('app.string.term_size_apply_failed')));
+      let problem = '';
+      try {
+        const rpc = this.service!.rpcFor(this.hostId);
+        if (automatic) {
+          const result = await rpc.updateTerminalViewport(this.terminal, view);
+          problem = result.applied ? '' : localized($r('app.string.term_size_kept'));
+        } else {
+          await rpc.fitTerminalViewport(this.terminal, view);
+        }
+      } catch (error) {
+        problem = automatic ? localized($r('app.string.term_size_unconfirmed')) :
+          friendlyError(error as Error, localized($r('app.string.term_size_apply_failed')));
       }
-    }
+      if (epoch === this.generation && view === this.viewport) {
+        this.fitProblem = problem;
+      }
+    });
   }
 
   private creditOutput(epoch: number, units: number): void {
     if (epoch !== this.generation || !this.streamToken || !this.online || !Number.isInteger(units) || units < 1) {
       return;
     }
+    if (units > this.unacknowledged) {
+      return;
+    }
+    this.unacknowledged -= units;
     this.credit += units;
     if (this.creditTimer !== -1) {
       return;
@@ -361,28 +446,33 @@ export struct TerminalPane {
     }, 32);
   }
 
-  private sendWebInput(text: string, queryReply: boolean): void {
-    if (!this.ready || !this.visible || !this.online || !text.length ||
-      this.outstandingInput + text.length > 65536) {
+  private queueInput(text: string, queryReply: boolean = false, enter: boolean = false): void {
+    if (!this.ready || !this.visible || !this.online || !text.length || this.pauseReason !== InputPause.None) {
       return;
     }
-    const epoch = this.generation;
-    this.outstandingInput += text.length;
-    this.inputTail = this.inputTail.then(async () => {
-      if (!this.visible || !this.online || epoch !== this.generation) {
-        return;
+    if (enter) {
+      this.pending = true;
+    }
+    this.inputQueue.enqueue(text.length, async (): Promise<boolean | undefined> => {
+      if (!this.visible || !this.online || !this.ready) {
+        return undefined;
       }
-      const input: TerminalSendParams = { terminal: this.terminal, text,
-        inputKind: queryReply ? 'query-reply' : undefined };
-      const result = await this.service!.rpcFor(this.hostId).sendFittedTerminal(input);
-      if (!result.send.accepted && epoch === this.generation && !queryReply) {
-        this.sendProblem = localized($r('app.string.term_input_rejected'));
+      const input: TerminalSendParams = text === '\u0003' && !enter ? { terminal: this.terminal, interrupt: true } :
+        { terminal: this.terminal, text, enter: enter || undefined, inputKind: queryReply ? 'query-reply' : undefined };
+      const rpc = this.service!.rpcFor(this.hostId);
+      const result = this.showWeb ? await rpc.sendFittedTerminal(input) : await rpc.sendTerminal(input);
+      return result?.send?.accepted;
+    }, () => {
+      if (enter) {
+        this.pending = false;
+        if (this.draft === text) {
+          this.draft = '';
+        }
+        if (!this.showWeb) {
+          this.scheduleBottom();
+        }
       }
-    }).catch(() => {
-      if (epoch === this.generation) {
-        this.sendProblem = localized($r('app.string.term_input_unconfirmed'));
-      }
-    }).finally(() => this.outstandingInput -= text.length);
+    });
   }
 
   private receive(event?: TerminalEvent, error?: Error): boolean {
@@ -427,35 +517,70 @@ export struct TerminalPane {
     this.scheduleBottom();
   }
 
-  private async send(shortcut?: string): Promise<void> {
-    if (this.pending || !this.online || !this.ready || (shortcut === undefined && !this.draft.trim())) {
+  private directKey(event: KeyEvent): boolean {
+    if (this.composing || event.type !== KeyType.Down) {
+      return false;
+    }
+    let key = '';
+    switch (event.keyCode) {
+      case KeyCode.KEYCODE_DPAD_UP: key = '↑'; break;
+      case KeyCode.KEYCODE_DPAD_DOWN: key = '↓'; break;
+      case KeyCode.KEYCODE_DPAD_LEFT: key = '←'; break;
+      case KeyCode.KEYCODE_DPAD_RIGHT: key = '→'; break;
+      case KeyCode.KEYCODE_ESCAPE: key = 'Esc'; break;
+      case KeyCode.KEYCODE_TAB: key = event.getModifierKeyState?.(['shift']) ? 'Shift+Tab' : 'Tab'; break;
+      case KeyCode.KEYCODE_DEL: key = 'Backspace'; break;
+      case KeyCode.KEYCODE_FORWARD_DEL: key = 'Del'; break;
+      default:
+        if (event.keyCode >= KeyCode.KEYCODE_A && event.keyCode <= KeyCode.KEYCODE_Z &&
+          event.getModifierKeyState?.(['ctrl'])) {
+          key = 'Ctrl+' + String.fromCharCode(65 + event.keyCode - KeyCode.KEYCODE_A);
+        }
+    }
+    if (!key) {
+      return false;
+    }
+    this.queueInput(keyBytes(key, this.applicationCursor));
+    return true;
+  }
+
+  private resetComposition(): void {
+    this.composition = new TerminalComposition();
+    this.directText = this.composition.seed;
+    this.composing = false;
+  }
+
+  private directChange(value: string, preview?: PreviewText): void {
+    if (!this.direct || this.pauseReason !== InputPause.None) {
       return;
     }
-    const params: TerminalSendParams = shortcut === '\u0003' ?
-      { terminal: this.terminal, interrupt: true } :
-      { terminal: this.terminal, text: shortcut ?? this.draft, enter: shortcut === undefined };
-    this.pending = true;
-    this.sendProblem = '';
+    const bytes = this.composition.change(value, preview?.value ?? '');
+    this.composing = this.composition.composing;
+    this.directText = this.composition.seed;
+    if (bytes) {
+      this.queueInput(bytes);
+    }
+  }
+
+  private send(): void {
+    if (!this.pending && this.draft.trim()) {
+      this.queueInput(this.draft, false, true);
+    }
+  }
+
+  private async saveKeys(): Promise<void> {
+    const keys = parseKeys(this.keyDraft);
+    if (!keys.length) {
+      this.keyError = localized($r('app.string.term_keys_invalid'));
+      return;
+    }
     try {
-      const rpc = this.service!.rpcFor(this.hostId);
-      const result = this.showWeb ? await rpc.sendFittedTerminal(params) : await rpc.sendTerminal(params);
-      if (!this.visible) {
-        return;
-      }
-      if (!result.send.accepted) {
-        this.sendProblem = localized($r('app.string.term_input_rejected_running'));
-      } else {
-        if (shortcut === undefined) {
-          this.draft = '';
-        }
-        this.scheduleBottom();
-      }
-    } catch (error) {
-      if (this.visible) {
-        this.sendProblem = sendError(error as Error, localized($r('app.string.term_send_failed')));
-      }
-    } finally {
-      this.pending = false;
+      this.prefs!.putSync('keys', keys.join(' '));
+      await this.prefs!.flush();
+      this.keyLayout = keys.join(' ');
+      this.editing = false;
+    } catch (_) {
+      this.keyError = localized($r('app.string.term_keys_failed'));
     }
   }
 
@@ -467,10 +592,12 @@ export struct TerminalPane {
   }
 
   @Builder
-  shortcut(title: string, text: string) {
+  shortcut(title: string) {
     Button(title, { type: ButtonType.Normal }).constraintSize({ minHeight: 34 }).fontSize(12).fontFamily('monospace')
       .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
-      .accessibilityText(localizedArgs($r('app.string.term_send_key'), title)).enabled(this.online && this.ready && !this.pending).onClick(() => this.send(text))
+      .accessibilityText(localizedArgs($r('app.string.term_send_key'), title))
+      .enabled(this.online && this.ready && !this.pending && !this.composing && this.pauseReason === InputPause.None)
+      .onClick(() => this.queueInput(keyBytes(title, this.applicationCursor)))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
   }
@@ -486,9 +613,17 @@ export struct TerminalPane {
       if (this.showWeb) {
         Web({ src: $rawfile('terminal/index.html'), controller: this.browser })
           .width('100%').layoutWeight(1).javaScriptAccess(true).blockNetwork(true).fileAccess(false)
-          .javaScriptProxy({ object: this.bridge, name: 'terminalNative', methodList: ['viewport', 'input', 'applied'],
+          .domStorageAccess(false).multiWindowAccess(false).onOverrideUrlLoading(() => true)
+          .onRenderExited(() => this.rendererLost())
+          .javaScriptProxy({ object: this.bridge, name: 'terminalNative',
+            methodList: ['viewport', 'reply', 'cursorMode', 'applied', 'failed'],
             controller: this.browser })
           .onPageEnd(() => this.changeFont(this.fontSize))
+          .onSizeChange(() => {
+            if (this.subscribed) {
+              this.runWeb('measure()');
+            }
+          })
       } else {
         List({ scroller: this.scroller }) {
         if (this.outputCount === 0) {
@@ -518,6 +653,17 @@ export struct TerminalPane {
       }
       Scroll() {
         Row({ space: 3 }) {
+          Button($r('app.string.term_keys_edit'), { type: ButtonType.Normal })
+            .enabled(!this.composing).height(34).fontSize(12).padding({ left: 8, right: 8 })
+            .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
+            .onClick(() => {
+              this.keyDraft = this.keyLayout || DEFAULT_KEYS;
+              this.keyError = '';
+              this.editing = !this.editing;
+            })
+          ForEach(parseKeys(this.keyLayout || DEFAULT_KEYS), (key: string) => {
+            this.shortcut(key)
+          }, (key: string) => key)
           Button(this.fontSize === 12 ? localized($r('app.string.term_font_small')) :
             this.fontSize === 17 ? localized($r('app.string.term_font_large')) : localized($r('app.string.term_font_medium')), { type: ButtonType.Normal })
             .height(34).fontSize(12).padding({ left: 8, right: 8 })
@@ -529,9 +675,6 @@ export struct TerminalPane {
             ])
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-          this.shortcut('Ctrl+C', '\u0003')
-          this.shortcut('Tab', '\t')
-          this.shortcut('Esc', '\u001B')
           if (this.showWeb) {
             Button(this.dimensions || localized($r('app.string.term_fit')), { type: ButtonType.Normal })
               .height(34).fontSize(12).padding({ left: 8, right: 8 })
@@ -562,10 +705,55 @@ export struct TerminalPane {
         }.padding({ left: 6, right: 6 })
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
         .backgroundColor($r('app.color.orca_console_bar'))
-      if (this.sendProblem) {
-        Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 12, top: 4 })
+      if (this.pauseReason !== InputPause.None) {
+        Row({ space: 8 }) {
+          Text(this.pauseReason === InputPause.Rejected ? $r('app.string.term_paused_rejected') :
+            this.pauseReason === InputPause.Overflow ? $r('app.string.term_paused_overflow') :
+            $r('app.string.term_paused_unknown')).fontSize(13).fontColor($r('app.color.orca_danger')).layoutWeight(1)
+          Button($r('app.string.term_resume')).fontSize(13).enabled(this.ready && this.online)
+            .onClick(() => {
+              this.inputQueue.resume();
+              this.pauseReason = InputPause.None;
+            })
+        }.width('100%').padding(8)
       }
+      if (this.editing) {
+        Column({ space: 4 }) {
+          Text($r('app.string.term_keys_help')).fontSize(12).fontColor($r('app.color.orca_ink'))
+          TextInput({ text: this.keyDraft }).maxLength(240).onChange((value: string) => {
+            this.keyDraft = value;
+            this.keyError = '';
+          })
+          if (this.keyError) {
+            Text(this.keyError).fontSize(12).fontColor($r('app.color.orca_danger'))
+          }
+          Row({ space: 8 }) {
+            Button($r('app.string.term_keys_reset')).fontSize(13).onClick(() => this.keyDraft = DEFAULT_KEYS)
+            Button($r('app.string.action_cancel')).fontSize(13).onClick(() => this.editing = false)
+            Button($r('app.string.term_keys_save')).fontSize(13).onClick(() => this.saveKeys())
+          }
+        }.padding(8).width('100%')
+      } else {
       Row({ space: 6 }) {
+        Button(this.direct ? $r('app.string.term_direct') : $r('app.string.term_line'))
+          .height(38).fontSize(13).enabled(!this.pending && !this.composing).onClick(() => {
+            this.resetComposition();
+            this.direct = !this.direct;
+          })
+        if (this.direct) {
+          TextInput({ text: this.directText })
+            .layoutWeight(1).height(38).enablePreviewText(true).accessibilityText($r('app.string.term_direct_help'))
+            .enabled(this.ready && this.online && this.pauseReason === InputPause.None)
+            .enterKeyType(EnterKeyType.Send)
+            .onKeyPreIme((event: KeyEvent) => this.directKey(event))
+            .onChange((value: string, preview?: PreviewText) => this.directChange(value, preview))
+            .onSubmit((_key: EnterKeyType, event: SubmitEvent) => {
+              event.keepEditableState();
+              this.queueInput(this.composition.submit());
+            })
+          Button('⌫').height(38).enabled(this.ready && this.online && !this.composing && this.pauseReason === InputPause.None)
+            .onClick(() => this.queueInput('\x7f'))
+        } else {
         TextInput({ text: this.draft, placeholder: localized($r('app.string.term_input_placeholder')) })
           .accessibilityText(localized($r('app.string.term_command_a11y'))).constraintSize({ minHeight: 38 }).layoutWeight(1).borderRadius(8)
           .focusBox(actionFocus())
@@ -576,11 +764,13 @@ export struct TerminalPane {
           .onSubmit(() => this.send())
         Button(this.pending ? localized($r('app.string.term_sending')) : localized($r('app.string.composer_send'))).height(38).backgroundColor($r('app.color.orca_primary'))
           .fontColor($r('app.color.orca_on_primary'))
-          .enabled(this.online && this.ready && !this.pending && this.draft.trim().length > 0)
+          .enabled(this.online && this.ready && !this.pending && this.pauseReason === InputPause.None && this.draft.trim().length > 0)
           .onClick(() => this.send())
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        }
       }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
+      }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
       .backgroundColor($r('app.color.orca_background'))
   }

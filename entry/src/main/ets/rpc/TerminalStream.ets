@@ -1,4 +1,4 @@
-import { readUtf8 } from '../protocol/Bytes';
+import { concatBytes, readUtf8 } from '../protocol/Bytes';
 
 export const BINARY_TERMINAL = 'terminal.binary-stream.v1';
 export const TERMINAL_CREATE_REPLAY = 'terminal.create-idempotency.v2';
@@ -39,7 +39,7 @@ export function terminalViewport(cols: number, rows: number): TerminalViewport {
 export class TerminalStreamDecoder {
   private readonly streamId: number;
   private meta?: SnapshotMeta;
-  private chunks: string[] = [];
+  private chunks: Uint8Array[] = [];
   private length = 0;
 
   constructor(streamId: number) {
@@ -66,7 +66,10 @@ export class TerminalStreamDecoder {
         if (!this.meta || (this.length += payload.length) > 2 * 1024 * 1024) {
           throw new Error('Invalid terminal snapshot');
         }
-        this.chunks.push(readUtf8(payload));
+        // Snapshot boundaries can split a UTF-8 code point. Decode only after reassembly.
+        if (payload.length) {
+          this.chunks.push(payload.slice());
+        }
         return undefined;
       case 4: {
         const meta = this.meta;
@@ -74,7 +77,7 @@ export class TerminalStreamDecoder {
           throw new Error('Missing terminal snapshot start');
         }
         const event: TerminalStreamEvent = { type: 'scrollback', streamId: this.streamId, cols: meta.cols,
-          rows: meta.rows, serialized: this.chunks.join(''), truncated: meta.truncatedByByteBudget };
+          rows: meta.rows, serialized: readUtf8(concatBytes(this.chunks)), truncated: meta.truncatedByByteBudget };
         this.meta = undefined;
         this.chunks = [];
         this.length = 0;

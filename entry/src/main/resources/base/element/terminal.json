@@ -1,0 +1,17 @@
+{
+  "string": [
+    { "name": "term_paused_rejected", "value": "电脑拒绝了输入，已暂停。后续按键已丢弃，不会重发。请核对终端后恢复。" },
+    { "name": "term_paused_unknown", "value": "输入是否送达未知，已暂停。后续按键已丢弃，不会重发。请核对终端后恢复。" },
+    { "name": "term_paused_overflow", "value": "输入队列已满，已暂停。未发送的按键已丢弃，不会重发。请核对终端后恢复。" },
+    { "name": "term_resume", "value": "恢复输入" },
+    { "name": "term_direct", "value": "直输" },
+    { "name": "term_line", "value": "整行" },
+    { "name": "term_direct_help", "value": "立即发送输入，回车确认" },
+    { "name": "term_keys_edit", "value": "编辑键位" },
+    { "name": "term_keys_help", "value": "按顺序用空格隔开，最多 24 键。可用 Esc Tab Shift+Tab ↑ ↓ ← → Enter Space Backspace Del Home End PgUp PgDn 或 Ctrl+A 至 Ctrl+Z、Alt+A 至 Alt+Z。" },
+    { "name": "term_keys_reset", "value": "恢复默认" },
+    { "name": "term_keys_save", "value": "保存" },
+    { "name": "term_keys_invalid", "value": "请检查键名、大小写和数量，不能留空或重复。" },
+    { "name": "term_keys_failed", "value": "无法保存键位，请重试。" }
+  ]
+}
