@@ -744,8 +744,14 @@ export struct SessionDetailPage {
   }
 
   private closeTabsForLaunch(): void {
-    this.launchAfterTabs = true;
+    // Open the launch sheet directly. Relying on the tab sheet's onDisappear
+    // callback can lose the action on some ArkUI versions when a child button
+    // closes the sheet, leaving the user with no way to create a session.
+    this.launchAfterTabs = false;
     this.tabsOpen = false;
+    if (this.canLaunch()) {
+      this.launchOpen = true;
+    }
   }
 
   private tabsClosed(): void {
