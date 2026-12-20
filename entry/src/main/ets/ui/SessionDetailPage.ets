@@ -1178,6 +1178,13 @@ export struct SessionDetailPage {
           }.layoutWeight(1).height(44).padding({ left: 10, right: 10 }).borderRadius(5)
             .backgroundColor($r('app.color.orca_raised')).accessibilityText(localized($r('app.string.session_switch_tabs')))
             .onClick(() => this.tabsOpen = true).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          if (this.canLaunch()) {
+            Button({ type: ButtonType.Normal }) {
+              SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_accent')])
+            }.width(44).height(44).padding(0).backgroundColor($r('app.color.orca_raised'))
+              .borderRadius(5).accessibilityText(localized($r('app.string.session_new_agent')))
+              .onClick(() => this.launchOpen = true).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+          }
         }.width('100%').padding({ left: 8, right: 8, top: 2, bottom: 2 })
         .backgroundColor($r('app.color.orca_panel'))
         .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
