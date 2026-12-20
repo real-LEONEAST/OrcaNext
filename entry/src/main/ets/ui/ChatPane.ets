@@ -57,6 +57,7 @@ import {
   replaceChatMention, visibleBotMentions
 } from './models/ChatMentions';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
+import { acceptPromptSuggestion, canShowPromptSuggestion, promptSuggestion } from './models/OfficialParity';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
 type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'mcp' | 'goal';
@@ -126,6 +127,7 @@ export struct ChatPane {
   @State private changingOption: boolean = false;
   @State private picking: boolean = false;
   @State private dictating: boolean = false;
+  @State private suggestionCleared: boolean = true;
   @State private prompts: ChatItem[] = [];
   @State private promptOpen: boolean = false;
   @State private promptReady: boolean = false;
@@ -259,11 +261,13 @@ export struct ChatPane {
       this.loading = false;
       this.loadingOlder = false;
       this.canWrite = false;
+      this.suggestionCleared = true;
     }
   }
 
   private async load(): Promise<void> {
     this.stopStream();
+    this.suggestionCleared = true;
     const generation = this.generation;
     this.loading = !this.timeline.journalEpoch;
     if (this.loading) {
@@ -333,6 +337,7 @@ export struct ChatPane {
       this.problem = error ? friendlyError(error, localized($r('app.string.chat_sync_failed'))) : localized($r('app.string.chat_sync_ended'));
       this.canWrite = false;
       this.promptReady = false;
+      this.suggestionCleared = true;
       this.closeQueueEdit();
       return;
     }
@@ -510,6 +515,7 @@ export struct ChatPane {
     if (!this.canStopWork() || !(this.working || this.hostWorking || this.draft.submitting)) {
       return;
     }
+    this.suggestionCleared = true;
     const generation = this.generation;
     this.workBusy = true;
     this.sendProblem = '';
@@ -624,6 +630,10 @@ export struct ChatPane {
     if (replies[1]) {
       const capabilities = replies[1].capabilities ?? [];
       this.capabilities = capabilities;
+      if (promptSuggestion(this.chatOptions, capabilities).length > 0 && this.draft.text.length === 0 &&
+        this.draft.attachments.length === 0) {
+        this.suggestionCleared = false;
+      }
       this.updateMention(this.draft.text, this.mentionCaret, true);
       this.phoneAttachments = capabilities.includes('agent-session.attachments.phone.v1');
       this.permissionModes = capabilities.includes('agent-session.permission-modes.v1');
@@ -1085,7 +1095,30 @@ export struct ChatPane {
       (!this.draft.text.trim() || composerToken(this.draft.text)?.kind === 'slash');
   }
 
+  private suggestionValue(): string {
+    const value = promptSuggestion(this.chatOptions, this.capabilities);
+    if (!canShowPromptSuggestion(value, this.online, this.readOnly, this.draft.text, this.draft.attachments.length,
+      this.draft.busy || this.picking || this.dictating, !!this.draft.pendingSend, !!this.draft.pendingCommand,
+      this.draft.sending)) {
+      return '';
+    }
+    return this.suggestionCleared ? '' : value;
+  }
+
+  private acceptSuggestion(): void {
+    const value = this.suggestionValue();
+    if (!value) {
+      return;
+    }
+    if (acceptPromptSuggestion(this.draft, value)) {
+      this.suggestionCleared = true;
+    }
+  }
+
   private composerChanged(text: string, caret: number): void {
+    if (text.length > 0) {
+      this.suggestionCleared = true;
+    }
     const token = caret === text.length ? composerToken(text) : undefined;
     if (token?.kind === 'slash') {
       if (!this.slashOpen) {
@@ -1494,6 +1527,7 @@ export struct ChatPane {
       return;
     }
     this.picking = true;
+    this.suggestionCleared = true;
     this.sendProblem = '';
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -1537,6 +1571,7 @@ export struct ChatPane {
       return;
     }
     this.picking = true;
+    this.suggestionCleared = true;
     this.sendProblem = '';
     const generation = this.generation;
     const budget = CHAT_ATTACHMENT_MAX_BYTES - this.draft.attachments.reduce((total, item) =>
@@ -1566,6 +1601,7 @@ export struct ChatPane {
       return;
     }
     this.dictating = true;
+    this.suggestionCleared = true;
     this.sendProblem = '';
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.dictation.start(context, (text: string) => {
@@ -1917,6 +1953,7 @@ export struct ChatPane {
       this.sendProblem = localized($r('app.string.send_image_model'));
       return;
     }
+    this.suggestionCleared = true;
     const text = this.draft.text;
     if (await this.handleCommand(text)) {
       return;
@@ -2610,6 +2647,8 @@ export struct ChatPane {
             onRetry: (item: ChatDraftAttachment) => this.retryAttachment(item),
             onDictate: () => this.toggleDictation(), onSend: (queue?: boolean) => this.send(queue),
             canPasteImages: this.canPasteImages(),
+            suggestion: this.suggestionValue(),
+            onAcceptSuggestion: () => this.acceptSuggestion(),
             onImage: (picture: image.PixelMap) => this.pasteImages(picture),
             onPasteImages: () => this.pasteImages(),
             onInput: (value: string, caret: number) => this.composerChanged(value, caret)

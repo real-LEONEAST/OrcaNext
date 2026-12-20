@@ -67,6 +67,8 @@ class SessionRoute {
   fromNotice: boolean = false;
   target?: AgentTarget;
   targetTime?: number;
+  createdSessionId: string = '';
+  createdAgent: string = '';
 
   constructor(hostId: string, tree: Worktree) {
     this.hostId = hostId;
@@ -548,14 +550,18 @@ struct Index {
     this.syncRoute();
   }
 
-  private openTree(tree: Worktree, launchOnOpen: boolean = false): void {
+  private openTree(tree: Worktree, launchOnOpen: boolean = false, createdSessionId: string = '',
+    createdAgent: string = ''): void {
     const current = this.paths.getAllPathName().pop() === 'session' ?
       this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
-    if (!launchOnOpen && current?.hostId === this.hostId && current.tree.id === tree.id) {
+    if (!launchOnOpen && current?.hostId === this.hostId && current.tree.id === tree.id &&
+      current.createdSessionId === createdSessionId) {
       return;
     }
     const route = new SessionRoute(this.hostId, tree);
     route.launchOnOpen = launchOnOpen;
+    route.createdSessionId = createdSessionId;
+    route.createdAgent = createdAgent;
     this.openDetail('session', route);
   }
 
@@ -834,11 +840,12 @@ struct Index {
         }
       },
       onOpen: (tree: Worktree) => this.openTree(tree),
+      onNewTab: (tree: Worktree) => this.openTree(tree, true),
       onAgentOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
       onChanged: (hostId: string) => this.agentFeed?.refreshHost(hostId),
-      onCreated: (tree: Worktree) => {
+      onCreated: (tree: Worktree, sessionId: string, agent: string) => {
         this.agentFeed?.refreshHost(this.hostId);
-        this.openTree(tree, true);
+        this.openTree(tree, !sessionId, sessionId, agent);
       }
     })
   }
@@ -1011,6 +1018,8 @@ struct Index {
           showBack: this.compact() || this.paths.getAllPathName()[this.paths.size() - 2] === 'agent-activity',
           disclosures: this.disclosures,
           targetPane: (param as SessionRoute).target?.paneKey ?? '', launchOnOpen: (param as SessionRoute).launchOnOpen,
+          createdSessionId: (param as SessionRoute).createdSessionId,
+          createdAgent: (param as SessionRoute).createdAgent,
           onTargetReady: (tab: SessionTab) => this.agentOpened(param as SessionRoute, tab),
           onBack: () => { this.paths.pop(); } })
       } else if (isBotChatRoute(name)) {

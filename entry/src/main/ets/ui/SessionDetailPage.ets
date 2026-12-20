@@ -26,6 +26,8 @@ import {
   reconcilePublishedTabs, SESSION_NAME_LIMIT, TabAction, tabActionKey, tabActionObserved, tabActionUnavailable,
   TERMINAL_CLOSE_TARGET, TERMINAL_NAME_LIMIT
 } from './models/SessionManagement';
+import { buildSessionMenu, SessionMenuGroup, SessionMenuItem } from './models/SessionMenu';
+import { closableCompletedTabs, publishedTabCount } from './models/OfficialParity';
 import { TerminalPane } from './TerminalPane';
 import { WorkspaceTools } from './WorkspaceTools';
 import { workspacePath, workspaceReference } from '../rpc/WorkspaceRpc';
@@ -87,9 +89,12 @@ export struct SessionDetailPage {
   @Prop showBack: boolean = true;
   @Prop launchOnOpen: boolean = false;
   @Prop targetPane: string = '';
+  @Prop createdSessionId: string = '';
+  @Prop createdAgent: string = '';
   onBack: () => void = () => {};
   onTargetReady: (tab: SessionTab) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
+  @State private hostName: string = '';
   @State private transport?: TransportType = undefined;
   @State private tabsOpen: boolean = false;
   @State private launchOpen: boolean = false;
@@ -125,6 +130,7 @@ export struct SessionDetailPage {
   @State private tabActionBusy: boolean = false;
   @State private tabActionCheck: boolean = false;
   @State private tabActionProblem: string = '';
+  @State private completedProblem: string = '';
   @State private tabName: string = '';
   @State private commandMenuRequest: number = 0;
   @State private detailSheetOpen: boolean = false;
@@ -156,8 +162,20 @@ export struct SessionDetailPage {
     this.selectedId = this.selection.tabId;
     this.mode = this.selection.mode;
     this.seekingPane = this.targetPane;
-    this.restoreChatPreview();
+    if (this.createdSessionId) {
+      this.adoptCreatedSession();
+    } else {
+      this.restoreChatPreview();
+    }
     this.stopObserving = this.service!.observeHosts(() => this.ensureTabs());
+  }
+
+  private adoptCreatedSession(): void {
+    const created: SessionTab = { id: this.createdSessionId, type: 'agent-session',
+      title: localized($r('app.string.session_new_title')), isActive: true,
+      sessionId: this.createdSessionId, agent: this.createdAgent };
+    this.created = created;
+    this.select(created, 'chat');
   }
 
   private restoreChatPreview(): void {
@@ -177,6 +195,7 @@ export struct SessionDetailPage {
   private ensureTabs(): void {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
+    this.hostName = host?.profile.name ?? '';
     this.transport = host?.connectionTransport;
     this.connectionEpoch = host?.connectionEpoch ?? 0;
     if (this.state === ConnectionState.Connected) {
@@ -631,6 +650,81 @@ export struct SessionDetailPage {
     }
   }
 
+  private completedTargets(): SessionTab[] {
+    return closableCompletedTabs(this.tabs, this.capabilities, this.unavailableWrites);
+  }
+
+  private confirmCloseCompleted(): void {
+    const targets = this.completedTargets();
+    if (!targets.length || this.tabActionBusy || !this.canLaunch() || !this.tabsReady) {
+      return;
+    }
+    const scope = this.tabScope();
+    const epoch = this.connectionEpoch;
+    this.getUIContext().showAlertDialog({
+      title: localized($r('app.string.session_close_completed')),
+      message: localizedArgs($r('app.string.session_close_completed_hint'), targets.length),
+      primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+      secondaryButton: { value: localized($r('app.string.session_close_completed_confirm')), fontColor: $r('app.color.orca_danger'),
+        action: () => this.closeCompletedTabs(targets, scope, epoch) }
+    });
+  }
+
+  private async closeCompletedTabs(targets: SessionTab[], scope: string, epoch: number): Promise<void> {
+    const hostId = this.hostId;
+    const worktreeId = this.worktree?.id ?? '';
+    if (!worktreeId || this.tabActionBusy || scope !== this.tabScope() || !this.connectedTo(hostId, epoch)) {
+      return;
+    }
+    const worktree = 'id:' + worktreeId;
+    this.tabActionBusy = true;
+    this.completedProblem = '';
+    let closed = 0;
+    try {
+      const rpc = this.service!.rpcFor(hostId);
+      for (const target of targets) {
+        if (!this.connectedTo(hostId, epoch) || scope !== this.tabScope()) {
+          return;
+        }
+        const current = publishedTab(this.tabs, target);
+        if (!current || !this.completedTargets().some(tab => tab.id === current.id) ||
+          this.tabActionReason('close', current, this.tabs)) {
+          continue;
+        }
+        const terminal = current.type === 'terminal' && this.capabilities?.includes(TERMINAL_CLOSE_TARGET) ?
+          current.terminal ?? undefined : undefined;
+        await rpc.closeSessionTab(worktree, current.id, terminal);
+        closed++;
+      }
+    } catch (error) {
+      if (missingSessionMethod(error as Error)) {
+        if (this.connectionEpoch === epoch) {
+          this.unavailableWrites = this.unavailableWrites.concat(['close']);
+        }
+        this.completedProblem = localized($r('app.string.session_update_for_action'));
+      } else {
+        this.completedProblem = friendlyError(error as Error, localized($r('app.string.session_close_failed')));
+      }
+    } finally {
+      this.tabActionBusy = false;
+    }
+    if (!this.connectedTo(hostId, epoch) || scope !== this.tabScope()) {
+      return;
+    }
+    try {
+      const after = await this.service!.rpcFor(hostId).listTabs(worktree);
+      if (this.connectedTo(hostId, epoch) && scope === this.tabScope() &&
+        hasAuthoritativeTabRead(after, 'agent-session')) {
+        this.applyTabSnapshot(after);
+      }
+    } catch {
+      // The tab subscription remains the source of truth.
+    }
+    if (closed > 0 && this.visible && this.connectedTo(hostId, epoch)) {
+      this.loadTabs();
+    }
+  }
+
   private canSubmitTabAction(): boolean {
     return this.canLaunch() && !this.terminalBusy && !this.tabActionBusy &&
       this.tabActionScope === this.tabScope() && (this.tabActionCheck || this.tabActionEpoch === this.connectionEpoch);
@@ -1047,18 +1141,6 @@ export struct SessionDetailPage {
       })
   }
 
-  private addTabAction(actions: MenuElement[], action: TabAction, label: string, tab: SessionTab): void {
-    const reason = this.tabsReady && publishedTab(this.tabs, tab) ? this.tabActionReason(action, tab, this.tabs) :
-      localized($r('app.string.session_wait_tabs'));
-    const epoch = this.connectionEpoch;
-    const scope = this.tabScope();
-    actions.push({
-      value: reason ? label + ' · ' + reason : label,
-      enabled: !reason && !this.tabActionBusy && !this.terminalBusy,
-      action: () => this.beginTabAction(action, tab, scope, epoch)
-    });
-  }
-
   private openHistory(): void {
     if (this.state === ConnectionState.Connected && !this.historyReason()) {
       this.detailSheet = 'history';
@@ -1077,6 +1159,63 @@ export struct SessionDetailPage {
       onReference: (path: string) => this.referenceFile(path) })
   }
 
+  private sessionMenuGroups(): SessionMenuGroup[] {
+    return buildSessionMenu({
+      connected: this.state === ConnectionState.Connected, mode: this.mode, selected: this.selected,
+      tabs: this.tabs, tabsReady: this.tabsReady, capabilities: this.capabilities,
+      historyReason: this.historyReason(), unavailableWrites: this.unavailableWrites,
+      archived: this.worktree?.isArchived === true, busy: this.tabActionBusy || this.terminalBusy,
+      canDelete: this.capabilities?.includes(PHONE_DELETE) === true
+    });
+  }
+
+  private runSessionMenuAction(item: SessionMenuItem): void {
+    if (item.id === 'commands') {
+      this.commandMenuRequest++;
+      return;
+    }
+    if (item.id === 'history') {
+      this.openHistory();
+      return;
+    }
+    if (item.id === 'files' || item.id === 'git' || item.id === 'pr') {
+      this.openTools(item.id);
+      return;
+    }
+    if (item.id === 'terminal-layout') {
+      this.detailSheet = 'terminals';
+      this.detailSheetOpen = true;
+      return;
+    }
+    if (item.id === 'view-terminal' && this.selected) {
+      this.select(this.selected, 'terminal');
+      return;
+    }
+    if (item.id === 'back-chat' && this.selected) {
+      this.select(this.selected, 'chat');
+      return;
+    }
+    if (item.id === 'close-completed') {
+      this.confirmCloseCompleted();
+      return;
+    }
+    const tab = this.tabs.find(row => row.id === item.tabId) ?? this.selected;
+    if (!tab) {
+      return;
+    }
+    if (item.id === 'delete') {
+      this.confirmChatDelete(tab);
+      return;
+    }
+    if (item.id === 'rename') {
+      this.beginTabAction('rename', tab, this.tabScope(), this.connectionEpoch);
+      return;
+    }
+    if (item.id === 'close') {
+      this.beginTabAction('close', tab, this.tabScope(), this.connectionEpoch);
+    }
+  }
+
   private sessionActions(): MenuElement[] {
     const actions: MenuElement[] = [];
     if (this.state !== ConnectionState.Connected) {
@@ -1086,37 +1225,16 @@ export struct SessionDetailPage {
       actions.push({ value: localized($r('app.string.session_new_web_tab')), enabled: !this.browserBusy && !this.tabActionBusy,
         action: () => this.createBrowser() });
     }
-    if (this.mode === 'chat' && this.selected?.sessionId) {
-      actions.push({ value: localized($r('app.string.session_command_palette')), action: () => this.commandMenuRequest++ });
-    }
-    if (this.selected?.sessionId && this.selected.terminal) {
-      const mode = this.mode === 'chat' ? 'terminal' : 'chat';
-      actions.push({ value: mode === 'terminal' ? localized($r('app.string.session_view_terminal')) : localized($r('app.string.session_back_chat')),
-        action: () => this.select(this.selected, mode) });
-    }
-    const tab = this.selected;
-    if (tab) {
-      this.addTabAction(actions, 'rename', localized($r('app.string.session_rename')), tab);
-      if (this.mode === 'terminal' && tab.terminal && otherTerminalTabs(this.tabs, tab.terminal).length) {
-        actions.push({ value: localized($r('app.string.session_terminal_layout')), action: () => {
-          this.detailSheet = 'terminals';
-          this.detailSheetOpen = true;
-        } });
+    this.sessionMenuGroups().forEach((group: SessionMenuGroup) => {
+      if (!group.items.length) {
+        return;
       }
-    }
-    const historyReason = this.historyReason();
-    actions.push({ value: historyReason ? localizedArgs($r('app.string.session_agent_history_reason'), historyReason) : localized($r('app.string.session_agent_history')),
-      enabled: !historyReason, action: () => this.openHistory() });
-    actions.push({ value: localized($r('app.string.session_tab_file')), action: () => this.openTools('files') },
-      { value: localized($r('app.string.session_git_changes')), action: () => this.openTools('git') },
-      { value: localized($r('app.string.session_pr_checks')), action: () => this.openTools('pr') });
-    if (tab) {
-      this.addTabAction(actions, 'close', localized($r('app.string.session_close_tab')), tab);
-      if (tab.type === 'agent-session' && tab.sessionId && this.capabilities?.includes(PHONE_DELETE)) {
-        actions.push({ value: localized($r('app.string.agent22_delete_title')), enabled: this.canLaunch() && this.tabsReady && !this.tabActionBusy,
-          action: () => this.confirmChatDelete(tab) });
-      }
-    }
+      actions.push({ value: group.label, enabled: false, action: () => {} });
+      group.items.forEach((item: SessionMenuItem) => {
+        actions.push({ value: item.reason ? item.label + ' · ' + item.reason : item.label,
+          enabled: item.enabled, action: () => this.runSessionMenuAction(item) });
+      });
+    });
     return actions;
   }
 
@@ -1125,6 +1243,7 @@ export struct SessionDetailPage {
       Column() {
         DetailHeader({
           title: worktreeTitle(this.worktree!),
+          hostName: this.hostName,
           state: this.state, status: this.state === ConnectionState.Connected && this.selected ?
             tabState(this.selected) : '', transport: this.transport,
           tabState: this.selected?.chatStatus?.interrupted || this.selected?.agentStatus?.interrupted ? 'interrupted' :
@@ -1163,7 +1282,10 @@ export struct SessionDetailPage {
       if (this.browserProblem) {
         Notice({ title: this.browserProblem })
       }
-      if (this.tabs.length > 0) {
+      if (this.completedProblem) {
+        Notice({ title: this.completedProblem })
+      }
+      if (this.state === ConnectionState.Connected) {
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
@@ -1171,7 +1293,7 @@ export struct SessionDetailPage {
                 (this.mode === 'terminal' && this.selected.sessionId ? ' · ' + localized($r('app.string.session_tab_terminal')) : '') : localized($r('app.string.session_tabs')))
                 .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-              Text(this.tabs.length.toString()).fontSize(12).fontColor($r('app.color.orca_muted'))
+              Text(publishedTabCount(this.tabs, this.tabsReady).toString()).fontSize(12).fontColor($r('app.color.orca_muted'))
                 .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(5)
                 .border({ width: 1, color: $r('app.color.orca_outline') })
             }.width('100%')

@@ -7,6 +7,7 @@ import { connectionLabel } from './models/Presentation';
 @Component
 export struct DetailHeader {
   @Prop title: string = '';
+  @Prop hostName: string = '';
   @Prop state: ConnectionState = ConnectionState.Idle;
   @Prop status: string = '';
   @Prop transport?: TransportType = undefined;
@@ -47,7 +48,9 @@ export struct DetailHeader {
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
       Row({ space: 5 }) {
         Blank().width(6).height(6).borderRadius(3).backgroundColor(this.statusColor())
-        Text(this.status || connectionLabel(this.state, this.transport)).fontSize(11).fontColor($r('app.color.orca_muted'))
+        Text(this.hostName ? this.hostName + ' · ' + (this.status || connectionLabel(this.state, this.transport)) :
+          (this.status || connectionLabel(this.state, this.transport)))
+          .fontSize(11).fontColor($r('app.color.orca_muted'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.status && this.state === ConnectionState.Connected && this.transport) {
           Text('· ' + connectionLabel(this.state, this.transport)).fontSize(11)

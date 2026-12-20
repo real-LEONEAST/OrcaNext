@@ -120,6 +120,7 @@ export struct ChatComposer {
   @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
   @Prop dictating: boolean = false;
+  @Prop suggestion: string = '';
   onAdd: () => void = () => {};
   onOptions: () => void = () => {};
   onRetry: (item: ChatDraftAttachment) => void = () => {};
@@ -130,6 +131,7 @@ export struct ChatComposer {
   onDictate: () => void = () => {};
   onSend: (queue?: boolean) => void = () => {};
   onStop: () => void = () => {};
+  onAcceptSuggestion: () => void = () => {};
 
   private currentModelLabel(): string {
     return this.models.find(model => model.id === this.modelId)?.label || this.modelId || localized($r('app.string.composer_model'));
@@ -142,6 +144,32 @@ export struct ChatComposer {
 
   private expanded(): boolean {
     return this.focused || this.draft.text.length > 0 || this.draft.attachments.length > 0;
+  }
+
+  private suggestionVisible(): boolean {
+    return this.suggestion.length > 0 && this.draft.text.length === 0 && this.draft.attachments.length === 0 &&
+      !this.draft.busy && !this.draft.sending && !this.draft.pendingSend && !this.draft.pendingCommand &&
+      !this.dictating && !this.picking;
+  }
+
+  @Builder
+  suggestionRow() {
+    Row({ space: 8 }) {
+      Text(this.suggestion).fontSize(13).fontColor($r('app.color.orca_muted')).layoutWeight(1)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 4 }) {
+          Text($r('app.string.composer_suggestion_accept')).fontSize(13).fontColor($r('app.color.orca_accent'))
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.orca_accent')])
+        }
+      }.height(36).padding({ left: 10, right: 10 }).borderRadius(18).backgroundColor($r('app.color.orca_soft_accent'))
+        .accessibilityText(localized($r('app.string.composer_suggestion_accept')))
+        .accessibilityDescription(localized($r('app.string.composer_suggestion_hint')))
+        .onClick(this.onAcceptSuggestion).focusBox(actionFocus())
+        .stateStyles({ pressed: { .scale({ x: 0.96, y: 0.96 }) } })
+    }.width('100%').padding({ left: 10, right: 4, top: 4, bottom: 4 }).borderRadius(12)
+      .backgroundColor($r('app.color.orca_raised'))
+      .gesture(SwipeGesture({ direction: SwipeDirection.Horizontal }).onAction(() => this.onAcceptSuggestion()))
   }
 
   @Builder
@@ -252,6 +280,9 @@ export struct ChatComposer {
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       }
+      if (this.suggestionVisible()) {
+        this.suggestionRow()
+      }
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(4) } }) {
         if (!this.expanded()) {
           this.addControl()
@@ -260,6 +291,9 @@ export struct ChatComposer {
           draft: this.draft,
           expanded: this.expanded(),
           editable: !this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand,
+          placeholder: this.suggestionVisible() ? this.suggestion : localized($r('app.string.composer_placeholder')),
+          suggestionAvailable: this.suggestionVisible(),
+          onAcceptSuggestion: this.onAcceptSuggestion,
           onInput: (raw: string, caret: number) => {
             this.draft.editText(raw);
             this.onInput(raw, caret);

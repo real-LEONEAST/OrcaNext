@@ -189,7 +189,8 @@ export struct WorkspaceListPage {
   onBack: () => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
   onOpen: (worktree: Worktree) => void = () => {};
-  onCreated: (worktree: Worktree) => void = () => {};
+  onCreated: (worktree: Worktree, sessionId: string, agent: string) => void = () => {};
+  onNewTab: (worktree: Worktree) => void = () => {};
   onChanged: (hostId: string) => void = () => {};
   private readonly pageId = nextReadPage();
   private readonly repoRead = new PageRead();
@@ -208,6 +209,7 @@ export struct WorkspaceListPage {
   @State private projectPickerOpen: boolean = false;
   @State private projectQuery: string = '';
   @State private createOpen: boolean = false;
+  @State private newTabOpen: boolean = false;
   @State private createDraft: WorkspaceCreateDraft = new WorkspaceCreateDraft();
   private readonly createDrafts = new Map<string, WorkspaceCreateDraft>();
   @State private rowCount: number = 0;
@@ -401,8 +403,20 @@ export struct WorkspaceListPage {
     }
   }
 
-  private updateRows(): void {
-    const groups = new Map<string, Worktree[]>();
+  private listedWorktrees(): Worktree[] {
+    const repos = new Map(this.repos.map((repo: Repo): [string, Repo] => [repo.id, repo]));
+    const visibility = this.hostId && this.state === ConnectionState.Connected ?
+      this.service?.rpcFor(this.hostId).visibility : undefined;
+    return this.worktrees.filter(tree => {
+      if (this.filters.status !== 'archived' && visibility && !visibility.visible(this.epoch, tree)) {
+        return false;
+      }
+      return (this.filters.repoIds.length === 0 || this.filters.repoIds.includes(tree.repoId)) &&
+        workspaceVisible(this.filters.status, tree.isArchived, tree.isUnread, repos.get(tree.repoId)?.hiddenAt);
+    }).sort((left, right) => this.compareWorktrees(left, right));
+  }
+
+  private updateRows(): void {    const groups = new Map<string, Worktree[]>();
     const repos = new Map(this.repos.map((repo: Repo): [string, Repo] => [repo.id, repo]));
     const conversations = new Map<string, AgentActivityRow[]>();
     if (this.filters.showAgents) {
@@ -614,11 +628,56 @@ export struct WorkspaceListPage {
   @Builder
   createSheet() {
     WorkspaceCreateSheet({ service: this.service, hostId: this.hostId, repos: this.repos.filter(creatableRepo),
-      draft: this.createDraft, onCreated: (tree: Worktree) => {
+      draft: this.createDraft, onCreated: (tree: Worktree, sessionId: string, agent: string) => {
         this.createOpen = false;
         this.loadWorktrees(true);
-        this.onCreated(tree);
+        this.onCreated(tree, sessionId, agent);
       } })
+  }
+
+  @Builder
+  newTabSheet() {
+    Scroll() {
+      Column({ space: 8 }) {
+        Text($r('app.string.ws_new_tab_note')).fontSize(13).fontColor($r('app.color.orca_muted'))
+          .width('100%').padding({ bottom: 4 })
+        ForEach(this.listedWorktrees(), (tree: Worktree) => {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('app.color.orca_muted')])
+                .accessibilityLevel('no')
+              Column({ space: 2 }) {
+                Text(worktreeTitle(tree)).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                Text([tree.isMainWorktree ? localized($r('app.string.ws_main')) : '',
+                  distinctWorktreeBranch(tree)].filter(part => part).join(' · '))
+                  .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              SymbolGlyph($r('sys.symbol.plus')).fontSize(18).fontColor([$r('app.color.orca_accent')])
+            }.width('100%')
+          }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(10).backgroundColor($r('app.color.orca_raised'))
+            .accessibilityText(localizedArgs($r('app.string.ws_new_tab_open'), worktreeTitle(tree)))
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .onClick(() => {
+              this.newTabOpen = false;
+              this.onNewTab(tree);
+            })
+        }, (tree: Worktree) => tree.id)
+        if (this.listedWorktrees().length === 0) {
+          Text($r('app.string.ws_empty')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(8)
+        }
+        Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ top: 4, bottom: 4 })
+        Button($r('app.string.ws_new'), { type: ButtonType.Normal }).width('100%').height(48)
+          .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
+          .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
+          .focusBox(actionFocus(true)).onClick(() => {
+            this.newTabOpen = false;
+            this.openCreate();
+          })
+      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%').align(Alignment.Top)
   }
 
   private matchesProject(repo: Repo): boolean {
@@ -745,13 +804,6 @@ export struct WorkspaceListPage {
         }
         Text($r('app.string.ws_title')).fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).padding({ left: this.showBack ? 0 : 16 })
-        ActionIcon({ glyph: this.filters.searching ? $r('sys.symbol.xmark') : $r('sys.symbol.magnifyingglass'),
-          label: this.filters.searching ? localized($r('app.string.ws_close_search')) : localized($r('app.string.ws_search')), action: () => {
-            this.filters.searching = !this.filters.searching;
-            if (!this.filters.searching) {
-              this.filters.query = '';
-            }
-          } })
         ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'),
           label: this.state === ConnectionState.Connected ? localized($r('app.string.ws_refresh')) : localized($r('app.string.ws_reconnect')), action: () => this.refresh() })
       }.height(52).width('100%')
@@ -759,13 +811,24 @@ export struct WorkspaceListPage {
         HostSwitcher({ service: this.service, hostId: this.hostId, showTransport: true, onSelect: this.onSwitchHost })
           .constraintSize({ maxWidth: '100%' })
       }.width('100%').padding({ left: 8, right: 12, bottom: 4 })
-      if (this.filters.searching) {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([$r('app.color.orca_muted')])
+          .accessibilityLevel('no')
         TextInput({ text: this.filters.query, placeholder: localized($r('app.string.ws_search_placeholder')) })
-          .accessibilityText(localized($r('app.string.ws_search'))).constraintSize({ minHeight: 44 }).fontSize(15).borderRadius(16)
+          .accessibilityText(localized($r('app.string.ws_search'))).height(40).layoutWeight(1).fontSize(15).borderRadius(0)
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink')).padding(0)
           .focusBox(actionFocus())
-          .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-          .margin({ left: 12, right: 12, bottom: 4 }).onChange(value => this.filters.query = value)
-      }
+          .onChange(value => this.filters.query = value)
+        if (this.filters.query.length > 0) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.xmark')).fontSize(15).fontColor([$r('app.color.orca_muted')])
+          }.width(32).height(32).padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText(localized($r('app.string.ws_close_search')))
+            .focusBox(actionFocus()).onClick(() => this.filters.query = '')
+        }
+      }.width('100%').height(44).padding({ left: 12, right: 6 })
+        .margin({ left: 12, right: 12, bottom: 6 }).borderRadius(22)
+        .backgroundColor($r('app.color.orca_raised')).border({ width: 1, color: $r('app.color.orca_outline') })
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
           connectionLabel(this.state, this.transport) : localized($r('app.string.ws_wait_connection')),
@@ -804,10 +867,14 @@ export struct WorkspaceListPage {
       .width('100%').layoutWeight(1).cachedCount(3).padding({ left: 12, right: 12, bottom: 8 })
       .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
       Row({ space: 8 }) {
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(22).fontColor([$r('app.color.orca_ink')])
-        }.width(46).height(46).backgroundColor($r('app.color.orca_raised'))
-          .accessibilityText(localized($r('app.string.ws_filter_title'))).focusBox(actionFocus()).onClick(() => {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(19).fontColor([$r('app.color.orca_ink')])
+            Text($r('app.string.ws_filter')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          }
+        }.height(46).padding({ left: 16, right: 16 }).backgroundColor($r('app.color.orca_raised'))
+          .borderRadius(10).accessibilityText(localized($r('app.string.ws_filter_title')))
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(() => {
             this.projectPickerOpen = false;
             this.projectQuery = '';
             this.filterOpen = true;
@@ -815,12 +882,28 @@ export struct WorkspaceListPage {
           .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.LARGE, showClose: true,
             backgroundColor: $r('app.color.orca_panel') })
         Blank()
-        if (this.state === ConnectionState.Connected && this.repos.some(creatableRepo)) {
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.plus')).fontSize(26).fontColor([$r('app.color.orca_on_primary')])
-          }.width(52).height(52).backgroundColor($r('app.color.orca_primary'))
-            .accessibilityText(localized($r('app.string.ws_new'))).focusBox(actionFocus(true)).onClick(() => this.openCreate())
-        }
+        Button($r('app.string.ws_new'), { type: ButtonType.Normal })
+          .height(46).padding({ left: 13, right: 13 }).backgroundColor($r('app.color.orca_raised'))
+          .fontColor($r('app.color.orca_ink')).fontSize(13).borderRadius(10)
+          .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .onClick(() => this.openCreate())
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_on_primary')])
+            Text($r('app.string.ws_new_tab')).fontSize(15).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_on_primary'))
+          }
+        }.height(46).padding({ left: 14, right: 14 }).backgroundColor($r('app.color.orca_primary'))
+          .borderRadius(10).accessibilityText(localized($r('app.string.ws_new_tab')))
+          .enabled(this.state === ConnectionState.Connected)
+          .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
+          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+          .onClick(() => this.newTabOpen = true)
+          .bindSheet($$this.newTabOpen, this.newTabSheet(), {
+            title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true,
+            backgroundColor: $r('app.color.orca_panel')
+          })
       }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
       .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
       .bindSheet($$this.createOpen, this.createSheet(), {

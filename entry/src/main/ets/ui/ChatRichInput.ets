@@ -12,12 +12,15 @@ export struct ChatRichInput {
   @ObjectLink @Watch('syncReplacement') draft: ChatDraft;
   @Prop expanded: boolean = false;
   @Prop editable: boolean = true;
+  @Prop placeholder: string = '';
+  @Prop suggestionAvailable: boolean = false;
   @Prop canPasteImages: boolean = false;
   onInput: (text: string, caret: number) => void = () => {};
   onEditingFocus: (focused: boolean) => void = () => {};
   onImage: (picture: image.PixelMap) => void = () => {};
   onPasteImages: () => void = () => {};
   onSend: () => void = () => {};
+  onAcceptSuggestion: () => void = () => {};
 
   // The span controller supports IME preview text on API 13.
   private readonly input = new RichEditorController();
@@ -123,7 +126,15 @@ export struct ChatRichInput {
     RichEditor({ controller: this.input })
       .onPaste(event => this.pasteImages(event))
       .onKeyEvent((event: KeyEvent): boolean => {
-        if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ENTER) {
+        if (event.type !== KeyType.Down) {
+          return false;
+        }
+        if (this.suggestionAvailable &&
+          (event.keyCode === KeyCode.KEYCODE_TAB || event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT)) {
+          this.onAcceptSuggestion();
+          return true;
+        }
+        if (event.keyCode !== KeyCode.KEYCODE_ENTER) {
           return false;
         }
         // Shift+Enter keeps the platform newline; plain Enter sends.
@@ -136,7 +147,7 @@ export struct ChatRichInput {
       .onWillChange(change => this.acceptChange(change))
       .onDidChange(() => this.didChange())
       .enablePreviewText(true)
-      .placeholder('随心输入', { fontColor: $r('app.color.orca_weak'), font: { size: 15 } })
+      .placeholder(this.placeholder || '随心输入', { fontColor: $r('app.color.orca_weak'), font: { size: 15 } })
       .accessibilityText('对话消息').width('100%')
       .constraintSize({ minHeight: 44, maxHeight: 114, minWidth: 0 })
       .padding({ left: this.expanded ? 9 : 6, right: 7, top: 10, bottom: 6 })
