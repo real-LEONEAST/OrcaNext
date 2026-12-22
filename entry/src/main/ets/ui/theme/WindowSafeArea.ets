@@ -1,5 +1,6 @@
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AreaRect, desktopTitleLayout, drawableInsets, EdgeInsets, fitsDesktopTitle, safeWindow, TitleButtonArea } from './WindowLayout';
 
 export class WindowSafeArea {
@@ -136,29 +137,6 @@ export class WindowSafeArea {
       left: this.inVp(area.leftRect), right: this.inVp(area.rightRect) });
   }
 
-  private crease(properties: window.WindowProperties, drawable: window.Rect): AreaRect | undefined {
-    try {
-      if (!this.foldBound) {
-        return undefined;
-      }
-      const region = display.getCurrentFoldCreaseRegion();
-      if (properties.displayId !== undefined && region.displayId !== properties.displayId) {
-        return undefined;
-      }
-      const left = properties.windowRect.left + drawable.left;
-      const top = properties.windowRect.top + drawable.top;
-      const rect = region.creaseRects.find(item => item.left < left + drawable.width &&
-        item.left + item.width > left && item.top < top + drawable.height && item.top + item.height > top);
-      if (rect) {
-        return { left: this.convert(rect.left - left), top: this.convert(rect.top - top),
-          width: this.convert(rect.width), height: this.convert(rect.height) };
-      }
-    } catch {
-      // No crease is exposed in some fold modes.
-    }
-    return undefined;
-  }
-
   private titleButtons(width: number, changed?: window.TitleButtonRect): TitleButtonArea | undefined {
     if (!this.titleBound || this.desktopTitleUnavailable) {
       return undefined;
@@ -226,11 +204,22 @@ export class WindowSafeArea {
       manualInsets ? this.edges(window.AvoidAreaType.TYPE_SYSTEM, drawableVp) : empty,
       manualInsets ? this.edges(window.AvoidAreaType.TYPE_CUTOUT, drawableVp) : empty,
       manualInsets ? this.edges(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, drawableVp) : empty,
-      keyboardVp, this.crease(properties, drawable));
+      keyboardVp);
     if (this.decorHidden && buttons && hasDrawable) {
       metrics.desktopTitle = desktopTitleLayout(this.convert(bounds.width), drawableVp, metrics, buttons);
       metrics.height -= metrics.desktopTitle?.height ?? 0;
     }
+    hilog.info(0x0000, 'OrcaNext',
+      `window metrics w=${metrics.width} h=${metrics.height} top=${metrics.top} bottom=${metrics.bottom} ` +
+      `left=${metrics.left} right=${metrics.right} bottomSafeArea=${metrics.bottomSafeArea}${this.foldStatusLog()}`);
     this.storage.setOrCreate('orcaWindow', metrics);
+  }
+
+  private foldStatusLog(): string {
+    try {
+      return display.isFoldable() ? ` foldStatus=${display.getFoldStatus()}` : '';
+    } catch {
+      return ' foldStatus=unknown';
+    }
   }
 }

@@ -44,6 +44,8 @@ export type WidthClass = 'compact' | 'medium' | 'expanded';
 const wideWindowMinWidth = 720;
 const titleMinWidth = 160;
 const titleMinHeight = 24;
+const creaseMaxRatio = 0.35;
+const creaseThinBand = 8;
 
 export function widthClass(width: number, height: number): WidthClass {
   if (width < wideWindowMinWidth || Math.min(width, height) < 480) {
@@ -100,19 +102,23 @@ export function safeWindow(width: number, height: number, system: EdgeInsets, cu
   if (crease && crease.width > 0 && crease.height > 0) {
     const creaseRight = crease.left + crease.width;
     const creaseBottom = crease.top + crease.height;
+    // A crease thicker than a third of the window is never a real hinge gap; pad a thin band instead
+    // so a spurious crease reported in the expanded fold state cannot carve out half the window.
     if (crease.height >= crease.width && crease.left < width - right && creaseRight > left &&
       crease.top < height - bottom && creaseBottom > top) {
+      const thin = crease.width > width * creaseMaxRatio;
       if (crease.left - left >= width - right - creaseRight) {
-        right = Math.max(right, width - crease.left);
+        right = Math.max(right, thin ? creaseThinBand : width - crease.left);
       } else {
-        left = Math.max(left, creaseRight);
+        left = Math.max(left, thin ? creaseThinBand : creaseRight);
       }
     } else if (crease.width > crease.height && crease.top < height - bottom && creaseBottom > top &&
       crease.left < width - right && creaseRight > left) {
+      const thin = crease.height > height * creaseMaxRatio;
       if (crease.top - top >= height - bottom - creaseBottom) {
-        bottom = Math.max(bottom, height - crease.top);
+        bottom = Math.max(bottom, thin ? creaseThinBand : height - crease.top);
       } else {
-        top = Math.max(top, creaseBottom);
+        top = Math.max(top, thin ? creaseThinBand : creaseBottom);
       }
     }
   }

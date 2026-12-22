@@ -4,7 +4,7 @@ import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { KeyedDataSource } from '../entry/src/main/ets/ui/models/KeyedDataSource.ets';
 import { PageRead } from '../entry/src/main/ets/ui/models/PageRead.ets';
 import { recentWorktrees } from '../entry/src/main/ets/ui/models/RecentWorktrees.ets';
-import { desktopTitleLayout, drawableInsets, fitsDesktopTitle, safeWindow } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
+import { desktopTitleLayout, drawableInsets, fitsDesktopTitle, safeWindow, widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 
 function deferred() {
   const { promise, resolve, reject } = Promise.withResolvers();
@@ -97,6 +97,34 @@ test('safe area combines edges and restores the bottom inset after a covering ke
   assert.equal(safeWindow(1060, 800, system, cutout, navigation, empty).bottomSafeArea, 32);
   const fold = { left: 480, top: 0, width: 24, height: 800 };
   assert.equal(safeWindow(1060, 800, system, cutout, navigation, empty, fold).left, 504);
+});
+
+test('Pura X expanded window keeps full height without the fold crease', () => {
+  const system = { top: 39, bottom: 0, left: 0, right: 0 };
+  const cutout = { top: 39, bottom: 0, left: 0, right: 0 };
+  const navigation = { top: 0, bottom: 28, left: 0, right: 0 };
+  const empty = { left: 0, top: 0, width: 0, height: 0 };
+  const metrics = safeWindow(440, 707, system, cutout, navigation, empty);
+  assert.deepEqual(metrics, {
+    top: 39, bottom: 28, left: 0, right: 0, width: 440, height: 640, bottomSafeArea: 28, keyboardVisible: false
+  });
+});
+
+test('width classes use the full drawable height instead of a crease-shrunk one', () => {
+  assert.equal(widthClass(939, 664), 'medium');
+  assert.equal(widthClass(440, 707), 'compact');
+});
+
+test('a crease thicker than a third of the window collapses to a thin band', () => {
+  const system = { top: 39, bottom: 0, left: 0, right: 0 };
+  const cutout = { top: 39, bottom: 0, left: 0, right: 0 };
+  const navigation = { top: 0, bottom: 28, left: 0, right: 0 };
+  const empty = { left: 0, top: 0, width: 0, height: 0 };
+  const huge = { left: 0, top: 150, width: 440, height: 400 };
+  const metrics = safeWindow(440, 707, system, cutout, navigation, empty, huge);
+  assert.ok(metrics.top - 39 <= 8);
+  assert.ok(metrics.bottom - 28 <= 8);
+  assert.ok(metrics.height >= 707 - 39 - 28 - 8);
 });
 
 test('native window decorations already outside the drawable area add no page padding', () => {
