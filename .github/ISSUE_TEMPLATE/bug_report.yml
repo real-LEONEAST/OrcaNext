@@ -1,0 +1,108 @@
+name: 问题反馈 (Bug Report)
+description: 反馈功能异常、连接或配对失败、显示错位、崩溃等问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！下面几项能帮我们更快定位问题。
+        提交前请先移除配对码、Token、签名密码、个人域名或隐私项目路径等敏感信息。
+
+  - type: input
+    id: orcanext_version
+    attributes:
+      label: OrcaNext 版本号
+      placeholder: 例如 0.2.7
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_source
+    attributes:
+      label: 安装来源
+      options:
+        - HAP Store
+        - GitHub Releases 自签安装
+        - 源码自行构建
+    validations:
+      required: true
+
+  - type: input
+    id: desktop_orca
+    attributes:
+      label: 配对电脑端 Orca 版本与系统
+      description: 涉及未配对或纯界面问题时可填「不涉及」
+      placeholder: 例如 Orca v1.4.304 / Windows 11（或 macOS / Linux）
+    validations:
+      required: true
+
+  - type: input
+    id: device_model
+    attributes:
+      label: 设备型号
+      placeholder: 例如 Pura X (VDE-AL00)、Mate 80 Pro Max、MateBook Pro S
+    validations:
+      required: true
+
+  - type: dropdown
+    id: form_factor
+    attributes:
+      label: 设备形态
+      options:
+        - 手机
+        - 折叠屏（展开态）
+        - 折叠屏（外屏）
+        - 平板
+        - 2in1 / MateBook
+    validations:
+      required: true
+
+  - type: input
+    id: os_api
+    attributes:
+      label: HarmonyOS / API 版本
+      placeholder: 例如 HarmonyOS 7.0.0.105 / API 26
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection_mode
+    attributes:
+      label: 连接方式
+      options:
+        - 局域网直连（LAN）
+        - 官方中转（Relay）
+        - 自动
+        - 未配对 / 配对阶段
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro_steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 出现 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期与实际现象
+      placeholder: |
+        预期：...
+        实际：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs_screenshots
+    attributes:
+      label: 相关诊断日志或截图（可选）
+      description: 可粘贴应用内「连接诊断」的脱敏日志、报错文字，或直接拖入截图 / 录屏
+      placeholder: 请注意先删除配对码、地址中的敏感信息或 Token
+    validations:
+      required: false

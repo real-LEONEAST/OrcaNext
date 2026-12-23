@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GitHub Releases（最新安装包与校验文件）
+    url: https://github.com/real-LEONEAST/OrcaNext/releases/latest
+    about: 下载未签名 HAP、查看 SHA256SUMS.txt 与版本更新说明
+  - name: HAP Store 下载页
+    url: https://www.sydxky.cn/detail.php?id=1432
+    about: 前往 HAP Store 查看和获取 OrcaNext 安装包
