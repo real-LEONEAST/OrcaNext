@@ -1,0 +1,32 @@
+name: 功能建议 (Feature Request)
+description: 提出新功能想法或使用体验改进
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进想法，简单说清使用场景和期待的用法就好。
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 想解决什么场景
+      placeholder: 例如：在折叠屏展开态下查看多个终端时，希望……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望怎么用
+      placeholder: 描述你觉得顺手的交互或功能行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明（可选）
+      description: 例如涉及哪些设备形态、是否依赖电脑端 Orca 的特定功能，或上游参考链接
+    validations:
+      required: false
