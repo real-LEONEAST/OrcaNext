@@ -18,6 +18,7 @@ export struct BotItemsPage {
   @Require service?: OrcaClientService = undefined;
   @Require bot?: DesktopBot = undefined;
   @Prop hostId: string = '';
+  @Prop initialItemNumber: number = 0;
   onBack: () => void = () => {};
   onChat: (chat: BotConversation) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
@@ -39,9 +40,11 @@ export struct BotItemsPage {
   private epoch = 0;
   private token = 0;
   private visible = false;
+  private pendingInitialItem = false;
 
   aboutToAppear(): void {
     this.visible = true;
+    this.pendingInitialItem = this.initialItemNumber > 0;
     this.stopObserving = this.service!.observeHosts(() => {
       const host = this.service!.getHostSnapshot(this.hostId);
       this.state = host?.state ?? ConnectionState.Idle;
@@ -93,6 +96,20 @@ export struct BotItemsPage {
       this.closedCursor = list.nextClosedCursor ?? '';
       this.seen = Math.max(itemEventNumber(list.seenEventId), this.seen);
       this.selected = this.selected.filter(uid => this.items.some(item => item.uid === uid));
+      if (this.pendingInitialItem && !this.uid) {
+        const match = this.items.find(item => item.number === this.initialItemNumber);
+        if (match) {
+          this.pendingInitialItem = false;
+          this.uid = match.uid;
+          this.page = undefined;
+          await this.readItem(match.uid, token);
+          return;
+        }
+        if (!this.closedCursor) {
+          this.pendingInitialItem = false;
+          this.problem = localizedArgs($r('app.string.bot_item_not_found'), this.initialItemNumber);
+        }
+      }
       if (this.uid) {
         await this.readItem(this.uid, token);
       }

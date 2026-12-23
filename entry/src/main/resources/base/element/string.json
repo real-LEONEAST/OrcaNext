@@ -1224,6 +1224,16 @@
     { "name": "agent22_restart_reading", "value": "正在读取可续跑会话…" },
     { "name": "agent22_restart_running", "value": "正在等待主机续跑会话…" },
     { "name": "agent22_restart_one", "value": "续跑此会话" },
-    { "name": "agent22_restart_confirm", "value": "要续跑此工作区中已列出的 %d 个会话吗？" }
+    { "name": "agent22_restart_confirm", "value": "要续跑此工作区中已列出的 %d 个会话吗？" },
+    { "name": "bot_tab_count", "value": "%d 个标签页" },
+    { "name": "bot_switch_chat", "value": "切换对话" },
+    { "name": "bot_item_not_found", "value": "未在当前列表中找到任务项 #%d" },
+    { "name": "chat_copy_message", "value": "复制消息" },
+    { "name": "chat_more_actions", "value": "更多操作" },
+    { "name": "chat_copy_full", "value": "复制全文" },
+    { "name": "chat_quote_reply", "value": "引用到输入框" },
+    { "name": "auto_filtered_by_bot", "value": "已按 Bot「%s」筛选" },
+    { "name": "auto_show_all", "value": "显示全部" },
+    { "name": "auto_empty_for_bot", "value": "该 Bot 暂无关联的自动化" }
   ]
 }

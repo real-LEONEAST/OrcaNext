@@ -41,7 +41,8 @@ import { ChatDictation } from './ChatDictation';
 import { localized, localizedArgs } from './models/Localized';
 import { ChatMessage } from './ChatMessage';
 import { ChatPromptCard } from './ChatPromptCard';
-import { interruptedTurnToContinue, latestChatTurn, legacyPendingPrompts } from './models/ChatActions';
+import { formatQuoteDraft, interruptedTurnToContinue, latestChatTurn, legacyPendingPrompts,
+  streamingAssistantKey } from './models/ChatActions';
 import { sameTranscriptMessage, TranscriptItem, TranscriptMessage, transcriptRows } from './models/ChatTranscript';
 import { ActionIcon, LoadingSkeleton, Notice, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
@@ -72,8 +73,10 @@ export struct ChatPane {
   @Prop botId: string = '';
   @Prop botHome: boolean = false;
   @Prop cacheTabId: string = '';
+  @Prop canOpenBotItem: boolean = false;
   onDiff: (path: string) => void = () => {};
   onReplace: (id: string) => void = () => {};
+  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop @Watch('syncConnection') connectionEpoch: number = 0;
   @ObjectLink draft: ChatDraft;
@@ -136,6 +139,8 @@ export struct ChatPane {
   @State private workBusy: boolean = false;
   @State private working: boolean = false;
   @State private interrupted: boolean = false;
+  @State private streamingKey: string = '';
+  private lastDisplayRows: TranscriptMessage[] = [];
   @State private stopTurnId: string = '';
   @State private continueTurnId: string = '';
   @State private continueRequested: string = '';
@@ -217,6 +222,7 @@ export struct ChatPane {
     this.stopChatStatus?.();
     this.stopChatStatus = undefined;
     this.asyncQuestion = undefined;
+    this.streamingKey = '';
     this.rewindBlocked = false;
     this.rewindOpen = false;
     this.catalogRequest++;
@@ -450,6 +456,7 @@ export struct ChatPane {
   private updateWork(items: ChatItem[]): void {
     const latest = latestChatTurn(items, this.work);
     this.working = this.work.working ?? (latest ? latest.turn.state === 'running' : this.hostWorking);
+    this.streamingKey = streamingAssistantKey(this.lastDisplayRows, this.working);
     this.interrupted = latest?.turn.state === 'interrupted';
     this.stopTurnId = latest?.turn.state === 'running' ? latest.turn.turnId : '';
     this.continueTurnId = interruptedTurnToContinue(items, latest, this.submissions);
@@ -576,9 +583,11 @@ export struct ChatPane {
     }
     this.messages = next;
     const display = transcriptRows(Array.from(next.values()), !!this.botId);
+    this.lastDisplayRows = display;
     this.rows.replace(display);
     this.messageCount = display.length;
     if (preview) {
+      this.streamingKey = '';
       return;
     }
     this.updateContext(ordered);
@@ -586,6 +595,7 @@ export struct ChatPane {
       this.updateWork(ordered);
       this.updateGoal(ordered);
     }
+    this.streamingKey = streamingAssistantKey(display, this.working);
     this.hasOlder = this.timeline.olderCursor !== undefined;
     this.canWrite = !this.readOnly && this.timeline.fence > 0;
     this.settlePublishedSend();
@@ -2501,6 +2511,13 @@ export struct ChatPane {
       onRewind: () => this.rewind(), onCancel: () => { this.rewindOpen = false; } })
   }
 
+  private quoteMessage(text: string): void {
+    const next = formatQuoteDraft(this.draft.text, text);
+    if (next !== this.draft.text) {
+      this.draft.replaceText(next, next.length);
+    }
+  }
+
   @Builder
   transcript() {
     List({ scroller: this.scroller, initialIndex: this.follow ? this.tailIndex() : 0 }) {
@@ -2522,6 +2539,10 @@ export struct ChatPane {
             ChatMessage({ row: message, disclosures: this.disclosures,
               conversation: detailKey(this.hostId, this.sessionId),
               canRewind: this.canRewind(), onRewind: (id: string) => this.offerRewind(id),
+              streaming: this.streamingKey === message.key,
+              canQuote: !this.readOnly, onQuote: (text: string) => this.quoteMessage(text),
+              canOpenItem: !!this.botId && this.online && this.canOpenBotItem,
+              onOpenItem: (itemNumber?: number, itemEventId?: string) => this.onOpenItem(itemNumber, itemEventId),
               canOpenMedia: this.online, onMedia: (media: ChatMediaRef) => this.openMedia(media),
               canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
           }.width('100%').justifyContent(FlexAlign.Center)

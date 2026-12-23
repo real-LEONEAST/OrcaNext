@@ -1,5 +1,5 @@
 import type { ChatItem, ChatItemBody } from './RuntimeRpc';
-import { BotItemMailRef, botItemMailUpdate, botItemNoteUpdate } from './BotItemMail';
+import { BotItemMailRef, BotItemSummary, botItemMailUpdate, botItemNoteUpdate } from './BotItemMail';
 
 export interface AgentMailSender {
   name?: string | null;
@@ -64,6 +64,7 @@ export interface AgentMail {
   icon?: AgentMailIcon;
   itemEventId?: string;
   answered?: boolean;
+  item?: BotItemSummary;
 }
 
 export function chatMessageText(body: ChatItemBody): string {
@@ -136,7 +137,7 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
   if (body.kind === 'bot-item-note') {
     const update = botItemNoteUpdate(body.entries, body.by, body.noteId, body.owner?.name);
     return update ? { sender: '任务项', subject: update.subject, detail: update.detail, time, icon: 'items',
-      itemEventId: update.itemEventId, answered: update.answered } : undefined;
+      itemEventId: update.itemEventId, answered: update.answered, item: update.item } : undefined;
   }
   if (body.kind === 'agent-start' || body.kind === 'agent-handoff') {
     const worker = body.kind === 'agent-start' ? body.worker : typeof body.agent === 'object' ? body.agent : undefined;
@@ -184,7 +185,7 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
     isItemsSender(named) || Array.isArray(refs)) {
     const update = botItemMailUpdate(subject, textFromRange(text, notice?.content?.body) || text, refs, notice?.messageId);
     return { sender: '任务项', subject: update.subject, detail: update.detail, time, icon: 'items',
-      itemEventId: update.itemEventId, answered: update.answered };
+      itemEventId: update.itemEventId, answered: update.answered, item: update.item };
   }
   const fallbackAgent = typeof body.agent === 'string' ? body.agent : source?.agent;
   const requestAgent = typeof request === 'object' && request !== null ?

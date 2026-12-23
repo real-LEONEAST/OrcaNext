@@ -1,8 +1,20 @@
+import { OrcaClientService } from '../app/OrcaClientService';
+import { DesktopBot } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { TransportType } from '../transport/Transport';
+import { BotAvatar } from './BotAvatar';
 import { ActionIcon, connectionColor, actionFocus } from './Chrome';
+import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
 import { connectionLabel } from './models/Presentation';
+
+export interface HeaderQuickAction {
+  label: string;
+  glyph?: Resource;
+  badgeText?: string;
+  enabled?: boolean;
+  action: () => void;
+}
 
 @Component
 export struct DetailHeader {
@@ -18,6 +30,10 @@ export struct DetailHeader {
   @Prop branch: string = '';
   @Prop path: string = '';
   @Prop actions: MenuElement[] = [];
+  @Prop avatarBot?: DesktopBot = undefined;
+  @Prop avatarHostId: string = '';
+  avatarService?: OrcaClientService = undefined;
+  @Prop quickActions: HeaderQuickAction[] = [];
   onBack: () => void = () => {};
   onRefresh: () => void = () => {};
   @State private infoOpen: boolean = false;
@@ -42,10 +58,11 @@ export struct DetailHeader {
   }
 
   @Builder
-  titleContent() {
+  titleTextBlock(alignStart: boolean) {
     Column({ space: 2 }) {
       Text(this.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .textAlign(alignStart ? TextAlign.Start : TextAlign.Center)
       Row({ space: 5 }) {
         Blank().width(6).height(6).borderRadius(3).backgroundColor(this.statusColor())
         Text(this.hostName ? this.hostName + ' · ' + (this.status || connectionLabel(this.state, this.transport)) :
@@ -57,7 +74,41 @@ export struct DetailHeader {
             .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
         }
       }.constraintSize({ maxWidth: '100%' })
-    }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 6, right: 6 })
+    }.layoutWeight(1).constraintSize({ minWidth: 0 })
+      .alignItems(alignStart ? HorizontalAlign.Start : HorizontalAlign.Center)
+  }
+
+  @Builder
+  titleContent() {
+    if (this.avatarBot && this.avatarHostId) {
+      Row({ space: 8 }) {
+        BotAvatar({ bot: this.avatarBot, hostId: this.avatarHostId, avatarSize: 28, service: this.avatarService })
+        this.titleTextBlock(true)
+      }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 2, right: 6 })
+    } else {
+      Row() {
+        this.titleTextBlock(false)
+      }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 6, right: 6 })
+    }
+  }
+
+  @Builder
+  quickActionButton(item: HeaderQuickAction) {
+    Button({ type: ButtonType.Normal }) {
+      if (item.badgeText !== undefined && item.badgeText !== '') {
+        Stack({ alignContent: Alignment.Center }) {
+          Text(item.badgeText).fontSize(11).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).maxLines(1)
+        }.width(22).height(22).borderRadius(6)
+          .border({ width: 1.2, color: $r('app.color.orca_muted') })
+      } else if (item.glyph) {
+        UiIcon({ glyph: item.glyph, iconSize: 19, tint: $r('app.color.orca_ink') })
+      }
+    }.width(38).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
+      .enabled(item.enabled !== false).opacity(item.enabled === false ? 0.45 : 1)
+      .accessibilityText(item.label).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .stateStyles({ pressed: { .scale({ x: 0.96, y: 0.96 }) } })
+      .onClick(() => item.action())
   }
 
   @Builder
@@ -93,7 +144,14 @@ export struct DetailHeader {
       }
       this.titleContent()
       if (this.readOnly) {
-        Text($r('app.string.detail_read_only')).fontSize(12).fontColor($r('app.color.orca_muted')).margin({ right: 16 })
+        Text($r('app.string.detail_read_only')).fontSize(12).fontColor($r('app.color.orca_muted')).margin({ right: 8 })
+      }
+      if (this.quickActions.length) {
+        Row({ space: 2 }) {
+          ForEach(this.quickActions.slice(0, 2), (item: HeaderQuickAction, index: number) => {
+            this.quickActionButton(item)
+          }, (item: HeaderQuickAction, index: number) => index.toString() + ':' + item.label + ':' + (item.badgeText ?? ''))
+        }.flexShrink(0)
       }
       if (this.actions.length) {
         Button({ type: ButtonType.Normal }) {
@@ -104,7 +162,7 @@ export struct DetailHeader {
       } else if (this.infoTitle) {
         ActionIcon({ glyph: $r('sys.symbol.ellipsis_circle'), label: localized($r('app.string.detail_workspace_info')),
           action: () => this.infoOpen = !this.infoOpen })
-      } else if (!this.readOnly) {
+      } else if (!this.readOnly && !this.quickActions.length) {
         Blank().width(44)
       }
     }.width('100%').height(52).padding({ left: 4, right: 4 }).backgroundColor($r('app.color.orca_panel'))

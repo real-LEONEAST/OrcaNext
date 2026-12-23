@@ -2,7 +2,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { util } from '@kit.ArkTS';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { Automation, AutomationChanges, AutomationCreate, AutomationProject, AutomationRpc, AutomationRun,
-  nextAutomationSchedule } from '../rpc/AutomationRpc';
+  filterAutomationsByBot, nextAutomationSchedule, preferredBotIndex } from '../rpc/AutomationRpc';
 import { DesktopBot, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostSwitcher, Notice, PageTitle, actionFocus } from './Chrome';
@@ -43,8 +43,11 @@ export struct AutomationsPage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop root: boolean = false;
+  @Prop initialBotId: string = '';
+  @Prop initialBotName: string = '';
   onSwitchHost: (host: HostProfile) => void = () => {};
   onBack: () => void = () => {};
+  @State private activeBotFilterId: string = '';
   @State private online: boolean = false;
   @State private loading: boolean = false;
   @State private busy: boolean = false;
@@ -86,6 +89,7 @@ export struct AutomationsPage {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.activeBotFilterId = this.initialBotId;
     this.stopWatching = this.service!.observeHosts(() => this.syncHost());
   }
 
@@ -107,6 +111,7 @@ export struct AutomationsPage {
     this.formOpen = false;
     this.pendingCreate = undefined;
     this.editing = undefined;
+    this.activeBotFilterId = '';
     this.problem = '';
     this.syncHost();
   }
@@ -165,10 +170,23 @@ export struct AutomationsPage {
     }
   }
 
+  private filteredAutomations(): Automation[] {
+    return filterAutomationsByBot(this.automations, this.activeBotFilterId);
+  }
+
   private visibleAutomations(): Automation[] {
+    const scoped = this.filteredAutomations();
     const query = this.searchQuery.trim().toLowerCase();
-    return query ? this.automations.filter(row =>
-      row.name.toLowerCase().includes(query) || row.prompt.toLowerCase().includes(query)) : this.automations;
+    return query ? scoped.filter(row =>
+      row.name.toLowerCase().includes(query) || row.prompt.toLowerCase().includes(query)) : scoped;
+  }
+
+  private filterBotLabel(): string {
+    if (this.initialBotName && this.activeBotFilterId === this.initialBotId) {
+      return this.initialBotName;
+    }
+    const found = this.bots.find(bot => bot.id === this.activeBotFilterId);
+    return found ? found.name : this.activeBotFilterId;
   }
 
   private projectText(row: Automation): string {
@@ -205,7 +223,7 @@ export struct AutomationsPage {
     }
     this.runsLoading = true;
     const all: AutomationRun[] = [];
-    for (const row of this.automations) {
+    for (const row of this.filteredAutomations()) {
       try {
         const page = await this.rpc().runs(row.id);
         all.push(...page.runs);
@@ -260,9 +278,10 @@ export struct AutomationsPage {
     this.formChangeTime = !row;
     this.formClock = '09:00';
     this.formDay = -1;
-    this.formBot = false;
+    const prefillBotId = !row ? this.activeBotFilterId : '';
+    this.formBot = !!prefillBotId;
     this.formRunMode = row?.workspaceMode === 'existing' ? (row.reuseSession ? 'reuse' : 'existing') : 'new_per_run';
-    this.botIndex = 0;
+    this.botIndex = prefillBotId ? preferredBotIndex(this.bots, prefillBotId) : 0;
     this.workspaceIndex = 0;
     this.agentIndex = 0;
     this.projectIndex = Math.max(0, this.projects.findIndex(item => item.id === row?.projectId));
@@ -278,6 +297,9 @@ export struct AutomationsPage {
       if (this.visible && this.formOpen && !this.editing && epoch === this.epoch) {
         this.workspaces = (results[0]?.worktrees ?? []).filter(tree => !tree.isArchived);
         this.bots = results[1]?.bots ?? [];
+        if (prefillBotId) {
+          this.botIndex = preferredBotIndex(this.bots, prefillBotId);
+        }
         if (!results[0] && !results[1]) {
           this.formProblem = localized($r('app.string.auto_no_targets'));
         }
@@ -666,8 +688,26 @@ export struct AutomationsPage {
               }, (run: AutomationRun) => run.id)
             }
           } else {
-            if (this.automations.length) {
-              Text(localizedArgs($r('app.string.auto_scheduled'), this.automations.length)).fontSize(13)
+            if (this.activeBotFilterId) {
+              Row({ space: 8 }) {
+                Text(localizedArgs($r('app.string.auto_filtered_by_bot'), this.filterBotLabel()))
+                  .fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Button(localized($r('app.string.auto_show_all')), { type: ButtonType.Normal }).height(30)
+                  .fontSize(12).padding({ left: 10, right: 10 }).borderRadius(15)
+                  .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent'))
+                  .focusBox(actionFocus())
+                  .onClick(() => {
+                    this.activeBotFilterId = '';
+                    if (this.autoTab === 'runs') {
+                      this.loadAllRuns();
+                    }
+                  })
+              }.width('100%').padding({ left: 12, right: 8, top: 6, bottom: 6 })
+                .borderRadius(12).backgroundColor($r('app.color.orca_panel'))
+            }
+            if (this.filteredAutomations().length) {
+              Text(localizedArgs($r('app.string.auto_scheduled'), this.filteredAutomations().length)).fontSize(13)
                 .fontColor($r('app.color.orca_muted')).width('100%').padding({ left: 4 })
             }
             ForEach(this.visibleAutomations(), (row: Automation) => {
@@ -685,8 +725,19 @@ export struct AutomationsPage {
               }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
               .backgroundColor($r('app.color.orca_panel')).borderRadius(16).onClick(() => this.open(row))
             }, (row: Automation) => row.id + ':' + row.name + ':' + row.enabled)
-            if (!this.automations.length) {
-              Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })
+            if (!this.filteredAutomations().length) {
+              if (this.activeBotFilterId && !this.loading) {
+                Notice({ title: localized($r('app.string.auto_empty_for_bot')),
+                  action: localized($r('app.string.auto_show_all')),
+                  onAction: () => {
+                    this.activeBotFilterId = '';
+                    if (this.autoTab === 'runs') {
+                      this.loadAllRuns();
+                    }
+                  } })
+              } else {
+                Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })
+              }
             }
           }
         }.width('100%').padding(12).alignItems(HorizontalAlign.Start)

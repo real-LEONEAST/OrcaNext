@@ -32,7 +32,7 @@ export struct BotConversationsPage {
   onOpen: (chat: BotConversation, bot: DesktopBot, verifyHome: boolean) => void = () => {};
   onItems: (bot: DesktopBot) => void = () => {};
   onGroups: () => void = () => {};
-  onAutomations: () => void = () => {};
+  onAutomations: (bot?: DesktopBot) => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private bots: DesktopBot[] = [];
@@ -561,7 +561,10 @@ export struct BotConversationsPage {
           .layoutWeight(1).padding({ left: this.showBack ? 0 : 16 })
         if (this.hostId) {
           IconButton({ glyph: $r('app.media.ui_users_round'), label: localized($r('app.string.bot_groups')), action: this.onGroups })
-          IconButton({ glyph: $r('app.media.ui_zap'), label: localized($r('app.string.bot_automations')), action: this.onAutomations })
+          IconButton({ glyph: $r('app.media.ui_zap'), label: localized($r('app.string.bot_automations')), action: () => {
+            const selectedBot = this.bots.find(entry => entry.id === this.botId);
+            this.onAutomations(selectedBot);
+          } })
         }
         IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.bot_refresh')), action: () => this.refresh() })
       }.height(52).width('100%').padding({ right: 6 })

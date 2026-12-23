@@ -74,6 +74,8 @@ export function sameTranscriptMessage(left: TranscriptMessage, right: Transcript
     left.copyText === right.copyText && left.mail?.icon === right.mail?.icon &&
     left.mail?.sender === right.mail?.sender && left.mail?.subject === right.mail?.subject &&
     left.mail?.detail === right.mail?.detail && left.mail?.time === right.mail?.time &&
+    left.mail?.item?.number === right.mail?.item?.number && left.mail?.item?.title === right.mail?.item?.title &&
+    left.mail?.item?.status === right.mail?.item?.status && left.mail?.item?.action === right.mail?.item?.action &&
     activities.length === updated.length && activities.every((row, index) =>
       row.key === updated[index].key && sameSections(row.sections, updated[index].sections));
 }

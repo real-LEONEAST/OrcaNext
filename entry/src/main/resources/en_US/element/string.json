@@ -1224,6 +1224,16 @@
     { "name": "agent22_restart_reading", "value": "Reading resumable chats…" },
     { "name": "agent22_restart_running", "value": "Waiting for the host to resume the chats…" },
     { "name": "agent22_restart_one", "value": "Resume this chat" },
-    { "name": "agent22_restart_confirm", "value": "Resume the %d listed chats in this workspace?" }
+    { "name": "agent22_restart_confirm", "value": "Resume the %d listed chats in this workspace?" },
+    { "name": "bot_tab_count", "value": "%d tabs" },
+    { "name": "bot_switch_chat", "value": "Switch chat" },
+    { "name": "bot_item_not_found", "value": "Item #%d was not found in the current list" },
+    { "name": "chat_copy_message", "value": "Copy message" },
+    { "name": "chat_more_actions", "value": "More actions" },
+    { "name": "chat_copy_full", "value": "Copy full text" },
+    { "name": "chat_quote_reply", "value": "Quote in input" },
+    { "name": "auto_filtered_by_bot", "value": "Filtered by Bot \"%s\"" },
+    { "name": "auto_show_all", "value": "Show all" },
+    { "name": "auto_empty_for_bot", "value": "No automations for this Bot yet" }
   ]
 }

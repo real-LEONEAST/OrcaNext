@@ -21,17 +21,26 @@ export interface BotItemNoteEntry {
   text?: string;
 }
 
+export interface BotItemSummary {
+  number?: number;
+  title: string;
+  status?: string;
+  action: string;
+}
+
 export interface BotItemUpdate {
   subject: string;
   detail: string;
   itemEventId?: string;
   answered?: boolean;
+  item?: BotItemSummary;
 }
 
 interface ItemChange {
   action: string;
   number?: number;
   title: string;
+  status?: string;
   words: string;
 }
 
@@ -82,8 +91,14 @@ function summarize(changes: ItemChange[], actor: string, itemEventId?: string): 
     return [change.title ? label + ' · ' + change.title : label, actor + separator + mailActionText(change.action),
       change.words].filter(value => value).join('\n');
   }).join('\n\n');
+  const item: BotItemSummary | undefined = lead.number !== undefined || lead.title ? {
+    number: lead.number,
+    title: lead.title,
+    status: lead.status,
+    action: actor + separator + mailActionText(lead.action)
+  } : undefined;
   return { subject: [actor + separator + mailActionText(lead.action), excerpt].filter(value => value).join(' · ').slice(0, 180), detail,
-    itemEventId, answered: isAnswer && !!excerpt };
+    itemEventId, answered: isAnswer && !!excerpt, item };
 }
 
 function noteActor(by?: string | BotItemNoteAuthor, ownerName?: string | null): string {
@@ -111,10 +126,11 @@ export function botItemNoteUpdate(entries: BotItemNoteEntry[] | undefined, by?: 
     const title = singleLine(cleanText(entry.title));
     const number = Number.isSafeInteger(entry.number) ? entry.number : undefined;
     if (entry.event === 'status' && cleanText(entry.to)) {
-      const state = botItemStatusLabel(entry.to ?? '');
+      const rawStatus = cleanText(entry.to);
+      const state = botItemStatusLabel(rawStatus);
       const from = cleanText(entry.from);
       const transition = from && from !== entry.to ? botItemStatusLabel(from) + ' → ' + state : state;
-      changes.push({ action: '变更了状态', title, number,
+      changes.push({ action: '变更了状态', title, number, status: rawStatus,
         words: [transition, cleanText(entry.note)].filter(value => value).join('\n') });
     } else {
       let action = '更新了任务项';
@@ -166,7 +182,7 @@ function mailChange(words: string, title: string, number?: number): ItemChange {
     /\bmarked it Done\b/i.test(words) ? 'done' : /\bcanceled it\b/i.test(words) ? 'canceled' : '';
   if (status) {
     const note = /:\s*"(.+)"\s*$/.exec(words)?.[1] ?? '';
-    return { action: '变更了状态', number, title,
+    return { action: '变更了状态', number, title, status,
       words: [botItemStatusLabel(status), note].filter(value => value).join('\n') };
   }
   if (/\breassigned it\b/i.test(words)) {

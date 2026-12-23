@@ -4,13 +4,14 @@ import { fromBase64 } from '../protocol/Bytes';
 import type { DesktopBot } from '../rpc/RuntimeRpc';
 import { botAvatarAppearance, BotAvatarAppearance } from './models/BotAvatar';
 
-const SIZE = 38;
+const DEFAULT_AVATAR_SIZE = 38;
 const AVATAR_ASSETS = 'bot-avatars/';
 
 @Component
 export struct BotAvatar {
   @Require @Prop @Watch('syncAvatar') bot: DesktopBot;
   @Require @Prop @Watch('syncAvatar') hostId: string;
+  @Prop avatarSize: number = DEFAULT_AVATAR_SIZE;
   service?: OrcaClientService;
   @State private appearance: BotAvatarAppearance = botAvatarAppearance({ id: '', name: '' }, '');
   @State private picture?: image.PixelMap = undefined;
@@ -67,7 +68,7 @@ export struct BotAvatar {
         return;
       }
       source = image.createImageSource(bytes.buffer as ArrayBuffer);
-      const target = Math.min(size, SIZE * 3);
+      const target = Math.min(size, Math.round(this.avatarSize) * 3);
       const picture = await source.createPixelMap({ desiredSize: { width: target, height: target } });
       if (generation === this.generation) {
         this.picture = picture;
@@ -87,24 +88,24 @@ export struct BotAvatar {
   build() {
     Stack({ alignContent: Alignment.Center }) {
       if (this.picture) {
-        Image(this.picture).width(SIZE).height(SIZE).objectFit(ImageFit.Cover)
+        Image(this.picture).width(this.avatarSize).height(this.avatarSize).objectFit(ImageFit.Cover)
       } else if (this.appearance.mascot) {
         if (this.appearance.dark) {
-          Image($rawfile(AVATAR_ASSETS + this.appearance.mascot + '-rim.webp')).width(SIZE).height(SIZE)
+          Image($rawfile(AVATAR_ASSETS + this.appearance.mascot + '-rim.webp')).width(this.avatarSize).height(this.avatarSize)
         }
         if (this.appearance.outfit !== 'reviewer') {
-          Image($rawfile(AVATAR_ASSETS + this.appearance.mascot + '.webp')).width(SIZE).height(SIZE)
+          Image($rawfile(AVATAR_ASSETS + this.appearance.mascot + '.webp')).width(this.avatarSize).height(this.avatarSize)
         }
         if (this.appearance.outfit) {
           Image($rawfile(AVATAR_ASSETS + 'outfit-' + this.appearance.outfit + '.webp'))
-            .width(5 * SIZE).height(4 * SIZE).objectFit(ImageFit.Fill)
-            .position({ x: -this.appearance.outfitColumn * SIZE, y: -this.appearance.outfitRow * SIZE })
+            .width(5 * this.avatarSize).height(4 * this.avatarSize).objectFit(ImageFit.Fill)
+            .position({ x: -this.appearance.outfitColumn * this.avatarSize, y: -this.appearance.outfitRow * this.avatarSize })
         }
       } else {
-        Text(this.appearance.text).fontSize(20).fontWeight(FontWeight.Medium).maxLines(1)
+        Text(this.appearance.text).fontSize(Math.max(13, Math.round(this.avatarSize * 0.52))).fontWeight(FontWeight.Medium).maxLines(1)
           .fontColor(this.appearance.dark ? '#f8fafc' : '#263448')
       }
-    }.width(SIZE).height(SIZE).borderRadius(9).clip(true).backgroundColor(this.appearance.color)
+    }.width(this.avatarSize).height(this.avatarSize).borderRadius(Math.max(7, Math.round(this.avatarSize * 0.24))).clip(true).backgroundColor(this.appearance.color)
       .accessibilityLevel('no')
   }
 }

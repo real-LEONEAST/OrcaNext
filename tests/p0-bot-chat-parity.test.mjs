@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { agentMail } from '../entry/src/main/ets/rpc/AgentMail.ets';
+import { filterAutomationsByBot, preferredBotIndex } from '../entry/src/main/ets/rpc/AutomationRpc.ets';
+import { botItemMailUpdate, botItemNoteUpdate } from '../entry/src/main/ets/rpc/BotItemMail.ets';
+import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
+import { formatQuoteDraft, streamingAssistantKey } from '../entry/src/main/ets/ui/models/ChatActions.ets';
+import { chatSections } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
+import { sameTranscriptMessage, transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
+
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+
+test('DetailHeader supports optional avatar and up to two quick actions with ellipsis truncation', () => {
+  const header = read('entry/src/main/ets/ui/DetailHeader.ets');
+  assert.match(header, /export interface HeaderQuickAction/);
+  assert.match(header, /@Prop avatarBot\?: DesktopBot = undefined;/);
+  assert.match(header, /@Prop quickActions: HeaderQuickAction\[\] = \[\];/);
+  assert.match(header, /this\.quickActions\.slice\(0, 2\)/);
+  assert.match(header, /BotAvatar\(\{ bot: this\.avatarBot, hostId: this\.avatarHostId, avatarSize: 28/);
+  assert.match(header, /\.maxLines\(1\)\.textOverflow\(\{ overflow: TextOverflow\.Ellipsis \}\)/);
+
+  const index = read('entry/src/main/ets/pages/Index.ets');
+  assert.match(index, /avatarBot: this\.route!\.bot, avatarHostId: this\.route!\.hostId/);
+  assert.match(index, /quickActions: this\.headerQuickActions\(\)/);
+  assert.match(index, /localizedArgs\(\$r\('app\.string\.bot_tab_count'\), count\)/);
+  assert.match(index, /this\.paths\.replacePath\(\{ name: routeName, param: new BotRoute/);
+  assert.match(index, /private openBotItems\(/);
+  assert.match(index, /private openBotItemChat\(/);
+});
+
+test('quote formatter and streaming assistant detection support the minimal assistant action bar', () => {
+  assert.equal(formatQuoteDraft('', '   '), '');
+  assert.equal(formatQuoteDraft('已有草稿', ''), '已有草稿');
+  assert.equal(formatQuoteDraft('', '第一行\n第二行'), '> 第一行\n> 第二行\n\n');
+  assert.equal(formatQuoteDraft('补充：', '结论如下'), '补充：\n\n> 结论如下\n\n');
+  const huge = 'a'.repeat(5000);
+  const clipped = formatQuoteDraft('', huge);
+  assert.ok(clipped.startsWith('> '));
+  assert.ok(clipped.length < 4020);
+  assert.ok(clipped.endsWith('…\n\n'));
+
+  const rows = [
+    { key: 'u1', role: 'user' },
+    { key: 'a1', role: 'assistant' },
+    { key: 't1', role: '' },
+    { key: 'a2', role: 'assistant' }
+  ];
+  assert.equal(streamingAssistantKey(rows, false), '');
+  assert.equal(streamingAssistantKey(rows, true), 'a2');
+  assert.equal(streamingAssistantKey([...rows, { key: 'u2', role: 'user' }], true), '');
+
+  const chat = read('entry/src/main/ets/ui/ChatMessage.ets');
+  assert.match(chat, /if \(this\.row\.value\.role === 'assistant'\) \{\s*return '';\s*\}/);
+  assert.match(chat, /chat_copy_message/);
+  assert.match(chat, /chat_more_actions/);
+  assert.match(chat, /chat_copy_full/);
+  assert.match(chat, /chat_quote_reply/);
+  assert.match(chat, /this\.row\.value\.role === 'assistant' && !this\.streaming && !!\(this\.row\.value\.copyText\?\.trim\(\)\)/);
+});
+
+test('Bot item updates expose capsule metadata, survive tail cache, and wire clickable navigation', async () => {
+  const note = botItemNoteUpdate(
+    [{ event: 'status', number: 42, title: '对齐顶栏', from: 'planned', to: 'working' }],
+    'bot',
+    'm100',
+    'OrcaNext开发总监'
+  );
+  assert.deepEqual(note.item, {
+    number: 42,
+    title: '对齐顶栏',
+    status: 'working',
+    action: 'OrcaNext开发总监 变更了状态'
+  });
+
+  const mail = botItemMailUpdate(
+    'Your owner updated (item 7 "检查兼容")',
+    '- item 7 "检查兼容": moved it to Done (event e12)',
+    [{ number: 7, eventId: 'e12' }],
+    'msg_item_e12'
+  );
+  assert.deepEqual(mail.item, {
+    number: 7,
+    title: '检查兼容',
+    status: 'done',
+    action: '你变更了状态'
+  });
+
+  const rawItem = {
+    itemId: 'note-42',
+    sequence: 1,
+    revision: 1,
+    observedAt: 1796465560891,
+    body: {
+      kind: 'bot-item-note',
+      by: 'bot',
+      noteId: 'm100',
+      owner: { name: '开发总监' },
+      entries: [{ event: 'status', number: 42, title: '对齐顶栏', from: 'planned', to: 'working' }]
+    }
+  };
+  const parsed = agentMail(rawItem);
+  assert.equal(parsed.item.number, 42);
+  assert.equal(parsed.item.status, 'working');
+
+  let saved = '';
+  const cache = new ChatTailCache('', async value => { saved = value; });
+  cache.write('host', 'bot-home', 'epoch', [rawItem]);
+  await cache.flush();
+  const cached = new ChatTailCache(saved).read('host', 'bot-home');
+  const rows = transcriptRows(cached.items.map(item => ({ item, sections: chatSections(item.body) })), true);
+  assert.equal(rows[0].mail.item.number, 42);
+  assert.equal(rows[0].mail.item.title, '对齐顶栏');
+  assert.equal(rows[0].mail.item.status, 'working');
+
+  const changed = {
+    ...rows[0],
+    mail: { ...rows[0].mail, item: { ...rows[0].mail.item, status: 'done' } }
+  };
+  assert.equal(sameTranscriptMessage(rows[0], changed), false);
+
+  const itemsPage = read('entry/src/main/ets/ui/BotItemsPage.ets');
+  assert.match(itemsPage, /@Prop initialItemNumber: number = 0;/);
+  assert.match(itemsPage, /this\.items\.find\(item => item\.number === this\.initialItemNumber\)/);
+  assert.match(itemsPage, /bot_item_not_found/);
+
+  const chat = read('entry/src/main/ets/ui/ChatMessage.ets');
+  assert.match(chat, /itemCapsuleRow\(/);
+  assert.match(chat, /this\.onOpenItem\(summary\.number, this\.row\.value\.mail\?\.itemEventId\)/);
+});
+
+test('automations filter by bot id, prefill selected bot on create, and keep global tab unchanged', () => {
+  const rows = [
+    { id: 'a1', bot: { botId: 'bot-a', runsIn: 'new', resultsTo: 'none' } },
+    { id: 'a2', bot: { botId: 'bot-b', runsIn: 'new', resultsTo: 'none' } },
+    { id: 'a3', bot: null }
+  ];
+  assert.deepEqual(filterAutomationsByBot(rows, '').map(row => row.id), ['a1', 'a2', 'a3']);
+  assert.deepEqual(filterAutomationsByBot(rows, '  ').map(row => row.id), ['a1', 'a2', 'a3']);
+  assert.deepEqual(filterAutomationsByBot(rows, 'bot-a').map(row => row.id), ['a1']);
+  assert.deepEqual(filterAutomationsByBot(rows, 'bot-missing'), []);
+
+  const bots = [{ id: 'bot-a' }, { id: 'bot-b' }, { id: 'bot-c' }];
+  assert.equal(preferredBotIndex(bots, 'bot-b'), 1);
+  assert.equal(preferredBotIndex(bots, 'bot-missing'), 0);
+  assert.equal(preferredBotIndex(bots, ''), 0);
+
+  const page = read('entry/src/main/ets/ui/AutomationsPage.ets');
+  assert.match(page, /@Prop initialBotId: string = '';/);
+  assert.match(page, /filterAutomationsByBot\(this\.automations, this\.activeBotFilterId\)/);
+  assert.match(page, /this\.formBot = !!prefillBotId;/);
+  assert.match(page, /preferredBotIndex\(this\.bots, prefillBotId\)/);
+  assert.match(page, /auto_show_all/);
+  assert.match(page, /auto_filtered_by_bot/);
+
+  const index = read('entry/src/main/ets/pages/Index.ets');
+  assert.match(index, /class HostToolsRoute \{[\s\S]*?readonly initialBotId: string;/);
+  assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: this\.hostId, root: true,\s*onSwitchHost:/);
+  assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: \(param as HostToolsRoute\)\.hostId,\s*initialBotId: \(param as HostToolsRoute\)\.initialBotId/);
+
+  const botPage = read('entry/src/main/ets/ui/BotConversationsPage.ets');
+  assert.match(botPage, /onAutomations: \(bot\?: DesktopBot\) => void = \(\) => \{\};/);
+  assert.match(botPage, /this\.onAutomations\(selectedBot\);/);
+});

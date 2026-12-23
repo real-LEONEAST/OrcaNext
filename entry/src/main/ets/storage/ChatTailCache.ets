@@ -1,5 +1,6 @@
 import { utf8 } from '../protocol/Bytes';
 import { AgentMail, agentMail, chatMessageText, mailHarness } from '../rpc/AgentMail';
+import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 
 export const CHAT_TAIL_LIMIT = 50;
@@ -69,6 +70,15 @@ function previewItem(item: ChatItem): ChatItem | undefined {
       time: Number.isFinite(mail.time) ? mail.time : undefined, icon: mailHarness(mail.icon),
       itemEventId: /^e\d+$/.test(mail.itemEventId ?? '') ? mail.itemEventId : undefined, answered: mail.answered === true
     };
+    if (mail.item && (Number.isSafeInteger(mail.item.number) || mail.item.title)) {
+      const sanitizedItem: BotItemSummary = {
+        number: Number.isSafeInteger(mail.item.number) ? mail.item.number : undefined,
+        title: previewText(mail.item.title ?? '').slice(0, 200),
+        status: typeof mail.item.status === 'string' && mail.item.status ? previewText(mail.item.status).slice(0, 40) : undefined,
+        action: previewText(mail.item.action ?? '').slice(0, 80)
+      };
+      previewMail.item = sanitizedItem;
+    }
   }
   if (!previewMail && (item.body.kind !== 'message' || !['user', 'assistant', 'system'].includes(item.body.role ?? ''))) {
     return undefined;

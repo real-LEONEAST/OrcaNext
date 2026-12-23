@@ -66,3 +66,37 @@ export function interruptedTurnToContinue(items: ChatItem[], latest: LatestTurn 
   }
   return foundStop ? latest.itemId : '';
 }
+
+const QUOTE_LIMIT = 4000;
+
+export function formatQuoteDraft(existing: string, text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return existing;
+  }
+  const clipped = trimmed.length > QUOTE_LIMIT ? trimmed.slice(0, QUOTE_LIMIT).trimEnd() + '…' : trimmed;
+  const quoted = clipped.replace(/\r\n?/g, '\n').split('\n').map(line => '> ' + line).join('\n');
+  const current = existing.trimEnd();
+  return current ? current + '\n\n' + quoted + '\n\n' : quoted + '\n\n';
+}
+
+export interface StreamableRow {
+  key: string;
+  role: string;
+}
+
+export function streamingAssistantKey(rows: StreamableRow[], working: boolean): string {
+  if (!working || !rows.length) {
+    return '';
+  }
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index];
+    if (row.role === 'user') {
+      return '';
+    }
+    if (row.role === 'assistant') {
+      return row.key;
+    }
+  }
+  return '';
+}

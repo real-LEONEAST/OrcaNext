@@ -87,6 +87,27 @@ interface AutomationDeleteReply { id: string; removed: boolean }
 const SELF_OWNER: AutomationOwner = { selector: { kind: 'self' } };
 const DAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 
+export interface BotIdLike {
+  id: string;
+}
+
+export function filterAutomationsByBot(rows: Automation[], botId: string): Automation[] {
+  const target = botId.trim();
+  if (!target) {
+    return rows;
+  }
+  return rows.filter(row => row.bot?.botId === target);
+}
+
+export function preferredBotIndex(bots: BotIdLike[], botId: string): number {
+  const target = botId.trim();
+  if (!target) {
+    return 0;
+  }
+  const index = bots.findIndex(bot => bot.id === target);
+  return index >= 0 ? index : 0;
+}
+
 export function nextAutomationSchedule(clock: string, weekday: number, timezone: string,
   now: Date = new Date()): AutomationSchedule | undefined {
   const parsed = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(clock.trim());

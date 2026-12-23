@@ -1,4 +1,4 @@
-import { DiffText, MarkdownText } from './ChatMarkdown';
+import { DiffText, MarkdownText, copyChatText } from './ChatMarkdown';
 import { UiIcon } from './IconControls';
 import { DisclosureState } from './models/DetailState';
 import { DataRow } from './models/KeyedDataSource';
@@ -7,8 +7,11 @@ import { ActivityEntry, TranscriptMessage, activityHeader } from './models/ChatT
 import { DisclosureArrow, actionFocus } from './Chrome';
 import { localized } from './models/Localized';
 import { DISCLOSURE_GAP } from './models/UiPolish';
+import { CHIP_RADIUS } from './theme/Theme';
 import { workspacePath } from '../rpc/WorkspaceRpc';
 import { ChatMediaRef } from '../rpc/ChatMedia';
+import { BotItemSummary } from '../rpc/BotItemMail';
+import { botItemStatusLabel } from '../rpc/BotRpc';
 
 @Component
 struct ChatDisclosure {
@@ -20,6 +23,8 @@ struct ChatDisclosure {
   onDiff: (path: string) => void = () => {};
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
+  @Prop canOpenItem: boolean = false;
+  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
   @State private expanded: boolean = false;
 
   aboutToAppear(): void {
@@ -107,6 +112,8 @@ struct ChatActivity {
   onDiff: (path: string) => void = () => {};
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
+  @Prop canOpenItem: boolean = false;
+  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
   @State private expanded: boolean = false;
 
   private disclosureKey(): string {
@@ -170,6 +177,8 @@ struct ChatMailRow {
   onDiff: (path: string) => void = () => {};
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
+  @Prop canOpenItem: boolean = false;
+  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
   @State private expanded: boolean = false;
 
   private disclosureKey(): string {
@@ -206,31 +215,101 @@ struct ChatMailRow {
     }
   }
 
+  private itemSummary(): BotItemSummary | undefined {
+    const mail = this.row.value.mail;
+    if (!mail || mail.icon !== 'items' || !mail.item) {
+      return undefined;
+    }
+    return mail.item.number !== undefined || mail.item.title ? mail.item : undefined;
+  }
+
+  private itemDotColor(status?: string): Resource {
+    switch (status) {
+      case 'working': return $r('app.color.orca_accent');
+      case 'needs_you':
+      case 'waiting': return $r('app.color.orca_warning');
+      case 'done': return $r('app.color.orca_online');
+      case 'canceled': return $r('app.color.orca_muted');
+      default: return $r('app.color.orca_weak');
+    }
+  }
+
+  private itemCapsuleLabel(summary: BotItemSummary): string {
+    const head = summary.number !== undefined ? '#' + summary.number.toString() : '';
+    const title = summary.title.trim();
+    const label = head && title ? head + ' ' + title : (head || title);
+    return summary.status ? label + ' · ' + botItemStatusLabel(summary.status) : label;
+  }
+
+  @Builder
+  itemCapsuleRow(summary: BotItemSummary) {
+    Row({ space: 6 }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 6 }) {
+          Blank().width(6).height(6).borderRadius(3).backgroundColor(this.itemDotColor(summary.status)).flexShrink(0)
+          Text(this.itemCapsuleLabel(summary)).fontSize(12).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (summary.action) {
+            Text(summary.action).fontSize(11).fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+          }
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([$r('app.color.orca_muted')])
+            .flexShrink(0).accessibilityLevel('no')
+        }.width('100%').alignItems(VerticalAlign.Center)
+      }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: 34 })
+        .padding({ left: 10, right: 8, top: 6, bottom: 6 })
+        .borderRadius(CHIP_RADIUS)
+        .backgroundColor($r('app.color.orca_raised'))
+        .border({ width: 0.5, color: $r('app.color.orca_outline') })
+        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        .accessibilityText([summary.action, this.itemCapsuleLabel(summary), localized($r('app.string.bot_items'))]
+          .filter(part => part).join('，'))
+        .onClick(() => this.onOpenItem(summary.number, this.row.value.mail?.itemEventId))
+      if (this.row.value.mail?.detail || (this.row.value.activities?.length ?? 0) > 0) {
+        Button({ type: ButtonType.Normal }) {
+          DisclosureArrow({ expanded: this.expanded })
+        }.width(32).height(34).padding(0).borderRadius(8).backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(this.expanded ? localized($r('app.string.chat_collapse_collab')) :
+            localized($r('app.string.chat_expand_collab')))
+          .onClick(() => {
+            this.expanded = !this.expanded;
+            this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
+          })
+      }
+    }.width('100%').padding({ left: 6, right: 4, top: 2, bottom: 2 }).alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Column() {
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 8 }) {
-          this.sourceMark()
-          Column({ space: 2 }) {
-            Text(this.row.value.mail?.sender ?? '').fontSize(13).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.row.value.mail?.subject ?? '').fontSize(13).fontColor($r('app.color.orca_muted'))
-              .maxLines(this.row.value.mail?.icon === 'items' ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }.layoutWeight(1).constraintSize({ minWidth: 0 }).alignItems(HorizontalAlign.Start)
-          if (this.timeLabel()) {
-            Text(this.timeLabel()).fontSize(11).fontColor($r('app.color.orca_muted')).maxLines(1)
-          }
-          DisclosureArrow({ expanded: this.expanded })
-        }.width('100%')
-      }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .accessibilityText([this.row.value.mail?.sender, this.row.value.mail?.subject, this.timeLabel(),
-          this.expanded ? localized($r('app.string.chat_collapse_collab')) :
-      localized($r('app.string.chat_expand_collab'))].filter(part => part).join('，'))
-        .onClick(() => {
-          this.expanded = !this.expanded;
-          this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
-        })
+      if (this.canOpenItem && this.itemSummary()) {
+        this.itemCapsuleRow(this.itemSummary()!)
+      } else {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 8 }) {
+            this.sourceMark()
+            Column({ space: 2 }) {
+              Text(this.row.value.mail?.sender ?? '').fontSize(13).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.row.value.mail?.subject ?? '').fontSize(13).fontColor($r('app.color.orca_muted'))
+                .maxLines(this.row.value.mail?.icon === 'items' ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.layoutWeight(1).constraintSize({ minWidth: 0 }).alignItems(HorizontalAlign.Start)
+            if (this.timeLabel()) {
+              Text(this.timeLabel()).fontSize(11).fontColor($r('app.color.orca_muted')).maxLines(1)
+            }
+            DisclosureArrow({ expanded: this.expanded })
+          }.width('100%')
+        }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .accessibilityText([this.row.value.mail?.sender, this.row.value.mail?.subject, this.timeLabel(),
+            this.expanded ? localized($r('app.string.chat_collapse_collab')) :
+        localized($r('app.string.chat_expand_collab'))].filter(part => part).join('，'))
+          .onClick(() => {
+            this.expanded = !this.expanded;
+            this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
+          })
+      }
       if (this.expanded) {
         Scroll() {
           Column({ space: 4 }) {
@@ -262,10 +341,51 @@ export struct ChatMessage {
   onDiff: (path: string) => void = () => {};
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
+  @Prop streaming: boolean = false;
+  @Prop canQuote: boolean = false;
+  onQuote: (text: string) => void = () => {};
+  @Prop canOpenItem: boolean = false;
+  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
+
+  private showAssistantActions(): boolean {
+    return this.row.value.role === 'assistant' && !this.streaming && !!(this.row.value.copyText?.trim());
+  }
 
   private copyAt(index: number): string {
+    if (this.row.value.role === 'assistant') {
+      return '';
+    }
     return index === this.row.value.sections.findIndex(section => section.kind === 'markdown') ?
       this.row.value.copyText ?? '' : '';
+  }
+
+  private assistantMoreMenu(): MenuElement[] {
+    const text = this.row.value.copyText ?? '';
+    const items: MenuElement[] = [
+      { value: localized($r('app.string.chat_copy_full')), action: () => copyChatText(this.getUIContext(), text) }
+    ];
+    if (this.canQuote) {
+      items.push({ value: localized($r('app.string.chat_quote_reply')), action: () => this.onQuote(text) });
+    }
+    return items;
+  }
+
+  @Builder
+  assistantActionsBar() {
+    Row({ space: 2 }) {
+      Button({ type: ButtonType.Normal }) {
+        SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(15).fontColor([$r('app.color.orca_muted')])
+      }.width(34).height(30).padding(0).borderRadius(7).backgroundColor(Color.Transparent).opacity(0.8)
+        .accessibilityText(localized($r('app.string.chat_copy_message')))
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .onClick(() => copyChatText(this.getUIContext(), this.row.value.copyText ?? ''))
+      Button({ type: ButtonType.Normal }) {
+        UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 16, tint: $r('app.color.orca_muted') })
+      }.width(34).height(30).padding(0).borderRadius(7).backgroundColor(Color.Transparent).opacity(0.8)
+        .accessibilityText(localized($r('app.string.chat_more_actions')))
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .bindMenu(this.assistantMoreMenu())
+    }.padding({ top: 2 })
   }
 
   @Builder
@@ -286,6 +406,9 @@ export struct ChatMessage {
               disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
           }
         }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind]))
+        if (this.showAssistantActions()) {
+          this.assistantActionsBar()
+        }
         if (this.canRewind && this.row.value.role === 'user' && this.row.value.itemId) {
           Button(localized($r('app.string.agent22_rewind_action')), { type: ButtonType.Normal }).height(38).fontSize(12)
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
@@ -304,7 +427,8 @@ export struct ChatMessage {
   build() {
     if (this.row.value.mail) {
       ChatMailRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
-        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
+        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
+        canOpenItem: this.canOpenItem, onOpenItem: this.onOpenItem })
     } else if (this.row.value.activities) {
       ChatActivity({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })

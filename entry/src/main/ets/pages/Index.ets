@@ -3,9 +3,10 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
 import { AgentNotify } from '../app/AgentNotify';
 import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
-import { cachedBotHome, readOrOpenBotHome } from '../app/BotConversations';
+import { cachedBotHome, readBotConversations, readOrOpenBotHome } from '../app/BotConversations';
 import { HomeBotRow } from '../app/HomeBots';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
+import { BOTS_ITEMS, BOTS_MOBILE } from '../rpc/BotRpc';
 import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { AppLock } from '../security/AppLock';
@@ -23,14 +24,14 @@ import { ChatPane } from '../ui/ChatPane';
 import { ActionIcon, HostSwitcher, Notice, PageTitle, actionFocus } from '../ui/Chrome';
 import { UiIcon } from '../ui/IconControls';
 import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
-import { DetailHeader } from '../ui/DetailHeader';
+import { DetailHeader, HeaderQuickAction } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
 import { conversationTitle } from '../ui/models/BotSearch';
 import {
   activeSection, BotListPosition, ChatDraft, detailKey, DisclosureState, Drafts, PrimarySection, replaceTopDetail,
   SessionSelection
 } from '../ui/models/DetailState';
-import { localized } from '../ui/models/Localized';
+import { localized, localizedArgs } from '../ui/models/Localized';
 import { connectionLabel, friendlyError } from '../ui/models/Presentation';
 import { PairingSheet } from '../ui/PairingSheet';
 import { PrivacyConsentPage } from '../ui/PrivacyConsentPage';
@@ -96,19 +97,27 @@ function isBotChatRoute(name: string): boolean {
 
 class HostToolsRoute {
   readonly hostId: string;
+  readonly initialBotId: string;
+  readonly initialBotName: string;
 
-  constructor(hostId: string) {
+  constructor(hostId: string, initialBotId: string = '', initialBotName: string = '') {
     this.hostId = hostId;
+    this.initialBotId = initialBotId;
+    this.initialBotName = initialBotName;
   }
 }
 
 class BotItemsRoute {
   hostId: string;
   bot: DesktopBot;
+  itemNumber: number;
+  itemEventId: string;
 
-  constructor(hostId: string, bot: DesktopBot) {
+  constructor(hostId: string, bot: DesktopBot, itemNumber: number = 0, itemEventId: string = '') {
     this.hostId = hostId;
     this.bot = bot;
+    this.itemNumber = itemNumber;
+    this.itemEventId = itemEventId;
   }
 }
 
@@ -146,7 +155,7 @@ struct HomeBotCatalogPage {
         this.onDetail('home-bot-chat', new BotRoute(this.hostId, chat, bot, verify)),
       onItems: (bot: DesktopBot) => this.onDetail('bot-items', new BotItemsRoute(this.hostId, bot)),
       onGroups: () => this.onDetail('bot-groups', new HostToolsRoute(this.hostId)),
-      onAutomations: () => this.onDetail('automations', new HostToolsRoute(this.hostId))
+      onAutomations: (bot?: DesktopBot) => this.onDetail('automations', new HostToolsRoute(this.hostId, bot?.id ?? '', bot?.name ?? ''))
     })
   }
 }
@@ -158,6 +167,8 @@ struct BotDetail {
   onBack: () => void = () => {};
   onReplace: (id: string) => void = () => {};
   onResolved: () => void = () => {};
+  onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string) => void = () => {};
+  onSwitchChat: (chat: BotConversation) => void = () => {};
   @Require disclosures: DisclosureState = new DisclosureState();
   @Require drafts: Drafts = new Drafts();
   @Prop showBack: boolean = true;
@@ -168,13 +179,19 @@ struct BotDetail {
   @State private chat: BotConversation = { id: '', title: null, home: false };
   @State private homeReady: boolean = true;
   @State private homeProblem: string = '';
+  @State private botChats: BotConversation[] = [];
+  @State private supportsItems: boolean = true;
+  @State private chatsOpen: boolean = false;
+  @State private chatsLoading: boolean = false;
   private homeEpoch = -1;
+  private chatsEpoch = -1;
   private visible = false;
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
     this.visible = true;
     this.homeEpoch = -1;
+    this.chatsEpoch = -1;
     this.homeReady = !this.route!.verifyHome;
     this.setChat(this.route!.chat);
     this.stopObserving = this.service!.observeHosts(() => {
@@ -183,6 +200,7 @@ struct BotDetail {
       this.state = snapshot?.state ?? ConnectionState.Idle;
       this.transport = snapshot?.connectionTransport;
       this.verifyHome();
+      this.loadBotChats();
     });
   }
 
@@ -226,14 +244,124 @@ struct BotDetail {
     }
   }
 
+  private async loadBotChats(force: boolean = false): Promise<void> {
+    if (!this.visible || this.state !== ConnectionState.Connected || (!force && this.chatsEpoch === this.epoch)) {
+      return;
+    }
+    const route = this.route!;
+    const epoch = this.epoch;
+    this.chatsEpoch = epoch;
+    this.chatsLoading = true;
+    const current = (): boolean => this.visible && this.route === route &&
+      this.state === ConnectionState.Connected && this.epoch === epoch;
+    try {
+      const rpc = this.service!.rpcFor(route.hostId);
+      const status = await rpc.status().catch(() => undefined);
+      if (!current()) {
+        return;
+      }
+      const caps = status?.capabilities;
+      if (Array.isArray(caps)) {
+        this.supportsItems = caps.includes(BOTS_ITEMS);
+      }
+      const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
+      const chats = await readBotConversations(rpc, route.bot, mobile);
+      if (current()) {
+        this.botChats = chats;
+      }
+    } catch {
+      // Keep the header usable even if the host fails to list sibling chats.
+    } finally {
+      if (current()) {
+        this.chatsLoading = false;
+      }
+    }
+  }
+
+  private headerQuickActions(): HeaderQuickAction[] {
+    const actions: HeaderQuickAction[] = [];
+    if (this.supportsItems) {
+      actions.push({
+        label: localized($r('app.string.bot_items')),
+        glyph: $r('app.media.ui_clipboard_list'),
+        action: () => this.onItems(this.route!.bot)
+      });
+    }
+    const count = Math.max(this.botChats.length, this.chat.id ? 1 : 0);
+    actions.push({
+      label: localizedArgs($r('app.string.bot_tab_count'), count),
+      badgeText: count.toString(),
+      action: () => {
+        if (!this.botChats.length && this.state === ConnectionState.Connected) {
+          this.loadBotChats(true);
+        }
+        this.chatsOpen = true;
+      }
+    });
+    return actions;
+  }
+
+  private switcherRows(): BotConversation[] {
+    if (this.botChats.length) {
+      return this.botChats;
+    }
+    return this.chat.id ? [this.chat] : [];
+  }
+
+  @Builder
+  chatSwitcherSheet() {
+    Column({ space: 6 }) {
+      if (this.chatsLoading && !this.botChats.length) {
+        Notice({ title: localized($r('app.string.bot_loading_chats')) })
+      }
+      List({ space: 2 }) {
+        ForEach(this.switcherRows(), (item: BotConversation) => {
+          ListItem() {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 10 }) {
+                SymbolGlyph(item.home ? $r('sys.symbol.house') : $r('sys.symbol.message'))
+                  .fontSize(16).fontColor([item.id === this.chat.id ? $r('app.color.orca_accent') : $r('app.color.orca_muted')])
+                Text(conversationTitle(item)).fontSize(15)
+                  .fontWeight(item.id === this.chat.id ? FontWeight.Medium : FontWeight.Regular)
+                  .fontColor(item.id === this.chat.id ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                if (item.closed) {
+                  Text(localized($r('app.string.bot_closed'))).fontSize(12).fontColor($r('app.color.orca_muted'))
+                }
+                if (item.id === this.chat.id) {
+                  UiIcon({ glyph: $r('app.media.ui_check'), iconSize: 16, tint: $r('app.color.orca_accent') })
+                }
+              }.width('100%')
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12 })
+              .borderRadius(10)
+              .backgroundColor(item.id === this.chat.id ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
+              .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+              .onClick(() => {
+                this.chatsOpen = false;
+                if (item.id !== this.chat.id) {
+                  this.onSwitchChat(item);
+                }
+              })
+          }
+        }, (item: BotConversation) => item.id + ':' + (item.title ?? '') + ':' + (item.closed ? '1' : '0'))
+      }.width('100%').layoutWeight(1)
+    }.width('100%').height('100%').padding({ left: 12, right: 12, bottom: 16 })
+  }
+
   private readOnly(): boolean {
     return this.chat.closed === true || !this.chat.liveSessionId;
   }
 
   build() {
     Column() {
-      DetailHeader({ title: conversationTitle(this.chat), state: this.state, status: this.route!.bot.name,
-        transport: this.transport, showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly() })
+      DetailHeader({ title: conversationTitle(this.chat), state: this.state, status: this.route!.bot.name + (this.route!.bot.paused ? ' · ' + localized($r('app.string.queue_paused')) : ''),
+        transport: this.transport, showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly(),
+        avatarBot: this.route!.bot, avatarHostId: this.route!.hostId, avatarService: this.service,
+        quickActions: this.headerQuickActions() })
+        .bindSheet($$this.chatsOpen, this.chatSwitcherSheet(), {
+          title: { title: localized($r('app.string.bot_switch_chat')) }, height: SheetSize.MEDIUM, showClose: true,
+          preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_panel')
+        })
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
           connectionLabel(this.state, this.transport) : localized($r('app.string.state_waiting_computer')), action: localized($r('app.string.action_reconnect')),
@@ -249,7 +377,9 @@ struct BotDetail {
           sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
           botHome: this.chat.home, worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
           disclosures: this.disclosures, online: this.homeReady && this.state === ConnectionState.Connected,
-          connectionEpoch: this.epoch }).layoutWeight(1)
+          connectionEpoch: this.epoch,
+          canOpenBotItem: this.supportsItems,
+          onOpenItem: (itemNumber?: number, itemEventId?: string) => this.onItems(this.route!.bot, itemNumber, itemEventId) }).layoutWeight(1)
       }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
     }.width('100%').height('100%')
   }
@@ -518,6 +648,49 @@ struct Index {
       agent: route.chat.agent, worktreeId: route.chat.worktreeId
     };
     this.paths.replacePath({ name: this.topRoute, param: new BotRoute(route.hostId, chat, route.bot) }, false);
+    this.syncRoute();
+  }
+
+  private switchBotChat(routeName: string, route: BotRoute, chat: BotConversation): void {
+    const current = this.paths.getParamByIndex(this.paths.size() - 1) as BotRoute | undefined;
+    if (!isBotChatRoute(this.topRoute) || current !== route) {
+      return;
+    }
+    this.paths.replacePath({ name: routeName, param: new BotRoute(route.hostId, chat, route.bot, false) }, false);
+    this.syncRoute();
+  }
+
+  private openBotItems(hostId: string, bot: DesktopBot, itemNumber: number = 0, itemEventId: string = ''): void {
+    if (this.paths.size() >= 2) {
+      const prevName = this.paths.getAllPathName()[this.paths.size() - 2];
+      const prevParam = prevName === 'bot-items' ?
+        this.paths.getParamByIndex(this.paths.size() - 2) as BotItemsRoute : undefined;
+      if (prevParam && prevParam.hostId === hostId && prevParam.bot.id === bot.id) {
+        if (!itemNumber || prevParam.itemNumber === itemNumber) {
+          this.paths.pop();
+          this.syncRoute();
+          return;
+        }
+        this.paths.pop(false);
+      }
+    }
+    this.paths.pushPathByName('bot-items', new BotItemsRoute(hostId, bot, itemNumber, itemEventId));
+    this.syncRoute();
+  }
+
+  private openBotItemChat(itemsRoute: BotItemsRoute, chat: BotConversation): void {
+    if (this.paths.size() >= 2) {
+      const prevName = this.paths.getAllPathName()[this.paths.size() - 2];
+      const prevParam = isBotChatRoute(prevName) ?
+        this.paths.getParamByIndex(this.paths.size() - 2) as BotRoute : undefined;
+      if (prevParam && prevParam.hostId === itemsRoute.hostId &&
+        prevParam.bot.id === itemsRoute.bot.id && prevParam.chat.id === chat.id) {
+        this.paths.pop();
+        this.syncRoute();
+        return;
+      }
+    }
+    this.paths.pushPathByName('bot-chat', new BotRoute(itemsRoute.hostId, chat, itemsRoute.bot));
     this.syncRoute();
   }
 
@@ -808,7 +981,9 @@ struct Index {
       },
       onItems: (bot: DesktopBot) => this.openDetail('bot-items', new BotItemsRoute(this.hostId, bot)),
       onGroups: () => this.openDetail('bot-groups', new HostToolsRoute(this.hostId)),
-      onAutomations: () => this.changeSection('automation')
+      onAutomations: (bot?: DesktopBot) => bot ?
+        this.openDetail('automations', new HostToolsRoute(this.hostId, bot.id, bot.name)) :
+        this.changeSection('automation')
     })
   }
 
@@ -1025,7 +1200,10 @@ struct Index {
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
           drafts: this.drafts, disclosures: this.disclosures, onBack: () => { this.paths.pop(); },
-          onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id), onResolved: () => this.syncRoute() })
+          onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id), onResolved: () => this.syncRoute(),
+          onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string) =>
+            this.openBotItems((param as BotRoute).hostId, bot, itemNumber ?? 0, itemEventId ?? ''),
+          onSwitchChat: (chat: BotConversation) => this.switchBotChat(name, param as BotRoute, chat) })
       } else if (name === 'home-bot-catalog') {
         HomeBotCatalogPage({ service: this.client, row: param as HomeBotRow, scrollPosition: this.botScroll,
           onBack: () => { this.paths.pop(); },
@@ -1034,16 +1212,16 @@ struct Index {
         this.allActivity()
       } else if (name === 'bot-items') {
         BotItemsPage({ service: this.client, hostId: (param as BotItemsRoute).hostId, bot: (param as BotItemsRoute).bot,
-          onChat: (chat: BotConversation) => {
-            this.paths.pushPathByName('bot-chat', new BotRoute((param as BotItemsRoute).hostId, chat, (param as BotItemsRoute).bot));
-            this.syncRoute();
-          },
+          initialItemNumber: (param as BotItemsRoute).itemNumber,
+          onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-groups') {
         BotGroupsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'automations') {
         AutomationsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
+          initialBotId: (param as HostToolsRoute).initialBotId,
+          initialBotName: (param as HostToolsRoute).initialBotName,
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'settings' && this.compact()) {
         SettingsPage({ service: this.client, onBack: () => { this.paths.pop(); },
