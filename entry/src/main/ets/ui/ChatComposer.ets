@@ -192,7 +192,11 @@ export struct ChatComposer {
         if (compact) {
           SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(16).fontColor([$r('app.color.orca_muted')])
         } else {
-          Row({ space: 4 }) {
+          Row({ space: 5 }) {
+            if (this.permissionLabel) {
+              SymbolGlyph($r('sys.symbol.lock')).fontSize(13).fontColor([$r('app.color.orca_muted')])
+                .accessibilityLevel('no')
+            }
             Text(this.currentModelLabel()).fontSize(13).fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 15, tint: $r('app.color.orca_muted') })
@@ -308,13 +312,13 @@ export struct ChatComposer {
         }).width(this.expanded() ? '100%' : 0).flexGrow(this.expanded() ? 0 : 1)
           .flexShrink(this.expanded() ? 0 : 1)
         if (this.expanded()) {
-          Row({ space: 4 }) {
+          Row({ space: 6 }) {
             this.addControl()
             this.modelControl(false)
             Blank()
             this.microphone()
             this.deliveryControl()
-          }.width('100%').flexShrink(0).padding({ top: 2 })
+          }.width('100%').flexShrink(0).padding({ top: 4 })
         } else {
           this.microphone()
           this.deliveryControl()
@@ -322,11 +326,14 @@ export struct ChatComposer {
       }.width('100%')
     }
     .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
-    .padding(5).borderRadius(this.expanded() ? 18 : 24)
+    .padding(this.expanded() ? { left: 10, right: 8, top: 8, bottom: 8 } : 5)
+    .borderRadius(this.expanded() ? 20 : 24)
     .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
     .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
     .border(surfaceBorder('capsule', this.theme === 'dark'))
-    .shadow(surfaceShadow('capsule', this.theme === 'dark'))
+    .shadow(this.expanded() ?
+      { radius: 16, color: this.theme === 'dark' ? 'rgba(0, 0, 0, 0.44)' : 'rgba(0, 0, 0, 0.12)', offsetX: 0, offsetY: 4 } :
+      surfaceShadow('capsule', this.theme === 'dark'))
     .bindSheet($$this.deliveryOpen, this.deliveryChoices(), { title: { title: localized($r('app.string.composer_delivery')) }, height: 190,
       backgroundColor: $r('app.color.orca_panel'), preferType: SheetType.BOTTOM, showClose: true })
   }

@@ -14,6 +14,7 @@ import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { friendlyError, sendError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
+import { FloatingSearchBar } from './FloatingSearchBar';
 
 type SearchPhase = 'idle' | 'loading' | 'ready' | 'incomplete';
 
@@ -534,7 +535,7 @@ export struct BotConversationsPage {
         if (!this.displayedBots().length) {
           Notice({ title: localized($r('app.string.bot_no_filtered')) })
         }
-      }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
+      }.width('100%').padding({ left: 12, right: 12, bottom: this.wide ? 12 : 68 + this.bottomInset })
     }.width('100%').layoutWeight(1).align(Alignment.Top)
     .onAreaChange(() => this.restorePosition())
     .onDidScroll(() => {
@@ -582,7 +583,7 @@ export struct BotConversationsPage {
           Notice({ title: localized($r('app.string.bot_no_match')), action: localized($r('app.string.bot_clear_search')), onAction: () => this.changeQuery('') })
         }
       }
-    }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, bottom: 8 })
+    }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, bottom: this.wide ? 8 : 68 + this.bottomInset })
     .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
   }
 
@@ -619,8 +620,8 @@ export struct BotConversationsPage {
         .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 16, color: $r('app.color.orca_muted') } })
         .accessibilityText(localized($r('app.string.bot_search_placeholder'))).focusBox(actionFocus())
         .onChange(value => this.changeQuery(value)).onSubmit(() => this.searchInput.stopEditing())
-    }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 + this.bottomInset })
-    .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
+    }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
+    .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
   }
 
   build() {
@@ -657,13 +658,39 @@ export struct BotConversationsPage {
           } else if (this.botStatus.phase === 'ready') {
             Notice({ title: localized($r('app.string.bot_empty')) })
           }
-        } else {
+        } else if (this.wide) {
+          this.searchBar()
           if (this.query.trim()) {
             this.searchResults()
           } else {
             this.botList()
           }
-          this.searchBar()
+        } else {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Column() {
+              if (this.query.trim()) {
+                this.searchResults()
+              } else {
+                this.botList()
+              }
+            }.width('100%').height('100%')
+            FloatingSearchBar({
+              query: this.query,
+              placeholder: localized($r('app.string.bot_search_placeholder')),
+              searchA11y: localized($r('app.string.bot_search_placeholder')),
+              filterLabel: localized($r('app.string.bot_filter')),
+              filterActive: this.needsOnly || !this.showPaused,
+              filterBadgeCount: (this.needsOnly ? 1 : 0) + (!this.showPaused ? 1 : 0),
+              showAdd: false,
+              bottomInset: this.bottomInset,
+              onQueryChange: (value: string) => this.changeQuery(value),
+              onSubmit: () => this.searchInput.stopEditing(),
+              onFilter: () => {
+                this.searchInput.stopEditing();
+                this.filterOpen = true;
+              }
+            })
+          }.width('100%').layoutWeight(1)
         }
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_grouped'))

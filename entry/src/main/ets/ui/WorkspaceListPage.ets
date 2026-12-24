@@ -17,6 +17,7 @@ import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceC
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { localized, localizedArgs } from './models/Localized';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
+import { FloatingSearchBar } from './FloatingSearchBar';
 
 enum WorkspaceGrouping { Repository, Unread, None }
 enum WorkspaceOrder { Host, Activity, Name }
@@ -182,6 +183,7 @@ export struct WorkspaceListPage {
   @ObjectLink @Watch('filtersChanged') filters: WorkspaceFilters;
   @Prop showBack: boolean = true;
   @Prop wide: boolean = false;
+  @Prop embedded: boolean = false;
   @Prop bottomInset: number = 0;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Prop @Watch('syncHost') shown: number = 0;
@@ -801,37 +803,48 @@ export struct WorkspaceListPage {
 
   build() {
     Column() {
-      Row() {
-        if (this.showBack) {
-          ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
-        }
-        Text($r('app.string.ws_title')).fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-          .layoutWeight(1).padding({ left: this.showBack ? 0 : 16 })
-        ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'),
-          label: this.state === ConnectionState.Connected ? localized($r('app.string.ws_refresh')) : localized($r('app.string.ws_reconnect')), action: () => this.refresh() })
-      }.height(52).width('100%')
+      if (!this.embedded) {
         Row() {
-        HostSwitcher({ service: this.service, hostId: this.hostId, showTransport: true, onSelect: this.onSwitchHost })
-          .constraintSize({ maxWidth: '100%' })
-      }.width('100%').padding({ left: 8, right: 12, bottom: 4 })
-      Row({ space: 6 }) {
-        SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([$r('app.color.orca_muted')])
-          .accessibilityLevel('no')
-        TextInput({ text: this.filters.query, placeholder: localized($r('app.string.ws_search_placeholder')) })
-          .accessibilityText(localized($r('app.string.ws_search'))).height(40).layoutWeight(1).fontSize(15).borderRadius(0)
-          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink')).padding(0)
-          .focusBox(actionFocus())
-          .onChange(value => this.filters.query = value)
-        if (this.filters.query.length > 0) {
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.xmark')).fontSize(15).fontColor([$r('app.color.orca_muted')])
-          }.width(32).height(32).padding(0).backgroundColor(Color.Transparent)
-            .accessibilityText(localized($r('app.string.ws_close_search')))
-            .focusBox(actionFocus()).onClick(() => this.filters.query = '')
-        }
-      }.width('100%').height(44).padding({ left: 12, right: 6 })
-        .margin({ left: 12, right: 12, bottom: 6 }).borderRadius(22)
-        .backgroundColor($r('app.color.orca_raised')).border({ width: 1, color: $r('app.color.orca_outline') })
+          if (this.showBack) {
+            ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
+          }
+          Text($r('app.string.ws_title')).fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .layoutWeight(1).padding({ left: this.showBack ? 0 : 16 })
+          ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'),
+            label: this.state === ConnectionState.Connected ? localized($r('app.string.ws_refresh')) : localized($r('app.string.ws_reconnect')), action: () => this.refresh() })
+        }.height(52).width('100%')
+        Row() {
+          HostSwitcher({ service: this.service, hostId: this.hostId, showTransport: true, onSelect: this.onSwitchHost })
+            .constraintSize({ maxWidth: '100%' })
+        }.width('100%').padding({ left: 8, right: 12, bottom: 4 })
+      } else {
+        Row() {
+          HostSwitcher({ service: this.service, hostId: this.hostId, showTransport: true, onSelect: this.onSwitchHost })
+            .layoutWeight(1).constraintSize({ maxWidth: '100%' })
+          ActionIcon({ glyph: $r('sys.symbol.arrow_clockwise'),
+            label: this.state === ConnectionState.Connected ? localized($r('app.string.ws_refresh')) : localized($r('app.string.ws_reconnect')), action: () => this.refresh() })
+        }.width('100%').padding({ left: 8, right: 4, bottom: 2 })
+      }
+      if (this.wide) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([$r('app.color.orca_muted')])
+            .accessibilityLevel('no')
+          TextInput({ text: this.filters.query, placeholder: localized($r('app.string.ws_search_placeholder')) })
+            .accessibilityText(localized($r('app.string.ws_search'))).height(40).layoutWeight(1).fontSize(15).borderRadius(0)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink')).padding(0)
+            .focusBox(actionFocus())
+            .onChange(value => this.filters.query = value)
+          if (this.filters.query.length > 0) {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.xmark')).fontSize(15).fontColor([$r('app.color.orca_muted')])
+            }.width(32).height(32).padding(0).backgroundColor(Color.Transparent)
+              .accessibilityText(localized($r('app.string.ws_close_search')))
+              .focusBox(actionFocus()).onClick(() => this.filters.query = '')
+          }
+        }.width('100%').height(44).padding({ left: 12, right: 6 })
+          .margin({ left: 12, right: 12, bottom: 6 }).borderRadius(22)
+          .backgroundColor($r('app.color.orca_raised')).border({ width: 1, color: $r('app.color.orca_outline') })
+      }
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
           connectionLabel(this.state, this.transport) : localized($r('app.string.ws_wait_connection')),
@@ -853,74 +866,115 @@ export struct WorkspaceListPage {
             localized($r('app.string.ws_no_match')) : localized($r('app.string.ws_empty')) })
         }
       }
-      List() {
-        LazyForEach(this.rows, (item: DataRow<WorkspaceRow>) => {
-          ListItem() {
-            WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
-              selectedWorktree: this.selectedWorktree,
-              onOpen: this.onOpen, onAgentOpen: this.onAgentOpen,
-              onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
-              onToggle: (group: string) => this.toggleGroup(group),
-              onManage: (tree: Worktree) => this.openOrganize(tree) })
-          }
-          .swipeAction(item.value.worktree ? { start: () => this.swipeButton(item.value.worktree!, 'read'),
-            end: () => this.swipeButton(item.value.worktree!, 'pin'), edgeEffect: SwipeEdgeEffect.None } : {})
-        }, (row: DataRow<WorkspaceRow>) => row.key)
-      }
-      .width('100%').layoutWeight(1).cachedCount(3).padding({ left: 12, right: 12, bottom: 8 })
-      .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
-      Row({ space: 8 }) {
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(19).fontColor([$r('app.color.orca_ink')])
-            Text($r('app.string.ws_filter')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-          }
-        }.height(46).padding({ left: 16, right: 16 }).backgroundColor($r('app.color.orca_raised'))
-          .borderRadius(10).accessibilityText(localized($r('app.string.ws_filter_title')))
-          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(() => {
-            this.projectPickerOpen = false;
-            this.projectQuery = '';
-            this.filterOpen = true;
-          })
-          .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.LARGE, showClose: true,
-            blurStyle: surfaceSheetBlurStyle(),
-            backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
-        Blank()
-        Button($r('app.string.ws_new'), { type: ButtonType.Normal })
-          .height(46).padding({ left: 13, right: 13 }).backgroundColor($r('app.color.orca_raised'))
-          .fontColor($r('app.color.orca_ink')).fontSize(13).borderRadius(10)
-          .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
-          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .onClick(() => this.openCreate())
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_on_primary')])
-            Text($r('app.string.ws_new_tab')).fontSize(15).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.orca_on_primary'))
-          }
-        }.height(46).padding({ left: 14, right: 14 }).backgroundColor($r('app.color.orca_primary'))
-          .borderRadius(10).accessibilityText(localized($r('app.string.ws_new_tab')))
-          .enabled(this.state === ConnectionState.Connected)
-          .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
-          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-          .onClick(() => this.newTabOpen = true)
-          .bindSheet($$this.newTabOpen, this.newTabSheet(), {
-            title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true,
-            backgroundColor: $r('app.color.orca_panel')
-          })
-      }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 + this.bottomInset })
-      .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
-      .bindSheet($$this.createOpen, this.createSheet(), {
-        title: { title: localized($r('app.string.ws_new')) }, height: SheetSize.MEDIUM, showClose: true,
-        backgroundColor: $r('app.color.orca_panel'),
-        onWillDismiss: (action: DismissSheetAction) => {
-          if (!this.createDraft.busy) {
-            action.dismiss();
-          }
+      if (this.wide) {
+        List() {
+          LazyForEach(this.rows, (item: DataRow<WorkspaceRow>) => {
+            ListItem() {
+              WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
+                selectedWorktree: this.selectedWorktree,
+                onOpen: this.onOpen, onAgentOpen: this.onAgentOpen,
+                onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
+                onToggle: (group: string) => this.toggleGroup(group),
+                onManage: (tree: Worktree) => this.openOrganize(tree) })
+            }
+            .swipeAction(item.value.worktree ? { start: () => this.swipeButton(item.value.worktree!, 'read'),
+              end: () => this.swipeButton(item.value.worktree!, 'pin'), edgeEffect: SwipeEdgeEffect.None } : {})
+          }, (row: DataRow<WorkspaceRow>) => row.key)
         }
-      })
+        .width('100%').layoutWeight(1).cachedCount(3).padding({ left: 12, right: 12, bottom: 8 })
+        .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(19).fontColor([$r('app.color.orca_ink')])
+              Text($r('app.string.ws_filter')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            }
+          }.height(46).padding({ left: 16, right: 16 }).backgroundColor($r('app.color.orca_raised'))
+            .borderRadius(10).accessibilityText(localized($r('app.string.ws_filter_title')))
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(() => {
+              this.projectPickerOpen = false;
+              this.projectQuery = '';
+              this.filterOpen = true;
+            })
+          Blank()
+          Button($r('app.string.ws_new'), { type: ButtonType.Normal })
+            .height(46).padding({ left: 13, right: 13 }).backgroundColor($r('app.color.orca_raised'))
+            .fontColor($r('app.color.orca_ink')).fontSize(13).borderRadius(10)
+            .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .onClick(() => this.openCreate())
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_on_primary')])
+              Text($r('app.string.ws_new_tab')).fontSize(15).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_on_primary'))
+            }
+          }.height(46).padding({ left: 14, right: 14 }).backgroundColor($r('app.color.orca_primary'))
+            .borderRadius(10).accessibilityText(localized($r('app.string.ws_new_tab')))
+            .enabled(this.state === ConnectionState.Connected)
+            .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+            .onClick(() => this.newTabOpen = true)
+        }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
+        .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
+      } else {
+        Stack({ alignContent: Alignment.Bottom }) {
+          List() {
+            LazyForEach(this.rows, (item: DataRow<WorkspaceRow>) => {
+              ListItem() {
+                WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
+                  selectedWorktree: this.selectedWorktree,
+                  onOpen: this.onOpen, onAgentOpen: this.onAgentOpen,
+                  onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
+                  onToggle: (group: string) => this.toggleGroup(group),
+                  onManage: (tree: Worktree) => this.openOrganize(tree) })
+              }
+              .swipeAction(item.value.worktree ? { start: () => this.swipeButton(item.value.worktree!, 'read'),
+                end: () => this.swipeButton(item.value.worktree!, 'pin'), edgeEffect: SwipeEdgeEffect.None } : {})
+            }, (row: DataRow<WorkspaceRow>) => row.key)
+          }
+          .width('100%').height('100%').cachedCount(3).padding({ left: 12, right: 12, bottom: 68 + this.bottomInset })
+          .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
+          FloatingSearchBar({
+            query: this.filters.query,
+            placeholder: localized($r('app.string.ws_search_placeholder')),
+            searchA11y: localized($r('app.string.ws_search')),
+            filterLabel: localized($r('app.string.ws_filter_title')),
+            filterActive: this.filters.repoIds.length > 0 || !!this.filters.status,
+            filterBadgeCount: this.filters.repoIds.length + (this.filters.status ? 1 : 0),
+            showAdd: true,
+            addLabel: localized($r('app.string.ws_new_tab')),
+            addEnabled: this.state === ConnectionState.Connected,
+            bottomInset: this.bottomInset,
+            onQueryChange: (value: string) => this.filters.query = value,
+            onFilter: () => {
+              this.projectPickerOpen = false;
+              this.projectQuery = '';
+              this.filterOpen = true;
+            },
+            onAdd: () => this.newTabOpen = true
+          })
+        }.width('100%').layoutWeight(1)
+      }
     }
     .alignItems(HorizontalAlign.Start).width('100%').height('100%')
+    .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.LARGE, showClose: true,
+      blurStyle: surfaceSheetBlurStyle(),
+      backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
+    .bindSheet($$this.newTabOpen, this.newTabSheet(), {
+      title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true,
+      blurStyle: surfaceSheetBlurStyle(),
+      backgroundColor: surfaceSheetBackground(this.theme === 'dark')
+    })
+    .bindSheet($$this.createOpen, this.createSheet(), {
+      title: { title: localized($r('app.string.ws_new')) }, height: SheetSize.MEDIUM, showClose: true,
+      backgroundColor: $r('app.color.orca_panel'),
+      onWillDismiss: (action: DismissSheetAction) => {
+        if (!this.createDraft.busy) {
+          action.dismiss();
+        }
+      }
+    })
     .bindSheet($$this.organizeOpen, this.organizeSheet(), { title: { title: localized($r('app.string.ws_organize')) }, height: SheetSize.MEDIUM,
       showClose: true, backgroundColor: $r('app.color.orca_panel') })
   }

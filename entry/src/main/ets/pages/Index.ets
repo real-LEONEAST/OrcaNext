@@ -28,6 +28,8 @@ import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader, HeaderQuickAction } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
 import { conversationTitle } from '../ui/models/BotSearch';
+import { agentClearedKey, drawerWorkspaceRows, partitionAgentSessions } from '../ui/models/AgentSessionFilter';
+import { worktreeTitle } from '../ui/models/RecentWorktrees';
 import {
   activeSection, BotListPosition, ChatDraft, detailKey, DisclosureState, Drafts, PrimarySection, replaceTopDetail,
   SessionSelection
@@ -118,12 +120,189 @@ class BotItemsRoute {
   bot: DesktopBot;
   itemNumber: number;
   itemEventId: string;
+  initialTab: string;
 
-  constructor(hostId: string, bot: DesktopBot, itemNumber: number = 0, itemEventId: string = '') {
+  constructor(hostId: string, bot: DesktopBot, itemNumber: number = 0, itemEventId: string = '',
+    initialTab: string = 'items') {
     this.hostId = hostId;
     this.bot = bot;
     this.itemNumber = itemNumber;
     this.itemEventId = itemEventId;
+    this.initialTab = initialTab;
+  }
+}
+
+@Component
+struct BotDetailPage {
+  @Require service?: OrcaClientService = undefined;
+  @Require route?: BotItemsRoute = undefined;
+  onBack: () => void = () => {};
+  onChat: (chat: BotConversation) => void = () => {};
+  onAutomations: (bot: DesktopBot) => void = () => {};
+  @State private state: ConnectionState = ConnectionState.Idle;
+  @State private transport?: TransportType = undefined;
+  @State private epoch: number = 0;
+  @State private activeTab: string = 'items';
+  @State private botChats: BotConversation[] = [];
+  @State private chatsLoading: boolean = false;
+  @State private needsYouCount: number = 0;
+  private chatsEpoch = -1;
+  private visible = false;
+  private stopObserving?: () => void;
+
+  aboutToAppear(): void {
+    this.visible = true;
+    this.activeTab = this.route!.initialTab || 'items';
+    this.chatsEpoch = -1;
+    this.stopObserving = this.service!.observeHosts(() => {
+      const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
+      this.epoch = snapshot?.connectionEpoch ?? 0;
+      this.state = snapshot?.state ?? ConnectionState.Idle;
+      this.transport = snapshot?.connectionTransport;
+      this.loadMeta();
+    });
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    this.stopObserving?.();
+  }
+
+  private async loadMeta(): Promise<void> {
+    if (!this.visible || this.state !== ConnectionState.Connected || this.chatsEpoch === this.epoch) {
+      return;
+    }
+    const route = this.route!;
+    const epoch = this.epoch;
+    this.chatsEpoch = epoch;
+    this.chatsLoading = true;
+    const current = (): boolean => this.visible && this.route === route &&
+      this.state === ConnectionState.Connected && this.epoch === epoch;
+    try {
+      const rpc = this.service!.rpcFor(route.hostId);
+      const status = await rpc.status().catch(() => undefined);
+      const caps = status?.capabilities;
+      const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
+      const chats = await readBotConversations(rpc, route.bot, mobile);
+      const listing = await rpc.listBots().catch(() => undefined);
+      if (current()) {
+        this.botChats = chats;
+        this.needsYouCount = listing?.needsYou?.[route.bot.id] ?? 0;
+      }
+    } catch {
+      // Keep items and files usable even if sibling chat listing fails.
+    } finally {
+      if (current()) {
+        this.chatsLoading = false;
+      }
+    }
+  }
+
+  @Builder
+  segmentButton(key: string, label: Resource, badge: number = 0) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 6 }) {
+        Text(label).fontSize(14).fontWeight(this.activeTab === key ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.activeTab === key ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
+        if (badge > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            Text(badge.toString()).fontSize(11).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').maxLines(1)
+          }.constraintSize({ minWidth: 18 }).height(18).padding({ left: 5, right: 5 }).borderRadius(9)
+            .backgroundColor($r('app.color.orca_badge_red'))
+        }
+      }.justifyContent(FlexAlign.Center)
+    }.layoutWeight(1).height(34).padding(0).borderRadius(9)
+      .backgroundColor(this.activeTab === key ? $r('app.color.orca_panel') : Color.Transparent)
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .onClick(() => this.activeTab = key)
+  }
+
+  @Builder
+  botSegmentBar() {
+    Row({ space: 2 }) {
+      this.segmentButton('items', $r('app.string.bot_tab_items'), this.needsYouCount)
+      this.segmentButton('chat', $r('app.string.bot_tab_chat'))
+      this.segmentButton('files', $r('app.string.bot_tab_files'))
+    }.width('100%').padding(3).borderRadius(12).backgroundColor($r('app.color.orca_raised'))
+  }
+
+  @Builder
+  chatsTab() {
+    Scroll() {
+      Column({ space: 8 }) {
+        if (this.chatsLoading && !this.botChats.length) {
+          Notice({ title: localized($r('app.string.bot_loading_chats')) })
+        } else if (!this.botChats.length) {
+          Notice({ title: localized($r('app.string.bot_no_chats')) })
+        } else {
+          Column() {
+            ForEach(this.botChats, (item: BotConversation, index: number) => {
+              if (index > 0) {
+                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 42, right: 12 })
+              }
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 10 }) {
+                  SymbolGlyph(item.home ? $r('sys.symbol.house') : $r('sys.symbol.message'))
+                    .fontSize(17).fontColor([item.home ? $r('app.color.orca_accent') : $r('app.color.orca_muted')])
+                  Text(conversationTitle(item)).fontSize(15).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.orca_ink'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                  if (item.closed) {
+                    Text(localized($r('app.string.bot_closed'))).fontSize(12).fontColor($r('app.color.orca_muted'))
+                  }
+                  SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+                }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 12 })
+                .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                .onClick(() => this.onChat(item))
+            }, (item: BotConversation) => item.id + ':' + (item.title ?? '') + ':' + (item.closed ? '1' : '0'))
+          }.width('100%').borderRadius(CARD_RADIUS).backgroundColor($r('app.color.orca_panel')).clip(true)
+        }
+      }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, top: 12, bottom: 16 })
+    }.width('100%').layoutWeight(1).align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
+  }
+
+  build() {
+    Column() {
+      DetailHeader({
+        title: this.route!.bot.name,
+        state: this.state,
+        status: this.route!.bot.paused ? localized($r('app.string.queue_paused')) : '',
+        transport: this.transport,
+        showBack: true,
+        onBack: this.onBack,
+        avatarBot: this.route!.bot,
+        avatarHostId: this.route!.hostId,
+        avatarService: this.service
+      })
+      Column() {
+        this.botSegmentBar()
+      }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
+        .backgroundColor($r('app.color.orca_panel'))
+        .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+      if (this.activeTab === 'files') {
+        BotFilesPane({
+          service: this.service,
+          hostId: this.route!.hostId,
+          folderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
+          online: this.state === ConnectionState.Connected,
+          epoch: this.epoch
+        }).layoutWeight(1)
+      } else if (this.activeTab === 'chat') {
+        this.chatsTab()
+      } else {
+        BotItemsPage({
+          service: this.service,
+          hostId: this.route!.hostId,
+          bot: this.route!.bot,
+          embedded: true,
+          initialItemNumber: this.route!.itemNumber,
+          onAutomations: (bot: DesktopBot) => this.onAutomations(bot),
+          onChat: (chat: BotConversation) => this.onChat(chat),
+          onBack: this.onBack
+        }).layoutWeight(1)
+      }
+    }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }
 }
 
@@ -173,7 +352,7 @@ struct BotDetail {
   onBack: () => void = () => {};
   onReplace: (id: string) => void = () => {};
   onResolved: () => void = () => {};
-  onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string) => void = () => {};
+  onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string) => void = () => {};
   onSwitchChat: (chat: BotConversation) => void = () => {};
   onAutomations: (bot: DesktopBot) => void = () => {};
   @Require disclosures: DisclosureState = new DisclosureState();
@@ -192,8 +371,6 @@ struct BotDetail {
   @State private supportsItems: boolean = true;
   @State private chatsOpen: boolean = false;
   @State private chatsLoading: boolean = false;
-  @State private activeTab: string = 'chat';
-  @State private embeddedItemNumber: number = 0;
   @State private needsYouCount: number = 0;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   private homeEpoch = -1;
@@ -299,7 +476,7 @@ struct BotDetail {
       actions.push({
         label: localized($r('app.string.bot_items')),
         glyph: $r('app.media.ui_clipboard_list'),
-        action: () => { this.activeTab = 'items'; }
+        action: () => this.onItems(this.route!.bot, 0, '', 'items')
       });
     }
     const count = Math.max(this.botChats.length, this.chat.id ? 1 : 0);
@@ -324,71 +501,128 @@ struct BotDetail {
   }
 
   @Builder
-  chatSwitcherSheet() {
-    Column({ space: 6 }) {
-      if (this.chatsLoading && !this.botChats.length) {
-        Notice({ title: localized($r('app.string.bot_loading_chats')) })
+  chatSwitcherDrawer() {
+    Stack({ alignContent: Alignment.End }) {
+      Column()
+        .width('100%').height('100%')
+        .backgroundColor(this.theme === 'dark' ? 'rgba(0, 0, 0, 0.52)' : 'rgba(0, 0, 0, 0.28)')
+        .onClick(() => this.chatsOpen = false)
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          Text(this.route!.bot.name).fontSize(17).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          ActionIcon({ glyph: $r('sys.symbol.xmark'), label: localized($r('app.string.action_close')),
+            action: () => this.chatsOpen = false })
+        }.width('100%').padding({ left: 16, right: 6, top: 8 })
+
+        Scroll() {
+          Column({ space: 14 }) {
+            if (this.supportsItems) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 10 }) {
+                  UiIcon({ glyph: $r('app.media.ui_clipboard_list'), iconSize: 18, tint: $r('app.color.orca_ink') })
+                  Text($r('app.string.bot_tab_items')).fontSize(15).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                  if (this.needsYouCount > 0) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      Text(this.needsYouCount.toString()).fontSize(11).fontWeight(FontWeight.Medium)
+                        .fontColor('#FFFFFF').maxLines(1)
+                    }.constraintSize({ minWidth: 20 }).height(20).padding({ left: 6, right: 6 }).borderRadius(10)
+                      .backgroundColor($r('app.color.orca_badge_red'))
+                  }
+                  SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+                }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12 })
+                .borderRadius(12).backgroundColor($r('app.color.orca_panel'))
+                .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                .onClick(() => {
+                  this.chatsOpen = false;
+                  this.onItems(this.route!.bot, 0, '', 'items');
+                })
+            }
+
+            Column({ space: 4 }) {
+              Text($r('app.string.bot_drawer_chats')).fontSize(12).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_muted')).padding({ left: 4 })
+              if (this.chatsLoading && !this.botChats.length) {
+                Notice({ title: localized($r('app.string.bot_loading_chats')) })
+              }
+              Column() {
+                ForEach(this.switcherRows(), (item: BotConversation, index: number) => {
+                  if (index > 0) {
+                    Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 38, right: 12 })
+                  }
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 10 }) {
+                      SymbolGlyph(item.home ? $r('sys.symbol.house') : $r('sys.symbol.message'))
+                        .fontSize(16).fontColor([item.id === this.chat.id ? $r('app.color.orca_accent') : $r('app.color.orca_muted')])
+                      Text(conversationTitle(item)).fontSize(14)
+                        .fontWeight(item.id === this.chat.id ? FontWeight.Medium : FontWeight.Regular)
+                        .fontColor(item.id === this.chat.id ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                      if (item.closed) {
+                        Text(localized($r('app.string.bot_closed'))).fontSize(11).fontColor($r('app.color.orca_muted'))
+                      }
+                      if (item.id === this.chat.id) {
+                        UiIcon({ glyph: $r('app.media.ui_check'), iconSize: 15, tint: $r('app.color.orca_accent') })
+                      }
+                    }.width('100%')
+                  }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 12, right: 12 })
+                    .backgroundColor(item.id === this.chat.id ? $r('app.color.orca_list_selected') : Color.Transparent)
+                    .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                    .onClick(() => {
+                      this.chatsOpen = false;
+                      if (item.id !== this.chat.id) {
+                        this.onSwitchChat(item);
+                      }
+                    })
+                }, (item: BotConversation) => item.id + ':' + (item.title ?? '') + ':' + (item.closed ? '1' : '0'))
+              }.width('100%').borderRadius(12).backgroundColor($r('app.color.orca_panel')).clip(true)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+
+            if (drawerWorkspaceRows(this.activeTasks, this.route!.hostId, this.chat.worktreeId ?? '', 6).length) {
+              Column({ space: 4 }) {
+                Text($r('app.string.bot_drawer_other_workspaces')).fontSize(12).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.orca_muted')).padding({ left: 4 })
+                Column() {
+                  ForEach(drawerWorkspaceRows(this.activeTasks, this.route!.hostId, this.chat.worktreeId ?? '', 6),
+                    (row: AgentActivityRow, index: number) => {
+                      if (index > 0) {
+                        Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 30, right: 12 })
+                      }
+                      Button({ type: ButtonType.Normal }) {
+                        Row({ space: 10 }) {
+                          Blank().width(7).height(7).borderRadius(4)
+                            .backgroundColor(agentNeedsYou(row.status) ? $r('app.color.orca_danger') :
+                              agentRunning(row.status) ? $r('app.color.orca_warning') : $r('app.color.orca_muted'))
+                          Column({ space: 2 }) {
+                            Text(worktreeTitle(row.tree)).fontSize(14).fontColor($r('app.color.orca_ink'))
+                              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                            Text(row.hostName).fontSize(11).fontColor($r('app.color.orca_muted'))
+                              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.orca_muted')])
+                        }.width('100%')
+                      }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12, top: 4, bottom: 4 })
+                        .backgroundColor(Color.Transparent)
+                        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                        .onClick(() => {
+                          this.chatsOpen = false;
+                          this.onOpenTask(row);
+                        })
+                    }, (row: AgentActivityRow) => row.hostId + ':' + row.worktreeId)
+                }.width('100%').borderRadius(12).backgroundColor($r('app.color.orca_panel')).clip(true)
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }
+          }.width('100%').padding({ left: 12, right: 12, bottom: 20 }).alignItems(HorizontalAlign.Start)
+        }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
-      List({ space: 2 }) {
-        ForEach(this.switcherRows(), (item: BotConversation) => {
-          ListItem() {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 10 }) {
-                SymbolGlyph(item.home ? $r('sys.symbol.house') : $r('sys.symbol.message'))
-                  .fontSize(16).fontColor([item.id === this.chat.id ? $r('app.color.orca_accent') : $r('app.color.orca_muted')])
-                Text(conversationTitle(item)).fontSize(15)
-                  .fontWeight(item.id === this.chat.id ? FontWeight.Medium : FontWeight.Regular)
-                  .fontColor(item.id === this.chat.id ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                if (item.closed) {
-                  Text(localized($r('app.string.bot_closed'))).fontSize(12).fontColor($r('app.color.orca_muted'))
-                }
-                if (item.id === this.chat.id) {
-                  UiIcon({ glyph: $r('app.media.ui_check'), iconSize: 16, tint: $r('app.color.orca_accent') })
-                }
-              }.width('100%')
-            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12 })
-              .borderRadius(10)
-              .backgroundColor(item.id === this.chat.id ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
-              .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-              .onClick(() => {
-                this.chatsOpen = false;
-                if (item.id !== this.chat.id) {
-                  this.onSwitchChat(item);
-                }
-              })
-          }
-        }, (item: BotConversation) => item.id + ':' + (item.title ?? '') + ':' + (item.closed ? '1' : '0'))
-      }.width('100%').layoutWeight(1)
-    }.width('100%').height('100%').padding({ left: 12, right: 12, bottom: 16 })
-  }
-
-  @Builder
-  segmentButton(key: string, label: Resource, badge: number = 0) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 6 }) {
-        Text(label).fontSize(14).fontWeight(this.activeTab === key ? FontWeight.Medium : FontWeight.Regular)
-          .fontColor(this.activeTab === key ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
-        if (badge > 0) {
-          Stack({ alignContent: Alignment.Center }) {
-            Text(badge.toString()).fontSize(11).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').maxLines(1)
-          }.constraintSize({ minWidth: 18 }).height(18).padding({ left: 5, right: 5 }).borderRadius(9)
-            .backgroundColor($r('app.color.orca_badge_red'))
-        }
-      }.justifyContent(FlexAlign.Center)
-    }.layoutWeight(1).height(34).padding(0).borderRadius(9)
-      .backgroundColor(this.activeTab === key ? $r('app.color.orca_panel') : Color.Transparent)
-      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      .onClick(() => this.activeTab = key)
-  }
-
-  @Builder
-  botSegmentBar() {
-    Row({ space: 2 }) {
-      this.segmentButton('items', $r('app.string.bot_tab_items'), this.needsYouCount)
-      this.segmentButton('chat', $r('app.string.bot_tab_chat'))
-      this.segmentButton('files', $r('app.string.bot_tab_files'))
-    }.width('100%').padding(3).borderRadius(12).backgroundColor($r('app.color.orca_raised'))
+      .width('82%').constraintSize({ maxWidth: 320 }).height('100%')
+      .backgroundColor(resolveSurfaceMaterial('sheet', this.theme === 'dark').backgroundColor)
+      .backgroundBlurStyle(surfaceBlurStyle('sheet'), surfaceBlurOptions())
+      .border({ width: { left: 0.5 }, color: this.theme === 'dark' ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.72)' })
+    }.width('100%').height('100%')
   }
 
   private readOnly(): boolean {
@@ -396,38 +630,12 @@ struct BotDetail {
   }
 
   build() {
-    Column() {
-      DetailHeader({ title: conversationTitle(this.chat), state: this.state, status: this.route!.bot.name + (this.route!.bot.paused ? ' · ' + localized($r('app.string.queue_paused')) : ''),
-        transport: this.transport, showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly(),
-        avatarBot: this.route!.bot, avatarHostId: this.route!.hostId, avatarService: this.service,
-        quickActions: this.headerQuickActions() })
-        .bindSheet($$this.chatsOpen, this.chatSwitcherSheet(), {
-          title: { title: localized($r('app.string.bot_switch_chat')) }, height: SheetSize.MEDIUM, showClose: true,
-          preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
-          backgroundColor: surfaceSheetBackground(this.theme === 'dark')
-        })
+    Stack({ alignContent: Alignment.End }) {
       Column() {
-        this.botSegmentBar()
-      }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
-        .backgroundColor($r('app.color.orca_panel'))
-        .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
-      if (this.activeTab === 'items') {
-        BotItemsPage({ service: this.service, hostId: this.route!.hostId, bot: this.route!.bot,
-          embedded: true, initialItemNumber: this.embeddedItemNumber,
-          onAutomations: (bot: DesktopBot) => this.onAutomations(bot),
-          onChat: (chat: BotConversation) => {
-            if (chat.id === this.chat.id) {
-              this.activeTab = 'chat';
-            } else {
-              this.onSwitchChat(chat);
-            }
-          },
-          onBack: () => this.activeTab = 'chat' }).layoutWeight(1)
-      } else if (this.activeTab === 'files') {
-        BotFilesPane({ service: this.service, hostId: this.route!.hostId,
-          folderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
-          online: this.state === ConnectionState.Connected, epoch: this.epoch }).layoutWeight(1)
-      } else {
+        DetailHeader({ title: conversationTitle(this.chat), state: this.state, status: this.route!.bot.name + (this.route!.bot.paused ? ' · ' + localized($r('app.string.queue_paused')) : ''),
+          transport: this.transport, showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly(),
+          avatarBot: this.route!.bot, avatarHostId: this.route!.hostId, avatarService: this.service,
+          quickActions: this.headerQuickActions() })
         if (this.state !== ConnectionState.Connected) {
           Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
             connectionLabel(this.state, this.transport) : localized($r('app.string.state_waiting_computer')), action: localized($r('app.string.action_reconnect')),
@@ -449,11 +657,12 @@ struct BotDetail {
             canOpenTask: true,
             onOpenTask: (row: AgentActivityRow) => this.onOpenTask(row),
             canOpenBotItem: this.supportsItems,
-            onOpenItem: (itemNumber?: number, _itemEventId?: string) => {
-              this.embeddedItemNumber = itemNumber ?? 0;
-              this.activeTab = 'items';
-            } }).layoutWeight(1)
+            onOpenItem: (itemNumber?: number, itemEventId?: string) =>
+              this.onItems(this.route!.bot, itemNumber ?? 0, itemEventId ?? '', 'items') }).layoutWeight(1)
         }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
+      }.width('100%').height('100%')
+      if (this.chatsOpen) {
+        this.chatSwitcherDrawer()
       }
     }.width('100%').height('100%')
   }
@@ -485,6 +694,9 @@ struct Index {
   @State private section: PrimarySection = 'feed';
   @State private agentFilterHost: string = '';
   @State private agentSortMode: string = 'recent';
+  @State private sessionSubTab: string = 'sessions';
+  @State private clearedDoneKeys: string[] = [];
+  @State private clearingDone: boolean = false;
   @State private topRoute: string = '';
   @State private selectedBotChat: string = '';
   @State private railExpanded: boolean = false;
@@ -745,7 +957,8 @@ struct Index {
     this.syncRoute();
   }
 
-  private openBotItems(hostId: string, bot: DesktopBot, itemNumber: number = 0, itemEventId: string = ''): void {
+  private openBotItems(hostId: string, bot: DesktopBot, itemNumber: number = 0, itemEventId: string = '',
+    initialTab: string = 'items'): void {
     if (this.paths.size() >= 2) {
       const prevName = this.paths.getAllPathName()[this.paths.size() - 2];
       const prevParam = prevName === 'bot-items' ?
@@ -759,7 +972,7 @@ struct Index {
         this.paths.pop(false);
       }
     }
-    this.paths.pushPathByName('bot-items', new BotItemsRoute(hostId, bot, itemNumber, itemEventId));
+    this.paths.pushPathByName('bot-items', new BotItemsRoute(hostId, bot, itemNumber, itemEventId, initialTab));
     this.syncRoute();
   }
 
@@ -1008,53 +1221,166 @@ struct Index {
     }.width('100%').height('100%')
   }
 
+  private async clearDoneSessions(): Promise<void> {
+    if (this.clearingDone) {
+      return;
+    }
+    const doneRows = partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done;
+    if (!doneRows.length) {
+      return;
+    }
+    this.clearingDone = true;
+    const nextCleared: string[] = this.clearedDoneKeys.slice();
+    let failed = 0;
+    try {
+      for (const row of doneRows) {
+        if (row.unread && row.time > 0) {
+          try {
+            await this.agentFeed?.markRead(row, row.time);
+            nextCleared.push(agentClearedKey(row));
+          } catch {
+            failed++;
+          }
+        } else {
+          nextCleared.push(agentClearedKey(row));
+        }
+      }
+      this.clearedDoneKeys = nextCleared;
+      if (failed > 0) {
+        try {
+          this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.sessions_clear_done_failed')) });
+        } catch {
+          // Toast display is best-effort when the page is tearing down.
+        }
+      }
+    } finally {
+      this.clearingDone = false;
+    }
+  }
+
+  @Builder
+  sessionSegmentButton(key: string, label: Resource) {
+    Button({ type: ButtonType.Normal }) {
+      Text(label).fontSize(14).fontWeight(this.sessionSubTab === key ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(this.sessionSubTab === key ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
+    }.layoutWeight(1).height(34).padding(0).borderRadius(9)
+      .backgroundColor(this.sessionSubTab === key ? $r('app.color.orca_panel') : Color.Transparent)
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .onClick(() => this.sessionSubTab = key)
+  }
+
+  @Builder
+  sessionSegmentBar() {
+    Row({ space: 2 }) {
+      this.sessionSegmentButton('sessions', $r('app.string.sessions_tab_sessions'))
+      this.sessionSegmentButton('workspaces', $r('app.string.sessions_tab_workspaces'))
+    }.width('100%').padding(3).borderRadius(12).backgroundColor($r('app.color.orca_raised'))
+  }
+
+  @Builder
+  sessionActivityRow(row: AgentActivityRow) {
+    Row({ space: 10 }) {
+      Column({ space: 3 }) {
+        Text(row.title).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(row.hostName + ' · ' + row.tree.displayName).fontSize(12).fontColor($r('app.color.orca_muted'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      Text(this.agentStatusText(row.status)).fontSize(12)
+        .fontColor(agentNeedsYou(row.status) ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
+    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+    .backgroundColor(Color.Transparent)
+    .onClick(() => this.openAgent(row, row.tree, row.time || undefined)).focusBox(actionFocus())
+  }
+
   @Builder
   agentsSection(bottomInset: number = 0) {
     Column() {
-      PageTitle({ title: localized($r('app.string.nav_agents')), showBack: false })
-      Row({ space: 8 }) {
-        Select([{ value: localized($r('app.string.agents_all_computers')) },
-          ...this.agentHosts().map((host): SelectOption => ({ value: host.name }))])
-          .selected(this.agentFilterHost ? this.agentHosts().findIndex(host => host.hostId === this.agentFilterHost) + 1 : 0)
-          .value(this.agentFilterHost ?
-            (this.agentHosts().find(host => host.hostId === this.agentFilterHost)?.name ??
-              localized($r('app.string.agents_all_computers'))) :
-            localized($r('app.string.agents_all_computers')))
-          .layoutWeight(1).height(40)
-          .onSelect(index => this.agentFilterHost = index === 0 ? '' : this.agentHosts()[index - 1]?.hostId ?? '')
-        if (this.agentFilterHost) {
-          Button(localized($r('app.string.agents_clear_filter')), { type: ButtonType.Normal }).height(40)
-            .fontSize(13).backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_accent'))
-            .onClick(() => this.agentFilterHost = '')
-        }
-        Select([{ value: localized($r('app.string.agents_sort_recent')) },
-          { value: localized($r('app.string.agents_sort_name')) }])
-          .selected(this.agentSortMode === 'recent' ? 0 : 1)
-          .value(this.agentSortMode === 'recent' ? localized($r('app.string.agents_sort_recent')) :
-            localized($r('app.string.agents_sort_name')))
-          .width(118).height(40).onSelect(index => this.agentSortMode = index === 0 ? 'recent' : 'name')
-      }.width('100%').padding({ left: 12, right: 12, bottom: 6 })
-      Scroll() {
-        Column({ space: 6 }) {
-          ForEach(this.agentsListed(), (row: AgentActivityRow) => {
-            Row({ space: 10 }) {
-              Column({ space: 3 }) {
-                Text(row.title).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(row.hostName + ' · ' + row.tree.displayName).fontSize(12).fontColor($r('app.color.orca_muted'))
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-              Text(this.agentStatusText(row.status)).fontSize(12)
-                .fontColor(agentNeedsYou(row.status) ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
-            }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS)
-            .onClick(() => this.openAgent(row, row.tree, row.time || undefined)).focusBox(actionFocus())
-          }, (row: AgentActivityRow) => row.hostId + ':' + row.key)
-          if (!this.agentsListed().length) {
-            Notice({ title: localized($r('app.string.agent_empty')) })
+      PageTitle({ title: localized($r('app.string.nav_sessions')), showBack: false })
+      Column() {
+        this.sessionSegmentBar()
+      }.width('100%').padding({ left: 12, right: 12, bottom: 8 })
+      if (this.sessionSubTab === 'workspaces') {
+        Column() {
+          this.workspace(false, true)
+        }.width('100%').layoutWeight(1)
+      } else {
+        Row({ space: 8 }) {
+          Select([{ value: localized($r('app.string.agents_all_computers')) },
+            ...this.agentHosts().map((host): SelectOption => ({ value: host.name }))])
+            .selected(this.agentFilterHost ? this.agentHosts().findIndex(host => host.hostId === this.agentFilterHost) + 1 : 0)
+            .value(this.agentFilterHost ?
+              (this.agentHosts().find(host => host.hostId === this.agentFilterHost)?.name ??
+                localized($r('app.string.agents_all_computers'))) :
+              localized($r('app.string.agents_all_computers')))
+            .layoutWeight(1).height(40)
+            .onSelect(index => this.agentFilterHost = index === 0 ? '' : this.agentHosts()[index - 1]?.hostId ?? '')
+          if (this.agentFilterHost) {
+            Button(localized($r('app.string.agents_clear_filter')), { type: ButtonType.Normal }).height(40)
+              .fontSize(13).backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_accent'))
+              .onClick(() => this.agentFilterHost = '')
           }
-        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 + bottomInset })
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+          Select([{ value: localized($r('app.string.agents_sort_recent')) },
+            { value: localized($r('app.string.agents_sort_name')) }])
+            .selected(this.agentSortMode === 'recent' ? 0 : 1)
+            .value(this.agentSortMode === 'recent' ? localized($r('app.string.agents_sort_recent')) :
+              localized($r('app.string.agents_sort_name')))
+            .width(118).height(40).onSelect(index => this.agentSortMode = index === 0 ? 'recent' : 'name')
+        }.width('100%').padding({ left: 12, right: 12, bottom: 6 })
+        Scroll() {
+          Column({ space: 12 }) {
+            if (partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length) {
+              Column({ space: 6 }) {
+                Row({ space: 6 }) {
+                  Text($r('app.string.agent_status_working')).fontSize(13).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.orca_muted'))
+                  Text(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length.toString())
+                    .fontSize(12).fontColor($r('app.color.orca_muted'))
+                }.padding({ left: 4 })
+                Column() {
+                  ForEach(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working,
+                    (row: AgentActivityRow, index: number) => {
+                      if (index > 0) {
+                        Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12, right: 12 })
+                      }
+                      this.sessionActivityRow(row)
+                    }, (row: AgentActivityRow) => row.hostId + ':' + row.key)
+                }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS).clip(true)
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }
+            if (partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length) {
+              Column({ space: 6 }) {
+                Row({ space: 6 }) {
+                  Text($r('app.string.agent_section_done')).fontSize(13).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.orca_muted'))
+                  Text(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length.toString())
+                    .fontSize(12).fontColor($r('app.color.orca_muted'))
+                  Blank()
+                  Button($r('app.string.sessions_clear_done'), { type: ButtonType.Normal })
+                    .height(30).padding({ left: 8, right: 8 }).fontSize(13)
+                    .fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+                    .enabled(!this.clearingDone)
+                    .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                    .onClick(() => { this.clearDoneSessions(); })
+                }.width('100%').padding({ left: 4 })
+                Column() {
+                  ForEach(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done,
+                    (row: AgentActivityRow, index: number) => {
+                      if (index > 0) {
+                        Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12, right: 12 })
+                      }
+                      this.sessionActivityRow(row)
+                    }, (row: AgentActivityRow) => row.hostId + ':' + row.key)
+                }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS).clip(true)
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }
+            if (!partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length &&
+              !partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length) {
+              Notice({ title: localized($r('app.string.agent_empty')) })
+            }
+          }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 + bottomInset })
+        }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }
 
@@ -1088,9 +1414,9 @@ struct Index {
   }
 
   @Builder
-  workspace(back: boolean) {
+  workspace(back: boolean, embedded: boolean = false) {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
-      showBack: back, bottomInset: back ? 0 : this.bottomInset(),
+      showBack: back, embedded, bottomInset: back ? 0 : this.bottomInset(),
       selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
       onBack: () => { this.paths.pop(); },
       wide: !this.compact(),
@@ -1362,8 +1688,8 @@ struct Index {
             new HostToolsRoute((param as BotRoute).hostId, bot.id, bot.name)),
           onBack: () => { this.paths.pop(); },
           onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id), onResolved: () => this.syncRoute(),
-          onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string) =>
-            this.openBotItems((param as BotRoute).hostId, bot, itemNumber ?? 0, itemEventId ?? ''),
+          onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string) =>
+            this.openBotItems((param as BotRoute).hostId, bot, itemNumber ?? 0, itemEventId ?? '', initialTab ?? 'items'),
           onSwitchChat: (chat: BotConversation) => this.switchBotChat(name, param as BotRoute, chat) })
       } else if (name === 'home-bot-catalog') {
         HomeBotCatalogPage({ service: this.client, row: param as HomeBotRow, scrollPosition: this.botScroll,
@@ -1372,8 +1698,7 @@ struct Index {
       } else if (name === 'agent-activity') {
         this.allActivity()
       } else if (name === 'bot-items') {
-        BotItemsPage({ service: this.client, hostId: (param as BotItemsRoute).hostId, bot: (param as BotItemsRoute).bot,
-          initialItemNumber: (param as BotItemsRoute).itemNumber,
+        BotDetailPage({ service: this.client, route: param as BotItemsRoute,
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),
           onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
