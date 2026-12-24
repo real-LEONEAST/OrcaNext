@@ -4,8 +4,9 @@ import { AgentNotify } from '../app/AgentNotify';
 import { PageTitle } from './Chrome';
 import { HostRow } from './HomePage';
 import { AppLanguage, AppLanguageStore, restartAppForLanguage } from '../storage/AppLanguage';
-import { ThemeMode } from './theme/Theme';
+import { CARD_RADIUS, ThemeMode } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
+import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ConnectionState } from '../session/HostSession';
 import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
@@ -25,6 +26,7 @@ export struct SettingsPage {
   onBack: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   @StorageProp('orcaThemeMode') private themeMode: ThemeMode = 'system';
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @State private hosts: HostSnapshot[] = [];
   @State private version: string = '';
   @State private usageHost: string = '';
@@ -285,6 +287,7 @@ export struct SettingsPage {
             IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_system_notifications')),
               detail: this.notifyEnabled ? (this.notifyPermission ? localized($r('app.string.state_on')) : localized($r('app.string.state_pending_auth'))) : localized($r('app.string.state_off')), arrow: false,
               action: () => this.toggleNotify() })
+            this.line()
             IconListRow({ glyph: $r('app.media.ui_settings'), label: localized($r('app.string.settings_app_lock')),
               detail: this.appLockEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false, action: () => this.toggleAppLock() })
             this.line()
@@ -293,7 +296,7 @@ export struct SettingsPage {
               action: () => this.toggleDiagnostics() })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_privacy')), action: () => this.openSheet('privacy') })
-          }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
+          }.width('100%').borderRadius(CARD_RADIUS).clip(true).backgroundColor($r('app.color.orca_panel'))
 
           Text(localized($r('app.string.settings_group_computers'))).fontSize(13).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_muted')).padding({ left: 10, top: 16, bottom: 6 })
@@ -310,14 +313,14 @@ export struct SettingsPage {
               IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_connection_diagnostics')), detail: host.profile.name,
                 action: () => this.onDiagnostics(host.profile.hostId) })
             }, (host: HostSnapshot) => host.profile.hostId + '/' + host.state + '/' + host.profile.name)
-          }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
+          }.width('100%').borderRadius(CARD_RADIUS).clip(true).backgroundColor($r('app.color.orca_panel'))
 
           Text(localized($r('app.string.settings_group_about'))).fontSize(13).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_muted')).padding({ left: 10, top: 16, bottom: 6 })
           Column() {
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_about')), detail: this.version,
               action: () => this.openSheet('about') })
-          }.width('100%').borderRadius(13).clip(true).backgroundColor($r('app.color.orca_panel'))
+          }.width('100%').borderRadius(CARD_RADIUS).clip(true).backgroundColor($r('app.color.orca_panel'))
         }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
           .alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
@@ -326,8 +329,8 @@ export struct SettingsPage {
       height: this.sheetKind === 'usage' || this.sheetKind === 'privacy' ?
         SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : 235,
       showClose: true, preferType: SheetType.BOTTOM,
-      backgroundColor: this.sheetKind === 'usage' || this.sheetKind === 'privacy' ?
-        $r('app.color.orca_grouped') : $r('app.color.orca_panel'), onDisappear: () => {
+      blurStyle: surfaceSheetBlurStyle(),
+      backgroundColor: surfaceSheetBackground(this.theme === 'dark'), onDisappear: () => {
         if (this.openDiagnosticAfterClose) {
           const id = this.openDiagnosticAfterClose;
           this.openDiagnosticAfterClose = '';

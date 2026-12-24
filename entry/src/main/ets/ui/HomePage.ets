@@ -11,6 +11,7 @@ import { ActiveConversationRow } from './AgentFeedSection';
 import { BotAvatar } from './BotAvatar';
 import { IconButton } from './IconControls';
 import { PairingSheet } from './PairingSheet';
+import { CARD_RADIUS } from './theme/Theme';
 
 @Component
 export struct HostRow {
@@ -170,6 +171,7 @@ export struct HomePage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('refreshBots') shown: number = 0;
   @Prop wide: boolean = false;
+  @Prop bottomInset: number = 0;
   @Prop @Watch('rankBots') agentRows: AgentActivityRow[] = [];
   @Prop activeRows: AgentActivityRow[] = [];
   @Link pairing: boolean;
@@ -265,10 +267,12 @@ export struct HomePage {
             this.showFirstPairing = false;
             this.onOpen(host);
           }
-        }).layoutWeight(1)
+        }).layoutWeight(1).padding({ bottom: this.bottomInset })
         // Relay setup can fail after the computer is saved. Keep the pairing error on screen until the user leaves it.
         if (this.hosts.length && !this.pairing) {
-          this.sectionAction(localized($r('app.string.home_back_hosts')), () => this.showFirstPairing = false)
+          Row() {
+            this.sectionAction(localized($r('app.string.home_back_hosts')), () => this.showFirstPairing = false)
+          }.margin({ bottom: this.bottomInset })
         }
       } else {
         Scroll() {
@@ -280,7 +284,7 @@ export struct HomePage {
                 ForEach(this.bots.map(row => row.key), (key: string) => {
                   BotSummaryRow({ row: this.bots.find(row => row.key === key)!, service: this.service, onOpen: this.onBotOpen })
                 }, (key: string) => key)
-              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(16).clip(true)
+              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS).clip(true)
             }
             if (this.activeRows.length) {
               this.sectionHeading(localized($r('app.string.home_active')), this.activeRows.length,
@@ -289,7 +293,7 @@ export struct HomePage {
                 ForEach(this.activeRows.map(row => row.key), (key: string) => {
                   ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
                 }, (key: string) => key)
-              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(16).clip(true)
+              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS).clip(true)
             }
             Text($r('app.string.home_computers')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
               .padding({ left: 4, top: 16, bottom: 6 })
@@ -298,7 +302,19 @@ export struct HomePage {
                 HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!, service: this.service,
                   onOpen: this.onOpen, onDiagnostics: this.onDiagnostics })
               }, (id: string) => id)
-            }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 8 }) {
+                  SymbolGlyph($r('sys.symbol.plus')).fontSize(17).fontColor([$r('app.color.orca_accent')])
+                  Text($r('app.string.home_pair_computer')).fontSize(15).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.orca_accent')).layoutWeight(1)
+                }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 16, top: 6, bottom: 6 })
+                .backgroundColor(Color.Transparent)
+                .accessibilityText(localized($r('app.string.home_pair_computer')))
+                .onClick(() => this.addComputer())
+                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+            }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS).clip(true)
             if (!this.bots.length || !this.activeRows.length) {
               Flex({ wrap: FlexWrap.Wrap }) {
                 if (!this.bots.length) {
@@ -309,10 +325,10 @@ export struct HomePage {
                 }
               }.width('100%').padding({ top: 4 })
             }
-          }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
+          }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 + this.bottomInset })
           .alignItems(HorizontalAlign.Start)
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }
 }

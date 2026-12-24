@@ -8,6 +8,9 @@ import { canSendDraft } from './models/UiPolish';
 import { image } from '@kit.ImageKit';
 import { ChatRichInput } from './ChatRichInput';
 import { localized, localizedArgs } from './models/Localized';
+import {
+  resolveSurfaceMaterial, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder, surfaceShadow
+} from './theme/SurfaceMaterial';
 
 @Component
 struct AttachmentChip {
@@ -116,6 +119,7 @@ export struct ChatComposer {
   @Prop canChooseDelivery: boolean = false;
   @State private deliveryOpen: boolean = false;
   @State private focused: boolean = false;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Prop showStop: boolean = false;
   @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
@@ -318,8 +322,11 @@ export struct ChatComposer {
       }.width('100%')
     }
     .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
-    .padding(5).borderRadius(this.expanded() ? 16 : 24).backgroundColor($r('app.color.orca_chat_composer'))
-    .border({ width: this.expanded() ? 0.5 : 0, color: $r('app.color.orca_outline') })
+    .padding(5).borderRadius(this.expanded() ? 18 : 24)
+    .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
+    .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
+    .border(surfaceBorder('capsule', this.theme === 'dark'))
+    .shadow(surfaceShadow('capsule', this.theme === 'dark'))
     .bindSheet($$this.deliveryOpen, this.deliveryChoices(), { title: { title: localized($r('app.string.composer_delivery')) }, height: 190,
       backgroundColor: $r('app.color.orca_panel'), preferType: SheetType.BOTTOM, showClose: true })
   }

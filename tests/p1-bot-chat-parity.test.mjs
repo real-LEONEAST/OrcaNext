@@ -68,7 +68,8 @@ test('ChatComposer keeps idle bar minimal while preserving settings in the + men
   const composer = read('entry/src/main/ets/ui/ChatComposer.ets');
   assert.doesNotMatch(composer, /this\.modelControl\(true\)/);
   assert.match(composer, /this\.modelControl\(false\)/);
-  assert.match(composer, /\.border\(\{ width: this\.expanded\(\) \? 0\.5 : 0, color: \$r\('app\.color\.orca_outline'\) \}\)/);
+  assert.match(composer, /surfaceBlurStyle\('capsule'\)/);
+  assert.match(composer, /surfaceBorder\('capsule'/);
 
   const chatPane = read('entry/src/main/ets/ui/ChatPane.ets');
   assert.match(chatPane, /this\.optionRow\(localized\(\$r\('app\.string\.composer_settings'\)\)[\s\S]*?this\.openOptionPage\('settings'\)/);

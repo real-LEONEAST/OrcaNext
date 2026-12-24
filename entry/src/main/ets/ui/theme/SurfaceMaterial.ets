@@ -1,0 +1,141 @@
+export type SurfaceRole = 'navBar' | 'capsule' | 'sheet';
+
+export type SurfaceBlurName = 'COMPONENT_THIN' | 'COMPONENT_REGULAR' | 'COMPONENT_ULTRA_THICK';
+
+export interface SurfaceBorderSpec {
+  width: number;
+  topOnly: boolean;
+  color: string;
+}
+
+export interface SurfaceShadowSpec {
+  radius: number;
+  color: string;
+  offsetX: number;
+  offsetY: number;
+}
+
+export interface SurfaceMaterialSpec {
+  useBlur: boolean;
+  blurStyle: SurfaceBlurName;
+  backgroundColor: string;
+  border: SurfaceBorderSpec;
+  shadow?: SurfaceShadowSpec;
+}
+
+export const BOTTOM_NAV_HEIGHT = 57;
+
+export function isSurfaceBlurEnabled(reducedEffects: boolean = false): boolean {
+  return !reducedEffects;
+}
+
+// Pure material token resolver (kept free of ArkUI globals for Node unit testing).
+export function resolveSurfaceMaterial(role: SurfaceRole, dark: boolean, blurEnabled: boolean = true): SurfaceMaterialSpec {
+  if (!blurEnabled) {
+    if (role === 'navBar') {
+      return {
+        useBlur: false,
+        blurStyle: 'COMPONENT_REGULAR',
+        backgroundColor: dark ? 'rgba(25, 25, 25, 0.96)' : 'rgba(255, 255, 255, 0.96)',
+        border: { width: 0.5, topOnly: true, color: dark ? '#14FFFFFF' : '#E5E7EB' }
+      };
+    }
+    if (role === 'sheet') {
+      return {
+        useBlur: false,
+        blurStyle: 'COMPONENT_ULTRA_THICK',
+        backgroundColor: dark ? '#0C0C0C' : '#F5F5F5',
+        border: { width: 0.5, topOnly: true, color: dark ? '#14FFFFFF' : '#E5E7EB' }
+      };
+    }
+    return {
+      useBlur: false,
+      blurStyle: 'COMPONENT_THIN',
+      backgroundColor: dark ? 'rgba(32, 32, 32, 0.96)' : 'rgba(247, 247, 247, 0.96)',
+      border: { width: 0.5, topOnly: false, color: dark ? '#14FFFFFF' : '#E5E7EB' },
+      shadow: { radius: 8, color: dark ? 'rgba(0, 0, 0, 0.28)' : 'rgba(0, 0, 0, 0.06)', offsetX: 0, offsetY: 2 }
+    };
+  }
+
+  if (role === 'navBar') {
+    return {
+      useBlur: true,
+      blurStyle: 'COMPONENT_REGULAR',
+      backgroundColor: dark ? 'rgba(25, 25, 25, 0.78)' : 'rgba(255, 255, 255, 0.78)',
+      border: { width: 0.5, topOnly: true, color: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.72)' }
+    };
+  }
+
+  if (role === 'sheet') {
+    return {
+      useBlur: true,
+      blurStyle: 'COMPONENT_ULTRA_THICK',
+      backgroundColor: dark ? 'rgba(24, 24, 26, 0.76)' : 'rgba(245, 245, 245, 0.74)',
+      border: { width: 0.5, topOnly: true, color: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.72)' }
+    };
+  }
+
+  return {
+    useBlur: true,
+    blurStyle: 'COMPONENT_THIN',
+    backgroundColor: dark ? 'rgba(34, 34, 38, 0.78)' : 'rgba(255, 255, 255, 0.78)',
+    border: { width: 0.5, topOnly: false, color: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.72)' },
+    shadow: { radius: 12, color: dark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(0, 0, 0, 0.08)', offsetX: 0, offsetY: 3 }
+  };
+}
+
+// API 13 safe ArkUI helpers: uses only 2-arg backgroundBlurStyle and SheetOptions.blurStyle.
+export function surfaceBlurStyle(role: SurfaceRole, blurEnabled: boolean = true): BlurStyle {
+  if (!blurEnabled) {
+    return BlurStyle.NONE;
+  }
+  switch (role) {
+    case 'navBar': return BlurStyle.COMPONENT_REGULAR;
+    case 'sheet': return BlurStyle.COMPONENT_ULTRA_THICK;
+    default: return BlurStyle.COMPONENT_THIN;
+  }
+}
+
+export function surfaceBlurOptions(scale: number = 1.0): BackgroundBlurStyleOptions {
+  return {
+    colorMode: ThemeColorMode.SYSTEM,
+    adaptiveColor: AdaptiveColor.DEFAULT,
+    scale: Math.max(0, Math.min(1, scale))
+  };
+}
+
+export function surfaceBorder(role: SurfaceRole, dark: boolean, blurEnabled: boolean = true): BorderOptions {
+  const spec = resolveSurfaceMaterial(role, dark, blurEnabled).border;
+  return {
+    width: spec.topOnly ? { top: spec.width } : spec.width,
+    color: spec.color
+  };
+}
+
+export function surfaceShadow(role: SurfaceRole, dark: boolean, blurEnabled: boolean = true): ShadowOptions {
+  const shadow = resolveSurfaceMaterial(role, dark, blurEnabled).shadow;
+  if (!shadow) {
+    return { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 };
+  }
+  return {
+    radius: shadow.radius,
+    color: shadow.color,
+    offsetX: shadow.offsetX,
+    offsetY: shadow.offsetY
+  };
+}
+
+export function surfaceSheetBlurStyle(blurEnabled: boolean = true): BlurStyle {
+  return blurEnabled ? BlurStyle.COMPONENT_ULTRA_THICK : BlurStyle.NONE;
+}
+
+export function surfaceSheetBackground(dark: boolean, blurEnabled: boolean = true): ResourceColor {
+  if (!blurEnabled) {
+    return $r('app.color.orca_grouped');
+  }
+  return resolveSurfaceMaterial('sheet', dark, true).backgroundColor;
+}
+
+export function surfaceFallbackColor(role: SurfaceRole): Resource {
+  return role === 'capsule' ? $r('app.color.orca_chat_composer') : $r('app.color.orca_panel');
+}

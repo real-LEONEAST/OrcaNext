@@ -40,6 +40,11 @@ import { SessionDetailPage } from '../ui/SessionDetailPage';
 import { SettingsPage } from '../ui/SettingsPage';
 import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
 import { ThemeStore } from '../ui/theme/ThemeStore';
+import { CARD_RADIUS } from '../ui/theme/Theme';
+import {
+  BOTTOM_NAV_HEIGHT, resolveSurfaceMaterial, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder,
+  surfaceSheetBackground, surfaceSheetBlurStyle
+} from '../ui/theme/SurfaceMaterial';
 import { WindowMetrics, widthClass } from '../ui/theme/WindowLayout';
 import { WindowSafeArea } from '../ui/theme/WindowSafeArea';
 
@@ -190,6 +195,7 @@ struct BotDetail {
   @State private activeTab: string = 'chat';
   @State private embeddedItemNumber: number = 0;
   @State private needsYouCount: number = 0;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   private homeEpoch = -1;
   private chatsEpoch = -1;
   private visible = false;
@@ -397,7 +403,8 @@ struct BotDetail {
         quickActions: this.headerQuickActions() })
         .bindSheet($$this.chatsOpen, this.chatSwitcherSheet(), {
           title: { title: localized($r('app.string.bot_switch_chat')) }, height: SheetSize.MEDIUM, showClose: true,
-          preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_panel')
+          preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
+          backgroundColor: surfaceSheetBackground(this.theme === 'dark')
         })
       Column() {
         this.botSegmentBar()
@@ -462,6 +469,7 @@ struct Index {
   @LocalStorageLink('orcaAgentClick') @Watch('receiveAgentClick') agentClick: string = '';
   @LocalStorageProp('orcaIsForeground') private isForeground: boolean = false;
   @StorageProp('orcaLanguageEpoch') private languageEpoch: number = 0;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @LocalStorageProp('orcaSecurityReady') @Watch('securityLoaded') private securityReady: boolean = false;
   @LocalStorageLink('orcaLocked') private locked: boolean = false;
   @State private privacyChecked: boolean = false;
@@ -597,6 +605,10 @@ struct Index {
 
   private expanded(): boolean {
     return widthClass(this.metrics.width, this.metrics.height) === 'expanded';
+  }
+
+  private bottomInset(): number {
+    return this.compact() && !this.metrics.keyboardVisible ? BOTTOM_NAV_HEIGHT : 0;
   }
 
   private listWidth(preferred: number | undefined = this.preferredListWidth): number {
@@ -968,7 +980,8 @@ struct Index {
 
   @Builder
   feed() {
-    HomePage({ service: this.client, shown: this.shown, wide: !this.compact(), pairing: this.$pairing,
+    HomePage({ service: this.client, shown: this.shown, wide: !this.compact(), bottomInset: this.bottomInset(),
+      pairing: this.$pairing,
       agentRows: this.agentRows, activeRows: this.activeAgentRows,
       onBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
       onAllBots: () => this.changeSection('bot'),
@@ -996,7 +1009,7 @@ struct Index {
   }
 
   @Builder
-  agentsSection() {
+  agentsSection(bottomInset: number = 0) {
     Column() {
       PageTitle({ title: localized($r('app.string.nav_agents')), showBack: false })
       Row({ space: 8 }) {
@@ -1034,20 +1047,21 @@ struct Index {
               Text(this.agentStatusText(row.status)).fontSize(12)
                 .fontColor(agentNeedsYou(row.status) ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
             }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor($r('app.color.orca_panel')).borderRadius(11)
+            .backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS)
             .onClick(() => this.openAgent(row, row.tree, row.time || undefined)).focusBox(actionFocus())
           }, (row: AgentActivityRow) => row.hostId + ':' + row.key)
           if (!this.agentsListed().length) {
             Notice({ title: localized($r('app.string.agent_empty')) })
           }
-        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
+        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 + bottomInset })
       }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }
 
   @Builder
   bots(active: boolean) {
-    BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(), botId: this.$botId,
+    BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(),
+      bottomInset: this.bottomInset(), botId: this.$botId,
       selectedChat: this.selectedBotChat, selectedHost: this.detailHost, scrollPosition: this.botScroll,
       onSwitchHost: (host: HostProfile) => this.selectHost(host),
       onOpen: (chat: BotConversation, bot: DesktopBot, verify: boolean) => {
@@ -1063,20 +1077,21 @@ struct Index {
 
   @Builder
   accountUsage() {
-    AccountUsagePage({ service: this.client, hostId: this.hostId,
+    AccountUsagePage({ service: this.client, hostId: this.hostId, bottomInset: this.bottomInset(),
       onSwitchHost: (host: HostProfile) => this.selectHost(host) })
   }
 
   @Builder
   automation() {
-    AutomationsPage({ service: this.client, hostId: this.hostId, root: true,
+    AutomationsPage({ service: this.client, hostId: this.hostId, root: true, bottomInset: this.bottomInset(),
       onSwitchHost: (host: HostProfile) => this.selectHost(host) })
   }
 
   @Builder
   workspace(back: boolean) {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
-      showBack: back, selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
+      showBack: back, bottomInset: back ? 0 : this.bottomInset(),
+      selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
       onBack: () => { this.paths.pop(); },
       wide: !this.compact(),
       onSwitchHost: (host: HostProfile) => {
@@ -1173,7 +1188,7 @@ struct Index {
             this.moreOpen = false;
             this.openDetail('settings');
           })
-      }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+      }.width('100%').borderRadius(CARD_RADIUS).backgroundColor($r('app.color.orca_panel')).clip(true)
     }.width('100%').height('100%').padding({ left: 14, right: 14, top: 4, bottom: 16 })
   }
 
@@ -1247,10 +1262,10 @@ struct Index {
   @Builder
   nativeRoot() {
     if (this.compact()) {
-      Column() {
+      Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           if (this.section === 'agents') {
-            this.agentsSection()
+            this.agentsSection(this.bottomInset())
           } else if (this.section === 'workspace') {
             this.workspace(false)
           } else if (this.section === 'bot') {
@@ -1262,13 +1277,14 @@ struct Index {
           } else {
             this.feed()
           }
-        }.width('100%').layoutWeight(1)
+        }.width('100%').height('100%')
         if (!this.metrics.keyboardVisible) {
           Row() {
             this.primaryNavItems()
           }.width('100%').padding({ left: 8, right: 8, top: 5, bottom: 3 })
-          .backgroundColor($r('app.color.orca_background'))
-          .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
+          .backgroundColor(resolveSurfaceMaterial('navBar', this.theme === 'dark').backgroundColor)
+          .backgroundBlurStyle(surfaceBlurStyle('navBar'), surfaceBlurOptions())
+          .border(surfaceBorder('navBar', this.theme === 'dark'))
         }
       }.height('100%').width('100%')
     } else if (this.fullWidthSection()) {
@@ -1443,7 +1459,8 @@ struct Index {
     })
     .bindSheet($$this.moreOpen, this.moreSheet(), {
       title: { title: localized($r('app.string.nav_more')) }, height: 220, showClose: true,
-      preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_grouped')
+      preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
+      backgroundColor: surfaceSheetBackground(this.theme === 'dark')
     })
   }
 

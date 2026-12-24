@@ -44,6 +44,7 @@ export struct AutomationsPage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop root: boolean = false;
+  @Prop bottomInset: number = 0;
   @Prop initialBotId: string = '';
   @Prop initialBotName: string = '';
   onSwitchHost: (host: HostProfile) => void = () => {};
@@ -781,12 +782,12 @@ export struct AutomationsPage {
                 }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
               }
             }
-          }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 84 }).alignItems(HorizontalAlign.Start)
+          }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 84 + this.bottomInset }).alignItems(HorizontalAlign.Start)
         }.width('100%').height('100%').align(Alignment.Top)
         if (!this.selected) {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.orca_on_primary')])
-          }.width(52).height(52).margin({ right: 16, bottom: 16 })
+          }.width(52).height(52).margin({ right: 16, bottom: 16 + this.bottomInset })
             .backgroundColor($r('app.color.orca_primary'))
             .shadow({ radius: 10, color: '#26000000', offsetY: 3 })
             .accessibilityText(localized($r('app.string.auto_new')))

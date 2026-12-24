@@ -2,7 +2,7 @@ import { t } from '../models/Localizer';
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export const PAGE_GAP = 14;
-export const CARD_RADIUS = 14;
+export const CARD_RADIUS = 16;
 export const CHIP_RADIUS = 12;
 export const CARD_PADDING = 16;
 

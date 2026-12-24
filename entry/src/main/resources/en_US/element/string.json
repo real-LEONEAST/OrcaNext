@@ -28,6 +28,7 @@
     { "name": "home_hint_title", "value": "Select a workspace or session to start" },
     { "name": "home_hint_body", "value": "Open an active conversation from Home, or pick a computer to browse workspaces." },
     { "name": "home_computers", "value": "Computers" },
+    { "name": "home_pair_computer", "value": "Pair computer" },
     { "name": "home_active", "value": "Active conversations" },
     { "name": "home_view_all_bots", "value": "View all Bots" },
     { "name": "home_view_all_activity", "value": "View all activity" },

@@ -131,6 +131,7 @@ struct UsageProviderCard {
 export struct AccountUsageSheet {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop bottomInset: number = 0;
   sessionId: string = '';
   @State private loading: boolean = false;
   @State private problem: string = '';
@@ -246,7 +247,7 @@ export struct AccountUsageSheet {
             UsageProviderCard({ provider })
           }, (provider: UsageProvider) => provider.id)
         }
-      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, right: 14, bottom: 14 })
+      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, right: 14, bottom: 14 + this.bottomInset })
         .alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
   }
@@ -256,6 +257,7 @@ export struct AccountUsageSheet {
 export struct AccountUsagePage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('syncHost') hostId: string = '';
+  @Prop bottomInset: number = 0;
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private problem: string = '';
@@ -286,7 +288,7 @@ export struct AccountUsagePage {
         Notice({ title: localized($r('app.string.aux_pair_for_usage')) })
       } else if (this.state === ConnectionState.Connected) {
         Column() {
-          AccountUsageSheet({ service: this.service, hostId: this.hostId })
+          AccountUsageSheet({ service: this.service, hostId: this.hostId, bottomInset: this.bottomInset })
         }.width('100%').layoutWeight(1)
       } else {
         Notice({ title: this.state === ConnectionState.Failed ? localized($r('app.string.bot_connect_failed')) :

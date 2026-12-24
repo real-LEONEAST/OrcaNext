@@ -155,7 +155,7 @@ test('automations filter by bot id, prefill selected bot on create, and keep glo
 
   const index = read('entry/src/main/ets/pages/Index.ets');
   assert.match(index, /class HostToolsRoute \{[\s\S]*?readonly initialBotId: string;/);
-  assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: this\.hostId, root: true,\s*onSwitchHost:/);
+  assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: this\.hostId, root: true,\s*(?:bottomInset: [^,]+,\s*)?onSwitchHost:/);
   assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: \(param as HostToolsRoute\)\.hostId,\s*initialBotId: \(param as HostToolsRoute\)\.initialBotId/);
 
   const botPage = read('entry/src/main/ets/ui/BotConversationsPage.ets');

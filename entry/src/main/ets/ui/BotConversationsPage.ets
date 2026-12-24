@@ -13,6 +13,7 @@ import { IconButton, UiIcon } from './IconControls';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { friendlyError, sendError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
+import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 
 type SearchPhase = 'idle' | 'loading' | 'ready' | 'incomplete';
 
@@ -23,6 +24,8 @@ export struct BotConversationsPage {
   @Prop @Watch('syncHost') active: boolean = false;
   @Prop wide: boolean = false;
   @Prop showBack: boolean = false;
+  @Prop bottomInset: number = 0;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Link botId: string;
   @State private botCollapsed: boolean = false;
   @Prop selectedChat: string = '';
@@ -616,7 +619,7 @@ export struct BotConversationsPage {
         .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 16, color: $r('app.color.orca_muted') } })
         .accessibilityText(localized($r('app.string.bot_search_placeholder'))).focusBox(actionFocus())
         .onChange(value => this.changeQuery(value)).onSubmit(() => this.searchInput.stopEditing())
-    }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
+    }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 + this.bottomInset })
     .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
   }
 
@@ -665,6 +668,8 @@ export struct BotConversationsPage {
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_grouped'))
     .bindSheet($$this.filterOpen, this.filterSheet(), { title: { title: localized($r('app.string.bot_filter')) }, height: 185,
-      showClose: true, preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_panel') })
+      showClose: true, preferType: SheetType.BOTTOM,
+      blurStyle: surfaceSheetBlurStyle(),
+      backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
   }
 }

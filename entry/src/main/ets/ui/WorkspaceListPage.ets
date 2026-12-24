@@ -16,6 +16,7 @@ import { WorkspaceCreateDraft, WorkspaceCreateSheet, creatableRepo } from './Wor
 import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceConversationRows';
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { localized, localizedArgs } from './models/Localized';
+import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 
 enum WorkspaceGrouping { Repository, Unread, None }
 enum WorkspaceOrder { Host, Activity, Name }
@@ -181,6 +182,8 @@ export struct WorkspaceListPage {
   @ObjectLink @Watch('filtersChanged') filters: WorkspaceFilters;
   @Prop showBack: boolean = true;
   @Prop wide: boolean = false;
+  @Prop bottomInset: number = 0;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Prop @Watch('syncHost') shown: number = 0;
   @Prop selectedWorktree: string = '';
   @Prop selectedHost: string = '';
@@ -880,7 +883,8 @@ export struct WorkspaceListPage {
             this.filterOpen = true;
           })
           .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.LARGE, showClose: true,
-            backgroundColor: $r('app.color.orca_panel') })
+            blurStyle: surfaceSheetBlurStyle(),
+            backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
         Blank()
         Button($r('app.string.ws_new'), { type: ButtonType.Normal })
           .height(46).padding({ left: 13, right: 13 }).backgroundColor($r('app.color.orca_raised'))
@@ -904,7 +908,7 @@ export struct WorkspaceListPage {
             title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true,
             backgroundColor: $r('app.color.orca_panel')
           })
-      }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
+      }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 + this.bottomInset })
       .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
       .bindSheet($$this.createOpen, this.createSheet(), {
         title: { title: localized($r('app.string.ws_new')) }, height: SheetSize.MEDIUM, showClose: true,

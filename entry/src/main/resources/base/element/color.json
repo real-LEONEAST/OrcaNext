@@ -23,7 +23,7 @@
     { "name": "orca_console_bar", "value": "#1A1C22" },
     { "name": "orca_console_text", "value": "#F5F6F8" },
     { "name": "orca_console_muted", "value": "#9CA3AF" },
-    { "name": "orca_grouped", "value": "#F1F3F5" },
+    { "name": "orca_grouped", "value": "#F5F5F5" },
     { "name": "orca_sidebar", "value": "#EEF1F5" },
     { "name": "orca_list_surface", "value": "#F8F9FB" },
     { "name": "orca_list_secondary", "value": "#454D5B" },

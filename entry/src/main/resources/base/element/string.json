@@ -28,6 +28,7 @@
     { "name": "home_hint_title", "value": "选择一个工作区或会话开始" },
     { "name": "home_hint_body", "value": "从首页打开活跃对话，或选择电脑查看工作区。" },
     { "name": "home_computers", "value": "电脑" },
+    { "name": "home_pair_computer", "value": "配对电脑" },
     { "name": "home_active", "value": "活跃对话" },
     { "name": "home_view_all_bots", "value": "查看全部 Bots" },
     { "name": "home_view_all_activity", "value": "查看全部活动" },

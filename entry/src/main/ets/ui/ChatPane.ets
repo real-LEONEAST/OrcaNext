@@ -60,6 +60,10 @@ import {
 } from './models/ChatMentions';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 import { acceptPromptSuggestion, canShowPromptSuggestion, promptSuggestion } from './models/OfficialParity';
+import {
+  resolveSurfaceMaterial, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder, surfaceShadow,
+  surfaceSheetBackground, surfaceSheetBlurStyle
+} from './theme/SurfaceMaterial';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
 type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'mcp' | 'goal';
@@ -209,6 +213,7 @@ export struct ChatPane {
   private slowTimer = -1;
   @State private slow: boolean = false;
   @State private follow: boolean = true;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
 
   aboutToAppear(): void {
     this.visible = true;
@@ -2644,9 +2649,11 @@ export struct ChatPane {
           SymbolGlyph(this.turnDetailsOpen ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
             .fontSize(12).fontColor([$r('app.color.orca_muted')])
         }.width('100%').alignItems(VerticalAlign.Center)
-      }.width('100%').height(34).padding({ left: 10, right: 10 }).borderRadius(10)
-        .backgroundColor($r('app.color.orca_raised'))
-        .border({ width: 0.5, color: $r('app.color.orca_outline') })
+      }.width('100%').height(34).padding({ left: 10, right: 10 }).borderRadius(17)
+        .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
+        .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
+        .border(surfaceBorder('capsule', this.theme === 'dark'))
+        .shadow(surfaceShadow('capsule', this.theme === 'dark'))
         .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
         .accessibilityText(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
           '，' + localized($r('app.string.chat_turn_details')))
@@ -2680,9 +2687,11 @@ export struct ChatPane {
                 .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
             }
           }.width('100%').alignItems(VerticalAlign.Center)
-        }.width('100%').height(34).padding({ left: 10, right: 10 }).borderRadius(12)
-          .backgroundColor($r('app.color.orca_raised'))
-          .border({ width: 0.5, color: $r('app.color.orca_outline') })
+        }.width('100%').height(34).padding({ left: 10, right: 10 }).borderRadius(17)
+          .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
+          .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
+          .border(surfaceBorder('capsule', this.theme === 'dark'))
+          .shadow(surfaceShadow('capsule', this.theme === 'dark'))
           .enabled(this.canOpenTask).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .accessibilityText(task.title + (task.stateStartedAt ? '，' + this.formatElapsedLabel(task.stateStartedAt) : ''))
           .onClick(() => { if (this.canOpenTask) { this.onOpenTask(task); } })
@@ -2808,7 +2817,8 @@ export struct ChatPane {
         }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
         .bindSheet($$this.optionOpen, this.optionSheet(), {
           height: this.optionKind === 'add' ? '57%' : this.optionKind === 'settings' ? '51%' : '60%',
-          preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_grouped'), showClose: false,
+          preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
+          backgroundColor: surfaceSheetBackground(this.theme === 'dark'), showClose: false,
           onDisappear: () => this.optionClosed()
         })
       }
