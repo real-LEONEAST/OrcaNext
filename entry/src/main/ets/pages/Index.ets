@@ -172,6 +172,8 @@ struct BotDetail {
   @Require disclosures: DisclosureState = new DisclosureState();
   @Require drafts: Drafts = new Drafts();
   @Prop showBack: boolean = true;
+  @Prop activeTasks: AgentActivityRow[] = [];
+  onOpenTask: (row: AgentActivityRow) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private transport?: TransportType = undefined;
   @State private epoch: number = 0;
@@ -375,9 +377,13 @@ struct BotDetail {
       ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
         ChatPane({ service: this.service, hostId: this.route!.hostId,
           sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
-          botHome: this.chat.home, worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
+          botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
+          worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
           disclosures: this.disclosures, online: this.homeReady && this.state === ConnectionState.Connected,
           connectionEpoch: this.epoch,
+          activeTasks: this.activeTasks,
+          canOpenTask: true,
+          onOpenTask: (row: AgentActivityRow) => this.onOpenTask(row),
           canOpenBotItem: this.supportsItems,
           onOpenItem: (itemNumber?: number, itemEventId?: string) => this.onItems(this.route!.bot, itemNumber, itemEventId) }).layoutWeight(1)
       }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
@@ -1199,7 +1205,9 @@ struct Index {
           onBack: () => { this.paths.pop(); } })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
-          drafts: this.drafts, disclosures: this.disclosures, onBack: () => { this.paths.pop(); },
+          drafts: this.drafts, disclosures: this.disclosures, activeTasks: this.agentRows,
+          onOpenTask: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
+          onBack: () => { this.paths.pop(); },
           onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id), onResolved: () => this.syncRoute(),
           onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string) =>
             this.openBotItems((param as BotRoute).hostId, bot, itemNumber ?? 0, itemEventId ?? ''),

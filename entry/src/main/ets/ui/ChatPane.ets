@@ -13,6 +13,7 @@ import {
   PHONE_REWIND, PHONE_THREAD_GOAL, REWIND_FILES, SKIP_ASYNC_QUESTIONS, ThreadGoal, currentThreadGoal,
   mergeCatalogModels, rewindFloor, rewindTarget
 } from '../rpc/AgentSessionExtras';
+import { AgentActivityRow } from '../rpc/AgentActivity';
 import {
   ChatSubmissionState, ChatWorkState, CONVERSATION_STOP, CURRENT_REQUESTS, CurrentRequestsMarker,
   legacyQuestionAnswer, PHONE_CONTINUE, QUESTION_ANSWERS, QuestionAnswer
@@ -41,8 +42,8 @@ import { ChatDictation } from './ChatDictation';
 import { localized, localizedArgs } from './models/Localized';
 import { ChatMessage } from './ChatMessage';
 import { ChatPromptCard } from './ChatPromptCard';
-import { formatQuoteDraft, interruptedTurnToContinue, latestChatTurn, legacyPendingPrompts,
-  streamingAssistantKey } from './models/ChatActions';
+import { activeTurnStartedAt, formatElapsedClock, formatQuoteDraft, interruptedTurnToContinue, latestChatTurn,
+  legacyPendingPrompts, runningSubtasksForChat, streamingAssistantKey } from './models/ChatActions';
 import { sameTranscriptMessage, TranscriptItem, TranscriptMessage, transcriptRows } from './models/ChatTranscript';
 import { ActionIcon, LoadingSkeleton, Notice, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
@@ -72,11 +73,15 @@ export struct ChatPane {
   @Prop worktreeId: string = '';
   @Prop botId: string = '';
   @Prop botHome: boolean = false;
+  @Prop botFolderWorkspaceId: string = '';
   @Prop cacheTabId: string = '';
   @Prop canOpenBotItem: boolean = false;
+  @Prop @Watch('syncElapsedTimer') activeTasks: AgentActivityRow[] = [];
+  @Prop canOpenTask: boolean = false;
   onDiff: (path: string) => void = () => {};
   onReplace: (id: string) => void = () => {};
   onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
+  onOpenTask: (row: AgentActivityRow) => void = () => {};
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop @Watch('syncConnection') connectionEpoch: number = 0;
   @ObjectLink draft: ChatDraft;
@@ -140,6 +145,10 @@ export struct ChatPane {
   @State private working: boolean = false;
   @State private interrupted: boolean = false;
   @State private streamingKey: string = '';
+  @State private turnStartedAt: number = 0;
+  @State private turnDetailsOpen: boolean = false;
+  @State private nowTick: number = 0;
+  private elapsedTimer = -1;
   private lastDisplayRows: TranscriptMessage[] = [];
   @State private stopTurnId: string = '';
   @State private continueTurnId: string = '';
@@ -214,8 +223,45 @@ export struct ChatPane {
   aboutToDisappear(): void {
     this.visible = false;
     this.stopStream();
+    this.stopElapsedTimer();
     this.dictation.cancel();
     this.tail.cancel();
+  }
+
+  private stopElapsedTimer(): void {
+    if (this.elapsedTimer !== -1) {
+      clearInterval(this.elapsedTimer);
+      this.elapsedTimer = -1;
+    }
+  }
+
+  private runningSubtasks(): AgentActivityRow[] {
+    return runningSubtasksForChat(this.activeTasks, this.hostId, this.sessionId,
+      this.worktreeId, this.botFolderWorkspaceId);
+  }
+
+  private syncElapsedTimer(): void {
+    const needsTick = this.visible && (this.working || this.runningSubtasks().length > 0);
+    if (needsTick) {
+      this.nowTick = Date.now();
+      if (this.elapsedTimer === -1) {
+        this.elapsedTimer = setInterval(() => {
+          if (this.visible && (this.working || this.runningSubtasks().length > 0)) {
+            this.nowTick = Date.now();
+          } else {
+            this.stopElapsedTimer();
+          }
+        }, 1000);
+      }
+    } else {
+      this.stopElapsedTimer();
+    }
+  }
+
+  private formatElapsedLabel(startedAt: number): string {
+    const elapsedMs = Math.max(0, (this.nowTick || Date.now()) - startedAt);
+    const clock = formatElapsedClock(elapsedMs);
+    return clock || localizedArgs($r('app.string.chat_elapsed_seconds'), Math.max(0, Math.floor(elapsedMs / 1000)));
   }
 
   private stopStream(): void {
@@ -223,6 +269,9 @@ export struct ChatPane {
     this.stopChatStatus = undefined;
     this.asyncQuestion = undefined;
     this.streamingKey = '';
+    this.turnStartedAt = 0;
+    this.turnDetailsOpen = false;
+    this.stopElapsedTimer();
     this.rewindBlocked = false;
     this.rewindOpen = false;
     this.catalogRequest++;
@@ -455,7 +504,16 @@ export struct ChatPane {
 
   private updateWork(items: ChatItem[]): void {
     const latest = latestChatTurn(items, this.work);
+    const wasWorking = this.working;
     this.working = this.work.working ?? (latest ? latest.turn.state === 'running' : this.hostWorking);
+    if (this.working) {
+      const fallback = wasWorking && this.turnStartedAt > 0 ? this.turnStartedAt : Date.now();
+      this.turnStartedAt = activeTurnStartedAt(items, latest, fallback);
+    } else {
+      this.turnStartedAt = 0;
+      this.turnDetailsOpen = false;
+    }
+    this.syncElapsedTimer();
     this.streamingKey = streamingAssistantKey(this.lastDisplayRows, this.working);
     this.interrupted = latest?.turn.state === 'interrupted';
     this.stopTurnId = latest?.turn.state === 'running' ? latest.turn.turnId : '';
@@ -2265,6 +2323,14 @@ export struct ChatPane {
           false, $r('sys.symbol.paperclip'))
       }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     }
+    if (this.chatOptions || this.contextText) {
+      Column() {
+        this.optionRow(localized($r('app.string.composer_settings')),
+          this.models().find(model => model.id === this.chatOptions?.current.model)?.label ||
+            this.chatOptions?.current.model || this.contextText,
+          true, () => this.openOptionPage('settings'), false, $r('sys.symbol.slider_horizontal_2'), true)
+      }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
+    }
     Column() {
       if (this.worktreeId) {
         this.optionRow(localized($r('app.string.workspace_files')), '', this.online, () => this.openOptionPage('files'),
@@ -2565,6 +2631,65 @@ export struct ChatPane {
     })
   }
 
+  @Builder
+  turnElapsedBar() {
+    Column({ space: 4 }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 6 }) {
+          Blank().width(6).height(6).borderRadius(3).backgroundColor($r('app.color.orca_warning'))
+          Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)))
+            .fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          Text(localized($r('app.string.chat_turn_details'))).fontSize(11).fontColor($r('app.color.orca_muted'))
+          SymbolGlyph(this.turnDetailsOpen ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+            .fontSize(12).fontColor([$r('app.color.orca_muted')])
+        }.width('100%').alignItems(VerticalAlign.Center)
+      }.width('100%').height(34).padding({ left: 10, right: 10 }).borderRadius(10)
+        .backgroundColor($r('app.color.orca_raised'))
+        .border({ width: 0.5, color: $r('app.color.orca_outline') })
+        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .accessibilityText(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
+          '，' + localized($r('app.string.chat_turn_details')))
+        .onClick(() => this.turnDetailsOpen = !this.turnDetailsOpen)
+      if (this.turnDetailsOpen) {
+        Column({ space: 2 }) {
+          if (this.contextText) {
+            Text(this.contextText).fontSize(12).fontColor($r('app.color.orca_muted')).width('100%')
+          }
+          Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
+            (this.lastDisplayRows.filter(row => row.activityTitle === '工具活动').length ?
+              ' · ' + this.lastDisplayRows.filter(row => row.activityTitle === '工具活动').length.toString() : ''))
+            .fontSize(12).fontColor($r('app.color.orca_muted')).width('100%')
+        }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 4 })
+          .borderRadius(8).backgroundColor($r('app.color.orca_panel'))
+      }
+    }.width('100%').constraintSize({ maxWidth: 780 }).padding({ left: 10, right: 10, top: 6 })
+  }
+
+  @Builder
+  runningSubtasksBar() {
+    Column({ space: 4 }) {
+      ForEach(this.runningSubtasks(), (task: AgentActivityRow) => {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 8 }) {
+            Blank().width(6).height(6).borderRadius(3).backgroundColor($r('app.color.orca_accent')).flexShrink(0)
+            Text(task.title).fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            if (task.stateStartedAt) {
+              Text(this.formatElapsedLabel(task.stateStartedAt)).fontSize(11)
+                .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+            }
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').height(34).padding({ left: 10, right: 10 }).borderRadius(12)
+          .backgroundColor($r('app.color.orca_raised'))
+          .border({ width: 0.5, color: $r('app.color.orca_outline') })
+          .enabled(this.canOpenTask).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(task.title + (task.stateStartedAt ? '，' + this.formatElapsedLabel(task.stateStartedAt) : ''))
+          .onClick(() => { if (this.canOpenTask) { this.onOpenTask(task); } })
+      }, (task: AgentActivityRow) => task.key + ':' + task.status + ':' + (task.stateStartedAt ?? 0))
+    }.width('100%').constraintSize({ maxWidth: 780 })
+  }
+
   build() {
     Column({ space: 8 }) {
       if (this.problem && this.online) {
@@ -2572,6 +2697,9 @@ export struct ChatPane {
       }
       if (this.slow) {
         Notice({ title: localized($r('app.string.read_slow')), action: localized($r('app.string.retry_chat')), onAction: () => this.load() })
+      }
+      if (this.working && this.turnStartedAt > 0) {
+        this.turnElapsedBar()
       }
       Stack({ alignContent: Alignment.BottomEnd }) {
         if (this.messageCount > 0 || (this.hasOlder && this.online) || this.historyProblem) {
@@ -2642,6 +2770,9 @@ export struct ChatPane {
         }
         this.completions()
         Column({ space: 6 }) {
+          if (this.runningSubtasks().length) {
+            this.runningSubtasksBar()
+          }
           if (this.queued.length || this.queueProblem || this.queueText) {
             this.queueCard()
           }

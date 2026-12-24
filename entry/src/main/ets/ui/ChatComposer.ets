@@ -312,7 +312,6 @@ export struct ChatComposer {
             this.deliveryControl()
           }.width('100%').flexShrink(0).padding({ top: 2 })
         } else {
-          this.modelControl(true)
           this.microphone()
           this.deliveryControl()
         }
@@ -320,7 +319,7 @@ export struct ChatComposer {
     }
     .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
     .padding(5).borderRadius(this.expanded() ? 16 : 24).backgroundColor($r('app.color.orca_chat_composer'))
-    .border({ width: 1, color: $r('app.color.orca_outline') })
+    .border({ width: this.expanded() ? 0.5 : 0, color: $r('app.color.orca_outline') })
     .bindSheet($$this.deliveryOpen, this.deliveryChoices(), { title: { title: localized($r('app.string.composer_delivery')) }, height: 190,
       backgroundColor: $r('app.color.orca_panel'), preferType: SheetType.BOTTOM, showClose: true })
   }

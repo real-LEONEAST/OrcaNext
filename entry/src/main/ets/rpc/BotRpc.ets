@@ -120,6 +120,28 @@ export function itemEventNumber(id: string): number {
   return /^e[0-9]+$/.test(id) ? Number(id.slice(1)) : 0;
 }
 
+export interface BotItemGroups {
+  needsYou: BotItem[];
+  active: BotItem[];
+  closed: BotItem[];
+}
+
+export function groupBotItems(items: BotItem[]): BotItemGroups {
+  const needsYou: BotItem[] = [];
+  const active: BotItem[] = [];
+  const closed: BotItem[] = [];
+  for (const item of items) {
+    if (item.status === 'done' || item.status === 'canceled') {
+      closed.push(item);
+    } else if (item.status === 'needs_you' || !!item.question?.text?.trim()) {
+      needsYou.push(item);
+    } else {
+      active.push(item);
+    }
+  }
+  return { needsYou, active, closed };
+}
+
 export function botItemStatusLabel(status: string): string {
   switch (status) {
     case 'planned': return '待办';

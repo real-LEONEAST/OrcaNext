@@ -59,6 +59,7 @@ export interface AgentActivityRow extends AgentTarget {
   status: string;
   unread: boolean;
   time: number;
+  stateStartedAt?: number;
   statusExpiresAt?: number;
 }
 
@@ -200,6 +201,8 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
         status,
         unread: agent.activity?.unread ?? (state !== 'working' && (workspace.unread ?? false)),
         time: agent.activity?.sortAt ?? agent.stateStartedAt ?? agent.updatedAt ?? 0,
+        stateStartedAt: typeof agent.stateStartedAt === 'number' && Number.isFinite(agent.stateStartedAt) &&
+          agent.stateStartedAt > 0 ? agent.stateStartedAt : undefined,
         statusExpiresAt: !agent.activity?.status && !agent.structuredHostOwned && observedAt > 0 ?
           observedAt + LEGACY_STATUS_MAX_AGE : undefined
       });

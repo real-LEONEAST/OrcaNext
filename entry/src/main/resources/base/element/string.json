@@ -1234,6 +1234,13 @@
     { "name": "chat_quote_reply", "value": "引用到输入框" },
     { "name": "auto_filtered_by_bot", "value": "已按 Bot「%s」筛选" },
     { "name": "auto_show_all", "value": "显示全部" },
-    { "name": "auto_empty_for_bot", "value": "该 Bot 暂无关联的自动化" }
+    { "name": "auto_empty_for_bot", "value": "该 Bot 暂无关联的自动化" },
+    { "name": "chat_working_elapsed", "value": "工作中 · 已用 %s" },
+    { "name": "chat_turn_details", "value": "回合详情" },
+    { "name": "chat_elapsed_seconds", "value": "%d 秒" },
+    { "name": "bot_items_group_needs_you", "value": "需要你" },
+    { "name": "bot_items_group_active", "value": "进行中与待办" },
+    { "name": "bot_items_group_closed", "value": "已关闭" },
+    { "name": "bot_items_snoozed_until", "value": "已延后至 %s" }
   ]
 }

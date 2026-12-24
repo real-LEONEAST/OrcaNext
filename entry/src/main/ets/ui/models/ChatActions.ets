@@ -1,6 +1,6 @@
 import { ChatSubmissionState, ChatWorkState, isPendingPrompt, LatestTurn } from '../../rpc/AgentControl';
 import type { ChatItem, SessionTab } from '../../rpc/RuntimeRpc';
-import { sessionIdForPane } from '../../rpc/AgentActivity';
+import { AgentActivityRow, agentRunning, chatPaneKey, sessionIdForPane } from '../../rpc/AgentActivity';
 
 export function sessionTabForPane(tabs: SessionTab[], paneKey: string): SessionTab | undefined {
   const sessionId = sessionIdForPane(paneKey);
@@ -99,4 +99,63 @@ export function streamingAssistantKey(rows: StreamableRow[], working: boolean): 
     }
   }
   return '';
+}
+
+export function formatElapsedClock(elapsedMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (totalSeconds < 60) {
+    return '';
+  }
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return hours.toString() + ':' + minutes.toString().padStart(2, '0') + ':' + seconds.toString().padStart(2, '0');
+  }
+  return minutes.toString() + ':' + seconds.toString().padStart(2, '0');
+}
+
+export function activeTurnStartedAt(items: ChatItem[], latest: LatestTurn | null, fallbackAt: number = 0): number {
+  if (!latest || latest.turn.state !== 'running') {
+    return fallbackAt > 0 ? fallbackAt : 0;
+  }
+  const turnItem = items.find(item => item.itemId === latest.itemId);
+  if (typeof turnItem?.observedAt === 'number' && Number.isFinite(turnItem.observedAt) && turnItem.observedAt > 0) {
+    return turnItem.observedAt;
+  }
+  const openerId = turnItem?.body.userItemId ?? turnItem?.body.turnLifecycle?.userItemId;
+  if (openerId) {
+    const opener = items.find(item => item.itemId === openerId);
+    if (typeof opener?.observedAt === 'number' && Number.isFinite(opener.observedAt) && opener.observedAt > 0) {
+      return opener.observedAt;
+    }
+  }
+  return fallbackAt > 0 ? fallbackAt : 0;
+}
+
+export function runningSubtasksForChat(rows: AgentActivityRow[], hostId: string, sessionId: string,
+  worktreeId: string = '', botFolderWorkspaceId: string = ''): AgentActivityRow[] {
+  if (!rows.length || !hostId) {
+    return [];
+  }
+  const selfPane = sessionId ? chatPaneKey(sessionId) : '';
+  const folderWorktree = botFolderWorkspaceId ? 'folder:' + botFolderWorkspaceId : '';
+  return rows.filter(row => {
+    if (row.hostId !== hostId || !agentRunning(row.status)) {
+      return false;
+    }
+    if (selfPane && row.paneKey === selfPane) {
+      return false;
+    }
+    if (selfPane && row.parentPaneKey === selfPane) {
+      return true;
+    }
+    if (folderWorktree && row.worktreeId === folderWorktree) {
+      return true;
+    }
+    if (worktreeId && row.worktreeId === worktreeId) {
+      return true;
+    }
+    return false;
+  }).slice(0, 2);
 }

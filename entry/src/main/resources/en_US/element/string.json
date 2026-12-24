@@ -1234,6 +1234,13 @@
     { "name": "chat_quote_reply", "value": "Quote in input" },
     { "name": "auto_filtered_by_bot", "value": "Filtered by Bot \"%s\"" },
     { "name": "auto_show_all", "value": "Show all" },
-    { "name": "auto_empty_for_bot", "value": "No automations for this Bot yet" }
+    { "name": "auto_empty_for_bot", "value": "No automations for this Bot yet" },
+    { "name": "chat_working_elapsed", "value": "Working · %s" },
+    { "name": "chat_turn_details", "value": "Turn details" },
+    { "name": "chat_elapsed_seconds", "value": "%ds" },
+    { "name": "bot_items_group_needs_you", "value": "Needs you" },
+    { "name": "bot_items_group_active", "value": "Active" },
+    { "name": "bot_items_group_closed", "value": "Closed" },
+    { "name": "bot_items_snoozed_until", "value": "Snoozed until %s" }
   ]
 }
