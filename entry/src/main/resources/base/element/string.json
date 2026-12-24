@@ -1264,6 +1264,10 @@
     { "name": "aux_usage_used", "value": "已用 %d%" },
     { "name": "aux_usage_used_a11y", "value": "%s，已用 %d%" },
     { "name": "aux_usage_active", "value": "使用中" },
-    { "name": "aux_usage_updated_rel", "value": "%s前更新" }
+    { "name": "aux_usage_updated_rel", "value": "%s前更新" },
+    { "name": "nav_activity", "value": "动态" },
+    { "name": "nav_sessions", "value": "会话" },
+    { "name": "nav_usage_full", "value": "使用情况" },
+    { "name": "nav_more", "value": "更多" }
   ]
 }

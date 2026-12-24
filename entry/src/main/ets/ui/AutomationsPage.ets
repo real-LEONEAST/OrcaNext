@@ -625,9 +625,6 @@ export struct AutomationsPage {
             action: () => this.prepareForm(this.selected) })
           IconButton({ glyph: $r('app.media.ui_trash_2'), label: localized($r('app.string.auto_delete')), danger: true, available: this.online && !this.busy,
             action: () => this.requestDelete() })
-        } else {
-          IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.auto_new')), solid: true,
-            available: this.online && !this.busy, action: () => this.prepareForm() })
         }
       }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
         .bindSheet($$this.formOpen, this.form(), { showClose: false, height: '88%',

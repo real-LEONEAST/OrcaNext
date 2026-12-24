@@ -181,6 +181,7 @@ export struct HomePage {
   onAllActivity: () => void = () => {};
   onSettings: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
+  onNeedsYouCount: (count: number) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
   @State private bots: HomeBotRow[] = [];
   @State private showFirstPairing: boolean = false;
@@ -216,6 +217,8 @@ export struct HomePage {
 
   private rankBots(): void {
     this.bots = previewBots(this.catalogRows, this.agentRows);
+    const totalNeeds = this.catalogRows.reduce((sum, row) => sum + Math.max(0, row.needsYouCount), 0);
+    this.onNeedsYouCount(totalNeeds);
   }
 
   private addComputer(): void {

@@ -100,4 +100,19 @@ test('P2 UI components wire decisions, read-only Bot files, segmented shell, exp
   const autos = read('entry/src/main/ets/ui/AutomationsPage.ets');
   assert.match(autos, /auto_recent_runs/);
   assert.match(autos, /ButtonType\.Circle/);
+  assert.doesNotMatch(autos, /app\.media\.ui_plus/);
+});
+
+test('bottom navigation aligns to 5 official tabs with More sheet and no placeholder buttons', () => {
+  const index = read('entry/src/main/ets/pages/Index.ets');
+  assert.match(index, /\$r\('app\.string\.nav_activity'\)/);
+  assert.match(index, /\$r\('app\.string\.nav_bots'\)/);
+  assert.match(index, /\$r\('app\.string\.nav_sessions'\)/);
+  assert.match(index, /\$r\('app\.string\.nav_usage_full'\)/);
+  assert.match(index, /\$r\('app\.string\.nav_more'\)/);
+  assert.match(index, /this\.botsBadgeCount/);
+  assert.match(index, /moreSheet\(/);
+  assert.match(index, /this\.changeSection\('automation'\)/);
+  assert.match(index, /this\.openDetail\('settings'\)/);
+  assert.doesNotMatch(index, /产物|任务中心/);
 });

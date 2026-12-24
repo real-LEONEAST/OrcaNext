@@ -482,6 +482,8 @@ struct Index {
   @State private railExpanded: boolean = false;
   @State private preferredListWidth?: number = undefined;
   @State private sheetOpen: boolean = false;
+  @State private moreOpen: boolean = false;
+  @State private botsBadgeCount: number = 0;
   @State private diagnosticsOpen: boolean = false;
   @State private diagnosticHost: string = '';
   @State private pairing: boolean = false;
@@ -568,6 +570,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.moreOpen) {
+      this.moreOpen = false;
+      return true;
+    }
     if (this.diagnosticsOpen) {
       this.diagnosticsOpen = false;
       return true;
@@ -970,6 +976,7 @@ struct Index {
       onAllActivity: () => this.openDetail('agent-activity'),
       onSettings: () => this.openDetail('settings'),
       onDiagnostics: (id: string) => this.openDiagnostics(id),
+      onNeedsYouCount: (count: number) => this.botsBadgeCount = count,
       onAdd: () => this.sheetOpen = true,
       onOpen: (host: HostProfile) => this.openHost(host)
     })
@@ -1092,20 +1099,82 @@ struct Index {
     })
   }
 
+  private isBottomTabActive(tabKey: string): boolean {
+    if (tabKey === 'more') {
+      return this.moreOpen || this.isSectionActive('automation') || this.isSectionActive('settings');
+    }
+    return this.isSectionActive(tabKey as PrimarySection);
+  }
+
+  private bottomTabBadge(tabKey: string): number {
+    return tabKey === 'bot' ? this.botsBadgeCount : 0;
+  }
+
   @Builder
-  bottomNavButton(title: Resource, section: PrimarySection, glyph: Resource, selectedGlyph: Resource) {
+  bottomNavButton(title: Resource, tabKey: string, glyph: Resource, selectedGlyph: Resource,
+    action: () => void) {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
-        UiIcon({ glyph: this.isSectionActive(section) ? selectedGlyph : glyph, iconSize: 24,
-          tint: this.isSectionActive(section) ? $r('app.color.orca_ink') : $r('app.color.orca_muted') })
-        Text(title).fontSize(11).fontWeight(this.isSectionActive(section) ? FontWeight.Medium : FontWeight.Regular)
-          .fontColor(this.isSectionActive(section) ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
+        Stack({ alignContent: Alignment.TopEnd }) {
+          Stack({ alignContent: Alignment.Center }) {
+            UiIcon({ glyph: this.isBottomTabActive(tabKey) ? selectedGlyph : glyph, iconSize: 23,
+              tint: this.isBottomTabActive(tabKey) ? $r('app.color.orca_ink') : $r('app.color.orca_muted') })
+          }.width(30).height(24)
+          if (this.bottomTabBadge(tabKey) > 0) {
+            Stack({ alignContent: Alignment.Center }) {
+              Text(this.bottomTabBadge(tabKey) > 99 ? '99+' : this.bottomTabBadge(tabKey).toString())
+                .fontSize(10).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').maxLines(1)
+            }.constraintSize({ minWidth: 16 }).height(16).padding({ left: 4, right: 4 }).borderRadius(8)
+              .backgroundColor($r('app.color.orca_badge_red'))
+              .offset({ x: 4, y: -3 })
+          }
+        }.width(32).height(24)
+        Text(title).fontSize(11).fontWeight(this.isBottomTabActive(tabKey) ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.isBottomTabActive(tabKey) ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.width('100%')
     }.layoutWeight(1).height(49).padding(0).borderRadius(10)
     .backgroundColor(Color.Transparent)
-    .accessibilityText(localized(title) + (this.isSectionActive(section) ? localized($r('app.string.a11y_selected')) : ''))
-    .onClick(() => this.changeSection(section))
+    .accessibilityText(localized(title) +
+      (this.bottomTabBadge(tabKey) > 0 ? '，' + this.bottomTabBadge(tabKey).toString() : '') +
+      (this.isBottomTabActive(tabKey) ? localized($r('app.string.a11y_selected')) : ''))
+    .onClick(action)
     .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+  }
+
+  @Builder
+  moreSheet() {
+    Column({ space: 10 }) {
+      Column() {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 12 }) {
+            UiIcon({ glyph: $r('app.media.ui_zap'), iconSize: 20, tint: $r('app.color.orca_ink') })
+            Text($r('app.string.nav_automation')).fontSize(16).fontColor($r('app.color.orca_ink'))
+              .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+          }.width('100%')
+        }.width('100%').height(52).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .onClick(() => {
+            this.moreOpen = false;
+            this.changeSection('automation');
+          })
+        Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 48, right: 16 })
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 12 }) {
+            UiIcon({ glyph: $r('app.media.ui_settings'), iconSize: 20, tint: $r('app.color.orca_ink') })
+            Text($r('app.string.nav_settings')).fontSize(16).fontColor($r('app.color.orca_ink'))
+              .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+          }.width('100%')
+        }.width('100%').height(52).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .onClick(() => {
+            this.moreOpen = false;
+            this.openDetail('settings');
+          })
+      }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+    }.width('100%').height('100%').padding({ left: 14, right: 14, top: 4, bottom: 16 })
   }
 
   @Builder
@@ -1135,11 +1204,16 @@ struct Index {
 
   @Builder
   primaryNavItems() {
-    this.bottomNavButton($r('app.string.nav_home'), 'feed', $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'))
-    this.bottomNavButton($r('app.string.nav_bots'), 'bot', $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'))
-    this.bottomNavButton($r('app.string.nav_agents'), 'agents', $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'))
-    this.bottomNavButton($r('app.string.nav_usage'), 'usage', $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'))
-    this.bottomNavButton($r('app.string.nav_automation'), 'automation', $r('app.media.nav_automation'), $r('app.media.nav_automation_solid'))
+    this.bottomNavButton($r('app.string.nav_activity'), 'feed',
+      $r('app.media.nav_feed'), $r('app.media.nav_feed_solid'), () => this.changeSection('feed'))
+    this.bottomNavButton($r('app.string.nav_bots'), 'bot',
+      $r('app.media.nav_bots'), $r('app.media.nav_bots_solid'), () => this.changeSection('bot'))
+    this.bottomNavButton($r('app.string.nav_sessions'), 'agents',
+      $r('app.media.nav_agents'), $r('app.media.nav_agents_solid'), () => this.changeSection('agents'))
+    this.bottomNavButton($r('app.string.nav_usage_full'), 'usage',
+      $r('app.media.nav_usage'), $r('app.media.nav_usage_solid'), () => this.changeSection('usage'))
+    this.bottomNavButton($r('app.string.nav_more'), 'more',
+      $r('app.media.ui_ellipsis'), $r('app.media.ui_ellipsis'), () => this.moreOpen = true)
   }
 
   private agentHosts(): HostProfile[] {
@@ -1366,6 +1440,10 @@ struct Index {
     }.width('100%').layoutWeight(1)
     .bindSheet($$this.diagnosticsOpen, this.diagnosticsContent(), {
       height: SheetSize.LARGE, showClose: true, backgroundColor: $r('app.color.orca_grouped')
+    })
+    .bindSheet($$this.moreOpen, this.moreSheet(), {
+      title: { title: localized($r('app.string.nav_more')) }, height: 220, showClose: true,
+      preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_grouped')
     })
   }
 

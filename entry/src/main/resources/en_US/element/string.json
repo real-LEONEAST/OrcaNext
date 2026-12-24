@@ -1264,6 +1264,10 @@
     { "name": "aux_usage_used", "value": "%d% used" },
     { "name": "aux_usage_used_a11y", "value": "%s, %d% used" },
     { "name": "aux_usage_active", "value": "Active" },
-    { "name": "aux_usage_updated_rel", "value": "Updated %s ago" }
+    { "name": "aux_usage_updated_rel", "value": "Updated %s ago" },
+    { "name": "nav_activity", "value": "Activity" },
+    { "name": "nav_sessions", "value": "Sessions" },
+    { "name": "nav_usage_full", "value": "Usage" },
+    { "name": "nav_more", "value": "More" }
   ]
 }
