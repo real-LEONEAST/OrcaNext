@@ -1,9 +1,10 @@
-import { IconButton, IconListRow } from './IconControls';
+import { IconButton } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import {
-  BOTS_ITEMS, BotItem, BotItemComment, BotItemEvent, BotItemGroups, BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite,
-  botItemStatusLabel, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID, ITEM_PLAIN_COMMENT, ITEM_QUESTION_ID,
-  ITEM_WAITING, itemEventNumber
+  BOTS_ITEMS, BotItem, BotItemComment, BotItemDecision, BotItemDecisionReply, BotItemEvent, BotItemGroups,
+  BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite, botItemStatusLabel, botItemTimestamp,
+  formatDecisionAnswer, formatRelativeTime, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID,
+  ITEM_PLAIN_COMMENT, ITEM_QUESTION_ID, ITEM_WAITING, itemEventNumber
 } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
@@ -20,8 +21,10 @@ export struct BotItemsPage {
   @Require bot?: DesktopBot = undefined;
   @Prop hostId: string = '';
   @Prop initialItemNumber: number = 0;
+  @Prop embedded: boolean = false;
   onBack: () => void = () => {};
   onChat: (chat: BotConversation) => void = () => {};
+  onAutomations: (bot: DesktopBot) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private caps: string[] = [];
   @State private items: BotItem[] = [];
@@ -40,6 +43,8 @@ export struct BotItemsPage {
   @State private needsYouOpen: boolean = true;
   @State private activeOpen: boolean = true;
   @State private closedOpen: boolean = false;
+  @State private selectMode: boolean = false;
+  @State private multiSelected: Record<string, string[]> = {};
   private stopObserving?: () => void;
   private epoch = 0;
   private token = 0;
@@ -326,79 +331,241 @@ export struct BotItemsPage {
     return localizedArgs($r('app.string.bot_items_snoozed_until'), clock);
   }
 
+  private multiKey(item: BotItem, decisionIndex: number): string {
+    return item.uid + ':' + decisionIndex.toString();
+  }
+
+  private isReplyPicked(key: string, label: string): boolean {
+    return (this.multiSelected[key] ?? []).includes(label);
+  }
+
+  private toggleMultiReply(key: string, label: string): void {
+    const current = this.multiSelected[key] ?? [];
+    const updated = current.includes(label) ? current.filter(value => value !== label) : current.concat(label);
+    const next: Record<string, string[]> = {};
+    for (const entry of Object.keys(this.multiSelected)) {
+      next[entry] = this.multiSelected[entry];
+    }
+    next[key] = updated;
+    this.multiSelected = next;
+  }
+
+  private clearMultiKey(key: string): void {
+    if (!this.multiSelected[key]) {
+      return;
+    }
+    const next: Record<string, string[]> = {};
+    for (const entry of Object.keys(this.multiSelected)) {
+      if (entry !== key) {
+        next[entry] = this.multiSelected[entry];
+      }
+    }
+    this.multiSelected = next;
+  }
+
+  private submitDecisionReply(item: BotItem, decision: BotItemDecision, labels: string[], multiKey: string = ''): void {
+    if (this.busy || this.loading || !this.online() || this.pending) {
+      return;
+    }
+    const text = formatDecisionAnswer(decision, labels);
+    if (!text) {
+      return;
+    }
+    const rpc = this.service!.rpcFor(this.hostId);
+    const questionId = this.caps.includes(ITEM_QUESTION_ID) ? item.question?.eventId : undefined;
+    const request = rpc.prepareBotItemComment(item.uid, text, this.caps.includes(ITEM_COMMENT_ID), questionId, undefined);
+    this.write(async () => {
+      const result = await rpc.commentOnBotItem(request);
+      if (result.eventId === null) {
+        this.problem = localized($r('app.string.bot_item_no_note'));
+        return;
+      }
+      if (multiKey) {
+        this.clearMultiKey(multiKey);
+      }
+    });
+  }
+
+  private itemRelativeTime(item: BotItem): string {
+    return formatRelativeTime(botItemTimestamp(item));
+  }
+
   @Builder
-  groupHeader(title: string, count: number, expanded: boolean, warning: boolean, onToggle: () => void) {
+  groupHeader(title: string, count: number, expanded: boolean, onToggle: () => void) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
-        if (warning) {
-          Stack({ alignContent: Alignment.Center }) {
-            Text('?').fontSize(11).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_warning'))
-          }.width(18).height(18).borderRadius(9)
-            .border({ width: 1.2, color: $r('app.color.orca_warning') })
-        }
-        Text(title).fontSize(13).fontWeight(FontWeight.Medium)
-          .fontColor(warning ? $r('app.color.orca_warning') : $r('app.color.orca_muted'))
-        Text(count.toString()).fontSize(11).fontWeight(FontWeight.Medium)
-          .fontColor(warning ? $r('app.color.orca_warning') : $r('app.color.orca_muted'))
-          .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(8)
-          .backgroundColor($r('app.color.orca_raised'))
+        Text(title).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Text(count.toString()).fontSize(15).fontColor($r('app.color.orca_muted'))
         Blank()
         DisclosureArrow({ expanded })
       }.width('100%').alignItems(VerticalAlign.Center)
-    }.width('100%').height(38).padding({ left: 4, right: 4 }).backgroundColor(Color.Transparent)
+    }.width('100%').height(40).padding({ left: 2, right: 2 }).backgroundColor(Color.Transparent)
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .accessibilityText(title + ' ' + count.toString())
       .onClick(onToggle)
   }
 
   @Builder
-  itemRow(item: BotItem, highlightQuestion: boolean) {
-    Row({ space: 6 }) {
-      Checkbox().select(this.selected.includes(item.uid)).accessibilityText(localizedArgs($r('app.string.bot_select_item'), item.title))
-        .enabled(!this.busy && !this.loading && (this.selected.length < 200 || this.selected.includes(item.uid)))
-        .onChange(checked => {
-          this.selected = checked ? this.selected.concat(item.uid) : this.selected.filter(uid => uid !== item.uid);
-        })
-      if (highlightQuestion) {
-        Button({ type: ButtonType.Normal }) {
+  needsYouCard(item: BotItem) {
+    Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        if (this.selectMode) {
+          Checkbox().select(this.selected.includes(item.uid))
+            .accessibilityText(localizedArgs($r('app.string.bot_select_item'), item.title))
+            .enabled(!this.busy && !this.loading && (this.selected.length < 200 || this.selected.includes(item.uid)))
+            .onChange(checked => {
+              this.selected = checked ? this.selected.concat(item.uid) : this.selected.filter(uid => uid !== item.uid);
+            })
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            Text('?').fontSize(13).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_warning'))
+          }.width(24).height(24).borderRadius(12)
+            .border({ width: 1.5, color: $r('app.color.orca_warning') }).flexShrink(0)
+        }
+        Column({ space: 4 }) {
+          Text((itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') +
+            (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
+            .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          if (item.question?.gist || item.question?.text || this.itemRelativeTime(item)) {
+            Text([item.question?.gist || item.question?.text || '',
+              this.itemRelativeTime(item) ? '• ' + this.itemRelativeTime(item) : ''].filter(part => part).join('  '))
+              .fontSize(13).lineHeight('19fp').fontColor($r('app.color.orca_muted'))
+              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Top)
+        .onClick(() => this.select(item.uid))
+      if (item.question?.decisions && item.question.decisions.length > 0) {
+        ForEach(item.question.decisions, (decision: BotItemDecision, decisionIndex: number) => {
           Column({ space: 6 }) {
-            Row({ space: 8 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                Text('?').fontSize(12).fontWeight(FontWeight.Bold).fontColor($r('app.color.orca_warning'))
-              }.width(22).height(22).borderRadius(11)
-                .border({ width: 1.4, color: $r('app.color.orca_warning') }).flexShrink(0)
-              Text((itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') +
-                (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
-                .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-              Text(botItemStatusLabel(item.status)).fontSize(11).fontColor($r('app.color.orca_warning')).flexShrink(0)
-            }.width('100%').alignItems(VerticalAlign.Center)
-            if (item.question?.text) {
-              Text(item.question.text).fontSize(13).lineHeight('19fp').fontColor($r('app.color.orca_muted'))
-                .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            if (decision.question && item.question!.decisions!.length > 1) {
+              Text(decision.question).fontSize(13).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_ink')).width('100%')
             }
-            if (this.snoozeLabel(item.snoozedUntil)) {
-              Text(this.snoozeLabel(item.snoozedUntil)).fontSize(11).fontColor($r('app.color.orca_muted')).width('100%')
+            ForEach(decision.replies, (reply: BotItemDecisionReply) => {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 8 }) {
+                  if (decision.multi) {
+                    SymbolGlyph(this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label) ?
+                      $r('sys.symbol.checkmark') : $r('sys.symbol.circle'))
+                      .fontSize(15).fontColor([this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label) ?
+                        $r('app.color.orca_accent') : $r('app.color.orca_muted')]).flexShrink(0)
+                  }
+                  Column({ space: 2 }) {
+                    Text(reply.label).fontSize(14).fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.orca_ink')).textAlign(TextAlign.Start).width('100%')
+                    if (reply.detail) {
+                      Text(reply.detail).fontSize(12).fontColor($r('app.color.orca_muted'))
+                        .textAlign(TextAlign.Start).width('100%')
+                    }
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  if (reply.recommended) {
+                    Text(localized($r('app.string.bot_reply_recommended'))).fontSize(11)
+                      .fontColor($r('app.color.orca_accent')).flexShrink(0)
+                  }
+                }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 42 })
+                .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                .borderRadius(CHIP_RADIUS)
+                .backgroundColor(decision.multi && this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label) ?
+                  $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
+                .border({ width: decision.multi && this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label) ? 1 : 0,
+                  color: $r('app.color.orca_accent') })
+                .enabled(this.online() && !this.busy && !this.loading && !this.pending)
+                .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                .onClick(() => {
+                  if (decision.multi) {
+                    this.toggleMultiReply(this.multiKey(item, decisionIndex), reply.label);
+                  } else {
+                    this.submitDecisionReply(item, decision, [reply.label]);
+                  }
+                })
+            }, (reply: BotItemDecisionReply, replyIndex: number) => replyIndex.toString() + ':' + reply.label)
+            if (decision.multi && (this.multiSelected[this.multiKey(item, decisionIndex)]?.length ?? 0) > 0) {
+              Button(localized($r('app.string.bot_reply_send')), { type: ButtonType.Normal })
+                .height(38).padding({ left: 16, right: 16 }).borderRadius(19)
+                .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
+                .enabled(this.online() && !this.busy && !this.loading && !this.pending)
+                .onClick(() => this.submitDecisionReply(item, decision,
+                  this.multiSelected[this.multiKey(item, decisionIndex)] ?? [], this.multiKey(item, decisionIndex)))
             }
-          }.width('100%').alignItems(HorizontalAlign.Start)
-        }.layoutWeight(1).padding({ left: 6, right: 12, top: 10, bottom: 10 })
-          .borderRadius(CHIP_RADIUS).backgroundColor(Color.Transparent)
-          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .accessibilityText([item.title, item.question?.text ?? ''].filter(part => part).join('，'))
-          .onClick(() => this.select(item.uid))
-      } else {
-        IconListRow({
-          glyph: item.status === 'done' ? $r('app.media.ui_check') : $r('app.media.ui_clipboard_list'),
-          label: (itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') +
-            (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title,
-          detail: this.snoozeLabel(item.snoozedUntil) || botItemStatusLabel(item.status),
-          action: () => this.select(item.uid)
-        }).layoutWeight(1)
+          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 34 })
+        }, (decision: BotItemDecision, decisionIndex: number) => decisionIndex.toString() + ':' + decision.question)
       }
-    }.width('100%').padding({ left: 8 }).borderRadius(12)
+      if (this.snoozeLabel(item.snoozedUntil)) {
+        Text(this.snoozeLabel(item.snoozedUntil)).fontSize(12).fontColor($r('app.color.orca_muted'))
+          .padding({ left: 34 })
+      }
+      Button(localized(item.question?.decisions?.length ? $r('app.string.bot_reply_other') : $r('app.string.bot_reply_action')),
+        { type: ButtonType.Normal })
+        .height(34).padding({ left: 34, right: 12 }).backgroundColor(Color.Transparent)
+        .fontSize(14).fontColor($r('app.color.orca_muted')).focusBox(actionFocus())
+        .onClick(() => this.select(item.uid))
+    }.width('100%').padding(14).borderRadius(16)
       .backgroundColor($r('app.color.orca_panel'))
-      .border({ width: highlightQuestion ? 0.8 : 0.5,
-        color: highlightQuestion ? $r('app.color.orca_warning') : $r('app.color.orca_outline') })
+      .border({ width: 0.5, color: $r('app.color.orca_outline') })
+      .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  compactItemRow(item: BotItem) {
+    Row({ space: 8 }) {
+      if (this.selectMode) {
+        Checkbox().select(this.selected.includes(item.uid))
+          .accessibilityText(localizedArgs($r('app.string.bot_select_item'), item.title))
+          .enabled(!this.busy && !this.loading && (this.selected.length < 200 || this.selected.includes(item.uid)))
+          .onChange(checked => {
+            this.selected = checked ? this.selected.concat(item.uid) : this.selected.filter(uid => uid !== item.uid);
+          })
+      }
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 10 }) {
+          if (item.status === 'done') {
+            SymbolGlyph($r('sys.symbol.checkmark_circle')).fontSize(16).fontColor([$r('app.color.orca_online')]).flexShrink(0)
+          } else if (item.status === 'canceled') {
+            Blank().width(10).height(10).borderRadius(5).backgroundColor($r('app.color.orca_muted')).flexShrink(0)
+          } else {
+            Blank().width(10).height(10).borderRadius(5)
+              .border({ width: 1.5, color: item.status === 'working' ? $r('app.color.orca_warning') : $r('app.color.orca_muted') })
+              .flexShrink(0)
+          }
+          Text((itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') +
+            (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
+            .fontSize(15).fontColor($r('app.color.orca_ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          if (this.snoozeLabel(item.snoozedUntil) || this.itemRelativeTime(item)) {
+            Text(this.snoozeLabel(item.snoozedUntil) || ('• ' + this.itemRelativeTime(item)))
+              .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
+      }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding({ left: this.selectMode ? 2 : 12, right: 12, top: 8, bottom: 8 })
+        .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .onClick(() => this.select(item.uid))
+    }.width('100%').padding({ left: this.selectMode ? 8 : 0 })
+  }
+
+  @Builder
+  itemAutomationsSection() {
+    Column({ space: 6 }) {
+      Text($r('app.string.auto_title')).fontSize(15).fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.orca_muted')).padding({ left: 2, top: 8 })
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.plus')).fontSize(18).fontColor([$r('app.color.orca_ink')])
+          Text($r('app.string.auto_new')).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+        }.width('100%')
+      }.width('100%').height(52).padding({ left: 14, right: 14 })
+        .borderRadius(16).backgroundColor($r('app.color.orca_panel'))
+        .border({ width: 0.5, color: $r('app.color.orca_outline') })
+        .enabled(!!this.bot).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .onClick(() => {
+          if (this.bot) {
+            this.onAutomations(this.bot);
+          }
+        })
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -477,8 +644,21 @@ export struct BotItemsPage {
 
   build() {
     Column() {
-      DetailHeader({ title: this.uid ? localized($r('app.string.bot_task_details')) : localized($r('app.string.bot_items')), state: this.state, status: this.bot?.name ?? '',
-        onBack: () => this.uid && !this.pending ? this.select('') : this.onBack(), readOnly: !this.online() })
+      if (!this.embedded) {
+        DetailHeader({ title: this.uid ? localized($r('app.string.bot_task_details')) : localized($r('app.string.bot_items')), state: this.state, status: this.bot?.name ?? '',
+          onBack: () => this.uid && !this.pending ? this.select('') : this.onBack(), readOnly: !this.online() })
+      } else if (this.uid) {
+        Row({ space: 6 }) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(15).fontColor([$r('app.color.orca_accent')])
+              Text(localized($r('app.string.bot_items'))).fontSize(14).fontColor($r('app.color.orca_accent'))
+            }
+          }.height(36).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
+            .enabled(!this.pending).focusBox(actionFocus()).onClick(() => this.select(''))
+          Text(localized($r('app.string.bot_task_details'))).fontSize(14).fontColor($r('app.color.orca_muted'))
+        }.width('100%').padding({ left: 6, top: 4 })
+      }
       if (!this.online()) {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
@@ -486,7 +666,7 @@ export struct BotItemsPage {
         Notice({ title: this.problem, action: this.online() && !this.busy ? localized($r('app.string.action_refresh')) : '', onAction: () => this.refresh() })
       }
       Scroll() {
-        Column({ space: 10 }) {
+        Column({ space: 12 }) {
           if (this.loading) {
             Text($r('app.string.bot_reading_items')).fontColor($r('app.color.orca_muted'))
           }
@@ -495,13 +675,24 @@ export struct BotItemsPage {
           } else {
             if (this.items.length) {
               Row({ space: 8 }) {
+                Button(this.selectMode ? localized($r('app.string.bot_select_done')) : localized($r('app.string.bot_select_mode')),
+                  { type: ButtonType.Normal }).height(34).fontSize(13).padding({ left: 10, right: 10 })
+                  .borderRadius(10).backgroundColor(this.selectMode ? $r('app.color.orca_soft_accent') : Color.Transparent)
+                  .fontColor(this.selectMode ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
+                  .focusBox(actionFocus())
+                  .onClick(() => {
+                    this.selectMode = !this.selectMode;
+                    if (!this.selectMode) {
+                      this.selected = [];
+                    }
+                  })
                 Blank()
                 IconButton({ glyph: $r('app.media.ui_check'), label: localized($r('app.string.bot_mark_read')), available: this.online() &&
                   !this.busy && !this.loading, action: () => this.markRead() })
                 IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.action_refresh')), available: this.online() &&
                   !this.busy && !this.loading, action: () => this.refresh() })
-              }
-              if (this.selected.length) {
+              }.width('100%')
+              if (this.selectMode && this.selected.length) {
                 this.statusControls()
               }
             } else if (!this.loading && !this.problem && this.online()) {
@@ -509,40 +700,51 @@ export struct BotItemsPage {
             }
             if (this.groupedItems().needsYou.length) {
               this.groupHeader(localized($r('app.string.bot_items_group_needs_you')),
-                this.groupedItems().needsYou.length, this.needsYouOpen, true,
+                this.groupedItems().needsYou.length, this.needsYouOpen,
                 () => this.needsYouOpen = !this.needsYouOpen)
               if (this.needsYouOpen) {
                 ForEach(this.groupedItems().needsYou, (item: BotItem) => {
-                  this.itemRow(item, true)
+                  this.needsYouCard(item)
                 }, (item: BotItem) => 'ny:' + item.uid + '/' + item.lastEventId)
               }
             }
             if (this.groupedItems().active.length) {
               this.groupHeader(localized($r('app.string.bot_items_group_active')),
-                this.groupedItems().active.length, this.activeOpen, false,
+                this.groupedItems().active.length, this.activeOpen,
                 () => this.activeOpen = !this.activeOpen)
               if (this.activeOpen) {
-                ForEach(this.groupedItems().active, (item: BotItem) => {
-                  this.itemRow(item, false)
-                }, (item: BotItem) => 'ac:' + item.uid + '/' + item.lastEventId)
+                Column() {
+                  ForEach(this.groupedItems().active, (item: BotItem, index: number) => {
+                    if (index > 0) {
+                      Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 32, right: 12 })
+                    }
+                    this.compactItemRow(item)
+                  }, (item: BotItem) => 'ac:' + item.uid + '/' + item.lastEventId)
+                }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
               }
             }
             if (this.groupedItems().closed.length) {
               this.groupHeader(localized($r('app.string.bot_items_group_closed')),
-                this.groupedItems().closed.length, this.closedOpen, false,
+                this.groupedItems().closed.length, this.closedOpen,
                 () => this.closedOpen = !this.closedOpen)
               if (this.closedOpen) {
-                ForEach(this.groupedItems().closed, (item: BotItem) => {
-                  this.itemRow(item, false)
-                }, (item: BotItem) => 'cl:' + item.uid + '/' + item.lastEventId)
+                Column() {
+                  ForEach(this.groupedItems().closed, (item: BotItem, index: number) => {
+                    if (index > 0) {
+                      Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 32, right: 12 })
+                    }
+                    this.compactItemRow(item)
+                  }, (item: BotItem) => 'cl:' + item.uid + '/' + item.lastEventId)
+                }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
               }
             }
             if (this.closedCursor) {
               Button(localized($r('app.string.bot_more_closed'))).enabled(!this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
             }
+            this.itemAutomationsSection()
           }
         }.width('100%').constraintSize({ maxWidth: 780 }).padding(16).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
+    }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }
 }

@@ -1,10 +1,11 @@
 import { HomeBotRow, HomeBots, previewBots } from '../app/HomeBots';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentActivityRow } from '../rpc/AgentActivity';
+import { formatRelativeTime, stripMarkdownPreview } from '../rpc/BotRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, ConnectionBadge, actionFocus } from './Chrome';
-import { localized } from './models/Localized';
+import { localized, localizedArgs } from './models/Localized';
 import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
 import { ActiveConversationRow } from './AgentFeedSection';
 import { BotAvatar } from './BotAvatar';
@@ -112,22 +113,54 @@ struct BotSummaryRow {
   service?: OrcaClientService;
   onOpen: (row: HomeBotRow) => void = () => {};
 
+  private subtitle(): string {
+    if (this.row.needsYouCount > 0) {
+      return localizedArgs($r('app.string.bot_items_count'), this.row.needsYouCount);
+    }
+    if (this.row.workingCount > 0) {
+      return localizedArgs($r('app.string.bot_working_count'), this.row.workingCount);
+    }
+    const clean = stripMarkdownPreview(this.row.preview);
+    return clean || this.row.hostName;
+  }
+
+  private timeText(): string {
+    if (this.row.needsYouCount > 0 || this.row.workingCount > 0) {
+      return '';
+    }
+    return formatRelativeTime(this.row.lastActiveAt);
+  }
+
   build() {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
+      Row({ space: 10 }) {
         BotAvatar({ bot: this.row.bot, hostId: this.row.hostId, service: this.service })
         Column({ space: 3 }) {
-          Text(this.row.bot.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.row.hostName).fontSize(12).fontColor($r('app.color.orca_muted'))
+          Text(this.row.bot.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Row({ space: 6 }) {
+            Text(this.subtitle()).fontSize(13)
+              .fontColor(this.row.needsYouCount > 0 ? $r('app.color.orca_warning') : $r('app.color.orca_muted'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            if (this.timeText()) {
+              Text(this.timeText()).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+            }
+          }.width('100%')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+        if (this.row.needsYouCount > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            Text(this.row.needsYouCount.toString()).fontSize(12).fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF').maxLines(1)
+          }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 6, right: 6 }).borderRadius(11)
+            .backgroundColor($r('app.color.orca_badge_red'))
+        } else {
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+        }
       }.width('100%')
-    }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
     .backgroundColor(Color.Transparent)
     .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
-    .accessibilityText(localized($r('app.string.bot_open')) + ' ' + this.row.bot.name + ' · ' + this.row.hostName)
+    .accessibilityText(localized($r('app.string.bot_open')) + ' ' + this.row.bot.name + ' · ' + this.subtitle())
     .onClick(() => this.onOpen(this.row)).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
   }
 }
@@ -167,7 +200,7 @@ export struct HomePage {
         this.showPairingCode = false;
         this.showFirstPairing = true;
       }
-      this.botCatalog?.sync(this.hosts);
+      this.botCatalog?.sync(this.hosts, false, true);
     });
   }
 
@@ -178,7 +211,7 @@ export struct HomePage {
   }
 
   private refreshBots(): void {
-    this.botCatalog?.sync(this.hosts, true);
+    this.botCatalog?.sync(this.hosts, true, true);
   }
 
   private rankBots(): void {
@@ -201,10 +234,13 @@ export struct HomePage {
   }
 
   @Builder
-  sectionHeading(title: string, label: string, action: () => void) {
-    Row({ space: 4 }) {
+  sectionHeading(title: string, count: number, label: string, action: () => void) {
+    Row({ space: 6 }) {
       Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-        .layoutWeight(1)
+      if (count > 0) {
+        Text(count.toString()).fontSize(14).fontColor($r('app.color.orca_muted'))
+      }
+      Blank()
       this.sectionAction(label, action)
     }.width('100%').padding({ left: 4, top: 6 })
   }
@@ -235,20 +271,22 @@ export struct HomePage {
         Scroll() {
           Column() {
             if (this.bots.length) {
-              this.sectionHeading('Bots', localized($r('app.string.home_view_all_bots')), this.onAllBots)
+              this.sectionHeading('Bots', this.catalogRows.length || this.bots.length,
+                localized($r('app.string.home_view_all_bots')), this.onAllBots)
               Column() {
                 ForEach(this.bots.map(row => row.key), (key: string) => {
                   BotSummaryRow({ row: this.bots.find(row => row.key === key)!, service: this.service, onOpen: this.onBotOpen })
                 }, (key: string) => key)
-              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
+              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(16).clip(true)
             }
             if (this.activeRows.length) {
-              this.sectionHeading(localized($r('app.string.home_active')), localized($r('app.string.home_view_all_activity')), this.onAllActivity)
+              this.sectionHeading(localized($r('app.string.home_active')), this.activeRows.length,
+                localized($r('app.string.home_view_all_activity')), this.onAllActivity)
               Column() {
                 ForEach(this.activeRows.map(row => row.key), (key: string) => {
                   ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
                 }, (key: string) => key)
-              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
+              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(16).clip(true)
             }
             Text($r('app.string.home_computers')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
               .padding({ left: 4, top: 16, bottom: 6 })

@@ -1,6 +1,6 @@
 import { cachedBotHome, openBotHomeConversation, readBotConversations } from '../app/BotConversations';
 import { OrcaClientService } from '../app/OrcaClientService';
-import { BOTS_ITEMS, BOTS_MOBILE } from '../rpc/BotRpc';
+import { BOTS_ITEMS, BOTS_MOBILE, BotLiveSummary, formatRelativeTime, summarizeBotLive } from '../rpc/BotRpc';
 import { BotConversation, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
@@ -46,6 +46,7 @@ export struct BotConversationsPage {
   @State private actionProblem: string = '';
   @State private query: string = '';
   @State private needsYou: Record<string, number> = {};
+  @State private botSummaries: Record<string, BotLiveSummary> = {};
   @State private needsOnly: boolean = false;
   @State private showPaused: boolean = true;
   @State private filterOpen: boolean = false;
@@ -96,6 +97,7 @@ export struct BotConversationsPage {
     this.restoreOffset = true;
     this.bots = [];
     this.chats = [];
+    this.botSummaries = {};
     this.capabilities = [];
     this.botsEnabled = true;
     this.cancelReads();
@@ -136,6 +138,10 @@ export struct BotConversationsPage {
         this.botsEnabled = listing.botsEnabled !== false;
         this.bots = listing.bots;
         this.needsYou = listing.needsYou ?? {};
+        this.botSummaries = {};
+        if (this.capabilities.includes(BOTS_MOBILE)) {
+          this.loadBotSummaries(listing.bots);
+        }
         const selected = this.botCollapsed ? '' :
           (this.bots.find(bot => bot.id === this.botId)?.id ?? this.bots[0]?.id ?? '');
         if (selected !== this.botId || !this.botsEnabled) {
@@ -357,24 +363,87 @@ export struct BotConversationsPage {
     }
   }
 
+  private async loadBotSummaries(bots: DesktopBot[]): Promise<void> {
+    const host = this.hostId;
+    const epoch = this.epoch;
+    const rpc = this.service!.rpcFor(host);
+    for (const bot of bots.slice(0, 12)) {
+      if (!this.visible || this.hostId !== host || this.epoch !== epoch) {
+        return;
+      }
+      try {
+        const tree = await rpc.readBotChatTree(bot.id);
+        if (!this.visible || this.hostId !== host || this.epoch !== epoch) {
+          return;
+        }
+        const summary = summarizeBotLive(tree.chats ?? [], this.needsYou[bot.id] ?? 0);
+        const next: Record<string, BotLiveSummary> = {};
+        for (const key of Object.keys(this.botSummaries)) {
+          next[key] = this.botSummaries[key];
+        }
+        next[bot.id] = summary;
+        this.botSummaries = next;
+      } catch {
+        // Ignore individual chatTree failures; basic bot rows remain usable.
+      }
+    }
+  }
+
+  private botSubtitle(bot: DesktopBot): string {
+    const needsCount = this.needsYou[bot.id] ?? 0;
+    if (needsCount > 0) {
+      return localizedArgs($r('app.string.bot_items_count'), needsCount);
+    }
+    const summary = this.botSummaries[bot.id];
+    if (summary && summary.workingCount > 0) {
+      return localizedArgs($r('app.string.bot_working_count'), summary.workingCount);
+    }
+    if (bot.paused) {
+      return localized($r('app.string.queue_paused'));
+    }
+    return summary?.preview ?? '';
+  }
+
+  private botTime(bot: DesktopBot): string {
+    const needsCount = this.needsYou[bot.id] ?? 0;
+    const summary = this.botSummaries[bot.id];
+    if (needsCount > 0 || (summary && summary.workingCount > 0)) {
+      return '';
+    }
+    return formatRelativeTime(summary?.lastActiveAt);
+  }
+
   @Builder
   botRow(bot: DesktopBot) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 10 }) {
         BotAvatar({ bot, hostId: this.hostId, service: this.service })
-        Column({ space: 4 }) {
-          Text(bot.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).maxLines(2)
+        Column({ space: 3 }) {
+          Text(bot.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (bot.paused || (this.needsYou[bot.id] ?? 0) > 0) {
-            Text(bot.paused ? localized($r('app.string.queue_paused')) :
-          localizedArgs($r('app.string.bot_pending_items'), this.needsYou[bot.id] ?? 0))
-              .fontSize(12).fontColor($r('app.color.orca_muted'))
+          if (this.botSubtitle(bot)) {
+            Row({ space: 6 }) {
+              Text(this.botSubtitle(bot)).fontSize(13)
+                .fontColor((this.needsYou[bot.id] ?? 0) > 0 ? $r('app.color.orca_warning') : $r('app.color.orca_muted'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              if (this.botTime(bot)) {
+                Text(this.botTime(bot)).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+              }
+            }.width('100%')
           }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        DisclosureArrow({ expanded: bot.id === this.botId })
+        if ((this.needsYou[bot.id] ?? 0) > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            Text((this.needsYou[bot.id] ?? 0).toString()).fontSize(12).fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF').maxLines(1)
+          }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 6, right: 6 }).borderRadius(11)
+            .backgroundColor($r('app.color.orca_badge_red'))
+        } else {
+          DisclosureArrow({ expanded: bot.id === this.botId })
+        }
       }
-    }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 10, right: 12, top: 6, bottom: 6 })
-    .borderRadius(11).backgroundColor($r('app.color.orca_panel'))
+    }.width('100%').constraintSize({ minHeight: 58 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .backgroundColor(Color.Transparent)
     .accessibilityText(bot.name + (bot.id === this.botId ? ' · ' + localized($r('app.string.bot_showing')) :
           ' · ' + localized($r('app.string.bot_view'))))
     .onClick(() => {
@@ -435,41 +504,41 @@ export struct BotConversationsPage {
 
   @Builder
   botList() {
-    List({ scroller: this.listScroller }) {
-      ForEach(this.displayedBots(), (bot: DesktopBot) => {
-        ListItem() {
-          this.botRow(bot)
-        }
-        if (bot.id === this.botId) {
-          ListItem() {
-            Column() {
-              this.botActions(bot)
-              ReadNotice({ read: this.chatStatus, subject: localized($r('app.string.bot_chats')), retry: () => this.loadChats(true) })
-              if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
-                LoadingSkeleton({ label: localized($r('app.string.bot_loading_chats')), rows: [0, 1] })
-              } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
-                Notice({ title: localized($r('app.string.bot_no_chats')) })
-              }
+    Scroll(this.listScroller) {
+      Column({ space: 8 }) {
+        Column() {
+          ForEach(this.displayedBots(), (bot: DesktopBot, index: number) => {
+            if (index > 0) {
+              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 60, right: 12 })
             }
-          }
-          ForEach(this.chats, (chat: BotConversation) => {
-            ListItem() {
-              this.chatRow(bot, chat)
+            this.botRow(bot)
+            if (bot.id === this.botId) {
+              Column() {
+                this.botActions(bot)
+                ReadNotice({ read: this.chatStatus, subject: localized($r('app.string.bot_chats')), retry: () => this.loadChats(true) })
+                if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
+                  LoadingSkeleton({ label: localized($r('app.string.bot_loading_chats')), rows: [0, 1] })
+                } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
+                  Notice({ title: localized($r('app.string.bot_no_chats')) })
+                }
+                ForEach(this.chats, (chat: BotConversation) => {
+                  this.chatRow(bot, chat)
+                }, (chat: BotConversation) => this.chatKey(bot, chat))
+              }.width('100%').padding({ bottom: 4 })
             }
-          }, (chat: BotConversation) => this.chatKey(bot, chat))
+          }, (bot: DesktopBot) => bot.id + '/' + bot.name)
+        }.width('100%').borderRadius(16).clip(true).backgroundColor($r('app.color.orca_panel'))
+        if (!this.displayedBots().length) {
+          Notice({ title: localized($r('app.string.bot_no_filtered')) })
         }
-      }, (bot: DesktopBot) => bot.id + '/' + bot.name)
-      if (!this.displayedBots().length) {
-        ListItem() { Notice({ title: localized($r('app.string.bot_no_filtered')) }) }
-      }
-    }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, bottom: 8 })
+      }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
+    }.width('100%').layoutWeight(1).align(Alignment.Top)
     .onAreaChange(() => this.restorePosition())
     .onDidScroll(() => {
       if (!this.restoreOffset && this.active && !this.query.trim() && this.chatStatus.phase === 'ready') {
         this.scrollPosition.save(this.hostId, this.botId, this.listScroller.currentOffset().yOffset);
       }
     })
-    .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
   }
 
   @Builder
@@ -594,7 +663,7 @@ export struct BotConversationsPage {
           this.searchBar()
         }
       }
-    }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_grouped'))
     .bindSheet($$this.filterOpen, this.filterSheet(), { title: { title: localized($r('app.string.bot_filter')) }, height: 185,
       showClose: true, preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_panel') })
   }

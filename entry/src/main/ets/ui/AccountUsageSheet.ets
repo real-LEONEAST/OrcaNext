@@ -1,4 +1,5 @@
 import { OrcaClientService } from '../app/OrcaClientService';
+import { formatRelativeTime } from '../rpc/BotRpc';
 import { RateLimits, UsageMeter, UsageProvider, UsageReading, usageMeters, usageProviders } from '../rpc/ChatCommands';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
@@ -23,29 +24,44 @@ struct UsageReadingCard {
     return localized($r('app.string.aux_usage_unsupported'));
   }
 
+  private meterColor(usedPercent: number): Resource {
+    if (usedPercent >= 95) {
+      return $r('app.color.orca_danger');
+    }
+    if (usedPercent >= 85) {
+      return $r('app.color.orca_warning');
+    }
+    return $r('app.color.orca_online');
+  }
+
   build() {
-    Column({ space: 8 }) {
+    Column({ space: 10 }) {
       if (this.showAccount) {
-        Text(this.reading.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Row({ space: 8 }) {
+          Text(this.reading.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (usageMeters(this.reading.rateLimits).length) {
+            Text(localized($r('app.string.aux_usage_active'))).fontSize(11).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_accent')).padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(10).backgroundColor($r('app.color.orca_soft_accent'))
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
       }
       if (!usageMeters(this.reading.rateLimits).length) {
         Text(this.status()).fontSize(13).fontColor($r('app.color.orca_muted'))
       } else {
-        if (this.reading.rateLimits?.status !== 'ok' && this.reading.rateLimits?.updatedAt) {
-          Text(localizedArgs($r('app.string.aux_usage_updated'), new Date(this.reading.rateLimits.updatedAt).toLocaleString()))
-            .fontSize(12).fontColor($r('app.color.orca_muted'))
-        }
         ForEach(usageMeters(this.reading.rateLimits).slice(0, this.preview ? 2 : undefined), (meter: UsageMeter) => {
           Column({ space: 4 }) {
             Row({ space: 8 }) {
               Text(meter.label).fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-              Text(localizedArgs($r('app.string.aux_usage_remaining'), Math.round(100 - meter.percent)))
-                .fontSize(13).fontColor($r('app.color.orca_ink'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(localizedArgs($r('app.string.aux_usage_used'), Math.round(meter.percent)))
+                .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).flexShrink(0)
             }.width('100%')
-            Progress({ value: 100 - meter.percent, total: 100, type: ProgressType.Linear }).width('100%')
-              .color($r('app.color.orca_primary'))
-              .accessibilityText(localizedArgs($r('app.string.aux_usage_remaining_a11y'), meter.label,
-            Math.round(100 - meter.percent)))
+            Progress({ value: Math.round(meter.percent), total: 100, type: ProgressType.Linear }).width('100%')
+              .color(this.meterColor(meter.percent))
+              .accessibilityText(localizedArgs($r('app.string.aux_usage_used_a11y'), meter.label,
+            Math.round(meter.percent)))
             if (meter.reset) {
               Text(localizedArgs($r('app.string.aux_usage_reset'), meter.reset)).fontSize(12).fontColor($r('app.color.orca_muted'))
             }
@@ -59,7 +75,13 @@ struct UsageReadingCard {
 @Component
 struct UsageProviderCard {
   @Require @Prop provider: UsageProvider;
-  @State private expanded: boolean = false;
+  @State private expanded: boolean = true;
+
+  private updatedLabel(): string {
+    const updatedAt = this.current()?.rateLimits?.updatedAt;
+    const rel = formatRelativeTime(updatedAt);
+    return rel ? localizedArgs($r('app.string.aux_usage_updated_rel'), rel) : '';
+  }
 
   private current(): UsageReading | undefined {
     return this.provider.readings.find(row => usageMeters(row.rateLimits).length > 0) ?? this.provider.readings[0];
@@ -82,6 +104,9 @@ struct UsageProviderCard {
           UiIcon({ glyph: this.symbol(), iconSize: 19 })
           Text(this.provider.title).fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+          if (this.updatedLabel()) {
+            Text(this.updatedLabel()).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+          }
           UiIcon({ glyph: this.expanded ? $r('app.media.ui_chevron_down') : $r('app.media.ui_chevron_right'),
             iconSize: 16, tint: $r('app.color.orca_muted') })
         }.width('100%')

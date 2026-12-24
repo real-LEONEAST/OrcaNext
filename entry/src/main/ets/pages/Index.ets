@@ -16,6 +16,7 @@ import { TransportType } from '../transport/Transport';
 import { AccountUsagePage } from '../ui/AccountUsageSheet';
 import { AppLockPage } from '../ui/AppLockPage';
 import { BotConversationsPage } from '../ui/BotConversationsPage';
+import { BotFilesPane } from '../ui/BotFilesPane';
 import { BotItemsPage } from '../ui/BotItemsPage';
 import { BotGroupsPage } from '../ui/BotGroupsPage';
 import { AutomationsPage } from '../ui/AutomationsPage';
@@ -169,6 +170,7 @@ struct BotDetail {
   onResolved: () => void = () => {};
   onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string) => void = () => {};
   onSwitchChat: (chat: BotConversation) => void = () => {};
+  onAutomations: (bot: DesktopBot) => void = () => {};
   @Require disclosures: DisclosureState = new DisclosureState();
   @Require drafts: Drafts = new Drafts();
   @Prop showBack: boolean = true;
@@ -185,6 +187,9 @@ struct BotDetail {
   @State private supportsItems: boolean = true;
   @State private chatsOpen: boolean = false;
   @State private chatsLoading: boolean = false;
+  @State private activeTab: string = 'chat';
+  @State private embeddedItemNumber: number = 0;
+  @State private needsYouCount: number = 0;
   private homeEpoch = -1;
   private chatsEpoch = -1;
   private visible = false;
@@ -268,8 +273,10 @@ struct BotDetail {
       }
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
       const chats = await readBotConversations(rpc, route.bot, mobile);
+      const listing = await rpc.listBots().catch(() => undefined);
       if (current()) {
         this.botChats = chats;
+        this.needsYouCount = listing?.needsYou?.[route.bot.id] ?? 0;
       }
     } catch {
       // Keep the header usable even if the host fails to list sibling chats.
@@ -286,7 +293,7 @@ struct BotDetail {
       actions.push({
         label: localized($r('app.string.bot_items')),
         glyph: $r('app.media.ui_clipboard_list'),
-        action: () => this.onItems(this.route!.bot)
+        action: () => { this.activeTab = 'items'; }
       });
     }
     const count = Math.max(this.botChats.length, this.chat.id ? 1 : 0);
@@ -350,6 +357,34 @@ struct BotDetail {
     }.width('100%').height('100%').padding({ left: 12, right: 12, bottom: 16 })
   }
 
+  @Builder
+  segmentButton(key: string, label: Resource, badge: number = 0) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 6 }) {
+        Text(label).fontSize(14).fontWeight(this.activeTab === key ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.activeTab === key ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
+        if (badge > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            Text(badge.toString()).fontSize(11).fontWeight(FontWeight.Medium).fontColor('#FFFFFF').maxLines(1)
+          }.constraintSize({ minWidth: 18 }).height(18).padding({ left: 5, right: 5 }).borderRadius(9)
+            .backgroundColor($r('app.color.orca_badge_red'))
+        }
+      }.justifyContent(FlexAlign.Center)
+    }.layoutWeight(1).height(34).padding(0).borderRadius(9)
+      .backgroundColor(this.activeTab === key ? $r('app.color.orca_panel') : Color.Transparent)
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .onClick(() => this.activeTab = key)
+  }
+
+  @Builder
+  botSegmentBar() {
+    Row({ space: 2 }) {
+      this.segmentButton('items', $r('app.string.bot_tab_items'), this.needsYouCount)
+      this.segmentButton('chat', $r('app.string.bot_tab_chat'))
+      this.segmentButton('files', $r('app.string.bot_tab_files'))
+    }.width('100%').padding(3).borderRadius(12).backgroundColor($r('app.color.orca_raised'))
+  }
+
   private readOnly(): boolean {
     return this.chat.closed === true || !this.chat.liveSessionId;
   }
@@ -364,29 +399,55 @@ struct BotDetail {
           title: { title: localized($r('app.string.bot_switch_chat')) }, height: SheetSize.MEDIUM, showClose: true,
           preferType: SheetType.BOTTOM, backgroundColor: $r('app.color.orca_panel')
         })
-      if (this.state !== ConnectionState.Connected) {
-        Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
-          connectionLabel(this.state, this.transport) : localized($r('app.string.state_waiting_computer')), action: localized($r('app.string.action_reconnect')),
-          onAction: () => this.service!.connect(this.route!.hostId).catch(() => {}) })
-      } else if (this.homeProblem) {
-        Notice({ title: this.homeProblem, action: localized($r('app.string.action_retry')), onAction: () => {
-          this.homeEpoch = -1;
-          this.verifyHome();
-        } })
+      Column() {
+        this.botSegmentBar()
+      }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
+        .backgroundColor($r('app.color.orca_panel'))
+        .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+      if (this.activeTab === 'items') {
+        BotItemsPage({ service: this.service, hostId: this.route!.hostId, bot: this.route!.bot,
+          embedded: true, initialItemNumber: this.embeddedItemNumber,
+          onAutomations: (bot: DesktopBot) => this.onAutomations(bot),
+          onChat: (chat: BotConversation) => {
+            if (chat.id === this.chat.id) {
+              this.activeTab = 'chat';
+            } else {
+              this.onSwitchChat(chat);
+            }
+          },
+          onBack: () => this.activeTab = 'chat' }).layoutWeight(1)
+      } else if (this.activeTab === 'files') {
+        BotFilesPane({ service: this.service, hostId: this.route!.hostId,
+          folderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
+          online: this.state === ConnectionState.Connected, epoch: this.epoch }).layoutWeight(1)
+      } else {
+        if (this.state !== ConnectionState.Connected) {
+          Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
+            connectionLabel(this.state, this.transport) : localized($r('app.string.state_waiting_computer')), action: localized($r('app.string.action_reconnect')),
+            onAction: () => this.service!.connect(this.route!.hostId).catch(() => {}) })
+        } else if (this.homeProblem) {
+          Notice({ title: this.homeProblem, action: localized($r('app.string.action_retry')), onAction: () => {
+            this.homeEpoch = -1;
+            this.verifyHome();
+          } })
+        }
+        ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
+          ChatPane({ service: this.service, hostId: this.route!.hostId,
+            sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
+            botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
+            worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
+            disclosures: this.disclosures, online: this.homeReady && this.state === ConnectionState.Connected,
+            connectionEpoch: this.epoch,
+            activeTasks: this.activeTasks,
+            canOpenTask: true,
+            onOpenTask: (row: AgentActivityRow) => this.onOpenTask(row),
+            canOpenBotItem: this.supportsItems,
+            onOpenItem: (itemNumber?: number, _itemEventId?: string) => {
+              this.embeddedItemNumber = itemNumber ?? 0;
+              this.activeTab = 'items';
+            } }).layoutWeight(1)
+        }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
       }
-      ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
-        ChatPane({ service: this.service, hostId: this.route!.hostId,
-          sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
-          botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
-          worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
-          disclosures: this.disclosures, online: this.homeReady && this.state === ConnectionState.Connected,
-          connectionEpoch: this.epoch,
-          activeTasks: this.activeTasks,
-          canOpenTask: true,
-          onOpenTask: (row: AgentActivityRow) => this.onOpenTask(row),
-          canOpenBotItem: this.supportsItems,
-          onOpenItem: (itemNumber?: number, itemEventId?: string) => this.onItems(this.route!.bot, itemNumber, itemEventId) }).layoutWeight(1)
-      }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
     }.width('100%').height('100%')
   }
 }
@@ -1207,6 +1268,8 @@ struct Index {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
           drafts: this.drafts, disclosures: this.disclosures, activeTasks: this.agentRows,
           onOpenTask: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
+          onAutomations: (bot: DesktopBot) => this.openDetail('automations',
+            new HostToolsRoute((param as BotRoute).hostId, bot.id, bot.name)),
           onBack: () => { this.paths.pop(); },
           onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id), onResolved: () => this.syncRoute(),
           onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string) =>
@@ -1221,6 +1284,8 @@ struct Index {
       } else if (name === 'bot-items') {
         BotItemsPage({ service: this.client, hostId: (param as BotItemsRoute).hostId, bot: (param as BotItemsRoute).bot,
           initialItemNumber: (param as BotItemsRoute).itemNumber,
+          onAutomations: (bot: DesktopBot) => this.openDetail('automations',
+            new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),
           onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-groups') {

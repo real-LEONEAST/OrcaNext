@@ -1,4 +1,5 @@
 import { agentNeedsYou, AgentActivityRow } from '../rpc/AgentActivity';
+import { BOTS_MOBILE, BotLiveState, summarizeBotLive } from '../rpc/BotRpc';
 import { DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostSnapshot, OrcaClientService } from './OrcaClientService';
@@ -9,6 +10,18 @@ export interface HomeBotRow {
   hostName: string;
   bot: DesktopBot;
   needsYou: boolean;
+  needsYouCount: number;
+  workingCount: number;
+  liveState?: BotLiveState;
+  preview?: string;
+  lastActiveAt?: number;
+}
+
+interface BotLiveCache {
+  workingCount: number;
+  liveState: BotLiveState;
+  preview: string;
+  lastActiveAt: number;
 }
 
 class BotCatalog {
@@ -16,6 +29,7 @@ class BotCatalog {
   name: string;
   listing?: DesktopBotList;
   loading = false;
+  readonly live = new Map<string, BotLiveCache>();
 
   constructor(host: HostSnapshot) {
     this.epoch = host.connectionEpoch;
@@ -58,7 +72,7 @@ export class HomeBots {
     this.publish = publish;
   }
 
-  sync(hosts: HostSnapshot[], refresh: boolean = false): void {
+  sync(hosts: HostSnapshot[], refresh: boolean = false, includeLive: boolean = false): void {
     const online = hosts.filter(host => host.state === ConnectionState.Connected);
     const epochs = new Map(online.map(host => [host.profile.hostId, host.connectionEpoch]));
     this.catalogs.forEach((catalog, id) => {
@@ -72,11 +86,11 @@ export class HomeBots {
       if (!catalog) {
         const next = new BotCatalog(host);
         this.catalogs.set(id, next);
-        this.load(id, next);
+        this.load(id, next, includeLive);
       } else {
         catalog.name = host.profile.name;
         if (refresh) {
-          this.load(id, catalog);
+          this.load(id, catalog, includeLive);
         }
       }
     }
@@ -87,13 +101,21 @@ export class HomeBots {
     this.catalogs.clear();
   }
 
-  private async load(id: string, catalog: BotCatalog): Promise<void> {
+  private async load(id: string, catalog: BotCatalog, includeLive: boolean = false): Promise<void> {
     if (catalog.loading) {
       return;
     }
     catalog.loading = true;
     try {
-      catalog.listing = await this.client.rpcFor(id).listBots();
+      const rpc = this.client.rpcFor(id);
+      catalog.listing = await rpc.listBots();
+      if (includeLive && this.catalogs.get(id) === catalog && catalog.listing?.botsEnabled !== false &&
+        Array.isArray(catalog.listing?.bots) && catalog.listing.bots.length > 0) {
+        const status = await rpc.status().catch(() => undefined);
+        if (this.catalogs.get(id) === catalog && status?.capabilities?.includes(BOTS_MOBILE)) {
+          this.loadLiveSummaries(id, catalog);
+        }
+      }
     } catch {
       catalog.listing = undefined;
     } finally {
@@ -101,6 +123,36 @@ export class HomeBots {
       if (this.catalogs.get(id) === catalog) {
         this.update();
       }
+    }
+  }
+
+  private async loadLiveSummaries(id: string, catalog: BotCatalog): Promise<void> {
+    const rpc = this.client.rpcFor(id);
+    const bots = (catalog.listing?.bots ?? []).slice(0, 8);
+    let changed = false;
+    for (const bot of bots) {
+      if (this.catalogs.get(id) !== catalog) {
+        return;
+      }
+      try {
+        const tree = await rpc.readBotChatTree(bot.id);
+        if (this.catalogs.get(id) !== catalog) {
+          return;
+        }
+        const summary = summarizeBotLive(tree.chats ?? [], catalog.listing?.needsYou?.[bot.id] ?? 0);
+        catalog.live.set(bot.id, {
+          workingCount: summary.workingCount,
+          liveState: summary.state,
+          preview: summary.preview,
+          lastActiveAt: summary.lastActiveAt
+        });
+        changed = true;
+      } catch {
+        // Older or busy hosts keep the basic list row.
+      }
+    }
+    if (changed && this.catalogs.get(id) === catalog) {
+      this.update();
     }
   }
 
@@ -114,7 +166,17 @@ export class HomeBots {
       for (const bot of listing.bots) {
         if (typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name.trim()) {
           const key = scopedKey(hostId, bot.id);
-          rows.set(key, { key, hostId, hostName: catalog.name, bot, needsYou: (listing.needsYou?.[bot.id] ?? 0) > 0 });
+          const needsYouCount = Math.max(0, listing.needsYou?.[bot.id] ?? 0);
+          const live = catalog.live.get(bot.id);
+          rows.set(key, {
+            key, hostId, hostName: catalog.name, bot,
+            needsYou: needsYouCount > 0 || live?.liveState === 'needs-you',
+            needsYouCount,
+            workingCount: live?.workingCount ?? 0,
+            liveState: live?.liveState,
+            preview: live?.preview,
+            lastActiveAt: live?.lastActiveAt
+          });
         }
       }
     });

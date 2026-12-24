@@ -3,6 +3,7 @@ import { util } from '@kit.ArkTS';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { Automation, AutomationChanges, AutomationCreate, AutomationProject, AutomationRpc, AutomationRun,
   filterAutomationsByBot, nextAutomationSchedule, preferredBotIndex } from '../rpc/AutomationRpc';
+import { formatRelativeTime } from '../rpc/BotRpc';
 import { DesktopBot, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostSwitcher, Notice, PageTitle, actionFocus } from './Chrome';
@@ -157,6 +158,7 @@ export struct AutomationsPage {
         if (this.visible && revision === this.revision) {
           this.automations = results[0];
           this.projects = results[1];
+          this.loadAllRuns();
         }
       }
     } catch (error) {
@@ -410,6 +412,36 @@ export struct AutomationsPage {
       secondaryButton: { value: localized($r('app.string.action_delete')), fontColor: $r('app.color.orca_danger'), action: () => this.act('remove') } });
   }
 
+  private runDotColor(status: string): Resource {
+    switch (status) {
+      case 'completed':
+      case 'succeeded': return $r('app.color.orca_online');
+      case 'failed': return $r('app.color.orca_danger');
+      case 'running': return $r('app.color.orca_accent');
+      default: return $r('app.color.orca_muted');
+    }
+  }
+
+  private agentGlyph(agentId: string): Resource {
+    switch (agentId) {
+      case 'codex': return $r('app.media.orca_harness_codex');
+      case 'claude': return $r('app.media.orca_harness_claude');
+      case 'antigravity': return $r('app.media.orca_harness_antigravity');
+      default: return $r('app.media.ui_zap');
+    }
+  }
+
+  private runSummaryText(run: AutomationRun): string {
+    const status = this.runStatus(run.status);
+    if (run.error?.trim()) {
+      return status + ' · ' + run.error.trim();
+    }
+    if (run.title?.trim()) {
+      return status + ' · ' + run.title.trim();
+    }
+    return status;
+  }
+
   private runStatus(status: string): string {
     switch (status) {
       case 'completed':
@@ -601,159 +633,169 @@ export struct AutomationsPage {
         .bindSheet($$this.formOpen, this.form(), { showClose: false, height: '88%',
           backgroundColor: $r('app.color.orca_grouped'),
           onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
-      if (!this.selected) {
-        Row({ space: 6 }) {
-          Button(localized($r('app.string.auto_title')), { type: ButtonType.Normal }).layoutWeight(1).height(38)
-            .fontSize(14).backgroundColor(this.autoTab === 'automations' ?
-              $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
-            .fontColor(this.autoTab === 'automations' ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
-            .onClick(() => this.autoTab = 'automations')
-          Button(localized($r('app.string.auto_execute')), { type: ButtonType.Normal }).layoutWeight(1).height(38)
-            .fontSize(14).backgroundColor(this.autoTab === 'runs' ?
-              $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
-            .fontColor(this.autoTab === 'runs' ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
-            .onClick(() => { this.autoTab = 'runs'; this.loadAllRuns(); })
-        }.width('100%').padding({ left: 10, right: 10, bottom: 6 })
-      }      if (!this.online || this.problem) {
+      if (!this.online || this.problem) {
         Notice({ title: this.online ? this.problem : localized($r('app.string.auto_wait_connection')) })
       }
-      Scroll() {
-        Column({ space: 8 }) {
-          if (this.selected) {
-            Row({ space: 10 }) {
-              Text($r('app.string.auto_enable_label')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-              Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled })
-                .onChange(() => this.act('enable'))
-            }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
-            if (!this.selected.enabled || this.selected.nextRunAt <= 0) {
-              Text($r('app.string.auto_no_next')).fontSize(12).fontColor($r('app.color.orca_muted'))
-                .width('100%').padding({ left: 4 })
-            }
-            Text($r('app.string.auto_schedule')).fontSize(13).fontColor($r('app.color.orca_muted'))
-              .width('100%').padding({ left: 4, top: 6 })
-            Column() {
-              this.infoRow(localized($r('app.string.auto_repeat')), scheduleText(this.selected))
-              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
-              this.infoRow(localized($r('app.string.auto_agent')), this.agentText(this.selected))
-              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
-              this.infoRow(localized($r('app.string.auto_project')), this.projectText(this.selected))
-              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
-              this.infoRow(localized($r('app.string.auto_workspace_label')), this.workspaceText(this.selected))
-              Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
-              this.infoRow(localized($r('app.string.auto_run_location')),
-          this.selected.workspaceMode === 'existing' ?
-            (this.selected.reuseSession ? localized($r('app.string.auto_reuse_existing')) :
-              localized($r('app.string.auto_existing_workspace'))) :
-            localized($r('app.string.auto_new_chat_each')))
-            }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
-            Text($r('app.string.auto_instruction')).fontSize(13).fontColor($r('app.color.orca_muted'))
-              .width('100%').padding({ left: 4, top: 6 })
-            Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14).lineHeight(20)
-              .width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
-            Text($r('app.string.auto_recent_runs')).fontSize(13).fontColor($r('app.color.orca_muted'))
-              .width('100%').padding({ left: 4, top: 6 })
-            Button(localized($r('app.string.auto_edit'))).width('100%').height(44)
-              .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-              .onClick(() => this.prepareForm(this.selected))
-            ForEach(this.runRows, (run: AutomationRun) => {
-              Button((run.title || localized($r('app.string.auto_run'))) + ' · ' + this.runStatus(run.status) + ' · ' +
-                new Date(run.createdAt).toLocaleString()).width('100%').constraintSize({ minHeight: 46 })
-                .onClick(() => this.openRun(run)).focusBox(actionFocus())
-            }, (run: AutomationRun) => run.id + ':' + run.status)
-            if (this.canPage) {
-              Button(localized($r('app.string.auto_earlier'))).enabled(!this.loading && this.online).onClick(() => this.refresh(true))
-            } else if (!this.runRows.length) {
-              Notice({ title: this.loading ? localized($r('app.string.auto_loading_runs')) : localized($r('app.string.auto_no_runs')) })
-            }
-          } else if (this.autoTab === 'runs') {
-            if (this.runsLoading) {
-              Notice({ title: localized($r('app.string.auto_loading_runs')) })
-            } else if (!this.allRuns.length) {
-              Notice({ title: localized($r('app.string.auto_no_runs_yet')) })
-            } else {
-              ForEach(this.allRuns, (run: AutomationRun) => {
-                Button({ type: ButtonType.Normal }) {
-                  Row({ space: 10 }) {
-                    Column({ space: 3 }) {
-                      Text(this.automationName(run.automationId)).fontSize(15).fontColor($r('app.color.orca_ink'))
-                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                      Text(new Date(run.createdAt).toLocaleString()).fontSize(12)
-                        .fontColor($r('app.color.orca_muted'))
-                    }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                    Text(this.runStatus(run.status)).fontSize(12).fontColor($r('app.color.orca_muted'))
-                  }.width('100%')
-                }.width('100%').constraintSize({ minHeight: 54 }).padding(12)
-                .backgroundColor($r('app.color.orca_panel')).borderRadius(16)
-                .onClick(() => this.openRun(run)).focusBox(actionFocus())
-              }, (run: AutomationRun) => run.id)
-            }
-          } else {
-            if (this.activeBotFilterId) {
-              Row({ space: 8 }) {
-                Text(localizedArgs($r('app.string.auto_filtered_by_bot'), this.filterBotLabel()))
-                  .fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                Button(localized($r('app.string.auto_show_all')), { type: ButtonType.Normal }).height(30)
-                  .fontSize(12).padding({ left: 10, right: 10 }).borderRadius(15)
-                  .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent'))
-                  .focusBox(actionFocus())
-                  .onClick(() => {
-                    this.activeBotFilterId = '';
-                    if (this.autoTab === 'runs') {
-                      this.loadAllRuns();
-                    }
-                  })
-              }.width('100%').padding({ left: 12, right: 8, top: 6, bottom: 6 })
-                .borderRadius(12).backgroundColor($r('app.color.orca_panel'))
-            }
-            if (this.filteredAutomations().length) {
-              Text(localizedArgs($r('app.string.auto_scheduled'), this.filteredAutomations().length)).fontSize(13)
-                .fontColor($r('app.color.orca_muted')).width('100%').padding({ left: 4 })
-            }
-            ForEach(this.visibleAutomations(), (row: Automation) => {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        Scroll() {
+          Column({ space: 10 }) {
+            if (this.selected) {
               Row({ space: 10 }) {
-                SymbolGlyph($r('app.media.ui_zap')).fontSize(20).fontColor([$r('app.color.orca_muted')])
-                Column({ space: 2 }) {
-                  Text(row.name).fontSize(15).fontColor($r('app.color.orca_ink'))
-                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.repeat')).fontSize(12).fontColor([$r('app.color.orca_muted')])
-                    Text(scheduleText(row)).fontSize(12).fontColor($r('app.color.orca_muted'))
+                Text($r('app.string.auto_enable_label')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled })
+                  .onChange(() => this.act('enable'))
+              }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
+              if (!this.selected.enabled || this.selected.nextRunAt <= 0) {
+                Text($r('app.string.auto_no_next')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                  .width('100%').padding({ left: 4 })
+              }
+              Text($r('app.string.auto_schedule')).fontSize(13).fontColor($r('app.color.orca_muted'))
+                .width('100%').padding({ left: 4, top: 6 })
+              Column() {
+                this.infoRow(localized($r('app.string.auto_repeat')), scheduleText(this.selected))
+                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+                this.infoRow(localized($r('app.string.auto_agent')), this.agentText(this.selected))
+                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+                this.infoRow(localized($r('app.string.auto_project')), this.projectText(this.selected))
+                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+                this.infoRow(localized($r('app.string.auto_workspace_label')), this.workspaceText(this.selected))
+                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+                this.infoRow(localized($r('app.string.auto_run_location')),
+            this.selected.workspaceMode === 'existing' ?
+              (this.selected.reuseSession ? localized($r('app.string.auto_reuse_existing')) :
+                localized($r('app.string.auto_existing_workspace'))) :
+              localized($r('app.string.auto_new_chat_each')))
+              }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+              Text($r('app.string.auto_instruction')).fontSize(13).fontColor($r('app.color.orca_muted'))
+                .width('100%').padding({ left: 4, top: 6 })
+              Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14).lineHeight(20)
+                .width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
+              Text($r('app.string.auto_recent_runs')).fontSize(13).fontColor($r('app.color.orca_muted'))
+                .width('100%').padding({ left: 4, top: 6 })
+              Button(localized($r('app.string.auto_edit'))).width('100%').height(44)
+                .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+                .onClick(() => this.prepareForm(this.selected))
+              Column() {
+                ForEach(this.runRows, (run: AutomationRun, index: number) => {
+                  if (index > 0) {
+                    Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 32, right: 12 })
                   }
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: row.enabled }).onChange(() => this.toggleRow(row))
-              }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-              .backgroundColor($r('app.color.orca_panel')).borderRadius(16).onClick(() => this.open(row))
-            }, (row: Automation) => row.id + ':' + row.name + ':' + row.enabled)
-            if (!this.filteredAutomations().length) {
-              if (this.activeBotFilterId && !this.loading) {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 10 }) {
+                      Blank().width(8).height(8).borderRadius(4).backgroundColor(this.runDotColor(run.status)).flexShrink(0)
+                      Column({ space: 2 }) {
+                        Text(this.runSummaryText(run)).fontSize(14).fontColor($r('app.color.orca_ink'))
+                          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                      if (formatRelativeTime(run.createdAt)) {
+                        Text(formatRelativeTime(run.createdAt)).fontSize(12).fontColor($r('app.color.orca_muted')).flexShrink(0)
+                      }
+                      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.orca_muted')])
+                    }.width('100%')
+                  }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                    .backgroundColor(Color.Transparent).onClick(() => this.openRun(run)).focusBox(actionFocus())
+                }, (run: AutomationRun) => run.id + ':' + run.status)
+              }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+              if (this.canPage) {
+                Button(localized($r('app.string.auto_earlier'))).enabled(!this.loading && this.online).onClick(() => this.refresh(true))
+              } else if (!this.runRows.length) {
+                Notice({ title: this.loading ? localized($r('app.string.auto_loading_runs')) : localized($r('app.string.auto_no_runs')) })
+              }
+            } else {
+              if (this.activeBotFilterId) {
+                Row({ space: 8 }) {
+                  Text(localizedArgs($r('app.string.auto_filtered_by_bot'), this.filterBotLabel()))
+                    .fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Button(localized($r('app.string.auto_show_all')), { type: ButtonType.Normal }).height(30)
+                    .fontSize(12).padding({ left: 10, right: 10 }).borderRadius(15)
+                    .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent'))
+                    .focusBox(actionFocus())
+                    .onClick(() => {
+                      this.activeBotFilterId = '';
+                      this.loadAllRuns();
+                    })
+                }.width('100%').padding({ left: 12, right: 8, top: 6, bottom: 6 })
+                  .borderRadius(12).backgroundColor($r('app.color.orca_panel'))
+              }
+              if (this.filteredAutomations().length) {
+                Text(localizedArgs($r('app.string.auto_scheduled'), this.filteredAutomations().length)).fontSize(14)
+                  .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_muted')).width('100%').padding({ left: 4, top: 4 })
+                Column() {
+                  ForEach(this.visibleAutomations(), (row: Automation, index: number) => {
+                    if (index > 0) {
+                      Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 42, right: 12 })
+                    }
+                    Row({ space: 10 }) {
+                      Image(this.agentGlyph(row.agentId)).width(18).height(18).flexShrink(0).accessibilityLevel('no')
+                      Column({ space: 2 }) {
+                        Text(row.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+                          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Row({ space: 4 }) {
+                          SymbolGlyph($r('sys.symbol.repeat')).fontSize(12).fontColor([$r('app.color.orca_muted')])
+                          Text(scheduleText(row)).fontSize(12).fontColor($r('app.color.orca_muted'))
+                        }
+                      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                      Toggle({ type: ToggleType.Switch, isOn: row.enabled }).onChange(() => this.toggleRow(row))
+                    }.width('100%').constraintSize({ minHeight: 58 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                    .onClick(() => this.open(row))
+                  }, (row: Automation) => row.id + ':' + row.name + ':' + row.enabled)
+                }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+              } else if (this.activeBotFilterId && !this.loading) {
                 Notice({ title: localized($r('app.string.auto_empty_for_bot')),
                   action: localized($r('app.string.auto_show_all')),
                   onAction: () => {
                     this.activeBotFilterId = '';
-                    if (this.autoTab === 'runs') {
-                      this.loadAllRuns();
-                    }
+                    this.loadAllRuns();
                   } })
               } else {
                 Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })
               }
+              Text($r('app.string.auto_recent_runs')).fontSize(14).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_muted')).width('100%').padding({ left: 4, top: 8 })
+              if (this.runsLoading && !this.allRuns.length) {
+                Notice({ title: localized($r('app.string.auto_loading_runs')) })
+              } else if (!this.allRuns.length) {
+                Notice({ title: localized($r('app.string.auto_no_runs_yet')) })
+              } else {
+                Column() {
+                  ForEach(this.allRuns, (run: AutomationRun, index: number) => {
+                    if (index > 0) {
+                      Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 32, right: 12 })
+                    }
+                    Button({ type: ButtonType.Normal }) {
+                      Row({ space: 10 }) {
+                        Blank().width(8).height(8).borderRadius(4).backgroundColor(this.runDotColor(run.status)).flexShrink(0)
+                        Column({ space: 2 }) {
+                          Text(this.automationName(run.automationId)).fontSize(15).fontWeight(FontWeight.Medium)
+                            .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                          Text(this.runSummaryText(run)).fontSize(12)
+                            .fontColor($r('app.color.orca_muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                        if (formatRelativeTime(run.createdAt)) {
+                          Text(formatRelativeTime(run.createdAt)).fontSize(12).fontColor($r('app.color.orca_muted')).flexShrink(0)
+                        }
+                        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.orca_muted')])
+                      }.width('100%')
+                    }.width('100%').constraintSize({ minHeight: 58 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                    .backgroundColor(Color.Transparent)
+                    .onClick(() => this.openRun(run)).focusBox(actionFocus())
+                  }, (run: AutomationRun) => run.id)
+                }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+              }
             }
-          }
-        }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
-      if (!this.selected && this.autoTab === 'automations') {
-        Row({ space: 10 }) {
-          TextInput({ text: this.searchQuery, placeholder: localized($r('app.string.auto_search_placeholder')) })
-            .layoutWeight(1).height(44).borderRadius(22).onChange(text => this.searchQuery = text)
+          }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 84 }).alignItems(HorizontalAlign.Start)
+        }.width('100%').height('100%').align(Alignment.Top)
+        if (!this.selected) {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.orca_on_primary')])
-          }.width(50).height(50).backgroundColor($r('app.color.orca_primary'))
+          }.width(52).height(52).margin({ right: 16, bottom: 16 })
+            .backgroundColor($r('app.color.orca_primary'))
+            .shadow({ radius: 10, color: '#26000000', offsetY: 3 })
             .accessibilityText(localized($r('app.string.auto_new')))
             .enabled(this.online && !this.busy).onClick(() => this.prepareForm())
-        }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 10 })
-        .backgroundColor($r('app.color.orca_grouped'))
-      }
+        }
+      }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
       .bindSheet($$this.runOpen, this.runSheet(), { title: { title: localized($r('app.string.auto_run_details')) }, height: '65%' })
   }

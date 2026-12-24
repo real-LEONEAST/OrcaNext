@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import {
+  botFolderWorktreeTarget, botItemTimestamp, formatDecisionAnswer, formatRelativeTime,
+  stripMarkdownPreview, summarizeBotLive
+} from '../entry/src/main/ets/rpc/BotRpc.ets';
+
+const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+
+test('botItemTimestamp picks the right verified timestamp for active and closed items', () => {
+  assert.equal(botItemTimestamp({ status: 'working', lastActivityAt: 300, updatedAt: 200, createdAt: 100 }), 300);
+  assert.equal(botItemTimestamp({ status: 'working', updatedAt: 200, createdAt: 100 }), 200);
+  assert.equal(botItemTimestamp({ status: 'planned', createdAt: 100 }), 100);
+  assert.equal(botItemTimestamp({ status: 'done', closedAt: 400, lastActivityAt: 300 }), 400);
+  assert.equal(botItemTimestamp({ status: 'canceled', lastActivityAt: 300 }), 300);
+  assert.equal(botItemTimestamp({ status: 'planned' }), 0);
+});
+
+test('formatRelativeTime formats real timestamps into concise labels and ignores invalid values', () => {
+  const now = 1700000000000;
+  assert.equal(formatRelativeTime(0, now), '');
+  assert.equal(formatRelativeTime(undefined, now), '');
+  assert.equal(formatRelativeTime(now - 10000, now), '刚刚');
+  assert.equal(formatRelativeTime(now - 10 * 60000, now), '10 分钟');
+  assert.equal(formatRelativeTime(now - 7 * 3600000, now), '7 小时');
+  assert.equal(formatRelativeTime(now - 3 * 86400000, now), '3 天');
+});
+
+test('stripMarkdownPreview cleans markdown syntax for Bot list previews', () => {
+  assert.equal(stripMarkdownPreview('**重点** `src/index.ts` 已更新'), '重点 src/index.ts 已更新');
+  assert.equal(stripMarkdownPreview('# 标题\n- 查看 [PR #12](https://example.com/12)\n```js\nconst a=1\n```'), '标题 查看 PR #12');
+  assert.equal(stripMarkdownPreview('> 引用 *斜体* ~~旧内容~~'), '引用 斜体 旧内容');
+  assert.equal(stripMarkdownPreview(null), '');
+});
+
+test('summarizeBotLive maps chatTree live state, running workers, and clean previews', () => {
+  const idle = summarizeBotLive([
+    { chatId: 'c1', title: 'Main', origin: 'home', closed: false, live: 'idle', lastActiveAt: 2000, preview: '**已完成** `构建`' },
+    { chatId: 'c2', title: 'Old', origin: 'chat', closed: false, live: 'idle', lastActiveAt: 1000, preview: '旧消息' }
+  ], 0);
+  assert.deepEqual(idle, { state: 'idle', needsYouCount: 0, workingCount: 0, preview: '已完成 构建', lastActiveAt: 2000 });
+
+  const working = summarizeBotLive([
+    { chatId: 'c1', title: 'Main', origin: 'home', closed: false, live: 'replying', runningTotal: 2, lastActiveAt: 3000 },
+    { chatId: 'c2', title: 'Side', origin: 'chat', closed: false, live: 'replying', lastActiveAt: 2500 }
+  ], 0);
+  assert.equal(working.state, 'replying');
+  assert.equal(working.workingCount, 3);
+
+  const needsYou = summarizeBotLive([
+    { chatId: 'c1', title: 'Main', origin: 'home', closed: false, live: 'needs-you', runningTotal: 1 }
+  ], 1);
+  assert.equal(needsYou.state, 'needs-you');
+  assert.equal(needsYou.needsYouCount, 1);
+  assert.equal(needsYou.workingCount, 1);
+});
+
+test('formatDecisionAnswer and botFolderWorktreeTarget format verified v1.4.319 payloads', () => {
+  const decision = {
+    question: '如何处理测试包？',
+    replies: [{ label: '重新生成', recommended: true }, { label: '直接看 PR' }],
+    multi: false
+  };
+  assert.equal(formatDecisionAnswer(decision, ['重新生成']), '如何处理测试包？ → 重新生成');
+  assert.equal(formatDecisionAnswer({ question: '', replies: [] }, ['方案 A', '方案 B']), '方案 A、方案 B');
+  assert.equal(formatDecisionAnswer(decision, ['  ']), '');
+
+  assert.equal(botFolderWorktreeTarget('home'), 'id:folder:home');
+  assert.equal(botFolderWorktreeTarget('folder:abc'), 'id:folder:abc');
+  assert.equal(botFolderWorktreeTarget('id:folder:xyz'), 'id:folder:xyz');
+  assert.equal(botFolderWorktreeTarget('   '), '');
+  assert.equal(botFolderWorktreeTarget(undefined), '');
+});
+
+test('P2 UI components wire decisions, read-only Bot files, segmented shell, expanded usage, and single-page automations', () => {
+  const itemsPage = read('entry/src/main/ets/ui/BotItemsPage.ets');
+  assert.match(itemsPage, /item\.question\.decisions/);
+  assert.match(itemsPage, /submitDecisionReply\(/);
+  assert.match(itemsPage, /bot_reply_other/);
+  assert.match(itemsPage, /itemAutomationsSection\(/);
+
+  const filesPane = read('entry/src/main/ets/ui/BotFilesPane.ets');
+  assert.match(filesPane, /botFolderWorktreeTarget\(this\.folderWorkspaceId\)/);
+  assert.match(filesPane, /\.workspace\.readDir\(/);
+  assert.match(filesPane, /\.workspace\.readFile\(/);
+  assert.match(filesPane, /\.workspace\.searchFiles\(/);
+  assert.doesNotMatch(filesPane, /\.files\(|mutate\(|save\(|upload\(|delete/i);
+
+  const index = read('entry/src/main/ets/pages/Index.ets');
+  assert.match(index, /botSegmentBar\(/);
+  assert.match(index, /BotFilesPane\(/);
+  assert.match(index, /embedded: true/);
+
+  const usage = read('entry/src/main/ets/ui/AccountUsageSheet.ets');
+  assert.match(usage, /@State private expanded: boolean = true;/);
+  assert.match(usage, /aux_usage_used/);
+  assert.match(usage, /aux_usage_active/);
+
+  const autos = read('entry/src/main/ets/ui/AutomationsPage.ets');
+  assert.match(autos, /auto_recent_runs/);
+  assert.match(autos, /ButtonType\.Circle/);
+});
