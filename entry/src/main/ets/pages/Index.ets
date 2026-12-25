@@ -48,6 +48,7 @@ import { PairingSheet } from '../ui/PairingSheet';
 import { PrivacyConsentPage } from '../ui/PrivacyConsentPage';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
 import { SettingsPage } from '../ui/SettingsPage';
+import { ActivityPage } from '../ui/ActivityPage';
 import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from '../ui/primitives/GroupedCard';
 import { HarnessIcon } from '../ui/primitives/HarnessIcon';
@@ -1289,15 +1290,10 @@ struct Index {
 
   @Builder
   allActivity() {
-    Column() {
-      PageTitle({ title: localized($r('app.string.agent_feed_title')), onBack: () => { this.paths.pop(); } })
-      Scroll() {
-        AgentFeedSection({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
-          onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
-          onRead: (row: AgentActivityRow) => this.markRead(row, row.time)
-        }).width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.width('100%').height('100%')
+    ActivityPage({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
+      onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
+      onRead: (row: AgentActivityRow) => this.markRead(row, row.time),
+      onBack: () => { this.paths.pop(); } })
   }
 
   private async clearDoneSessions(): Promise<void> {
@@ -1312,16 +1308,39 @@ struct Index {
     const nextCleared: string[] = this.clearedDoneKeys.slice();
     let failed = 0;
     try {
-      for (const row of doneRows) {
-        if (row.unread && row.time > 0) {
-          try {
-            await this.agentFeed?.markRead(row, row.time);
+      const byHost = new Map<string, AgentActivityRow[]>();
+      doneRows.forEach(row => {
+        const rows = byHost.get(row.hostId) ?? [];
+        rows.push(row);
+        byHost.set(row.hostId, rows);
+      });
+      const hostIds = Array.from(byHost.keys());
+      for (const hostId of hostIds) {
+        const rows = byHost.get(hostId) ?? [];
+        let applied = false;
+        try {
+          const timestamps = rows.map(row => row.time).filter(value => value > 0);
+          const through = timestamps.length ? Math.max(...timestamps) : undefined;
+          applied = await this.client!.rpcFor(hostId).clearAgentActivity(rows.map(row => row.paneKey), through);
+        } catch {
+          failed++;
+        }
+        if (applied) {
+          rows.forEach(row => nextCleared.push(agentClearedKey(row)));
+          continue;
+        }
+        // Older hosts do not implement agentActivity.clear. Keep the local fallback.
+        for (const row of rows) {
+          if (row.unread && row.time > 0) {
+            try {
+              await this.agentFeed?.markRead(row, row.time);
+              nextCleared.push(agentClearedKey(row));
+            } catch {
+              failed++;
+            }
+          } else {
             nextCleared.push(agentClearedKey(row));
-          } catch {
-            failed++;
           }
-        } else {
-          nextCleared.push(agentClearedKey(row));
         }
       }
       this.clearedDoneKeys = nextCleared;
@@ -1735,6 +1754,21 @@ struct Index {
   moreSheet() {
     Column({ space: 12 }) {
       GroupedCard({ onSheet: true }) {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 12 }) {
+            UiIcon({ glyph: $r('app.media.ui_bell'), iconSize: 20, tint: $r('app.color.orca_ink') })
+            Text('活动').fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+            UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').height(54).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          .onClick(() => {
+            this.moreOpen = false;
+            this.openDetail('agent-activity');
+          })
+        GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
         Button({ type: ButtonType.Normal }) {
           Row({ space: 12 }) {
             UiIcon({ glyph: $r('app.media.ui_zap'), iconSize: 20, tint: $r('app.color.orca_ink') })

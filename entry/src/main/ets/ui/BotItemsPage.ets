@@ -4,7 +4,7 @@ import {
   BOTS_ITEMS, BotItem, BotItemComment, BotItemDecision, BotItemDecisionReply, BotItemEvent, BotItemGroups,
   BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite, botItemStatusLabel, botItemTimestamp,
   formatDecisionAnswer, formatRelativeTime, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID,
-  ITEM_PLAIN_COMMENT, ITEM_QUESTION_ID, ITEM_WAITING, itemEventNumber
+  ITEM_PLAIN_COMMENT, ITEM_QUESTION_ID, ITEM_WAITING, itemEventNumber, BotTidyUpReply, BotUpdatePatch
 } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
@@ -13,7 +13,9 @@ import { DisclosureArrow, Notice, actionFocus } from './Chrome';
 import { DetailHeader } from './DetailHeader';
 import { localized, localizedArgs } from './models/Localized';
 import { friendlyError, sendError } from './models/Presentation';
+import { closedItemsSummary, ClosedItemsSummary } from './models/Batch3aModels';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { GroupedCard } from './primitives/GroupedCard';
 import {
   DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, SEGMENT_MS, resolveMotionDuration
 } from './theme/Motion';
@@ -22,6 +24,8 @@ import {
   BUTTON_COMPACT, MESSAGE_INPUT, META, ROW_SUBTITLE, ROW_TITLE, ROW_TITLE_MEDIUM, SECTION_HEADER,
   SECTION_PROMINENT, TABULAR_NUMS_FEATURE, lineHeightFp
 } from './theme/Typography';
+
+interface BotSettingsValues { name: string; agent: string; paused: boolean }
 
 @Component
 export struct BotItemsPage {
@@ -55,6 +59,14 @@ export struct BotItemsPage {
   @State private multiSelected: Record<string, string[]> = {};
   @State private inlineReplyUid: string = '';
   @State private inlineReplyText: string = '';
+  @State private filterMode: string = 'all';
+  @State private botSettingsOpen: boolean = false;
+  @State private settingsBusy: boolean = false;
+  @State private settingsName: string = '';
+  @State private settingsAgent: string = '';
+  @State private settingsComputer: string = '';
+  @State private settingsPaused: boolean = false;
+  @State private settingsTidyUp?: BotTidyUpReply = undefined;
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   private stopObserving?: () => void;
   private epoch = 0;
@@ -64,6 +76,10 @@ export struct BotItemsPage {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.settingsName = this.bot!.name;
+    this.settingsAgent = this.bot!.agent ?? '';
+    this.settingsComputer = this.bot!.folderWorkspaceId ?? '';
+    this.settingsPaused = this.bot!.paused === true;
     this.pendingInitialItem = this.initialItemNumber > 0;
     this.stopObserving = this.service!.observeHosts(() => {
       const host = this.service!.getHostSnapshot(this.hostId);
@@ -361,7 +377,107 @@ export struct BotItemsPage {
   }
 
   private groupedItems(): BotItemGroups {
-    return groupBotItems(this.items);
+    const visible = this.filterMode === 'unread' ? this.items.filter(item => itemEventNumber(item.lastEventId) > this.seen) :
+      this.filterMode === 'closed' ? this.items.filter(item => item.status === 'done' || item.status === 'canceled') : this.items;
+    return groupBotItems(visible);
+  }
+
+  private closedSummary(): ClosedItemsSummary {
+    return closedItemsSummary(this.items, 'e' + this.seen.toString());
+  }
+
+  private filterMenu(): MenuElement[] {
+    return [
+      { value: '全部项目', action: () => this.filterMode = 'all' },
+      { value: '未读项目', action: () => this.filterMode = 'unread' },
+      { value: '已关闭项目', action: () => this.filterMode = 'closed' }
+    ];
+  }
+
+  private openBotSettings(): void {
+    this.settingsName = this.bot!.name;
+    this.settingsAgent = this.bot!.agent ?? '';
+    this.settingsComputer = this.bot!.folderWorkspaceId ?? '';
+    this.settingsPaused = this.bot!.paused === true;
+    this.settingsTidyUp = undefined;
+    this.botSettingsOpen = true;
+    this.service!.rpcFor(this.hostId).readBotTidyUp(this.bot!.id).then(value => {
+      if (this.visible) {
+        this.settingsTidyUp = value;
+      }
+    }).catch(() => {});
+  }
+
+  private async saveBotSettings(): Promise<void> {
+    if (this.settingsBusy || !this.online()) {
+      return;
+    }
+    const before: BotSettingsValues = { name: this.bot!.name, agent: this.bot!.agent ?? '', paused: this.bot!.paused === true };
+    const next: BotSettingsValues = { name: this.settingsName.trim() || before.name, agent: this.settingsAgent.trim() || before.agent,
+      paused: this.settingsPaused };
+    const patch: BotUpdatePatch = { name: next.name, agent: next.agent, paused: next.paused };
+    this.settingsBusy = true;
+    try {
+      const updated = await this.service!.rpcFor(this.hostId).updateBot(this.bot!.id, patch);
+      this.bot!.name = updated?.name ?? next.name;
+      this.bot!.agent = updated?.agent ?? next.agent;
+      this.bot!.paused = updated?.paused ?? next.paused;
+      this.settingsName = this.bot!.name;
+      this.settingsAgent = this.bot!.agent ?? '';
+      this.settingsPaused = this.bot!.paused === true;
+      this.botSettingsOpen = false;
+    } catch (error) {
+      this.settingsName = before.name;
+      this.settingsAgent = before.agent;
+      this.settingsPaused = before.paused;
+      this.problem = sendError(error as Error, 'Bot 设置保存失败');
+    } finally {
+      this.settingsBusy = false;
+    }
+  }
+
+  @Builder
+  botSettingsSheet() {
+    Scroll() {
+      Column({ space: 12 }) {
+        GroupedCard({ onSheet: true }) {
+          Column({ space: 10 }) {
+            Text('名称').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+            TextInput({ text: this.settingsName, placeholder: 'Bot 名称' }).width('100%')
+              .onChange(value => this.settingsName = value)
+            Text('Agent / 模型').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+            TextInput({ text: this.settingsAgent, placeholder: '默认 Agent 或模型' }).width('100%')
+              .onChange(value => this.settingsAgent = value)
+            Text('所属电脑').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+            Text(this.settingsComputer || '当前配对电脑').fontSize(14).fontColor($r('app.color.orca_ink'))
+            Row() {
+              Text(this.settingsPaused ? '已暂停' : '已启用').fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: !this.settingsPaused }).enabled(!this.settingsBusy)
+                .onChange(value => this.settingsPaused = !value)
+            }.width('100%')
+          }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+        }
+        if (this.settingsTidyUp?.tidyUp) {
+          GroupedCard({ onSheet: true }) {
+            Column({ space: 4 }) {
+              Text('长期无活动 / 记忆维护').fontSize(14).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_ink'))
+              Text(this.settingsTidyUp!.tidyUp!.turnedOff ? '已暂停' :
+                this.settingsTidyUp!.tidyUp!.running ? '维护进行中' :
+                this.settingsTidyUp!.tidyUp!.setting?.on === false ? '未启用' : '按计划维护')
+                .fontSize(13).fontColor($r('app.color.orca_secondary'))
+              if (this.settingsTidyUp!.tidyUp!.last?.at) {
+                Text('上次维护 ' + formatRelativeTime(this.settingsTidyUp!.tidyUp!.last!.at))
+                  .fontSize(12).fontColor($r('app.color.orca_muted'))
+              }
+            }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+          }
+        }
+        Button('保存', { type: ButtonType.Normal }).width('100%').height(44)
+          .enabled(!this.settingsBusy && this.online()).backgroundColor($r('app.color.orca_create_action'))
+          .fontColor($r('app.color.orca_on_create_action')).onClick(() => this.saveBotSettings())
+      }.width('100%').padding({ left: 16, right: 16, bottom: 22 })
+    }.width('100%').height('100%')
   }
 
   private snoozeLabel(until?: number | null): string {
@@ -483,7 +599,8 @@ export struct BotItemsPage {
   }
 
   @Builder
-  groupHeader(title: string, count: number, expanded: boolean, onToggle: () => void, showOverflow: boolean = false) {
+  groupHeader(title: string, count: number, expanded: boolean, onToggle: () => void, showOverflow: boolean = false,
+    countLabel: string = '') {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
@@ -492,7 +609,7 @@ export struct BotItemsPage {
             .lineHeight(lineHeightFp(SECTION_PROMINENT))
             .fontWeight(SECTION_PROMINENT.fontWeight)
             .fontColor($r('app.color.orca_ink'))
-          Text(count.toString())
+          Text(countLabel || count.toString())
             .fontSize(META.fontSize)
             .lineHeight(lineHeightFp(META))
             .fontFeature(TABULAR_NUMS_FEATURE)
@@ -896,6 +1013,19 @@ export struct BotItemsPage {
           Text(localized($r('app.string.bot_task_details'))).fontSize(14).fontColor($r('app.color.orca_muted'))
         }.width('100%').padding({ left: 6, top: 4 })
       }
+      Row({ space: 8 }) {
+        Text('项目').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_sliders_horizontal'), iconSize: 18, tint: $r('app.color.orca_muted') })
+        }.width(36).height(36).padding(0).borderRadius(18).backgroundColor(Color.Transparent)
+          .accessibilityText('筛选项目').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .bindMenu(this.filterMenu())
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_settings'), iconSize: 18, tint: $r('app.color.orca_muted') })
+        }.width(36).height(36).padding(0).borderRadius(18).backgroundColor(Color.Transparent)
+          .accessibilityText('Bot 设置').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .onClick(() => this.openBotSettings())
+      }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 2 })
       if (!this.online()) {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
@@ -966,7 +1096,8 @@ export struct BotItemsPage {
               this.groupHeader(localized($r('app.string.bot_items_group_closed')),
                 this.groupedItems().closed.length, this.closedOpen,
                 () => this.closedOpen = !this.closedOpen,
-                !this.selectMode && !this.groupedItems().needsYou.length && !this.groupedItems().active.length)
+                !this.selectMode && !this.groupedItems().needsYou.length && !this.groupedItems().active.length,
+                this.closedSummary().closed.toString() + ' · 新增 ' + this.closedSummary().added.toString() + ' 项')
               if (this.closedOpen) {
                 Column() {
                   ForEach(this.groupedItems().closed, (item: BotItem, index: number) => {
@@ -986,5 +1117,9 @@ export struct BotItemsPage {
         }.width('100%').constraintSize({ maxWidth: 780 }).padding(16).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
+      .bindSheet($$this.botSettingsOpen, this.botSettingsSheet(), {
+        title: { title: 'Bot 设置' }, height: SheetSize.MEDIUM, showClose: true,
+        backgroundColor: $r('app.color.orca_grouped'), preferType: SheetType.BOTTOM
+      })
   }
 }

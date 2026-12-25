@@ -1,4 +1,5 @@
 import { bundleManager, common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentNotify } from '../app/AgentNotify';
 import { PageTitle, actionFocus } from './Chrome';
@@ -18,6 +19,8 @@ import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { ROW_SUBTITLE, ROW_TITLE, SECTION_HEADER, lineHeightFp } from './theme/Typography';
+import { AGENT_VIEW_PREFERENCE_KEY, AgentViewMode, parseAgentViewPreference } from './models/Batch3aModels';
+import { SegmentedControl, SegmentOption } from './primitives/SegmentedControl';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
 type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'privacy';
@@ -43,6 +46,7 @@ export struct SettingsPage {
   @StorageProp('orcaLanguageEpoch') private languageEpoch: number = 0;
   @State private appLockEnabled: boolean = false;
   @State private diagnosticsEnabled: boolean = false;
+  @State private agentDefaultView: AgentViewMode = 'chat';
   private openDiagnosticAfterClose: string = '';
   private stopObserving?: () => void;
 
@@ -53,6 +57,7 @@ export struct SettingsPage {
     this.languageMode = this.languageStore()?.mode() ?? 'system';
     this.appLockEnabled = this.security()?.appLockEnabled() ?? false;
     this.diagnosticsEnabled = this.security()?.diagnosticsEnabled() ?? false;
+    this.readAgentDefaultView();
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
       .then(info => this.version = info.versionName)
       .catch(() => this.version = localized($r('app.string.settings_read_version_failed')));
@@ -60,6 +65,48 @@ export struct SettingsPage {
 
   aboutToDisappear(): void {
     this.stopObserving?.();
+  }
+
+  private agentViewPreferences(): preferences.Preferences | undefined {
+    try {
+      return preferences.getPreferencesSync(this.getUIContext().getHostContext() as common.UIAbilityContext,
+        { name: 'agent-view' });
+    } catch {
+      return undefined;
+    }
+  }
+
+  private readAgentDefaultView(): void {
+    const prefs = this.agentViewPreferences();
+    let saved: Object | null | undefined = undefined;
+    try {
+      saved = prefs?.getSync(AGENT_VIEW_PREFERENCE_KEY, 'chat');
+    } catch {
+      saved = undefined;
+    }
+    const mode = parseAgentViewPreference(saved);
+    this.agentDefaultView = mode;
+    AppStorage.setOrCreate<AgentViewMode>(AGENT_VIEW_PREFERENCE_KEY, mode);
+  }
+
+  private setAgentDefaultView(mode: string): void {
+    const next = parseAgentViewPreference(mode);
+    this.agentDefaultView = next;
+    AppStorage.setOrCreate<AgentViewMode>(AGENT_VIEW_PREFERENCE_KEY, next);
+    try {
+      const prefs = this.agentViewPreferences();
+      prefs?.putSync(AGENT_VIEW_PREFERENCE_KEY, next);
+      prefs?.flush().catch(() => {});
+    } catch {
+      // Keep the in-memory choice if the preferences store is unavailable.
+    }
+  }
+
+  private agentViewOptions(): SegmentOption[] {
+    return [
+      { value: 'chat', label: '聊天界面', glyph: $r('app.media.ui_message_square') },
+      { value: 'tui', label: 'TUI', glyph: $r('app.media.ui_terminal') }
+    ];
   }
 
   private themeStore(): ThemeStore | undefined {
@@ -375,6 +422,21 @@ export struct SettingsPage {
             IconListRow({ glyph: $r('app.media.ui_wrench'), label: localized($r('app.string.settings_diagnostics')),
               detail: this.diagnosticsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false,
               action: () => this.toggleDiagnostics() })
+          }
+          GroupedCard() {
+            Column({ space: 10 }) {
+              Row({ space: 10 }) {
+                UiIcon({ glyph: $r('app.media.ui_terminal'), iconSize: 19, tint: $r('app.color.orca_secondary') })
+                Column({ space: 2 }) {
+                  Text('智能体默认视图').fontSize(15).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.orca_ink'))
+                  Text('新打开的智能体会话默认使用此视图，可在会话内单次切换。')
+                    .fontSize(12).lineHeight(18).fontColor($r('app.color.orca_secondary'))
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }.width('100%')
+              SegmentedControl({ options: this.agentViewOptions(), selected: this.agentDefaultView,
+                onChange: (value: string) => this.setAgentDefaultView(value) })
+            }.width('100%').padding(14)
           }
 
           Text(localized($r('app.string.settings_group_computers')))

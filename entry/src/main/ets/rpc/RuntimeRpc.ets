@@ -10,7 +10,7 @@ import { HostDescriptor } from '../protocol/PairingOffer';
 import { ConnectionState, HostSession, SessionSubscription } from '../session/HostSession';
 import { TransportType } from '../transport/Transport';
 import { ChatContextUsage, ChatOptions, ChatOptionValues } from './ChatComposerOptions';
-import { AgentActivityReply, AgentNotificationEvent, NotificationCatchup, NotificationCursor } from './AgentActivity';
+import { AgentActivityReply, AgentNotificationEvent, clearAgentActivity, NotificationCatchup, NotificationCursor } from './AgentActivity';
 import type { AgentMail, AgentMailSender, AgentMessageSource } from './AgentMail';
 import type { BotItemMailRef, BotItemNoteAuthor, BotItemNoteEntry } from './BotItemMail';
 import {
@@ -42,8 +42,9 @@ import {
 } from './ChatDelivery';
 import {
   BotChatTree, BotItemComment, BotItemCommentReceipt, BotItemPage, BotItemsList, BotItemSnoozeTarget,
-  BotItemStatusWrite, BotSession
+  BotItemStatusWrite, BotSession, BotTidyUpReply, BotUpdatePatch
 } from './BotRpc';
+import { readUsageSummary, UsageSummary } from './UsageStatsRpc';
 
 export interface RuntimeStatus {
   runtimeId: string;
@@ -567,6 +568,7 @@ interface TerminalStreamParams extends TerminalViewportParams {
 }
 interface TerminalOutputAck { streamToken: string; units: number }
 interface BotParams { botId: string }
+interface BotUpdateParams { botId: string; updates: BotUpdatePatch }
 interface BotAvatarReply { png: string | null }
 const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(2 * 1024 * 1024 / 3) * 4;
 interface BotItemsParams extends BotParams { closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
@@ -581,6 +583,8 @@ interface AgentReadResult { applied: boolean }
 interface NotificationSubscribeParams { includeDesktopSuppressed: boolean }
 interface NotificationGetMissedParams extends NotificationSubscribeParams { lastSeenSeq: number; epoch?: string }
 interface NotificationUnsubscribeParams { subscriptionId: string }
+interface BotUpdateReply { bot?: DesktopBot }
+interface RpcCode { code?: string }
 
 interface SidebarViewReply { ui?: SidebarOptions }
 
@@ -688,6 +692,26 @@ export class RuntimeRpc {
 
   async listBots(): Promise<DesktopBotList> {
     return await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
+  }
+
+  async updateBot(botId: string, updates: BotUpdatePatch): Promise<DesktopBot | undefined> {
+    const params: BotUpdateParams = { botId, updates };
+    const result = await this.session.call('bots.update', params, 45000, false) as BotUpdateReply;
+    return result?.bot;
+  }
+
+  async readBotTidyUp(botId: string): Promise<BotTidyUpReply | undefined> {
+    try {
+      const params: BotParams = { botId };
+      return await this.session.call('bots.tidyUp.get', params, this.readTimeout, false) as BotTidyUpReply;
+    } catch (error) {
+      const code = (error as RpcCode | undefined)?.code;
+      if (code === 'method_not_found' || code === 'method_not_supported' || code === 'unknown_method' ||
+        code === 'capability_missing' || code === 'unsupported' || code === 'permission_denied') {
+        return undefined;
+      }
+      throw error as Error;
+    }
   }
 
   async readBotAvatar(botId: string, version: string): Promise<string | undefined> {
@@ -890,6 +914,16 @@ export class RuntimeRpc {
     if (result?.applied !== true) {
       throw new RpcError('protocol', 'Agent read was not confirmed');
     }
+  }
+
+  async clearAgentActivity(paneKeys: string[], upToTimestamp?: number): Promise<boolean> {
+    return clearAgentActivity((method: string, params?: Object) =>
+      this.session.call(method, params, this.readTimeout, false), paneKeys, upToTimestamp);
+  }
+
+  async readUsageSummary(capabilities?: string[]): Promise<UsageSummary | undefined> {
+    return readUsageSummary((method: string, params?: Object) =>
+      this.session.call(method, params, this.readTimeout, false), capabilities);
   }
 
   async missedNotifications(cursor?: NotificationCursor): Promise<NotificationCatchup> {
