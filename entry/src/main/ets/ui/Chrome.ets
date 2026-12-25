@@ -4,9 +4,23 @@ import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
 import { connectionLabel } from './models/Presentation';
+import { hostSemanticStatus } from './models/Batch1Polish';
 import { localized } from './models/Localized';
 import { ReadState } from './models/PageRead';
 import { disclosureDirection } from './models/UiPolish';
+import { SemanticStatusDot } from './primitives/StatusIndicator';
+import { PRESS_OPACITY } from './theme/Motion';
+import { SCREEN_INSET } from './theme/Theme';
+import {
+  HOME_TITLE,
+  META,
+  NAV_TITLE,
+  PAGE_TITLE,
+  ROW_SUBTITLE,
+  SECTION_HEADER,
+  TABULAR_NUMS_FEATURE,
+  lineHeightFp
+} from './theme/Typography';
 
 export function actionFocus(primary: boolean = false): FocusBoxStyle {
   return { margin: LengthMetrics.vp(-2), strokeColor: ColorMetrics.resourceColor(primary ?
@@ -97,6 +111,7 @@ export struct HostSwitcher {
   @Prop @Watch('syncHosts') hostId: string = '';
   @Prop placeholder: string = '';
   @Prop showTransport: boolean = false;
+  @Prop compact: boolean = false;
   onSelect: (host: HostProfile) => void = () => {};
   @State private hosts: HostSnapshot[] = [];
   @State private selected?: HostSnapshot = undefined;
@@ -126,25 +141,35 @@ export struct HostSwitcher {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 6 }) {
         if (this.selected) {
-          Blank().width(7).height(7).borderRadius(4).backgroundColor(connectionColor(this.selected.state))
+          SemanticStatusDot({ status: hostSemanticStatus(this.selected.state), dotSize: this.compact ? 8 : 7 })
         }
-        Text(this.selected?.profile.name ?? (this.placeholder || localized($r('app.string.host_placeholder')))).fontSize(17).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.showTransport && this.selected?.activeTransport) {
-          Text(connectionLabel(this.selected.state, this.selected.activeTransport)).fontSize(12)
-            .fontColor($r('app.color.orca_muted')).maxLines(1)
+        Text(this.selected?.profile.name ?? (this.placeholder || localized($r('app.string.host_placeholder'))))
+          .fontSize(this.compact ? ROW_SUBTITLE.fontSize : NAV_TITLE.fontSize)
+          .lineHeight(lineHeightFp(this.compact ? ROW_SUBTITLE : NAV_TITLE))
+          .fontWeight(this.compact ? FontWeight.Regular : FontWeight.Medium)
+          .fontColor(this.compact ? $r('app.color.orca_secondary') : $r('app.color.orca_ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (!this.compact && this.showTransport && this.selected?.activeTransport) {
+          Text(connectionLabel(this.selected.state, this.selected.activeTransport))
+            .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
         }
-        SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(20).fontColor([$r('app.color.orca_muted')])
+        if (this.hosts.length > 1 || !this.compact) {
+          SymbolGlyph($r('sys.symbol.chevron_down'))
+            .fontSize(this.compact ? 14 : 18)
+            .fontColor([$r('app.color.orca_muted')])
+        }
       }
     }
-    .constraintSize({ minHeight: 48 }).padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    .constraintSize({ minHeight: this.compact ? 30 : 44 })
+    .padding(this.compact ? { left: 4, right: 8, top: 3, bottom: 3 } : { left: 8, right: 8, top: 6, bottom: 6 })
+    .borderRadius(8)
     .backgroundColor(Color.Transparent)
     .accessibilityText(this.selected ? this.selected.profile.name + ' · ' +
       connectionLabel(this.selected.state, this.selected.connectionTransport) + ' · ' +
       localized($r('app.string.host_switch')) : (this.placeholder || localized($r('app.string.host_placeholder'))))
     .bindMenu(this.menu())
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 }
 
@@ -152,17 +177,76 @@ export struct HostSwitcher {
 export struct PageTitle {
   @Prop title: string = '';
   @Prop showBack: boolean = true;
+  @Prop homeStyle: boolean = false;
   onBack: () => void = () => {};
+
+  private titleSpec() {
+    if (this.homeStyle) {
+      return HOME_TITLE;
+    }
+    return this.showBack ? NAV_TITLE : PAGE_TITLE;
+  }
 
   build() {
     Row() {
       if (this.showBack) {
         ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
       }
-      Text(this.title).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+      Text(this.title)
+        .fontSize(this.titleSpec().fontSize)
+        .lineHeight(lineHeightFp(this.titleSpec()))
+        .fontWeight(this.titleSpec().fontWeight)
+        .letterSpacing(this.titleSpec().letterSpacing)
+        .fontColor($r('app.color.orca_ink'))
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        .padding({ left: this.showBack ? 0 : 16 })
-    }.width('100%').height(52)
+        .padding({ left: this.showBack ? 0 : SCREEN_INSET, right: SCREEN_INSET })
+    }.width('100%').constraintSize({ minHeight: this.showBack ? 52 : 56 }).alignItems(VerticalAlign.Center)
+  }
+}
+
+@Component
+export struct SectionHeader {
+  @Prop title: string = '';
+  @Prop count: number = 0;
+  @Prop actionLabel: string = '';
+  @Prop actionEnabled: boolean = true;
+  onAction: () => void = () => {};
+
+  build() {
+    Row({ space: 6 }) {
+      Text(this.title)
+        .fontSize(SECTION_HEADER.fontSize)
+        .lineHeight(lineHeightFp(SECTION_HEADER))
+        .fontWeight(SECTION_HEADER.fontWeight)
+        .fontColor($r('app.color.orca_secondary'))
+        .maxLines(1)
+      if (this.count > 0) {
+        Text(this.count.toString())
+          .fontSize(META.fontSize)
+          .lineHeight(lineHeightFp(META))
+          .fontFeature(TABULAR_NUMS_FEATURE)
+          .fontColor($r('app.color.orca_muted'))
+          .maxLines(1)
+      }
+      Blank()
+      if (this.actionLabel) {
+        Button(this.actionLabel, { type: ButtonType.Normal })
+          .constraintSize({ minHeight: 34 })
+          .padding({ left: 8, right: 6 })
+          .fontSize(SECTION_HEADER.fontSize)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.orca_brand_accent'))
+          .backgroundColor(Color.Transparent)
+          .enabled(this.actionEnabled)
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          .hoverEffect(HoverEffect.Highlight)
+          .focusBox(actionFocus())
+          .onClick(() => this.onAction())
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 4, right: 2, top: 14, bottom: 6 })
   }
 }
 

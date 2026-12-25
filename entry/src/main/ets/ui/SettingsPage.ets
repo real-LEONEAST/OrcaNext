@@ -1,19 +1,23 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentNotify } from '../app/AgentNotify';
-import { PageTitle } from './Chrome';
+import { PageTitle, actionFocus } from './Chrome';
 import { HostRow } from './HomePage';
 import { AppLanguage, AppLanguageStore, restartAppForLanguage } from '../storage/AppLanguage';
-import { CARD_RADIUS, ThemeMode } from './theme/Theme';
+import { SCREEN_INSET, ThemeMode } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
+import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ConnectionState } from '../session/HostSession';
 import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
-import { IconListRow } from './IconControls';
+import { IconListRow, UiIcon } from './IconControls';
 import { localized, localizedArgs } from './models/Localized';
+import { t } from './models/Localizer';
+import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { ROW_SUBTITLE, ROW_TITLE, SECTION_HEADER, lineHeightFp } from './theme/Typography';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
 type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'privacy';
@@ -27,6 +31,7 @@ export struct SettingsPage {
   onDiagnostics: (id: string) => void = () => {};
   @StorageProp('orcaThemeMode') private themeMode: ThemeMode = 'system';
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @State private hosts: HostSnapshot[] = [];
   @State private version: string = '';
   @State private usageHost: string = '';
@@ -57,10 +62,28 @@ export struct SettingsPage {
     this.stopObserving?.();
   }
 
+  private themeStore(): ThemeStore | undefined {
+    return this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore');
+  }
+
   private setTheme(mode: ThemeMode): void {
-    this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.set(mode).catch(() => {
+    this.themeStore()?.set(mode).catch(() => {
       this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_save_appearance_failed')) });
     });
+  }
+
+  private setReducedEffects(reduced: boolean): void {
+    this.themeStore()?.setReducedEffects(reduced).catch(() => {
+      this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_save_appearance_failed')) });
+    });
+  }
+
+  private surfaceEffectsTitle(): string {
+    return t('settings_surface_effects', '界面光感');
+  }
+
+  private surfaceEffectsValue(): string {
+    return this.reducedEffects ? t('settings_surface_solid', '简洁纯色') : t('settings_surface_immersive', '沉浸光感');
   }
 
   private themeText(mode: ThemeMode): string {
@@ -170,37 +193,85 @@ export struct SettingsPage {
 
   @Builder
   line() {
-    Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 43, right: 12 })
+    GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+  }
+
+  @Builder
+  externalLinkRow(glyph: Resource, label: string, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        UiIcon({ glyph, iconSize: 19, tint: $r('app.color.orca_secondary') })
+        Text(label)
+          .fontSize(ROW_TITLE.fontSize)
+          .lineHeight(lineHeightFp(ROW_TITLE))
+          .maxLines(2).layoutWeight(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor($r('app.color.orca_ink'))
+        UiIcon({ glyph: $r('app.media.ui_external_link'), iconSize: 16, tint: $r('app.color.orca_muted') })
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }
+    .width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14, top: 6, bottom: 6 })
+    .backgroundColor(Color.Transparent)
+    .accessibilityText(label)
+    .onClick(action)
+    .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 
   @Builder
   appearance() {
-    Column() {
-      ForEach(THEMES, (mode: ThemeMode, index: number) => {
-        if (index > 0) {
-          this.line()
-        }
-        IconListRow({ glyph: $r('app.media.ui_sun'), label: this.themeText(mode), selected: mode === this.themeMode,
-          arrow: false, action: () => this.setTheme(mode) })
-      }, (mode: ThemeMode) => mode)
-    }.width('100%').padding({ left: 12, right: 12 })
+    Column({ space: 12 }) {
+      GroupedCard({ onSheet: true }) {
+        ForEach(THEMES, (mode: ThemeMode, index: number) => {
+          if (index > 0) {
+            this.line()
+          }
+          IconListRow({ glyph: $r('app.media.ui_sun_moon'), label: this.themeText(mode), selected: mode === this.themeMode,
+            arrow: false, action: () => this.setTheme(mode) })
+        }, (mode: ThemeMode) => mode)
+      }
+      GroupedCard({ onSheet: true }) {
+        Row({ space: 10 }) {
+          UiIcon({ glyph: $r('app.media.ui_sparkles'), iconSize: 19, tint: $r('app.color.orca_secondary') })
+          Column({ space: 2 }) {
+            Text(this.surfaceEffectsTitle())
+              .fontSize(ROW_TITLE.fontSize)
+              .lineHeight(lineHeightFp(ROW_TITLE))
+              .fontColor($r('app.color.orca_ink'))
+            Text(this.surfaceEffectsValue())
+              .fontSize(ROW_SUBTITLE.fontSize)
+              .lineHeight(lineHeightFp(ROW_SUBTITLE))
+              .fontColor($r('app.color.orca_secondary'))
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Toggle({ type: ToggleType.Switch, isOn: !this.reducedEffects })
+            .accessibilityText(this.surfaceEffectsTitle())
+            .onChange(immersive => this.setReducedEffects(!immersive))
+        }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 14, right: 14, top: 8, bottom: 8 })
+      }
+    }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 16 })
   }
 
   @Builder
   computers() {
     Scroll() {
       Column() {
-        ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
-          HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!,
-            service: this.service, settings: true, onDiagnostics: (hostId: string) => {
-              this.openDiagnosticAfterClose = hostId;
-              this.sheetOpen = false;
-            } })
-        }, (id: string) => id)
-        if (!this.hosts.length) {
+        if (this.hosts.length) {
+          GroupedCard({ onSheet: true }) {
+            ForEach(this.hosts.map(host => host.profile.hostId), (id: string, index: number) => {
+              if (index > 0) {
+                GroupedDivider({ insetStart: 16 })
+              }
+              HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!,
+                service: this.service, settings: true, onDiagnostics: (hostId: string) => {
+                  this.openDiagnosticAfterClose = hostId;
+                  this.sheetOpen = false;
+                } })
+            }, (id: string) => id)
+          }
+        } else {
           Text($r('app.string.settings_computers_hint')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(16)
         }
-      }.width('100%')
+      }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 16 })
     }.width('100%').align(Alignment.Top)
   }
 
@@ -208,8 +279,8 @@ export struct SettingsPage {
   about() {
     Column({ space: 8 }) {
       Text('OrcaNext').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-      Text($r('app.string.settings_tagline')).fontSize(14).fontColor($r('app.color.orca_muted'))
-      Text(localizedArgs($r('app.string.settings_version'), this.version)).fontSize(14).fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.settings_tagline')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+      Text(localizedArgs($r('app.string.settings_version'), this.version)).fontSize(14).fontColor($r('app.color.orca_secondary'))
       Text($r('app.string.settings_license')).fontSize(14).fontColor($r('app.color.orca_muted'))
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
   }
@@ -233,15 +304,17 @@ export struct SettingsPage {
   @Builder
   languageOptions() {
     Column() {
-      IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.language_system')),
-        selected: this.languageMode === 'system', arrow: false, action: () => this.setLanguage('system') })
-      this.line()
-      IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.language_zh')),
-        selected: this.languageMode === 'zh-Hans', arrow: false, action: () => this.setLanguage('zh-Hans') })
-      this.line()
-      IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.language_en')),
-        selected: this.languageMode === 'en-US', arrow: false, action: () => this.setLanguage('en-US') })
-    }.width('100%').padding({ left: 12, right: 12 })
+      GroupedCard({ onSheet: true }) {
+        IconListRow({ glyph: $r('app.media.ui_globe'), label: localized($r('app.string.language_system')),
+          selected: this.languageMode === 'system', arrow: false, action: () => this.setLanguage('system') })
+        this.line()
+        IconListRow({ glyph: $r('app.media.ui_globe'), label: localized($r('app.string.language_zh')),
+          selected: this.languageMode === 'zh-Hans', arrow: false, action: () => this.setLanguage('zh-Hans') })
+        this.line()
+        IconListRow({ glyph: $r('app.media.ui_globe'), label: localized($r('app.string.language_en')),
+          selected: this.languageMode === 'en-US', arrow: false, action: () => this.setLanguage('en-US') })
+      }
+    }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 16 })
   }
 
   @Builder
@@ -275,32 +348,42 @@ export struct SettingsPage {
       Text(this.languageEpoch.toString()).visibility(Visibility.None).height(0)
       Scroll() {
         Column() {
-          Text(localized($r('app.string.settings_group_preferences'))).fontSize(13).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_muted')).padding({ left: 10, top: 16, bottom: 6 })
-          Column() {
-            IconListRow({ glyph: $r('app.media.ui_sun'), label: localized($r('app.string.settings_appearance')), detail: this.themeText(this.themeMode),
+          Text(localized($r('app.string.settings_group_preferences')))
+            .fontSize(SECTION_HEADER.fontSize)
+            .lineHeight(lineHeightFp(SECTION_HEADER))
+            .fontWeight(SECTION_HEADER.fontWeight)
+            .fontColor($r('app.color.orca_secondary'))
+            .padding({ left: 6, top: 14, bottom: 6 })
+          GroupedCard() {
+            IconListRow({ glyph: $r('app.media.ui_sun_moon'), label: localized($r('app.string.settings_appearance')), detail: this.themeText(this.themeMode),
               action: () => this.openSheet('appearance') })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_language')),
+            IconListRow({ glyph: $r('app.media.ui_sparkles'), label: this.surfaceEffectsTitle(),
+              detail: this.surfaceEffectsValue(), arrow: false,
+              action: () => this.setReducedEffects(!this.reducedEffects) })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_globe'), label: localized($r('app.string.settings_language')),
               detail: this.languageText(this.languageMode), action: () => this.openSheet('language') })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_system_notifications')),
+            IconListRow({ glyph: $r('app.media.ui_bell'), label: localized($r('app.string.settings_system_notifications')),
               detail: this.notifyEnabled ? (this.notifyPermission ? localized($r('app.string.state_on')) : localized($r('app.string.state_pending_auth'))) : localized($r('app.string.state_off')), arrow: false,
               action: () => this.toggleNotify() })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_settings'), label: localized($r('app.string.settings_app_lock')),
+            IconListRow({ glyph: $r('app.media.ui_shield'), label: localized($r('app.string.settings_app_lock')),
               detail: this.appLockEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false, action: () => this.toggleAppLock() })
             this.line()
-            IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_diagnostics')),
+            IconListRow({ glyph: $r('app.media.ui_wrench'), label: localized($r('app.string.settings_diagnostics')),
               detail: this.diagnosticsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false,
               action: () => this.toggleDiagnostics() })
-            this.line()
-            IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_privacy')), action: () => this.openSheet('privacy') })
-          }.width('100%').borderRadius(CARD_RADIUS).clip(true).backgroundColor($r('app.color.orca_panel'))
+          }
 
-          Text(localized($r('app.string.settings_group_computers'))).fontSize(13).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_muted')).padding({ left: 10, top: 16, bottom: 6 })
-          Column() {
+          Text(localized($r('app.string.settings_group_computers')))
+            .fontSize(SECTION_HEADER.fontSize)
+            .lineHeight(lineHeightFp(SECTION_HEADER))
+            .fontWeight(SECTION_HEADER.fontWeight)
+            .fontColor($r('app.color.orca_secondary'))
+            .padding({ left: 6, top: 18, bottom: 6 })
+          GroupedCard() {
             IconListRow({ glyph: $r('app.media.ui_monitor'), label: localized($r('app.string.settings_host_preferences')), action: () => this.openSheet('computers') })
             ForEach(this.hosts, (host: HostSnapshot) => {
               this.line()
@@ -310,24 +393,30 @@ export struct SettingsPage {
                   this.openSheet('usage');
                 } })
               this.line()
-              IconListRow({ glyph: $r('app.media.ui_activity'), label: localized($r('app.string.settings_connection_diagnostics')), detail: host.profile.name,
+              IconListRow({ glyph: $r('app.media.ui_terminal'), label: localized($r('app.string.settings_connection_diagnostics')), detail: host.profile.name,
                 action: () => this.onDiagnostics(host.profile.hostId) })
             }, (host: HostSnapshot) => host.profile.hostId + '/' + host.state + '/' + host.profile.name)
-          }.width('100%').borderRadius(CARD_RADIUS).clip(true).backgroundColor($r('app.color.orca_panel'))
+          }
 
-          Text(localized($r('app.string.settings_group_about'))).fontSize(13).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_muted')).padding({ left: 10, top: 16, bottom: 6 })
-          Column() {
+          Text(localized($r('app.string.settings_group_about')))
+            .fontSize(SECTION_HEADER.fontSize)
+            .lineHeight(lineHeightFp(SECTION_HEADER))
+            .fontWeight(SECTION_HEADER.fontWeight)
+            .fontColor($r('app.color.orca_secondary'))
+            .padding({ left: 6, top: 18, bottom: 6 })
+          GroupedCard() {
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_about')), detail: this.version,
               action: () => this.openSheet('about') })
-          }.width('100%').borderRadius(CARD_RADIUS).clip(true).backgroundColor($r('app.color.orca_panel'))
-        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 })
+            this.line()
+            this.externalLinkRow($r('app.media.ui_shield_alert'), localized($r('app.string.settings_privacy')), () => this.openSheet('privacy'))
+          }
+        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 20 })
           .alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
     .bindSheet($$this.sheetOpen, this.settingsSheet(), { title: { title: this.sheetTitle() },
       height: this.sheetKind === 'usage' || this.sheetKind === 'privacy' ?
-        SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : 235,
+        SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : this.sheetKind === 'appearance' ? 320 : 250,
       showClose: true, preferType: SheetType.BOTTOM,
       blurStyle: surfaceSheetBlurStyle(),
       backgroundColor: surfaceSheetBackground(this.theme === 'dark'), onDisappear: () => {

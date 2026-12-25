@@ -3,10 +3,13 @@ import { DesktopBot } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { TransportType } from '../transport/Transport';
 import { BotAvatar } from './BotAvatar';
-import { ActionIcon, connectionColor, actionFocus } from './Chrome';
+import { ActionIcon, actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
+import { detailSubtitleText } from './models/Batch1Polish';
 import { localized } from './models/Localized';
 import { connectionLabel } from './models/Presentation';
+import { DISABLED_OPACITY, PRESS_OPACITY, PRESS_SCALE } from './theme/Motion';
+import { COUNT_BADGE, NAV_SUBTITLE, NAV_TITLE, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 export interface HeaderQuickAction {
   label: string;
@@ -26,6 +29,7 @@ export struct DetailHeader {
   @Prop tabState: string = '';
   @Prop readOnly: boolean = false;
   @Prop showBack: boolean = true;
+  @Prop showBottomBorder: boolean = false;
   @Prop infoTitle: string = '';
   @Prop branch: string = '';
   @Prop path: string = '';
@@ -38,19 +42,8 @@ export struct DetailHeader {
   onRefresh: () => void = () => {};
   @State private infoOpen: boolean = false;
 
-  private statusColor(): Resource {
-    if (this.state !== ConnectionState.Connected) {
-      return connectionColor(this.state);
-    }
-    switch (this.tabState) {
-      case 'working': return $r('app.color.orca_warning');
-      case 'waiting':
-      case 'blocked': return $r('app.color.orca_warning');
-      case 'error':
-      case 'failed':
-      case 'interrupted': return $r('app.color.orca_danger');
-      default: return connectionColor(this.state);
-    }
+  private subtitleText(): string {
+    return detailSubtitleText(this.hostName, this.status, connectionLabel(this.state));
   }
 
   private moreActions(): MenuElement[] {
@@ -59,22 +52,23 @@ export struct DetailHeader {
 
   @Builder
   titleTextBlock(alignStart: boolean) {
-    Column({ space: 2 }) {
-      Text(this.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+    Column({ space: 1 }) {
+      Text(this.title)
+        .fontSize(NAV_TITLE.fontSize)
+        .lineHeight(lineHeightFp(NAV_TITLE))
+        .fontWeight(NAV_TITLE.fontWeight)
+        .fontColor($r('app.color.orca_ink'))
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .textAlign(alignStart ? TextAlign.Start : TextAlign.Center)
-      Row({ space: 5 }) {
-        Blank().width(6).height(6).borderRadius(3).backgroundColor(this.statusColor())
-        Text(this.hostName ? this.hostName + ' · ' + (this.status || connectionLabel(this.state, this.transport)) :
-          (this.status || connectionLabel(this.state, this.transport)))
-          .fontSize(11).fontColor($r('app.color.orca_muted'))
+      if (this.subtitleText()) {
+        Text(this.subtitleText())
+          .fontSize(NAV_SUBTITLE.fontSize)
+          .lineHeight(lineHeightFp(NAV_SUBTITLE))
+          .fontColor($r('app.color.orca_secondary'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.status && this.state === ConnectionState.Connected && this.transport) {
-          Text('· ' + connectionLabel(this.state, this.transport)).fontSize(11)
-            .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
-        }
-      }.constraintSize({ maxWidth: '100%' })
-    }.layoutWeight(1).constraintSize({ minWidth: 0 })
+          .textAlign(alignStart ? TextAlign.Start : TextAlign.Center)
+      }
+    }.constraintSize({ minWidth: 0 })
       .alignItems(alignStart ? HorizontalAlign.Start : HorizontalAlign.Center)
   }
 
@@ -83,12 +77,25 @@ export struct DetailHeader {
     if (this.avatarBot && this.avatarHostId) {
       Row({ space: 8 }) {
         BotAvatar({ bot: this.avatarBot, hostId: this.avatarHostId, avatarSize: 28, service: this.avatarService })
-        this.titleTextBlock(true)
-      }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 2, right: 6 })
+        Column() {
+          this.titleTextBlock(true)
+        }.constraintSize({ minWidth: 0, maxWidth: '82%' })
+      }
+      .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 4, right: 4 })
     } else {
       Row() {
-        this.titleTextBlock(false)
-      }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 6, right: 6 })
+        Column() {
+          this.titleTextBlock(false)
+        }.width('100%').constraintSize({ minWidth: 0 })
+      }
+      .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
+      .justifyContent(FlexAlign.Center)
+      .padding({ left: 6, right: 6 })
     }
   }
 
@@ -97,17 +104,23 @@ export struct DetailHeader {
     Button({ type: ButtonType.Normal }) {
       if (item.badgeText !== undefined && item.badgeText !== '') {
         Stack({ alignContent: Alignment.Center }) {
-          Text(item.badgeText).fontSize(11).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_ink')).maxLines(1)
-        }.width(22).height(22).borderRadius(6)
-          .border({ width: 1.2, color: $r('app.color.orca_muted') })
+          Text(item.badgeText)
+            .fontSize(COUNT_BADGE.fontSize)
+            .lineHeight(lineHeightFp(COUNT_BADGE))
+            .fontWeight(FontWeight.Medium)
+            .fontFeature(TABULAR_NUMS_FEATURE)
+            .fontColor($r('app.color.orca_ink'))
+            .maxLines(1)
+        }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 4, right: 4 }).borderRadius(6)
+          .border({ width: 1.5, color: $r('app.color.orca_ink') })
       } else if (item.glyph) {
-        UiIcon({ glyph: item.glyph, iconSize: 19, tint: $r('app.color.orca_ink') })
+        UiIcon({ glyph: item.glyph, iconSize: 20, tint: $r('app.color.orca_ink') })
       }
-    }.width(38).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
-      .enabled(item.enabled !== false).opacity(item.enabled === false ? 0.45 : 1)
+    }.width(40).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
+      .enabled(item.enabled !== false).opacity(item.enabled === false ? DISABLED_OPACITY : 1)
       .accessibilityText(item.label).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .scale({ x: 0.96, y: 0.96 }) } })
+      .stateStyles({ pressed: { .scale({ x: PRESS_SCALE, y: PRESS_SCALE }).opacity(PRESS_OPACITY) },
+        normal: { .scale({ x: 1, y: 1 }).opacity(1) } })
       .onClick(() => item.action())
   }
 
@@ -117,7 +130,7 @@ export struct DetailHeader {
       Text(this.infoTitle).fontSize(16).fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.orca_ink')).width('100%')
       if (this.branch) {
-        Text(this.branch).fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
+        Text(this.branch).fontSize(13).fontColor($r('app.color.orca_secondary')).width('100%')
       }
       if (this.path) {
         Text(this.path).fontSize(13).fontColor($r('app.color.orca_ink')).fontFamily('monospace')
@@ -131,7 +144,7 @@ export struct DetailHeader {
           this.onRefresh();
         })
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
     }.width(272).padding(16).alignItems(HorizontalAlign.Start)
   }
 
@@ -144,7 +157,10 @@ export struct DetailHeader {
       }
       this.titleContent()
       if (this.readOnly) {
-        Text($r('app.string.detail_read_only')).fontSize(12).fontColor($r('app.color.orca_muted')).margin({ right: 8 })
+        Text($r('app.string.detail_read_only'))
+          .fontSize(12)
+          .fontColor($r('app.color.orca_muted'))
+          .margin({ right: 6 })
       }
       if (this.quickActions.length) {
         Row({ space: 2 }) {
@@ -155,21 +171,32 @@ export struct DetailHeader {
       }
       if (this.actions.length) {
         Button({ type: ButtonType.Normal }) {
-          SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(21).fontColor([$r('app.color.orca_ink')])
+          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
         }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText(localized($r('app.string.detail_more_actions'))).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(localized($r('app.string.detail_more_actions')))
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
           .bindMenu(this.moreActions())
       } else if (this.infoTitle) {
-        ActionIcon({ glyph: $r('sys.symbol.ellipsis_circle'), label: localized($r('app.string.detail_workspace_info')),
-          action: () => this.infoOpen = !this.infoOpen })
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
+        }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText(localized($r('app.string.detail_workspace_info')))
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          .onClick(() => this.infoOpen = !this.infoOpen)
       } else if (!this.readOnly && !this.quickActions.length) {
         Blank().width(44)
       }
-    }.width('100%').height(52).padding({ left: 4, right: 4 }).backgroundColor($r('app.color.orca_panel'))
-      .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
-      .bindPopup(this.infoOpen, {
-        builder: this.workspaceInfo(), placement: Placement.BottomRight,
-        onStateChange: event => this.infoOpen = event.isVisible
-      })
+    }
+    .width('100%')
+    .height(54)
+    .padding({ left: 4, right: 4 })
+    .backgroundColor($r('app.color.orca_background'))
+    .border(this.showBottomBorder ? { width: { bottom: 0.5 }, color: $r('app.color.orca_border_subtle') } : { width: 0 })
+    .bindPopup(this.infoOpen, {
+      builder: this.workspaceInfo(), placement: Placement.BottomRight,
+      onStateChange: event => this.infoOpen = event.isVisible
+    })
   }
 }
