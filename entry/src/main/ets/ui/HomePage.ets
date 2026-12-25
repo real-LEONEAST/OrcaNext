@@ -272,6 +272,7 @@ export struct HomePage {
   onSettings: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   onNeedsYouCount: (count: number) => void = () => {};
+  onOpenTasks: (() => void) | undefined = undefined;
   @State private hosts: HostSnapshot[] = [];
   @State private bots: HomeBotRow[] = [];
   @State private showFirstPairing: boolean = false;
@@ -365,6 +366,49 @@ export struct HomePage {
         Stack({ alignContent: Alignment.Bottom }) {
           Scroll() {
             Column() {
+              if (this.onOpenTasks) {
+                Column() {
+                  GroupedCard() {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 12 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        UiIcon({ glyph: $r('app.media.ui_list_checks'), iconSize: 19, tint: $r('app.color.orca_accent') })
+                      }.width(20).height(22).flexShrink(0)
+                      Column({ space: 2 }) {
+                        Text('任务')
+                          .fontSize(ROW_TITLE_MEDIUM.fontSize)
+                          .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor($r('app.color.orca_ink'))
+                          .width('100%')
+                        Text('查看 GitHub PR 与 Issue 只读列表')
+                          .fontSize(ROW_SUBTITLE.fontSize)
+                          .lineHeight(lineHeightFp(ROW_SUBTITLE))
+                          .fontColor($r('app.color.orca_muted'))
+                          .width('100%')
+                      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14)
+                        .fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
+                    }.width('100%').alignItems(VerticalAlign.Center)
+                  }
+                  .width('100%')
+                  .constraintSize({ minHeight: 62 })
+                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                  .backgroundColor(Color.Transparent)
+                  .focusBox(actionFocus())
+                  .hoverEffect(HoverEffect.Highlight)
+                  .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+                  .accessibilityText('任务')
+                  .onClick(() => {
+                    if (this.onOpenTasks) {
+                      this.onOpenTasks();
+                    }
+                  })
+                  }
+                }
+                .width('100%')
+                .margin({ bottom: 12 })
+              }
               if (this.bots.length) {
                 SectionHeader({
                   title: 'Bots',
