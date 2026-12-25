@@ -4,8 +4,11 @@ import { validEntry } from '../rpc/FileOperations';
 import { RpcError } from '../rpc/RpcConnection';
 import { DirectoryEntry, FilePreview, workspacePath } from '../rpc/WorkspaceRpc';
 import { LoadingSkeleton, Notice, actionFocus } from './Chrome';
+import { FloatingSearchBar } from './FloatingSearchBar';
+import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
+import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 
 @Component
 export struct BotFilesPane {
@@ -14,6 +17,8 @@ export struct BotFilesPane {
   @Prop @Watch('targetChanged') folderWorkspaceId: string = '';
   @Prop @Watch('targetChanged') online: boolean = false;
   @Prop @Watch('targetChanged') epoch: number = 0;
+  @Prop wide: boolean = false;
+  @Prop bottomInset: number = 0;
   @State private loading: boolean = false;
   @State private problem: string = '';
   @State private hint: string = '';
@@ -196,6 +201,65 @@ export struct BotFilesPane {
     }
   }
 
+  private listBottomPadding(): number {
+    return this.wide ? 16 : 74 + Math.max(0, this.bottomInset);
+  }
+
+  @Builder
+  searchBar() {
+    FloatingSearchBar({
+      query: this.query,
+      placeholder: '搜索文件',
+      searchA11y: '搜索文件',
+      showFilter: false,
+      showAdd: false,
+      bottomInset: this.wide ? 0 : this.bottomInset,
+      onQueryChange: (value: string) => {
+        this.search(value);
+      },
+      onSubmit: () => {}
+    })
+  }
+
+  @Builder
+  fileRow(row: DirectoryEntry) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (row.isDirectory) {
+            SymbolGlyph($r('sys.symbol.folder')).fontSize(20).fontColor([$r('app.color.orca_muted')])
+          } else {
+            UiIcon({ glyph: $r('app.media.ui_file_text'), iconSize: 19, tint: $r('app.color.orca_muted') })
+          }
+        }.width(20).height(24).flexShrink(0)
+        Text(row.name).fontSize(16).fontColor($r('app.color.orca_ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        if (row.isDirectory) {
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+        }
+      }.width('100%')
+    }.width('100%').height(50).padding({ left: 14, right: 14 }).backgroundColor(Color.Transparent)
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .stateStyles({ pressed: { .opacity(0.72) }, normal: { .opacity(1) } })
+      .accessibilityText(row.name)
+      .onClick(() => this.openEntry(row))
+  }
+
+  @Builder
+  searchRow(match: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        UiIcon({ glyph: $r('app.media.ui_file_text'), iconSize: 19, tint: $r('app.color.orca_muted') })
+        Text(match).fontSize(15).fontColor($r('app.color.orca_ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      }.width('100%')
+    }.width('100%').height(48).padding({ left: 14, right: 14 }).backgroundColor(Color.Transparent)
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .stateStyles({ pressed: { .opacity(0.72) }, normal: { .opacity(1) } })
+      .accessibilityText(match)
+      .onClick(() => this.preview(match))
+  }
+
   build() {
     Column() {
       if (!this.target()) {
@@ -217,87 +281,79 @@ export struct BotFilesPane {
             Text(localized($r('app.string.bot_files_readonly'))).fontSize(11).fontColor($r('app.color.orca_muted'))
           }.width('100%').padding({ left: 8, right: 14, top: 4, bottom: 4 })
         }
-        if (this.problem) {
-          Notice({ title: this.problem, action: localized($r('app.string.action_retry')),
-            onAction: () => this.path ? this.preview(this.path) : this.load(false) })
+        if (this.wide) {
+          this.searchBar()
         }
-        if (this.hint) {
-          Notice({ title: this.hint })
-        }
-        if (this.path) {
-          Scroll() {
-            Column({ space: 8 }) {
-              if (this.loading) {
-                LoadingSkeleton({ label: localized($r('app.string.loading')), rows: [0, 1, 2] })
-              } else if (this.file?.content !== undefined && !this.file.isBinary && !this.file.isImage) {
-                Text(this.file.content).fontSize(13).lineHeight('20fp').fontFamily('monospace')
-                  .fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
-                  .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE).width('100%')
-              }
-            }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
-          }.width('100%').layoutWeight(1).align(Alignment.Top)
-        } else {
-          List() {
-            if (this.searching) {
-              ForEach(this.matches, (match: string) => {
-                ListItem() {
-                  Button({ type: ButtonType.Normal }) {
-                    Row({ space: 10 }) {
-                      SymbolGlyph($r('sys.symbol.doc')).fontSize(18).fontColor([$r('app.color.orca_muted')])
-                      Text(match).fontSize(15).fontColor($r('app.color.orca_ink'))
-                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                    }.width('100%')
-                  }.width('100%').height(48).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
-                    .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-                    .onClick(() => this.preview(match))
-                }
-              }, (match: string) => match)
-              if (!this.loading && !this.matches.length && !this.problem) {
-                ListItem() { Notice({ title: localized($r('app.string.no_matching_files')) }) }
-              }
-            } else {
-              ForEach(this.entries, (row: DirectoryEntry) => {
-                ListItem() {
-                  Button({ type: ButtonType.Normal }) {
-                    Row({ space: 12 }) {
-                      SymbolGlyph(row.isDirectory ? $r('sys.symbol.folder') : $r('sys.symbol.doc'))
-                        .fontSize(20).fontColor([$r('app.color.orca_muted')])
-                      Text(row.name).fontSize(16).fontColor($r('app.color.orca_ink'))
-                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                      if (row.isDirectory) {
-                        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
-                      }
-                    }.width('100%')
-                  }.width('100%').height(50).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
-                    .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-                    .onClick(() => this.openEntry(row))
-                }
-              }, (row: DirectoryEntry) => (row.isDirectory ? 'd:' : 'f:') + row.name)
-              if (this.moreEntries) {
-                ListItem() {
-                  Button(localized($r('app.string.load_earlier'))).height(40).margin({ left: 16, top: 8 })
-                    .onClick(() => this.load(true))
-                }
-              }
-              if (this.loading && !this.entries.length) {
-                ListItem() { LoadingSkeleton({ label: localized($r('app.string.loading')), rows: [0, 1, 2] }) }
-              } else if (!this.loading && !this.entries.length && !this.problem) {
-                ListItem() { Notice({ title: localized($r('app.string.bot_files_empty')) }) }
-              }
+        Stack({ alignContent: Alignment.Bottom }) {
+          Column() {
+            if (this.problem) {
+              Notice({ title: this.problem, action: localized($r('app.string.action_retry')),
+                onAction: () => this.path ? this.preview(this.path) : this.load(false) })
             }
-          }.width('100%').layoutWeight(1)
-            .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 48, endMargin: 16 })
-        }
-        Row({ space: 8 }) {
-          Search({ value: this.query, placeholder: localized($r('app.string.bot_files_search')) })
-            .layoutWeight(1).height(44).borderRadius(22)
-            .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-            .placeholderColor($r('app.color.orca_muted')).textFont({ size: 15 })
-            .searchIcon({ size: 18, color: $r('app.color.orca_muted') })
-            .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 16, color: $r('app.color.orca_muted') } })
-            .onChange(value => this.search(value))
-        }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 10 })
-          .backgroundColor($r('app.color.orca_background'))
+            if (this.hint) {
+              Notice({ title: this.hint })
+            }
+            if (this.path) {
+              Scroll() {
+                Column({ space: 8 }) {
+                  if (this.loading) {
+                    LoadingSkeleton({ label: localized($r('app.string.loading')), rows: [0, 1, 2] })
+                  } else if (this.file?.content !== undefined && !this.file.isBinary && !this.file.isImage) {
+                    Text(this.file.content).fontSize(13).lineHeight('20fp').fontFamily('monospace')
+                      .fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+                      .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE).width('100%')
+                  }
+                }.width('100%').padding({ left: 16, right: 16, top: 16, bottom: this.listBottomPadding() })
+                  .alignItems(HorizontalAlign.Start)
+              }.width('100%').layoutWeight(1).align(Alignment.Top)
+            } else {
+              Scroll() {
+                Column({ space: 10 }) {
+                  if (this.searching) {
+                    if (this.matches.length) {
+                      GroupedCard() {
+                        ForEach(this.matches, (match: string, index: number) => {
+                          if (index > 0) {
+                            GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+                          }
+                          this.searchRow(match)
+                        }, (match: string) => match)
+                      }
+                    } else if (!this.loading && !this.problem) {
+                      Notice({ title: localized($r('app.string.no_matching_files')) })
+                    }
+                  } else {
+                    if (this.entries.length) {
+                      GroupedCard() {
+                        ForEach(this.entries, (row: DirectoryEntry, index: number) => {
+                          if (index > 0) {
+                            GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+                          }
+                          this.fileRow(row)
+                        }, (row: DirectoryEntry) => (row.isDirectory ? 'd:' : 'f:') + row.name)
+                      }
+                    }
+                    if (this.moreEntries) {
+                      Button(localized($r('app.string.load_earlier'))).height(40).margin({ left: 4 })
+                        .focusBox(actionFocus()).onClick(() => this.load(true))
+                    }
+                    if (this.loading && !this.entries.length) {
+                      LoadingSkeleton({ label: localized($r('app.string.loading')), rows: [0, 1, 2] })
+                    } else if (!this.loading && !this.entries.length && !this.problem) {
+                      Notice({ title: localized($r('app.string.bot_files_empty')) })
+                    }
+                  }
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 4, bottom: this.listBottomPadding() })
+                .alignItems(HorizontalAlign.Start)
+              }.width('100%').layoutWeight(1).align(Alignment.Top)
+            }
+          }.width('100%').height('100%')
+          if (!this.wide) {
+            this.searchBar()
+          }
+        }.width('100%').layoutWeight(1)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
   }

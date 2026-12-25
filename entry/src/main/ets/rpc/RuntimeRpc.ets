@@ -1,7 +1,9 @@
 import { BotGroupsRpc } from './BotGroupsRpc';
 import { SidebarOptions, WorkspaceVisibility } from './WorkspaceVisibility';
 import { AutomationRpc } from './AutomationRpc';
+import { ArtifactsRpc } from './ArtifactsRpc';
 import { BrowserRpc } from './BrowserRpc';
+import { TasksRpc } from './TasksRpc';
 import type { BrowserTabInfo } from './BrowserProtocol';
 import { RandomSource } from '../crypto/Random';
 import { sha256 } from '../crypto/vendor/noble/sha2';
@@ -598,6 +600,8 @@ export class RuntimeRpc {
   readonly groups: BotGroupsRpc;
   readonly automations: AutomationRpc;
   readonly browser: BrowserRpc;
+  readonly artifacts: ArtifactsRpc;
+  readonly tasks: TasksRpc;
   private readonly session: HostSession;
   private readonly random: RandomSource;
   private readonly repoReads = new CatalogReads<RepoList>();
@@ -610,6 +614,8 @@ export class RuntimeRpc {
     this.groups = new BotGroupsRpc(session);
     this.automations = new AutomationRpc(session);
     this.browser = new BrowserRpc(session);
+    this.artifacts = new ArtifactsRpc(session);
+    this.tasks = new TasksRpc(session);
     this.session = session;
     this.random = random;
   }
