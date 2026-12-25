@@ -114,5 +114,7 @@ test('bottom navigation aligns to 5 official tabs with More sheet and no placeho
   assert.match(index, /moreSheet\(/);
   assert.match(index, /this\.changeSection\('automation'\)/);
   assert.match(index, /this\.openDetail\('settings'\)/);
-  assert.doesNotMatch(index, /产物|任务中心/);
+  assert.match(index, /this\.openDetail\('artifacts'\)/);
+  assert.match(index, /this\.openDetail\('tasks'\)/);
+  assert.doesNotMatch(index, /任务中心/);
 });

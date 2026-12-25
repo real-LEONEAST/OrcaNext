@@ -49,6 +49,8 @@ import { PrivacyConsentPage } from '../ui/PrivacyConsentPage';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
 import { SettingsPage } from '../ui/SettingsPage';
 import { ActivityPage } from '../ui/ActivityPage';
+import { ArtifactsPage } from '../ui/ArtifactsPage';
+import { TasksPage } from '../ui/TasksPage';
 import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from '../ui/primitives/GroupedCard';
 import { HarnessIcon } from '../ui/primitives/HarnessIcon';
@@ -165,6 +167,8 @@ struct BotDetailPage {
   onBack: () => void = () => {};
   onChat: (chat: BotConversation) => void = () => {};
   onAutomations: (bot: DesktopBot) => void = () => {};
+  @Prop wide: boolean = false;
+  @Prop bottomInset: number = 0;
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private transport?: TransportType = undefined;
   @State private epoch: number = 0;
@@ -322,7 +326,9 @@ struct BotDetailPage {
           hostId: this.route!.hostId,
           folderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
           online: this.state === ConnectionState.Connected,
-          epoch: this.epoch
+          epoch: this.epoch,
+          wide: this.wide,
+          bottomInset: this.bottomInset
         }).layoutWeight(1)
       } else if (this.activeTab === 'chat') {
         this.chatsTab()
@@ -1276,6 +1282,7 @@ struct Index {
       onAllBots: () => this.changeSection('bot'),
       onAgentOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
       onAllActivity: () => this.openDetail('agent-activity'),
+      onOpenTasks: () => this.openDetail('tasks'),
       onSearch: () => {
         this.sessionSubTab = 'sessions';
         this.changeSection('agents');
@@ -1771,6 +1778,36 @@ struct Index {
         GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
         Button({ type: ButtonType.Normal }) {
           Row({ space: 12 }) {
+            UiIcon({ glyph: $r('app.media.ui_layers'), iconSize: 20, tint: $r('app.color.orca_ink') })
+            Text('产物').fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+            UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').height(54).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          .onClick(() => {
+            this.moreOpen = false;
+            this.openDetail('artifacts');
+          })
+        GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 12 }) {
+            UiIcon({ glyph: $r('app.media.ui_list_checks'), iconSize: 20, tint: $r('app.color.orca_ink') })
+            Text('任务').fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+            UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').height(54).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          .onClick(() => {
+            this.moreOpen = false;
+            this.openDetail('tasks');
+          })
+        GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 12 }) {
             UiIcon({ glyph: $r('app.media.ui_zap'), iconSize: 20, tint: $r('app.color.orca_ink') })
             Text($r('app.string.nav_automation'))
               .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
@@ -1983,8 +2020,15 @@ struct Index {
           onDetail: (routeName: string, routeParam: Object) => this.openDetail(routeName, routeParam) })
       } else if (name === 'agent-activity') {
         this.allActivity()
+      } else if (name === 'artifacts') {
+        ArtifactsPage({ service: this.client, hostId: this.hostId, wide: !this.compact(),
+          bottomInset: this.bottomInset(), onBack: () => { this.paths.pop(); } })
+      } else if (name === 'tasks') {
+        TasksPage({ service: this.client, hostId: this.hostId, wide: !this.compact(),
+          bottomInset: this.bottomInset(), onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-items') {
-        BotDetailPage({ service: this.client, route: param as BotItemsRoute,
+        BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
+          bottomInset: this.bottomInset(),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),
           onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
@@ -2069,7 +2113,7 @@ struct Index {
       height: SheetSize.LARGE, showClose: true, backgroundColor: $r('app.color.orca_grouped')
     })
     .bindSheet($$this.moreOpen, this.moreSheet(), {
-      title: { title: localized($r('app.string.nav_more')) }, height: 220, showClose: true,
+      title: { title: localized($r('app.string.nav_more')) }, height: 380, showClose: true,
       preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
       backgroundColor: surfaceSheetBackground(this.theme === 'dark')
     })
