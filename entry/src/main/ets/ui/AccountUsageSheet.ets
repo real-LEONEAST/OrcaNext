@@ -3,14 +3,31 @@ import { formatRelativeTime } from '../rpc/BotRpc';
 import { RateLimits, UsageMeter, UsageProvider, UsageReading, usageMeters, usageProviders } from '../rpc/ChatCommands';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { HostSwitcher, Notice, PageTitle, actionFocus } from './Chrome';
-import { IconButton, UiIcon } from './IconControls';
+import { HostSwitcher, Notice, actionFocus } from './Chrome';
+import { IconButton } from './IconControls';
+import { clampUsagePercent, usageMeterTone } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
 import { connectionLabel, friendlyError } from './models/Presentation';
+import { DIVIDER_INSET_TEXT, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { HarnessIcon } from './primitives/HarnessIcon';
+import { WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS, SCREEN_INSET } from './theme/Theme';
+import {
+  BADGE,
+  META,
+  PAGE_TITLE,
+  ROW_SUBTITLE,
+  ROW_TITLE_MEDIUM,
+  SECTION_HEADER,
+  TABULAR_NUMS_FEATURE,
+  lineHeightFp
+} from './theme/Typography';
 
 @Component
 struct UsageReadingCard {
   @Require @Prop reading: UsageReading;
+  @Prop providerId: string = '';
   @Prop showAccount: boolean = true;
   @Prop preview: boolean = false;
 
@@ -25,45 +42,91 @@ struct UsageReadingCard {
   }
 
   private meterColor(usedPercent: number): Resource {
-    if (usedPercent >= 95) {
-      return $r('app.color.orca_danger');
+    switch (usageMeterTone(usedPercent)) {
+      case 'danger':
+        return $r('app.color.orca_status_failed');
+      case 'warning':
+        return $r('app.color.orca_status_working');
+      default:
+        return $r('app.color.orca_status_done');
     }
-    if (usedPercent >= 85) {
-      return $r('app.color.orca_warning');
-    }
-    return $r('app.color.orca_online');
   }
 
   build() {
-    Column({ space: 10 }) {
+    Column({ space: 12 }) {
       if (this.showAccount) {
-        Row({ space: 8 }) {
-          Text(this.reading.label).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 10 }) {
+          if (this.providerId) {
+            Stack({ alignContent: Alignment.Center }) {
+              HarnessIcon({ harness: this.providerId, iconSize: 22 })
+            }
+            .width(36).height(36).borderRadius(RADIUS.tile)
+            .backgroundColor($r('app.color.orca_raised'))
+            .flexShrink(0)
+          }
+          Text(this.reading.label)
+            .fontSize(ROW_TITLE_MEDIUM.fontSize)
+            .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink'))
+            .layoutWeight(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (usageMeters(this.reading.rateLimits).length) {
-            Text(localized($r('app.string.aux_usage_active'))).fontSize(11).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.orca_accent')).padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(10).backgroundColor($r('app.color.orca_soft_accent'))
+            Text(localized($r('app.string.aux_usage_active')))
+              .fontSize(BADGE.fontSize)
+              .lineHeight(lineHeightFp(BADGE))
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_brand_accent'))
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .borderRadius(RADIUS.pill)
+              .backgroundColor($r('app.color.orca_soft_accent'))
           }
         }.width('100%').alignItems(VerticalAlign.Center)
       }
       if (!usageMeters(this.reading.rateLimits).length) {
-        Text(this.status()).fontSize(13).fontColor($r('app.color.orca_muted'))
+        Text(this.status())
+          .fontSize(ROW_SUBTITLE.fontSize)
+          .lineHeight(lineHeightFp(ROW_SUBTITLE))
+          .fontColor($r('app.color.orca_secondary'))
       } else {
         ForEach(usageMeters(this.reading.rateLimits).slice(0, this.preview ? 2 : undefined), (meter: UsageMeter) => {
-          Column({ space: 4 }) {
+          Column({ space: 6 }) {
             Row({ space: 8 }) {
-              Text(meter.label).fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+              Text(meter.label)
+                .fontSize(ROW_SUBTITLE.fontSize)
+                .lineHeight(lineHeightFp(ROW_SUBTITLE))
+                .fontColor($r('app.color.orca_ink'))
+                .layoutWeight(1)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(localizedArgs($r('app.string.aux_usage_used'), Math.round(meter.percent)))
-                .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).flexShrink(0)
-            }.width('100%')
-            Progress({ value: Math.round(meter.percent), total: 100, type: ProgressType.Linear }).width('100%')
-              .color(this.meterColor(meter.percent))
-              .accessibilityText(localizedArgs($r('app.string.aux_usage_used_a11y'), meter.label,
-            Math.round(meter.percent)))
+              Text(localizedArgs($r('app.string.aux_usage_used'), clampUsagePercent(meter.percent)))
+                .fontSize(ROW_SUBTITLE.fontSize)
+                .lineHeight(lineHeightFp(ROW_SUBTITLE))
+                .fontWeight(FontWeight.Medium)
+                .fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor($r('app.color.orca_ink'))
+                .flexShrink(0)
+            }.width('100%').alignItems(VerticalAlign.Center)
+            Stack({ alignContent: Alignment.Start }) {
+              Row()
+                .width(`${clampUsagePercent(meter.percent)}%`)
+                .height(6)
+                .borderRadius(3)
+                .backgroundColor(this.meterColor(meter.percent))
+            }
+            .width('100%')
+            .height(6)
+            .borderRadius(3)
+            .clip(true)
+            .backgroundColor($r('app.color.orca_raised'))
+            .accessibilityGroup(true)
+            .accessibilityText(localizedArgs($r('app.string.aux_usage_used_a11y'), meter.label,
+              clampUsagePercent(meter.percent)))
             if (meter.reset) {
-              Text(localizedArgs($r('app.string.aux_usage_reset'), meter.reset)).fontSize(12).fontColor($r('app.color.orca_muted'))
+              Text(localizedArgs($r('app.string.aux_usage_reset'), meter.reset))
+                .fontSize(META.fontSize)
+                .lineHeight(lineHeightFp(META))
+                .fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor($r('app.color.orca_muted'))
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }, (meter: UsageMeter, index: number) => meter.label + '/' + index.toString())
@@ -87,43 +150,53 @@ struct UsageProviderCard {
     return this.provider.readings.find(row => usageMeters(row.rateLimits).length > 0) ?? this.provider.readings[0];
   }
 
-  private symbol(): Resource {
-    if (this.provider.id === 'codex') {
-      return $r('app.media.orca_harness_codex');
-    }
-    if (this.provider.id === 'claude') {
-      return $r('app.media.orca_harness_claude');
-    }
-    return $r('app.media.nav_usage');
-  }
-
   build() {
-    Column() {
+    Column({ space: 6 }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 10 }) {
-          UiIcon({ glyph: this.symbol(), iconSize: 19 })
-          Text(this.provider.title).fontSize(15).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+        Row({ space: 8 }) {
+          Text(this.provider.title)
+            .fontSize(SECTION_HEADER.fontSize)
+            .lineHeight(lineHeightFp(SECTION_HEADER))
+            .fontWeight(SECTION_HEADER.fontWeight)
+            .fontColor($r('app.color.orca_secondary'))
+            .layoutWeight(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.updatedLabel()) {
-            Text(this.updatedLabel()).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+            Text(this.updatedLabel())
+              .fontSize(META.fontSize)
+              .lineHeight(lineHeightFp(META))
+              .fontFeature(TABULAR_NUMS_FEATURE)
+              .fontColor($r('app.color.orca_muted'))
+              .maxLines(1)
+              .flexShrink(0)
           }
-          UiIcon({ glyph: this.expanded ? $r('app.media.ui_chevron_down') : $r('app.media.ui_chevron_right'),
-            iconSize: 16, tint: $r('app.color.orca_muted') })
-        }.width('100%')
-      }.height(46).width('100%').padding({ left: 12, right: 12 }).backgroundColor(Color.Transparent)
-        .accessibilityText(this.provider.title + (this.expanded ? ' · ' + localized($r('app.string.aux_collapse_details')) :
-      ' · ' + localized($r('app.string.aux_expand_details'))))
-        .onClick(() => this.expanded = !this.expanded).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      if (this.expanded) {
-        ForEach(this.provider.readings, (row: UsageReading) => {
-          Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12, right: 12 })
-          UsageReadingCard({ reading: row }).padding(12)
-        }, (row: UsageReading) => row.key)
-      } else if (this.current()) {
-        UsageReadingCard({ reading: this.current()!, showAccount: false, preview: true })
-          .padding({ left: 12, right: 12, bottom: 12 })
+        }.width('100%').alignItems(VerticalAlign.Center)
       }
-    }.width('100%').borderRadius(16).clip(true).backgroundColor($r('app.color.orca_panel'))
+      .width('100%')
+      .constraintSize({ minHeight: 28 })
+      .padding({ left: 4, right: 4, top: 6, bottom: 2 })
+      .backgroundColor(Color.Transparent)
+      .accessibilityText(this.provider.title + (this.expanded ? ' · ' + localized($r('app.string.aux_collapse_details')) :
+        ' · ' + localized($r('app.string.aux_expand_details'))))
+      .onClick(() => this.expanded = !this.expanded)
+      .focusBox(actionFocus())
+      .hoverEffect(HoverEffect.Highlight)
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+
+      GroupedCard() {
+        if (this.expanded) {
+          ForEach(this.provider.readings, (row: UsageReading, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            UsageReadingCard({ reading: row, providerId: this.provider.id }).padding(16)
+          }, (row: UsageReading) => row.key)
+        } else if (this.current()) {
+          UsageReadingCard({ reading: this.current()!, providerId: this.provider.id, showAccount: true, preview: true })
+            .padding(16)
+        }
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }
 
@@ -132,6 +205,9 @@ export struct AccountUsageSheet {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('targetChanged') hostId: string = '';
   @Prop bottomInset: number = 0;
+  @Prop showHeader: boolean = true;
+  @Prop @Watch('externalRefresh') refreshToken: number = 0;
+  onLoadingChange: (loading: boolean) => void = () => {};
   sessionId: string = '';
   @State private loading: boolean = false;
   @State private problem: string = '';
@@ -153,6 +229,12 @@ export struct AccountUsageSheet {
     this.visible = false;
     this.request++;
     this.stopStream();
+  }
+
+  private externalRefresh(): void {
+    if (this.visible && this.refreshToken > 0) {
+      this.load(true);
+    }
   }
 
   private stopStream(): void {
@@ -192,6 +274,7 @@ export struct AccountUsageSheet {
     const host = this.hostId;
     const current = (): boolean => this.visible && request === this.request && host === this.hostId;
     this.loading = true;
+    this.onLoadingChange(true);
     this.problem = '';
     try {
       const rpc = this.service!.rpcFor(host);
@@ -220,34 +303,47 @@ export struct AccountUsageSheet {
     } finally {
       if (current()) {
         this.loading = false;
+        this.onLoadingChange(false);
       }
     }
   }
 
   build() {
     Scroll() {
-      Column({ space: 10 }) {
-        Row() {
-          Text(this.sessionId ? localized($r('app.string.aux_current_session')) : localized($r('app.string.aux_agent_usage'))).fontSize(15).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_muted')).layoutWeight(1)
-          if (this.loading) {
-            LoadingProgress().width(20).height(20).margin({ right: 12 }).accessibilityText(localized($r('app.string.aux_usage_reading')))
-          } else {
-            IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.aux_refresh_usage')), action: () => this.load(true) })
-          }
-        }.width('100%')
+      Column({ space: 12 }) {
+        if (this.showHeader || this.sessionId) {
+          Row() {
+            Text(this.sessionId ? localized($r('app.string.aux_current_session')) : localized($r('app.string.aux_agent_usage')))
+              .fontSize(SECTION_HEADER.fontSize)
+              .lineHeight(lineHeightFp(SECTION_HEADER))
+              .fontWeight(SECTION_HEADER.fontWeight)
+              .fontColor($r('app.color.orca_secondary'))
+              .layoutWeight(1)
+            if (this.loading) {
+              WorkingSpinnerRing({ ringSize: 18, label: localized($r('app.string.aux_usage_reading')) })
+                .margin({ right: 12 })
+            } else {
+              IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.aux_refresh_usage')), action: () => this.load(true) })
+            }
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }
         if (this.problem) {
           Notice({ title: this.problem })
         }
         if (this.reading) {
-          UsageReadingCard({ reading: { key: 'current', rateLimits: this.reading, label: this.accountLabel,
-            fetching: false } }).padding(12).backgroundColor($r('app.color.orca_panel')).borderRadius(16)
+          GroupedCard() {
+            UsageReadingCard({
+              reading: { key: 'current', rateLimits: this.reading, label: this.accountLabel, fetching: false },
+              providerId: this.reading.provider
+            }).padding(16)
+          }
         } else if (!this.sessionId) {
           ForEach(this.providers, (provider: UsageProvider) => {
             UsageProviderCard({ provider })
           }, (provider: UsageProvider) => provider.id)
         }
-      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, right: 14, bottom: 14 + this.bottomInset })
+      }.width('100%').constraintSize({ maxWidth: 700 })
+        .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: this.showHeader ? 4 : 6, bottom: 16 + this.bottomInset })
         .alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
   }
@@ -261,6 +357,8 @@ export struct AccountUsagePage {
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private problem: string = '';
+  @State private refreshing: boolean = false;
+  @State private refreshToken: number = 0;
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
@@ -279,16 +377,45 @@ export struct AccountUsagePage {
 
   build() {
     Column() {
-      PageTitle({ title: localized($r('app.string.aux_usage_title')), showBack: false })
+      Row() {
+        Text(localized($r('app.string.aux_usage_title')))
+          .fontSize(PAGE_TITLE.fontSize)
+          .lineHeight(lineHeightFp(PAGE_TITLE))
+          .fontWeight(PAGE_TITLE.fontWeight)
+          .letterSpacing(PAGE_TITLE.letterSpacing)
+          .fontColor($r('app.color.orca_ink'))
+          .layoutWeight(1)
+          .padding({ left: SCREEN_INSET })
+        if (this.hostId && this.state === ConnectionState.Connected) {
+          if (this.refreshing) {
+            Stack({ alignContent: Alignment.Center }) {
+              WorkingSpinnerRing({ ringSize: 18, label: localized($r('app.string.aux_usage_reading')) })
+            }.width(44).height(44)
+          } else {
+            IconButton({
+              glyph: $r('app.media.ui_refresh_cw'),
+              label: localized($r('app.string.aux_refresh_usage')),
+              action: () => { this.refreshToken++; }
+            })
+          }
+        }
+      }.height(56).width('100%').padding({ right: 8 }).alignItems(VerticalAlign.Center)
       if (this.hostId) {
-        HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
-          .constraintSize({ maxWidth: '100%' }).alignSelf(ItemAlign.Start).margin({ left: 8, bottom: 4 })
+        HostSwitcher({ service: this.service, hostId: this.hostId, compact: true, onSelect: this.onSwitchHost })
+          .constraintSize({ maxWidth: '100%' }).alignSelf(ItemAlign.Start).margin({ left: 12, bottom: 4 })
       }
       if (!this.hostId) {
         Notice({ title: localized($r('app.string.aux_pair_for_usage')) })
       } else if (this.state === ConnectionState.Connected) {
         Column() {
-          AccountUsageSheet({ service: this.service, hostId: this.hostId, bottomInset: this.bottomInset })
+          AccountUsageSheet({
+            service: this.service,
+            hostId: this.hostId,
+            bottomInset: this.bottomInset,
+            showHeader: false,
+            refreshToken: this.refreshToken,
+            onLoadingChange: (loading: boolean) => this.refreshing = loading
+          })
         }.width('100%').layoutWeight(1)
       } else {
         Notice({ title: this.state === ConnectionState.Failed ? localized($r('app.string.bot_connect_failed')) :

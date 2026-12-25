@@ -4,20 +4,45 @@ import { AgentActivityRow } from '../rpc/AgentActivity';
 import { formatRelativeTime, stripMarkdownPreview } from '../rpc/BotRpc';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { ActionIcon, ConnectionBadge, actionFocus } from './Chrome';
-import { localized, localizedArgs } from './models/Localized';
-import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
+import { SectionHeader, actionFocus } from './Chrome';
 import { ActiveConversationRow } from './AgentFeedSection';
 import { BotAvatar } from './BotAvatar';
-import { IconButton } from './IconControls';
+import { FloatingSearchBar } from './FloatingSearchBar';
+import { IconButton, UiIcon } from './IconControls';
+import {
+  homeCompactBottomPadding,
+  hostSemanticStatus,
+  hostSummarySubtitle
+} from './models/Batch1Polish';
+import { localized, localizedArgs } from './models/Localized';
+import { t } from './models/Localizer';
+import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
 import { PairingSheet } from './PairingSheet';
-import { CARD_RADIUS } from './theme/Theme';
+import {
+  DIVIDER_INSET_AVATAR,
+  DIVIDER_INSET_ICON,
+  GroupedCard,
+  GroupedDivider
+} from './primitives/GroupedCard';
+import { SemanticStatusDot, UnreadDotBadge, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { PRESS_OPACITY } from './theme/Motion';
+import { CARD_RADIUS, SCREEN_INSET } from './theme/Theme';
+import {
+  HOME_TITLE,
+  META,
+  ROW_SUBTITLE,
+  ROW_TITLE_MEDIUM,
+  SECTION_HEADER,
+  TABULAR_NUMS_FEATURE,
+  lineHeightFp
+} from './theme/Typography';
 
 @Component
 export struct HostRow {
   @Require service?: OrcaClientService = undefined;
   @Require @Prop host: HostSnapshot;
   @Prop settings: boolean = false;
+  @Prop activeCount: number = 0;
   onOpen: (profile: HostProfile) => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   @State private problem: string = '';
@@ -63,48 +88,86 @@ export struct HostRow {
     return actions;
   }
 
-  @Builder
-  hostName() {
-    Text(this.host.profile.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+  private summarySubtitle(): string {
+    return hostSummarySubtitle(
+      this.host.state,
+      this.activeCount,
+      connectionLabel(this.host.state, this.host.connectionTransport)
+    );
   }
 
   build() {
     Column() {
-      Row() {
-        if (this.settings) {
-          Row({ space: 8 }) {
-            this.hostName()
-            Text(transportLabel(this.host.transportPreference)).fontSize(13).fontColor($r('app.color.orca_muted'))
+      if (this.settings) {
+        Row({ space: 8 }) {
+          Row({ space: 10 }) {
+            SemanticStatusDot({ status: hostSemanticStatus(this.host.state), dotSize: 8 })
+            Text(this.host.profile.name)
+              .fontSize(ROW_TITLE_MEDIUM.fontSize)
+              .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            Text(transportLabel(this.host.transportPreference))
+              .fontSize(ROW_SUBTITLE.fontSize)
+              .lineHeight(lineHeightFp(ROW_SUBTITLE))
+              .fontColor($r('app.color.orca_secondary'))
           }.constraintSize({ minHeight: 56 }).layoutWeight(1).padding({ left: 16, top: 8, bottom: 8 })
-        } else {
           Button({ type: ButtonType.Normal }) {
-            Row({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.folder')).fontSize(17).fontColor([$r('app.color.orca_muted')])
-              this.hostName()
-              ConnectionBadge({ state: this.host.state, transport: this.host.connectionTransport })
-            }.width('100%')
-          }.constraintSize({ minHeight: 50 }).layoutWeight(1).padding({ left: 12, top: 6, bottom: 6 })
-            .backgroundColor(Color.Transparent)
-            .accessibilityText(this.host.profile.name + ' · ' +
-              connectionLabel(this.host.state, this.host.connectionTransport) + ' · ' +
-              localized($r('app.string.host_open_workspace')))
-            .onClick(() => this.onOpen(this.host.profile))
+            UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 19, tint: $r('app.color.orca_ink') })
+          }.width(46).height(46).padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText(this.host.profile.name + ' · ' + localized($r('app.string.host_actions')))
+            .bindMenu(this.actions())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-        }
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+        }.width('100%').alignItems(VerticalAlign.Center)
+      } else {
         Button({ type: ButtonType.Normal }) {
-          SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(22).fontColor([$r('app.color.orca_ink')])
-        }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText(this.host.profile.name + ' · ' + localized($r('app.string.host_actions'))).bindMenu(this.actions())
-          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-      }.width('100%')
+          Row({ space: 12 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SemanticStatusDot({ status: hostSemanticStatus(this.host.state), dotSize: 9 })
+            }.width(16).height(21).flexShrink(0)
+            Column({ space: 3 }) {
+              Text(this.host.profile.name)
+                .fontSize(ROW_TITLE_MEDIUM.fontSize)
+                .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_ink'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.summarySubtitle())
+                .fontSize(ROW_SUBTITLE.fontSize)
+                .lineHeight(lineHeightFp(ROW_SUBTITLE))
+                .fontColor($r('app.color.orca_secondary'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 16, tint: $r('app.color.orca_muted') })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 62 })
+        .padding({ left: 16, right: 14, top: 11, bottom: 11 })
+        .backgroundColor(Color.Transparent)
+        .accessibilityText(this.host.profile.name + ' · ' +
+          connectionLabel(this.host.state, this.host.connectionTransport) + ' · ' +
+          localized($r('app.string.host_open_workspace')))
+        .onClick(() => this.onOpen(this.host.profile))
+        .bindContextMenu(this.hostContextMenu(), ResponseType.LongPress)
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+      }
       if (this.problem) {
         Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 16, bottom: 8 })
       }
-      Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 16, right: 16 })
     }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  private hostContextMenu() {
+    Menu() {
+      ForEach(this.actions(), (item: MenuElement, index: number) => {
+        MenuItem({ content: item.value }).onClick(() => item.action())
+      }, (_item: MenuElement, index: number) => index.toString())
+    }
   }
 }
 
@@ -134,35 +197,59 @@ struct BotSummaryRow {
 
   build() {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: 10 }) {
-        BotAvatar({ bot: this.row.bot, hostId: this.row.hostId, service: this.service })
+      Row({ space: 12 }) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          BotAvatar({ bot: this.row.bot, hostId: this.row.hostId, avatarSize: 40, service: this.service })
+          if (this.row.workingCount > 0) {
+            Stack({ alignContent: Alignment.Center }) {
+              WorkingSpinnerRing({ ringSize: 12 })
+            }
+            .width(16).height(16).borderRadius(8)
+            .backgroundColor($r('app.color.orca_panel'))
+            .offset({ x: 3, y: 3 })
+          }
+        }.width(40).height(40).flexShrink(0)
+
         Column({ space: 3 }) {
-          Text(this.row.bot.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          Text(this.row.bot.name)
+            .fontSize(ROW_TITLE_MEDIUM.fontSize)
+            .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 6 }) {
-            Text(this.subtitle()).fontSize(13)
-              .fontColor(this.row.needsYouCount > 0 ? $r('app.color.orca_warning') : $r('app.color.orca_muted'))
+          Row({ space: 8 }) {
+            Text(this.subtitle())
+              .fontSize(ROW_SUBTITLE.fontSize)
+              .lineHeight(lineHeightFp(ROW_SUBTITLE))
+              .fontColor(this.row.needsYouCount > 0 ? $r('app.color.orca_status_question') : $r('app.color.orca_secondary'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (this.timeText()) {
-              Text(this.timeText()).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+              Text(this.timeText())
+                .fontSize(META.fontSize)
+                .lineHeight(lineHeightFp(META))
+                .fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor($r('app.color.orca_muted'))
+                .maxLines(1).flexShrink(0)
             }
-          }.width('100%')
+          }.width('100%').alignItems(VerticalAlign.Center)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+
         if (this.row.needsYouCount > 0) {
-          Stack({ alignContent: Alignment.Center }) {
-            Text(this.row.needsYouCount.toString()).fontSize(12).fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF').maxLines(1)
-          }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 6, right: 6 }).borderRadius(11)
-            .backgroundColor($r('app.color.orca_badge_red'))
+          UnreadDotBadge({ count: this.row.needsYouCount, showCount: true, tone: 'danger' })
         } else {
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+          UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
         }
-      }.width('100%')
-    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 64 })
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
     .backgroundColor(Color.Transparent)
-    .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
     .accessibilityText(localized($r('app.string.bot_open')) + ' ' + this.row.bot.name + ' · ' + this.subtitle())
-    .onClick(() => this.onOpen(this.row)).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+    .onClick(() => this.onOpen(this.row))
+    .focusBox(actionFocus())
+    .hoverEffect(HoverEffect.Highlight)
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 }
 
@@ -181,6 +268,7 @@ export struct HomePage {
   onAllBots: () => void = () => {};
   onAgentOpen: (row: AgentActivityRow) => void = () => {};
   onAllActivity: () => void = () => {};
+  onSearch: () => void = () => {};
   onSettings: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   onNeedsYouCount: (count: number) => void = () => {};
@@ -231,35 +319,34 @@ export struct HomePage {
     }
   }
 
-  @Builder
-  sectionAction(label: string, action: () => void) {
-    Button(label, { type: ButtonType.Normal }).constraintSize({ minHeight: 44 }).fontSize(13)
-      .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
-      .onClick(action).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+  private activeCountForHost(hostId: string): number {
+    return this.activeRows.filter((row: AgentActivityRow) => row.hostId === hostId).length;
   }
 
   @Builder
-  sectionHeading(title: string, count: number, label: string, action: () => void) {
-    Row({ space: 6 }) {
-      Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-      if (count > 0) {
-        Text(count.toString()).fontSize(14).fontColor($r('app.color.orca_muted'))
-      }
-      Blank()
-      this.sectionAction(label, action)
-    }.width('100%').padding({ left: 4, top: 6 })
+  sectionAction(label: string, action: () => void) {
+    Button(label, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 }).fontSize(SECTION_HEADER.fontSize)
+      .fontWeight(FontWeight.Medium)
+      .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_brand_accent')).backgroundColor(Color.Transparent)
+      .onClick(action).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 
   build() {
     Column() {
       Row() {
-        Text($r('app.string.nav_home')).fontSize(21).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-          .layoutWeight(1).padding({ left: 16 })
-        IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.action_add_computer')), action: () => this.addComputer() })
+        Text($r('app.string.nav_activity'))
+          .fontSize(HOME_TITLE.fontSize)
+          .lineHeight(lineHeightFp(HOME_TITLE))
+          .fontWeight(HOME_TITLE.fontWeight)
+          .letterSpacing(HOME_TITLE.letterSpacing)
+          .fontColor($r('app.color.orca_ink'))
+          .layoutWeight(1)
+          .padding({ left: SCREEN_INSET })
         IconButton({ glyph: $r('app.media.ui_settings'), label: localized($r('app.string.action_settings')), action: this.onSettings })
-      }.height(52).width('100%').padding({ right: 6 })
+      }.height(56).width('100%').padding({ right: 8 }).alignItems(VerticalAlign.Center)
       if (this.wide) {
-        Divider().strokeWidth(0.5).color($r('app.color.orca_outline'))
+        Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle'))
       }
       if (this.showFirstPairing) {
         PairingSheet({ service: this.service, inline: true, showInput: this.showPairingCode, pairing: this.$pairing,
@@ -275,59 +362,110 @@ export struct HomePage {
           }.margin({ bottom: this.bottomInset })
         }
       } else {
-        Scroll() {
-          Column() {
-            if (this.bots.length) {
-              this.sectionHeading('Bots', this.catalogRows.length || this.bots.length,
-                localized($r('app.string.home_view_all_bots')), this.onAllBots)
-              Column() {
-                ForEach(this.bots.map(row => row.key), (key: string) => {
-                  BotSummaryRow({ row: this.bots.find(row => row.key === key)!, service: this.service, onOpen: this.onBotOpen })
-                }, (key: string) => key)
-              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS).clip(true)
-            }
-            if (this.activeRows.length) {
-              this.sectionHeading(localized($r('app.string.home_active')), this.activeRows.length,
-                localized($r('app.string.home_view_all_activity')), this.onAllActivity)
-              Column() {
-                ForEach(this.activeRows.map(row => row.key), (key: string) => {
-                  ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
-                }, (key: string) => key)
-              }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS).clip(true)
-            }
-            Text($r('app.string.home_computers')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-              .padding({ left: 4, top: 16, bottom: 6 })
+        Stack({ alignContent: Alignment.Bottom }) {
+          Scroll() {
             Column() {
-              ForEach(this.hosts.map(host => host.profile.hostId), (id: string) => {
-                HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!, service: this.service,
-                  onOpen: this.onOpen, onDiagnostics: this.onDiagnostics })
-              }, (id: string) => id)
-              Button({ type: ButtonType.Normal }) {
-                Row({ space: 8 }) {
-                  SymbolGlyph($r('sys.symbol.plus')).fontSize(17).fontColor([$r('app.color.orca_accent')])
-                  Text($r('app.string.home_pair_computer')).fontSize(15).fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.orca_accent')).layoutWeight(1)
-                }.width('100%')
-              }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 16, top: 6, bottom: 6 })
-                .backgroundColor(Color.Transparent)
-                .accessibilityText(localized($r('app.string.home_pair_computer')))
-                .onClick(() => this.addComputer())
-                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-                .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-            }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(CARD_RADIUS).clip(true)
-            if (!this.bots.length || !this.activeRows.length) {
-              Flex({ wrap: FlexWrap.Wrap }) {
-                if (!this.bots.length) {
-                  this.sectionAction(localized($r('app.string.home_view_all_bots')), this.onAllBots)
+              if (this.bots.length) {
+                SectionHeader({
+                  title: 'Bots',
+                  count: this.catalogRows.length || this.bots.length,
+                  actionLabel: localized($r('app.string.home_view_all_bots')),
+                  onAction: this.onAllBots
+                })
+                Column() {
+                  GroupedCard() {
+                    ForEach(this.bots.map(row => row.key), (key: string, index: number) => {
+                      if (index > 0) {
+                        GroupedDivider({ insetStart: DIVIDER_INSET_AVATAR })
+                      }
+                      BotSummaryRow({ row: this.bots.find(row => row.key === key)!, service: this.service, onOpen: this.onBotOpen })
+                    }, (key: string) => key)
+                  }
+                }.width('100%').borderRadius(CARD_RADIUS)
+              }
+              if (this.activeRows.length) {
+                SectionHeader({
+                  title: localized($r('app.string.home_active')),
+                  count: this.activeRows.length,
+                  actionLabel: localized($r('app.string.home_view_all_activity')),
+                  onAction: this.onAllActivity
+                })
+                GroupedCard() {
+                  ForEach(this.activeRows.map(row => row.key), (key: string, index: number) => {
+                    if (index > 0) {
+                      GroupedDivider({ insetStart: 44 })
+                    }
+                    ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
+                  }, (key: string) => key)
                 }
-                if (!this.activeRows.length) {
-                  this.sectionAction(localized($r('app.string.home_view_all_activity')), this.onAllActivity)
+              }
+              SectionHeader({ title: localized($r('app.string.home_computers')) })
+              GroupedCard() {
+                ForEach(this.hosts.map(host => host.profile.hostId), (id: string, index: number) => {
+                  if (index > 0) {
+                    GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+                  }
+                  HostRow({
+                    host: this.hosts.find(host => host.profile.hostId === id)!,
+                    service: this.service,
+                    activeCount: this.activeCountForHost(id),
+                    onOpen: this.onOpen,
+                    onDiagnostics: this.onDiagnostics
+                  })
+                }, (id: string) => id)
+                if (this.hosts.length) {
+                  GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
                 }
-              }.width('100%').padding({ top: 4 })
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 12 }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 17, tint: $r('app.color.orca_brand_accent') })
+                    }.width(16).height(21).flexShrink(0)
+                    Text($r('app.string.home_pair_computer'))
+                      .fontSize(ROW_TITLE_MEDIUM.fontSize)
+                      .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.orca_brand_accent'))
+                      .layoutWeight(1)
+                  }.width('100%').alignItems(VerticalAlign.Center)
+                }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .backgroundColor(Color.Transparent)
+                  .accessibilityText(localized($r('app.string.home_pair_computer')))
+                  .onClick(() => this.addComputer())
+                  .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                  .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+              }
+              if (!this.bots.length || !this.activeRows.length) {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  if (!this.bots.length) {
+                    this.sectionAction(localized($r('app.string.home_view_all_bots')), this.onAllBots)
+                  }
+                  if (!this.activeRows.length) {
+                    this.sectionAction(localized($r('app.string.home_view_all_activity')), this.onAllActivity)
+                  }
+                }.width('100%').padding({ top: 6 })
+              }
             }
-          }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 12, right: 12, bottom: 16 + this.bottomInset })
-          .alignItems(HorizontalAlign.Start)
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
+            .width('100%')
+            .constraintSize({ maxWidth: 640 })
+            .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: homeCompactBottomPadding(this.bottomInset, this.wide) })
+            .alignItems(HorizontalAlign.Start)
+          }.width('100%').height('100%').align(Alignment.Top)
+
+          if (!this.wide) {
+            FloatingSearchBar({
+              placeholder: t('home_search_or_new', '搜索或新建'),
+              searchA11y: t('home_search_or_new', '搜索或新建'),
+              showFilter: false,
+              showAdd: true,
+              addLabel: localized($r('app.string.action_add_computer')),
+              readOnlyTrigger: true,
+              bottomInset: this.bottomInset,
+              onSearchTap: () => this.onSearch(),
+              onAdd: () => this.addComputer()
+            })
+          }
+        }.width('100%').layoutWeight(1)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }

@@ -6,12 +6,28 @@ import { Automation, AutomationChanges, AutomationCreate, AutomationProject, Aut
 import { formatRelativeTime } from '../rpc/BotRpc';
 import { DesktopBot, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
-import { HostSwitcher, Notice, PageTitle, actionFocus } from './Chrome';
-import { IconButton, IconListRow } from './IconControls';
 import { HostProfile } from '../storage/HostStores';
-import { friendlyError } from './models/Presentation';
+import { ActionIcon, HostSwitcher, Notice, actionFocus } from './Chrome';
+import { IconButton, UiIcon } from './IconControls';
+import { automationRunSemanticStatus } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
+import { friendlyError } from './models/Presentation';
 import { worktreeTitle } from './models/RecentWorktrees';
+import { DIVIDER_INSET_ICON, DIVIDER_INSET_TEXT, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { HarnessIcon } from './primitives/HarnessIcon';
+import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { PRESS_OPACITY, PRESS_SCALE } from './theme/Motion';
+import { SCREEN_INSET } from './theme/Theme';
+import {
+  META,
+  NAV_TITLE,
+  PAGE_TITLE,
+  ROW_SUBTITLE,
+  ROW_TITLE_MEDIUM,
+  SECTION_HEADER,
+  TABULAR_NUMS_FEATURE,
+  lineHeightFp
+} from './theme/Typography';
 
 function weekDays(): string[] {
   return [localized($r('app.string.weekday_0')), localized($r('app.string.weekday_1')),
@@ -215,9 +231,9 @@ export struct AutomationsPage {
     Row({ space: 10 }) {
       Text(label).fontSize(15).fontColor($r('app.color.orca_ink'))
       Blank()
-      Text(value).fontSize(14).fontColor($r('app.color.orca_muted')).maxLines(1)
+      Text(value).fontSize(14).fontColor($r('app.color.orca_secondary')).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 12, right: 12 })
+    }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 16, right: 16 })
   }
 
   private async loadAllRuns(): Promise<void> {
@@ -413,25 +429,6 @@ export struct AutomationsPage {
       secondaryButton: { value: localized($r('app.string.action_delete')), fontColor: $r('app.color.orca_danger'), action: () => this.act('remove') } });
   }
 
-  private runDotColor(status: string): Resource {
-    switch (status) {
-      case 'completed':
-      case 'succeeded': return $r('app.color.orca_online');
-      case 'failed': return $r('app.color.orca_danger');
-      case 'running': return $r('app.color.orca_accent');
-      default: return $r('app.color.orca_muted');
-    }
-  }
-
-  private agentGlyph(agentId: string): Resource {
-    switch (agentId) {
-      case 'codex': return $r('app.media.orca_harness_codex');
-      case 'claude': return $r('app.media.orca_harness_claude');
-      case 'antigravity': return $r('app.media.orca_harness_antigravity');
-      default: return $r('app.media.ui_zap');
-    }
-  }
-
   private runSummaryText(run: AutomationRun): string {
     const status = this.runStatus(run.status);
     if (run.error?.trim()) {
@@ -454,6 +451,17 @@ export struct AutomationsPage {
       case 'queued': return localized($r('app.string.auto_status_queued'));
       default: return status;
     }
+  }
+
+  @Builder
+  runIndicator(status: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (automationRunSemanticStatus(status) === 'working') {
+        WorkingSpinnerRing({ ringSize: 16, label: this.runStatus(status) })
+      } else {
+        SemanticStatusDot({ status: automationRunSemanticStatus(status), dotSize: 8, label: this.runStatus(status) })
+      }
+    }.width(18).height(21).flexShrink(0)
   }
 
   @Builder
@@ -535,7 +543,7 @@ export struct AutomationsPage {
             .maxLength(12000).height(132).onChange(text => this.formPrompt = text)
           Text($r('app.string.auto_run_timing')).fontSize(13).fontColor($r('app.color.orca_muted'))
             .width('100%').padding({ left: 4, top: 6 })
-          Column() {
+          GroupedCard() {
             Row({ space: 8 }) {
               Text($r('app.string.auto_cadence')).fontSize(15).fontColor($r('app.color.orca_ink'))
               Blank()
@@ -543,7 +551,7 @@ export struct AutomationsPage {
                 .value(this.formDay === -1 ? localized($r('app.string.auto_daily')) : localized($r('app.string.auto_weekly_only')))
                 .onSelect(index => this.formDay = index - 1)
             }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
-            Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+            GroupedDivider({ insetStart: 12 })
             Row({ space: 8 }) {
               Text($r('app.string.auto_day')).fontSize(15).fontColor($r('app.color.orca_ink'))
               Blank()
@@ -552,14 +560,14 @@ export struct AutomationsPage {
                 .value(this.formDay < 0 ? localized($r('app.string.auto_daily')) : weekDays()[this.formDay])
                 .onSelect(index => this.formDay = index)
             }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
-            Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+            GroupedDivider({ insetStart: 12 })
             Row({ space: 8 }) {
               Text($r('app.string.auto_time')).fontSize(15).fontColor($r('app.color.orca_ink'))
               Blank()
               TextInput({ text: this.formClock, placeholder: '09:00' }).width(100).maxLength(5)
                 .onChange(text => this.formClock = text)
             }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
-          }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+          }
           Text($r('app.string.auto_run_settings')).fontSize(13).fontColor($r('app.color.orca_muted'))
             .width('100%').padding({ left: 4, top: 6 })
           Column({ space: 8 }) {
@@ -605,32 +613,52 @@ export struct AutomationsPage {
 
   build() {
     Column() {
-      PageTitle({ title: this.selected?.name ?? localized($r('app.string.auto_title')), showBack: !!this.selected || !this.root, onBack: () => {
-        if (!this.busy) { this.selected ? this.open() : this.onBack(); }
-      } })
-      Row({ space: 4 }) {
-        if (this.root && this.hostId && !this.selected) {
-          HostSwitcher({ service: this.service, hostId: this.hostId, onSelect: this.onSwitchHost })
-            .enabled(!this.busy).constraintSize({ maxWidth: '62%' })
+      Row() {
+        if (!!this.selected || !this.root) {
+          ActionIcon({
+            glyph: $r('sys.symbol.chevron_left'),
+            label: localized($r('app.string.action_back')),
+            action: () => {
+              if (!this.busy) {
+                this.selected ? this.open() : this.onBack();
+              }
+            }
+          })
         }
-        Blank()
-        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.auto_refresh')), available: this.online && !this.busy,
-          action: () => { this.problem = ''; this.refresh(); } })
+        Text(this.selected?.name ?? localized($r('app.string.auto_title')))
+          .fontSize(this.selected ? NAV_TITLE.fontSize : PAGE_TITLE.fontSize)
+          .lineHeight(lineHeightFp(this.selected ? NAV_TITLE : PAGE_TITLE))
+          .fontWeight(this.selected ? NAV_TITLE.fontWeight : PAGE_TITLE.fontWeight)
+          .letterSpacing(this.selected ? NAV_TITLE.letterSpacing : PAGE_TITLE.letterSpacing)
+          .fontColor($r('app.color.orca_ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+          .padding({ left: (!!this.selected || !this.root) ? 0 : SCREEN_INSET })
         if (this.selected) {
           IconButton({ glyph: $r('app.media.ui_play'), label: localized($r('app.string.auto_run_now')), available: this.online && !this.busy,
             action: () => this.act('run') })
-          IconButton({ glyph: this.selected.enabled ? $r('app.media.ui_pause') : $r('app.media.ui_check'),
-            label: this.selected.enabled ? localized($r('app.string.auto_pause')) : localized($r('app.string.auto_enable')), available: this.online && !this.busy,
-            action: () => this.act('enable') })
           IconButton({ glyph: $r('app.media.ui_pencil'), label: localized($r('app.string.auto_edit')), available: this.online && !this.busy,
             action: () => this.prepareForm(this.selected) })
           IconButton({ glyph: $r('app.media.ui_trash_2'), label: localized($r('app.string.auto_delete')), danger: true, available: this.online && !this.busy,
             action: () => this.requestDelete() })
+        } else {
+          IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.auto_refresh')), available: this.online && !this.busy,
+            action: () => { this.problem = ''; this.refresh(); } })
         }
-      }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
-        .bindSheet($$this.formOpen, this.form(), { showClose: false, height: '88%',
-          backgroundColor: $r('app.color.orca_grouped'),
-          onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: this.selected ? 52 : 56 })
+      .padding({ right: 8 })
+      .alignItems(VerticalAlign.Center)
+      .bindSheet($$this.formOpen, this.form(), { showClose: false, height: '88%',
+        backgroundColor: $r('app.color.orca_grouped'),
+        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
+
+      if (this.root && this.hostId && !this.selected) {
+        HostSwitcher({ service: this.service, hostId: this.hostId, compact: true, onSelect: this.onSwitchHost })
+          .enabled(!this.busy).constraintSize({ maxWidth: '80%' }).alignSelf(ItemAlign.Start)
+          .margin({ left: 12, bottom: 4 })
+      }
       if (!this.online || this.problem) {
         Notice({ title: this.online ? this.problem : localized($r('app.string.auto_wait_connection')) })
       }
@@ -638,62 +666,80 @@ export struct AutomationsPage {
         Scroll() {
           Column({ space: 10 }) {
             if (this.selected) {
-              Row({ space: 10 }) {
-                Text($r('app.string.auto_enable_label')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled })
-                  .onChange(() => this.act('enable'))
-              }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
+              GroupedCard() {
+                Row({ space: 10 }) {
+                  Text($r('app.string.auto_enable_label'))
+                    .fontSize(ROW_TITLE_MEDIUM.fontSize).lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                    .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                  Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled })
+                    .selectedColor($r('app.color.orca_primary'))
+                    .onChange(() => this.act('enable'))
+                }.width('100%').padding({ left: 16, right: 14, top: 12, bottom: 12 })
+              }
               if (!this.selected.enabled || this.selected.nextRunAt <= 0) {
                 Text($r('app.string.auto_no_next')).fontSize(12).fontColor($r('app.color.orca_muted'))
                   .width('100%').padding({ left: 4 })
               }
-              Text($r('app.string.auto_schedule')).fontSize(13).fontColor($r('app.color.orca_muted'))
+              Text($r('app.string.auto_schedule'))
+                .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
+                .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
                 .width('100%').padding({ left: 4, top: 6 })
-              Column() {
+              GroupedCard() {
                 this.infoRow(localized($r('app.string.auto_repeat')), scheduleText(this.selected))
-                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+                GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
                 this.infoRow(localized($r('app.string.auto_agent')), this.agentText(this.selected))
-                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+                GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
                 this.infoRow(localized($r('app.string.auto_project')), this.projectText(this.selected))
-                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+                GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
                 this.infoRow(localized($r('app.string.auto_workspace_label')), this.workspaceText(this.selected))
-                Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 12 })
+                GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
                 this.infoRow(localized($r('app.string.auto_run_location')),
-            this.selected.workspaceMode === 'existing' ?
-              (this.selected.reuseSession ? localized($r('app.string.auto_reuse_existing')) :
-                localized($r('app.string.auto_existing_workspace'))) :
-              localized($r('app.string.auto_new_chat_each')))
-              }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
-              Text($r('app.string.auto_instruction')).fontSize(13).fontColor($r('app.color.orca_muted'))
+                  this.selected.workspaceMode === 'existing' ?
+                    (this.selected.reuseSession ? localized($r('app.string.auto_reuse_existing')) :
+                      localized($r('app.string.auto_existing_workspace'))) :
+                    localized($r('app.string.auto_new_chat_each')))
+              }
+              Text($r('app.string.auto_instruction'))
+                .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
+                .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
                 .width('100%').padding({ left: 4, top: 6 })
-              Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14).lineHeight(20)
-                .width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
-              Text($r('app.string.auto_recent_runs')).fontSize(13).fontColor($r('app.color.orca_muted'))
+              GroupedCard() {
+                Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14).lineHeight(21)
+                  .width('100%').padding(16)
+              }
+              Text($r('app.string.auto_recent_runs'))
+                .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
+                .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
                 .width('100%').padding({ left: 4, top: 6 })
-              Button(localized($r('app.string.auto_edit'))).width('100%').height(44)
-                .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-                .onClick(() => this.prepareForm(this.selected))
-              Column() {
-                ForEach(this.runRows, (run: AutomationRun, index: number) => {
-                  if (index > 0) {
-                    Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 32, right: 12 })
-                  }
-                  Button({ type: ButtonType.Normal }) {
-                    Row({ space: 10 }) {
-                      Blank().width(8).height(8).borderRadius(4).backgroundColor(this.runDotColor(run.status)).flexShrink(0)
-                      Column({ space: 2 }) {
-                        Text(this.runSummaryText(run)).fontSize(14).fontColor($r('app.color.orca_ink'))
-                          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                      if (formatRelativeTime(run.createdAt)) {
-                        Text(formatRelativeTime(run.createdAt)).fontSize(12).fontColor($r('app.color.orca_muted')).flexShrink(0)
-                      }
-                      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.orca_muted')])
-                    }.width('100%')
-                  }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                    .backgroundColor(Color.Transparent).onClick(() => this.openRun(run)).focusBox(actionFocus())
-                }, (run: AutomationRun) => run.id + ':' + run.status)
-              }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+              if (this.runRows.length) {
+                GroupedCard() {
+                  ForEach(this.runRows, (run: AutomationRun, index: number) => {
+                    if (index > 0) {
+                      GroupedDivider({ insetStart: 42 })
+                    }
+                    Button({ type: ButtonType.Normal }) {
+                      Row({ space: 12 }) {
+                        this.runIndicator(run.status)
+                        Column({ space: 3 }) {
+                          Text(this.runSummaryText(run))
+                            .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+                            .fontColor($r('app.color.orca_ink'))
+                            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                        if (formatRelativeTime(run.createdAt)) {
+                          Text(formatRelativeTime(run.createdAt))
+                            .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                            .fontFeature(TABULAR_NUMS_FEATURE)
+                            .fontColor($r('app.color.orca_muted')).flexShrink(0)
+                        }
+                        UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+                      }.width('100%').alignItems(VerticalAlign.Center)
+                    }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                      .backgroundColor(Color.Transparent).onClick(() => this.openRun(run)).focusBox(actionFocus())
+                      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+                  }, (run: AutomationRun) => run.id + ':' + run.status)
+                }
+              }
               if (this.canPage) {
                 Button(localized($r('app.string.auto_earlier'))).enabled(!this.loading && this.online).onClick(() => this.refresh(true))
               } else if (!this.runRows.length) {
@@ -707,7 +753,7 @@ export struct AutomationsPage {
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   Button(localized($r('app.string.auto_show_all')), { type: ButtonType.Normal }).height(30)
                     .fontSize(12).padding({ left: 10, right: 10 }).borderRadius(15)
-                    .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent'))
+                    .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_brand_accent'))
                     .focusBox(actionFocus())
                     .onClick(() => {
                       this.activeBotFilterId = '';
@@ -717,28 +763,42 @@ export struct AutomationsPage {
                   .borderRadius(12).backgroundColor($r('app.color.orca_panel'))
               }
               if (this.filteredAutomations().length) {
-                Text(localizedArgs($r('app.string.auto_scheduled'), this.filteredAutomations().length)).fontSize(14)
-                  .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_muted')).width('100%').padding({ left: 4, top: 4 })
-                Column() {
+                Text(localizedArgs($r('app.string.auto_scheduled'), this.filteredAutomations().length))
+                  .fontSize(SECTION_HEADER.fontSize)
+                  .lineHeight(lineHeightFp(SECTION_HEADER))
+                  .fontWeight(SECTION_HEADER.fontWeight)
+                  .fontFeature(TABULAR_NUMS_FEATURE)
+                  .fontColor($r('app.color.orca_secondary'))
+                  .width('100%').padding({ left: 4, top: 6 })
+                GroupedCard() {
                   ForEach(this.visibleAutomations(), (row: Automation, index: number) => {
                     if (index > 0) {
-                      Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 42, right: 12 })
+                      GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
                     }
-                    Row({ space: 10 }) {
-                      Image(this.agentGlyph(row.agentId)).width(18).height(18).flexShrink(0).accessibilityLevel('no')
-                      Column({ space: 2 }) {
-                        Text(row.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+                    Row({ space: 12 }) {
+                      HarnessIcon({ harness: row.agentId, iconSize: 20, fallbackTint: $r('app.color.orca_secondary') })
+                      Column({ space: 3 }) {
+                        Text(row.name)
+                          .fontSize(ROW_TITLE_MEDIUM.fontSize).lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                          .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
                           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                        Row({ space: 4 }) {
-                          SymbolGlyph($r('sys.symbol.repeat')).fontSize(12).fontColor([$r('app.color.orca_muted')])
-                          Text(scheduleText(row)).fontSize(12).fontColor($r('app.color.orca_muted'))
+                        Row({ space: 5 }) {
+                          SymbolGlyph($r('sys.symbol.repeat')).fontSize(12).fontColor([$r('app.color.orca_brand_accent')])
+                          Text(scheduleText(row))
+                            .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+                            .fontColor($r('app.color.orca_secondary'))
                         }
                       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                      Toggle({ type: ToggleType.Switch, isOn: row.enabled }).onChange(() => this.toggleRow(row))
-                    }.width('100%').constraintSize({ minHeight: 58 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                      Toggle({ type: ToggleType.Switch, isOn: row.enabled })
+                        .selectedColor($r('app.color.orca_primary'))
+                        .onChange(() => this.toggleRow(row))
+                    }
+                    .width('100%')
+                    .constraintSize({ minHeight: 64 })
+                    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
                     .onClick(() => this.open(row))
                   }, (row: Automation) => row.id + ':' + row.name + ':' + row.enabled)
-                }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+                }
               } else if (this.activeBotFilterId && !this.loading) {
                 Notice({ title: localized($r('app.string.auto_empty_for_bot')),
                   action: localized($r('app.string.auto_show_all')),
@@ -749,40 +809,55 @@ export struct AutomationsPage {
               } else {
                 Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })
               }
-              Text($r('app.string.auto_recent_runs')).fontSize(14).fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.orca_muted')).width('100%').padding({ left: 4, top: 8 })
+              Text($r('app.string.auto_recent_runs'))
+                .fontSize(SECTION_HEADER.fontSize)
+                .lineHeight(lineHeightFp(SECTION_HEADER))
+                .fontWeight(SECTION_HEADER.fontWeight)
+                .fontColor($r('app.color.orca_secondary'))
+                .width('100%').padding({ left: 4, top: 8 })
               if (this.runsLoading && !this.allRuns.length) {
                 Notice({ title: localized($r('app.string.auto_loading_runs')) })
               } else if (!this.allRuns.length) {
                 Notice({ title: localized($r('app.string.auto_no_runs_yet')) })
               } else {
-                Column() {
+                GroupedCard() {
                   ForEach(this.allRuns, (run: AutomationRun, index: number) => {
                     if (index > 0) {
-                      Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: 32, right: 12 })
+                      GroupedDivider({ insetStart: 42 })
                     }
                     Button({ type: ButtonType.Normal }) {
-                      Row({ space: 10 }) {
-                        Blank().width(8).height(8).borderRadius(4).backgroundColor(this.runDotColor(run.status)).flexShrink(0)
-                        Column({ space: 2 }) {
-                          Text(this.automationName(run.automationId)).fontSize(15).fontWeight(FontWeight.Medium)
-                            .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                          Text(this.runSummaryText(run)).fontSize(12)
-                            .fontColor($r('app.color.orca_muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      Row({ space: 12 }) {
+                        this.runIndicator(run.status)
+                        Column({ space: 3 }) {
+                          Text(this.automationName(run.automationId))
+                            .fontSize(ROW_TITLE_MEDIUM.fontSize).lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                            .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+                            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                          Text(this.runSummaryText(run))
+                            .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+                            .fontColor($r('app.color.orca_secondary'))
+                            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
                         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
                         if (formatRelativeTime(run.createdAt)) {
-                          Text(formatRelativeTime(run.createdAt)).fontSize(12).fontColor($r('app.color.orca_muted')).flexShrink(0)
+                          Text(formatRelativeTime(run.createdAt))
+                            .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                            .fontFeature(TABULAR_NUMS_FEATURE)
+                            .fontColor($r('app.color.orca_muted')).flexShrink(0)
                         }
-                        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.orca_muted')])
-                      }.width('100%')
-                    }.width('100%').constraintSize({ minHeight: 58 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                    .backgroundColor(Color.Transparent)
-                    .onClick(() => this.openRun(run)).focusBox(actionFocus())
+                        UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+                      }.width('100%').alignItems(VerticalAlign.Top)
+                    }.width('100%').constraintSize({ minHeight: 62 }).padding({ left: 14, right: 14, top: 11, bottom: 11 })
+                      .backgroundColor(Color.Transparent)
+                      .onClick(() => this.openRun(run)).focusBox(actionFocus())
+                      .hoverEffect(HoverEffect.Highlight)
+                      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
                   }, (run: AutomationRun) => run.id)
-                }.width('100%').borderRadius(16).backgroundColor($r('app.color.orca_panel')).clip(true)
+                }
               }
             }
-          }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 84 + this.bottomInset }).alignItems(HorizontalAlign.Start)
+          }.width('100%').constraintSize({ maxWidth: 640 })
+            .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 4, bottom: 84 + this.bottomInset })
+            .alignItems(HorizontalAlign.Start)
         }.width('100%').height('100%').align(Alignment.Top)
         if (!this.selected) {
           Button({ type: ButtonType.Circle }) {
@@ -791,7 +866,9 @@ export struct AutomationsPage {
             .backgroundColor($r('app.color.orca_primary'))
             .shadow({ radius: 10, color: '#26000000', offsetY: 3 })
             .accessibilityText(localized($r('app.string.auto_new')))
-            .enabled(this.online && !this.busy).onClick(() => this.prepareForm())
+            .enabled(this.online && !this.busy)
+            .stateStyles({ pressed: { .scale({ x: PRESS_SCALE, y: PRESS_SCALE }) }, normal: { .scale({ x: 1, y: 1 }) } })
+            .onClick(() => this.prepareForm())
         }
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
