@@ -9,10 +9,11 @@ import { image } from '@kit.ImageKit';
 import { ChatRichInput } from './ChatRichInput';
 import { localized, localizedArgs } from './models/Localized';
 import {
-  DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, SEGMENT_MS, resolveMotionDuration
+  DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, SEGMENT_MS, resolveMotionDuration, resolvePressScale
 } from './theme/Motion';
 import {
-  resolveSurfaceMaterial, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder, surfaceShadow
+  resolveSurfaceMaterialForPreference, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder, surfaceShadow,
+  surfaceSheetBackground, surfaceSheetBlurStyle
 } from './theme/SurfaceMaterial';
 import { RADIUS } from './theme/Theme';
 import { CHAT_META, META, lineHeightFp } from './theme/Typography';
@@ -307,7 +308,13 @@ export struct ChatComposer {
       }))
       .hoverEffect(HoverEffect.Highlight)
       .focusBox(actionFocus(true))
-      .stateStyles({ pressed: { .scale({ x: 0.96, y: 0.96 }) } })
+      .stateStyles({
+        pressed: {
+          .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+          .opacity(PRESS_OPACITY)
+        },
+        normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+      })
     } else if (this.showStop) {
       Button({ type: ButtonType.Normal }) {
         Stack().width(12).height(12).borderRadius(3).backgroundColor($r('app.color.orca_ink'))
@@ -416,13 +423,14 @@ export struct ChatComposer {
     .justifyContent(FlexAlign.Center)
     .padding(this.expanded() ? { left: 12, right: 10, top: 10, bottom: 10 } : COMPOSER_PILL_PADDING)
     .borderRadius(this.expanded() ? 20 : 24)
-    .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
+    .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
     .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
     .border(surfaceBorder('capsule', this.theme === 'dark'))
     .shadow(this.expanded() ?
       { radius: 16, color: this.theme === 'dark' ? 'rgba(0, 0, 0, 0.44)' : 'rgba(0, 0, 0, 0.12)', offsetX: 0, offsetY: 4 } :
       surfaceShadow('capsule', this.theme === 'dark'))
     .bindSheet($$this.deliveryOpen, this.deliveryChoices(), { title: { title: localized($r('app.string.composer_delivery')) }, height: 190,
-      backgroundColor: $r('app.color.orca_panel'), preferType: SheetType.BOTTOM, showClose: true })
+      blurStyle: surfaceSheetBlurStyle(),
+      backgroundColor: surfaceSheetBackground(this.theme === 'dark'), preferType: SheetType.BOTTOM, showClose: true })
   }
 }

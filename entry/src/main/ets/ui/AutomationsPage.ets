@@ -16,7 +16,8 @@ import { worktreeTitle } from './models/RecentWorktrees';
 import { DIVIDER_INSET_ICON, DIVIDER_INSET_TEXT, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
-import { PRESS_OPACITY, PRESS_SCALE } from './theme/Motion';
+import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
+import { surfaceShadow, surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { SCREEN_INSET } from './theme/Theme';
 import {
   META,
@@ -99,6 +100,8 @@ export struct AutomationsPage {
   @State private bots: DesktopBot[] = [];
   @State private editing?: Automation = undefined;
   @State private pendingCreate?: AutomationCreate = undefined;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   private nextCursor?: string;
   private visible = false;
   private epoch = 0;
@@ -651,7 +654,8 @@ export struct AutomationsPage {
       .padding({ right: 8 })
       .alignItems(VerticalAlign.Center)
       .bindSheet($$this.formOpen, this.form(), { showClose: false, height: '88%',
-        backgroundColor: $r('app.color.orca_grouped'),
+        blurStyle: surfaceSheetBlurStyle(),
+        backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
         onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } } })
 
       if (this.root && this.hostId && !this.selected) {
@@ -753,7 +757,7 @@ export struct AutomationsPage {
                     .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   Button(localized($r('app.string.auto_show_all')), { type: ButtonType.Normal }).height(30)
                     .fontSize(12).padding({ left: 10, right: 10 }).borderRadius(15)
-                    .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_brand_accent'))
+                    .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent'))
                     .focusBox(actionFocus())
                     .onClick(() => {
                       this.activeBotFilterId = '';
@@ -864,14 +868,25 @@ export struct AutomationsPage {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.orca_on_primary')])
           }.width(52).height(52).margin({ right: 16, bottom: 16 + this.bottomInset })
             .backgroundColor($r('app.color.orca_primary'))
-            .shadow({ radius: 10, color: '#26000000', offsetY: 3 })
+            .shadow(surfaceShadow('capsule', this.theme === 'dark'))
             .accessibilityText(localized($r('app.string.auto_new')))
             .enabled(this.online && !this.busy)
-            .stateStyles({ pressed: { .scale({ x: PRESS_SCALE, y: PRESS_SCALE }) }, normal: { .scale({ x: 1, y: 1 }) } })
+            .stateStyles({
+              pressed: {
+                .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+                .opacity(PRESS_OPACITY)
+              },
+              normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+            })
             .onClick(() => this.prepareForm())
         }
       }.width('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
-      .bindSheet($$this.runOpen, this.runSheet(), { title: { title: localized($r('app.string.auto_run_details')) }, height: '65%' })
+      .bindSheet($$this.runOpen, this.runSheet(), {
+        title: { title: localized($r('app.string.auto_run_details')) },
+        height: '65%',
+        blurStyle: surfaceSheetBlurStyle(),
+        backgroundColor: surfaceSheetBackground(this.theme === 'dark')
+      })
   }
 }

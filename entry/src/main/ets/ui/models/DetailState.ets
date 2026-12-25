@@ -3,7 +3,7 @@ import type { ConversationCommand } from '../../rpc/ChatCommands';
 import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer } from './AttachmentTransfer';
 import type { MentionEdit } from './ChatMentions';
 
-export type PrimarySection = 'feed' | 'agents' | 'workspace' | 'bot' | 'usage' | 'automation' | 'settings';
+export type PrimarySection = 'feed' | 'agents' | 'workspace' | 'bot' | 'usage' | 'automation' | 'activity' | 'tasks' | 'artifacts' | 'settings';
 
 export function activeSection(section: PrimarySection, top?: string): PrimarySection {
   if (top === 'settings') {

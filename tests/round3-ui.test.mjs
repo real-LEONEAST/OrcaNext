@@ -133,6 +133,7 @@ test('adjacent disclosures have a five vp gap and the arrow switches to a down c
   assert.equal(disclosureDirection(false), 'right');
   assert.equal(disclosureDirection(true), 'down');
   const chrome = readFileSync(new URL('../entry/src/main/ets/ui/Chrome.ets', import.meta.url), 'utf8');
-  assert.match(chrome, /disclosureDirection\(this.expanded\) === 'down'\)\s*\{\s*SymbolGlyph\(\$r\('sys.symbol.chevron_down'\)\)/);
-  assert.match(chrome, /else \{\s*SymbolGlyph\(\$r\('sys.symbol.chevron_right'\)\)/);
+  assert.match(chrome, /disclosureDirection\(this\.expanded\) === 'down'/);
+  assert.match(chrome, /SymbolGlyph\(\$r\('sys\.symbol\.chevron_right'\)\)/);
+  assert.match(chrome, /\.rotate\(\{ angle: this\.angle \}\)/);
 });

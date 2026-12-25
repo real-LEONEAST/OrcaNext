@@ -1275,6 +1275,17 @@
     { "name": "nav_activity", "value": "Activity" },
     { "name": "nav_sessions", "value": "Sessions" },
     { "name": "nav_usage_full", "value": "Usage" },
-    { "name": "nav_more", "value": "More" }
+    { "name": "nav_more", "value": "More" },
+    { "name": "nav_activity_feed", "value": "Feed" },
+    { "name": "nav_tasks", "value": "Tasks" },
+    { "name": "nav_artifacts", "value": "Artifacts" },
+    { "name": "more_edit", "value": "Edit" },
+    { "name": "more_done", "value": "Done" },
+    { "name": "more_reorder_hint", "value": "Reorder tabs. The first 3 items appear in the tab bar." },
+    { "name": "more_pinned_first", "value": "Always first" },
+    { "name": "more_in_more", "value": "In \"More\"" },
+    { "name": "more_reset_order", "value": "Reset default order" },
+    { "name": "more_move_up", "value": "Move up" },
+    { "name": "more_move_down", "value": "Move down" }
   ]
 }

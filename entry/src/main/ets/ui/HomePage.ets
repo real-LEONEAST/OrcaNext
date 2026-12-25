@@ -25,7 +25,7 @@ import {
   GroupedDivider
 } from './primitives/GroupedCard';
 import { SemanticStatusDot, UnreadDotBadge, WorkingSpinnerRing } from './primitives/StatusIndicator';
-import { PRESS_OPACITY } from './theme/Motion';
+import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import { CARD_RADIUS, SCREEN_INSET } from './theme/Theme';
 import {
   HOME_TITLE,
@@ -277,6 +277,7 @@ export struct HomePage {
   @State private bots: HomeBotRow[] = [];
   @State private showFirstPairing: boolean = false;
   @State private showPairingCode: boolean = false;
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   private botCatalog?: HomeBots;
   private catalogRows: HomeBotRow[] = [];
   private stopObserving?: () => void;
@@ -328,7 +329,7 @@ export struct HomePage {
   sectionAction(label: string, action: () => void) {
     Button(label, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 }).fontSize(SECTION_HEADER.fontSize)
       .fontWeight(FontWeight.Medium)
-      .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_brand_accent')).backgroundColor(Color.Transparent)
+      .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
       .onClick(action).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
@@ -397,7 +398,13 @@ export struct HomePage {
                   .backgroundColor(Color.Transparent)
                   .focusBox(actionFocus())
                   .hoverEffect(HoverEffect.Highlight)
-                  .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+                  .stateStyles({
+                    pressed: {
+                      .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+                      .opacity(PRESS_OPACITY)
+                    },
+                    normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+                  })
                   .accessibilityText('任务')
                   .onClick(() => {
                     if (this.onOpenTasks) {
@@ -463,13 +470,13 @@ export struct HomePage {
                 Button({ type: ButtonType.Normal }) {
                   Row({ space: 12 }) {
                     Stack({ alignContent: Alignment.Center }) {
-                      UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 17, tint: $r('app.color.orca_brand_accent') })
+                      UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 17, tint: $r('app.color.orca_accent') })
                     }.width(16).height(21).flexShrink(0)
                     Text($r('app.string.home_pair_computer'))
                       .fontSize(ROW_TITLE_MEDIUM.fontSize)
                       .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor($r('app.color.orca_brand_accent'))
+                      .fontColor($r('app.color.orca_accent'))
                       .layoutWeight(1)
                   }.width('100%').alignItems(VerticalAlign.Center)
                 }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })

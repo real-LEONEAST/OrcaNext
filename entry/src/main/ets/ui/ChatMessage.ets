@@ -7,6 +7,7 @@ import { ActivityEntry, TranscriptMessage, activityHeader } from './models/ChatT
 import { DisclosureArrow, actionFocus } from './Chrome';
 import { localized } from './models/Localized';
 import { DISCLOSURE_GAP } from './models/UiPolish';
+import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import {
   CHAT_META, CHAT_ROW, CODE_DENSE, META, MONO_FONT_FAMILY, TABULAR_NUMS_FEATURE, lineHeightFp
@@ -89,7 +90,7 @@ struct ChatDisclosure {
       }.width('100%').constraintSize({ minHeight: 34 }).padding({ left: 2, right: 2, top: 4, bottom: 4 })
         .backgroundColor(Color.Transparent)
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-        .stateStyles({ pressed: { .opacity(0.7) } })
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .accessibilityText(this.section.title + '，' + this.section.summary + (this.expanded ? ' · ' + localized($r('app.string.chat_collapse')) :
         ' · ' + localized($r('app.string.chat_expand'))))
         .onClick(() => {
@@ -161,7 +162,7 @@ struct ChatActivity {
         }.width('100%').alignItems(VerticalAlign.Center)
       }.width('100%').constraintSize({ minHeight: 34 }).padding({ left: 2, right: 2, top: 4, bottom: 4 })
         .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(0.7) } })
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .accessibilityText((this.row.value.activityTitle ?? '') + '，' + (this.row.value.activitySummary ?? '') +
           (this.expanded ? ' · ' + localized($r('app.string.chat_collapse')) :
         ' · ' + localized($r('app.string.chat_expand'))))
@@ -282,7 +283,7 @@ struct ChatMailRow {
         .backgroundColor($r('app.color.orca_raised'))
         .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
         .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .accessibilityText([summary.action, this.itemCapsuleLabel(summary), localized($r('app.string.bot_items'))]
           .filter(part => part).join('，'))
         .onClick(() => this.onOpenItem(summary.number, this.row.value.mail?.itemEventId))

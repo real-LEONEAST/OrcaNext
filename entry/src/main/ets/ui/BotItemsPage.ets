@@ -19,6 +19,7 @@ import { GroupedCard } from './primitives/GroupedCard';
 import {
   DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, SEGMENT_MS, resolveMotionDuration
 } from './theme/Motion';
+import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { RADIUS } from './theme/Theme';
 import {
   BUTTON_COMPACT, MESSAGE_INPUT, META, ROW_SUBTITLE, ROW_TITLE, ROW_TITLE_MEDIUM, SECTION_HEADER,
@@ -67,6 +68,7 @@ export struct BotItemsPage {
   @State private settingsComputer: string = '';
   @State private settingsPaused: boolean = false;
   @State private settingsTidyUp?: BotTidyUpReply = undefined;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   private stopObserving?: () => void;
   private epoch = 0;
@@ -901,24 +903,25 @@ export struct BotItemsPage {
         .fontWeight(SECTION_HEADER.fontWeight)
         .fontColor($r('app.color.orca_secondary'))
         .padding({ left: 2, top: 8 })
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 10 }) {
-          UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 18, tint: $r('app.color.orca_ink') })
-          Text($r('app.string.auto_new'))
-            .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
-            .fontColor($r('app.color.orca_ink')).layoutWeight(1)
-          UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 16, tint: $r('app.color.orca_muted') })
-        }.width('100%').alignItems(VerticalAlign.Center)
-      }.width('100%').height(52).padding({ left: 14, right: 14 })
-        .borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_panel'))
-        .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
-        .enabled(!!this.bot).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-        .onClick(() => {
-          if (this.bot) {
-            this.onAutomations(this.bot);
-          }
-        })
+      GroupedCard() {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 10 }) {
+            UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 18, tint: $r('app.color.orca_ink') })
+            Text($r('app.string.auto_new'))
+              .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+            UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 16, tint: $r('app.color.orca_muted') })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').height(52).padding({ left: 14, right: 14 })
+          .backgroundColor(Color.Transparent)
+          .enabled(!!this.bot).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          .onClick(() => {
+            if (this.bot) {
+              this.onAutomations(this.bot);
+            }
+          })
+      }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -1082,14 +1085,14 @@ export struct BotItemsPage {
                 this.groupedItems().active.length, this.activeOpen,
                 () => this.activeOpen = !this.activeOpen, !this.selectMode && !this.groupedItems().needsYou.length)
               if (this.activeOpen) {
-                Column() {
+                GroupedCard() {
                   ForEach(this.groupedItems().active, (item: BotItem, index: number) => {
                     if (index > 0) {
                       Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
                     }
                     this.compactItemRow(item)
                   }, (item: BotItem) => 'ac:' + item.uid + '/' + item.lastEventId)
-                }.width('100%').borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_panel')).clip(true)
+                }
               }
             }
             if (this.groupedItems().closed.length) {
@@ -1099,14 +1102,14 @@ export struct BotItemsPage {
                 !this.selectMode && !this.groupedItems().needsYou.length && !this.groupedItems().active.length,
                 this.closedSummary().closed.toString() + ' · 新增 ' + this.closedSummary().added.toString() + ' 项')
               if (this.closedOpen) {
-                Column() {
+                GroupedCard() {
                   ForEach(this.groupedItems().closed, (item: BotItem, index: number) => {
                     if (index > 0) {
                       Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
                     }
                     this.compactItemRow(item)
                   }, (item: BotItem) => 'cl:' + item.uid + '/' + item.lastEventId)
-                }.width('100%').borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_panel')).clip(true)
+                }
               }
             }
             if (this.closedCursor) {
@@ -1119,7 +1122,9 @@ export struct BotItemsPage {
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
       .bindSheet($$this.botSettingsOpen, this.botSettingsSheet(), {
         title: { title: 'Bot 设置' }, height: SheetSize.MEDIUM, showClose: true,
-        backgroundColor: $r('app.color.orca_grouped'), preferType: SheetType.BOTTOM
+        blurStyle: surfaceSheetBlurStyle(),
+        backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
+        preferType: SheetType.BOTTOM
       })
   }
 }

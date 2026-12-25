@@ -5,7 +5,7 @@ import { formatRelativeTime } from '../rpc/BotRpc';
 import { Repo, RepoList } from '../rpc/RuntimeRpc';
 import { TasksRpc } from '../rpc/TasksRpc';
 import { ConnectionState } from '../session/HostSession';
-import { LoadingSkeleton, Notice, PageTitle, actionFocus } from './Chrome';
+import { DisclosureArrow, LoadingSkeleton, Notice, PageTitle, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
 import {
   TaskCheckRow,
@@ -24,6 +24,7 @@ import {
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { SegmentOption, SegmentedControl } from './primitives/SegmentedControl';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { PRESS_OPACITY } from './theme/Motion';
 import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 const TASK_SEGMENTS: SegmentOption[] = [
@@ -432,10 +433,7 @@ export struct TasksPage {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
-          SymbolGlyph(this.expandedId === item.id ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
-            .fontSize(14)
-            .fontColor([$r('app.color.orca_muted')])
-            .accessibilityLevel('no')
+          DisclosureArrow({ expanded: this.expandedId === item.id })
         }.width('100%')
       }
       .width('100%')
@@ -444,7 +442,7 @@ export struct TasksPage {
       .backgroundColor(Color.Transparent)
       .focusBox(actionFocus())
       .hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .opacity(0.72) }, normal: { .opacity(1) } })
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText('#' + item.number.toString() + ' ' + item.title)
       .onClick(() => this.toggleItem(item))
       if (this.expandedId === item.id) {
@@ -457,7 +455,7 @@ export struct TasksPage {
   build() {
     Column() {
       Row() {
-        PageTitle({ title: '任务', onBack: this.onBack }).layoutWeight(1)
+        PageTitle({ title: '任务', showBack: !this.root, onBack: this.onBack }).layoutWeight(1)
         IconButton({
           glyph: $r('app.media.ui_refresh_cw'),
           label: '刷新任务',

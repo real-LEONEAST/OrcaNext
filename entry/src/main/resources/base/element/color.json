@@ -8,7 +8,7 @@
     { "name": "orca_ink", "value": "#0D0D0D" },
     { "name": "orca_secondary", "value": "#525252" },
     { "name": "orca_muted", "value": "#696969" },
-    { "name": "orca_weak", "value": "#737373" },
+    { "name": "orca_weak", "value": "#6E6E6E" },
     { "name": "orca_accent", "value": "#0A59F7" },
     { "name": "orca_brand_accent", "value": "#0A59F7" },
     { "name": "orca_soft_accent", "value": "#F1F3F5" },

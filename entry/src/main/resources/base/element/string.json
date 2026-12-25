@@ -1275,6 +1275,17 @@
     { "name": "nav_activity", "value": "动态" },
     { "name": "nav_sessions", "value": "会话" },
     { "name": "nav_usage_full", "value": "使用情况" },
-    { "name": "nav_more", "value": "更多" }
+    { "name": "nav_more", "value": "更多" },
+    { "name": "nav_activity_feed", "value": "活动" },
+    { "name": "nav_tasks", "value": "任务" },
+    { "name": "nav_artifacts", "value": "产物" },
+    { "name": "more_edit", "value": "编辑" },
+    { "name": "more_done", "value": "完成" },
+    { "name": "more_reorder_hint", "value": "调整顺序，前 3 项会显示在底部标签栏中。" },
+    { "name": "more_pinned_first", "value": "始终在最前" },
+    { "name": "more_in_more", "value": "在“更多”中" },
+    { "name": "more_reset_order", "value": "恢复默认顺序" },
+    { "name": "more_move_up", "value": "上移" },
+    { "name": "more_move_down", "value": "下移" }
   ]
 }

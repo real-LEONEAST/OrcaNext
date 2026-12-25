@@ -1,7 +1,7 @@
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
-import { DISABLED_OPACITY, PRESS_SCALE, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
+import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import {
   resolveSurfaceMaterialForPreference,
   surfaceBlurOptions,
@@ -58,7 +58,13 @@ export struct FloatingSearchBar {
           .shadow(surfaceShadow('capsule', this.theme === 'dark'))
           .accessibilityText(this.filterLabel)
           .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .stateStyles({ pressed: { .scale({ x: PRESS_SCALE, y: PRESS_SCALE }) }, normal: { .scale({ x: 1, y: 1 }) } })
+          .stateStyles({
+            pressed: {
+              .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+              .opacity(PRESS_OPACITY)
+            },
+            normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+          })
           .onClick(() => this.onFilter())
 
           if (this.filterBadgeCount > 0) {
@@ -105,7 +111,13 @@ export struct FloatingSearchBar {
         .shadow(surfaceShadow('capsule', this.theme === 'dark'))
         .accessibilityText(this.searchA11y || this.placeholder)
         .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .scale({ x: PRESS_SCALE, y: PRESS_SCALE }) }, normal: { .scale({ x: 1, y: 1 }) } })
+        .stateStyles({
+          pressed: {
+            .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+            .opacity(PRESS_OPACITY)
+          },
+          normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+        })
         .onClick(() => this.onSearchTap())
       } else {
         Row({ space: 8 }) {
@@ -155,7 +167,13 @@ export struct FloatingSearchBar {
         .shadow(surfaceShadow('capsule', this.theme === 'dark'))
         .accessibilityText(this.addLabel)
         .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .scale({ x: PRESS_SCALE, y: PRESS_SCALE }) }, normal: { .scale({ x: 1, y: 1 }) } })
+        .stateStyles({
+          pressed: {
+            .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+            .opacity(PRESS_OPACITY)
+          },
+          normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+        })
         .onClick(() => this.onAdd())
       }
     }

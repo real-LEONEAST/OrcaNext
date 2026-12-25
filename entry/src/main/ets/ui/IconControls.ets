@@ -1,6 +1,7 @@
 import { drawing } from '@kit.ArkGraphics2D';
 import { ColorMetrics } from '@kit.ArkUI';
 import { actionFocus } from './Chrome';
+import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 
 @Component
 export struct UiIcon {
@@ -30,6 +31,7 @@ export struct IconButton {
   @Prop filled: boolean = false;
   @Prop danger: boolean = false;
   @Prop showLabel: boolean = false;
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   action: () => void = () => {};
 
   build() {
@@ -45,11 +47,18 @@ export struct IconButton {
       }.justifyContent(FlexAlign.Center)
     }.constraintSize({ minWidth: 44, minHeight: 44 }).padding({ left: this.showLabel ? 10 : 0,
       right: this.showLabel ? 10 : 0 }).borderRadius(22)
-      .enabled(this.available).opacity(this.available ? 1 : 0.45)
+      .enabled(this.available).opacity(this.available ? 1 : DISABLED_OPACITY)
       .backgroundColor(this.solid ? $r('app.color.orca_primary') :
         this.filled ? $r('app.color.orca_raised') : Color.Transparent)
       .accessibilityText(this.label).onClick(() => this.action())
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(this.solid))
+      .stateStyles({
+        pressed: {
+          .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+          .opacity(PRESS_OPACITY)
+        },
+        normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+      })
   }
 }
 
@@ -82,5 +91,6 @@ export struct IconListRow {
       .backgroundColor(Color.Transparent).enabled(this.available).opacity(this.available ? 1 : 0.55)
       .accessibilityText([this.label, this.detail, this.selected ? '已选中' : ''].filter(value => value).join('，'))
       .onClick(() => this.action()).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 }

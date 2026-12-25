@@ -49,6 +49,7 @@ import { ActionIcon, DisclosureArrow, LoadingSkeleton, Notice, actionFocus } fro
 import { IconButton, UiIcon } from './IconControls';
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import {
   CHAT_META, CHAT_ROW, META, TABULAR_NUMS_FEATURE, lineHeightFp
@@ -67,7 +68,7 @@ import {
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
 import { acceptPromptSuggestion, canShowPromptSuggestion, promptSuggestion } from './models/OfficialParity';
 import {
-  resolveSurfaceMaterial, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder, surfaceShadow,
+  resolveSurfaceMaterialForPreference, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder, surfaceShadow,
   surfaceSheetBackground, surfaceSheetBlurStyle
 } from './theme/SurfaceMaterial';
 
@@ -220,6 +221,7 @@ export struct ChatPane {
   @State private slow: boolean = false;
   @State private follow: boolean = true;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
 
   aboutToAppear(): void {
     this.visible = true;
@@ -2734,14 +2736,14 @@ export struct ChatPane {
         .height(42)
         .padding({ left: 12, right: 14 })
         .borderRadius(RADIUS.pill)
-        .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
+        .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
         .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
         .border(surfaceBorder('capsule', this.theme === 'dark'))
         .shadow(surfaceShadow('capsule', this.theme === 'dark'))
         .enabled(this.canOpenTask)
         .focusBox(actionFocus())
         .hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(0.7) } })
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .accessibilityText(task.title + (task.stateStartedAt ? '，' + this.formatElapsedLabel(task.stateStartedAt) : ''))
         .onClick(() => { if (this.canOpenTask) { this.onOpenTask(task); } })
       }, (task: AgentActivityRow) => task.key + ':' + task.status + ':' + (task.stateStartedAt ?? 0))
@@ -2761,7 +2763,11 @@ export struct ChatPane {
           this.transcript()
           if (!this.follow) {
             ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: localized($r('app.string.back_to_bottom')), action: () => this.bottom() })
-              .margin({ right: 8, bottom: 8 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
+              .margin({ right: 8, bottom: 8 })
+              .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
+              .borderRadius(24)
+              .border(surfaceBorder('capsule', this.theme === 'dark'))
+              .shadow(surfaceShadow('capsule', this.theme === 'dark'))
           }
         } else {
           Column() {

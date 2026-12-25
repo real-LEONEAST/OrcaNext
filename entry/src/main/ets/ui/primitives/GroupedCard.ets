@@ -23,10 +23,18 @@ export struct GroupedCard {
   @Prop cardRadius: number = CARD_RADIUS;
   @Prop showBorder: boolean = false;
   @Prop contentPadding: number = 0;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @BuilderParam content: () => void = this.emptyContent;
 
   @Builder
   private emptyContent(): void {
+  }
+
+  private borderSpec(): BorderOptions {
+    if (this.theme === 'dark') {
+      return { width: 0.5, color: $r('app.color.orca_composer_border') };
+    }
+    return this.showBorder ? { width: 0.5, color: $r('app.color.orca_border_subtle') } : { width: 0 };
   }
 
   build() {
@@ -38,7 +46,7 @@ export struct GroupedCard {
     .clip(true)
     .padding(this.contentPadding)
     .backgroundColor(this.onSheet ? $r('app.color.orca_sheet_group') : $r('app.color.orca_panel'))
-    .border(this.showBorder ? { width: 0.5, color: $r('app.color.orca_border_subtle') } : { width: 0 })
+    .border(this.borderSpec())
   }
 }
 

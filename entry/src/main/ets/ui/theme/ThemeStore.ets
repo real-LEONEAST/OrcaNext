@@ -3,6 +3,15 @@ import { preferences } from '@kit.ArkData';
 import { window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { REDUCED_EFFECTS_STORAGE_KEY } from './Motion';
+import {
+  DEFAULT_REORDERABLE_TABS,
+  ReorderableTabId,
+  TAB_ORDER_PREF_KEY,
+  TAB_ORDER_STORAGE_KEY,
+  normalizeTabOrder,
+  parseTabOrder,
+  serializeTabOrder
+} from '../models/TabOrder';
 import { parseThemeMode, ThemeMode } from './Theme';
 
 export class ThemeStore {
@@ -14,8 +23,10 @@ export class ThemeStore {
   private barRevision = 0;
   private userChoice = false;
   private reducedChoice = false;
+  private tabOrderChoice = false;
   private preference: ThemeMode = 'system';
   private reducedEffects: boolean = false;
+  private tabOrder: ReorderableTabId[] = normalizeTabOrder(DEFAULT_REORDERABLE_TABS);
   private systemDark: boolean;
   private actualDark: boolean;
 
@@ -37,6 +48,15 @@ export class ThemeStore {
       }
     } catch {
       // Keep default reducedEffects=false if preferences lookup fails.
+    }
+    try {
+      const savedOrder = await this.store.get(TAB_ORDER_PREF_KEY, '') as string;
+      if (!this.tabOrderChoice) {
+        this.tabOrder = parseTabOrder(savedOrder);
+        AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(this.tabOrder));
+      }
+    } catch {
+      // Keep default tab order if preferences lookup fails.
     }
     if (!this.userChoice) {
       this.apply(mode);
@@ -119,6 +139,29 @@ export class ThemeStore {
     return this.writes;
   }
 
+  async setTabOrder(order: ReadonlyArray<string>): Promise<void> {
+    this.tabOrderChoice = true;
+    this.tabOrder = normalizeTabOrder(order);
+    const serialized = serializeTabOrder(this.tabOrder);
+    AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serialized);
+    this.writes = this.writes.catch(() => {}).then(async () => {
+      try {
+        if (!this.store) {
+          this.store = await preferences.getPreferences(this.context, { name: 'appearance' });
+        }
+        await this.store.put(TAB_ORDER_PREF_KEY, serialized);
+        await this.store.flush();
+      } catch {
+        // Retain in-memory tabOrder preference if persistence fails.
+      }
+    });
+    return this.writes;
+  }
+
+  async resetTabOrder(): Promise<void> {
+    return this.setTabOrder(DEFAULT_REORDERABLE_TABS);
+  }
+
   private apply(mode: ThemeMode): void {
     this.preference = mode;
     const colorMode = mode === 'dark' ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
@@ -133,6 +176,7 @@ export class ThemeStore {
     AppStorage.setOrCreate<ThemeMode>('orcaThemeMode', this.preference);
     AppStorage.setOrCreate<ThemeMode>('orcaEffectiveTheme', this.actualDark ? 'dark' : 'light');
     AppStorage.setOrCreate<boolean>(REDUCED_EFFECTS_STORAGE_KEY, this.reducedEffects);
+    AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(this.tabOrder));
     this.syncBars();
   }
 }

@@ -6,12 +6,17 @@ export const DISABLED_OPACITY = 0.4;
 export const PRESS_SCALE = 0.97;
 export const PRESS_IN_MS = 100;
 export const PRESS_OUT_MS = 160;
+export const DISCLOSURE_MS = 160;
 export const ROW_RELEASE_MS = 150;
 export const PANEL_MS = 200;
 export const SEGMENT_MS = 180;
 export const SPINNER_CYCLE_MS = 900;
 
 export const REDUCED_EFFECTS_STORAGE_KEY = 'orcaReducedEffects';
+
+export function resolveDisclosureAngle(expanded: boolean): number {
+  return expanded ? 90 : 0;
+}
 
 export function resolveMotionDuration(durationMs: number, reducedEffects: boolean = false): number {
   if (reducedEffects || durationMs <= 0) {

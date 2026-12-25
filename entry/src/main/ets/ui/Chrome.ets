@@ -9,7 +9,14 @@ import { localized } from './models/Localized';
 import { ReadState } from './models/PageRead';
 import { disclosureDirection } from './models/UiPolish';
 import { SemanticStatusDot } from './primitives/StatusIndicator';
-import { PRESS_OPACITY } from './theme/Motion';
+import {
+  DISCLOSURE_MS,
+  PRESS_OPACITY,
+  REDUCED_EFFECTS_STORAGE_KEY,
+  motionAnimateParam,
+  resolveDisclosureAngle,
+  resolvePressScale
+} from './theme/Motion';
 import { SCREEN_INSET } from './theme/Theme';
 import {
   HOME_TITLE,
@@ -30,16 +37,35 @@ export function actionFocus(primary: boolean = false): FocusBoxStyle {
 
 @Component
 export struct DisclosureArrow {
-  @Prop expanded: boolean = false;
+  @Prop @Watch('syncRotation') expanded: boolean = false;
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
+  @State private angle: number = 0;
+
+  aboutToAppear(): void {
+    this.angle = resolveDisclosureAngle(disclosureDirection(this.expanded) === 'down');
+  }
+
+  private syncRotation(): void {
+    const target = resolveDisclosureAngle(disclosureDirection(this.expanded) === 'down');
+    if (this.reducedEffects) {
+      this.angle = target;
+      return;
+    }
+    try {
+      this.getUIContext().animateTo(motionAnimateParam(DISCLOSURE_MS, this.reducedEffects, Curve.EaseOut), () => {
+        this.angle = target;
+      });
+    } catch {
+      this.angle = target;
+    }
+  }
 
   build() {
-    if (disclosureDirection(this.expanded) === 'down') {
-      SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(16).fontColor([$r('app.color.orca_muted')])
-        .accessibilityLevel('no')
-    } else {
-      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([$r('app.color.orca_muted')])
-        .accessibilityLevel('no')
-    }
+    SymbolGlyph($r('sys.symbol.chevron_right'))
+      .fontSize(16)
+      .fontColor([$r('app.color.orca_muted')])
+      .rotate({ angle: this.angle })
+      .accessibilityLevel('no')
   }
 }
 
@@ -79,6 +105,7 @@ export function connectionColor(state: ConnectionState): Resource {
 export struct ActionIcon {
   @Require glyph?: Resource = undefined;
   @Prop label: string = '';
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   action: () => void = () => {};
 
   build() {
@@ -87,7 +114,13 @@ export struct ActionIcon {
     }
     .width(48).height(48).padding(0).backgroundColor(Color.Transparent)
     .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-    .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+    .stateStyles({
+      pressed: {
+        .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+        .opacity(PRESS_OPACITY)
+      },
+      normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+    })
     .accessibilityText(this.label).onClick(() => this.action())
   }
 }
@@ -235,7 +268,7 @@ export struct SectionHeader {
           .padding({ left: 8, right: 6 })
           .fontSize(SECTION_HEADER.fontSize)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.orca_brand_accent'))
+          .fontColor($r('app.color.orca_accent'))
           .backgroundColor(Color.Transparent)
           .enabled(this.actionEnabled)
           .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })

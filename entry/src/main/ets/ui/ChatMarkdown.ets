@@ -5,6 +5,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, MarkdownTable, MarkdownTableCell,
   markdownBlockHasText, parseMarkdown } from './models/ChatMarkdown';
 import { CodeTokenKind, SyntaxToken, highlightCode } from './models/CodeHighlight';
+import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import {
   CHAT_BODY, CHAT_H1, CHAT_H2, CHAT_H3, CODE, CODE_DENSE, MONO_FONT_FAMILY, TypographySpec, lineHeightFp
@@ -237,6 +238,7 @@ struct MarkdownCodeBlock {
     .borderRadius(RADIUS.surface)
     .clip(true)
     .backgroundColor($r('app.color.orca_code_block_surface'))
+    .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
   }
 }
 
@@ -429,7 +431,7 @@ export struct CopyTextButton {
     }.width(36).height(36).padding(0).backgroundColor(Color.Transparent).enabled(!!this.text)
       .accessibilityText(this.label).onClick(() => copyChatText(this.getUIContext(), this.text))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 }
 

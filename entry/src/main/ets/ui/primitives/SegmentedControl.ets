@@ -33,6 +33,7 @@ export struct SegmentedControl {
   @Prop showBorder: boolean = true;
   @Prop compact: boolean = false;
   @Prop disabled: boolean = false;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) reducedEffects: boolean = false;
   onChange: (value: string) => void = () => {};
 
@@ -135,7 +136,10 @@ export struct SegmentedControl {
     .padding(SEGMENT_TRACK_PADDING)
     .borderRadius(SEGMENT_OUTER_RADIUS)
     .backgroundColor(this.onSheet ? $r('app.color.orca_sheet_group') : $r('app.color.orca_background'))
-    .border(this.showBorder ? { width: 0.5, color: $r('app.color.orca_border_subtle') } : { width: 0 })
+    .border(this.showBorder ? {
+      width: 0.5,
+      color: this.theme === 'dark' ? $r('app.color.orca_composer_border') : $r('app.color.orca_border_subtle')
+    } : { width: 0 })
     .opacity(this.disabled ? DISABLED_OPACITY : 1)
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       const measured = Number(newArea.width);

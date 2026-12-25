@@ -4,7 +4,7 @@ import { UsageSummary, usageSummaryLabels } from '../rpc/UsageStatsRpc';
 import { RateLimits, UsageMeter, UsageProvider, UsageReading, usageMeters, usageProviders } from '../rpc/ChatCommands';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
-import { HostSwitcher, Notice, actionFocus } from './Chrome';
+import { DisclosureArrow, HostSwitcher, Notice, actionFocus } from './Chrome';
 import { IconButton } from './IconControls';
 import { clampUsagePercent, usageMeterTone } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
@@ -77,7 +77,7 @@ struct UsageReadingCard {
               .fontSize(BADGE.fontSize)
               .lineHeight(lineHeightFp(BADGE))
               .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.orca_brand_accent'))
+              .fontColor($r('app.color.orca_accent'))
               .padding({ left: 9, right: 9, top: 4, bottom: 4 })
               .borderRadius(RADIUS.pill)
               .backgroundColor($r('app.color.orca_soft_accent'))
@@ -171,6 +171,7 @@ struct UsageProviderCard {
               .maxLines(1)
               .flexShrink(0)
           }
+          DisclosureArrow({ expanded: this.expanded })
         }.width('100%').alignItems(VerticalAlign.Center)
       }
       .width('100%')

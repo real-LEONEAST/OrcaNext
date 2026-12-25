@@ -9,6 +9,7 @@ import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { PRESS_OPACITY } from './theme/Motion';
 
 @Component
 export struct BotFilesPane {
@@ -240,7 +241,7 @@ export struct BotFilesPane {
       }.width('100%')
     }.width('100%').height(50).padding({ left: 14, right: 14 }).backgroundColor(Color.Transparent)
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .opacity(0.72) }, normal: { .opacity(1) } })
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText(row.name)
       .onClick(() => this.openEntry(row))
   }
@@ -255,7 +256,7 @@ export struct BotFilesPane {
       }.width('100%')
     }.width('100%').height(48).padding({ left: 14, right: 14 }).backgroundColor(Color.Transparent)
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .opacity(0.72) }, normal: { .opacity(1) } })
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText(match)
       .onClick(() => this.preview(match))
   }
@@ -355,6 +356,6 @@ export struct BotFilesPane {
           }
         }.width('100%').layoutWeight(1)
       }
-    }.width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
+    }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }
 }

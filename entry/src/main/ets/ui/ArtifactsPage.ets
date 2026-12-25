@@ -19,6 +19,7 @@ import {
   safeHttpUrl
 } from './models/Batch3Routes';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { PRESS_OPACITY } from './theme/Motion';
 import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 @Component
@@ -322,7 +323,7 @@ export struct ArtifactsPage {
     .backgroundColor(Color.Transparent)
     .focusBox(actionFocus())
     .hoverEffect(HoverEffect.Highlight)
-    .stateStyles({ pressed: { .opacity(0.72) }, normal: { .opacity(1) } })
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
     .accessibilityText(row.title)
     .onClick(() => this.openDetail(row))
   }
@@ -448,7 +449,7 @@ export struct ArtifactsPage {
   listView() {
     Column() {
       Row() {
-        PageTitle({ title: '产物', onBack: this.onBack }).layoutWeight(1)
+        PageTitle({ title: '产物', showBack: !this.root, onBack: this.onBack }).layoutWeight(1)
         IconButton({
           glyph: $r('app.media.ui_refresh_cw'),
           label: '刷新产物',

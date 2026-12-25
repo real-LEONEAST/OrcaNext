@@ -5,7 +5,14 @@ import { worktreeTitle } from './models/RecentWorktrees';
 import { agentSemanticStatus } from './models/Batch1Polish';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
-import { surfaceFallbackColor, surfaceShadow, surfaceBorder } from './theme/SurfaceMaterial';
+import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
+import {
+  resolveSurfaceMaterialForPreference,
+  surfaceBlurOptions,
+  surfaceBlurStyle,
+  surfaceBorder,
+  surfaceShadow
+} from './theme/SurfaceMaterial';
 import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 @Component
@@ -13,10 +20,14 @@ export struct ActivityPage {
   @Prop rows: AgentActivityRow[] = [];
   @Prop errors: number = 0;
   @Prop truncated: boolean = false;
+  @Prop root: boolean = false;
+  @Prop bottomInset: number = 0;
   onOpen: (row: AgentActivityRow) => void = () => {};
   onRead: (row: AgentActivityRow) => void = () => {};
   onBack: () => void = () => {};
   @State private unreadOnly: boolean = false;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
 
   private visibleRows(): AgentActivityRow[] {
     return this.unreadOnly ? this.rows.filter(row => row.unread) : this.rows;
@@ -50,12 +61,12 @@ export struct ActivityPage {
             worktreeTitle(row.tree)].filter(part => part).join(' · '))
             .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
             .fontColor(row.unread ? $r('app.color.orca_secondary') : $r('app.color.orca_muted'))
-            .opacity(row.unread ? 1 : 0.72).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
       .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .opacity(0.72) }, normal: { .opacity(1) } })
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText(row.title + (row.unread ? ' · 未读' : ' · 已读'))
       .onClick(() => {
         if (row.unread && row.time > 0) {
@@ -68,7 +79,7 @@ export struct ActivityPage {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        PageTitle({ title: '活动', onBack: this.onBack })
+        PageTitle({ title: '活动', showBack: !this.root, onBack: this.onBack })
         Scroll() {
           Column({ space: 10 }) {
             if (this.visibleRows().length) {
@@ -86,17 +97,29 @@ export struct ActivityPage {
                 .fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 4, top: 12 })
             }
           }.width('100%').constraintSize({ maxWidth: 640 })
-            .padding({ left: 12, right: 12, bottom: 88 })
+            .padding({ left: 12, right: 12, bottom: 88 + this.bottomInset })
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }.width('100%').height('100%')
       Button({ type: ButtonType.Normal }) {
         Text(this.unreadOnly ? '全部' : '未读').fontSize(13).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.orca_ink'))
+          .fontColor(this.unreadOnly ? $r('app.color.orca_on_create_action') : $r('app.color.orca_ink'))
       }.height(38).padding({ left: 16, right: 16 }).borderRadius(19)
-        .backgroundColor(surfaceFallbackColor('capsule')).border(surfaceBorder('capsule', false))
-        .shadow(surfaceShadow('capsule', false)).margin({ right: 18, bottom: 18 })
-        .focusBox(actionFocus()).accessibilityText(this.unreadOnly ? '显示全部活动' : '只显示未读活动')
+        .backgroundColor(this.unreadOnly ? $r('app.color.orca_create_action') :
+          resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
+        .backgroundBlurStyle(this.unreadOnly ? BlurStyle.NONE : surfaceBlurStyle('capsule'), surfaceBlurOptions())
+        .border(this.unreadOnly ? { width: 0 } : surfaceBorder('capsule', this.theme === 'dark'))
+        .shadow(surfaceShadow('capsule', this.theme === 'dark'))
+        .margin({ right: 18, bottom: 18 + this.bottomInset })
+        .focusBox(actionFocus(this.unreadOnly)).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({
+          pressed: {
+            .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+            .opacity(PRESS_OPACITY)
+          },
+          normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+        })
+        .accessibilityText(this.unreadOnly ? '显示全部活动' : '只显示未读活动')
         .onClick(() => this.unreadOnly = !this.unreadOnly)
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }
 }

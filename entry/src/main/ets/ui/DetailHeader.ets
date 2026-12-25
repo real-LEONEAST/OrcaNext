@@ -8,7 +8,7 @@ import { UiIcon } from './IconControls';
 import { detailSubtitleText } from './models/Batch1Polish';
 import { localized } from './models/Localized';
 import { connectionLabel } from './models/Presentation';
-import { DISABLED_OPACITY, PRESS_OPACITY, PRESS_SCALE } from './theme/Motion';
+import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import { COUNT_BADGE, NAV_SUBTITLE, NAV_TITLE, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 export interface HeaderQuickAction {
@@ -41,6 +41,7 @@ export struct DetailHeader {
   onBack: () => void = () => {};
   onRefresh: () => void = () => {};
   @State private infoOpen: boolean = false;
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
 
   private subtitleText(): string {
     return detailSubtitleText(this.hostName, this.status, connectionLabel(this.state));
@@ -119,8 +120,13 @@ export struct DetailHeader {
     }.width(40).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
       .enabled(item.enabled !== false).opacity(item.enabled === false ? DISABLED_OPACITY : 1)
       .accessibilityText(item.label).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .scale({ x: PRESS_SCALE, y: PRESS_SCALE }).opacity(PRESS_OPACITY) },
-        normal: { .scale({ x: 1, y: 1 }).opacity(1) } })
+      .stateStyles({
+        pressed: {
+          .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+          .opacity(PRESS_OPACITY)
+        },
+        normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+      })
       .onClick(() => item.action())
   }
 
