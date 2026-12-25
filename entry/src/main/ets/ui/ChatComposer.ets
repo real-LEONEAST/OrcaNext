@@ -1,5 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
-import { IconButton, IconListRow, UiIcon } from './IconControls';
+import { IconListRow, UiIcon } from './IconControls';
 import { actionFocus } from './Chrome';
 import { ChatModelChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
@@ -9,8 +9,18 @@ import { image } from '@kit.ImageKit';
 import { ChatRichInput } from './ChatRichInput';
 import { localized, localizedArgs } from './models/Localized';
 import {
+  DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, SEGMENT_MS, resolveMotionDuration
+} from './theme/Motion';
+import {
   resolveSurfaceMaterial, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder, surfaceShadow
 } from './theme/SurfaceMaterial';
+import { RADIUS } from './theme/Theme';
+import { CHAT_META, META, lineHeightFp } from './theme/Typography';
+
+const COMPOSER_BUTTON_SIZE: number = 38;
+const COMPOSER_BUTTON_RADIUS: number = 19;
+const COMPOSER_PILL_PADDING: number = 8;
+const COMPOSER_IDLE_HEIGHT: number = 56;
 
 @Component
 struct AttachmentChip {
@@ -92,15 +102,15 @@ struct AttachmentChip {
         }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
           .accessibilityText(localizedArgs($r('app.string.upload_retry'), this.item.name)).enabled(this.canRetry).onClick(() => this.onRetry(this.item))
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-          .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
       }
       Button({ type: ButtonType.Normal }) {
-        SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+        UiIcon({ glyph: $r('app.media.ui_x'), iconSize: 14, tint: $r('app.color.orca_muted') })
       }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
         .accessibilityText(localizedArgs($r('app.string.attachment_remove'), this.item.name)).enabled(this.canRemove).onClick(() => this.onRemove(this.item.uri))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-    }.height(40).padding({ left: 8, right: 3 }).borderRadius(9).backgroundColor($r('app.color.orca_raised'))
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+    }.height(40).padding({ left: 8, right: 3 }).borderRadius(RADIUS.tile).backgroundColor($r('app.color.orca_raised'))
   }
 }
 
@@ -120,6 +130,7 @@ export struct ChatComposer {
   @State private deliveryOpen: boolean = false;
   @State private focused: boolean = false;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @Prop showStop: boolean = false;
   @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
@@ -150,6 +161,24 @@ export struct ChatComposer {
     return this.focused || this.draft.text.length > 0 || this.draft.attachments.length > 0;
   }
 
+  private setFocused(next: boolean): void {
+    if (this.focused === next) {
+      return;
+    }
+    const duration = resolveMotionDuration(SEGMENT_MS, this.reducedEffects);
+    if (duration <= 0) {
+      this.focused = next;
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({ duration, curve: Curve.EaseOut }, () => {
+        this.focused = next;
+      });
+    } catch {
+      this.focused = next;
+    }
+  }
+
   private suggestionVisible(): boolean {
     return this.suggestion.length > 0 && this.draft.text.length === 0 && this.draft.attachments.length === 0 &&
       !this.draft.busy && !this.draft.sending && !this.draft.pendingSend && !this.draft.pendingCommand &&
@@ -159,19 +188,20 @@ export struct ChatComposer {
   @Builder
   suggestionRow() {
     Row({ space: 8 }) {
-      Text(this.suggestion).fontSize(13).fontColor($r('app.color.orca_muted')).layoutWeight(1)
+      Text(this.suggestion).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+        .fontColor($r('app.color.orca_muted')).layoutWeight(1)
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       Button({ type: ButtonType.Normal }) {
         Row({ space: 4 }) {
-          Text($r('app.string.composer_suggestion_accept')).fontSize(13).fontColor($r('app.color.orca_accent'))
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(15).fontColor([$r('app.color.orca_accent')])
+          Text($r('app.string.composer_suggestion_accept')).fontSize(META.fontSize).fontColor($r('app.color.orca_accent'))
+          UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 14, tint: $r('app.color.orca_accent') })
         }
-      }.height(36).padding({ left: 10, right: 10 }).borderRadius(18).backgroundColor($r('app.color.orca_soft_accent'))
+      }.height(34).padding({ left: 10, right: 10 }).borderRadius(RADIUS.pill).backgroundColor($r('app.color.orca_soft_accent'))
         .accessibilityText(localized($r('app.string.composer_suggestion_accept')))
         .accessibilityDescription(localized($r('app.string.composer_suggestion_hint')))
         .onClick(this.onAcceptSuggestion).focusBox(actionFocus())
-        .stateStyles({ pressed: { .scale({ x: 0.96, y: 0.96 }) } })
-    }.width('100%').padding({ left: 10, right: 4, top: 4, bottom: 4 }).borderRadius(12)
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+    }.width('100%').padding({ left: 10, right: 4, top: 4, bottom: 4 }).borderRadius(RADIUS.control)
       .backgroundColor($r('app.color.orca_raised'))
       .gesture(SwipeGesture({ direction: SwipeDirection.Horizontal }).onAction(() => this.onAcceptSuggestion()))
   }
@@ -179,9 +209,21 @@ export struct ChatComposer {
   @Builder
   addControl() {
     if (this.canAdd || this.picking) {
-      IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.composer_add')), filled: true,
-        available: this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand,
-        action: this.onAdd })
+      Button({ type: ButtonType.Normal }) {
+        UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 18, tint: $r('app.color.orca_ink') })
+      }
+      .width(COMPOSER_BUTTON_SIZE)
+      .height(COMPOSER_BUTTON_SIZE)
+      .padding(0)
+      .borderRadius(COMPOSER_BUTTON_RADIUS)
+      .backgroundColor($r('app.color.orca_raised'))
+      .enabled(this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand)
+      .opacity(this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand ? 1 : DISABLED_OPACITY)
+      .accessibilityText(localized($r('app.string.composer_add')))
+      .onClick(this.onAdd)
+      .hoverEffect(HoverEffect.Highlight)
+      .focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
     }
   }
 
@@ -190,68 +232,111 @@ export struct ChatComposer {
     if (this.canOptions) {
       Button({ type: ButtonType.Normal }) {
         if (compact) {
-          SymbolGlyph($r('sys.symbol.slider_horizontal_2')).fontSize(16).fontColor([$r('app.color.orca_muted')])
+          UiIcon({ glyph: $r('app.media.ui_sliders_horizontal'), iconSize: 16, tint: $r('app.color.orca_muted') })
         } else {
-          Row({ space: 5 }) {
+          Row({ space: 6 }) {
             if (this.permissionLabel) {
-              SymbolGlyph($r('sys.symbol.lock')).fontSize(13).fontColor([$r('app.color.orca_muted')])
-                .accessibilityLevel('no')
+              UiIcon({ glyph: $r('app.media.ui_shield_alert'), iconSize: 15, tint: $r('app.color.orca_status_working') })
             }
-            Text(this.currentModelLabel()).fontSize(13).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 15, tint: $r('app.color.orca_muted') })
-          }
+            Text(this.currentModelLabel())
+              .fontSize(CHAT_META.fontSize)
+              .lineHeight(lineHeightFp(CHAT_META))
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 14, tint: $r('app.color.orca_muted') })
+          }.alignItems(VerticalAlign.Center)
         }
-      }.height(44).constraintSize({ minWidth: 44, maxWidth: compact ? 44 : '47%' })
-        .padding({ left: compact ? 0 : 10, right: compact ? 0 : 10 }).borderRadius(22)
-        .backgroundColor(compact ? Color.Transparent : $r('app.color.orca_raised'))
-        .accessibilityText([localized($r('app.string.composer_settings')), this.currentModelLabel(), this.permissionLabel, this.contextText]
-          .filter(part => part).join('，')).onClick(this.onOptions).focusBox(actionFocus())
+      }
+      .height(COMPOSER_BUTTON_SIZE)
+      .constraintSize({ minWidth: COMPOSER_BUTTON_SIZE, maxWidth: compact ? COMPOSER_BUTTON_SIZE : '52%' })
+      .padding({ left: compact ? 0 : 12, right: compact ? 0 : 10 })
+      .borderRadius(RADIUS.pill)
+      .backgroundColor(compact ? Color.Transparent : $r('app.color.orca_raised'))
+      .accessibilityText([localized($r('app.string.composer_settings')), this.currentModelLabel(), this.permissionLabel, this.contextText]
+        .filter(part => part).join('，'))
+      .onClick(this.onOptions)
+      .hoverEffect(HoverEffect.Highlight)
+      .focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
     }
   }
 
   @Builder
   microphone() {
     Button({ type: ButtonType.Normal }) {
-      SymbolGlyph($r('sys.symbol.mic')).fontSize(19).fontColor([this.dictating ?
-        $r('app.color.orca_danger') : $r('app.color.orca_muted')])
-    }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(this.dictating ?
-      $r('app.color.orca_danger_surface') : $r('app.color.orca_raised'))
-      .accessibilityText(this.dictating ? localized($r('app.string.composer_stop_recording')) : localized($r('app.string.composer_dictate')))
-      .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking)
-      .onClick(this.onDictate).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      UiIcon({
+        glyph: $r('app.media.ui_mic'),
+        iconSize: 18,
+        tint: this.dictating ? $r('app.color.orca_danger') : $r('app.color.orca_muted')
+      })
+    }
+    .width(COMPOSER_BUTTON_SIZE)
+    .height(COMPOSER_BUTTON_SIZE)
+    .padding(0)
+    .borderRadius(COMPOSER_BUTTON_RADIUS)
+    .backgroundColor(this.dictating ? $r('app.color.orca_danger_surface') : $r('app.color.orca_raised'))
+    .accessibilityText(this.dictating ? localized($r('app.string.composer_stop_recording')) : localized($r('app.string.composer_dictate')))
+    .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking)
+    .opacity(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking ? 1 : DISABLED_OPACITY)
+    .onClick(this.onDictate)
+    .hoverEffect(HoverEffect.Highlight)
+    .focusBox(actionFocus())
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
   }
 
   @Builder
   deliveryControl() {
     if (this.draftCanSend()) {
       Button({ type: ButtonType.Normal }) {
-        UiIcon({ glyph: $r('app.media.ui_arrow_up'), tint: $r('app.color.orca_send_ink'), iconSize: 22 })
-      }.width(44).height(44).padding(0).borderRadius(22).backgroundColor($r('app.color.orca_primary'))
-        .accessibilityText(this.queueSend ? localized($r('app.string.composer_queue_send')) : localized($r('app.string.composer_send')))
-        .accessibilityDescription(this.canChooseDelivery ? localized($r('app.string.composer_delivery_hint')) : '')
-        .onClick(() => { if (!this.deliveryOpen) { this.onSend(); } })
-        .priorityGesture(LongPressGesture({ repeat: false }).onAction(() => {
-          if (this.canChooseDelivery && this.draftCanSend()) {
-            this.deliveryOpen = true;
-          }
-        }))
-        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
-        .stateStyles({ pressed: { .scale({ x: 0.96, y: 0.96 }) } })
+        UiIcon({ glyph: $r('app.media.ui_arrow_up'), tint: $r('app.color.orca_send_ink'), iconSize: 19 })
+      }
+      .width(COMPOSER_BUTTON_SIZE)
+      .height(COMPOSER_BUTTON_SIZE)
+      .padding(0)
+      .borderRadius(COMPOSER_BUTTON_RADIUS)
+      .backgroundColor($r('app.color.orca_primary'))
+      .accessibilityText(this.queueSend ? localized($r('app.string.composer_queue_send')) : localized($r('app.string.composer_send')))
+      .accessibilityDescription(this.canChooseDelivery ? localized($r('app.string.composer_delivery_hint')) : '')
+      .onClick(() => { if (!this.deliveryOpen) { this.onSend(); } })
+      .priorityGesture(LongPressGesture({ repeat: false }).onAction(() => {
+        if (this.canChooseDelivery && this.draftCanSend()) {
+          this.deliveryOpen = true;
+        }
+      }))
+      .hoverEffect(HoverEffect.Highlight)
+      .focusBox(actionFocus(true))
+      .stateStyles({ pressed: { .scale({ x: 0.96, y: 0.96 }) } })
     } else if (this.showStop) {
       Button({ type: ButtonType.Normal }) {
-        Stack().width(13).height(13).borderRadius(3).backgroundColor($r('app.color.orca_ink'))
-      }.width(44).height(44).padding(0).borderRadius(22).backgroundColor($r('app.color.orca_raised'))
-        .accessibilityText(localized($r('app.string.composer_stop'))).enabled(this.canStop).onClick(this.onStop).focusBox(actionFocus())
+        Stack().width(12).height(12).borderRadius(3).backgroundColor($r('app.color.orca_ink'))
+      }
+      .width(COMPOSER_BUTTON_SIZE)
+      .height(COMPOSER_BUTTON_SIZE)
+      .padding(0)
+      .borderRadius(COMPOSER_BUTTON_RADIUS)
+      .backgroundColor($r('app.color.orca_raised'))
+      .accessibilityText(localized($r('app.string.composer_stop')))
+      .enabled(this.canStop)
+      .onClick(this.onStop)
+      .hoverEffect(HoverEffect.Highlight)
+      .focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
     } else if (this.draft.text.trim() || this.draft.attachments.length || this.draft.sending) {
       Stack() {
         if (this.draft.sending) {
-          LoadingProgress().width(18).height(18).color($r('app.color.orca_send_disabled_ink'))
+          LoadingProgress().width(17).height(17).color($r('app.color.orca_send_disabled_ink'))
         } else {
-          UiIcon({ glyph: $r('app.media.ui_arrow_up'), tint: $r('app.color.orca_send_disabled_ink'), iconSize: 22 })
+          UiIcon({ glyph: $r('app.media.ui_arrow_up'), tint: $r('app.color.orca_send_disabled_ink'), iconSize: 19 })
         }
-      }.width(44).height(44).borderRadius(22).backgroundColor($r('app.color.orca_send_disabled'))
-        .accessibilityGroup(true).accessibilityText(this.draft.sending ? localized($r('app.string.composer_sending')) : localized($r('app.string.composer_send_unavailable')))
+      }
+      .width(COMPOSER_BUTTON_SIZE)
+      .height(COMPOSER_BUTTON_SIZE)
+      .borderRadius(COMPOSER_BUTTON_RADIUS)
+      .backgroundColor($r('app.color.orca_send_disabled'))
+      .accessibilityGroup(true)
+      .accessibilityText(this.draft.sending ? localized($r('app.string.composer_sending')) : localized($r('app.string.composer_send_unavailable')))
     }
   }
 
@@ -273,7 +358,7 @@ export struct ChatComposer {
   }
 
   build() {
-    Column({ space: 3 }) {
+    Column({ space: 6 }) {
       if (this.draft.attachments.length) {
         Scroll() {
           Row({ space: 6 }) {
@@ -291,7 +376,7 @@ export struct ChatComposer {
       if (this.suggestionVisible()) {
         this.suggestionRow()
       }
-      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(4) } }) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(8) } }) {
         if (!this.expanded()) {
           this.addControl()
         }
@@ -306,27 +391,30 @@ export struct ChatComposer {
             this.draft.editText(raw);
             this.onInput(raw, caret);
           },
-          onEditingFocus: (focused: boolean) => this.focused = focused,
+          onEditingFocus: (focused: boolean) => this.setFocused(focused),
           canPasteImages: this.canPasteImages, onImage: this.onImage, onPasteImages: this.onPasteImages,
           onSend: () => { if (this.draftCanSend()) { this.onSend(); } }
         }).width(this.expanded() ? '100%' : 0).flexGrow(this.expanded() ? 0 : 1)
           .flexShrink(this.expanded() ? 0 : 1)
         if (this.expanded()) {
-          Row({ space: 6 }) {
+          Row({ space: 8 }) {
             this.addControl()
             this.modelControl(false)
             Blank()
             this.microphone()
             this.deliveryControl()
-          }.width('100%').flexShrink(0).padding({ top: 4 })
+          }.width('100%').flexShrink(0).padding({ top: 6 }).alignItems(VerticalAlign.Center)
         } else {
           this.microphone()
           this.deliveryControl()
         }
       }.width('100%')
     }
-    .width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
-    .padding(this.expanded() ? { left: 10, right: 8, top: 8, bottom: 8 } : 5)
+    .width('100%')
+    .constraintSize({ maxWidth: 780, minHeight: COMPOSER_IDLE_HEIGHT })
+    .alignItems(HorizontalAlign.Start)
+    .justifyContent(FlexAlign.Center)
+    .padding(this.expanded() ? { left: 12, right: 10, top: 10, bottom: 10 } : COMPOSER_PILL_PADDING)
     .borderRadius(this.expanded() ? 20 : 24)
     .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
     .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())

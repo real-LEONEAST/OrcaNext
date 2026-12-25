@@ -45,8 +45,14 @@ import { ChatPromptCard } from './ChatPromptCard';
 import { activeTurnStartedAt, formatElapsedClock, formatQuoteDraft, interruptedTurnToContinue, latestChatTurn,
   legacyPendingPrompts, runningSubtasksForChat, streamingAssistantKey } from './models/ChatActions';
 import { sameTranscriptMessage, TranscriptItem, TranscriptMessage, transcriptRows } from './models/ChatTranscript';
-import { ActionIcon, LoadingSkeleton, Notice, actionFocus } from './Chrome';
+import { ActionIcon, DisclosureArrow, LoadingSkeleton, Notice, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
+import { HarnessIcon } from './primitives/HarnessIcon';
+import { WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { RADIUS } from './theme/Theme';
+import {
+  CHAT_META, CHAT_ROW, META, TABULAR_NUMS_FEATURE, lineHeightFp
+} from './theme/Typography';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
@@ -2619,9 +2625,19 @@ export struct ChatPane {
           }.width('100%').justifyContent(FlexAlign.Center)
         }
       }, (message: DataRow<TranscriptMessage>) => message.key)
-      ListItem() { Column().height(0) }.height(0).accessibilityLevel('no')
+      ListItem() {
+        if (this.working && this.turnStartedAt > 0) {
+          Row() {
+            this.turnElapsedBar()
+          }.width('100%').justifyContent(FlexAlign.Center)
+        } else {
+          Column().height(0)
+        }
+      }
+      .height(this.working && this.turnStartedAt > 0 ? undefined : 0)
+      .accessibilityLevel(this.working && this.turnStartedAt > 0 ? 'auto' : 'no')
     }
-    .width('100%').height('100%').padding({ left: 14, right: 14, top: 12, bottom: 8 })
+    .width('100%').height('100%').padding({ left: 16, right: 16, top: 12, bottom: 8 })
     .alignListItem(ListItemAlign.Center).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
     .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
       if (offset !== 0 && isUserScroll(source)) {
@@ -2638,63 +2654,96 @@ export struct ChatPane {
 
   @Builder
   turnElapsedBar() {
-    Column({ space: 4 }) {
+    Column({ space: 6 }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 6 }) {
-          Blank().width(6).height(6).borderRadius(3).backgroundColor($r('app.color.orca_warning'))
+        Row({ space: 8 }) {
+          WorkingSpinnerRing({ ringSize: 14 })
           Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)))
-            .fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-          Text(localized($r('app.string.chat_turn_details'))).fontSize(11).fontColor($r('app.color.orca_muted'))
-          SymbolGlyph(this.turnDetailsOpen ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-            .fontSize(12).fontColor([$r('app.color.orca_muted')])
-        }.width('100%').alignItems(VerticalAlign.Center)
-      }.width('100%').height(34).padding({ left: 10, right: 10 }).borderRadius(17)
-        .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
-        .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
-        .border(surfaceBorder('capsule', this.theme === 'dark'))
-        .shadow(surfaceShadow('capsule', this.theme === 'dark'))
-        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .accessibilityText(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
-          '，' + localized($r('app.string.chat_turn_details')))
-        .onClick(() => this.turnDetailsOpen = !this.turnDetailsOpen)
+            .fontSize(CHAT_META.fontSize)
+            .lineHeight(lineHeightFp(CHAT_META))
+            .fontFeature(TABULAR_NUMS_FEATURE)
+            .fontColor($r('app.color.orca_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          DisclosureArrow({ expanded: this.turnDetailsOpen })
+        }.alignItems(VerticalAlign.Center)
+      }
+      .constraintSize({ minHeight: 34 })
+      .padding({ left: 0, right: 4, top: 6, bottom: 4 })
+      .backgroundColor(Color.Transparent)
+      .focusBox(actionFocus())
+      .hoverEffect(HoverEffect.Highlight)
+      .stateStyles({ pressed: { .opacity(0.7) } })
+      .accessibilityText(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
+        '，' + localized($r('app.string.chat_turn_details')))
+      .onClick(() => this.turnDetailsOpen = !this.turnDetailsOpen)
       if (this.turnDetailsOpen) {
-        Column({ space: 2 }) {
+        Column({ space: 4 }) {
           if (this.contextText) {
-            Text(this.contextText).fontSize(12).fontColor($r('app.color.orca_muted')).width('100%')
+            Text(this.contextText)
+              .fontSize(META.fontSize)
+              .lineHeight(lineHeightFp(META))
+              .fontColor($r('app.color.orca_secondary'))
+              .width('100%')
           }
           Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
             (this.lastDisplayRows.filter(row => row.activityTitle === '工具活动').length ?
               ' · ' + this.lastDisplayRows.filter(row => row.activityTitle === '工具活动').length.toString() : ''))
-            .fontSize(12).fontColor($r('app.color.orca_muted')).width('100%')
-        }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 4 })
-          .borderRadius(8).backgroundColor($r('app.color.orca_panel'))
+            .fontSize(META.fontSize)
+            .lineHeight(lineHeightFp(META))
+            .fontFeature(TABULAR_NUMS_FEATURE)
+            .fontColor($r('app.color.orca_muted'))
+            .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .borderRadius(RADIUS.control)
+        .backgroundColor($r('app.color.orca_code_block_surface'))
+        .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
       }
-    }.width('100%').constraintSize({ maxWidth: 780 }).padding({ left: 10, right: 10, top: 6 })
+    }.width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start).padding({ top: 10, bottom: 4 })
   }
 
   @Builder
   runningSubtasksBar() {
-    Column({ space: 4 }) {
+    Column({ space: 6 }) {
       ForEach(this.runningSubtasks(), (task: AgentActivityRow) => {
         Button({ type: ButtonType.Normal }) {
-          Row({ space: 8 }) {
-            Blank().width(6).height(6).borderRadius(3).backgroundColor($r('app.color.orca_accent')).flexShrink(0)
-            Text(task.title).fontSize(12).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          Row({ space: 10 }) {
+            HarnessIcon({ harness: task.agentType ?? '', iconSize: 18, fallbackTint: $r('app.color.orca_muted') })
+            Text(task.title)
+              .fontSize(CHAT_ROW.fontSize)
+              .lineHeight(lineHeightFp(CHAT_ROW))
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
             if (task.stateStartedAt) {
-              Text(this.formatElapsedLabel(task.stateStartedAt)).fontSize(11)
-                .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+              Text(this.formatElapsedLabel(task.stateStartedAt))
+                .fontSize(META.fontSize)
+                .lineHeight(lineHeightFp(META))
+                .fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor($r('app.color.orca_muted'))
+                .maxLines(1)
+                .flexShrink(0)
             }
           }.width('100%').alignItems(VerticalAlign.Center)
-        }.width('100%').height(34).padding({ left: 10, right: 10 }).borderRadius(17)
-          .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
-          .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
-          .border(surfaceBorder('capsule', this.theme === 'dark'))
-          .shadow(surfaceShadow('capsule', this.theme === 'dark'))
-          .enabled(this.canOpenTask).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .accessibilityText(task.title + (task.stateStartedAt ? '，' + this.formatElapsedLabel(task.stateStartedAt) : ''))
-          .onClick(() => { if (this.canOpenTask) { this.onOpenTask(task); } })
+        }
+        .width('100%')
+        .height(42)
+        .padding({ left: 12, right: 14 })
+        .borderRadius(RADIUS.pill)
+        .backgroundColor(resolveSurfaceMaterial('capsule', this.theme === 'dark').backgroundColor)
+        .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
+        .border(surfaceBorder('capsule', this.theme === 'dark'))
+        .shadow(surfaceShadow('capsule', this.theme === 'dark'))
+        .enabled(this.canOpenTask)
+        .focusBox(actionFocus())
+        .hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.7) } })
+        .accessibilityText(task.title + (task.stateStartedAt ? '，' + this.formatElapsedLabel(task.stateStartedAt) : ''))
+        .onClick(() => { if (this.canOpenTask) { this.onOpenTask(task); } })
       }, (task: AgentActivityRow) => task.key + ':' + task.status + ':' + (task.stateStartedAt ?? 0))
     }.width('100%').constraintSize({ maxWidth: 780 })
   }
@@ -2707,9 +2756,6 @@ export struct ChatPane {
       if (this.slow) {
         Notice({ title: localized($r('app.string.read_slow')), action: localized($r('app.string.retry_chat')), onAction: () => this.load() })
       }
-      if (this.working && this.turnStartedAt > 0) {
-        this.turnElapsedBar()
-      }
       Stack({ alignContent: Alignment.BottomEnd }) {
         if (this.messageCount > 0 || (this.hasOlder && this.online) || this.historyProblem) {
           this.transcript()
@@ -2721,10 +2767,12 @@ export struct ChatPane {
           Column() {
             if (this.loading) {
               LoadingSkeleton({ label: localized($r('app.string.loading_chat')), chat: true })
+            } else if (this.working && this.turnStartedAt > 0) {
+              this.turnElapsedBar()
             } else if (!this.problem) {
               Text($r('app.string.no_messages')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(10)
             }
-          }.width('100%').height('100%').padding({ left: 14, right: 14, top: 12, bottom: 8 })
+          }.width('100%').height('100%').padding({ left: 16, right: 16, top: 12, bottom: 8 }).alignItems(HorizontalAlign.Center)
         }
       }
       .width('100%').layoutWeight(1)

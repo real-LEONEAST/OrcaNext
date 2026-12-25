@@ -1,11 +1,17 @@
 import { actionFocus } from './Chrome';
+import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, MarkdownTable, MarkdownTableCell,
   markdownBlockHasText, parseMarkdown } from './models/ChatMarkdown';
-import { CHIP_RADIUS } from './theme/Theme';
+import { CodeTokenKind, SyntaxToken, highlightCode } from './models/CodeHighlight';
+import { RADIUS } from './theme/Theme';
+import {
+  CHAT_BODY, CHAT_H1, CHAT_H2, CHAT_H3, CODE, CODE_DENSE, MONO_FONT_FAMILY, TypographySpec, lineHeightFp
+} from './theme/Typography';
 
-const TABLE_CELL_WIDTH: number = 168;
+const TABLE_COL_MIN_WIDTH: number = 72;
+const TABLE_COL_MAX_WIDTH: number = 260;
 
 function tableTextAlign(align: string): TextAlign {
   if (align === 'right') {
@@ -15,6 +21,68 @@ function tableTextAlign(align: string): TextAlign {
     return TextAlign.Center;
   }
   return TextAlign.Start;
+}
+
+function estimateTextUnits(text: string): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    units += code > 0x2E7F ? 1.85 : 1;
+  }
+  return units;
+}
+
+function computeTableColumnWidths(table: MarkdownTable): number[] {
+  const count = table.header.length;
+  const widths: number[] = [];
+  for (let col = 0; col < count; col++) {
+    let maxUnits = estimateTextUnits(table.header[col]?.text ?? '');
+    for (const row of table.rows) {
+      const units = estimateTextUnits(row[col]?.text ?? '');
+      if (units > maxUnits) {
+        maxUnits = units;
+      }
+    }
+    const padding = col === count - 1 ? 8 : 28;
+    const width = Math.max(TABLE_COL_MIN_WIDTH, Math.min(TABLE_COL_MAX_WIDTH, Math.round(maxUnits * 9.5) + padding));
+    widths.push(width);
+  }
+  return widths;
+}
+
+function headingSpec(level: number): TypographySpec {
+  if (level <= 1) {
+    return CHAT_H1;
+  }
+  if (level === 2) {
+    return CHAT_H2;
+  }
+  return CHAT_H3;
+}
+
+function listMarkerText(marker: string, level: number): string {
+  if (marker !== '•') {
+    return marker;
+  }
+  if (level >= 2) {
+    return '▪';
+  }
+  return level === 1 ? '◦' : '•';
+}
+
+function syntaxTokenColor(kind: CodeTokenKind): Resource {
+  switch (kind) {
+    case 'comment': return $r('app.color.orca_syntax_comment');
+    case 'keyword': return $r('app.color.orca_syntax_keyword');
+    case 'string': return $r('app.color.orca_syntax_string');
+    case 'number': return $r('app.color.orca_syntax_number');
+    case 'type': return $r('app.color.orca_syntax_type');
+    case 'variable': return $r('app.color.orca_syntax_variable');
+    case 'function': return $r('app.color.orca_syntax_function');
+    case 'tag': return $r('app.color.orca_syntax_tag');
+    case 'punct': return $r('app.color.orca_syntax_punct');
+    default: return $r('app.color.orca_chat_ink');
+  }
 }
 
 export async function copyChatText(context: UIContext, text: string): Promise<void> {
@@ -27,9 +95,157 @@ export async function copyChatText(context: UIContext, text: string): Promise<vo
 }
 
 @Component
+struct MarkdownCodeBlock {
+  @Prop @Watch('tokenize') code: string = '';
+  @Prop @Watch('tokenize') language: string = '';
+  @Prop hasText: boolean = false;
+  @State private tokens: SyntaxToken[] = [];
+  @State private highlighted: boolean = false;
+  @State private wrapLines: boolean = false;
+  @State private copied: boolean = false;
+  private copiedTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.tokenize();
+  }
+
+  aboutToDisappear(): void {
+    if (this.copiedTimer !== -1) {
+      clearTimeout(this.copiedTimer);
+      this.copiedTimer = -1;
+    }
+  }
+
+  private tokenize(): void {
+    const result = highlightCode(this.code, this.language);
+    this.tokens = result.tokens;
+    this.highlighted = result.highlighted;
+  }
+
+  private copyCode(): void {
+    copyChatText(this.getUIContext(), this.code);
+    this.copied = true;
+    if (this.copiedTimer !== -1) {
+      clearTimeout(this.copiedTimer);
+    }
+    this.copiedTimer = setTimeout(() => {
+      this.copied = false;
+      this.copiedTimer = -1;
+    }, 1600);
+  }
+
+  @Builder
+  codeContent() {
+    if (this.highlighted && this.tokens.length > 0) {
+      Text() {
+        ForEach(this.tokens, (token: SyntaxToken) => {
+          Span(token.text).fontColor(syntaxTokenColor(token.kind))
+        }, (token: SyntaxToken, index?: number) => (index ?? 0).toString() + ':' + token.kind + ':' + token.text.length.toString())
+      }
+      .width(this.wrapLines ? '100%' : undefined)
+      .fontSize(CODE_DENSE.fontSize)
+      .lineHeight(lineHeightFp(CODE_DENSE))
+      .fontFamily(MONO_FONT_FAMILY)
+      .wordBreak(this.wrapLines ? WordBreak.BREAK_WORD : WordBreak.NORMAL)
+      .padding({ left: 14, right: 14, top: 2, bottom: 14 })
+      .copyOption(CopyOptions.LocalDevice)
+      .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+    } else {
+      Text(this.code || ' ')
+        .width(this.wrapLines ? '100%' : undefined)
+        .fontSize(CODE_DENSE.fontSize)
+        .lineHeight(lineHeightFp(CODE_DENSE))
+        .fontFamily(MONO_FONT_FAMILY)
+        .fontColor($r('app.color.orca_chat_ink'))
+        .wordBreak(this.wrapLines ? WordBreak.BREAK_WORD : WordBreak.NORMAL)
+        .padding({ left: 14, right: 14, top: 2, bottom: 14 })
+        .copyOption(CopyOptions.LocalDevice)
+        .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+    }
+  }
+
+  build() {
+    Column() {
+      Row({ space: 4 }) {
+        Text(this.language || localized($r('app.string.md_code')))
+          .fontSize(CODE_DENSE.fontSize)
+          .lineHeight(lineHeightFp(CODE_DENSE))
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor($r('app.color.orca_muted'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({
+            glyph: $r('app.media.ui_corner_down_right'),
+            iconSize: 15,
+            tint: this.wrapLines ? $r('app.color.orca_ink') : $r('app.color.orca_muted')
+          })
+        }
+        .width(34)
+        .height(34)
+        .padding(0)
+        .borderRadius(RADIUS.tile)
+        .backgroundColor(this.wrapLines ? $r('app.color.orca_code_inline_surface') : Color.Transparent)
+        .accessibilityText(this.wrapLines ? 'Cancel wrap' : 'Wrap lines')
+        .hoverEffect(HoverEffect.Highlight)
+        .focusBox(actionFocus())
+        .onClick(() => {
+          this.wrapLines = !this.wrapLines;
+        })
+        if (this.hasText) {
+          Button({ type: ButtonType.Normal }) {
+            if (this.copied) {
+              UiIcon({ glyph: $r('app.media.ui_check'), iconSize: 15, tint: $r('app.color.orca_status_done') })
+            } else {
+              SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(15).fontColor([$r('app.color.orca_muted')])
+            }
+          }
+          .width(34)
+          .height(34)
+          .padding(0)
+          .borderRadius(RADIUS.tile)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText(this.copied ? localized($r('app.string.md_copied')) : localized($r('app.string.md_copy_code')))
+          .hoverEffect(HoverEffect.Highlight)
+          .focusBox(actionFocus())
+          .onClick(() => this.copyCode())
+        }
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 36 })
+      .padding({ left: 14, right: 6, top: 4, bottom: 2 })
+
+      if (this.wrapLines) {
+        Column() {
+          this.codeContent()
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      } else {
+        Scroll() {
+          this.codeContent()
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Auto)
+        .width('100%')
+        .constraintSize({ maxWidth: '100%' })
+        .align(Alignment.Start)
+        .clip(true)
+      }
+    }
+    .width('100%')
+    .constraintSize({ maxWidth: '100%' })
+    .borderRadius(RADIUS.surface)
+    .clip(true)
+    .backgroundColor($r('app.color.orca_code_block_surface'))
+  }
+}
+
+@Component
 export struct MarkdownText {
   @Prop @Watch('parse') source: string = '';
   @Prop messageCopy: string = '';
+  @Prop isDocumentPreview: boolean = false;
+  @Prop compactWidth: boolean = false;
   @State private blocks: MarkdownBlock[] = [];
   @State private firstContent: number = -1;
 
@@ -43,98 +259,110 @@ export struct MarkdownText {
     this.blocks = blocks;
   }
 
+  private inlineCodeBackground(): ResourceColor {
+    return this.isDocumentPreview ? $r('app.color.orca_code_inline_surface') : Color.Transparent;
+  }
+
   @Builder
-  prose(block: MarkdownBlock) {
+  prose(block: MarkdownBlock, secondary: boolean = false) {
     Text() {
       ForEach(block.spans, (span: MarkdownSpan) => {
-        Span(span.text).fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
-          .fontWeight(span.bold || block.kind === 'heading' ? FontWeight.Bold : FontWeight.Regular)
-          .fontFamily(span.code ? 'monospace' : 'sans-serif')
-          .fontColor(span.code ? $r('app.color.orca_code_ink') : $r('app.color.orca_ink'))
-          .textBackgroundStyle({ color: span.code ? $r('app.color.orca_code_surface') : Color.Transparent, radius: 4 })
+        Span(span.text)
+          .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+          .fontWeight(span.bold ? 700 : (block.kind === 'heading' ? headingSpec(block.level).fontWeight : 400))
+          .fontSize(span.code ? CODE.fontSize : (block.kind === 'heading' ? headingSpec(block.level).fontSize : CHAT_BODY.fontSize))
+          .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
+          .fontColor(secondary ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
+          .textBackgroundStyle({
+            color: span.code ? this.inlineCodeBackground() : Color.Transparent,
+            radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
+          })
       }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
     }
-    .width('100%').fontSize(block.kind === 'heading' ? Math.max(16, 24 - block.level * 2) : 15)
-    .lineHeight((block.kind === 'heading' ? Math.max(23, 30 - block.level * 2) : 23).toString() + 'fp')
-    .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+    .width(this.compactWidth ? undefined : '100%')
+    .constraintSize({ maxWidth: '100%' })
+    .fontSize(block.kind === 'heading' ? headingSpec(block.level).fontSize : CHAT_BODY.fontSize)
+    .lineHeight(lineHeightFp(block.kind === 'heading' ? headingSpec(block.level) : CHAT_BODY))
+    .letterSpacing(block.kind === 'heading' ? headingSpec(block.level).letterSpacing : CHAT_BODY.letterSpacing)
+    .wordBreak(WordBreak.BREAK_WORD)
+    .copyOption(CopyOptions.LocalDevice)
     .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
   }
 
   @Builder
-  code(block: MarkdownBlock) {
-    Column() {
-      Row() {
-        Text(block.language || localized($r('app.string.md_code'))).fontSize(12).fontFamily('monospace').fontColor($r('app.color.orca_muted'))
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        if (markdownBlockHasText(block)) {
-          CopyTextButton({ text: block.text, label: localized($r('app.string.md_copy_code')) })
-        }
-      }.width('100%').constraintSize({ minHeight: 36 }).padding({ left: 12, right: 4 })
-        .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
-      Scroll() {
-        Text(block.text || ' ').fontSize(13).lineHeight('20fp').fontFamily('monospace')
-          .fontColor($r('app.color.orca_ink')).padding(12)
-          .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
-        .width('100%').constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
-    }.width('100%').constraintSize({ maxWidth: '100%' }).borderRadius(CHIP_RADIUS).clip(true)
-      .backgroundColor($r('app.color.orca_raised'))
-  }
-
-  @Builder
-  tableCell(cell: MarkdownTableCell, header: boolean, last: boolean) {
+  tableCell(cell: MarkdownTableCell, header: boolean, last: boolean, colWidth: number) {
     Column() {
       Text() {
         ForEach(cell.spans, (span: MarkdownSpan) => {
-          Span(span.text).fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
-            .fontWeight(span.bold || header ? FontWeight.Bold : FontWeight.Regular)
-            .fontFamily(span.code ? 'monospace' : 'sans-serif')
-            .fontColor(span.code ? $r('app.color.orca_code_ink') : $r('app.color.orca_ink'))
-            .textBackgroundStyle({ color: span.code ? $r('app.color.orca_code_surface') : Color.Transparent, radius: 4 })
+          Span(span.text)
+            .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontWeight(span.bold || header ? FontWeight.Medium : FontWeight.Regular)
+            .fontSize(span.code ? CODE_DENSE.fontSize : (header ? 15 : 16))
+            .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
+            .fontColor(header ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
+            .textBackgroundStyle({
+              color: span.code ? this.inlineCodeBackground() : Color.Transparent,
+              radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
+            })
         }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
       }
-      .width('100%').fontSize(14).lineHeight('21fp')
-      .textAlign(tableTextAlign(cell.align)).wordBreak(WordBreak.BREAK_WORD)
-      .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+      .width('100%')
+      .fontSize(header ? 15 : 16)
+      .lineHeight(header ? '21fp' : '22fp')
+      .fontWeight(header ? 600 : FontWeight.Regular)
+      .textAlign(tableTextAlign(cell.align))
+      .wordBreak(WordBreak.BREAK_WORD)
+      .copyOption(CopyOptions.LocalDevice)
+      .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
     }
-    .width(TABLE_CELL_WIDTH)
-    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    .width(colWidth)
+    .padding({ left: 0, right: last ? 0 : 20, top: header ? 2 : 9, bottom: header ? 8 : 9 })
     .alignItems(HorizontalAlign.Start)
-    .border({ width: { right: last ? 0 : 0.5 }, color: $r('app.color.orca_outline') })
   }
 
   @Builder
-  tableRow(cells: MarkdownTableCell[], header: boolean) {
+  tableRow(cells: MarkdownTableCell[], header: boolean, widths: number[]) {
     Row() {
       ForEach(cells, (cell: MarkdownTableCell, index: number) => {
-        this.tableCell(cell, header, index === cells.length - 1)
+        this.tableCell(cell, header, index === cells.length - 1, widths[index] ?? TABLE_COL_MIN_WIDTH)
       }, (cell: MarkdownTableCell, index?: number) => JSON.stringify([index, cell.text, header]))
     }
     .alignItems(VerticalAlign.Top)
-    .backgroundColor(header ? $r('app.color.orca_raised') : Color.Transparent)
-    .border({ width: { bottom: header ? 1 : 0.5 }, color: $r('app.color.orca_outline') })
+    .backgroundColor(Color.Transparent)
+    .border({
+      width: { bottom: header ? 1 : 0.5 },
+      color: header ? $r('app.color.orca_markdown_rule') : $r('app.color.orca_border_subtle')
+    })
   }
 
   @Builder
   table(table: MarkdownTable) {
     Scroll() {
       Column() {
-        this.tableRow(table.header, true)
+        this.tableRow(table.header, true, computeTableColumnWidths(table))
         ForEach(table.rows, (row: MarkdownTableCell[]) => {
-          this.tableRow(row, false)
+          this.tableRow(row, false, computeTableColumnWidths(table))
         }, (row: MarkdownTableCell[], index?: number) => JSON.stringify([index, row.map((cell: MarkdownTableCell): string => cell.text)]))
       }
       .alignItems(HorizontalAlign.Start)
     }
-    .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
-    .width(table.header.length * TABLE_CELL_WIDTH + 2).constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
-    .border({ width: 1, color: $r('app.color.orca_outline') }).borderRadius(8)
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Auto)
+    .width('100%')
+    .constraintSize({ maxWidth: '100%' })
+    .align(Alignment.Start)
+    .backgroundColor(Color.Transparent)
+    .clip(true)
   }
 
   @Builder
-  content(block: MarkdownBlock) {
+  content(block: MarkdownBlock, index: number) {
     if (block.kind === 'code') {
-      this.code(block)
+      MarkdownCodeBlock({
+        code: block.text,
+        language: block.language,
+        hasText: markdownBlockHasText(block)
+      })
     } else if (block.kind === 'table') {
       if (block.table) {
         this.table(block.table)
@@ -142,37 +370,51 @@ export struct MarkdownText {
         this.prose(block)
       }
     } else if (block.kind === 'quote') {
-      Row({ space: 8 }) {
-        Column() { this.prose(block) }.layoutWeight(1)
+      Row() {
+        Column() { this.prose(block, true) }.layoutWeight(1)
       }
-      .width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(6)
-      .backgroundColor($r('app.color.orca_raised'))
-      .border({ width: { left: 3 }, color: $r('app.color.orca_accent') })
+      .width('100%')
+      .padding({ left: 14, right: 0, top: 2, bottom: 2 })
+      .backgroundColor(Color.Transparent)
+      .border({ width: { left: 3 }, color: $r('app.color.orca_markdown_rule') })
     } else if (block.kind === 'list') {
       Row({ space: 8 }) {
-        Text(block.marker).fontSize(14).fontColor($r('app.color.orca_accent'))
+        Text(listMarkerText(block.marker, block.level))
+          .fontSize(CHAT_BODY.fontSize)
+          .lineHeight(lineHeightFp(CHAT_BODY))
+          .fontColor($r('app.color.orca_secondary'))
+          .constraintSize({ minWidth: block.marker === '•' ? 12 : 20 })
+          .textAlign(TextAlign.End)
         Column() { this.prose(block) }.layoutWeight(1)
       }
-      .width('100%').alignItems(VerticalAlign.Top).padding({ left: 4 + block.level * 10 })
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+      .padding({ left: 2 + block.level * 16 })
+    } else if (block.kind === 'heading') {
+      Column() {
+        this.prose(block)
+      }
+      .width('100%')
+      .padding({ top: index > 0 ? 4 : 0 })
     } else {
       this.prose(block)
     }
   }
 
   build() {
-    Column({ space: 8 }) {
+    Column({ space: 12 }) {
       ForEach(this.blocks, (block: MarkdownBlock, index: number) => {
         if (index === this.firstContent && this.messageCopy.trim()) {
           Row({ space: 4 }) {
-            Column() { this.content(block) }.layoutWeight(1)
+            Column() { this.content(block, index) }.layoutWeight(1)
             CopyTextButton({ text: this.messageCopy, label: localized($r('app.string.md_copy_body')) })
           }.width('100%').alignItems(VerticalAlign.Top)
         } else {
-          this.content(block)
+          this.content(block, index)
         }
       }, (block: MarkdownBlock, index?: number) => JSON.stringify([index, block.kind, block.text, block.language,
         block.level, block.marker]))
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width(this.compactWidth ? undefined : '100%').constraintSize({ maxWidth: '100%' }).alignItems(HorizontalAlign.Start)
   }
 }
 
@@ -218,9 +460,10 @@ export struct DiffText {
         ForEach(this.lines, (line: DiffLine, index: number) => {
           Span((line.text || ' ') + (index < this.lines.length - 1 ? '\n' : ''))
             .textBackgroundStyle({ color: this.lineBackground(line.kind) })
-            .fontColor(line.kind === 'header' ? $r('app.color.orca_muted') : $r('app.color.orca_ink'))
+            .fontColor(line.kind === 'header' ? $r('app.color.orca_muted') : $r('app.color.orca_chat_ink'))
         }, (line: DiffLine, index: number) => JSON.stringify([index, line.text, line.kind]))
-      }.fontSize(13).lineHeight('20fp').fontFamily('monospace').padding(10).copyOption(CopyOptions.LocalDevice)
+      }.fontSize(CODE_DENSE.fontSize).lineHeight(lineHeightFp(CODE_DENSE)).fontFamily(MONO_FONT_FAMILY).padding(10)
+        .copyOption(CopyOptions.LocalDevice)
         .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
       .constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)

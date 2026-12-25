@@ -97,7 +97,7 @@ test('BotItemsPage groups items into collapsible sections and highlights needs_y
   assert.match(page, /bot_items_group_needs_you/);
   assert.match(page, /bot_items_group_active/);
   assert.match(page, /bot_items_group_closed/);
-  assert.match(page, /Text\('\?'\)/);
+  assert.match(page, /app\.media\.ui_help_circle/);
   assert.match(page, /item\.question\.text/);
 
   const botRpc = read('entry/src/main/ets/rpc/BotRpc.ets');
