@@ -32,6 +32,7 @@ import { TerminalPane } from './TerminalPane';
 import { WorkspaceTools } from './WorkspaceTools';
 import { workspacePath, workspaceReference } from '../rpc/WorkspaceRpc';
 import { localized, localizedArgs } from './models/Localized';
+import { AGENT_VIEW_PREFERENCE_KEY, parseAgentViewPreference } from './models/Batch3aModels';
 
 interface SessionView {
   kind: string;
@@ -107,6 +108,7 @@ export struct SessionDetailPage {
   @State private selected?: SessionTab = undefined;
   @State private views: SessionView[] = [];
   @State private mode: string = 'chat';
+  @StorageProp(AGENT_VIEW_PREFERENCE_KEY) private defaultAgentView: string = 'chat';
   @State private loading: boolean = false;
   @State private problem: string = '';
   @State private connectionEpoch: number = 0;
@@ -156,11 +158,14 @@ export struct SessionDetailPage {
   private seekingPane = '';
   private created?: SessionTab;
   private previewSession = '';
+  private defaultModeApplied = false;
 
   aboutToAppear(): void {
     this.visible = true;
     this.selectedId = this.selection.tabId;
-    this.mode = this.selection.mode;
+    this.mode = this.selection.tabId ? this.selection.mode :
+      (parseAgentViewPreference(this.defaultAgentView) === 'tui' ? 'terminal' : 'chat');
+    this.defaultModeApplied = !this.selection.tabId;
     this.seekingPane = this.targetPane;
     if (this.createdSessionId) {
       this.adoptCreatedSession();
@@ -864,7 +869,9 @@ export struct SessionDetailPage {
       this.selectMode('browser');
       return;
     }
-    if (previous !== this.selectedId || this.mode === 'browser') {
+    const preserveDefaultTerminal = this.defaultModeApplied && previous === '' && this.mode === 'terminal' &&
+      !!tab?.terminal;
+    if (!preserveDefaultTerminal && (previous !== this.selectedId || this.mode === 'browser')) {
       this.mode = tab?.sessionId ? 'chat' : 'terminal';
     }
     if (this.mode === 'terminal' && !tab?.terminal && tab?.sessionId) {
@@ -873,6 +880,7 @@ export struct SessionDetailPage {
       this.mode = 'terminal';
     }
     this.selectMode(mode ?? this.mode);
+    this.defaultModeApplied = false;
   }
 
   private selectMode(kind: string): void {

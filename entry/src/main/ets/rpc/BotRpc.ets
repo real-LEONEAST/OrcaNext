@@ -138,6 +138,40 @@ export interface BotItemsList {
   nextClosedCursor?: string;
 }
 
+export interface BotUpdatePatch {
+  name?: string;
+  agent?: string;
+  paused?: boolean;
+}
+
+export interface BotTidyUpSetting {
+  on?: boolean;
+  every?: string;
+  at?: string;
+}
+
+export interface BotTidyUpLast {
+  at?: number;
+  tookMs?: number;
+  undone?: boolean;
+  error?: string;
+  failure?: string;
+}
+
+export interface BotTidyUpData {
+  setting?: BotTidyUpSetting;
+  last?: BotTidyUpLast | null;
+  running?: boolean;
+  turnedOff?: boolean;
+  turnedOffFailure?: string;
+  error?: string | null;
+  failure?: string;
+}
+
+export interface BotTidyUpReply {
+  tidyUp?: BotTidyUpData;
+}
+
 export interface BotItemPage {
   item: BotItem;
   events: BotItemEvent[];

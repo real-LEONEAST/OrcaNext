@@ -1,5 +1,6 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { formatRelativeTime } from '../rpc/BotRpc';
+import { UsageSummary, usageSummaryLabels } from '../rpc/UsageStatsRpc';
 import { RateLimits, UsageMeter, UsageProvider, UsageReading, usageMeters, usageProviders } from '../rpc/ChatCommands';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
@@ -214,6 +215,7 @@ export struct AccountUsageSheet {
   @State private reading?: RateLimits = undefined;
   @State private providers: UsageProvider[] = [];
   @State private accountLabel: string = '';
+  @State private summary?: UsageSummary = undefined;
   private visible = false;
   private request = 0;
   private streamRevision = 0;
@@ -251,6 +253,7 @@ export struct AccountUsageSheet {
     this.reading = undefined;
     this.providers = [];
     this.accountLabel = '';
+    this.summary = undefined;
     if (!this.sessionId) {
       const revision = this.streamRevision;
       try {
@@ -278,6 +281,11 @@ export struct AccountUsageSheet {
     this.problem = '';
     try {
       const rpc = this.service!.rpcFor(host);
+      const status = await rpc.status().catch(() => undefined);
+      const summary = await rpc.readUsageSummary(status?.capabilities).catch(() => undefined);
+      if (current()) {
+        this.summary = summary;
+      }
       if (this.sessionId) {
         const usage = await rpc.chatUsage(this.sessionId);
         if (current()) {
@@ -308,6 +316,31 @@ export struct AccountUsageSheet {
     }
   }
 
+  @Builder
+  summaryCard() {
+    if (this.summary) {
+      GroupedCard() {
+        Row() {
+          Column({ space: 3 }) {
+            Text(usageSummaryLabels(this.summary!).agentsStarted).fontSize(20).fontWeight(FontWeight.Medium)
+              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink'))
+            Text('已启动智能体').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+          }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+          Column({ space: 3 }) {
+            Text(usageSummaryLabels(this.summary!).agentTime).fontSize(20).fontWeight(FontWeight.Medium)
+              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink'))
+            Text('智能体时间').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+          }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+          Column({ space: 3 }) {
+            Text(usageSummaryLabels(this.summary!).pullRequestsCreated).fontSize(20).fontWeight(FontWeight.Medium)
+              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink'))
+            Text('已创建 PR').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+          }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+        }.width('100%').padding({ top: 14, bottom: 14 })
+      }
+    }
+  }
+
   build() {
     Scroll() {
       Column({ space: 12 }) {
@@ -330,6 +363,7 @@ export struct AccountUsageSheet {
         if (this.problem) {
           Notice({ title: this.problem })
         }
+        this.summaryCard()
         if (this.reading) {
           GroupedCard() {
             UsageReadingCard({

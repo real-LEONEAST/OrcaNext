@@ -106,6 +106,10 @@ export interface NotificationCatchup {
   epoch?: string;
 }
 
+interface ClearActivityParams { paneKeys: string[]; upToTimestamp?: number }
+interface ClearActivityReply { applied?: boolean }
+interface RpcCode { code?: string }
+
 const CHAT_PANE_PREFIX = 'structured-agent-session-';
 // Legacy worktree.ps rows carry evidence timestamps instead of the desktop's activity verdict.
 const LEGACY_STATUS_MAX_AGE = 30 * 60 * 1000;
@@ -228,13 +232,19 @@ export function agentNotice(hostId: string, hostName: string, event: AgentNotifi
 
 /** Invoke agentActivity.clear when available. Older hosts are represented as false. */
 export async function clearAgentActivity(call: (method: string, params?: Object) => Promise<Object | undefined>,
-  paneKeys: string[] = []): Promise<boolean> {
+  paneKeys: string[] = [], upToTimestamp?: number): Promise<boolean> {
   try {
-    const result = await call('agentActivity.clear', { paneKeys });
-    return (result as { applied?: boolean } | undefined)?.applied !== false;
+    const params: ClearActivityParams = { paneKeys };
+    if (typeof upToTimestamp === 'number' && Number.isFinite(upToTimestamp) && upToTimestamp > 0) {
+      params.upToTimestamp = upToTimestamp;
+    }
+    const result = await call('agentActivity.clear', params);
+    return (result as ClearActivityReply | undefined)?.applied !== false;
   } catch (error) {
-    const code = (error as { code?: string } | undefined)?.code;
-    if (code === 'method_not_found' || code === 'METHOD_NOT_FOUND' || code === 'capability_missing' || code === 'unsupported') return false;
-    throw error;
+    const code = (error as RpcCode | undefined)?.code;
+    if (code === 'method_not_found' || code === 'METHOD_NOT_FOUND' || code === 'method_not_supported' ||
+      code === 'unknown_method' || code === 'capability_missing' || code === 'unsupported' ||
+      code === 'permission_denied') return false;
+    throw error as Error;
   }
 }
