@@ -1,0 +1,171 @@
+import {
+  REDUCED_EFFECTS_STORAGE_KEY,
+  SPINNER_CYCLE_MS,
+  shouldAnimateMotion
+} from '../theme/Motion';
+import { RADIUS } from '../theme/Theme';
+import { COUNT_BADGE, TABULAR_NUMS_FEATURE, lineHeightFp } from '../theme/Typography';
+import {
+  SemanticStatus,
+  formatUnreadCount,
+  ringStrokeWidth,
+  statusColorName
+} from './PrimitiveModels';
+
+export { SemanticStatus, formatUnreadCount, ringStrokeWidth, statusColorName };
+
+export type UnreadBadgeTone = 'accent' | 'danger' | 'question';
+
+@Component
+export struct WorkingSpinnerRing {
+  @Prop ringSize: number = 14;
+  @Prop strokeWidth: number = 0;
+  @Prop @Watch('syncAnimation') paused: boolean = false;
+  @Prop @Watch('syncAnimation') forceStatic: boolean = false;
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) @Watch('syncAnimation') reducedEffects: boolean = false;
+  @Prop label: string = '';
+
+  @State private angle: number = 0;
+  private mounted: boolean = false;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+  }
+
+  private isStatic(): boolean {
+    return !shouldAnimateMotion(this.reducedEffects || this.forceStatic, this.paused);
+  }
+
+  private resolvedStroke(): number {
+    return this.strokeWidth > 0 ? this.strokeWidth : ringStrokeWidth(this.ringSize);
+  }
+
+  private syncAnimation(): void {
+    if (!this.mounted) {
+      return;
+    }
+    if (this.isStatic()) {
+      try {
+        this.getUIContext().animateTo({ duration: 0 }, () => {
+          this.angle = 0;
+        });
+      } catch {
+        this.angle = 0;
+      }
+      return;
+    }
+    this.angle = 0;
+    try {
+      this.getUIContext().animateTo({
+        duration: SPINNER_CYCLE_MS,
+        curve: Curve.Linear,
+        iterations: -1
+      }, () => {
+        this.angle = 360;
+      });
+    } catch {
+      this.angle = 0;
+    }
+  }
+
+  build() {
+    Blank()
+      .width(this.ringSize)
+      .height(this.ringSize)
+      .borderRadius(this.ringSize / 2)
+      .border({
+        width: this.resolvedStroke(),
+        color: this.isStatic()
+          ? $r('app.color.orca_status_working')
+          : {
+              top: $r('app.color.orca_status_working'),
+              right: $r('app.color.orca_status_working_track'),
+              bottom: $r('app.color.orca_status_working_track'),
+              left: $r('app.color.orca_status_working_track')
+            }
+      })
+      .rotate({ angle: this.isStatic() ? 0 : this.angle })
+      .onAppear(() => this.syncAnimation())
+      .accessibilityLevel(this.label ? 'auto' : 'no')
+      .accessibilityText(this.label)
+  }
+}
+
+@Component
+export struct SemanticStatusDot {
+  @Prop status: SemanticStatus = 'idle';
+  @Prop dotSize: number = 8;
+  @Prop animateWorking: boolean = false;
+  @Prop label: string = '';
+
+  private dotColor(): Resource {
+    switch (this.status) {
+      case 'working': return $r('app.color.orca_status_working');
+      case 'done': return $r('app.color.orca_status_done');
+      case 'question': return $r('app.color.orca_status_question');
+      case 'failed': return $r('app.color.orca_status_failed');
+      default: return $r('app.color.orca_weak');
+    }
+  }
+
+  build() {
+    if (this.status === 'working' && this.animateWorking) {
+      WorkingSpinnerRing({ ringSize: Math.max(12, this.dotSize), label: this.label })
+    } else {
+      Blank()
+        .width(this.dotSize)
+        .height(this.dotSize)
+        .borderRadius(this.dotSize / 2)
+        .backgroundColor(this.dotColor())
+        .accessibilityLevel(this.label ? 'auto' : 'no')
+        .accessibilityText(this.label)
+    }
+  }
+}
+
+@Component
+export struct UnreadDotBadge {
+  @Prop count: number = 0;
+  @Prop showCount: boolean = false;
+  @Prop dotSize: number = 8;
+  @Prop tone: UnreadBadgeTone = 'accent';
+  @Prop label: string = '';
+
+  private badgeFill(): Resource {
+    switch (this.tone) {
+      case 'danger': return $r('app.color.orca_badge_red');
+      case 'question': return $r('app.color.orca_status_question');
+      default: return $r('app.color.orca_brand_accent');
+    }
+  }
+
+  build() {
+    if (this.showCount && this.count > 0) {
+      Text(formatUnreadCount(this.count))
+        .fontSize(COUNT_BADGE.fontSize)
+        .lineHeight(lineHeightFp(COUNT_BADGE))
+        .fontWeight(COUNT_BADGE.fontWeight)
+        .fontFeature(TABULAR_NUMS_FEATURE)
+        .fontColor($r('app.color.orca_on_primary'))
+        .textAlign(TextAlign.Center)
+        .constraintSize({ minWidth: 18, minHeight: 18 })
+        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+        .borderRadius(RADIUS.pill)
+        .backgroundColor(this.badgeFill())
+        .accessibilityLevel(this.label ? 'auto' : 'no')
+        .accessibilityText(this.label || formatUnreadCount(this.count))
+    } else {
+      Blank()
+        .width(this.dotSize)
+        .height(this.dotSize)
+        .borderRadius(this.dotSize / 2)
+        .backgroundColor(this.badgeFill())
+        .accessibilityLevel(this.label ? 'auto' : 'no')
+        .accessibilityText(this.label)
+    }
+  }
+}

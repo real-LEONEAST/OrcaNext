@@ -2,6 +2,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { REDUCED_EFFECTS_STORAGE_KEY } from './Motion';
 import { parseThemeMode, ThemeMode } from './Theme';
 
 export class ThemeStore {
@@ -12,7 +13,9 @@ export class ThemeStore {
   private window?: window.Window;
   private barRevision = 0;
   private userChoice = false;
+  private reducedChoice = false;
   private preference: ThemeMode = 'system';
+  private reducedEffects: boolean = false;
   private systemDark: boolean;
   private actualDark: boolean;
 
@@ -26,6 +29,15 @@ export class ThemeStore {
   async open(): Promise<void> {
     this.store = await preferences.getPreferences(this.context, { name: 'appearance' });
     const mode = parseThemeMode(await this.store.get('mode', 'system') as string);
+    try {
+      const reduced = await this.store.get('reducedEffects', false) as boolean;
+      if (!this.reducedChoice) {
+        this.reducedEffects = reduced === true;
+        AppStorage.setOrCreate<boolean>(REDUCED_EFFECTS_STORAGE_KEY, this.reducedEffects);
+      }
+    } catch {
+      // Keep default reducedEffects=false if preferences lookup fails.
+    }
     if (!this.userChoice) {
       this.apply(mode);
     }
@@ -89,6 +101,24 @@ export class ThemeStore {
     return this.writes;
   }
 
+  async setReducedEffects(reduced: boolean): Promise<void> {
+    this.reducedChoice = true;
+    this.reducedEffects = reduced;
+    AppStorage.setOrCreate<boolean>(REDUCED_EFFECTS_STORAGE_KEY, this.reducedEffects);
+    this.writes = this.writes.catch(() => {}).then(async () => {
+      try {
+        if (!this.store) {
+          this.store = await preferences.getPreferences(this.context, { name: 'appearance' });
+        }
+        await this.store.put('reducedEffects', reduced);
+        await this.store.flush();
+      } catch {
+        // Retain in-memory reducedEffects preference if persistence fails.
+      }
+    });
+    return this.writes;
+  }
+
   private apply(mode: ThemeMode): void {
     this.preference = mode;
     const colorMode = mode === 'dark' ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
@@ -102,6 +132,7 @@ export class ThemeStore {
     this.actualDark = this.preference === 'system' ? this.systemDark : this.preference === 'dark';
     AppStorage.setOrCreate<ThemeMode>('orcaThemeMode', this.preference);
     AppStorage.setOrCreate<ThemeMode>('orcaEffectiveTheme', this.actualDark ? 'dark' : 'light');
+    AppStorage.setOrCreate<boolean>(REDUCED_EFFECTS_STORAGE_KEY, this.reducedEffects);
     this.syncBars();
   }
 }
