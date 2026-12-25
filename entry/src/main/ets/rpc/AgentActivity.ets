@@ -225,3 +225,16 @@ export function agentNotice(hostId: string, hostName: string, event: AgentNotifi
     notificationId: event.notificationId, time: event.emittedAt, title: event.title, body: event.body ?? ''
   };
 }
+
+/** Invoke agentActivity.clear when available. Older hosts are represented as false. */
+export async function clearAgentActivity(call: (method: string, params?: Object) => Promise<Object | undefined>,
+  paneKeys: string[] = []): Promise<boolean> {
+  try {
+    const result = await call('agentActivity.clear', { paneKeys });
+    return (result as { applied?: boolean } | undefined)?.applied !== false;
+  } catch (error) {
+    const code = (error as { code?: string } | undefined)?.code;
+    if (code === 'method_not_found' || code === 'METHOD_NOT_FOUND' || code === 'capability_missing' || code === 'unsupported') return false;
+    throw error;
+  }
+}
