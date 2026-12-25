@@ -6,6 +6,7 @@ import { ChatDraft } from './models/DetailState';
 import {
   botMentionProjection, chatReferenceRanges, editBotMentions, MentionEdit, rawMentionCaret, visibleMentionCaret
 } from './models/ChatMentions';
+import { MESSAGE_INPUT } from './theme/Typography';
 
 @Component
 export struct ChatRichInput {
@@ -45,9 +46,9 @@ export struct ChatRichInput {
     this.appliedReplacement = request;
     this.appliedRaw = raw;
     const projection = botMentionProjection(raw);
-    const normal: RichEditorTextStyle = { fontColor: $r('app.color.orca_ink'), fontSize: 15,
+    const normal: RichEditorTextStyle = { fontColor: $r('app.color.orca_ink'), fontSize: MESSAGE_INPUT.fontSize,
       fontWeight: FontWeight.Normal };
-    const referenceStyle: RichEditorTextStyle = { fontColor: $r('app.color.orca_accent'), fontSize: 15,
+    const referenceStyle: RichEditorTextStyle = { fontColor: $r('app.color.orca_accent'), fontSize: MESSAGE_INPUT.fontSize,
       fontWeight: FontWeight.Medium };
     this.replacing = true;
     try {
@@ -147,10 +148,10 @@ export struct ChatRichInput {
       .onWillChange(change => this.acceptChange(change))
       .onDidChange(() => this.didChange())
       .enablePreviewText(true)
-      .placeholder(this.placeholder || '随心输入', { fontColor: $r('app.color.orca_weak'), font: { size: 15 } })
+      .placeholder(this.placeholder || '随心输入', { fontColor: $r('app.color.orca_weak'), font: { size: MESSAGE_INPUT.fontSize } })
       .accessibilityText('对话消息').width('100%')
-      .constraintSize({ minHeight: 44, maxHeight: 114, minWidth: 0 })
-      .padding({ left: this.expanded ? 9 : 6, right: 7, top: 10, bottom: 6 })
+      .constraintSize({ minHeight: 38, maxHeight: 136, minWidth: 0 })
+      .padding({ left: 6, right: 6, top: 8, bottom: 8 })
       .backgroundColor(Color.Transparent).borderRadius(10).focusBox(actionFocus())
       .copyOptions(CopyOptions.LocalDevice).enabled(this.editable)
       .onFocus(() => this.onEditingFocus(true)).onBlur(() => this.onEditingFocus(false))
