@@ -4,11 +4,13 @@ import { image } from '@kit.ImageKit';
 import { fromBase64, toBase64, utf8 } from '../protocol/Bytes';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import { BotAttachmentFile, botAttachmentFile } from '../rpc/BotItemAttachments';
-import { ATTACHMENT_READ, ChatMediaRef, visualDocument, visualNavigationAllowed } from '../rpc/ChatMedia';
+import { ChatMediaRef, visualDocument, visualNavigationAllowed } from '../rpc/ChatMedia';
+import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
-import { ConnectionState } from '../session/HostSession';
+import { attachmentProblem } from './AttachmentSave';
 import { BotItemAttachments } from './BotItemAttachments';
 import { Notice, actionFocus } from './Chrome';
+import { attachmentRpc, attachmentStatus } from './models/AttachmentDelivery';
 import { ChatImageReads, ChatImageTicket, safeImageFileName } from './models/ChatImageReads';
 import { RADIUS } from './theme/Theme';
 import { CHAT_META, lineHeightFp } from './theme/Typography';
@@ -61,10 +63,10 @@ export struct ChatMediaSheet {
   @Prop connectionEpoch: number = 0;
   imageLimit: number = 2048;
   private service?: OrcaClientService;
+  private fileRpc?: RuntimeRpc;
   private hostId = '';
   private runtimeId = '';
-  private mediaEpoch = 0;
-  private supported = false;
+  @State private mediaEpoch: number = 0;
   @State private attachment?: BotAttachmentFile = undefined;
   @State private loading: boolean = false;
   @State private problem: string = '';
@@ -103,20 +105,26 @@ export struct ChatMediaSheet {
       if (media.kind === 'file') {
         // The chat pane captures rpcFor(hostId) on tap. Recover that exact host, never the selected host.
         const service = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
-        const host = service?.listHostSnapshots().find(value => value.state === ConnectionState.Connected &&
-          value.connectionEpoch === epoch && service.rpcFor(value.profile.hostId) === rpc);
         const file = botAttachmentFile(media.source);
-        if (!host || !file) {
+        if (!service || !file) {
           this.problem = localized($r('app.string.agent22_media_read_error'));
           return;
         }
-        const status = await rpc.status();
-        if (active()) {
+        if (!this.hostId) {
+          const hosts = service.listHostSnapshots().filter(value =>
+            attachmentRpc(service, value.profile.hostId, epoch) === rpc);
+          if (hosts.length !== 1) throw new RpcError('disconnected', 'Attachment host unavailable');
+          this.hostId = hosts[0].profile.hostId;
           this.service = service;
-          this.hostId = host.profile.hostId;
+          this.fileRpc = rpc;
+        }
+        if (service !== this.service || rpc !== this.fileRpc) {
+          throw new RpcError('disconnected', 'Attachment service changed');
+        }
+        const status = await attachmentStatus(service, this.hostId, epoch, rpc, this.runtimeId);
+        if (active()) {
           this.runtimeId = status.runtimeId;
           this.mediaEpoch = epoch;
-          this.supported = status.capabilities?.includes(ATTACHMENT_READ) === true;
           this.attachment = file;
         }
       } else if (media.kind === 'visual') {
@@ -134,9 +142,10 @@ export struct ChatMediaSheet {
           this.problem = localized($r('app.string.agent22_media_empty_image'));
         }
       }
-    } catch {
+    } catch (error) {
       if (active()) {
-        this.problem = localized($r('app.string.agent22_media_read_error'));
+        this.problem = media.kind === 'file' && error instanceof RpcError ? attachmentProblem(error, false) :
+          localized($r('app.string.agent22_media_read_error'));
       }
     } finally {
       if (this.visible && request === this.request) {
@@ -174,9 +183,9 @@ export struct ChatMediaSheet {
     Column() {
       if (this.media?.kind === 'file' && this.attachment && this.mediaEpoch === this.connectionEpoch) {
         Scroll() {
-          BotItemAttachments({ file: this.attachment, service: this.service, hostId: this.hostId,
-            runtimeId: this.runtimeId, online: this.online, connectionEpoch: this.connectionEpoch,
-            supported: this.supported })
+          BotItemAttachments({ file: this.attachment, service: this.service, mediaRpc: this.fileRpc,
+            hostId: this.hostId, runtimeId: this.runtimeId, online: this.online,
+            connectionEpoch: this.connectionEpoch, supported: true })
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       } else if (this.page) {
         Text($r('app.string.agent22_media_static')).width('100%').fontSize(12)
@@ -196,7 +205,9 @@ export struct ChatMediaSheet {
         Image(this.picture).objectFit(ImageFit.Contain).width('100%').layoutWeight(1)
           .accessibilityText(this.media?.title ?? localized($r('app.string.agent22_media_image')))
       } else {
-        Notice({ title: this.loading ? localized($r('app.string.tool_loading')) : this.problem || localized($r('app.string.session_disconnected')),
+        Notice({ title: this.loading ? localized($r('app.string.tool_loading')) : this.problem ||
+          (this.attachment && this.online ? localized($r('app.string.agent22_media_connection_changed')) :
+          localized($r('app.string.session_disconnected'))),
           action: this.online && !this.loading ? localized($r('app.string.action_retry')) : '', onAction: () => this.load() })
       }
     }.width('100%').height('100%').padding({ left: 12, right: 12, bottom: 12 })

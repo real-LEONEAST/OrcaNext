@@ -1,8 +1,11 @@
 import { common } from '@kit.AbilityKit';
+import { i18n } from '@kit.LocalizationKit';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import type { BotAttachmentFile } from '../rpc/BotItemAttachments';
-import { ConnectionState } from '../session/HostSession';
-import { attachmentProblem, attachmentUpgrade, transferAttachment } from './AttachmentSave';
+import { RpcError } from '../rpc/RpcConnection';
+import type { RuntimeRpc } from '../rpc/RuntimeRpc';
+import { attachmentPartial, attachmentProblem, attachmentUpgrade, shareUnavailable, transferAttachment } from './AttachmentSave';
+import { AttachmentAttempt, AttachmentDelivery, AttachmentSource, DeliveryStage, attachmentStatus } from './models/AttachmentDelivery';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { t } from './models/Localizer';
@@ -45,13 +48,14 @@ export struct BotAttachmentLink {
 
 @Component
 export struct BotItemAttachments {
-  @Require @Prop file: BotAttachmentFile;
+  @Require @Prop @Watch('sourceChanged') file: BotAttachmentFile;
   service?: OrcaClientService;
-  @Prop hostId: string = '';
-  @Prop runtimeId: string = '';
-  @Prop connectionEpoch: number = 0;
-  @Prop online: boolean = false;
-  @Prop supported: boolean = false;
+  mediaRpc?: RuntimeRpc;
+  @Prop @Watch('sourceChanged') hostId: string = '';
+  @Prop @Watch('sourceChanged') runtimeId: string = '';
+  @Prop @Watch('sourceChanged') connectionEpoch: number = 0;
+  @Prop @Watch('sourceChanged') online: boolean = false;
+  @Prop @Watch('sourceChanged') supported: boolean = false;
   @State private busy: boolean = false;
   @State private canceled: boolean = false;
   @State private retry: boolean = false;
@@ -59,73 +63,125 @@ export struct BotItemAttachments {
   @State private totalBytes: number = 0;
   @State private message: string = '';
   private share = false;
-  private request = 0;
   private visible = false;
+  private delivery?: AttachmentDelivery;
+  private english = i18n.System.getAppPreferredLanguage().startsWith('en');
 
   aboutToAppear(): void {
     this.visible = true;
+    this.sourceChanged();
   }
 
   aboutToDisappear(): void {
     this.visible = false;
-    this.request++;
+    this.detach();
   }
 
-  private async start(share: boolean): Promise<void> {
-    const service = this.service;
-    if (!service || !this.visible || !this.online || !this.supported || this.busy) return;
-    const hostId = this.hostId;
-    const runtimeId = this.runtimeId;
-    const connectionEpoch = this.connectionEpoch;
-    const path = this.file.path;
-    const request = ++this.request;
-    const current = (): boolean => this.visible && this.request === request && this.file.path === path;
-    this.busy = true;
-    this.canceled = false;
-    this.retry = false;
-    this.received = 0;
-    this.totalBytes = 0;
-    this.share = share;
-    this.message = t('bot_att_downloading', '正在下载');
-    try {
-      const rpc = service.rpcFor(hostId);
-      const active = (): boolean => {
-        if (!current() || this.canceled || !this.online || hostId !== this.hostId ||
-          runtimeId !== this.runtimeId || connectionEpoch !== this.connectionEpoch) return false;
-        const host = service.getHostSnapshot(hostId);
-        return host?.state === ConnectionState.Connected && host.connectionEpoch === connectionEpoch &&
-          service.rpcFor(hostId) === rpc;
-      };
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      await transferAttachment(context, {
-        rpc, path, runtimeId, connectionEpoch, share, active,
-        progress: (received, size, copying) => {
-          if (active()) {
-            this.received = received;
-            this.totalBytes = size;
-            if (copying) this.message = t('bot_att_saving', '正在保存');
-          }
-        }
-      });
-      if (active()) {
-        this.message = share ? t('bot_att_share_opened', '已打开系统分享') : t('bot_att_saved', '已保存');
-      } else if (current()) {
-        this.message = this.stoppedMessage();
-      }
-    } catch (error) {
-      if (current()) {
-        this.retry = !this.canceled;
-        this.message = this.canceled || !this.online || connectionEpoch !== this.connectionEpoch ?
-          this.stoppedMessage() : attachmentProblem(error as Error, share);
-      }
-    } finally {
-      if (current()) this.busy = false;
+  private source(): AttachmentSource {
+    return { hostId: this.hostId, runtimeId: this.runtimeId, connectionEpoch: this.connectionEpoch,
+      path: this.file.path };
+  }
+
+  private sourceChanged(): void {
+    if (!this.visible) return;
+    const available = this.service && this.online && this.supported;
+    if (available && this.delivery?.matches(this.source())) return;
+    this.detach();
+    if (this.service && available) {
+      this.delivery = new AttachmentDelivery(this.service, this.source(), this.mediaRpc);
     }
   }
 
-  private stoppedMessage(): string {
-    return this.canceled ? localized($r('app.string.auto_status_canceled')) :
-      localized($r('app.string.agent22_media_connection_changed'));
+  private detach(): void {
+    const partial = this.delivery?.release();
+    this.delivery = undefined;
+    this.busy = false;
+    this.retry = false;
+    this.canceled = false;
+    this.message = '';
+    this.totalBytes = 0;
+    this.received = 0;
+    // The card itself may disappear immediately on a disconnect or navigation.
+    if (partial) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: attachmentPartial() });
+      } catch {
+        // The window may already have been destroyed.
+      }
+    }
+  }
+
+  private progress(stage: DeliveryStage, received: number, total: number): void {
+    this.received = received;
+    this.totalBytes = total;
+    switch (stage) {
+      case 'download': this.message = t('bot_att_downloading', '正在下载'); break;
+      case 'select': this.message = this.english ? 'Choose where to save' : '选择保存位置'; break;
+      case 'copy': this.message = this.english ? 'Copying' : '正在复制'; break;
+      case 'share': this.message = t('fm_share', '系统分享'); break;
+    }
+  }
+
+  private cancel(): void {
+    this.delivery?.cancel();
+    this.canceled = true;
+    this.message = this.english ? 'Canceling…' : '取消中…';
+  }
+
+  private async start(share: boolean): Promise<void> {
+    this.sourceChanged();
+    const delivery = this.delivery;
+    const service = this.service;
+    if (!delivery || !service || !this.visible || this.busy) return;
+    const recheck = this.retry;
+    this.retry = false;
+    this.totalBytes = 0;
+    let attempt: AttachmentAttempt;
+    try {
+      attempt = delivery.begin();
+    } catch (error) {
+      this.message = attachmentProblem(error as Error, share);
+      return;
+    }
+    const source = delivery.source;
+    const active = (): boolean => delivery.active(attempt) && this.online && this.supported &&
+      delivery.matches(this.source());
+    this.busy = true;
+    this.canceled = false;
+    this.share = share;
+    this.progress('download', 0, 0);
+    try {
+      if (recheck) {
+        await attachmentStatus(service, source.hostId, source.connectionEpoch, attempt.rpc, source.runtimeId);
+      }
+      if (!active()) throw new RpcError('canceled', 'Attachment request stopped');
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await transferAttachment(context, {
+        rpc: attempt.rpc, path: source.path, runtimeId: source.runtimeId, connectionEpoch: source.connectionEpoch,
+        share, active, targetStarted: () => { attempt.targetStarted = true; },
+        progress: (stage, received, total) => {
+          if (active()) this.progress(stage, received, total);
+        }
+      });
+      if (!active()) throw new RpcError('canceled', 'Attachment request stopped');
+      // The system does not report an empty target list. Keep the save option discoverable.
+      this.message = share ? t('bot_att_share_opened', '已打开系统分享') + ' · ' +
+        (this.english ? 'No recipient? ' : '没有接收应用？') + shareUnavailable() : t('bot_att_saved', '已保存');
+    } catch (error) {
+      if (delivery.current(attempt) && delivery.matches(this.source())) {
+        const reason = attempt.canceled ? new RpcError('canceled', 'Canceled') : !delivery.connected() ?
+          new RpcError('disconnected', 'Connection changed') : error as Error;
+        this.retry = !(reason instanceof RpcError && reason.code === 'canceled');
+        this.message = attachmentProblem(reason, share);
+        if (attempt.targetStarted) this.message += ' ' + attachmentPartial();
+        this.totalBytes = 0;
+      }
+    } finally {
+      if (delivery.current(attempt)) {
+        delivery.release(attempt);
+        this.busy = false;
+      }
+    }
   }
 
   private status(): string {
@@ -148,12 +204,11 @@ export struct BotItemAttachments {
           .width('100%')
       }
       if (this.busy) {
-        Progress({ value: this.received, total: this.totalBytes || 1, type: ProgressType.Linear }).width('100%')
+        if (this.totalBytes > 0) {
+          Progress({ value: this.received, total: this.totalBytes, type: ProgressType.Linear }).width('100%')
+        }
         Button(localized($r('app.string.action_cancel'))).enabled(!this.canceled)
-          .onClick(() => {
-            this.canceled = true;
-            this.message = this.stoppedMessage();
-          })
+          .onClick(() => this.cancel())
       } else if (this.online && this.supported) {
         Flex({ wrap: FlexWrap.Wrap }) {
           Button(localized($r('app.string.fm_save'))).margin(3).onClick(() => this.start(false))

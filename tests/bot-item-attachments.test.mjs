@@ -156,6 +156,21 @@ test('600,001 raw binary bytes including NUL round-trip serially with a pinned s
   assert.deepEqual(f.progress, [196608, 393216, 589824, data.length].map(n => [n, data.length]));
 });
 
+test('bidi marks cannot reorder attachment, image or save names and only RPC receives the exact path', async () => {
+  const marks = '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069';
+  const name = '更新' + marks + 'exe.hap';
+  const safe = '更新' + '_'.repeat(marks.length) + 'exe.hap';
+  const raw = root + name;
+  const result = extract('@' + raw);
+  assert.equal(result.cleanText, '');
+  assert.deepEqual(result.files, [{ path: raw, name: safe, isPasteText: false }]);
+  assert.equal(botAttachmentImages([{ ...image, name }])[0].name, safe);
+  assert.equal(attachmentName(name), safe);
+  const f = fixture({ path: raw });
+  await f.download();
+  assert.ok(f.requests.every(request => request.path === raw));
+});
+
 test('invalid path, absent capability and stale runtime fail before the first file request', async () => {
   for (const [options, code] of [
     [{ path: '/private/other.hap' }, 'invalid_path'],
@@ -244,7 +259,10 @@ kit.fileIo = {
     assert.ok(target === destination || target === device.dir + '/构建.hap');
     const fd = target === destination ? 'dest' : 'cache';
     assert.equal(device.open.has(fd), false);
-    if (fd === 'dest') assert.equal(mode, 1);
+    if (fd === 'dest') {
+      assert.equal(mode, 1);
+      if (device.fault === 'denied') throw Object.assign(new Error('Permission denied'), { code: 13900012 });
+    }
     device.open.add(fd);
     return { fd };
   },
@@ -252,22 +270,32 @@ kit.fileIo = {
     assert.equal(fd, 'cache');
     const count = device.cache.copy(new Uint8Array(buffer), 0, device.offset, device.offset + buffer.byteLength);
     device.offset += count;
-    return count;
+    return device.fault === 'short-read' ? count - 1 : count;
   },
   async write(fd, buffer) {
     assert.ok(device.open.has(fd));
     assert.ok(buffer.byteLength <= 196608);
-    if (device.fault === 'space') throw Object.assign(new Error('disk'), { code: 13900025 });
-    const count = buffer.byteLength - (device.fault === 'short' && fd === 'dest' ? 1 : 0);
+    if (device.fault === 'space' || (device.fault === 'dest-space' && fd === 'dest' && device.dest.length)) {
+      throw Object.assign(new Error('disk'), { code: 13900025 });
+    }
+    const count = buffer.byteLength - (device.fault === 'short-' + fd ? 1 : 0);
     device[fd] = Buffer.concat([device[fd], Buffer.from(buffer, 0, count)]);
     if (device.fault === 'exit' && fd === 'dest') device.active = false;
     return count;
   },
-  async fsync(fd) { assert.ok(device.open.has(fd)); },
-  async stat(fd) { return { size: device[fd].length }; },
+  async fsync(fd) {
+    assert.ok(device.open.has(fd));
+    if (device.fault === 'fsync-' + fd) throw new Error('fsync failed');
+    if (device.fault === 'lost-during-sync' && fd === 'dest') device.active = false;
+  },
+  async stat(fd) {
+    const size = device[fd].length;
+    return { size: size && device.fault === 'bad-length-' + fd ? size + 1 : size };
+  },
   async close({ fd }) {
     assert.equal(device.open.delete(fd), true);
-    if (device.fault === 'close' && fd === 'dest') throw new Error('close failed');
+    if (device.fault === 'close-' + fd || (device.fault === 'close-input' && fd === 'cache' && device.picked) ||
+      (device.fault === 'dest-space' && fd === 'dest')) throw new Error('close failed');
   }
 };
 kit.window = { getLastWindow: async () => ({ isWindowShowing: () => device.fault !== 'background' }) };
@@ -280,7 +308,16 @@ kit.picker = {
       assert.equal(device.open.size, 0);
       assert.deepEqual(device.cache, data);
       device.picked = true;
-      return device.fault === 'cancel' ? [] : [destination];
+      switch (device.fault) {
+        case 'cancel': return [];
+        case 'cancel-error': throw new Error('User cancelled');
+        case 'picker-denied': throw new Error('Permission denied');
+        case 'scheme': return ['https://host/file'];
+        case 'malformed': return ['file://'];
+        case 'many': return [destination, destination];
+        case 'lost-at-picker': device.active = false; break;
+      }
+      return [destination];
     }
   }
 };
@@ -289,24 +326,38 @@ kit.uniformTypeDescriptor = { getUniformDataTypeByFilenameExtension: () => '' };
 kit.systemShare = {
   SharedData: class { constructor(options) { device.share = options; } },
   ShareController: class {
+    on(event, callback) {
+      assert.equal(event, 'dismiss');
+      this.dismiss = callback;
+      device.panel = this;
+    }
+    off(event, callback) {
+      assert.equal(event, 'dismiss');
+      assert.equal(callback, this.dismiss);
+      this.dismiss = undefined;
+    }
     async show(host) {
       assert.equal(host, context);
       assert.equal(device.open.size, 0);
       assert.deepEqual(device.cache, data);
+      if (device.fault === 'no-target') throw new Error('No target');
+      if (device.fault === 'pending-show') await device.show.promise;
     }
   }
 };
-const { attachmentName, attachmentProblem, transferAttachment } =
+const { attachmentName, attachmentProblem, transferAttachment, shareUnavailable } =
   await import('../entry/src/main/ets/ui/AttachmentSave.ets');
+const { pruneShares, shareDocument, showCachedShare } = await import('../entry/src/main/ets/ui/WorkspaceTransfer.ets');
 hooks.deregister();
 delete globalThis.attachmentTestKit;
 
 function transfer(fault, share = false) {
-  device = { fault, active: true, open: new Set(), offset: 0, cache: Buffer.alloc(0),
+  device = { fault, active: true, open: new Set(), offset: 0, cache: Buffer.alloc(0), progress: [], started: 0,
     dest: fault === 'exists' ? Buffer.from('keep') : Buffer.alloc(0) };
   const f = fixture({ mutate: (page, n) => { if (fault === 'snapshot' && n === 2) page.snapshot = 'b'.repeat(64); } });
   return transferAttachment(context, { rpc: f.rpc, path, runtimeId: 'runtime', connectionEpoch: 12,
-    active: () => device.active, progress: () => {}, share });
+    active: () => device.active, progress: (...args) => device.progress.push(args),
+    targetStarted: () => device.started++, share });
 }
 
 test('save uses a sanitized basename, completely closed cache, then byte-exact authorized document and cleanup', async () => {
@@ -317,21 +368,69 @@ test('save uses a sanitized basename, completely closed cache, then byte-exact a
   assert.deepEqual(device.dest, data);
   assert.equal(device.open.size, 0);
   assert.equal(device.cleaned, true);
+  assert.equal(device.started, 1);
+  const counts = [196608, 393216, 589824, data.length];
+  assert.deepEqual(device.progress, [
+    ['download', 0, 0], ...counts.map(count => ['download', count, data.length]),
+    ['select', 0, 0], ['copy', 0, data.length], ...counts.map(count => ['copy', count, data.length])
+  ]);
 });
 
-test('picker cancellation, stale page, disk, destination, close and snapshot failures never report success', async () => {
-  for (const [fault, code] of [['cancel', 'canceled'], ['exit', 'canceled'], ['space', 13900025],
-    ['short', 'attachment_write'], ['close', 'attachment_write'], ['snapshot', 'attachment_changed'],
-    ['exists', 'attachment_exists'], ['background', 'background']]) {
+test('cache failures, stale sources and background windows never open the picker', async () => {
+  for (const [fault, code] of [['space', 13900025], ['snapshot', 'attachment_changed'], ['background', 'background'],
+    ['short-cache', 'attachment_write'], ['close-cache', 'attachment_write'], ['fsync-cache', 'attachment_write'],
+    ['bad-length-cache', 'attachment_write']]) {
     await assert.rejects(transfer(fault), error => {
       assert.equal(error.code, code, fault);
       if (fault === 'space') assert.match(attachmentProblem(error, false), /空间不足/);
       return true;
     });
-    if (['snapshot', 'space', 'background'].includes(fault)) assert.equal(device.picked, undefined);
-    if (fault === 'exists') assert.equal(device.dest.toString(), 'keep');
-    if (fault === 'cancel') assert.equal(device.dest.length, 0);
-    if (fault === 'exit') assert.equal(device.dest.length, ATTACHMENT_RANGE_BYTES);
+    assert.equal(device.picked, undefined);
+    assert.equal(device.started, 0);
+    assert.equal(device.cleaned, true, fault);
+    assert.equal(device.open.size, 0, fault);
+  }
+});
+
+test('picker cancellation, lost connection, URI rejection and short reads leave targets untouched', async () => {
+  for (const [fault, code] of [['cancel', 'canceled'], ['cancel-error', 'canceled'], ['lost-at-picker', 'canceled'],
+    ['picker-denied', 'attachment_uri'], ['scheme', 'attachment_uri'], ['malformed', 'attachment_uri'],
+    ['many', 'attachment_uri'], ['denied', 'attachment_uri'], ['exists', 'attachment_exists'],
+    ['short-read', 'attachment_incomplete']]) {
+    await assert.rejects(transfer(fault), { code }, fault);
+    assert.equal(device.picked, true);
+    assert.equal(device.started, 0);
+    assert.equal(device.dest.toString(), fault === 'exists' ? 'keep' : '');
+    assert.equal(device.cleaned, true, fault);
+    assert.equal(device.open.size, 0, fault);
+  }
+});
+
+test('a synchronous URI open rejection is not a write failure and closes the input', async t => {
+  const open = kit.fileIo.open;
+  t.mock.method(kit.fileIo, 'open', (target, mode) => {
+    if (target === destination) throw new Error('URI refused');
+    return open(target, mode);
+  });
+  await assert.rejects(transfer(), { code: 'attachment_uri' });
+  assert.equal(device.started, 0);
+  assert.equal(device.open.size, 0);
+  assert.equal(device.cleaned, true);
+});
+
+test('once a write starts, interruption, disk full, sync, length and either close failure cannot claim success', async () => {
+  for (const [fault, code] of [['exit', 'canceled'], ['lost-during-sync', 'canceled'], ['dest-space', 13900025],
+    ['short-dest', 'attachment_write'], ['fsync-dest', 'attachment_write'], ['bad-length-dest', 'attachment_write'],
+    ['close-dest', 'attachment_write'], ['close-input', 'attachment_write']]) {
+    await assert.rejects(transfer(fault), error => {
+      assert.equal(error.code, code, fault);
+      if (fault === 'dest-space') assert.match(attachmentProblem(error, false), /空间不足/);
+      return true;
+    });
+    assert.equal(device.started, 1);
+    const length = ['exit', 'dest-space'].includes(fault) ? ATTACHMENT_RANGE_BYTES :
+      fault === 'short-dest' ? ATTACHMENT_RANGE_BYTES - 1 : data.length;
+    assert.deepEqual(device.dest, data.subarray(0, length));
     assert.equal(device.cleaned, true, fault);
     assert.equal(device.open.size, 0, fault);
   }
@@ -346,7 +445,57 @@ test('share hands off the verified cache URI with a generic UTD and retains it u
   await transfer(undefined, true);
   assert.equal(device.picked, undefined);
   assert.deepEqual(device.share, { title: '构建.hap', utd: 'general.file', uri: 'file://' + device.dir + '/构建.hap' });
+  assert.deepEqual(device.progress.at(-1), ['share', 0, 0]);
   assert.equal(device.cleaned, undefined);
+  device.panel.dismiss();
   cleanup();
   assert.equal(device.cleaned, true);
+});
+
+test('a failed panel frees its lock and cache, offers Save As and never guesses a system error code', async () => {
+  await assert.rejects(transfer('no-target', true), error => {
+    assert.equal(error.code, 'attachment_share');
+    assert.equal(attachmentProblem(error, true), shareUnavailable());
+    assert.match(shareUnavailable(), /另存/);
+    return true;
+  });
+  assert.equal(device.panel.dismiss, undefined);
+  assert.equal(device.cleaned, true);
+  await transfer();
+  assert.deepEqual(device.dest, data);
+});
+
+test('all file shares are mutually exclusive from show through dismiss, including delayed duplicate events', async t => {
+  t.mock.method(globalThis, 'setTimeout', () => {});
+  const pending = transfer('pending-show', true);
+  device.show = Promise.withResolvers();
+  await new Promise(resolve => setImmediate(resolve));
+  const first = device.panel;
+  const lateDismiss = first.dismiss;
+  const another = () => showCachedShare(context, '/cache/other', 'other.hap');
+  await assert.rejects(another(), { code: 'attachment_share' });
+  device.show.resolve();
+  await pending;
+  await assert.rejects(shareDocument(context, {}, 'other.hap', () => true), { code: 'attachment_share' });
+  assert.equal(device.panel, first);
+  first.dismiss();
+  assert.equal(first.dismiss, undefined);
+  await another();
+  lateDismiss();
+  await assert.rejects(another(), { code: 'attachment_share' });
+  device.panel.dismiss();
+  await another();
+  device.panel.dismiss();
+});
+
+test('cache pruning on restart only removes expired application share directories', async t => {
+  const now = 1800000000000;
+  const old = 'orca-share-' + (now - 86400001) + '-a1-b2';
+  const removed = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(kit.fileIo, 'listFile', async () => [old, 'orca-share-' + (now - 86400000) + '-abcd',
+    'orca-share-' + now + '-1234', 'unrelated', old + '/child', old + '.hap', 'orca-share-1-xyz']);
+  t.mock.method(kit.fileIo, 'rmdir', async target => removed.push(target));
+  await pruneShares(context.cacheDir);
+  assert.deepEqual(removed, ['/cache/' + old]);
 });

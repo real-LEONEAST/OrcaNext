@@ -3,13 +3,13 @@ import { util } from '@kit.ArkTS';
 import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
-import { systemShare } from '@kit.ShareKit';
-import { botAttachmentFile } from '../rpc/BotItemAttachments';
+import { attachmentDisplayName, botAttachmentFile } from '../rpc/BotItemAttachments';
 import { ATTACHMENT_RANGE_BYTES } from '../rpc/ChatMedia';
 import { RpcError } from '../rpc/RpcConnection';
 import type { RuntimeRpc } from '../rpc/RuntimeRpc';
+import type { DeliveryStage } from './models/AttachmentDelivery';
 import { t } from './models/Localizer';
-import { cachedShareData, pruneShares } from './WorkspaceTransfer';
+import { checkSharePanel, pruneShares, showCachedShare } from './WorkspaceTransfer';
 
 export interface AttachmentTransfer {
   rpc: RuntimeRpc;
@@ -18,12 +18,13 @@ export interface AttachmentTransfer {
   connectionEpoch: number;
   share: boolean;
   active: () => boolean;
-  progress: (received: number, total: number, copying: boolean) => void;
+  progress: (stage: DeliveryStage, received: number, total: number) => void;
+  targetStarted: () => void;
 }
 
 export function attachmentName(name: string): string {
   // Bound the UTF-8 length even for supplementary characters, keeping common extensions.
-  const safe = name.replace(/[\\/:*?"<>|\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '_')
+  const safe = attachmentDisplayName(name).replace(/[\\/:*?"<>|\x00-\x1f\x7f-\x9f]/g, '_')
     .replace(/^[. ]+|[. ]+$/g, '');
   const extension = /\.[a-z0-9]{1,16}$/i.exec(safe)?.[0] ?? '';
   const stem = safe.slice(0, safe.length - extension.length);
@@ -37,54 +38,89 @@ function checkActive(transfer: AttachmentTransfer): void {
 }
 
 function transferError(error: Error, stage: string): Error {
-  if (error instanceof RpcError || (error as BusinessError).code === 13900025) return error;
-  if (stage === 'attachment_uri' && /cancel(?:led|ed)?/i.test(error.message)) {
-    return new RpcError('canceled', 'Save canceled');
-  }
+  if (error instanceof RpcError || (error as BusinessError)?.code === 13900025) return error;
   return new RpcError(stage, 'Local attachment transfer failed');
 }
 
-async function copyToSelection(local: string, uri: string, size: number, transfer: AttachmentTransfer): Promise<void> {
+async function chooseDestination(context: common.UIAbilityContext, name: string): Promise<string> {
+  const options = new picker.DocumentSaveOptions();
+  options.newFileNames = [name];
+  let uris: string[];
   try {
-    const input = await fileIo.open(local, fileIo.OpenMode.READ_ONLY);
-    try {
-      checkActive(transfer);
-      // Do not truncate an existing document or attempt to delete a picker URI on error.
-      const output = await fileIo.open(uri, fileIo.OpenMode.WRITE_ONLY);
-      try {
-        if ((await fileIo.stat(output.fd)).size !== 0) {
-          throw new RpcError('attachment_exists', 'Destination is not empty');
-        }
-        let copied = 0;
-        while (copied < size) {
-          checkActive(transfer);
-          const buffer = new ArrayBuffer(Math.min(ATTACHMENT_RANGE_BYTES, size - copied));
-          const read = await fileIo.read(input.fd, buffer);
-          if (read !== buffer.byteLength) {
-            throw new RpcError('attachment_incomplete', 'Incomplete cache read');
-          }
-          checkActive(transfer);
-          const written = await fileIo.write(output.fd, buffer);
-          if (written !== read) {
-            throw new RpcError('attachment_write', 'Incomplete destination write');
-          }
-          copied += written;
-          checkActive(transfer);
-          transfer.progress(copied, size, true);
-        }
-        await fileIo.fsync(output.fd);
-        if (copied !== size || (await fileIo.stat(output.fd)).size !== size) {
-          throw new RpcError('attachment_write', 'Unexpected destination length');
-        }
-      } finally {
-        await fileIo.close(output);
-      }
-    } finally {
-      await fileIo.close(input);
-    }
+    uris = await new picker.DocumentViewPicker(context).save(options);
   } catch (error) {
-    throw transferError(error as Error, 'attachment_write');
+    const reason = error as Error;
+    if (reason?.name === 'AbortError' || /\bcancel(?:led|ed|lation)?\b|取消/i.test(reason?.message ?? '')) {
+      throw new RpcError('canceled', 'Save canceled');
+    }
+    throw transferError(reason, 'attachment_uri');
   }
+  if (!uris?.length) throw new RpcError('canceled', 'Save canceled');
+  if (uris.length !== 1 || typeof uris[0] !== 'string' || !/^file:\/\/[^/]*\/.+/.test(uris[0]) ||
+    /[\\\x00-\x1f\x7f]/.test(uris[0])) {
+    throw new RpcError('attachment_uri', 'No authorized document');
+  }
+  return uris[0];
+}
+
+// Close failures invalidate a successful write, but must not mask an earlier error such as ENOSPC.
+async function withFile<T>(path: string, mode: number, action: (fd: number) => Promise<T>,
+  openError: string = 'attachment_write'): Promise<T> {
+  let file: fileIo.File;
+  try {
+    file = await fileIo.open(path, mode);
+  } catch (error) {
+    throw transferError(error as Error, openError);
+  }
+  let completed = false;
+  try {
+    const result = await action(file.fd);
+    completed = true;
+    return result;
+  } finally {
+    try {
+      await fileIo.close(file);
+    } catch (error) {
+      if (completed) throw error as Error;
+    }
+  }
+}
+
+async function copyToSelection(local: string, uri: string, size: number, transfer: AttachmentTransfer): Promise<void> {
+  await withFile(local, fileIo.OpenMode.READ_ONLY, async (input: number): Promise<void> => {
+    checkActive(transfer);
+    // Never truncate or delete a picker URI, even if the first write rejects.
+    await withFile(uri, fileIo.OpenMode.WRITE_ONLY, async (output: number): Promise<void> => {
+      if ((await fileIo.stat(output)).size !== 0) {
+        throw new RpcError('attachment_exists', 'Destination is not empty');
+      }
+      checkActive(transfer);
+      transfer.progress('copy', 0, size);
+      let copied = 0;
+      while (copied < size) {
+        checkActive(transfer);
+        const buffer = new ArrayBuffer(Math.min(ATTACHMENT_RANGE_BYTES, size - copied));
+        const read = await fileIo.read(input, buffer);
+        if (read !== buffer.byteLength) {
+          throw new RpcError('attachment_incomplete', 'Incomplete cache read');
+        }
+        checkActive(transfer);
+        if (!copied) transfer.targetStarted();
+        const written = await fileIo.write(output, buffer);
+        if (written !== read) {
+          throw new RpcError('attachment_write', 'Incomplete destination write');
+        }
+        copied += written;
+        checkActive(transfer);
+        transfer.progress('copy', copied, size);
+      }
+      checkActive(transfer);
+      await fileIo.fsync(output);
+      if ((await fileIo.stat(output)).size !== size) {
+        throw new RpcError('attachment_write', 'Unexpected destination length');
+      }
+    }, 'attachment_uri');
+  });
 }
 
 export async function transferAttachment(context: common.UIAbilityContext, transfer: AttachmentTransfer): Promise<void> {
@@ -94,7 +130,10 @@ export async function transferAttachment(context: common.UIAbilityContext, trans
   }
   const name = attachmentName(file.name);
   checkActive(transfer);
+  if (transfer.share) checkSharePanel();
+  transfer.progress('download', 0, 0);
   await pruneShares(context.cacheDir).catch(() => {});
+  checkActive(transfer);
   const dir = context.cacheDir + '/orca-share-' + Date.now() + '-' + util.generateRandomUUID();
   const local = dir + '/' + name;
   let stage = 'attachment_write';
@@ -103,19 +142,18 @@ export async function transferAttachment(context: common.UIAbilityContext, trans
     let shared = false;
     try {
       checkActive(transfer);
-      const output = await fileIo.open(local, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
-      let size = 0;
-      try {
-        size = await transfer.rpc.downloadAttachment(file.path, transfer.runtimeId, transfer.connectionEpoch,
-          transfer.active, bytes => fileIo.write(output.fd, bytes.slice().buffer as ArrayBuffer),
-          (received, total) => transfer.progress(received, total, false));
-        await fileIo.fsync(output.fd);
-        if ((await fileIo.stat(output.fd)).size !== size) {
-          throw new RpcError('attachment_write', 'Unexpected cache length');
-        }
-      } finally {
-        await fileIo.close(output);
-      }
+      const size = await withFile(local, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY,
+        async (output: number): Promise<number> => {
+          const length = await transfer.rpc.downloadAttachment(file.path, transfer.runtimeId, transfer.connectionEpoch,
+            transfer.active, bytes => fileIo.write(output, bytes.slice().buffer as ArrayBuffer),
+            (received, total) => transfer.progress('download', received, total));
+          checkActive(transfer);
+          await fileIo.fsync(output);
+          if (length <= 0 || (await fileIo.stat(output)).size !== length) {
+            throw new RpcError('attachment_write', 'Unexpected cache length');
+          }
+          return length;
+        });
       checkActive(transfer);
       stage = 'background';
       const mainWindow = await window.getLastWindow(context);
@@ -125,31 +163,25 @@ export async function transferAttachment(context: common.UIAbilityContext, trans
       }
       if (transfer.share) {
         stage = 'attachment_share';
-        const data = cachedShareData(local, name);
-        await new systemShare.ShareController(data).show(context, {});
+        transfer.progress('share', 0, 0);
+        await showCachedShare(context, local, name);
         shared = true;
         // The receiver may read after the panel closes. pruneShares also handles app restarts.
         setTimeout(() => { fileIo.rmdir(dir).catch(() => {}); }, 3600000);
       } else {
         stage = 'attachment_uri';
-        const options = new picker.DocumentSaveOptions();
-        options.newFileNames = [name];
-        const uris = await new picker.DocumentViewPicker(context).save(options);
+        transfer.progress('select', 0, 0);
+        const uri = await chooseDestination(context, name);
         checkActive(transfer);
-        if (!uris?.length) {
-          throw new RpcError('canceled', 'Save canceled');
-        }
-        if (uris.length !== 1 || !uris[0]?.startsWith('file://')) {
-          throw new RpcError('attachment_uri', 'No authorized document');
-        }
-        await copyToSelection(local, uris[0], size, transfer);
+        stage = 'attachment_write';
+        await copyToSelection(local, uri, size, transfer);
       }
-      checkActive(transfer);
     } finally {
       if (!shared) {
         await fileIo.rmdir(dir).catch(() => {});
       }
     }
+    checkActive(transfer);
   } catch (error) {
     throw transferError(error as Error, stage);
   }
@@ -159,8 +191,16 @@ export function attachmentUpgrade(): string {
   return t('bot_att_upgrade', '请升级电脑端 Orca，或在电脑上查看附件。');
 }
 
+export function attachmentPartial(): string {
+  return t('bot_att_partial', '目标文件可能不完整，请检查保存位置。');
+}
+
+export function shareUnavailable(): string {
+  return t('bot_att_share_unavailable', '无法分享时，请改用另存为。');
+}
+
 export function attachmentProblem(error: Error, share: boolean): string {
-  if ((error as BusinessError).code === 13900025) {
+  if ((error as BusinessError)?.code === 13900025) {
     return t('bot_att_space', '存储空间不足，请清理空间后重试。');
   }
   if (error instanceof RpcError) {
@@ -173,17 +213,18 @@ export function attachmentProblem(error: Error, share: boolean): string {
       case 'unknown_method': return attachmentUpgrade();
       case 'canceled': return t('auto_status_canceled', '已取消');
       case 'disconnected': return t('agent22_media_connection_changed', '连接已变化，请重试。');
-      case 'timeout': return t('pres_timeout', '电脑响应超时。请检查局域网连接后重试。');
+      case 'timeout': return t('bot_att_timeout', '电脑响应超时，请检查局域网或中继连接后重试。');
+      case 'attachment_busy': return t('bot_att_busy', '此附件已有传输正在进行。');
       case 'attachment_size': return t('bot_att_limit', '附件大小无效或超过 50 MiB。');
       case 'attachment_incomplete': return t('bot_att_incomplete', '附件数据不完整，请重新下载。');
       case 'attachment_exists': return t('bot_att_exists', '目标文件已有内容，请换个文件名。');
       case 'attachment_write': return t('bot_att_write', '文件未完整写入，请检查存储空间。');
       case 'attachment_uri': return t('fm_pick_failed', '未能选择文件，请取消后重试。');
-      case 'attachment_share': return t('fm_share_failed', '无法分享完整文件，请检查连接、主机版本和本地空间。');
+      case 'attachment_share': return shareUnavailable();
       case 'background': return t('web_foreground_unknown', '无法确认手机窗口是否在前台。');
       default: return t('bot_att_missing', '无法读取附件，请在电脑上检查文件是否仍可用。');
     }
   }
-  return share ? t('fm_share_failed', '无法分享完整文件，请检查连接、主机版本和本地空间。') :
+  return share ? shareUnavailable() :
     t('bot_att_failed', '未能确认保存完成，请检查目标文件后重试。');
 }
