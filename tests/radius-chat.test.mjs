@@ -45,7 +45,7 @@ test('message actions and body copy have their own corners while code stays clip
   }
   assert.match(button(message, 'rectangle_on_rectangle'), tile);
   assert.match(button(message, 'ui_ellipsis'), tile);
-  assert.match(message, /role === 'user' \? RADIUS\.bubble : 0/);
+  assert.match(message, /\.borderRadius\(RADIUS\.bubble\)/);
   assert.match(message, /\.textSelectable\(TextSelectableMode\.SELECTABLE_FOCUSABLE\)/);
   const markdown = ui('ChatMarkdown');
   const copy = button(section(markdown, 'struct CopyTextButton', 'struct DiffText'), 'rectangle_on_rectangle');

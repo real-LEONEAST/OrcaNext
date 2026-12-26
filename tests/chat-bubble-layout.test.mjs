@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { chatSections, parseMarkdown } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
+import { transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
+
+const read = path => readFileSync(new URL('../entry/src/main/ets/' + path, import.meta.url), 'utf8')
+  .replaceAll('\r\n', '\n');
+const message = read('ui/ChatMessage.ets');
+const markdown = read('ui/ChatMarkdown.ets');
+
+function userRows(text) {
+  const body = { kind: 'message', role: 'user', blocks: [{ type: 'text', text }] };
+  const sections = chatSections(body);
+  const rows = transcriptRows([{ item: { itemId: 'i1', sequence: 1, revision: 1, body }, sections }]);
+  return { sections, rows };
+}
+
+test('user bubbles get one explicit 85% right-aligned content zone with an adaptive padded inner bubble', () => {
+  assert.equal(message.match(/'85%'/g).length, 1);
+  assert.doesNotMatch(message, /maxWidth:\s*this\.row\.value\.role === 'user' \? '85%'/);
+  const userAt = message.indexOf("if (this.row.value.role === 'user') {");
+  const userBranch = message.slice(userAt, message.indexOf('} else {', userAt));
+  assert.match(userBranch, /Column\(\{ space: DISCLOSURE_GAP \}\)/);
+  assert.match(userBranch, /\.constraintSize\(\{ maxWidth: '100%' \}\)/);
+  assert.match(userBranch, /\.padding\(\{ left: 14, right: 14, top: 10, bottom: 10 \}\)/);
+  assert.match(userBranch, /\.borderRadius\(RADIUS\.bubble\)/);
+  assert.match(userBranch, /orca_chat_user_surface/);
+  assert.match(userBranch, /orca_chat_user_border/);
+  assert.match(userBranch, /\}\.width\('85%'\)\.alignItems\(HorizontalAlign\.End\)/);
+  const bubble = userBranch.slice(0, userBranch.indexOf(".width('85%')"));
+  assert.doesNotMatch(bubble, /\.width\(/);
+  assert.doesNotMatch(bubble, /\.clip\(true\)/);
+  assert.doesNotMatch(bubble, /\.maxLines\(/);
+  assert.doesNotMatch(bubble, /textOverflow/);
+  assert.match(message, /\.justifyContent\(this\.row\.value\.role === 'user' \? FlexAlign\.End : FlexAlign\.Start\)/);
+
+  const assistantAt = message.indexOf('} else {', userAt);
+  const assistantBranch = message.slice(assistantAt, message.indexOf('}.width(\'100%\')', assistantAt));
+  assert.match(assistantBranch, /this\.assistantActionsBar\(\)/);
+  assert.match(assistantBranch, /\.width\('100%'\)/);
+  assert.match(message, /showAssistantActions\(\)[\s\S]*?this\.assistantActionsBar\(\)/);
+});
+
+test('user copy actions sit in the bubble action row beside rewind and never in a full-width first markdown row', () => {
+  const actions = message.slice(message.indexOf('userActionsBar() {'), message.indexOf('message() {'));
+  assert.match(actions, /if \(this\.row\.value\.copyText\?\.trim\(\)\) \{\s*CopyTextButton\(\{ text: this\.row\.value\.copyText \?\? '', label: localized\(\$r\('app\.string\.chat_copy_message'\)\) \}\)/);
+  assert.match(actions, /if \(this\.canRewind && this\.row\.value\.itemId\) \{\s*Button\(localized\(\$r\('app\.string\.agent22_rewind_action'\)/);
+  assert.match(message, /private showUserActions\(\): boolean \{\s*return !!this\.row\.value\.copyText\?\.trim\(\) \|\| \(this\.canRewind && !!this\.row\.value\.itemId\);\s*\}/);
+  assert.match(message, /if \(this\.showUserActions\(\)\) \{\s*this\.userActionsBar\(\)\s*\}/);
+  assert.match(message, /messageCopy: this\.copyAt\(index\)/);
+  assert.match(message, /compactWidth: this\.row\.value\.role === 'user'/);
+  assert.match(markdown, /if \(!this\.compactWidth && index === this\.firstContent && this\.messageCopy\.trim\(\)\)/);
+  const firstContent = markdown.slice(markdown.indexOf('if (!this.compactWidth && index === this.firstContent'),
+    markdown.indexOf('}, (block: MarkdownBlock'));
+  assert.match(firstContent, /Row\(\{ space: 4 \}\)/);
+  assert.match(firstContent, /CopyTextButton/);
+  assert.match(markdown, /struct CopyTextButton[\s\S]*?copyChatText\(this\.getUIContext\(\), this\.text\)/);
+  assert.match(message, /if \(this\.row\.value\.copyText\?\.trim\(\)\) \{\s*this\.copyActions\(\)\s*\}\s*if \(this\.row\.value\.turnEffects\?\.length\)/);
+  assert.match(message, /ChatImageThumbnail\(\{ media: this\.imageMedia\(index\)/);
+});
+
+test('prose wraps at the bubble width without clipping while only code and tables scroll horizontally', () => {
+  const prose = markdown.slice(markdown.indexOf('  prose(block: MarkdownBlock'), markdown.indexOf('  tableCell('));
+  assert.match(prose, /\.width\(this\.compactWidth \? undefined : '100%'\)/);
+  assert.match(prose, /\.constraintSize\(\{ maxWidth: '100%' \}\)/);
+  assert.match(prose, /\.wordBreak\(WordBreak\.BREAK_WORD\)/);
+  assert.match(prose, /\.copyOption\(CopyOptions\.LocalDevice\)/);
+  assert.match(prose, /\.textSelectable\(TextSelectableMode\.SELECTABLE_FOCUSABLE\)/);
+  assert.doesNotMatch(prose, /\.maxLines\(|textOverflow|\.clip\(true\)/);
+
+  const markdownBuild = markdown.slice(markdown.indexOf('  build() {', markdown.indexOf('export struct MarkdownText')));
+  assert.match(markdownBuild, /\.width\(this\.compactWidth \? undefined : '100%'\)\.constraintSize\(\{ maxWidth: '100%' \}\)\.alignItems\(HorizontalAlign\.Start\)/);
+
+  const code = markdown.slice(markdown.indexOf('struct MarkdownCodeBlock'), markdown.indexOf('export struct MarkdownText'));
+  assert.match(code, /Scroll\(\) \{\s*this\.codeContent\(\)\s*\}[\s\S]*?\.scrollable\(ScrollDirection\.Horizontal\)[\s\S]*?\.width\('100%'\)\s*\.constraintSize\(\{ maxWidth: '100%' \}\)/);
+
+  const table = markdown.slice(markdown.indexOf('  table(table: MarkdownTable'), markdown.indexOf('  content(block: MarkdownBlock'));
+  assert.match(table, /Scroll\(\) \{[\s\S]*?\.scrollable\(ScrollDirection\.Horizontal\)[\s\S]*?\.width\('100%'\)[\s\S]*?\.constraintSize\(\{ maxWidth: '100%' \}\)/);
+  assert.doesNotMatch(table, /168|TABLE_CELL_WIDTH/);
+
+  const content = markdown.slice(markdown.indexOf('  content(block: MarkdownBlock'),
+    markdown.indexOf('  build() {', markdown.indexOf('export struct MarkdownText')));
+  assert.match(content, /block\.kind === 'list'[\s\S]*?\.width\('100%'\)/);
+  assert.match(content, /block\.kind === 'quote'[\s\S]*?\.width\('100%'\)/);
+  assert.doesNotMatch(content, /\.clip\(true\)|\.maxLines\(|textOverflow/);
+});
+
+test('short, long Chinese, URL, list and table user messages keep trailing characters and full copy text', () => {
+  const short = '收到';
+  const shortSections = userRows(short);
+  assert.equal(shortSections.sections.length, 1);
+  assert.equal(shortSections.sections[0].detail, short);
+  assert.equal(shortSections.rows[0].copyText, short);
+  assert.deepEqual(parseMarkdown(short).map(block => block.kind), ['paragraph']);
+
+  const chinese = '这是一条很长的中文消息，用来确认最后几个字不会被右侧裁掉，末尾保留。';
+  const chineseSections = userRows(chinese);
+  assert.equal(chineseSections.sections[0].detail, chinese);
+  assert.equal(chineseSections.rows[0].copyText, chinese);
+  const chineseBlocks = parseMarkdown(chinese);
+  assert.equal(chineseBlocks.length, 1);
+  assert.equal(chineseBlocks[0].text, chinese);
+  assert.equal(chineseBlocks[0].spans.map(span => span.text).join(''), chinese);
+
+  const url = 'https://example.com/' + 'segment'.repeat(20) + '?tail=保留末字';
+  const urlSections = userRows(url);
+  assert.equal(urlSections.sections[0].detail, url);
+  assert.equal(urlSections.rows[0].copyText, url);
+  const urlBlocks = parseMarkdown(url);
+  assert.equal(urlBlocks[0].kind, 'paragraph');
+  assert.equal(urlBlocks[0].text, url);
+  assert.ok(urlBlocks[0].spans.map(span => span.text).join('').endsWith('保留末字'));
+
+  const list = '- 第一项内容完整\n- 第二项内容末尾完整';
+  const listSections = userRows(list);
+  assert.equal(listSections.sections[0].detail, list);
+  assert.equal(listSections.rows[0].copyText, list);
+  const listBlocks = parseMarkdown(list);
+  assert.deepEqual(listBlocks.map(block => block.kind), ['list', 'list']);
+  assert.equal(listBlocks[1].text, '第二项内容末尾完整');
+  assert.equal(listBlocks[1].marker, '•');
+
+  const table = '| 名称 | 说明 |\n| --- | --- |\n| 第一列末尾 | 第二列表格内容完整 |';
+  const tableSections = userRows(table);
+  assert.equal(tableSections.sections[0].detail, table);
+  assert.equal(tableSections.rows[0].copyText, table);
+  const tableBlocks = parseMarkdown(table);
+  assert.equal(tableBlocks[0].kind, 'table');
+  assert.deepEqual(tableBlocks[0].table.header.map(cell => cell.text), ['名称', '说明']);
+  assert.equal(tableBlocks[0].table.rows[0][1].text, '第二列表格内容完整');
+});
