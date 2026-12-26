@@ -4,6 +4,7 @@ import { UiIcon } from './IconControls';
 import { BotTurnEffect, BotTurnItem, canRouteBotItem } from './models/BotTurnEffects';
 import { localized, localizedArgs } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 import { CHAT_META, CHAT_ROW, lineHeightFp } from './theme/Typography';
 
 function effectLabel(effect: BotTurnEffect): string {
@@ -111,6 +112,7 @@ export struct BotTurnEffects {
               }
             }.width('100%')
           }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            .borderRadius(RADIUS.control)
             .backgroundColor(Color.Transparent).focusBox(actionFocus()).enabled(this.canOpen(item))
             .accessibilityText((item.title || localized($r('app.string.bot_items'))) + ', ' + statusLabel(item.status))
             .onClick(() => this.selectItem(item))

@@ -572,6 +572,7 @@ export struct BotItemsPage {
       .layoutWeight(1)
       .height(40)
       .padding({ left: 2, right: 2 })
+      .borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent)
       .focusBox(actionFocus())
       .hoverEffect(HoverEffect.Highlight)
@@ -717,8 +718,9 @@ export struct BotItemsPage {
           }
         }.width('100%').alignItems(VerticalAlign.Center)
       }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding({ left: this.selectMode ? 2 : 14, right: 14, top: 8, bottom: 8 })
+        .borderRadius(RADIUS.control)
         .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .onClick(() => this.select(item.uid))
     }.width('100%').padding({ left: this.selectMode ? 8 : 0 })
   }
@@ -742,7 +744,7 @@ export struct BotItemsPage {
             UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 16, tint: $r('app.color.orca_muted') })
           }.width('100%').alignItems(VerticalAlign.Center)
         }.width('100%').height(52).padding({ left: 14, right: 14 })
-          .backgroundColor(Color.Transparent)
+          .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
           .enabled(!!this.bot).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
           .onClick(() => {
@@ -794,7 +796,8 @@ export struct BotItemsPage {
             UiIcon({ glyph: $r('app.media.ui_chevron_down'), tint: $r('app.color.orca_accent'), iconSize: 14 })
               .rotate({ angle: this.filesOpen ? 180 : 0 })
           }
-        }.backgroundColor(Color.Transparent).constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+        }.constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+          .backgroundColor(Color.Transparent).focusBox(actionFocus())
           .onClick(() => this.filesOpen = !this.filesOpen)
         if (this.filesOpen) {
           this.attachments(this.loadedFiles)
@@ -882,7 +885,7 @@ export struct BotItemsPage {
               SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(15).fontColor([$r('app.color.orca_accent')])
               Text(localized($r('app.string.bot_items'))).fontSize(14).fontColor($r('app.color.orca_accent'))
             }
-          }.height(36).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
+          }.height(36).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
             .enabled(!this.pending).focusBox(actionFocus()).onClick(() => this.select(''))
           Text(localized($r('app.string.bot_task_details'))).fontSize(14).fontColor($r('app.color.orca_muted'))
         }.width('100%').padding({ left: 6, top: 4 })

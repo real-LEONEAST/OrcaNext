@@ -428,7 +428,7 @@ export struct CopyTextButton {
   build() {
     Button({ type: ButtonType.Normal }) {
       SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(16).fontColor([$r('app.color.orca_muted')])
-    }.width(36).height(36).padding(0).backgroundColor(Color.Transparent).enabled(!!this.text)
+    }.width(36).height(36).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).enabled(!!this.text)
       .accessibilityText(this.label).onClick(() => copyChatText(this.getUIContext(), this.text))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })

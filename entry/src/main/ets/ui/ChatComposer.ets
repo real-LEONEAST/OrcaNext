@@ -100,18 +100,19 @@ struct AttachmentChip {
       if (this.item.transfer.phase === 'failed') {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(16).fontColor([$r('app.color.orca_accent')])
-        }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
+        }.width(34).height(36).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
           .accessibilityText(localizedArgs($r('app.string.upload_retry'), this.item.name)).enabled(this.canRetry).onClick(() => this.onRetry(this.item))
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
       }
       Button({ type: ButtonType.Normal }) {
         UiIcon({ glyph: $r('app.media.ui_x'), iconSize: 14, tint: $r('app.color.orca_muted') })
-      }.width(34).height(36).padding(0).backgroundColor(Color.Transparent)
+      }.width(34).height(36).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
         .accessibilityText(localizedArgs($r('app.string.attachment_remove'), this.item.name)).enabled(this.canRemove).onClick(() => this.onRemove(this.item.uri))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-    }.height(40).padding({ left: 8, right: 3 }).borderRadius(RADIUS.tile).backgroundColor($r('app.color.orca_raised'))
+    }.height(40).padding({ left: 8, right: 3 }).borderRadius(RADIUS.tile).clip(true)
+      .backgroundColor($r('app.color.orca_raised'))
   }
 }
 
@@ -422,7 +423,7 @@ export struct ChatComposer {
     .alignItems(HorizontalAlign.Start)
     .justifyContent(FlexAlign.Center)
     .padding(this.expanded() ? { left: 12, right: 10, top: 10, bottom: 10 } : COMPOSER_PILL_PADDING)
-    .borderRadius(this.expanded() ? 20 : 24)
+    .borderRadius(this.expanded() ? RADIUS.bubble : RADIUS.floating)
     .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
     .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
     .border(surfaceBorder('capsule', this.theme === 'dark'))
