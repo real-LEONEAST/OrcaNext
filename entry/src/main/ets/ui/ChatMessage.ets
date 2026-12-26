@@ -1,4 +1,8 @@
+import { image } from '@kit.ImageKit';
+import type { OrcaClientService } from '../app/OrcaClientService';
 import { DiffText, MarkdownText, copyChatText } from './ChatMarkdown';
+import { ChatImageReads } from './models/ChatImageReads';
+import { ChatImageThumbnail } from './ChatMediaSheet';
 import { UiIcon } from './IconControls';
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { DisclosureState } from './models/DetailState';
@@ -201,6 +205,15 @@ struct ChatMailRow {
   @Prop canOpenItem: boolean = false;
   @Prop botChat: boolean = false;
   onOpenItem: OpenChatItem = () => {};
+  service?: OrcaClientService = undefined;
+  @Prop hostId: string = '';
+  @Prop botId: string = '';
+  @Prop sessionId: string = '';
+  @Prop connectionEpoch: number = 0;
+  @Prop caps: string[] = [];
+  @Prop canAnswer: boolean = false;
+  onItemsChanged: () => void = () => {};
+  onSourceChat: (chatId: string) => void = () => {};
   @State private expanded: boolean = false;
 
   private disclosureKey(): string {
@@ -245,6 +258,7 @@ struct ChatMailRow {
         if (index > 0) {
           Divider().color($r('app.color.orca_border_subtle')).strokeWidth(0.5)
         }
+        // TODO(W2-A): pass service, hostId, botId, sessionId, connectionEpoch, caps, canAnswer, onItemsChanged, onSourceChat to BotItemChatCard after Track A merges.
         BotItemChatCard({ summary, disclosures: this.disclosures,
           disclosureKey: JSON.stringify([this.disclosureKey(), summary.uid, summary.number, summary.questionId, index]),
           canOpenItem: canRouteBotItem(this.canOpenItem, this.botChat, summary.ownerBotId), onOpenItem: this.onOpenItem,
@@ -330,6 +344,23 @@ export struct ChatMessage {
   @Prop canOpenItem: boolean = false;
   @Prop botChat: boolean = false;
   onOpenItem: OpenChatItem = () => {};
+  @Prop online: boolean = false;
+  @Prop hostId: string = '';
+  @Prop botId: string = '';
+  @Prop sessionId: string = '';
+  @Prop worktreeId: string = '';
+  @Prop connectionEpoch: number = 0;
+  @Prop caps: string[] = [];
+  @Prop canAnswer: boolean = false;
+  service?: OrcaClientService = undefined;
+  imageReads?: ChatImageReads<image.PixelMap> = undefined;
+  onItemsChanged: () => void = () => {};
+  onSourceChat: (chatId: string) => void = () => {};
+
+  private imageMedia(index: number): ChatMediaRef {
+    const media = this.row.value.sections[index].media;
+    return media ?? { kind: 'image', source: '', title: '' };
+  }
 
   private showAssistantActions(): boolean {
     return this.row.value.role === 'assistant' && !this.streaming &&
@@ -399,6 +430,11 @@ export struct ChatMessage {
               messageCopy: this.copyAt(index),
               compactWidth: this.row.value.role === 'user'
             })
+          } else if (this.row.value.role === 'user' && this.row.value.sections[index].media?.kind === 'image') {
+            ChatImageThumbnail({ media: this.imageMedia(index), imageReads: this.imageReads,
+              hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
+              connectionEpoch: this.connectionEpoch, online: this.online,
+              canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
           } else if (this.row.value.sections[index].media && this.canOpenMedia) {
             Button(this.row.value.sections[index].title + ' · ' + this.row.value.sections[index].media!.title,
               { type: ButtonType.Normal }).height(42).constraintSize({ maxWidth: '100%' })
@@ -409,7 +445,9 @@ export struct ChatMessage {
               canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
               disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
           }
-        }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind]))
+        }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind,
+          this.row.value.sections[index].media?.kind ?? '', this.row.value.sections[index].media?.source ?? '',
+          this.row.value.sections[index].media?.title ?? '']))
         if (this.showAssistantActions()) {
           this.assistantActionsBar()
         }
@@ -436,7 +474,10 @@ export struct ChatMessage {
     if (this.row.value.mail) {
       ChatMailRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
-        canOpenItem: this.canOpenItem, botChat: this.botChat, onOpenItem: this.onOpenItem })
+        canOpenItem: this.canOpenItem, botChat: this.botChat, onOpenItem: this.onOpenItem,
+        service: this.service, hostId: this.hostId, botId: this.botId, sessionId: this.sessionId,
+        connectionEpoch: this.connectionEpoch, caps: this.caps, canAnswer: this.canAnswer,
+        onItemsChanged: this.onItemsChanged, onSourceChat: this.onSourceChat })
     } else if (this.row.value.activities) {
       ChatActivity({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
