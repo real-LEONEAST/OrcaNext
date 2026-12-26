@@ -1,86 +1,84 @@
 <div align="center">
   <img src="AppScope/resources/base/media/app_icon.png" width="88" height="88" alt="OrcaNext 图标">
   <h1>OrcaNext</h1>
-  <p>在鸿蒙手机、折叠屏、平板和 MateBook 上接手电脑里的 Orca Agent 任务。</p>
+  <p>在鸿蒙手机、折叠屏、平板和 MateBook 上接手电脑里的 Orca 任务。</p>
   <p>
-    <a href="https://www.sydxky.cn/detail.php?id=1432">HAP Store 获取</a> ·
-    <a href="https://github.com/real-LEONEAST/OrcaNext/releases/latest">GitHub Releases（v0.3.0）</a> ·
+    <a href="https://github.com/real-LEONEAST/OrcaNext">项目仓库</a> ·
+    <a href="https://www.sydxky.cn/detail.php?id=1432">HAP Store</a> ·
+    <a href="https://github.com/real-LEONEAST/OrcaNext/releases/latest">GitHub Releases</a> ·
     <a href="#快速开始">快速开始</a> ·
-    <a href="https://github.com/real-LEONEAST/OrcaNext/issues/new/choose">反馈问题</a>
+    <a href="#界面示意图">界面示意图</a>
   </p>
 </div>
 
-OrcaNext 是用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 原生伴侣客户端，参考上游 [stablyai/orca](https://github.com/stablyai/orca) 的移动版。工作区、文件和 Agent 实际运行在配对电脑上，客户端通过局域网直连或 Orca 官方中转连接，配对后的通信采用端到端加密。
+OrcaNext 是用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 原生伴侣客户端，参考了上游 [Orca](https://github.com/stablyai/orca) 的移动版。工作区和文件保存在配对电脑上，Agent 也在那里运行。客户端通过局域网直连或 Orca 官方中转（Relay）与电脑通信，配对后采用端到端加密。
 
-## 当前版本与支持范围
+## 当前版本 v0.4.0
 
-- **最新发布**：[`v0.3.0`](https://github.com/real-LEONEAST/OrcaNext/releases/tag/v0.3.0)（`versionCode: 1000011`）
-  - 重新整理会话与工作区的主流程，补上「会话 | 工作区」两段式视图、独立「活动」通知流、只读「产物」与「任务」页，以及可持久化的「更多」底栏顺序。
-  - 聊天视觉完成一轮完整精修，包括官方对齐的 Token 与排版、Lucide 2px 图标、杂志风 Markdown、9 色语法高亮、对称气泡、38px 紧凑输入栏和行内 `AnswerCard` 回复。
-  - Bot 详情、轻量 Bot 设置、智能体默认视图、使用情况三栏统计卡、真正的 `agentActivity.clear`、Bot 文件底部悬浮搜索等能力已接入。
-  - 手机状态栏、PC/2in1 标题栏按路由沉浸，同时保留窗口拖动、双击最大化和三键避让；纯色高对比模式可按需开启。
-- **设备形态**：手机、Pura X 宽折叠屏（外屏与展开态）、平板、2in1 MateBook Pro S（`deviceTypes`: `phone` / `tablet` / `2in1`）。
-- **系统要求**：最低兼容 HarmonyOS 5.0.1（API 13），目标 SDK API 26（HarmonyOS 26.0.0）。部分能力需要电脑端 Orca 支持对应接口，旧版主机可能只提供基础功能。
+- 遇到「需要你决定」时，**直接在聊天里回答 Bot**，可以选答或补充文字。多题可以逐题填写，切到事项页还能接着写。点回复末尾的「已完成 2 个事项 ›」可查看本轮改动。像 `[首页封面](item:42)` 这样的链接会显示为可点击的事项标题。
+- **「动态」顶部新增头像栏**，每屏最多显示四个 Bot 或群聊，左右滑动可查看更多。常用的 Bot、群聊和文件夹可以置顶，折叠后仍能看到待处理数量，搜索也能找到里面的对话。
+- **打开「更多」就能调整导航**。可以隐藏入口，用手指或鼠标左键拖动排序，再点右上角「完成」。手机底栏固定「动态」和「更多」，中间最多放三项。新用户的第四栏是「活动」，升级保留原顺序。宽屏侧栏可显示全部启用的入口。
+- 重新打开应用时，会尝试**恢复上次的页面**。切换网络后，自动连接模式可错开启动局域网直连和官方中转，必要时并行尝试。开启诊断日志后，可查看脱敏的连接阶段和耗时。
 
 ## 快速开始
 
+需要一台运行 [Orca 桌面版](https://github.com/stablyai/orca/releases) 的电脑，以及一台 HarmonyOS 5.0.1（API 13）或更高版本的手机、折叠屏、平板或二合一设备。Bot 事项、记忆和网页标签等功能取决于电脑端 Orca 提供的接口。
+
 ### 1. 安装客户端
 
-目前有两种获取方式：
+可在 [HAP Store](https://www.sydxky.cn/detail.php?id=1432) 查看上架版本和安装说明。也可以打开 [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest)，核对版本后下载未签名 HAP 和同一版本的 `SHA256SUMS.txt`。**GitHub 的 HAP 需要自行签名后才能安装。**
 
-- **HAP Store**：前往 [HAP Store 详情页](https://www.sydxky.cn/detail.php?id=1432) 查看和获取安装包。
-- **GitHub Releases（未签名包，需自签）**：从 [v0.3.0 Release](https://github.com/real-LEONEAST/OrcaNext/releases/tag/v0.3.0) 下载 `OrcaNext-*-unsigned.hap` 和 `SHA256SUMS.txt`。未签名包不能直接装到真机，安装前需要先签名。
-
-**校验下载文件（Windows PowerShell）：**
+以 v0.4.0 为例，在下载目录用 PowerShell 计算校验值。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -Path .\OrcaNext-*-unsigned.hap
+Get-FileHash -Algorithm SHA256 -LiteralPath .\OrcaNext-v0.4.0-unsigned.hap
 ```
 
-将输出的哈希与 `SHA256SUMS.txt` 中对应文件名的值核对一致即可。
-
-**签名与安装：**
-
-- 从源码运行：用 DevEco Studio 打开仓库并连接真机，在 `File → Project Structure → Signing Configs` 配置调试签名后直接运行 `entry`。
-- 给下载的 HAP 签名：准备好匹配目标设备的调试签名材料后，用 SDK 的 `hap-sign-tool.jar sign-app` 签名，再执行 `hdc install <signed.hap>` 安装。参考 [华为真机调试说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/app-debugging-faq-0005/) 与 [命令行签名说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/ide-command-line-building-app/)。
+确认结果与 `SHA256SUMS.txt` 中同名文件的值一致，再用匹配目标设备的签名材料和 SDK 的 `hap-sign-tool.jar sign-app` 签名，最后用 `hdc install <signed.hap>` 安装签名后的文件。可参考华为的[命令行签名说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/ide-command-line-building-app/)。
 
 ### 2. 配对电脑
 
-1. 在电脑上启动 [Orca](https://github.com/stablyai/orca/releases)，在设置里开启移动端配对。
-2. 打开 OrcaNext，在空首页点「扫码配对」或「粘贴」，核对电脑信息后点「配对并连接」。已配对其他电脑时，可在首页右上角继续添加。
-3. 局域网直连要求设备与电脑网络互通。如果配对码包含官方中转，可在电脑卡片菜单里切换「自动」「仅局域网」或「仅中转」，遇到连接问题可打开「连接诊断」。
+1. 在电脑的 Orca 设置里打开移动端配对。
+2. 在 OrcaNext 点「扫码配对」或粘贴完整配对码，核对电脑信息后点「配对并连接」。要再添加一台电脑，在「动态」页点「配对电脑」。
+3. 从「动态」打开活跃对话，或在「会话」里切换到「工作区」选择项目。电脑需要保持在线，局域网直连还需要两台设备网络互通。
 
-## 主要功能
-
-- **Agent 会话与工作区**：创建工作区和会话，审批、回答提问、停止或继续生成，查看多台电脑的活跃对话；支持仅回退对话、编辑重发、删除确认、模型目录和 MCP 管理。
-- **聊天、文件与 Git/PR**：消息排队与发送回执、附件与图片、斜杠命令与 `@` 引用、Markdown 表格和折叠工具活动；浏览并编辑工作区文件（保存前检测冲突并保留草稿）、分块上传、系统分享，查看 Git 改动和 PR 检查。
-- **Bot、用量与自动化**：Bot 对话、群聊与任务项；按电脑查看使用情况三栏统计；独立查看活动通知、只读产物与任务，并管理自动化任务及执行记录。
-- **终端与远程浏览器**：离线 xterm 渲染、彩色输出、全屏 TUI、中文输入、整行/直输切换与自定义快捷键，宽窗可同时显示两个终端，输入结果不明时会先暂停发送；可在设备上查看并操作桌面 Orca 内置浏览器。
+在「设置 → 电脑连接偏好」里可分别管理每台电脑。配对信息包含官方中转时，可选「自动」「仅局域网」或「仅中转」。连接不顺利时，打开「设置 → 连接诊断」查看详情。
 
 ## 界面示意图
 
-以下为基于 v0.3.0 设计规范与合成演示数据制作的脱敏界面示意图（非真机隐私会话），展示手机「动态」首页、Agent 会话、深色 `AnswerCard` 待处理请求和 PC/2in1 沉浸标题栏。尺寸、说明与脱敏标注见 [`docs/screenshots/SCREENSHOT_NOTES.md`](docs/screenshots/SCREENSHOT_NOTES.md)。
+以下为 v0.4.0 脱敏界面示意图，按项目布局、主题色和图标绘制，电脑、项目和对话均为虚构。手机示例将「会话」移到了「Bots」前面。
 
-| 手机「动态」首页 | 手机 Agent 会话 |
-| --- | --- |
-| <img src="docs/screenshots/phone-home.png" width="270" alt="手机动态首页：活跃会话、Bots 分组卡、任务入口、电脑状态与 5-Tab 悬浮毛玻璃底栏"> | <img src="docs/screenshots/phone-session.png" width="270" alt="手机 Agent 会话：居中无底线顶栏、对称气泡、杂志风 Markdown、9 色语法高亮代码块与紧凑输入胶囊"> |
+| 动态与活跃对话 | Bot 事项与单题回答 | 深色模式下的多题回答 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/phone-home.png" width="270" alt="动态页顶部的四列头像、活跃对话和悬浮底栏"> | <img src="docs/screenshots/phone-session.png" width="270" alt="给 Bot 发送封面图片，再从事项卡片选择配色"> | <img src="docs/screenshots/phone-request-dark.png" width="270" alt="在第二题勾选多项内容，底部可见正在运行的任务和输入栏"> |
 
-| 深色待处理决策卡 | PC/2in1 沉浸标题栏 |
-| --- | --- |
-| <img src="docs/screenshots/phone-request-dark.png" width="270" alt="深色模式下的 AnswerCard 决策卡、语义状态标签与自定义输入展开态"> | <img src="docs/screenshots/desktop-immersive.png" width="540" alt="PC/2in1 宽屏三栏布局、37vp 同色无缝沉浸标题栏与会话工作区分段切换"> |
+**宽屏下可以并排看动态和 Bot 对话**。左侧导航独立悬浮，右侧可以直接对照 Markdown 表格中的两张预览图。
+
+<img src="docs/screenshots/desktop-immersive.png" width="920" alt="深色宽屏分栏，动态列表与 Bot 聊天并排显示，标题栏右侧为窗口控制键">
+
+打开 **设置 → 关于 OrcaNext**，宽屏在右栏显示详情，手机打开二级页面。这里可以查看版本、作者 LEONEAST 和下载地址，点「检查更新」会匿名查询 GitHub 上的最新正式版。
+
+<img src="docs/screenshots/desktop-about.png" width="920" alt="浅色设置双栏，关于 OrcaNext 显示版本 0.4.0、作者、GitHub 仓库、HAP Store 和检查更新按钮">
+
+## 还能做什么
+
+- 在**会话与工作区**里新建工作区和会话、审批请求、编辑重发、停止或继续生成。工作区列表改为扁平布局，会话旁显示对应的 Bot 头像或 Agent 图标，支持 Orca 1.4.323 的全部 47 个启动标识，包括 Pi。
+- 在 **Bot 详情** 的「事项」「聊天」「文件」三页，点顶部齿轮就能查看记忆历史、编辑事实、定期整理记忆或撤销上次整理。工具清单只读。同一自动化任务的连续运行记录可以折叠查看。
+- **聊天图片**以圆角缩略图显示，Markdown 表格里单独占一格的图片可以点开放大。Bot 事项中的 HAP 等文件支持分块读取、另存为和系统分享。悬浮输入栏会为最后一条消息留出空间。
+- 可浏览和编辑**工作区文件**，保存前检查冲突，也能查看 Git 改动和 PR 检查结果。终端支持中文输入、整行发送和直接输入，宽窗可以并排显示两个终端。
+- 在 Bot 聊天的右侧抽屉可以新建、切换或关闭**网页标签**。终端、聊天和浏览器各有独立的偏好设置。「用量」会记住上次选择的「已用」或「剩余」。
 
 ## 已知限制
 
-- 当前主要通过 HAP Store 和 GitHub Releases 分发，GitHub 附件为未签名 HAP，需自行签名安装。
-- 从 `v0.2.1` 起已移除华为 Push Kit、实况窗和应用角标。当前系统通知为应用内本地通知，仅在应用进程存活时更新。
-- 远程浏览器在局域网下已联调，经官方中转显示画面仍待真机复验，详见 [浏览器复验记录](docs/remote-browser-check.md)。
-- 部分高阶能力取决于电脑端 Orca 版本和主机声明，具体范围见 [官方移动版功能差异](docs/official-feature-parity-gap.md)。当前没有重型 Bot 记忆编辑器、网页多标签抽屉、HTML 沙盒 WebView 或 PR 写操作。
+- 状态通知为本地静默通知，只在应用进程存活时更新。进程退出后无法接收远程推送。
+- 远程浏览器已在局域网下联调，通过官方中转显示画面仍待真机复验，详见[浏览器复验记录](docs/remote-browser-check.md)。
+- 「任务」和「产物」以查看为主，暂不支持在客户端修改 PR。Bot 工具的增删、配置和登录需要在电脑端完成。
 
 ## 从源码构建与测试
 
-使用 DevEco Studio 打开仓库并同步依赖（已验证环境为 DevEco Studio `26.0.0.865` / HarmonyOS SDK `26.0.0.105`），选择 `entry` 运行即可。
+首次检出时，将根目录的 [build-profile.example.json5](build-profile.example.json5) 复制为 `build-profile.json5`。已有本地配置时保留原文件。用 DevEco Studio 打开项目并同步依赖，在 `File → Project Structure → Signing Configs` 配置调试签名后运行 `entry`。可参考[华为真机调试说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/app-debugging-faq-0005/)。
 
-Windows 下也可在项目根目录构建未签名 Debug HAP（按本机实际路径调整 `$devEco`）：
+项目目标为 HarmonyOS 26.0.0（API 26）。下面的 Windows 示例使用 DevEco Studio 26，在未配置签名的工程中串行构建 Debug HAP。请按本机安装位置调整 `$devEco`。
 
 ```powershell
 $devEco = 'D:\Program Files\Huawei\DevEco Studio'
@@ -92,9 +90,9 @@ $env:Path = "$devEco\tools\node;$env:JAVA_HOME\bin;$env:Path"
 & "$devEco\tools\hvigor\bin\hvigorw.bat" assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon --no-parallel
 ```
 
-产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。请仅在本地保存调试证书、私钥和 `build-profile.json5`。
+未签名产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。请只在本地保存签名材料和 `build-profile.json5`。
 
-运行自动化测试（需要 Node.js 22.15 或更高版本）：
+运行自动化测试需要 Node.js 22.15 或更高版本。
 
 ```powershell
 npm --prefix tests ci
@@ -103,6 +101,6 @@ npm --prefix tests test
 
 ## 文档、反馈与许可
 
-- 文档：[协议与配对流程](docs/protocol-checklist.md) · [界面设计与分轮验收](docs/ui-top-down-redesign.md) · [官方移动版功能差异](docs/official-feature-parity-gap.md) · [远程浏览器复验记录](docs/remote-browser-check.md)
-- 反馈：遇到崩溃、连接异常或显示问题，或有功能建议，欢迎 [提交 Issue](https://github.com/real-LEONEAST/OrcaNext/issues/new/choose)。Issue 模板会自动列出需要补充的版本、设备和连接信息，提交前请记得去掉配对码和密钥等敏感内容。
-- 许可：本项目采用 [MIT License](LICENSE)，随附的上游素材、图标及第三方组件保留各自许可证。
+- [协议与配对流程](docs/protocol-checklist.md) · [界面设计与分轮验收](docs/ui-top-down-redesign.md) · [官方移动版功能差异记录](docs/official-feature-parity-gap.md)
+- 欢迎[提交 Issue](https://github.com/real-LEONEAST/OrcaNext/issues/new/choose)。请说明版本、设备类型和复现步骤，提交前去掉配对码、密钥和私人会话信息。
+- 本项目采用 [MIT License](LICENSE)，随附的上游素材、图标及第三方组件保留各自许可证。
