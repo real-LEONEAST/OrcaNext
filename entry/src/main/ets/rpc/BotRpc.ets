@@ -34,6 +34,8 @@ export interface BotChatTreeRow {
   chatId: string;
   title: string;
   origin: string;
+  originLabel?: string;
+  foldableRunOf?: string;
   liveSessionId?: string;
   closed: boolean;
   run?: Object;

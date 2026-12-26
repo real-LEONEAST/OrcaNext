@@ -22,7 +22,7 @@ test('chat, session, filter and More rows round the interactive surface', () => 
   checkButton(index, 'this.sessionPreviewText(row)');
   checkButton(index, 'if (selected) {');
   checkButton(index, 'this.clearDoneSessions()', 'RADIUS.tile');
-  checkButton(index, 'this.openMoreTab(tabId)');
+  checkButton(read('ui/MoreTabReorderView'), 'this.onOpen(id)');
   checkButton(index, 'app.string.more_done', 'RADIUS.tile');
   checkButton(index.slice(index.indexOf('  moreSheet() {')), "this.openDetail('settings')");
   assert.equal(index.match(/this\.sessionActivityRow\(row\)/g).length, 2);
@@ -34,7 +34,7 @@ test('drawer and rail keep selection and highlight on the same rounded button', 
   const rail = checkButton(index, 'this.handleBottomTabTap(tabKey)');
   assert.match(rail, /\.backgroundColor\(this\.isBottomTabActive\(tabKey\) \?.*orca_rail_selection.*: Color\.Transparent/);
   assert.doesNotMatch(rail, /\.layoutWeight\(/);
-  const bottom = index.slice(index.indexOf('  bottomNavButton('), index.indexOf('  moreNavRow('));
+  const bottom = index.slice(index.indexOf('  bottomNavButton('), index.indexOf('  moreSheet('));
   assert.doesNotMatch(checkButton(bottom, 'this.navIcon(tabKey', 'RADIUS.floating'), /\.clip\(true\)/);
 });
 

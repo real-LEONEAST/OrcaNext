@@ -4,7 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { replaceTopDetail } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { launchTab } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
-import { moveTabOrderItem, resolveCompactBottomTabs, resolveMoreSheetTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
+import { moveTabOrderItem, parseTabOrder, resolveCompactBottomTabs, resolveMoreSheetTabs, resolveRailTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import { RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
 import { widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 
@@ -43,6 +43,7 @@ function router(width) {
   });
   return Object.assign(page, {
     paths, stack, metrics: { width, height: 800 }, topRoute: '', section: 'feed', navigationRequest: 0,
+    tabOrder: () => parseTabOrder(), finishMore() { this.moreOpen = false; },
     syncVisibleChat() {}, syncItemCounts() {}, reportChrome() {}, tryLaunch() {}
   });
 }
@@ -67,8 +68,15 @@ test('rail and More track the current order, including a tab moved across the th
   const active = (section, route = '', open = false, rail = true) =>
     selectedNavigationTab(section, route, overflow, open, rail);
   assert.equal(active('tasks'), 'tasks');
-  assert.equal(active('activity'), 'more');
-  assert.equal(active('feed', 'agent-activity'), 'more');
+  assert.equal(active('activity'), 'activity');
+  assert.equal(active('feed', 'agent-activity'), 'activity');
+  assert.equal(active('activity', '', false, false), 'more');
+  assert.equal(active('feed', 'agent-activity', false, false), 'more');
+  assert.deepEqual(resolveRailTabs(order), ['feed', ...order, 'more']);
+  assert.deepEqual(resolveRailTabs(), ['feed', 'bot', 'agents', 'activity', 'usage', 'automation', 'tasks', 'artifacts', 'more']);
+  const old = Object.freeze(parseTabOrder('artifacts,tasks,usage'));
+  assert.deepEqual(resolveCompactBottomTabs(old), ['feed', 'artifacts', 'tasks', 'usage', 'more']);
+  assert.deepEqual(resolveRailTabs(old), ['feed', 'artifacts', 'tasks', 'usage', 'bot', 'agents', 'activity', 'automation', 'more']);
   assert.equal(active('feed', 'tasks'), 'tasks');
   assert.equal(active('feed', 'bot-chat'), 'bot');
   assert.equal(active('feed', 'workspace'), 'agents');
@@ -100,7 +108,7 @@ test('Settings replaces the shared list, preserves every underlying root and ign
   }
 });
 
-test('wide More opens roots even from Settings, compact keeps pushed detail routes and editor Back', () => {
+test('wide More opens roots even from Settings, compact keeps pushed detail routes and single-step Back', () => {
   for (const width of [720, 1040]) {
     const page = router(width);
     for (const id of [...full, 'bot', 'agents']) {
@@ -114,10 +122,6 @@ test('wide More opens roots even from Settings, compact keeps pushed detail rout
   }
   const phone = router(420);
   phone.handleBottomTabTap('more');
-  phone.moreEditing = true;
-  assert.equal(phone.onBackPress(), true);
-  assert.equal(phone.moreEditing, false);
-  assert.equal(phone.moreOpen, true);
   assert.equal(phone.onBackPress(), true);
   assert.equal(phone.moreOpen, false);
   for (const id of ['activity', 'tasks', 'artifacts']) {

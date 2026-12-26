@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { HomeBotHost, HomeBotRow } from '../app/HomeBots';
+import { BotConversation } from '../rpc/RuntimeRpc';
 import { homeBotPins, HomePinState, PINNED_SECTION } from '../storage/HomeBotPins';
 import { actionFocus, DisclosureArrow, Notice } from './Chrome';
 import { UiIcon } from './IconControls';
@@ -50,6 +51,8 @@ export struct HomeBotList {
   @Prop @Watch('rebuild') hosts: HomeBotHost[] = [];
   @Prop @Watch('rebuild') pins: HomePinState = { keys: [], folded: [] };
   @Prop @Watch('rebuild') query: string = '';
+  @Prop @Watch('rebuild') chatMatches: Record<string, BotConversation[]> = {};
+  @Prop searching: boolean = false;
   @Prop @Watch('rebuild') preview: boolean = false;
   @Prop @Watch('rebuild') needsOnly: boolean = false;
   @Prop @Watch('rebuild') showPaused: boolean = true;
@@ -62,8 +65,8 @@ export struct HomeBotList {
   }
 
   private rebuild(): void {
-    this.view = homeBotList(this.rows, this.hosts, this.pins, { query: this.query, preview: this.preview,
-      needsOnly: this.needsOnly, showPaused: this.showPaused });
+    this.view = homeBotList(this.rows, this.hosts, this.pins, { query: this.query, chatMatches: this.chatMatches,
+      preview: this.preview, needsOnly: this.needsOnly, showPaused: this.showPaused });
   }
 
   private toggle(key: string, folded: boolean): void {
@@ -145,7 +148,7 @@ export struct HomeBotList {
     const bot = row?.bot;
     return JSON.stringify([item.key, first, item.nested, item.folded, item.hostName, item.name, item.needsYouCount,
       row?.workingCount, row?.liveState, row?.preview, row?.lastActiveAt, bot?.paused, bot?.agent, bot?.folderWorkspaceId,
-      bot?.avatar, bot?.avatarColor, bot?.avatarOutfit]);
+      bot?.avatar, bot?.avatarColor, bot?.avatarOutfit, item.matchingChats]);
   }
 
   @Builder
@@ -179,7 +182,9 @@ export struct HomeBotList {
           this.items(false)
         }
       } else if (this.query.trim() && !this.view.pinned.length) {
-        Notice({ title: localized($r('app.string.home_search_empty')) })
+        if (!this.searching) {
+          Notice({ title: localized($r('app.string.home_search_empty')) })
+        }
       } else if (!this.view.pinnedCount) {
         Notice({ title: localized($r('app.string.bot_no_filtered')) })
       }

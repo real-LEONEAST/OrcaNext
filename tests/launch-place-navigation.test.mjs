@@ -106,7 +106,7 @@ function router(env, launch) {
   return Object.assign(page, {
     launch, stack, paths, navigationRequest: 0, section: 'feed', topRoute: '', isForeground: true, locked: false,
     privacyChecked: true, privacyAgreed: true, securityReady: true, security: { privacyAccepted: () => true },
-    client: env.client, clientReady: true, metrics: { width: 420, height: 780 }, compact: () => true,
+    client: env.client, clientReady: true, metrics: { width: 420, height: 780 }, compact: () => true, tabOrder: () => [],
     hostId: 'other', agentClick: '', pairingUri: '', reportChrome() {}, syncVisibleChat() {}, syncItemCounts() {}
   });
 }
@@ -382,23 +382,26 @@ test('publication callback ignores synthetic tabs, terminal mode and cached sess
   assert.deepEqual(selected, ['', 'wanted', '', '']);
 });
 
-test('Bot disclosure distinguishes a user choice from the automatic wide first row', () => {
+test('Bot disclosure starts collapsed even on wide screens and retains explicit selections only', () => {
   const selected = [];
   const list = methods(part(bots, '  private loadBots(', '  private loadChats(') +
     part(bots, '  private selectBot(', '  private isSelected('), { ConnectionState, ReadState: class {} });
   const listing = { botsEnabled: true, bots: [{ id: 'first' }, { id: 'chosen' }] };
   Object.assign(list, {
-    hostId, wide: true, botId: '', botCollapsed: false, state: ConnectionState.Connected, service: { rpcFor: () => ({}) },
+    hostId, wide: true, botId: '', state: ConnectionState.Connected, service: { rpcFor: () => ({}) },
     catalog: {}, botRead: { ensure: (_a, _b, _c, _d, _e, _f, apply) => apply(listing) },
     chatRead: { cancel() {} }, resetAction() {}, resetSearch() {}, acrossHosts: () => true, loadChats() {},
     onSelection: id => selected.push(id)
   });
   list.loadBots(false);
-  assert.equal(list.botId, 'first');
+  assert.equal(list.botId, '');
   assert.deepEqual(selected.filter(Boolean), []);
   list.selectBot('chosen');
   list.loadBots(true);
+  assert.equal(list.botId, 'chosen');
   list.selectBot('chosen');
+  list.loadBots(true);
+  assert.equal(list.botId, '');
   assert.deepEqual(selected.slice(-2), ['chosen', '']);
 });
 

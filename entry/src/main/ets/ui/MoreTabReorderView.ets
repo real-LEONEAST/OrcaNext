@@ -1,4 +1,3 @@
-import { i18n } from '@kit.LocalizationKit';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
@@ -12,6 +11,7 @@ import {
   normalizeTabOrder
 } from './models/TabOrder';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { UnreadDotBadge } from './primitives/StatusIndicator';
 import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import { META, ROW_SUBTITLE, ROW_TITLE, SECTION_HEADER, lineHeightFp } from './theme/Typography';
@@ -19,10 +19,6 @@ import { META, ROW_SUBTITLE, ROW_TITLE, SECTION_HEADER, lineHeightFp } from './t
 const ROW_HEIGHT = 52;
 const SECTION_HEIGHT = 36;
 const LAST_INDEX = DEFAULT_REORDERABLE_TABS.length - 1;
-
-function rowTop(index: number): number {
-  return index * ROW_HEIGHT + (index >= COMPACT_CUSTOM_SLOT_COUNT ? SECTION_HEIGHT : 0);
-}
 
 function tabTitle(id: BottomTabId): Resource {
   switch (id) {
@@ -56,40 +52,77 @@ function tabGlyph(id: BottomTabId): Resource {
 @Component
 export struct MoreTabReorderView {
   @Prop @Watch('cancelDrag') order: ReorderableTabId[] = normalizeTabOrder();
-  @Prop @Watch('cancelDrag') editing: boolean = false;
+  @Prop @Watch('cancelDrag') rail: boolean = false;
+  @Prop botBadge: number = 0;
+  onOpen: (id: BottomTabId) => void = () => {};
+  onDragging: (dragging: boolean) => void = () => {};
   onChange: (order: ReorderableTabId[]) => void = () => {};
   onReset: () => void = () => {};
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @State private dragFrom: number = -1;
   @State private dragTo: number = -1;
   @State private dragOffset: number = 0;
-  private english: boolean = i18n.System.getAppPreferredLanguage().startsWith('en');
+  private pressedHandle: number = -1;
 
   aboutToDisappear(): void {
     this.cancelDrag();
   }
 
   private cancelDrag(): void {
+    this.pressedHandle = -1;
+    if (this.dragFrom >= 0) {
+      this.onDragging(false);
+    }
     this.dragFrom = -1;
     this.dragTo = -1;
     this.dragOffset = 0;
   }
 
   private move(from: number, to: number): void {
-    if (this.editing && from !== to && from >= 0 && from <= LAST_INDEX && to >= 0 && to <= LAST_INDEX) {
+    if (from !== to && from >= 0 && from <= LAST_INDEX && to >= 0 && to <= LAST_INDEX) {
       this.onChange(moveTabOrderItem(normalizeTabOrder(this.order), from, to));
     }
   }
 
+  private rowTop(index: number): number {
+    return index * ROW_HEIGHT + (!this.rail && index >= COMPACT_CUSTOM_SLOT_COUNT ? SECTION_HEIGHT : 0);
+  }
+
+  private mouseButton(index: number, event: MouseEvent): void {
+    if (event.action === MouseAction.Press) {
+      this.pressedHandle = event.button === MouseButton.Left ? index : -1;
+    } else if (event.action === MouseAction.Release) {
+      this.pressedHandle = -1;
+    }
+  }
+
+  private judgeDrag(index: number, event: BaseGestureEvent): GestureJudgeResult {
+    // ArkUI FingerInfo.id: button drag = 1001 (including touchpad click-drag),
+    // wheel / two-finger scrolling = 0. Let Scroll handle the latter.
+    if (event.source === SourceType.Mouse && this.pressedHandle !== index &&
+      !event.fingerList.some(finger => finger?.id === 1001)) {
+      return GestureJudgeResult.REJECT;
+    }
+    return GestureJudgeResult.CONTINUE;
+  }
+
+  private startDrag(index: number, offset: number): void {
+    if (this.dragFrom < 0 && Number.isFinite(offset)) {
+      this.dragFrom = index;
+      this.onDragging(true);
+      this.trackDrag(index, offset);
+    }
+  }
+
   private trackDrag(index: number, offset: number): void {
-    if (!this.editing || this.dragFrom !== index || !Number.isFinite(offset)) {
+    if (this.dragFrom !== index || !Number.isFinite(offset)) {
       return;
     }
-    const top = Math.max(0, Math.min(rowTop(LAST_INDEX), rowTop(index) + offset));
-    this.dragOffset = top - rowTop(index);
+    const top = Math.max(0, Math.min(this.rowTop(LAST_INDEX), this.rowTop(index) + offset));
+    this.dragOffset = top - this.rowTop(index);
     // The "In More" header occupies space but is never a drop target.
     let target = 0;
-    while (target < LAST_INDEX && top >= (rowTop(target) + rowTop(target + 1)) / 2) {
+    while (target < LAST_INDEX && top >= (this.rowTop(target) + this.rowTop(target + 1)) / 2) {
       target++;
     }
     this.dragTo = target;
@@ -113,10 +146,10 @@ export struct MoreTabReorderView {
       return this.dragOffset;
     }
     if (this.dragFrom < index && index <= this.dragTo) {
-      return rowTop(index - 1) - rowTop(index);
+      return this.rowTop(index - 1) - this.rowTop(index);
     }
     if (this.dragTo <= index && index < this.dragFrom) {
-      return rowTop(index + 1) - rowTop(index);
+      return this.rowTop(index + 1) - this.rowTop(index);
     }
     return 0;
   }
@@ -130,15 +163,23 @@ export struct MoreTabReorderView {
   }
 
   @Builder
-  lockedRow(id: BottomTabId, note: string) {
-    Row({ space: 12 }) {
-      this.label(id)
-      Text(note).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
-        .fontColor($r('app.color.orca_muted'))
-      SymbolGlyph($r('sys.symbol.lock')).fontSize(15)
-        .fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
-    }.width('100%').height(ROW_HEIGHT).padding({ left: 16, right: 16 })
-      .accessibilityGroup(true).accessibilityText(localized(tabTitle(id)) + ' ' + note)
+  destination(id: BottomTabId) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        this.label(id)
+        if (id === 'feed') {
+          Text($r('app.string.more_pinned_first')).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+            .fontColor($r('app.color.orca_muted'))
+          SymbolGlyph($r('sys.symbol.lock')).fontSize(15)
+            .fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
+        } else if (id === 'bot' && this.botBadge > 0) {
+          UnreadDotBadge({ count: this.botBadge, showCount: true, tone: 'danger' })
+        }
+      }.width('100%')
+    }.layoutWeight(1).height(ROW_HEIGHT).padding({ left: 16, right: id === 'feed' ? 16 : 0 })
+      .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .onClick(() => this.onOpen(id))
   }
 
   @Builder
@@ -169,38 +210,29 @@ export struct MoreTabReorderView {
       }, (line: number) => line.toString())
     }
     .width(44).height(ROW_HEIGHT).justifyContent(FlexAlign.Center)
-    .accessibilityLevel('no')
+    .accessibilityLevel('no').hoverEffect(HoverEffect.Highlight)
+    .hitTestBehavior(HitTestMode.Block)
+    .onMouse((event: MouseEvent) => this.mouseButton(index, event))
     .priorityGesture(
-      GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 250, repeat: false }),
-        PanGesture({ direction: PanDirection.Vertical, distance: 2 })
-          .onActionStart((event: GestureEvent) => {
-            if (this.editing && this.dragFrom < 0) {
-              this.dragFrom = index;
-              this.trackDrag(index, event.offsetY);
-            }
-          })
-          .onActionUpdate((event: GestureEvent) => this.trackDrag(index, event.offsetY))
-          .onActionEnd((event: GestureEvent) => this.finishDrag(index, event.offsetY))
-          .onActionCancel(() => this.cancelDrag())
-      ).onCancel(() => this.cancelDrag())
+      PanGesture({ direction: PanDirection.Vertical, distance: 1 })
+        .onActionStart((event: GestureEvent) => this.startDrag(index, event.offsetY))
+        .onActionUpdate((event: GestureEvent) => this.trackDrag(index, event.offsetY))
+        .onActionEnd((event: GestureEvent) => this.finishDrag(index, event.offsetY))
+        .onActionCancel(() => this.cancelDrag())
     )
+    .onGestureJudgeBegin((_info: GestureInfo, event: BaseGestureEvent) => this.judgeDrag(index, event))
   }
 
   @Builder
   item(id: ReorderableTabId, index: number) {
     Stack({ alignContent: Alignment.Top }) {
       Row() {
-        Row({ space: 12 }) {
-          this.label(id)
-        }.layoutWeight(1)
-        if (this.editing) {
-          this.moveButton(id, index, -1)
-          this.moveButton(id, index, 1)
-          this.handle(index)
-        }
-      }.width('100%').height(ROW_HEIGHT).padding({ left: 16, right: 4 })
-      if (index !== COMPACT_CUSTOM_SLOT_COUNT) {
+        this.destination(id)
+        this.moveButton(id, index, -1)
+        this.moveButton(id, index, 1)
+        this.handle(index)
+      }.width('100%').height(ROW_HEIGHT).padding({ right: 4 })
+      if (this.rail || index !== COMPACT_CUSTOM_SLOT_COUNT) {
         GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
       }
     }.width('100%').height(ROW_HEIGHT)
@@ -213,15 +245,15 @@ export struct MoreTabReorderView {
 
   build() {
     Column({ space: 12 }) {
-      if (this.editing) {
-        Text($r('app.string.more_reorder_hint'))
-          .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
-          .fontColor($r('app.color.orca_secondary')).textAlign(TextAlign.Center)
-      }
+      Text(this.rail ? $r('app.string.more_rail_hint') : $r('app.string.more_reorder_hint'))
+        .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+        .fontColor($r('app.color.orca_secondary')).textAlign(TextAlign.Center)
       GroupedCard({ onSheet: true }) {
-        this.lockedRow('feed', localized($r('app.string.more_pinned_first')))
+        Row() {
+          this.destination('feed')
+        }.width('100%')
         ForEach(normalizeTabOrder(this.order), (id: ReorderableTabId, index: number) => {
-          if (index === COMPACT_CUSTOM_SLOT_COUNT) {
+          if (!this.rail && index === COMPACT_CUSTOM_SLOT_COUNT) {
             Text($r('app.string.more_in_more')).width('100%').height(SECTION_HEIGHT).padding({ left: 16 })
               .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
               .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
@@ -229,19 +261,15 @@ export struct MoreTabReorderView {
           }
           this.item(id, index)
         }, (id: ReorderableTabId, index: number) => id + '/' + index)
-        GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
-        this.lockedRow('more', this.english ? 'Always last' : '始终在最后')
       }
-      if (this.editing) {
-        Button($r('app.string.more_reset_order'), { type: ButtonType.Normal })
-          .height(44).fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_accent'))
-          .backgroundColor(Color.Transparent).borderRadius(RADIUS.tile)
-          .enabled(this.dragFrom < 0 && !isDefaultTabOrder(this.order))
-          .opacity(isDefaultTabOrder(this.order) ? DISABLED_OPACITY : 1)
-          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-          .onClick(() => this.onReset())
-      }
+      Button($r('app.string.more_reset_order'), { type: ButtonType.Normal })
+        .height(44).fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_accent'))
+        .backgroundColor(Color.Transparent).borderRadius(RADIUS.tile)
+        .enabled(this.dragFrom < 0 && !isDefaultTabOrder(this.order))
+        .opacity(isDefaultTabOrder(this.order) ? DISABLED_OPACITY : 1)
+        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+        .onClick(() => this.onReset())
     }.width('100%')
   }
 }

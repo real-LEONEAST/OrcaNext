@@ -87,6 +87,11 @@ export function resolveCompactBottomTabs(order?: ReadonlyArray<string> | null): 
   ];
 }
 
+// Both layouts read the full preference. Resizing never truncates or writes it.
+export function resolveRailTabs(order?: ReadonlyArray<string> | null): BottomTabId[] {
+  return ['feed', ...normalizeTabOrder(order), 'more'];
+}
+
 export function resolveMoreSheetTabs(order?: ReadonlyArray<string> | null): ReorderableTabId[] {
   return normalizeTabOrder(order).slice(COMPACT_CUSTOM_SLOT_COUNT);
 }

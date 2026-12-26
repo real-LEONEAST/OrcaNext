@@ -1,5 +1,6 @@
 import type { HomeBotHost, HomeBotRow } from '../../app/HomeBots';
 import type { BotGroup } from '../../rpc/BotGroupsRpc';
+import type { BotConversation } from '../../rpc/RuntimeRpc';
 import { homeFolded, homePinKey, HomePinKind, HomePinState, PINNED_SECTION } from '../../storage/HomeBotPins';
 
 export interface HomeListItem {
@@ -10,12 +11,14 @@ export interface HomeListItem {
   id: string;
   name: string;
   row?: HomeBotRow;
+  matchingChats?: BotConversation[];
   nested: boolean;
   folded: boolean;
   needsYouCount: number;
 }
 
 export interface HomeListOptions {
+  chatMatches?: Record<string, BotConversation[]>;
   query?: string;
   preview?: boolean;
   needsOnly?: boolean;
@@ -81,8 +84,8 @@ function total(keys: Set<string>, counts: Map<string, number>): number {
 
 function visible(entries: Entry[], term: string): HomeListItem[] {
   const result: HomeListItem[] = [];
-  const matches = (entry: Entry): boolean => entry.item.name.toLowerCase().includes(term) ||
-    entry.item.hostName.toLowerCase().includes(term);
+  const matches = (entry: Entry): boolean => !!entry.item.matchingChats?.length ||
+    entry.item.name.toLowerCase().includes(term) || entry.item.hostName.toLowerCase().includes(term);
   for (const entry of entries) {
     const match = !term || matches(entry);
     const children = match ? entry.children : entry.children.filter(matches);
@@ -107,6 +110,9 @@ export function homeBotList(rows: HomeBotRow[], hosts: HomeBotHost[], pins: Home
   const pinnedKeys = new Set(pins.keys);
   for (const row of rows) {
     const entry = new Entry(row.hostId, row.hostName, 'bot', row.bot.id, row.bot.name, row);
+    if (options.query?.trim() && options.chatMatches?.[row.key]?.length) {
+      entry.item.matchingChats = options.chatMatches[row.key];
+    }
     entries.set(entry.item.key, entry);
     if (options.showPaused !== false || !row.bot.paused) {
       counts.set(entry.item.key, row.needsYouCount);

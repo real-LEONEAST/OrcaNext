@@ -22,6 +22,11 @@ export class BotSearchCatalog {
     this.chats.set(botId, chats);
   }
 
+  matchingChats(key: string, term: string): BotConversation[] {
+    return (this.chats.get(key) ?? []).filter(chat => conversationTitle(chat).toLowerCase().includes(term) ||
+      chat.originLabel?.toLowerCase().includes(term));
+  }
+
   matches(bots: DesktopBot[], query: string): BotSearchRow[] {
     const term = query.trim().toLowerCase();
     if (!term) {
@@ -31,8 +36,7 @@ export class BotSearchCatalog {
     for (const bot of bots) {
       const chats = this.chats.get(bot.id) ?? [];
       const nameMatches = bot.name.toLowerCase().includes(term);
-      const matchingChats = nameMatches ? chats :
-        chats.filter(chat => conversationTitle(chat).toLowerCase().includes(term));
+      const matchingChats = nameMatches ? chats : this.matchingChats(bot.id, term);
       if (nameMatches || matchingChats.length) {
         matches.push({ bot });
         matchingChats.forEach(chat => matches.push({ bot, chat }));
@@ -43,12 +47,17 @@ export class BotSearchCatalog {
 
   async readMissing(bots: DesktopBot[], fetch: (bot: DesktopBot) => Promise<BotConversation[]>,
     onChats: () => void, onDone: (incomplete: boolean) => void): Promise<void> {
+    await this.readRows(bots, bot => bot.id, fetch, onChats, onDone);
+  }
+
+  async readRows<T>(bots: T[], key: (bot: T) => string, fetch: (bot: T) => Promise<BotConversation[]>,
+    onChats: () => void, onDone: (incomplete: boolean) => void): Promise<void> {
     const generation = ++this.generation;
     for (const bot of bots) {
       if (generation !== this.generation) {
         return;
       }
-      if (this.chats.has(bot.id)) {
+      if (this.chats.has(key(bot))) {
         continue;
       }
       let chats: BotConversation[];
@@ -57,13 +66,13 @@ export class BotSearchCatalog {
       } catch {
         continue;
       }
-      if (generation === this.generation && !this.chats.has(bot.id)) {
-        this.setChats(bot.id, chats);
+      if (generation === this.generation && !this.chats.has(key(bot))) {
+        this.setChats(key(bot), chats);
         onChats();
       }
     }
     if (generation === this.generation) {
-      onDone(bots.some(bot => !this.chats.has(bot.id)));
+      onDone(bots.some(bot => !this.chats.has(key(bot))));
     }
   }
 }

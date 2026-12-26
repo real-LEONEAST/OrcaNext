@@ -308,7 +308,7 @@ test('the root disclosure switches by host before expanding, even with the same 
     } },
     botRead: { ensure: async (_id, _kind, _epoch, _all, _force, read, apply) => apply(await read()) },
     botStatus: { phase: 'ready' }, searchInput: { stopEditing() {} },
-    resetSearch() {}, acrossHosts: () => true, botCollapsed: true, botId: 'same', hostId: 'one', query: 'same',
+    resetSearch() {}, acrossHosts: () => true, botId: 'same', hostId: 'one', query: 'same',
     onSwitchHost: profile => calls.push(['switch', profile.hostId]),
     loadChats() { calls.push(['chats', this.hostId, this.botId]); }
   });

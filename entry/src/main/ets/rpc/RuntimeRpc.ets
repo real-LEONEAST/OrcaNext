@@ -237,10 +237,20 @@ export interface RuntimeClientEvent extends SubscriptionEvent {
   kinds?: string[];
 }
 
-export interface BotConversation {
+export interface BotChatFlags {
+  working?: boolean;
+  needsYou?: boolean;
+  unread?: boolean;
+}
+
+export interface BotConversation extends BotChatFlags {
   id: string;
   title: string | null;
   home: boolean;
+  origin?: string;
+  originLabel?: string;
+  foldableRunOf?: string;
+  lastActiveAt?: number;
   closed?: boolean;
   liveSessionId?: string;
   agent?: string;

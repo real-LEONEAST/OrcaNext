@@ -271,19 +271,21 @@ test('three preference sheets bind all keys and use the shared visual primitives
   assert.match(page, /export \{ MoreTabReorderView \} from '\.\/MoreTabReorderView'/);
 });
 
-test('API 13 drag uses a sequential long press and pan with cancellation and accessible alternatives', () => {
+test('API 13 drag uses a direct handle pan with cancellation and accessible alternatives', () => {
   const view = readUi('MoreTabReorderView');
-  assert.match(view, /Text\(\$r\('app\.string\.more_reorder_hint'\)\)/);
+  assert.match(view, /more_rail_hint.*more_reorder_hint/);
   assert.doesNotMatch(view, /底部标签栏|in the tab bar/);
-  assert.match(view, /GestureGroup\(GestureMode\.Sequence,\s*LongPressGesture\([\s\S]*?PanGesture\(\{ direction: PanDirection\.Vertical/);
+  assert.doesNotMatch(view, /GestureMode\.Sequence|LongPressGesture|this\.editing/);
+  assert.match(view, /priorityGesture\(\s*PanGesture\(\{ direction: PanDirection\.Vertical, distance: 1/);
+  assert.match(view, /onGestureJudgeBegin.*this\.judgeDrag/);
   assert.match(view, /\.onActionEnd\([\s\S]*?this\.finishDrag\(index, event\.offsetY\)/);
-  assert.match(view, /\.onCancel\(\(\) => this\.cancelDrag\(\)\)/);
   assert.match(view, /\.onActionCancel\(\(\) => this\.cancelDrag\(\)\)/);
   assert.match(view, /@StorageProp\(REDUCED_EFFECTS_STORAGE_KEY\)/);
   assert.match(view, /this\.dragFrom < 0 \|\| this\.reducedEffects/);
   assert.match(view, /accessibilityText\(localized\([\s\S]*?more_move_up[\s\S]*?more_move_down/);
   assert.match(view, /this\.onReset\(\)/);
-  assert.match(view, /this\.lockedRow\('feed'[\s\S]*?this\.item\(id, index\)[\s\S]*?this\.lockedRow\('more'/);
+  assert.match(view, /this\.destination\('feed'[^]*?this\.item\(id, index\)/);
+  assert.match(view, /onClick\(\(\) => this\.onOpen\(id\)\)/);
   for (const src of [view, readUi('SettingsPrefsSheet'), readUi('SettingsPage')]) {
     assert.doesNotMatch(src, /(?<![.\w])animateTo\s*\(|\b(?:GestureHandler|PanGestureHandler|LongPressGestureHandler|systemMaterial|BlurStyleActivePolicy)\b/);
     assert.doesNotMatch(src, /Circle\(\).*\.fill\(/);
@@ -292,9 +294,9 @@ test('API 13 drag uses a sequential long press and pan with cancellation and acc
   if (process.env.DEVECO_SDK_HOME) {
     const dir = join(process.env.DEVECO_SDK_HOME, 'default', 'openharmony', 'ets', 'component');
     const gesture = readFileSync(join(dir, 'gesture.d.ts'), 'utf8');
-    for (const signature of ['Sequence,', 'Vertical,', 'offsetY: number;', '}): LongPressGestureInterface;',
-      '} | PanGestureOptions): PanGestureInterface;', '(mode: GestureMode, ...gesture: GestureType[]): GestureGroupInterface;',
-      'onCancel(event: () => void): GestureGroupInterface;', 'onActionCancel(event: () => void): PanGestureInterface;',
+    assert.match(gesture, /mouse: 1001[^]*?mouse wheel: 0/);
+    for (const signature of ['Vertical,', 'offsetY: number;', '} | PanGestureOptions): PanGestureInterface;',
+      'onActionCancel(event: () => void): PanGestureInterface;',
       ...['Start', 'Update', 'End'].map(phase => 'onAction' + phase + '(event: (event: GestureEvent) => void): PanGestureInterface;')]) {
       const end = gesture.lastIndexOf(signature);
       assert.ok(end >= 0, signature);

@@ -69,46 +69,106 @@ test('More has a dedicated sheet host, stable height, and commits a drag and arr
   assert.doesNotMatch(sheet, /moreEditing|onDisappear/);
   assert.match(index, /this\.pageBody\(\)\s+}\.width[^]*?\.bindSheet\(\$\$this\.moreOpen/);
   assert.doesNotMatch(index, /\.bindSheet\(\$\$this\.diagnosticsOpen,[^]*?\n +}\)\s*\.bindSheet/);
-  assert.match(index, /Button\(this\.moreEditing \? \$r\('app\.string\.more_done'\) : \$r\('app\.string\.more_edit'\)/);
+  assert.match(index, /Button\(\$r\('app\.string\.more_done'\)[^]*?onClick\(\(\) => this\.finishMore\(\)\)/);
+  assert.doesNotMatch(index + reorder, /moreEditing|more_edit|LongPressGesture/);
   assert.match(index, /order: this\.moreDraft,[^]*?this\.moreDraft = next;[^]*?this\.moreDraft = DEFAULT_REORDERABLE_TABS\.slice\(\)/);
+  assert.match(index, /enableScrollInteraction\(!this\.moreDragging\)/);
+  assert.match(sheet, /dragBar: false/);
   const DismissReason = { PRESS_BACK: 0, SLIDE_DOWN: 3 };
-  const page = handlers(index, ['tabOrder', 'toggleMoreEditing', 'dismissMore', 'moreOpenChanged'], {
+  const page = handlers(index, ['tabOrder', 'handleBottomTabTap', 'finishMore', 'dismissMore', 'moreOpenChanged'], {
     parseTabOrder, serializeTabOrder, DismissReason
   });
   const writes = [];
-  Object.assign(page, { moreOpen: true, moreEditing: false, tabOrderRaw: serializeTabOrder(DEFAULT_REORDERABLE_TABS),
+  Object.assign(page, { navigationRequest: 0, moreOpen: false, tabOrderRaw: serializeTabOrder(DEFAULT_REORDERABLE_TABS),
     syncVisibleChat() {}, themeStore: () => ({ async setTabOrder(order) {
       writes.push(order);
       page.tabOrderRaw = serializeTabOrder(order);
     } }) });
-  page.toggleMoreEditing();
-  assert.equal(page.moreEditing, true);
+  page.handleBottomTabTap('more');
+  assert.deepEqual(page.moreDraft, DEFAULT_REORDERABLE_TABS);
   page.dismissMore({ reason: DismissReason.SLIDE_DOWN, dismiss: assert.fail });
   assert.equal(page.moreOpen, true);
-  const view = handlers(reorder, ['trackDrag', 'finishDrag', 'cancelDrag', 'move'], {
-    LAST_INDEX: DEFAULT_REORDERABLE_TABS.length - 1, rowTop: i => 52 * i + (i >= 3 ? 36 : 0),
-    normalizeTabOrder, moveTabOrderItem
-  });
-  Object.assign(view, { editing: true, order: page.moreDraft, dragFrom: 4,
-    onChange(order) { view.order = page.moreDraft = order; } });
+  const view = dragView(false, order => { page.moreDraft = order; }, dragging => { page.moreDragging = dragging; });
+  view.startDrag(4, -2);
+  assert.equal(page.moreDragging, true);
+  page.dismissMore({ reason: DismissReason.PRESS_BACK, dismiss: assert.fail });
   view.finishDrag(4, -192);
+  assert.equal(page.moreDragging, false);
   view.move(1, 0);
   assert.equal(page.moreDraft[0], 'automation');
   assert.equal(writes.length, 0);
-  page.toggleMoreEditing();
+  page.finishMore();
   assert.equal(writes.length, 1);
   assert.deepEqual(resolveCompactBottomTabs(page.tabOrder()), ['feed', 'automation', 'bot', 'agents', 'more']);
   assert.ok(resolveMoreSheetTabs(page.tabOrder()).includes('activity'));
-  assert.equal(page.moreEditing, false);
-  assert.equal(page.moreOpen, true);
-  page.toggleMoreEditing();
+  assert.equal(page.moreOpen, false);
+  page.moreOpenChanged();
+  page.handleBottomTabTap('more');
+  assert.deepEqual(page.moreDraft, writes[0]);
   page.moreDraft = DEFAULT_REORDERABLE_TABS.slice();
-  page.dismissMore({ reason: DismissReason.PRESS_BACK, dismiss: assert.fail });
-  assert.equal(page.moreEditing, false);
-  page.moreOpen = false;
+  page.dismissMore({ reason: DismissReason.PRESS_BACK, dismiss() { page.moreOpen = false; } });
   page.moreOpenChanged();
   assert.deepEqual(page.moreDraft, []);
   assert.equal(writes.length, 1);
+});
+
+function dragView(rail, change = () => {}, onDragging = () => {}) {
+  const view = handlers(reorder, ['rowTop', 'mouseButton', 'judgeDrag', 'startDrag', 'trackDrag', 'finishDrag', 'cancelDrag', 'move', 'displacement'], {
+    LAST_INDEX: DEFAULT_REORDERABLE_TABS.length - 1, ROW_HEIGHT: 52, SECTION_HEIGHT: 36, COMPACT_CUSTOM_SLOT_COUNT: 3,
+    MouseAction: { Press: 'down', Release: 'up' }, MouseButton: { Left: 'left' },
+    SourceType: { Mouse: 1 }, GestureJudgeResult: { CONTINUE: 0, REJECT: 1 }, normalizeTabOrder, moveTabOrderItem
+  });
+  return Object.assign(view, { rail, order: DEFAULT_REORDERABLE_TABS.slice(), dragFrom: -1, onDragging,
+    onChange(order) { view.order = order; change(order); } });
+}
+
+test('touch and mouse/trackpad button pans cross every slot, while wheel scrolling and cancellation never reorder', () => {
+  for (const rail of [false, true]) {
+    for (const [source, id] of [[2, 0], [1, 1001]]) {
+      for (let from = 0; from < 7; from++) {
+        for (let to = 0; to < 7; to++) {
+          const view = dragView(rail);
+          assert.equal(view.judgeDrag(from, { source, fingerList: [{ id }] }), 0);
+          const y = i => i * 52 + (rail || i < 3 ? 0 : 36);
+          const dy = y(to) - y(from);
+          view.startDrag(from, Math.sign(dy));
+          view.trackDrag(from, dy);
+          assert.equal(view.displacement(from), dy);
+          assert.equal(view.dragTo, to);
+          view.finishDrag(from, dy);
+          assert.deepEqual(view.order, moveTabOrderItem(DEFAULT_REORDERABLE_TABS, from, to));
+          assert.equal(view.dragFrom, -1);
+        }
+      }
+    }
+  }
+  const view = dragView(false, assert.fail);
+  const axis = { source: 1, fingerList: [{ id: 0 }] };
+  assert.equal(view.judgeDrag(6, axis), 1);
+  view.mouseButton(6, { action: 'down', button: 'right' });
+  assert.equal(view.judgeDrag(6, axis), 1);
+  view.mouseButton(6, { action: 'down', button: 'left' });
+  assert.equal(view.judgeDrag(6, { source: 1, fingerList: [] }), 0);
+  assert.equal(view.judgeDrag(2, axis), 1);
+  view.mouseButton(6, { action: 'up', button: 'left' });
+  assert.equal(view.judgeDrag(6, axis), 1);
+  view.startDrag(6, -1000);
+  assert.equal(view.dragTo, 0);
+  view.cancelDrag();
+  view.finishDrag(6, -1000);
+  assert.deepEqual(view.order, DEFAULT_REORDERABLE_TABS);
+});
+
+test('the More badge follows a hidden Bots entry on the phone and never duplicates the rail badge', () => {
+  const page = handlers(index, ['bottomTabBadge']);
+  Object.assign(page, { botsBadgeCount: 7, moreSheetTabs: () => ['bot'], expanded: () => false });
+  assert.equal(page.bottomTabBadge('more'), 7);
+  page.expanded = () => true;
+  assert.equal(page.bottomTabBadge('more'), 0);
+  assert.equal(page.bottomTabBadge('bot'), 7);
+  page.expanded = () => false;
+  page.moreSheetTabs = () => ['tasks'];
+  assert.equal(page.bottomTabBadge('more'), 0);
 });
 
 test('both filter states keep the 38 vp Unread button clipped after the conditional border', () => {

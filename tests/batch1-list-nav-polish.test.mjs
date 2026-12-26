@@ -151,9 +151,10 @@ test('Index.ets removes native Select from agentsSection, migrates segments to S
   assert.doesNotMatch(index, /TODO\(MB-B\)/);
   assert.match(rowCode, /TABULAR_NUMS_FEATURE/);
 
-  const drawerStart = index.indexOf('chatSwitcherDrawer()');
+  const drawerStart = index.indexOf('private switcherChatRow(');
   const drawerEnd = index.indexOf('private readOnly()');
   const drawerCode = index.slice(drawerStart, drawerEnd);
+  assert.match(drawerCode, /chatSwitcherDrawer\(\)[^]*?chatContent: this\.switcherChatRow/);
   assert.doesNotMatch(drawerCode, /sys\.symbol\.house/, 'drawer main chat should use BotAvatar instead of house glyph');
   assert.match(drawerCode, /BotAvatar\(/);
   assert.match(drawerCode, /formatRelativeTime\(/);

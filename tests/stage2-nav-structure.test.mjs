@@ -62,7 +62,7 @@ test('Stage 2 adds Sessions|Workspaces segmented tab and real setRead-backed don
   assert.match(index, /this\.agentFeed\?\.markRead\(row, row\.time\)/);
 });
 
-test('expanded rail shares the five ordered destinations and keeps Settings outside the scroller', () => {
+test('expanded rail scrolls all ordered destinations and keeps Settings outside the scroller', () => {
   const index = read('entry/src/main/ets/pages/Index.ets');
   assert.doesNotMatch(index, /railExpanded|line_3_horizontal|nav_expand|nav_collapse|\bActionIcon\b/);
   assert.match(index, /this\.expanded\(\) \? RAIL_WIDTH : 0/);
@@ -70,11 +70,11 @@ test('expanded rail shares the five ordered destinations and keeps Settings outs
   assert.match(index, /return resolveCompactBottomTabs\(this\.tabOrder\(\)\)/);
   assert.match(index, /return resolveMoreSheetTabs\(this\.tabOrder\(\)\)/);
   const body = index.slice(index.indexOf('  pageBody() {'));
-  assert.match(body, /if \(this\.expanded\(\)\)[^]*?Scroll\(\)[^]*?ForEach\(this\.compactTabs\(\)[^]*?this\.sideNavButton\(this\.tabTitle\(tabId\), tabId, this\.tabGlyph\(tabId\), this\.tabSelectedGlyph\(tabId\)\)/);
+  assert.match(body, /if \(this\.expanded\(\)\)[^]*?Scroll\(\)[^]*?ForEach\(resolveRailTabs\(this\.tabOrder\(\)\)[^]*?this\.sideNavButton\(this\.tabTitle\(tabId\), tabId, this\.tabGlyph\(tabId\), this\.tabSelectedGlyph\(tabId\)\)/);
   assert.match(body, /scrollBar\(BarState\.Off\)\s+this\.sideNavButton\(.*'settings'.*\)\s+}\.width\('100%'\)[^]*?}\.width\(RAIL_WIDTH\)/);
   assert.equal(index.match(/this\.navIcon\(tabKey, glyph, selectedGlyph\)/g)?.length, 2);
   const more = index.slice(index.indexOf('  moreSheet() {'), index.indexOf('  sideNavButton('));
-  assert.match(more, /ForEach\(this\.moreSheetTabs\(\)[^]*?if \(!this\.expanded\(\)\)[^]*?nav_settings/);
+  assert.match(more, /MoreTabReorderView\([^]*?rail: this\.expanded\(\)[^]*?if \(!this\.expanded\(\)\)[^]*?nav_settings/);
 });
 
 test('Stage 2 uses FloatingSearchBar in compact mode and keeps wide mode docked', () => {
