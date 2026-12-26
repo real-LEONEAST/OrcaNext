@@ -8,7 +8,48 @@ import { ATTACHMENT_READ, ChatMediaRef, visualDocument, visualNavigationAllowed 
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { BotItemAttachments } from './BotItemAttachments';
-import { Notice } from './Chrome';
+import { Notice, actionFocus } from './Chrome';
+import { ChatImageReads, ChatImageTicket, safeImageFileName } from './models/ChatImageReads';
+import { RADIUS } from './theme/Theme';
+import { CHAT_META, lineHeightFp } from './theme/Typography';
+
+export const CHAT_THUMBNAIL_LIMIT = 512;
+const CHAT_IMAGE_MAX_PIXELS = 64 * 1024 * 1024;
+
+export interface DecodedChatImage {
+  picture: image.PixelMap;
+  bytes: number;
+}
+
+export async function decodeChatImage(data: string, limit: number,
+  active: () => boolean): Promise<DecodedChatImage | undefined> {
+  const bytes = Uint8Array.from(fromBase64(data.slice(data.indexOf(',') + 1)));
+  const source = image.createImageSource(bytes.buffer);
+  try {
+    const info = await source.getImageInfo();
+    const width = info.size.width;
+    const height = info.size.height;
+    if (!active() || width <= 0 || height <= 0 || width * height > CHAT_IMAGE_MAX_PIXELS) {
+      return undefined;
+    }
+    const scale = Math.min(1, limit / Math.max(width, height));
+    const targetWidth = Math.max(1, Math.round(width * scale));
+    const targetHeight = Math.max(1, Math.round(height * scale));
+    const picture = await source.createPixelMap({ desiredSize: { width: targetWidth, height: targetHeight } });
+    if (!active()) {
+      await picture.release();
+      return undefined;
+    }
+    return { picture, bytes: targetWidth * targetHeight * 4 };
+  } finally {
+    await source.release();
+  }
+}
+
+export function decodeChatThumbnail(data: string,
+  active: () => boolean): Promise<DecodedChatImage | undefined> {
+  return decodeChatImage(data, CHAT_THUMBNAIL_LIMIT, active);
+}
 
 @Component
 export struct ChatMediaSheet {
@@ -108,28 +149,15 @@ export struct ChatMediaSheet {
   }
 
   private async decode(data: string, active: () => boolean): Promise<void> {
-    const bytes = Uint8Array.from(fromBase64(data.slice(data.indexOf(',') + 1)));
-    const source = image.createImageSource(bytes.buffer);
-    try {
-      const info = await source.getImageInfo();
-      const width = info.size.width;
-      const height = info.size.height;
-      if (!active() || width <= 0 || height <= 0 || width * height > 64 * 1024 * 1024) {
-        if (active()) {
-          this.problem = localized($r('app.string.agent22_media_dimensions'));
-        }
-        return;
-      }
-      const scale = Math.min(1, this.imageLimit / Math.max(width, height));
-      const picture = await source.createPixelMap({ desiredSize: { width: Math.max(1, Math.round(width * scale)),
-        height: Math.max(1, Math.round(height * scale)) } });
+    const decoded = await decodeChatImage(data, this.imageLimit, active);
+    if (decoded) {
       if (active()) {
-        this.picture = picture;
+        this.picture = decoded.picture;
       } else {
-        await picture.release();
+        await decoded.picture.release();
       }
-    } finally {
-      await source.release();
+    } else if (active()) {
+      this.problem = localized($r('app.string.agent22_media_dimensions'));
     }
   }
 
@@ -200,6 +228,165 @@ export struct BotItemPicture {
       .onClick(() => this.expanded = true)
       .bindSheet($$this.expanded, this.preview(), {
         title: { title: this.media.title }, height: SheetSize.LARGE, showClose: true
+      })
+  }
+}
+
+// User bubble image preview: loads only while visible and online, shares the bounded queue with ChatPane.
+@Component
+export struct ChatImageThumbnail {
+  @Require @Prop @Watch('onMediaChanged') media: ChatMediaRef;
+  imageReads?: ChatImageReads<image.PixelMap> = undefined;
+  @Prop hostId: string = '';
+  @Prop sessionId: string = '';
+  @Prop worktreeId: string = '';
+  @Prop @Watch('onConnectionChanged') connectionEpoch: number = 0;
+  @Prop @Watch('onConnectionChanged') online: boolean = false;
+  @Prop canOpenMedia: boolean = false;
+  onMedia: (media: ChatMediaRef) => void = () => {};
+  @State private loading: boolean = false;
+  @State private failed: boolean = false;
+  @State private picture?: image.PixelMap = undefined;
+  private visibleFlag: boolean = false;
+  private requestId = 0;
+  private ticket?: ChatImageTicket = undefined;
+
+  aboutToDisappear(): void {
+    this.visibleFlag = false;
+    this.unload();
+  }
+
+  private onMediaChanged(): void {
+    this.load();
+  }
+
+  private onConnectionChanged(): void {
+    this.load();
+  }
+
+  private unload(): void {
+    this.requestId++;
+    this.ticket?.cancel();
+    this.ticket = undefined;
+    this.picture = undefined;
+    this.loading = false;
+    this.failed = false;
+  }
+
+  private load(): void {
+    this.unload();
+    if (!this.visibleFlag || !this.online) {
+      return;
+    }
+    const reads = this.imageReads;
+    if (!reads) {
+      this.failed = true;
+      return;
+    }
+    const media = this.media;
+    if (media.kind !== 'image' || !media.source) {
+      this.failed = true;
+      return;
+    }
+    const request = this.requestId;
+    this.loading = true;
+    const ticket = reads.request({
+      hostId: this.hostId,
+      connectionEpoch: this.connectionEpoch,
+      sessionId: this.sessionId,
+      worktreeId: this.worktreeId,
+      source: media.source
+    }, true, true, {
+      onLoaded: (pixel: image.PixelMap) => {
+        if (request !== this.requestId) {
+          return;
+        }
+        this.loading = false;
+        this.failed = false;
+        this.picture = pixel;
+      },
+      onFailed: () => {
+        if (request !== this.requestId) {
+          return;
+        }
+        this.loading = false;
+        this.failed = true;
+      }
+    });
+    if (request === this.requestId) {
+      this.ticket = ticket;
+    } else {
+      ticket.cancel();
+    }
+  }
+
+  private displayName(): string {
+    const name = safeImageFileName(this.media.title, this.media.source);
+    return name || localized($r('app.string.agent22_media_image'));
+  }
+
+  private statusText(): string {
+    if (!this.online) {
+      return localized($r('app.string.session_disconnected'));
+    }
+    if (this.loading) {
+      return localized($r('app.string.tool_loading'));
+    }
+    return localized($r('app.string.agent22_media_read_error'));
+  }
+
+  @Builder
+  pictureFrame() {
+    Image(this.picture)
+      .width('100%').aspectRatio(4 / 3).objectFit(ImageFit.Contain)
+      .borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_panel'))
+      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).clip(true)
+      .accessibilityText(localized($r('app.string.agent22_media_open_image')) + '，' + this.displayName())
+      .onClick(() => {
+        if (this.picture && this.canOpenMedia && this.online) {
+          this.onMedia(this.media);
+        }
+      })
+  }
+
+  @Builder
+  placeholderFrame() {
+    Column({ space: 6 }) {
+      Text(this.statusText()).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
+        .fontColor($r('app.color.orca_muted')).textAlign(TextAlign.Center).padding({ left: 8, right: 8 })
+      if (this.online && this.failed) {
+        Button(localized($r('app.string.action_retry')), { type: ButtonType.Normal }).height(32)
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          .onClick(() => this.load())
+      }
+    }.width('100%').aspectRatio(4 / 3).justifyContent(FlexAlign.Center)
+      .borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_panel'))
+      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).clip(true)
+      .accessibilityText(this.displayName() + '，' + this.statusText())
+  }
+
+  build() {
+    Column({ space: 6 }) {
+      if (this.picture) {
+        this.pictureFrame()
+      } else {
+        this.placeholderFrame()
+      }
+      Text(this.displayName()).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
+        .fontColor($r('app.color.orca_secondary')).maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').accessibilityLevel('no')
+    }.width('100%').constraintSize({ maxWidth: 200 }).alignItems(HorizontalAlign.Start)
+      .onVisibleAreaChange([0], (visible: boolean) => {
+        if (visible === this.visibleFlag) {
+          return;
+        }
+        this.visibleFlag = visible;
+        if (visible) {
+          this.load();
+        } else {
+          this.unload();
+        }
       })
   }
 }

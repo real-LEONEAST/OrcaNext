@@ -4,7 +4,8 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { ChatMediaRef } from '../rpc/ChatMedia';
-import { ChatMediaSheet } from './ChatMediaSheet';
+import { ChatMediaSheet, decodeChatThumbnail } from './ChatMediaSheet';
+import { ChatImageDecoded, ChatImageReads } from './models/ChatImageReads';
 import { PendingRewindNotice, RewindConfirmation } from './ChatRewindPanel';
 import { canReleaseRewind, restoreRewindDraft } from './models/ChatRewind';
 import {
@@ -88,6 +89,9 @@ export struct ChatPane {
   @Prop botFolderWorkspaceId: string = '';
   @Prop cacheTabId: string = '';
   @Prop canOpenBotItem: boolean = false;
+  @Prop caps: string[] = [];
+  onItemsChanged: () => void = () => {};
+  onSourceChat: (chatId: string) => void = () => {};
   @Prop @Watch('syncElapsedTimer') activeTasks: AgentActivityRow[] = [];
   @Prop canOpenTask: boolean = false;
   onDiff: (path: string) => void = () => {};
@@ -196,6 +200,7 @@ export struct ChatPane {
   @State private mediaOpen: boolean = false;
   @State private media?: ChatMediaRef = undefined;
   private mediaRpc?: RuntimeRpc;
+  private imageReads?: ChatImageReads<image.PixelMap> = undefined;
   private commandTimer = -1;
   private fileTimer = -1;
   private commandRequest = 0;
@@ -226,6 +231,9 @@ export struct ChatPane {
 
   aboutToAppear(): void {
     this.visible = true;
+    if (!this.imageReads) {
+      this.imageReads = this.createImageReads();
+    }
     const cached = this.service!.chatTails.read(this.hostId, this.sessionId);
     if (cached && !this.timeline.journalEpoch) {
       this.timeline.restorePreview(cached.epoch, cached.items);
@@ -236,6 +244,7 @@ export struct ChatPane {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.imageReads?.clear();
     this.stopStream();
     this.stopElapsedTimer();
     this.dictation.cancel();
@@ -318,14 +327,52 @@ export struct ChatPane {
     }
   }
 
+  private createImageReads(): ChatImageReads<image.PixelMap> {
+    return new ChatImageReads<image.PixelMap>({
+      read: (source: string, active: () => boolean): Promise<string> => this.readChatImageSource(source, active),
+      decode: (data: string, active: () => boolean): Promise<ChatImageDecoded<image.PixelMap> | undefined> =>
+        this.decodeChatThumbnailSource(data, active),
+      release: (picture: image.PixelMap): void => {
+        picture.release().catch(() => {});
+      }
+    });
+  }
+
+  private readChatImageSource(source: string, active: () => boolean): Promise<string> {
+    try {
+      return this.service!.rpcFor(this.hostId).readChatImage(this.worktreeId, source, active);
+    } catch (_) {
+      return Promise.resolve('');
+    }
+  }
+
+  private async decodeChatThumbnailSource(data: string,
+    active: () => boolean): Promise<ChatImageDecoded<image.PixelMap> | undefined> {
+    const decoded = await decodeChatThumbnail(data, active);
+    if (!decoded) {
+      return undefined;
+    }
+    return { pixel: decoded.picture, bytes: decoded.bytes };
+  }
+
+  private timelineReady(): boolean {
+    return !!this.journalEpoch && this.journalEpoch === this.timeline.journalEpoch && !this.loading;
+  }
+
+  private canAnswerItems(): boolean {
+    return this.timelineReady() && this.online && !this.readOnly && this.canWrite && this.canOpenBotItem;
+  }
+
   private syncConnection(): void {
     if (this.visible && this.online) {
       if (this.connectionEpoch !== 0 && this.activeEpoch !== this.connectionEpoch) {
         this.activeEpoch = this.connectionEpoch;
+        this.imageReads?.clear();
         this.load();
       }
     } else {
       this.activeEpoch = 0;
+      this.imageReads?.clear();
       this.stopStream();
       this.loading = false;
       this.loadingOlder = false;
@@ -1084,8 +1131,7 @@ export struct ChatPane {
     return (model?.efforts ?? []).concat(model?.chatEfforts ?? []);
   }
 
-  private slashChoices(query: string = composerToken(this.draft.text)?.query ?? '', kind: string = '',
-    limit: number = 8): SlashCommand[] {
+  private filteredSlashChoices(query: string = composerToken(this.draft.text)?.query ?? '', kind: string = ''): SlashCommand[] {
     const choices: SlashCommand[] = [];
     if (this.chatOptions?.models.length) {
       choices.push({ name: 'model', kind: 'command', description: localized($r('app.string.cmd_model')) });
@@ -1119,8 +1165,24 @@ export struct ChatPane {
       choices.push({ name, kind: command.kind, description: command.description, argumentHint: command.argumentHint });
     }
     return choices.filter(choice => (!kind || choice.kind === kind) &&
-      (choice.name.toLowerCase().includes(query) || (choice.description ?? '').toLowerCase().includes(query)))
-      .slice(0, limit);
+      (choice.name.toLowerCase().includes(query) || (choice.description ?? '').toLowerCase().includes(query)));
+  }
+
+  private slashChoices(query: string = composerToken(this.draft.text)?.query ?? '', kind: string = '',
+    limit: number = 8): SlashCommand[] {
+    return this.filteredSlashChoices(query, kind).slice(0, limit);
+  }
+
+  private skillCount(): number {
+    if (this.commandsLoading || !this.commands.length) {
+      return 0;
+    }
+    return this.filteredSlashChoices('', 'skill').length;
+  }
+
+  private skillCountLabel(): string {
+    const count = this.skillCount();
+    return count > 0 ? count.toString() : '';
   }
 
   private wantsCommands(): boolean {
@@ -2291,6 +2353,11 @@ export struct ChatPane {
   }
 
   @Builder
+  optionDivider(inset: number = 12) {
+    Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ left: inset })
+  }
+
+  @Builder
   optionRow(label: string, detail: string, enabled: boolean, action: () => void, selected: boolean = false,
     glyph?: Resource, navigates: boolean = false) {
     Button({ type: ButtonType.Normal }) {
@@ -2315,7 +2382,6 @@ export struct ChatPane {
       }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
     }.width('100%').constraintSize({ minHeight: 44 }).padding(0)
       .backgroundColor(Color.Transparent).enabled(enabled)
-      .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
       .accessibilityText([label, detail, selected ? localized($r('app.string.option_current')) : ''].filter(value => value).join('，'))
       .onClick(action).focusBox(actionFocus())
   }
@@ -2332,6 +2398,7 @@ export struct ChatPane {
         if (this.chatOptions?.acceptsImages !== false) {
           this.optionRow(localized($r('app.string.attach_photo')), '', this.online, () => this.closeOptionFor(() => this.pickAttachments(true)),
             false, $r('sys.symbol.picture'))
+          this.optionDivider(44)
         }
         this.optionRow(localized($r('app.string.attach_file')), '', this.online, () => this.closeOptionFor(() => this.pickAttachments(false)),
           false, $r('sys.symbol.paperclip'))
@@ -2349,9 +2416,11 @@ export struct ChatPane {
       if (this.worktreeId) {
         this.optionRow(localized($r('app.string.workspace_files')), '', this.online, () => this.openOptionPage('files'),
           false, $r('sys.symbol.doc'), true)
+        this.optionDivider(44)
       }
-      this.optionRow(localized($r('app.string.option_skills')), '', this.online, () => this.openOptionPage('skills'),
-        false, $r('sys.symbol.lightbulb'), true)
+      this.optionRow(localized($r('app.string.option_skills')), this.skillCountLabel(), this.online,
+        () => this.openOptionPage('skills'), false, $r('sys.symbol.lightbulb'), true)
+      this.optionDivider(44)
       this.optionRow(localized($r('app.string.option_command_list')), '', this.online, () => this.openOptionPage('commands'),
         false, $r('sys.symbol.code_square'), true)
     }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
@@ -2366,6 +2435,9 @@ export struct ChatPane {
               .accessibilityText($r('app.string.option_plan_first')).enabled(this.canChangeOption())
               .onChange((on: boolean) => this.chooseOption('interactionMode', on ? 'plan' : 'default', false))
           }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+          if (this.slashChoices('goal', 'command', 100).some(command => command.name === 'goal')) {
+            this.optionDivider(44)
+          }
         }
         if (this.slashChoices('goal', 'command', 100).some(command => command.name === 'goal')) {
           this.optionRow(localized($r('app.string.option_set_goal')), '', this.canInsertSlash(),
@@ -2383,6 +2455,9 @@ export struct ChatPane {
         this.optionRow(localized($r('app.string.option_model')), this.models().find(model =>
           model.id === this.chatOptions?.current.model)?.label || this.chatOptions?.current.model || '',
           true, () => this.openOptionPage('model'), false, undefined, true)
+        if (this.effortChoices().length) {
+          this.optionDivider(12)
+        }
       }
       if (this.effortChoices().length) {
         this.optionRow(localized($r('app.string.option_effort')), this.effortChoices().find(choice =>
@@ -2393,7 +2468,10 @@ export struct ChatPane {
     if (this.permissionChoices().length) {
       Text($r('app.string.permission')).fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 12, top: 6 })
       Column() {
-        ForEach(this.permissionChoices(), (choice: ChatPermissionChoice) => {
+        ForEach(this.permissionChoices(), (choice: ChatPermissionChoice, index: number) => {
+          if (index > 0) {
+            this.optionDivider(44)
+          }
           this.optionRow(choice.label, '', this.canChangeOption(),
             () => this.chooseOption('permissionMode', choice.value, false),
             choice.value === this.chatOptions?.current.permissionMode, $r('sys.symbol.lock'))
@@ -2428,11 +2506,13 @@ export struct ChatPane {
       this.optionRow(localized($r('app.string.agent22_goal_save')), '', !this.goalBusy && !!this.goalText.trim() && this.canChangeOption(),
         () => this.changeGoal({ kind: 'set', objective: this.goalText.trim() }))
       if (this.goalStatusChange()) {
+        this.optionDivider(12)
         this.optionRow(this.goalStatusChange() === 'paused' ? localized($r('app.string.agent22_goal_pause')) : localized($r('app.string.agent22_goal_resume')), '',
           !this.goalBusy && this.canChangeOption(), () => this.changeGoal({ kind: 'status',
             status: this.goalStatusChange() }))
       }
       if (this.goal()) {
+        this.optionDivider(12)
         this.optionRow(localized($r('app.string.agent22_goal_clear')), '', !this.goalBusy && this.canChangeOption(), () => this.changeGoal({ kind: 'clear' }))
       }
     }
@@ -2459,10 +2539,16 @@ export struct ChatPane {
           () => this.requestMcp({ action: 'toggle', server: server.name, enabled: server.status === 'disabled' }))
       }
       if (server.canReconnect) {
+        if (server.canToggle) {
+          this.optionDivider(12)
+        }
         this.optionRow(localized($r('app.string.agent22_mcp_reconnect')), '', this.online && !this.mcpBusy,
           () => this.requestMcp({ action: 'reconnect', server: server.name }))
       }
       if (server.canSignIn) {
+        if (server.canToggle || server.canReconnect) {
+          this.optionDivider(12)
+        }
         this.optionRow(localized($r('app.string.agent22_mcp_signin')), '', this.online && !this.mcpBusy,
           () => this.requestMcp({ action: 'signIn', server: server.name }))
       }
@@ -2498,6 +2584,11 @@ export struct ChatPane {
   @Builder
   optionSheet() {
     Column({ space: 10 }) {
+      Row() {
+        Column().width(36).height(4).borderRadius(2).backgroundColor($r('app.color.orca_outline'))
+          .accessibilityLevel('no')
+      }.width('100%').justifyContent(FlexAlign.Center).margin({ top: 8 })
+        .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
       Row({ space: 10 }) {
         if (this.optionKind !== 'add' && this.optionKind !== 'settings') {
           Button(localized($r('app.string.action_back')), { type: ButtonType.Normal }).height(38).borderRadius(8)
@@ -2506,13 +2597,14 @@ export struct ChatPane {
               'add' : 'settings')).focusBox(actionFocus())
         }
         Text(this.optionTitle()).fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .textAlign(this.optionKind === 'add' ? TextAlign.Center : TextAlign.Start)
           .layoutWeight(1)
         if (this.optionKind !== 'add') {
           Button(localized($r('app.string.action_done')), { type: ButtonType.Normal }).height(38).padding({ left: 12, right: 4 })
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
             .onClick(() => this.optionOpen = false).focusBox(actionFocus())
         }
-      }.width('100%')
+      }.width('100%').constraintSize({ minHeight: 44 })
       if (['model', 'files', 'commands', 'skills'].includes(this.optionKind)) {
         TextInput({ text: this.optionQuery, placeholder: localizedArgs($r('app.string.search_placeholder'), this.optionTitle()) })
           .height(44).width('100%').fontColor($r('app.color.orca_ink')).maxLength(160)
@@ -2537,7 +2629,10 @@ export struct ChatPane {
           } else if (this.optionKind === 'mcp') {
             this.mcpSettings()
           } else if (this.optionKind === 'model') {
-            ForEach(this.optionModels(), (model: ChatModelChoice) => {
+            ForEach(this.optionModels(), (model: ChatModelChoice, index: number) => {
+              if (index > 0) {
+                this.optionDivider(12)
+              }
               this.optionRow(model.label || model.id, model.label !== model.id ? model.id : '', this.canChangeOption(),
                 () => this.chooseOption('model', model.id), model.id === this.chatOptions?.current.model)
             }, (model: ChatModelChoice) => model.id + ':' + (model.id === this.chatOptions?.current.model))
@@ -2547,12 +2642,18 @@ export struct ChatPane {
               this.optionNote(localized($r('app.string.no_matching_models')))
             }
           } else if (this.optionKind === 'effort') {
-            ForEach(this.effortChoices(), (choice: ChatOptionChoice) => {
+            ForEach(this.effortChoices(), (choice: ChatOptionChoice, index: number) => {
+              if (index > 0) {
+                this.optionDivider(12)
+              }
               this.optionRow(choice.label || choice.value, '', this.canChangeOption(),
                 () => this.chooseOption('effort', choice.value), choice.value === this.chatOptions?.current.effort)
             }, (choice: ChatOptionChoice) => choice.value)
           } else if (this.optionKind === 'files') {
-            ForEach(this.sheetFiles, (path: string) => {
+            ForEach(this.sheetFiles, (path: string, index: number) => {
+              if (index > 0) {
+                this.optionDivider(12)
+              }
               this.optionRow(path, '', this.online, () => this.addSheetFile(path))
             }, (path: string) => path)
             if (this.sheetLoading || this.sheetStatus || this.sheetFiles.length === 0) {
@@ -2563,7 +2664,10 @@ export struct ChatPane {
               this.optionNote(localized($r('app.string.insert_after_draft')))
             }
             ForEach(this.slashChoices(this.optionQuery.trim().toLowerCase(),
-              this.optionKind === 'skills' ? 'skill' : 'command', 100), (command: SlashCommand) => {
+              this.optionKind === 'skills' ? 'skill' : 'command', 100), (command: SlashCommand, index: number) => {
+              if (index > 0) {
+                this.optionDivider(12)
+              }
               this.optionRow('/' + command.name, command.description ?? '', this.canInsertSlash(),
                 () => this.chooseComposerCommand(command))
             }, (command: SlashCommand) => command.name)
@@ -2576,7 +2680,7 @@ export struct ChatPane {
           .backgroundColor(this.optionKind === 'add' || this.optionKind === 'settings' ?
             Color.Transparent : $r('app.color.orca_panel')).borderRadius(12).clip(true)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 6, bottom: 12 })
+    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 0, bottom: 12 })
   }
 
   @Builder
@@ -2624,6 +2728,11 @@ export struct ChatPane {
               canOpenItem: this.online && this.canOpenBotItem, botChat: !!this.botId,
               onOpenItem: this.onOpenItem,
               canOpenMedia: this.online, onMedia: (media: ChatMediaRef) => this.openMedia(media),
+              online: this.online, hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
+              connectionEpoch: this.connectionEpoch, imageReads: this.imageReads,
+              service: this.service, botId: this.botId, caps: this.caps,
+              canAnswer: this.canAnswerItems(),
+              onItemsChanged: this.onItemsChanged, onSourceChat: (chatId: string) => this.onSourceChat(chatId),
               canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
           }.width('100%').justifyContent(FlexAlign.Center)
         }
@@ -2873,7 +2982,7 @@ export struct ChatPane {
         .bindSheet($$this.optionOpen, this.optionSheet(), {
           height: this.optionKind === 'add' ? '57%' : this.optionKind === 'settings' ? '51%' : '60%',
           preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
-          backgroundColor: surfaceSheetBackground(this.theme === 'dark'), showClose: false,
+          backgroundColor: surfaceSheetBackground(this.theme === 'dark'), showClose: false, dragBar: false,
           onDisappear: () => this.optionClosed()
         })
       }

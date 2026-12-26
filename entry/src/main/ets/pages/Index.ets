@@ -715,6 +715,19 @@ struct BotDetail {
     }
   }
 
+  private openSourceChat(chatId: string): void {
+    const id = chatId.trim();
+    if (!id || !this.visible || id === this.chat.id || this.state !== ConnectionState.Connected) {
+      return;
+    }
+    const target = this.botChats.find(chat => chat.id === id);
+    if (!target) {
+      return;
+    }
+    this.setChatsOpen(false);
+    this.onSwitchChat(target);
+  }
+
   private browserWorktreeId(): string {
     const chatTree = this.chat.worktreeId ?? '';
     if (chatTree) {
@@ -1278,6 +1291,9 @@ struct BotDetail {
               canOpenTask: true,
               onOpenTask: (row: AgentActivityRow) => this.onOpenTask(row),
               canOpenBotItem: this.supportsItems,
+              caps: this.capabilities,
+              onItemsChanged: this.onItemsChanged,
+              onSourceChat: (chatId: string) => this.openSourceChat(chatId),
               onReady: this.onReady,
               onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string, questionId?: string) =>
                 this.onItems(this.route!.bot, itemNumber, itemEventId, 'items', uid, ownerBotId, questionId) }).layoutWeight(1)
