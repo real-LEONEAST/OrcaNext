@@ -2,6 +2,7 @@ import { t } from './Localizer';
 import type { ChatContentFields, ChatItemBody } from '../../rpc/RuntimeRpc';
 import { visibleBotMentions } from './ChatMentions';
 import { ChatMediaRef, visualDirective } from '../../rpc/ChatMedia';
+import { allowedChatImageSource, immutableChatAttachment } from './ChatImageReads';
 
 export interface MarkdownSpan {
   text: string;
@@ -14,6 +15,7 @@ export interface MarkdownTableCell {
   text: string;
   spans: MarkdownSpan[];
   align: string;
+  image?: ChatMediaRef;
 }
 
 export interface MarkdownTable {
@@ -191,12 +193,95 @@ function isTableDivider(cells: string[], count: number): boolean {
   return true;
 }
 
-function buildTableCell(text: string, align: string): MarkdownTableCell {
+interface TableCellImageMatch {
+  alt: string;
+  source: string;
+}
+
+export function allowedTableCellImageSource(source: string): boolean {
+  if (!allowedChatImageSource(source)) {
+    return false;
+  }
+  if (immutableChatAttachment(source)) {
+    return true;
+  }
+  if (source.startsWith('data:') || /^[a-z]:/i.test(source) || source.startsWith('/') ||
+    source.startsWith('\\') || source.startsWith('~')) {
+    return false;
+  }
+  if (source.endsWith('/') || source.endsWith('\\')) {
+    return false;
+  }
+  const parts = source.split(/[\\/]/);
+  if (parts.includes('') || parts.includes('..')) {
+    return false;
+  }
+  return parts[parts.length - 1] !== '.';
+}
+
+function matchTableCellImage(text: string): TableCellImageMatch | undefined {
+  const match = /^!\[([^\]\r\n]*)\]\(([^\s)]+)\)$/.exec(text);
+  if (!match) {
+    return undefined;
+  }
+  return { alt: match[1], source: match[2] };
+}
+
+function tableImageName(alt: string, source: string): string {
+  const trimmed = alt.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  const parts = source.split(/[\\/]/);
+  return (parts[parts.length - 1] ?? '').trim();
+}
+
+function withoutUnsafeImages(text: string): string {
+  return text.replace(/!\[([^\]\r\n]*)\]\([^)\r\n]*\)?/g, '$1');
+}
+
+function fallbackImageSpans(text: string): MarkdownSpan[] {
   const spans = parseInline(text);
   if (!spans.length) {
     spans.push({ text: ' ', bold: false, italic: false, code: false });
   }
-  return { text, spans, align };
+  return spans;
+}
+
+function safeTableCellSpans(text: string): MarkdownSpan[] {
+  const spans: MarkdownSpan[] = [];
+  for (const span of parseInline(text)) {
+    if (span.code) {
+      spans.push(span);
+      continue;
+    }
+    const cleaned = withoutUnsafeImages(span.text);
+    if (cleaned) {
+      spans.push({ text: cleaned, bold: span.bold, italic: span.italic, code: false });
+    }
+  }
+  if (!spans.length) {
+    spans.push({ text: ' ', bold: false, italic: false, code: false });
+  }
+  return spans;
+}
+
+function buildTableCell(text: string, align: string): MarkdownTableCell {
+  const match = matchTableCellImage(text);
+  if (match) {
+    const alt = match.alt.trim();
+    if (allowedTableCellImageSource(match.source)) {
+      const name = tableImageName(alt, match.source);
+      return {
+        text,
+        spans: fallbackImageSpans(name),
+        align,
+        image: { kind: 'image', source: match.source, title: name }
+      };
+    }
+    return { text, spans: fallbackImageSpans(alt), align };
+  }
+  return { text, spans: safeTableCellSpans(text), align };
 }
 
 function buildTableRow(cells: string[], aligns: string[], count: number): MarkdownTableCell[] {
@@ -312,13 +397,13 @@ export function markdownBlockHasText(block: MarkdownBlock): boolean {
   }
   if (block.table) {
     for (const cell of block.table.header) {
-      if (spansHaveText(cell.spans)) {
+      if (cell.image || spansHaveText(cell.spans)) {
         return true;
       }
     }
     for (const row of block.table.rows) {
       for (const cell of row) {
-        if (spansHaveText(cell.spans)) {
+        if (cell.image || spansHaveText(cell.spans)) {
           return true;
         }
       }
