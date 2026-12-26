@@ -516,7 +516,7 @@ export struct ChatPane {
     }
   }
 
-  private updateWork(items: ChatItem[]): void {
+  private updateWork(items: ChatItem[]): string {
     const latest = latestChatTurn(items, this.work);
     const wasWorking = this.working;
     this.working = this.work.working ?? (latest ? latest.turn.state === 'running' : this.hostWorking);
@@ -528,7 +528,6 @@ export struct ChatPane {
       this.turnDetailsOpen = false;
     }
     this.syncElapsedTimer();
-    this.streamingKey = streamingAssistantKey(this.lastDisplayRows, this.working);
     this.interrupted = latest?.turn.state === 'interrupted';
     this.stopTurnId = latest?.turn.state === 'running' ? latest.turn.turnId : '';
     this.continueTurnId = interruptedTurnToContinue(items, latest, this.submissions);
@@ -540,6 +539,7 @@ export struct ChatPane {
     } else if (this.requestItems) {
       this.setPrompts(this.requestItems);
     }
+    return this.working && latest?.turn.state === 'running' ? latest.itemId : '';
   }
 
   private async respond(item: ChatItem, option?: string, answers?: QuestionAnswer[]): Promise<void> {
@@ -654,7 +654,8 @@ export struct ChatPane {
       next.set(item.itemId, cached?.item === item ? cached : { item, sections: chatSections(item.body) });
     }
     this.messages = next;
-    const display = transcriptRows(Array.from(next.values()), !!this.botId);
+    const liveTurn = !preview && !this.readOnly ? this.updateWork(ordered) : '';
+    const display = transcriptRows(Array.from(next.values()), !!this.botId, !preview && this.working, liveTurn);
     this.lastDisplayRows = display;
     this.rows.replace(display);
     this.messageCount = display.length;
@@ -664,7 +665,6 @@ export struct ChatPane {
     }
     this.updateContext(ordered);
     if (!this.readOnly) {
-      this.updateWork(ordered);
       this.updateGoal(ordered);
     }
     this.streamingKey = streamingAssistantKey(display, this.working);
@@ -2621,7 +2621,7 @@ export struct ChatPane {
               canRewind: this.canRewind(), onRewind: (id: string) => this.offerRewind(id),
               streaming: this.streamingKey === message.key,
               canQuote: !this.readOnly, onQuote: (text: string) => this.quoteMessage(text),
-              canOpenItem: !!this.botId && this.online && this.canOpenBotItem,
+              canOpenItem: this.online && this.canOpenBotItem, botChat: !!this.botId,
               onOpenItem: this.onOpenItem,
               canOpenMedia: this.online, onMedia: (media: ChatMediaRef) => this.openMedia(media),
               canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })

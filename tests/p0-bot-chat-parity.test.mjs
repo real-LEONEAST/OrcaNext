@@ -6,6 +6,7 @@ import { filterAutomationsByBot, preferredBotIndex } from '../entry/src/main/ets
 import { botItemMailUpdate, botItemNoteUpdate } from '../entry/src/main/ets/rpc/BotItemMail.ets';
 import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { formatQuoteDraft, streamingAssistantKey } from '../entry/src/main/ets/ui/models/ChatActions.ets';
+import { canRouteBotItem } from '../entry/src/main/ets/ui/models/BotTurnEffects.ets';
 import { chatSections } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { sameTranscriptMessage, transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
 
@@ -56,7 +57,8 @@ test('quote formatter and streaming assistant detection support the minimal assi
   assert.match(chat, /chat_more_actions/);
   assert.match(chat, /chat_copy_full/);
   assert.match(chat, /chat_quote_reply/);
-  assert.match(chat, /this\.row\.value\.role === 'assistant' && !this\.streaming && !!\(this\.row\.value\.copyText\?\.trim\(\)\)/);
+  assert.match(chat, /this\.row\.value\.role === 'assistant' && !this\.streaming &&\s*\(!!this\.row\.value\.copyText\?\.trim\(\) \|\| !!this\.row\.value\.turnEffects\?\.length\)/);
+  assert.match(chat, /if \(this\.row\.value\.copyText\?\.trim\(\)\) \{\s*this\.copyActions\(\)\s*\}\s*if \(this\.row\.value\.turnEffects\?\.length\)/);
 });
 
 test('Bot item updates expose card metadata, survive tail cache, and wire item navigation', async () => {
@@ -132,7 +134,15 @@ test('Bot item updates expose card metadata, survive tail cache, and wire item n
   const card = read('entry/src/main/ets/ui/BotItemChatCard.ets');
   assert.match(card, /this\.onOpenItem\(this\.summary\.number, this\.summary\.itemEventId \?\? this\.itemEventId,\s*this\.summary\.uid, this\.summary\.ownerBotId, this\.summary\.questionId\)/);
   const pane = read('entry/src/main/ets/ui/ChatPane.ets');
-  assert.match(pane, /canOpenItem: !!this\.botId && this\.online && this\.canOpenBotItem,\s*onOpenItem: this\.onOpenItem/);
+  assert.match(pane, /canOpenItem: this\.online && this\.canOpenBotItem, botChat: !!this\.botId,\s*onOpenItem: this\.onOpenItem/);
+  assert.match(chat, /canOpenItem: canRouteBotItem\(this\.canOpenItem, this\.botChat, summary\.ownerBotId\)/);
+  assert.equal(canRouteBotItem(true, true), true, 'Bot chat can supply the current owner');
+  assert.equal(canRouteBotItem(true, false), false, 'ordinary chat without an owner stays local');
+  assert.equal(canRouteBotItem(true, false, '   '), false);
+  assert.equal(canRouteBotItem(true, false, 'bot-A'), true, 'explicit owner can be verified via listBots');
+  for (const botChat of [true, false]) {
+    assert.equal(canRouteBotItem(false, botChat, 'bot-A'), false, 'offline or unsupported host');
+  }
 });
 
 test('automations filter by bot id, prefill selected bot on create, and keep global tab unchanged', () => {

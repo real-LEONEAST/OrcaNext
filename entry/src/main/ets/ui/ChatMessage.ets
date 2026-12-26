@@ -17,6 +17,8 @@ import { ChatMediaRef } from '../rpc/ChatMedia';
 import { BotItemSummary } from '../rpc/BotItemMail';
 import { mailItems } from '../rpc/AgentMail';
 import { BotItemChatCard, OpenChatItem } from './BotItemChatCard';
+import { BotTurnEffects } from './BotTurnEffects';
+import { canRouteBotItem } from './models/BotTurnEffects';
 
 @Component
 struct ChatDisclosure {
@@ -196,6 +198,7 @@ struct ChatMailRow {
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
   @Prop canOpenItem: boolean = false;
+  @Prop botChat: boolean = false;
   onOpenItem: OpenChatItem = () => {};
   @State private expanded: boolean = false;
 
@@ -245,9 +248,10 @@ struct ChatMailRow {
         if (index > 0) {
           Divider().color($r('app.color.orca_border_subtle')).strokeWidth(0.5)
         }
+        // TODO(B): pass canOpenMedia={this.canOpenMedia} and onMedia={this.onMedia} after B merges
         BotItemChatCard({ summary, disclosures: this.disclosures,
           disclosureKey: JSON.stringify([this.disclosureKey(), summary.uid, summary.number, summary.questionId, index]),
-          canOpenItem: this.canOpenItem, onOpenItem: this.onOpenItem,
+          canOpenItem: canRouteBotItem(this.canOpenItem, this.botChat, summary.ownerBotId), onOpenItem: this.onOpenItem,
           fallbackDetail: this.summaries().length === 1 ? this.row.value.mail?.detail ?? '' : '',
           itemEventId: index === 0 ? this.row.value.mail?.itemEventId : undefined })
       }, (summary: BotItemSummary, index: number) => JSON.stringify([index, summary]))
@@ -327,10 +331,12 @@ export struct ChatMessage {
   @Prop canQuote: boolean = false;
   onQuote: (text: string) => void = () => {};
   @Prop canOpenItem: boolean = false;
+  @Prop botChat: boolean = false;
   onOpenItem: OpenChatItem = () => {};
 
   private showAssistantActions(): boolean {
-    return this.row.value.role === 'assistant' && !this.streaming && !!(this.row.value.copyText?.trim());
+    return this.row.value.role === 'assistant' && !this.streaming &&
+      (!!this.row.value.copyText?.trim() || !!this.row.value.turnEffects?.length);
   }
 
   private copyAt(index: number): string {
@@ -353,7 +359,7 @@ export struct ChatMessage {
   }
 
   @Builder
-  assistantActionsBar() {
+  copyActions() {
     Row({ space: 2 }) {
       Button({ type: ButtonType.Normal }) {
         SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(15).fontColor([$r('app.color.orca_muted')])
@@ -367,7 +373,22 @@ export struct ChatMessage {
         .accessibilityText(localized($r('app.string.chat_more_actions')))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .bindMenu(this.assistantMoreMenu())
-    }.padding({ top: 2 })
+    }
+  }
+
+  @Builder
+  assistantActionsBar() {
+    Row({ space: 16 }) {
+      if (this.row.value.copyText?.trim()) {
+        this.copyActions()
+      }
+      if (this.row.value.turnEffects?.length) {
+        Row() {
+          BotTurnEffects({ effects: this.row.value.turnEffects!, canOpenItem: this.canOpenItem,
+            botChat: this.botChat, onOpenItem: this.onOpenItem })
+        }.layoutWeight(1).constraintSize({ minWidth: 0 }).justifyContent(FlexAlign.End)
+      }
+    }.width('100%').padding({ top: 2 })
   }
 
   @Builder
@@ -418,7 +439,7 @@ export struct ChatMessage {
     if (this.row.value.mail) {
       ChatMailRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
-        canOpenItem: this.canOpenItem, onOpenItem: this.onOpenItem })
+        canOpenItem: this.canOpenItem, botChat: this.botChat, onOpenItem: this.onOpenItem })
     } else if (this.row.value.activities) {
       ChatActivity({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
