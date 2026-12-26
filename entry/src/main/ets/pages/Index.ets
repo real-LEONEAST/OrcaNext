@@ -95,6 +95,7 @@ import {
   resolveMoreSheetTabs,
   serializeTabOrder
 } from '../ui/models/TabOrder';
+import { MoreTabReorderView } from '../ui/MoreTabReorderView';
 import { ThemeStore } from '../ui/theme/ThemeStore';
 import { RADIUS, SCREEN_INSET } from '../ui/theme/Theme';
 import {
@@ -2408,19 +2409,7 @@ struct Index {
   moreSheet() {
     Column({ space: 10 }) {
       Row() {
-        if (this.moreEditing) {
-          Button($r('app.string.more_reset_order'), { type: ButtonType.Normal })
-            .height(36).padding({ left: 4, right: 8 })
-            .fontSize(ROW_SUBTITLE.fontSize).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
-            .enabled(!isDefaultTabOrder(this.tabOrder()))
-            .opacity(isDefaultTabOrder(this.tabOrder()) ? DISABLED_OPACITY : 1)
-            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-            .onClick(() => this.resetMoreTabs())
-        } else {
-          Blank().width(64)
-        }
+        Blank().width(64)
         Text($r('app.string.nav_more'))
           .fontSize(NAV_TITLE.fontSize).lineHeight(lineHeightFp(NAV_TITLE))
           .fontWeight(NAV_TITLE.fontWeight).fontColor($r('app.color.orca_ink'))
@@ -2437,44 +2426,12 @@ struct Index {
       Scroll() {
         Column({ space: 12 }) {
           if (this.moreEditing) {
-            Text($r('app.string.more_reorder_hint'))
-              .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
-              .fontColor($r('app.color.orca_secondary'))
-              .width('100%').textAlign(TextAlign.Center)
-              .padding({ left: 8, right: 8, bottom: 2 })
-
-            GroupedCard({ onSheet: true }) {
-              Row({ space: 12 }) {
-                UiIcon({ glyph: $r('app.media.nav_feed'), iconSize: 20, tint: $r('app.color.orca_ink') })
-                Text($r('app.string.nav_activity'))
-                  .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
-                  .fontColor($r('app.color.orca_ink')).layoutWeight(1)
-                Text($r('app.string.more_pinned_first'))
-                  .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
-                  .fontColor($r('app.color.orca_muted'))
-                SymbolGlyph($r('sys.symbol.lock'))
-                  .fontSize(15).fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
-              }.width('100%').height(54).padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Center)
-
-              ForEach(this.tabOrder().slice(0, 3), (tabId: ReorderableTabId) => {
-                GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
-                this.moreReorderRow(tabId)
-              }, (tabId: ReorderableTabId) => 'pin:' + tabId)
-            }
-
-            Text($r('app.string.more_in_more'))
-              .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
-              .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
-              .width('100%').padding({ left: 4, top: 4 })
-
-            GroupedCard({ onSheet: true }) {
-              ForEach(this.moreSheetTabs(), (tabId: ReorderableTabId, index: number) => {
-                if (index > 0) {
-                  GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
-                }
-                this.moreReorderRow(tabId)
-              }, (tabId: ReorderableTabId) => 'more:' + tabId)
-            }
+            MoreTabReorderView({
+              order: this.tabOrder(),
+              editing: this.moreEditing,
+              onChange: (next: ReorderableTabId[]) => this.applyTabOrder(next),
+              onReset: () => this.resetMoreTabs()
+            })
           } else {
             GroupedCard({ onSheet: true }) {
               ForEach(this.moreSheetTabs(), (tabId: ReorderableTabId, index: number) => {
