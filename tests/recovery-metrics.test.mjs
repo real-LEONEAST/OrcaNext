@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  ConnectionDiagnostics, DiagnosticPreference, DiagnosticStatus, setDiagnosticsRecording
+} from '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
+import {
+  RecoveryMetrics, RecoveryFailure, RecoveryTrigger
+} from '../entry/src/main/ets/session/RecoveryMetrics.ets';
+
+function start(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  setDiagnosticsRecording(true);
+  t.after(() => setDiagnosticsRecording(false));
+  return ms => t.mock.timers.tick(ms);
+}
+
+test('nearest-rank successful percentiles, separate cancellation denominator and per-direction groups', t => {
+  const tick = start(t);
+  const metrics = new RecoveryMetrics();
+  assert.equal(metrics.summary().failureRate, undefined);
+  assert.equal(metrics.summary().p50, undefined);
+  for (let i = 20; i >= 1; i--) {
+    metrics.begin(RecoveryTrigger.WifiToCell);
+    tick(i);
+    metrics.success('relay', true);
+  }
+  metrics.begin(RecoveryTrigger.CellToWifi);
+  metrics.fail(RecoveryFailure.Authentication);
+  metrics.begin(RecoveryTrigger.Network);
+  metrics.cancel();
+  const result = metrics.summary();
+  assert.equal(result.p50, 10);
+  assert.equal(result.p95, 19);
+  assert.equal(result.failureRate, 1 / 21);
+  assert.equal(result.count, 22);
+  assert.equal(result.canceled, 1);
+  assert.equal(metrics.summary(RecoveryTrigger.WifiToCell, true).count, 20);
+  assert.equal(metrics.summary(RecoveryTrigger.CellToWifi).failureRate, 1);
+  assert.equal(metrics.summary(RecoveryTrigger.Network).failureRate, undefined);
+  for (let i = 1; i <= 100; i++) {
+    metrics.begin(RecoveryTrigger.Foreground);
+    tick(i);
+    metrics.success('lan', false);
+  }
+  assert.equal(metrics.summary().count, 100);
+  assert.equal(metrics.summary().p95, 95);
+  assert.equal(metrics.summary().canceled, 0);
+  assert.equal(metrics.summary().failureRate, 0);
+  assert.equal(metrics.summary(undefined, true).count, 0);
+});
+
+test('original event, 30 s window and first business reply are measured once, independent of wall time', t => {
+  const tick = start(t);
+  let elapsed = 2000;
+  const metrics = new RecoveryMetrics(() => {}, () => elapsed);
+  metrics.begin(RecoveryTrigger.Network, 1850);
+  tick(5000);
+  elapsed += 500;
+  metrics.success('lan', false);
+  elapsed += 25;
+  metrics.businessReply();
+  elapsed += 100;
+  metrics.businessReply();
+  assert.equal(metrics.summary().latest.elapsedMs, 650);
+  assert.equal(metrics.summary().latest.businessMs, 675);
+  metrics.begin(RecoveryTrigger.Foreground);
+  elapsed += 30000;
+  tick(30000);
+  metrics.success('relay', true);
+  metrics.fail(RecoveryFailure.Storage);
+  assert.equal(metrics.summary().count, 2);
+  assert.equal(metrics.summary().latest.failure, RecoveryFailure.Timeout);
+  assert.equal(metrics.summary().latest.elapsedMs, 30000);
+  metrics.begin(RecoveryTrigger.Network);
+  metrics.begin(RecoveryTrigger.Foreground);
+  metrics.cancel();
+  assert.equal(metrics.summary().canceled, 2);
+});
+
+test('a transient failure is counted only if the observation window ends before recovery', t => {
+  const tick = start(t);
+  const metrics = new RecoveryMetrics();
+  metrics.begin(RecoveryTrigger.Network);
+  metrics.retry(RecoveryFailure.Network);
+  tick(1000);
+  metrics.success('lan', true);
+  assert.equal(metrics.summary().failureRate, 0);
+  metrics.begin(RecoveryTrigger.Network);
+  metrics.retry(RecoveryFailure.RateLimit);
+  tick(29999);
+  assert.equal(metrics.summary().count, 1);
+  tick(1);
+  assert.equal(metrics.summary().latest.failure, RecoveryFailure.RateLimit);
+  assert.equal(metrics.summary().failureRate, 0.5);
+  metrics.success('relay', true);
+  assert.equal(metrics.summary().count, 2);
+});
+
+test('opt-in only, duplicate counts stay host-local, bounded and short-lived; disabling forgets operations', t => {
+  const tick = start(t);
+  const a = new ConnectionDiagnostics().recovery;
+  const b = new ConnectionDiagnostics().recovery;
+  const id = 'opaque-operation';
+  setDiagnosticsRecording(false);
+  a.sent(id);
+  a.begin(RecoveryTrigger.Network);
+  a.success('relay', true);
+  setDiagnosticsRecording(true);
+  a.sent(id);
+  b.sent(id);
+  assert.equal(a.summary().count, 0);
+  assert.equal(a.summary().duplicates, 0);
+  a.sent(id);
+  a.sent(id);
+  a.sent('second');
+  a.sent('second');
+  assert.equal(a.summary().duplicates, 3);
+  assert.equal(b.summary().duplicates, 0);
+  a.begin(RecoveryTrigger.Available);
+  setDiagnosticsRecording(false);
+  setDiagnosticsRecording(true);
+  a.success('lan', false);
+  a.sent(id);
+  assert.equal(a.summary().count, 0);
+  tick(60000);
+  a.sent(id);
+  for (let i = 0; i < 256; i++) a.sent('test-' + i);
+  a.sent(id);
+  assert.equal(a.summary().duplicates, 3);
+  a.sent(id);
+  assert.equal(a.summary().duplicates, 4);
+});
+
+test('only whitelisted outcomes and numbers reach the report and mutable summary copies', t => {
+  start(t);
+  const log = new ConnectionDiagnostics();
+  const marker = 'private-name ws://192.0.2.18:10001/secret?token=test';
+  const metrics = log.recovery;
+  metrics.begin(marker);
+  metrics.fail(marker);
+  assert.equal(metrics.summary().count, 0);
+  metrics.begin(RecoveryTrigger.Available);
+  metrics.success(marker, false);
+  metrics.fail(marker);
+  assert.equal(metrics.summary().latest.failure, RecoveryFailure.Other);
+  metrics.summary().latest.trigger = marker;
+  metrics.sent(marker);
+  metrics.sent(marker);
+  const report = log.report(DiagnosticStatus.Ready, DiagnosticPreference.Auto);
+  assert.match(report, /P50\/P95/);
+  assert.match(report, /重复发送（含手动重试）　1/);
+  assert.doesNotMatch(report + JSON.stringify(metrics.summary()), /private-name|secret|token|192\.0\.2|ws:\/\//);
+});

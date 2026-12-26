@@ -11,6 +11,7 @@ import { LocalStorageError } from '../storage/HostStores';
 import { Transport, TransportPreference, TransportType } from '../transport/Transport';
 import { RelayDialCredential, RelayError, relayRetryDelay } from '../transport/relay/RelayProtocol';
 import { RelaySession } from './RelaySession';
+import { RecoveryFailure, RecoveryTrigger } from './RecoveryMetrics';
 import {
   ConnectionDiagnostics, DiagnosticChannel, DiagnosticCode, DiagnosticStage, diagnosticChannel
 } from './ConnectionDiagnostics';
@@ -70,6 +71,38 @@ interface ProbeStatus {
 const FOREGROUND_PROBE_MS = 4000;
 const RELAY_SILENCE_MS = 500;
 
+enum DialMode {
+  Normal,
+  ForegroundRelay,
+  AlternateRelay,
+  AlternateLan,
+  Staggered
+}
+
+interface CandidateResult {
+  attempt: DialAttempt;
+  error?: Error;
+}
+
+function recoveryFailure(error: Error): RecoveryFailure {
+  if (error instanceof LocalStorageError || (error instanceof HandshakeError && error.kind === 'storage')) {
+    return RecoveryFailure.Storage;
+  }
+  if (error instanceof HandshakeError) {
+    return RecoveryFailure.Authentication;
+  }
+  if (error instanceof RelayError) {
+    if (error.kind === 'rate_limit') return RecoveryFailure.RateLimit;
+    if (error.kind.endsWith('timeout')) return RecoveryFailure.Timeout;
+    if (['credential', 'invite_expired', 'install', 'confirmation'].includes(error.kind)) return RecoveryFailure.Lease;
+    return RecoveryFailure.Network;
+  }
+  if (error instanceof RpcError) {
+    return error.code.endsWith('timeout') ? RecoveryFailure.Timeout : RecoveryFailure.Network;
+  }
+  return RecoveryFailure.Other;
+}
+
 // Only the candidate belongs to a dial. The published socket stays usable
 // until the replacement completes authentication and Relay confirmation.
 class DialAttempt {
@@ -77,11 +110,20 @@ class DialAttempt {
   basis?: RelayDialCredential;
   basisVersion?: number;
   canceled = false;
-  readonly fast: boolean;
+  readonly mode: DialMode;
+  alternate?: DialAttempt;
+  route = DiagnosticChannel.Lan;
+  started = 0;
+  release?: () => void;
   private stopBackoff?: () => void;
 
-  constructor(fast: boolean) {
-    this.fast = fast;
+  constructor(mode: DialMode) {
+    this.mode = mode;
+  }
+
+  get fast(): boolean {
+    return this.mode === DialMode.ForegroundRelay || this.mode === DialMode.AlternateRelay ||
+      this.mode === DialMode.AlternateLan;
   }
 
   check(): void {
@@ -105,6 +147,8 @@ class DialAttempt {
 
   cancel(): void {
     this.canceled = true;
+    this.release?.();
+    this.alternate?.cancel();
     this.stopBackoff?.();
     this.close();
   }
@@ -135,6 +179,9 @@ export class HostSession {
   private stopped = false;
   private automatic = false;
   private backgrounded = false;
+  private online = true;
+  private pendingNetwork?: RecoveryTrigger;
+  private networkProbe = false;
   private retryTimer = -1;
   private probeTimer = -1;
   private resumeTimer = -1;
@@ -143,6 +190,7 @@ export class HostSession {
   private retryingRelay = false;
   private retryNotBefore = 0;
   private dialWork?: Promise<void>;
+  private preparing?: Promise<void>;
   private version = 2;
   private current = ConnectionState.Idle;
   private connectionError?: Error;
@@ -180,12 +228,15 @@ export class HostSession {
     }
   }
 
-  private diagnosticError(error: Error): void {
+  private diagnosticError(error: Error, candidate?: DialAttempt): void {
+    const route = candidate?.route ?? this.diagnosticRoute;
     const code = error instanceof LocalStorageError ? DiagnosticCode.Storage :
       error instanceof HandshakeError ? DiagnosticCode.Authentication :
         error instanceof RelayError && error.kind === 'invite_expired' ? DiagnosticCode.Expired :
-          this.diagnosticRoute === DiagnosticChannel.Relay ? DiagnosticCode.Relay : DiagnosticCode.Network;
-    this.diagnostic(DiagnosticStage.Error, code);
+          route === DiagnosticChannel.Relay ? DiagnosticCode.Relay : DiagnosticCode.Network;
+    if (!this.stopped) {
+      this.diagnostics.record(route, DiagnosticStage.Error, code, candidate?.started ?? this.attemptStarted);
+    }
   }
 
   get state(): ConnectionState {
@@ -227,9 +278,11 @@ export class HostSession {
   }
 
   // Pairing has bounded Relay retries. Saved profiles retry while the app is active.
-  start(automatic: boolean, verify?: VerifyPairing, reconnecting: boolean = false): Promise<void> {
+  start(automatic: boolean, verify?: VerifyPairing, reconnecting: boolean = false,
+    online: boolean = true): Promise<void> {
     this.automatic = automatic;
-    if (automatic && this.backgrounded && !this.stopped) {
+    this.online = online;
+    if (automatic && (this.backgrounded || !online) && !this.stopped) {
       this.setState(ConnectionState.Reconnecting);
       return Promise.resolve();
     }
@@ -247,6 +300,7 @@ export class HostSession {
 
   async settled(): Promise<void> {
     await this.dialWork?.catch(() => {});
+    await this.preparing?.catch(() => {});
     await this.target.relay?.settled();
   }
 
@@ -266,20 +320,61 @@ export class HostSession {
     this.stopProbes();
     this.stopRetry();
     if (this.automatic) {
-      this.attempt?.cancel();
+      this.diagnostics.recovery.cancel();
+      this.cancelDial();
     }
   }
 
   onForeground(): void {
     this.backgrounded = false;
-    if (this.stopped || !this.automatic) {
+    if (this.stopped || !this.automatic || !this.online) {
+      return;
+    }
+    if (this.pendingNetwork) {
+      this.onNetworkChanged(true, this.pendingNetwork);
       return;
     }
     if (this.current === ConnectionState.Connected && this.connection?.isOpen) {
       this.stopProbes();
+      this.diagnostics.recovery.begin(RecoveryTrigger.Foreground);
       this.probe(this.connection, true);
     } else if (this.current === ConnectionState.Reconnecting) {
+      if (!this.attempt) {
+        this.diagnostics.recovery.begin(RecoveryTrigger.Foreground);
+      }
       this.resume();
+    }
+  }
+
+  onNetworkChanged(available: boolean, trigger: RecoveryTrigger = RecoveryTrigger.Network, started?: number): void {
+    if (!this.automatic || this.stopped || this.current === ConnectionState.Failed) {
+      return;
+    }
+    this.online = available;
+    this.stopProbes();
+    this.stopRetry();
+    this.cancelDial();
+    this.diagnostics.recovery.cancel();
+    this.pendingNetwork = this.backgrounded && available ? trigger : undefined;
+    if (!available || this.backgrounded) {
+      return;
+    }
+    this.diagnostics.recovery.begin(trigger, started);
+    const connection = this.connection;
+    if (connection?.isOpen) {
+      this.probe(connection, true, true);
+    } else {
+      this.resume(true);
+    }
+  }
+
+  private cancelDial(): void {
+    const attempt = this.attempt;
+    this.attempt = undefined;
+    this.dialWork = undefined;
+    attempt?.cancel();
+    if (attempt && !this.stopped && !this.connection && this.current === ConnectionState.Connecting) {
+      this.setState(ConnectionState.Reconnecting, this.connectionError);
     }
   }
 
@@ -287,18 +382,27 @@ export class HostSession {
     return !!this.target.relay && !!this.relayBasis && this.target.preference !== 'lan';
   }
 
-  private resume(): void {
-    if (this.stopped || this.backgrounded || this.attempt) {
+  private resume(switching: boolean = false, previous?: string): void {
+    if (this.stopped || this.backgrounded || !this.online || this.attempt) {
       return;
     }
     this.stopRetry();
     const remaining = this.retryNotBefore - Date.now();
     if (remaining > 0) {
+      this.diagnostics.recovery.retry(RecoveryFailure.RateLimit);
       if (!this.connection) {
-        this.armRetry(remaining, true);
+        this.armRetry(remaining, true, switching);
       }
     } else {
-      this.runDial(true, undefined, true, this.canResumeRelay()).catch(() => {});
+      let mode = DialMode.Normal;
+      if (switching && this.target.relay && (this.target.preference ?? 'auto') === 'auto') {
+        const original = previous ?? this.connection?.transportType;
+        mode = original === TransportType.LAN ? DialMode.AlternateRelay :
+          this.connection ? DialMode.AlternateLan : DialMode.Staggered;
+      } else if (this.canResumeRelay()) {
+        mode = DialMode.ForegroundRelay;
+      }
+      this.runDial(true, undefined, true, mode).catch(() => {});
     }
   }
 
@@ -369,6 +473,7 @@ export class HostSession {
     this.stopped = true;
     this.stopRetry();
     this.stopProbes();
+    this.diagnostics.recovery.cancel();
     this.attempt?.cancel();
     const connection = this.connection;
     this.connection = undefined;
@@ -378,18 +483,21 @@ export class HostSession {
   }
 
   private runDial(announce: boolean, verify?: VerifyPairing, reconnecting: boolean = false,
-    fast: boolean = false): Promise<void> {
+    mode: DialMode = DialMode.Normal): Promise<void> {
     if (!this.dialWork) {
-      const attempt = new DialAttempt(fast);
+      const attempt = new DialAttempt(mode);
       this.attempt = attempt;
-      this.dialWork = this.dial(attempt, announce, verify, reconnecting).finally(() => {
+      const work: Promise<void> = this.dial(attempt, announce, verify, reconnecting).finally(() => {
+        if (this.dialWork !== work) {
+          return;
+        }
         this.attempt = undefined;
         this.dialWork = undefined;
-        // A rapid background / foreground pair may arrive while close is settling.
-        if (attempt.canceled && this.current === ConnectionState.Reconnecting) {
-          this.resume();
-        }
       });
+      if (this.attempt === attempt) {
+        this.dialWork = work;
+      }
+      return work;
     }
     return this.dialWork;
   }
@@ -399,7 +507,7 @@ export class HostSession {
     if (this.stopped) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
-    this.diagnosticRoute = attempt.fast ? DiagnosticChannel.Relay :
+    this.diagnosticRoute = attempt.fast && attempt.mode !== DialMode.AlternateLan ? DiagnosticChannel.Relay :
       diagnosticChannel(this.target.preference ?? TransportType.LAN);
     if (!this.connection) {
       this.setState(reconnecting || this.failures !== 0 ? ConnectionState.Reconnecting : ConnectionState.Connecting,
@@ -407,26 +515,33 @@ export class HostSession {
     }
     try {
       attempt.check();
-      const connection = await this.selectPath(attempt, announce, verify);
+      let winner = attempt;
+      if ((attempt.mode === DialMode.Staggered || attempt.mode === DialMode.AlternateLan) && this.target.relay) {
+        winner = await this.staggered(attempt, this.target.relay);
+      } else {
+        await this.selectPath(attempt, announce, verify);
+      }
+      await this.target.relay?.settled();
       attempt.check();
-      if (!connection.isOpen) {
+      const connection = winner.connection;
+      if (!connection?.isOpen) {
         throw new RpcError('disconnected', 'Connection closed during setup');
       }
-      this.activate(attempt, connection);
+      this.activate(winner, connection);
     } catch (error) {
       const problem = error instanceof Error ? error : new Error('Connection failed');
       attempt.close();
+      attempt.alternate?.cancel();
       if (!this.stopped && !attempt.canceled) {
         if (this.connection) {
           // A speculative refusal never tears down the still-live original.
           this.rememberRateLimit(problem);
         } else if (!this.automatic || this.isTerminal(problem, attempt.fast)) {
+          this.diagnostics.recovery.fail(recoveryFailure(problem));
           this.setState(ConnectionState.Failed, problem);
         } else {
           this.scheduleRetry(problem);
         }
-      } else if (!this.stopped && !this.connection && this.current !== ConnectionState.Failed) {
-        this.setState(ConnectionState.Reconnecting, this.connectionError);
       }
       throw problem;
     }
@@ -452,6 +567,10 @@ export class HostSession {
     this.relayBasisVersion = attempt.basisVersion;
     this.version = connection.version;
     this.authenticatedEpoch = ++HostSession.lastConnectionEpoch;
+    this.retryingRelay = connection.transportType === TransportType.RELAY;
+    this.diagnosticRoute = attempt.route;
+    this.attemptStarted = attempt.started;
+    this.diagnostics.recovery.success(connection.transportType, true);
     this.diagnostic(DiagnosticStage.Ready, DiagnosticCode.Connected);
     if (this.connection !== connection) {
       return;
@@ -467,6 +586,122 @@ export class HostSession {
     }
   }
 
+  private async openLan(attempt: DialAttempt): Promise<RpcConnection> {
+    let connection: RpcConnection;
+    try {
+      connection = await this.open(attempt, this.makeTransport(this.target.endpoint), 2);
+    } catch (error) {
+      if (!(error instanceof HandshakeError) || error.kind !== 'legacy_retry' || this.stopped) {
+        throw error as Error;
+      }
+      attempt.check();
+      connection = await this.open(attempt, this.makeTransport(this.target.endpoint), 1);
+    }
+    if (this.automatic && this.target.relay && this.target.preference !== 'lan') {
+      const params: Probe = { probe: true };
+      const status = await connection.call('status.get', params, 8000, false) as ProbeStatus;
+      if (typeof status?.runtimeId !== 'string' || status.runtimeId.length === 0) {
+        throw new RpcError('protocol', 'Desktop status is unavailable');
+      }
+    }
+    return connection;
+  }
+
+  // With no incumbent, keep both candidates private until one is fully prepared.
+  // Resolve failures as values so the other path can finish without an unhandled rejection.
+  private async readCandidate(attempt: DialAttempt, relay?: RelaySession,
+    waitForLoss: boolean = false): Promise<CandidateResult> {
+    try {
+      if (!relay) {
+        await this.openLan(attempt);
+      } else {
+        await new Promise<void>(resolve => {
+          // A live Relay is already one of the two paths. Do not dial a third socket.
+          const timer = waitForLoss ? -1 : setTimeout(resolve, RELAY_SILENCE_MS);
+          attempt.release = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        attempt.check();
+        attempt.started = Date.now();
+        attempt.route = DiagnosticChannel.Relay;
+        this.diagnostics.record(attempt.route, DiagnosticStage.Route, DiagnosticCode.Started, attempt.started);
+        this.retryingRelay = true;
+        this.diagnosticRoute = DiagnosticChannel.Relay;
+        this.publish();
+        const lease = await relay.resumeCandidate(undefined);
+        attempt.check();
+        const transport = relay.transport(lease, () => !attempt.canceled && !!attempt.connection);
+        attempt.basis = lease;
+        await this.open(attempt, transport, 2);
+        attempt.basisVersion = transport.hello?.acceptedCredentialVersion;
+      }
+      return { attempt };
+    } catch (error) {
+      const problem = error as Error;
+      if (!attempt.canceled) {
+        this.rememberRateLimit(problem);
+      }
+      return { attempt, error: problem };
+    }
+  }
+
+  private async staggered(lan: DialAttempt, relay: RelaySession): Promise<DialAttempt> {
+    const other = new DialAttempt(DialMode.AlternateRelay);
+    lan.alternate = other;
+    this.retryingRelay = false;
+    const direct = this.readCandidate(lan);
+    const resume = this.readCandidate(other, relay, !!this.connection);
+    let result = await Promise.race([direct, resume]);
+    let needsSelection = false;
+    for (let index = 0; index < 2; index++) {
+      lan.check();
+      const candidate = result.attempt;
+      const connection = candidate.connection;
+      try {
+        if (result.error || !connection?.isOpen) {
+          throw result.error ?? new RpcError('disconnected', 'Candidate closed');
+        }
+        await this.preparePath(connection, true, undefined, candidate.basis, candidate.basisVersion);
+        lan.check();
+        if (!connection.isOpen) {
+          throw new RpcError('disconnected', 'Candidate closed during setup');
+        }
+        if (candidate === lan) {
+          other.cancel();
+        } else {
+          lan.close();
+        }
+        return candidate;
+      } catch (error) {
+        lan.check();
+        candidate.close();
+        const problem = error as Error;
+        this.diagnosticError(problem, candidate);
+        if (this.isTerminal(problem, true)) {
+          throw problem;
+        }
+        if (candidate === other && problem instanceof RelayError && problem.kind === 'credential') {
+          needsSelection = true;
+        }
+        if (index === 1) {
+          if (needsSelection && Date.now() >= this.retryNotBefore) {
+            // LAN has failed. Ordinary selection can now try a rotated lease or an unfinished install.
+            await this.openRelayPath(lan, relay, true, undefined, other.basis);
+            return lan;
+          }
+          throw problem;
+        }
+        if (!this.connection) {
+          other.release?.();
+        }
+        result = await (candidate === lan ? resume : direct);
+      }
+    }
+    throw new RelayError('connect');
+  }
+
   private async selectPath(attempt: DialAttempt, announce: boolean, verify?: VerifyPairing): Promise<RpcConnection> {
     const relay = this.target.relay;
     const preference = attempt.fast ? 'relay' : (verify ? this.firstPath : undefined) ?? this.target.preference ?? 'auto';
@@ -474,16 +709,7 @@ export class HostSession {
     if (preference !== 'relay') {
       this.attemptStarted = Date.now();
       try {
-        let connection: RpcConnection;
-        try {
-          connection = await this.open(attempt, this.makeTransport(this.target.endpoint), 2);
-        } catch (error) {
-          if (!(error instanceof HandshakeError) || error.kind !== 'legacy_retry' || this.stopped) {
-            throw error as Error;
-          }
-          attempt.check();
-          connection = await this.open(attempt, this.makeTransport(this.target.endpoint), 1);
-        }
+        const connection = await this.openLan(attempt);
         await this.preparePath(connection, announce, verify);
         if (connection.isOpen) {
           return connection;
@@ -532,15 +758,19 @@ export class HostSession {
   }
 
   private async openRelayPath(attempt: DialAttempt, relay: RelaySession, announce: boolean,
-    verify?: VerifyPairing): Promise<RpcConnection> {
+    verify?: VerifyPairing, refused?: RelayDialCredential): Promise<RpcConnection> {
     this.attemptStarted = Date.now();
     this.diagnostic(DiagnosticStage.Route, DiagnosticCode.Started);
-    const candidates = attempt.fast ? [await relay.resumeCandidate(this.relayBasis)] :
-      await relay.candidates(this.target.invite);
+    const resumeOnly = attempt.mode === DialMode.ForegroundRelay || attempt.mode === DialMode.AlternateRelay;
+    const previous = attempt.mode === DialMode.ForegroundRelay ? this.relayBasis : undefined;
+    const candidates = resumeOnly ? [await relay.resumeCandidate(previous)] : await relay.candidates(this.target.invite);
     let refusal: Error = new RelayError('credential');
     for (const candidate of candidates) {
       attempt.check();
-      const transport = relay.transport(candidate);
+      if (candidate.token === refused?.token) {
+        continue;
+      }
+      const transport = relay.transport(candidate, () => !attempt.canceled && attempt.connection !== undefined);
       try {
         const connection = await this.open(attempt, transport, 2);
         await this.preparePath(connection, announce, verify, candidate, transport.hello?.acceptedCredentialVersion);
@@ -595,23 +825,38 @@ export class HostSession {
       await verify(connection);
     }
     if (announce) {
-      if (this.target.relay && connection.transportType === TransportType.LAN && this.target.preference !== 'lan') {
-        const params: Probe = { probe: true };
-        const status = await connection.call('status.get', params, 8000, false) as ProbeStatus;
-        if (typeof status?.runtimeId !== 'string' || status.runtimeId.length === 0) {
-          throw new RpcError('protocol', 'Desktop status is unavailable');
+      // Once issued, a credential write must finish before the next generation takes ownership.
+      const previous = this.preparing;
+      const work = (async (): Promise<void> => {
+        await previous?.catch(() => {});
+        await this.target.relay?.settled();
+        if (!connection.isOpen) {
+          throw new RpcError('disconnected', 'Candidate retired');
+        }
+        await this.announceOn(connection);
+        if (connection.isOpen) {
+          await this.target.relay?.prepare(connection, candidate, outerVersion);
+        }
+      })();
+      this.preparing = work;
+      try {
+        await work;
+      } finally {
+        if (this.preparing === work) {
+          this.preparing = undefined;
         }
       }
-      await this.announceOn(connection);
-      await this.target.relay?.prepare(connection, candidate, outerVersion);
     }
   }
 
   private async open(attempt: DialAttempt, transport: Transport, version: number): Promise<RpcConnection> {
     attempt.check();
-    this.diagnosticRoute = diagnosticChannel(transport.type);
-    this.attemptStarted = Date.now();
-    this.diagnostic(DiagnosticStage.Dial, DiagnosticCode.Started);
+    attempt.route = diagnosticChannel(transport.type);
+    attempt.started = Date.now();
+    this.diagnosticRoute = attempt.route;
+    this.attemptStarted = attempt.started;
+    this.diagnostics.record(attempt.route, DiagnosticStage.Dial, DiagnosticCode.Started, attempt.started);
+    attempt.check();
     const connection: RpcConnection = new RpcConnection(transport, this.target.publicKeyB64, this.target.deviceToken,
       version, this.latch, this.random, (error: Error) => {
         if (this.connection === connection) {
@@ -619,7 +864,18 @@ export class HostSession {
         } else if (attempt.connection === connection) {
           this.rememberRateLimit(error);
         }
-      }, () => this.diagnostic(DiagnosticStage.Handshake, DiagnosticCode.Started));
+      }, () => {
+        if (!attempt.canceled && !this.stopped) {
+          this.diagnostics.record(attempt.route, DiagnosticStage.Handshake, DiagnosticCode.Started, attempt.started);
+        }
+      }, {
+        sent: operation => this.diagnostics.recovery.sent(operation),
+        reply: () => {
+          if (this.connection === connection) {
+            this.diagnostics.recovery.businessReply();
+          }
+        }
+      });
     attempt.connection = connection;
     await connection.open();
     attempt.check();
@@ -634,6 +890,8 @@ export class HostSession {
 
   private lost(error: Error): void {
     const fastPending = this.resumeTimer !== -1;
+    const switching = this.networkProbe;
+    const previous = this.connection?.transportType;
     this.stopProbes();
     this.connection = undefined;
     this.clearStreamIds();
@@ -642,16 +900,19 @@ export class HostSession {
     }
     this.diagnosticError(error);
     if (!this.automatic || this.isTerminal(error, true)) {
-      this.attempt?.cancel();
+      this.cancelDial();
+      this.diagnostics.recovery.fail(recoveryFailure(error));
       this.setState(ConnectionState.Failed, error);
     } else if (error instanceof RelayError && error.kind === 'rate_limit') {
-      this.attempt?.cancel();
+      this.cancelDial();
+      this.rememberRateLimit(error);
       this.scheduleRetry(error);
-    } else if (this.attempt?.fast || fastPending) {
+    } else if (this.attempt?.fast || fastPending || switching) {
       // The incumbent closed before the 500 ms grace period or while the
       // replacement was opening. Never start a second retry alongside it.
       this.setState(ConnectionState.Reconnecting, error);
-      this.resume();
+      this.attempt?.alternate?.release?.();
+      this.resume(switching, fastPending ? previous : undefined);
     } else {
       this.scheduleRetry(error);
     }
@@ -679,14 +940,14 @@ export class HostSession {
     this.retryTimer = -1;
   }
 
-  private armRetry(delay: number, resume: boolean): void {
-    if (this.backgrounded || this.stopped) {
+  private armRetry(delay: number, resume: boolean, switching: boolean = false): void {
+    if (this.backgrounded || this.stopped || !this.online) {
       return;
     }
     this.retryTimer = setTimeout(() => {
       this.retryTimer = -1;
       if (resume) {
-        this.resume();
+        this.resume(switching);
       } else {
         this.runDial(true).catch(() => {});
       }
@@ -698,6 +959,9 @@ export class HostSession {
       return;
     }
     const failures = this.failures++;
+    if (error) {
+      this.diagnostics.recovery.retry(recoveryFailure(error));
+    }
     const delay = this.retryingRelay ? relayRetryDelay(error, failures, Math.random()) : reconnectDelay(failures);
     this.rememberRateLimit(error, delay);
     this.armRetry(Math.max(delay, this.retryNotBefore - Date.now()), false);
@@ -710,26 +974,29 @@ export class HostSession {
     clearTimeout(this.resumeTimer);
     this.probeTimer = -1;
     this.resumeTimer = -1;
+    this.networkProbe = false;
     this.connection?.cancelProbe();
   }
 
   private armProbe(connection: RpcConnection): void {
-    if (this.backgrounded || this.stopped) {
+    if (this.backgrounded || this.stopped || !this.online) {
       return;
     }
     clearTimeout(this.probeTimer);
     this.probeTimer = setTimeout(() => this.probe(connection, false), 15000);
   }
 
-  private probe(connection: RpcConnection, foreground: boolean): void {
-    if (this.backgrounded || this.stopped || this.connection !== connection || !connection.isOpen) {
+  private probe(connection: RpcConnection, foreground: boolean, switching: boolean = false): void {
+    if (this.backgrounded || this.stopped || !this.online || this.connection !== connection || !connection.isOpen) {
       return;
     }
-    if (foreground && this.canResumeRelay()) {
+    this.networkProbe = switching;
+    if (foreground && (this.canResumeRelay() ||
+      (switching && this.target.relay && (this.target.preference ?? 'auto') === 'auto'))) {
       this.resumeTimer = setTimeout(() => {
         this.resumeTimer = -1;
         if (this.connection === connection) {
-          this.resume();
+          this.resume(switching);
         }
       }, RELAY_SILENCE_MS);
     }
@@ -745,8 +1012,9 @@ export class HostSession {
       }
       this.stopProbes();
       if (this.attempt?.fast) {
-        this.attempt.cancel();
+        this.cancelDial();
       }
+      this.diagnostics.recovery.success(connection.transportType, false);
       this.failures = 0;
       this.armProbe(connection);
     });

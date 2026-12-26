@@ -14,6 +14,7 @@ import {
   ConnectionDiagnostics, DiagnosticCode, DiagnosticStage, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { RelaySession, initialRelayRecord } from '../session/RelaySession';
+import { initializeRecoveryClock } from '../session/RecoveryMetrics';
 import {
   PairingAttempt, PairingAttemptError, pairingAttemptId, readPairingAttempt, savePairingAttempt
 } from '../session/PairingRecovery';
@@ -21,6 +22,7 @@ import { AssetCredentialStore, PreferencesHostStore, openChatTailCache } from '.
 import { ChatTailCache } from '../storage/ChatTailCache';
 import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost } from '../storage/HostStores';
 import { LanWebSocketTransport } from '../transport/LanWebSocketTransport';
+import { DefaultNetworkMonitor } from '../transport/DefaultNetworkMonitor';
 import { TransportPreference, TransportType } from '../transport/Transport';
 import { RelayDialCredential, RelayError } from '../transport/relay/RelayProtocol';
 
@@ -115,6 +117,7 @@ export class OrcaClientService {
   private selectedId?: string;
   private selection = 0;
   private backgrounded = false;
+  private lifecycle = 0;
   private readonly connections = new Map<string, HostConnection>();
   private readonly diagnostics = new Map<string, ConnectionDiagnostics>();
   private readonly operations = new Map<string, HostOperation>();
@@ -127,20 +130,30 @@ export class OrcaClientService {
   private readonly random: RandomSource;
   private readonly makeTransport: TransportFactory;
   private readonly pairingPolicy: PairingPathPolicy;
+  private readonly network: DefaultNetworkMonitor;
 
   constructor(hosts: HostStore, credentials: CredentialStore,
     random: RandomSource, makeTransport: TransportFactory, chatTails: ChatTailCache = new ChatTailCache(),
-    pairingPolicy: PairingPathPolicy = PairingPathPolicy.LanFirst) {
+    pairingPolicy: PairingPathPolicy = PairingPathPolicy.LanFirst, network: DefaultNetworkMonitor = new DefaultNetworkMonitor()) {
     this.hosts = hosts;
     this.credentials = credentials;
     this.random = random;
     this.makeTransport = makeTransport;
     this.chatTails = chatTails;
     this.pairingPolicy = pairingPolicy;
+    this.network = network;
+    this.network.start((available, trigger, started) => {
+      this.connections.forEach((entry, hostId) => {
+        if (!this.operations.get(hostId)?.incoming && this.connections.get(hostId) === entry) {
+          entry.session?.onNetworkChanged(available, trigger, started);
+        }
+      });
+    });
   }
 
   static async open(context: common.UIAbilityContext): Promise<OrcaClientService> {
     const openingCache = openChatTailCache(context).catch(() => new ChatTailCache());
+    await initializeRecoveryClock();
     const hosts = await PreferencesHostStore.open(context);
     const chatTails = await openingCache;
     chatTails.keepHosts(hosts.list().map(host => host.profile.hostId));
@@ -531,6 +544,9 @@ export class OrcaClientService {
         session.onBackground();
       }
       session.enableReconnect(token);
+      if (!this.network.available) {
+        session.onNetworkChanged(false);
+      }
       const entry: HostConnection = { state: session.state };
       this.connections.set(hostId, entry);
       this.attach(hostId, entry, session);
@@ -751,11 +767,25 @@ export class OrcaClientService {
   }
 
   onBackground(): void {
+    this.lifecycle++;
     this.backgrounded = true;
     this.connections.forEach(entry => entry.session?.onBackground());
   }
 
   onForeground(): void {
+    if (this.backgrounded) {
+      const query = this.network.reading;
+      if (query) {
+        const current = ++this.lifecycle;
+        query.then(() => {
+          if (current === this.lifecycle) {
+            this.onForeground();
+          }
+        });
+        return;
+      }
+      this.network.flush();
+    }
     this.backgrounded = false;
     this.connections.forEach(entry => entry.session?.onForeground());
   }
@@ -775,6 +805,8 @@ export class OrcaClientService {
   }
 
   disconnectAll(): void {
+    this.lifecycle++;
+    this.network.stop();
     this.selection++;
     this.selectedId = undefined;
     this.operations.forEach((_operation, hostId) => this.cancelOperation(hostId));
@@ -869,6 +901,7 @@ export class OrcaClientService {
     const stored = this.findHost(hostId);
     const host = stored.profile;
     const token = await this.credentials.get(stored.credentialSlot);
+    await this.network.reading;
     this.checkConnection(hostId, entry);
     if (!token) {
       throw new Error('Saved pairing credential is unavailable');
@@ -881,7 +914,7 @@ export class OrcaClientService {
     if (this.backgrounded) {
       session.onBackground();
     }
-    const started = session.start(true, undefined, entry.state === ConnectionState.Reconnecting);
+    const started = session.start(true, undefined, entry.state === ConnectionState.Reconnecting, this.network.available);
     const rpc = this.attach(hostId, entry, session);
     await started;
     this.checkConnection(hostId, entry);
@@ -900,7 +933,8 @@ export class OrcaClientService {
     }
     return new RelaySession(route, this.credentials, slot, this.random, async (next: RelayRoute) => {
       const stored = this.hosts.list().find(host => host.profile.hostId === hostId && host.credentialSlot === slot);
-      if (stored && !this.pairingRuns.get(stored.profile.publicKeyB64)?.publishing) {
+      if (stored && next.assignmentEpoch > (stored.profile.relay?.assignmentEpoch ?? -1) &&
+        !this.pairingRuns.get(stored.profile.publicKeyB64)?.publishing) {
         const updated = withTransport(stored, stored.profile.transportPreference, next);
         try {
           await this.hosts.put(updated);
