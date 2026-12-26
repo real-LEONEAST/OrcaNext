@@ -1,12 +1,15 @@
 import { BOTS_MOBILE, BotTidyUpData } from '../rpc/BotRpc';
 import { DesktopBot, RuntimeClientEvent } from '../rpc/RuntimeRpc';
 import { SessionSubscription } from '../session/HostSession';
+import { BotMemoryFactsPane } from './BotMemoryFactsPane';
 import { BotMemoryHistoryPane } from './BotMemoryHistoryPane';
 import { BotTidyUpPane } from './BotTidyUpPane';
+import { BotToolsPane } from './BotToolsPane';
 import { actionFocus, DisclosureArrow } from './Chrome';
 import { localized } from './models/Localized';
+import { t } from './models/Localizer';
 import {
-  affectsBot, BotUpkeepScope, identityPatch, tidyStatus, upkeep, upkeepError, upkeepStamp, validTidyView
+  affectsBot, BotUpkeepScope, formatUpkeep, identityPatch, tidyStatus, upkeepError, upkeepStamp, validTidyView
 } from './models/BotUpkeep';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 
@@ -35,6 +38,7 @@ export struct BotManagementSheet {
   private verification = 0;
   private stream?: SessionSubscription;
   private eventTimer = -1;
+  private refreshPending = false;
   private pollTimer = -1;
   private polls = 0;
 
@@ -47,7 +51,9 @@ export struct BotManagementSheet {
         if (event && this.current() && affectsBot(event, this.scope!.botId) && this.eventTimer === -1) {
           this.eventTimer = setTimeout(() => {
             this.eventTimer = -1;
-            if (this.current() && this.bot && !this.locked) this.refresh();
+            if (!this.current() || !this.bot) return;
+            if (this.locked) this.refreshPending = true;
+            else this.refresh();
           }, 250);
         }
       });
@@ -58,6 +64,7 @@ export struct BotManagementSheet {
 
   aboutToDisappear(): void {
     this.visible = false;
+    if (this.locked) this.endWrite(false);
     clearTimeout(this.eventTimer);
     clearTimeout(this.pollTimer);
     this.stream?.unsubscribe().catch(() => {});
@@ -72,6 +79,10 @@ export struct BotManagementSheet {
     return this.visible && this.scope!.current();
   }
 
+  private back(page: string): void {
+    if (this.current() && this.page === page && !this.locked) this.page = 'home';
+  }
+
   private async verify(): Promise<void> {
     const scope = this.scope!;
     const request = ++this.verification;
@@ -84,7 +95,8 @@ export struct BotManagementSheet {
       if (!this.visible || !scope.current(request, this.verification)) return;
       const bot = list.bots.find(item => item.id === scope.botId);
       if (list.botsEnabled === false || !bot) {
-        this.problem = upkeep(list.botsEnabled === false ? 'bot_mgmt_disabled' : 'bot_mgmt_missing');
+        this.problem = list.botsEnabled === false ?
+          t('bot_mgmt_disabled', '电脑端已禁用 Bot。') : t('bot_mgmt_missing', '找不到这个 Bot，请刷新列表。');
         return;
       }
       this.bot = bot;
@@ -99,6 +111,7 @@ export struct BotManagementSheet {
 
   private refresh(): void {
     if (!this.current() || this.locked) return;
+    this.refreshPending = false;
     clearTimeout(this.eventTimer);
     this.eventTimer = -1;
     this.revision = ++this.scope!.revision;
@@ -117,7 +130,7 @@ export struct BotManagementSheet {
       if (!this.visible || !scope.current(request, this.snapshot)) return;
       const next = result?.tidyUp;
       if (!validTidyView(next)) {
-        this.tidyProblem = upkeep('bot_mgmt_failed');
+        this.tidyProblem = t('bot_mgmt_failed', '操作失败，请刷新后再试。');
         return;
       }
       const wasRunning = this.pendingStart || this.view?.running === true;
@@ -133,7 +146,7 @@ export struct BotManagementSheet {
           this.polls++;
           this.pollTimer = setTimeout(() => this.readTidy(), this.polls <= 2 ? 3000 : 10000);
         } else if (this.pendingStart) {
-          this.tidyProblem = upkeep('bot_mgmt_unknown');
+          this.tidyProblem = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
           this.pendingStart = false;
         }
       } else {
@@ -161,9 +174,10 @@ export struct BotManagementSheet {
   }
 
   private endWrite(changed: boolean): void {
-    if (!this.visible || !this.scope!.endWrite()) return;
+    if (!this.locked) return;
     this.locked = false;
-    if (changed) {
+    if (!this.scope!.endWrite() || !this.visible) return;
+    if (changed || this.refreshPending) {
       this.refresh();
     } else {
       this.readTidy();
@@ -182,7 +196,7 @@ export struct BotManagementSheet {
       if (updated?.id === scope.botId && updated.name) {
         this.onSaved(scope, updated);
       } else {
-        this.problem = upkeep('bot_mgmt_unknown');
+        this.problem = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
       }
     } catch (error) {
       if (this.current()) this.problem = upkeepError(error as Error);
@@ -195,7 +209,8 @@ export struct BotManagementSheet {
     if (this.tidyProblem) return this.tidyProblem;
     if (!this.view) return localized($r('app.string.loading'));
     const last = this.view.last;
-    return tidyStatus(this.view, this.pendingStart) + (last?.at ? '\n' + upkeep('bot_tidy_last', upkeepStamp(last.at)) : '');
+    return tidyStatus(this.view, this.pendingStart) +
+      (last?.at ? '\n' + formatUpkeep(t('bot_tidy_last', '上次有变更的整理 · %s'), upkeepStamp(last.at)) : '');
   }
 
   @Builder
@@ -233,18 +248,18 @@ export struct BotManagementSheet {
         if (this.bot) {
           GroupedCard({ onSheet: true }) {
             Column({ space: 8 }) {
-              Text(upkeep('bot_mgmt_name')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+              Text(t('bot_mgmt_name', '名称')).fontSize(14).fontColor($r('app.color.orca_secondary'))
               TextInput({ text: this.name }).height(48).width('100%').enabled(!this.locked)
                 .onChange(value => this.name = value)
-              Text(upkeep('bot_mgmt_agent')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+              Text(t('bot_mgmt_agent', 'Agent')).fontSize(14).fontColor($r('app.color.orca_secondary'))
               TextInput({ text: this.agent }).height(48).width('100%').enabled(!this.locked)
                 .onChange(value => this.agent = value)
-              Text(upkeep('bot_mgmt_host')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+              Text(t('bot_mgmt_host', '所属电脑')).fontSize(14).fontColor($r('app.color.orca_secondary'))
               Text(this.hostName).fontSize(16).fontColor($r('app.color.orca_ink'))
               Row({ space: 8 }) {
-                Text(upkeep('bot_mgmt_enabled')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                Text(t('bot_mgmt_enabled', '启用 Bot')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: !this.paused }).enabled(!this.locked)
-                  .width(52).height(48).accessibilityText(upkeep('bot_mgmt_enabled'))
+                  .width(52).height(48).accessibilityText(t('bot_mgmt_enabled', '启用 Bot'))
                   .onChange(value => this.paused = !value)
               }.width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
@@ -252,14 +267,18 @@ export struct BotManagementSheet {
           if (this.problem) {
             Text(this.problem).fontColor($r('app.color.orca_danger'))
           }
-          Button(upkeep('bot_mgmt_save')).width('100%').constraintSize({ minHeight: 48 })
+          Button(t('bot_mgmt_save', '保存 Bot 设置')).width('100%').constraintSize({ minHeight: 48 })
             .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
             .enabled(!this.locked && Object.keys(identityPatch(this.bot, this.name, this.agent, this.paused)).length > 0)
             .onClick(() => this.saveIdentity())
           GroupedCard({ onSheet: true }) {
-            this.navigation(upkeep('bot_memory_history_title'), 'history')
+            this.navigation(t('bot_memory_fact_title', '当前事实'), 'facts')
             GroupedDivider()
-            this.navigation(upkeep('bot_tidy_title'), 'tidy')
+            this.navigation(t('bot_memory_history_title', '记忆历史'), 'history')
+            GroupedDivider()
+            this.navigation(t('bot_tidy_title', '整理记忆'), 'tidy')
+            GroupedDivider()
+            this.navigation(t('bot_tools_title', '工具'), 'tools')
           }
         } else if (this.problem) {
           Text(this.problem).fontColor($r('app.color.orca_danger'))
@@ -274,20 +293,37 @@ export struct BotManagementSheet {
   build() {
     if (this.page === 'home') {
       this.home()
+    } else if (this.page === 'facts') {
+      BotMemoryFactsPane({
+        rpc: this.scope!.rpc.botFactsTools, hostId: this.scope!.hostId, botId: this.scope!.botId,
+        botName: this.bot?.name ?? '', epoch: this.scope!.epoch, online: this.current(),
+        locked: this.locked, revision: this.revision, folderWorkspaceId: this.bot?.folderWorkspaceId ?? '',
+        capabilities: this.capabilities, active: () => this.current() && this.page === 'facts',
+        beginWrite: () => this.page === 'facts' && this.beginWrite(),
+        endWrite: (changed: boolean) => this.endWrite(changed),
+        onBack: () => this.back('facts')
+      })
+    } else if (this.page === 'tools') {
+      BotToolsPane({
+        rpc: this.scope!.rpc.botFactsTools, hostId: this.scope!.hostId, botId: this.scope!.botId,
+        botName: this.bot?.name ?? '', epoch: this.scope!.epoch, online: this.current(),
+        locked: this.locked, revision: this.revision, capabilities: this.capabilities,
+        active: () => this.current() && this.page === 'tools',
+        onBack: () => this.back('tools')
+      })
     } else {
       Column({ space: 8 }) {
         Row({ space: 8 }) {
           this.headerAction($r('sys.symbol.chevron_left'), $r('app.string.action_back'), () => this.page = 'home')
-          Text(upkeep(this.page === 'history' ? 'bot_memory_history_title' : 'bot_tidy_title'))
+          Text(this.page === 'history' ? t('bot_memory_history_title', '记忆历史') : t('bot_tidy_title', '整理记忆'))
             .textAlign(TextAlign.Center).fontSize(18).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_ink')).layoutWeight(1)
           this.headerAction($r('sys.symbol.arrow_clockwise'), $r('app.string.action_refresh'), () => this.refresh())
         }.width('100%')
         Text(this.bot?.name ?? '').fontSize(15).fontColor($r('app.color.orca_secondary'))
         if (!this.capabilities.includes(BOTS_MOBILE)) {
-          Text(upkeep('bot_mgmt_upgrade')).fontColor($r('app.color.orca_ink'))
+          Text(t('bot_mgmt_upgrade', '此功能需要更新电脑端 Orca。')).fontColor($r('app.color.orca_ink'))
         }
-        // TODO(C-mem2): 在 BotManagementSheet 中接入 BotMemoryFactsPane 和 BotToolsPane，绑定写锁和 revision。
         if (this.page === 'history') {
           BotMemoryHistoryPane({
             scope: this.scope, botName: this.bot?.name ?? '', revision: this.revision,

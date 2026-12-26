@@ -4,7 +4,12 @@ import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import ts from 'typescript';
 import { BOTS_MOBILE, BOTS_TIDY_UP_TIME } from '../entry/src/main/ets/rpc/BotRpc.ets';
+import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
+import { classifyBotFactsError } from '../entry/src/main/ets/rpc/BotFactsToolsRpc.ets';
+import * as facts from '../entry/src/main/ets/ui/models/BotMemoryFacts.ets';
+import { BotToolsController } from '../entry/src/main/ets/ui/models/BotToolList.ets';
 import * as model from '../entry/src/main/ets/ui/models/BotUpkeep.ets';
+import { t } from '../entry/src/main/ets/ui/models/Localizer.ets';
 
 const row = (extra = {}) => ({
   id: 'history-1', at: new Date(2026, 11, 31, 23, 59).getTime(), by: { kind: 'owner' }, chat: null, undoable: true,
@@ -111,7 +116,7 @@ function component(name, extras = {}) {
   const constants = text.match(/^const [A-Z_]+ = \d+;/gm) ?? [];
   const code = constants.join('\n') + '\nclass Component {' + body.replace(/@\w+(?:\([^)]*\))? /g, '') + '\n}';
   const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const inputs = { ...model, BOTS_MOBILE, ConnectionState: { Connected: 1 }, $r: key => key, localized: key => key, ...extras };
+  const inputs = { ...model, t, BOTS_MOBILE, ConnectionState: { Connected: 1 }, $r: key => key, localized: key => key, ...extras };
   const instance = Function(...Object.keys(inputs), js + '\nreturn new Component();')(...Object.values(inputs));
   instance.getUIContext = () => ({ showAlertDialog: dialog => { instance.dialog = dialog; } });
   return instance;
@@ -305,6 +310,132 @@ async function manager() {
   };
   return { sheet, rpc, scope, state, timers, tick };
 }
+
+// Evaluate the actual pane arguments and closures from the sheet without rendering ArkUI.
+function openPane(sheet, page, name) {
+  sheet.page = page;
+  const sourceText = source('BotManagementSheet');
+  const start = sourceText.indexOf(name + '({');
+  assert.ok(start >= 0, name);
+  const args = sourceText.slice(start + name.length + 1, sourceText.indexOf('})', start) + 1);
+  const js = ts.transpileModule('function props() { return ' + args + '; }',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const props = Function('BOTS_MOBILE', js + '\nreturn props.call(this);').call(sheet, BOTS_MOBILE);
+  const ui = Object.assign(component(name, { ...facts, classifyBotFactsError, BotToolsController }), props);
+  ui.aboutToAppear();
+  return ui;
+}
+
+test('management pages use the current session, bot and presentation, and opening tools only lists tools', async () => {
+  const code = source('BotManagementSheet');
+  const runtime = read('ets/rpc/RuntimeRpc.ets');
+  assert.doesNotMatch(code + runtime, /TODO\(C-mem2\)/);
+  assert.match(runtime, /readonly botFactsTools: BotFactsToolsRpc/);
+  assert.match(runtime, /private readonly session: HostSession/);
+  for (const page of ['facts', 'history', 'tidy', 'tools']) {
+    assert.ok(code.split('\n').some(line => line.includes('this.navigation(') && line.includes("'" + page + "'")));
+    assert.ok(code.includes("this.page === '" + page + "'"));
+  }
+  const { sheet, rpc, scope, state } = await manager();
+  const calls = [];
+  rpc.botFactsTools = new RuntimeRpc({ async call(method, args) {
+    calls.push([method, args]);
+    return { own: [], inherited: [] };
+  } }, {}).botFactsTools;
+  const ui = openPane(sheet, 'tools', 'BotToolsPane');
+  await setImmediate();
+  assert.equal(ui.rpc, rpc.botFactsTools);
+  assert.deepEqual([ui.hostId, ui.botId, ui.epoch, ui.botName, ui.capabilities, ui.online, ui.locked, ui.revision],
+    [scope.hostId, scope.botId, scope.epoch, bot.name, caps, true, false, scope.revision]);
+  assert.equal(ui.loaded, true);
+  ui.confirmCheck();
+  state.epoch++;
+  ui.dialog.secondaryButton.action();
+  ui.revisionChanged();
+  ui.aboutToDisappear();
+  sheet.aboutToDisappear();
+  assert.deepEqual(calls, [['bots.tools.list', { botId: 'b' }]]);
+  const routes = read('ets/rpc/BotFactsToolsRpc.ets').match(/bots\.tools\.\w+/g);
+  assert.deepEqual(routes.sort(), ['bots.tools.cancelProblems', 'bots.tools.list', 'bots.tools.problems']);
+});
+
+test('facts share one lock and revision with history and tidy-up, and back is blocked until the write finishes', async () => {
+  const { sheet, rpc, scope } = await manager();
+  const calls = [];
+  sheet.bot = { ...bot, folderWorkspaceId: 'folder-b' };
+  rpc.botFactsTools = {
+    readFacts(folder) { calls.push(folder); return { content: '', truncated: false }; },
+    addFact(...args) { calls.push(args); return { alreadyInMemory: false }; }
+  };
+  const ui = openPane(sheet, 'facts', 'BotMemoryFactsPane');
+  await setImmediate();
+  const before = sheet.revision;
+  ui.adding = 'fact';
+  const pending = ui.saveAdd();
+  assert.equal(scope.writing, true);
+  assert.equal(sheet.locked, true);
+  assert.equal(ui.beginWrite(), false);
+  ui.onBack();
+  assert.equal(sheet.page, 'facts');
+  await pending;
+  assert.equal(sheet.locked || scope.writing, false);
+  assert.equal(scope.revision, before + 1);
+  assert.equal(sheet.revision, scope.revision);
+  ui.revision = sheet.revision;
+  ui.revisionChanged();
+  await setImmediate();
+  assert.deepEqual(calls, ['folder-b', 'folder-b', ['b', 'fact'], 'folder-b']);
+  ui.onBack();
+  assert.equal(sheet.page, 'home');
+  ui.aboutToDisappear();
+  rpc.readBotMemoryHistory = () => ({ rows: [row()] });
+  rpc.undoBotMemory = () => ({ undone: true });
+  const history = openPane(sheet, 'history', 'BotMemoryHistoryPane');
+  await setImmediate();
+  history.expanded = row().id;
+  history.confirmUndo(history.rows[0]);
+  await history.dialog.secondaryButton.action();
+  assert.equal(sheet.revision, before + 2);
+  history.aboutToDisappear();
+  rpc.undoBotTidyUp = () => ({ undone: true, tidyUp: view({ last: { ...last, undone: true } }) });
+  const tidy = openPane(sheet, 'tidy', 'BotTidyUpPane');
+  tidy.confirmUndo();
+  await tidy.dialog.secondaryButton.action();
+  assert.equal(sheet.revision, before + 3);
+  assert.equal(sheet.locked || scope.writing, false);
+  tidy.aboutToDisappear();
+  sheet.aboutToDisappear();
+});
+
+test('closing or reconnecting during a facts reread blocks the pending write and releases only its own lock', async () => {
+  for (const change of [{ epoch: 2 }, { open: false }, { hostId: 'other' }, { botId: 'other' }]) {
+    const { sheet, rpc, state, scope } = await manager();
+    const fresh = Promise.withResolvers();
+    sheet.bot = { ...bot, folderWorkspaceId: 'folder-b' };
+    let writes = 0;
+    rpc.botFactsTools = { readFacts: () => ({ content: '' }), addFact: () => { writes++; } };
+    const ui = openPane(sheet, 'facts', 'BotMemoryFactsPane');
+    await setImmediate();
+    const previous = scope.revision;
+    rpc.botFactsTools.readFacts = () => fresh.promise;
+    ui.adding = 'fact';
+    const pending = ui.saveAdd();
+    assert.equal(scope.writing, true);
+    Object.assign(state, change);
+    if (change.open === false) sheet.aboutToDisappear();
+    const next = await manager();
+    assert.equal(next.sheet.beginWrite(), true);
+    fresh.resolve({ content: '' });
+    await pending;
+    assert.equal(writes, 0);
+    assert.equal(scope.revision, previous);
+    assert.equal(scope.writing || sheet.locked, false);
+    assert.equal(next.scope.writing, true);
+    ui.aboutToDisappear();
+    if (change.open !== false) sheet.aboutToDisappear();
+    next.sheet.aboutToDisappear();
+  }
+});
 
 test('only matching botsChanged events coalesce, refresh does not save identity, late events and reads are discarded', async () => {
   const { sheet, rpc, scope, state, timers, tick } = await manager();

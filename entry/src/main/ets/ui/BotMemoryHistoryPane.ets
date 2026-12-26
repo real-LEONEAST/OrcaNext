@@ -1,9 +1,10 @@
 import { BotMemoryHistoryRow } from '../rpc/BotRpc';
 import { actionFocus, DisclosureArrow } from './Chrome';
 import { localized } from './models/Localized';
+import { t } from './models/Localizer';
 import {
   BotUpkeepScope, canUndoMemory, memoryAuthor, memoryCounts, MemoryDay, memoryDays, MemoryDiff, memoryDiff,
-  undoResult, upkeep, upkeepClock, upkeepError, upkeepStamp
+  undoResult, upkeepClock, upkeepError, upkeepStamp
 } from './models/BotUpkeep';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 
@@ -55,7 +56,7 @@ export struct BotMemoryHistoryPane {
         typeof row.id !== 'string' || !row.id.trim() || !Array.isArray(row.change?.added) ||
         !Array.isArray(row.change?.removed) || row.change.added.some(delta => typeof delta?.line !== 'string') ||
         row.change.removed.some(delta => typeof delta?.line !== 'string'))) {
-        this.problem = upkeep('bot_mgmt_failed');
+        this.problem = t('bot_mgmt_failed', '操作失败，请刷新后再试。');
         return;
       }
       this.rows = result.rows;
@@ -78,11 +79,11 @@ export struct BotMemoryHistoryPane {
     if (!this.canUndo(row, request)) return;
     const id = row.id;
     this.getUIContext().showAlertDialog({
-      title: upkeep('bot_memory_history_revert'),
+      title: t('bot_memory_history_revert', '撤销这次变更'),
       message: this.botName + ' · ' + upkeepStamp(row.at) + '\n' + memoryAuthor(row) + ' · ' + memoryCounts(row) +
-        '\n\n' + upkeep('bot_mgmt_restore'),
+        '\n\n' + t('bot_mgmt_restore', '仅尝试恢复主记忆文件中未被覆盖的部分。主题、归档和后续编辑不会回退。'),
       primaryButton: { value: localized($r('app.string.action_cancel')), defaultFocus: true, action: () => {} },
-      secondaryButton: { value: upkeep('bot_memory_history_revert'), action: () => this.undo(id, request) }
+      secondaryButton: { value: t('bot_memory_history_revert', '撤销这次变更'), action: () => this.undo(id, request) }
     });
   }
 
@@ -90,7 +91,7 @@ export struct BotMemoryHistoryPane {
     if (!this.visible || !this.scope!.current() || this.scope!.writing) return;
     const row = this.rows.find(item => item.id === id);
     if (!row || !this.canUndo(row, request) || !this.beginWrite()) {
-      this.notice = upkeep('bot_mgmt_reconfirm');
+      this.notice = t('bot_mgmt_reconfirm', '内容已变化，请核对后重新确认。');
       return;
     }
     const scope = this.scope!;
@@ -133,9 +134,9 @@ export struct BotMemoryHistoryPane {
             .backgroundColor(line.removed ? $r('app.color.orca_diff_remove') : $r('app.color.orca_diff_add'))
         }, (_line: MemoryDiff, index: number) => index.toString())
         if (row.undoable === false) {
-          Text(upkeep('bot_memory_history_private')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+          Text(t('bot_memory_history_private', '这次变更含敏感信息，无法撤销。')).fontSize(14).fontColor($r('app.color.orca_secondary'))
         } else if (canUndoMemory(row)) {
-          Button(upkeep('bot_memory_history_revert')).width('100%').constraintSize({ minHeight: 48 })
+          Button(t('bot_memory_history_revert', '撤销这次变更')).width('100%').constraintSize({ minHeight: 48 })
             .fontColor($r('app.color.orca_danger')).backgroundColor($r('app.color.orca_danger_surface'))
             .enabled(!this.locked && !this.loading).onClick(() => this.confirmUndo(row))
         }
@@ -152,7 +153,7 @@ export struct BotMemoryHistoryPane {
         } else if (this.loading && !this.rows.length) {
           Text($r('app.string.loading')).fontColor($r('app.color.orca_secondary'))
         } else if (!this.rows.length) {
-          Text(upkeep('bot_memory_history_empty')).fontColor($r('app.color.orca_secondary'))
+          Text(t('bot_memory_history_empty', '暂无记忆变更。')).fontColor($r('app.color.orca_secondary'))
         } else {
           ForEach(memoryDays(this.rows.slice(0, this.shown)), (day: MemoryDay) => {
             Text(day.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_secondary'))
@@ -166,7 +167,7 @@ export struct BotMemoryHistoryPane {
             }
           }, (_day: MemoryDay, index: number) => this.displayed + '/' + this.shown + '/' + index)
           if (this.rows.length > this.shown) {
-            Button(upkeep('bot_memory_history_more')).width('100%').constraintSize({ minHeight: 48 })
+            Button(t('bot_memory_history_more', '显示更多')).width('100%').constraintSize({ minHeight: 48 })
               .onClick(() => this.shown += PAGE_SIZE)
           }
         }

@@ -28,6 +28,25 @@ test('English strings are actually translated for navigation and settings', () =
   }
 });
 
+test('Bot management strings match all pane and model references, fallbacks and format arguments', () => {
+  const base = strings('base');
+  const english = strings('en_US');
+  const files = ['BotManagementSheet', 'BotMemoryHistoryPane', 'BotTidyUpPane', 'BotItemsPage', 'models/BotUpkeep',
+    'BotMemoryFactsPane', 'BotToolsPane', 'models/BotMemoryFacts', 'models/BotToolList'];
+  const code = files.map(file => readFileSync(new URL(
+    '../entry/src/main/ets/ui/' + file + '.ets', import.meta.url), 'utf8')).join('\n');
+  const pattern = /^bot_(?:mgmt|memory_history|tidy|memory_fact|tools)_/;
+  const keys = new Set([...code.matchAll(/'(?:app\.string\.)?(bot_\w+)'/g)].map(m => m[1]).filter(k => pattern.test(k)));
+  assert.deepEqual(new Set([...base.keys()].filter(k => pattern.test(k))), keys);
+  for (const key of keys) {
+    assert.doesNotMatch(english.get(key), /\p{Script=Han}/u, key);
+    assert.deepEqual(english.get(key).match(/%[ds]/g), base.get(key).match(/%[ds]/g), key);
+  }
+  for (const [, key, fallback] of code.matchAll(/\bt\('(bot_\w+)', '([^']+)'\)/g)) {
+    if (pattern.test(key)) assert.equal(base.get(key), fallback, key);
+  }
+});
+
 test('Agent session release strings have English translations, matching format arguments and a call site', () => {
   const base = strings('base');
   const english = strings('en_US');

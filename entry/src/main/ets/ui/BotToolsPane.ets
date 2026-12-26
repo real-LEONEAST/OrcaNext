@@ -22,6 +22,7 @@ export struct BotToolsPane {
   @Prop locked: boolean = false;
   @Prop @Watch('revisionChanged') revision: number = 0;
   @Prop @Watch('onTargetChanged') capabilities: string[] = [];
+  @Require active: () => boolean = () => false;
   onBack: () => void = () => {};
 
   @State private view?: BotToolsView = undefined;
@@ -38,7 +39,7 @@ export struct BotToolsPane {
 
   aboutToAppear(): void {
     this.visible = true;
-    this.controller = new BotToolsController(this.rpc, () => this.syncState());
+    this.controller = new BotToolsController(this.rpc, () => this.syncState(), this.active);
     this.lastTarget = this.targetKey();
     this.controller.setTarget(this.botId, this.capabilities);
     if (this.online) {
@@ -58,7 +59,7 @@ export struct BotToolsPane {
   }
 
   private syncState(): void {
-    if (!this.visible) {
+    if (!this.visible || !this.active()) {
       return;
     }
     const controller = this.controller;
@@ -122,7 +123,7 @@ export struct BotToolsPane {
   }
 
   private confirmCheck(): void {
-    if (!this.online || this.checking || !this.loaded) {
+    if (!this.checkEnabled()) {
       return;
     }
     this.getUIContext().showAlertDialog({
@@ -137,7 +138,7 @@ export struct BotToolsPane {
   }
 
   private startCheck(): void {
-    if (!this.online || this.checking || !this.controller) {
+    if (!this.checkEnabled() || !this.controller) {
       return;
     }
     this.controller.requestCheck('all');
@@ -176,7 +177,7 @@ export struct BotToolsPane {
   }
 
   private checkEnabled(): boolean {
-    return this.online && this.loaded && !this.checking && !this.loading;
+    return this.visible && this.active() && this.online && !this.locked && this.loaded && !this.checking && !this.loading;
   }
 
   private statusColor(status: BotToolStatus): Resource {
@@ -196,7 +197,7 @@ export struct BotToolsPane {
         }
       }
       .height(48).padding({ left: 8, right: 10 }).backgroundColor(Color.Transparent)
-      .focusBox(actionFocus()).onClick(() => this.onBack())
+      .enabled(!this.locked).focusBox(actionFocus()).onClick(() => this.onBack())
       Column({ space: 1 }) {
         Text(t('bot_tools_title', '工具')).fontSize(NAV_TITLE.fontSize)
           .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))

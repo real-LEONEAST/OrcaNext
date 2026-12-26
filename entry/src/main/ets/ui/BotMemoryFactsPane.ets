@@ -1,4 +1,5 @@
 import { BotFactsToolsRpc, BotMemoryDocument, classifyBotFactsError } from '../rpc/BotFactsToolsRpc';
+import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { Notice, LoadingSkeleton, actionFocus } from './Chrome';
 import {
   BotMemoryFact, BotMemorySnapshot, FactWriteProblem, analyzeBotMemory, botMemoryErrorText,
@@ -22,6 +23,8 @@ export struct BotMemoryFactsPane {
   @Prop locked: boolean = false;
   @Prop @Watch('revisionChanged') revision: number = 0;
   @Prop @Watch('onTargetChanged') folderWorkspaceId: string = '';
+  @Prop capabilities: string[] = [];
+  @Require active: () => boolean = () => false;
   onBack: () => void = () => {};
   beginWrite: () => boolean = () => false;
   endWrite: (changed: boolean) => void = () => {};
@@ -64,6 +67,7 @@ export struct BotMemoryFactsPane {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.writing = false;
     this.seq++;
     this.adding = '';
     this.editDraft = '';
@@ -103,7 +107,7 @@ export struct BotMemoryFactsPane {
   }
 
   private revisionChanged(): void {
-    if (!this.visible || !this.online) {
+    if (!this.visible || !this.online || !this.active()) {
       return;
     }
     this.load(false);
@@ -148,12 +152,12 @@ export struct BotMemoryFactsPane {
   }
 
   private isCurrent(hostId: string, botId: string, epoch: number, folder: string): boolean {
-    return this.visible && this.online && this.hostId === hostId && this.botId === botId &&
+    return this.visible && this.online && this.active() && this.hostId === hostId && this.botId === botId &&
       this.epoch === epoch && this.folderWorkspaceId === folder;
   }
 
   private async load(clear: boolean): Promise<void> {
-    if (!this.visible || !this.online) {
+    if (!this.visible || !this.online || !this.active()) {
       return;
     }
     const folder = this.folderWorkspaceId;
@@ -205,12 +209,9 @@ export struct BotMemoryFactsPane {
   }
 
   private canWriteNow(): boolean {
-    return this.visible && this.online && !this.locked && !this.truncated && !this.writing &&
+    return this.visible && this.online && this.active() && this.capabilities.includes(BOTS_MOBILE) &&
+      !this.locked && !this.truncated && !this.writing &&
       !this.loading && this.loaded;
-  }
-
-  private inputEnabled(): boolean {
-    return this.online && !this.locked && !this.truncated && !this.writing && !this.loading && this.loaded;
   }
 
   private addEnabled(): boolean {
@@ -260,7 +261,6 @@ export struct BotMemoryFactsPane {
     }
     this.writing = true;
     let changed = false;
-    let reload = false;
     try {
       const freshDoc = await this.rpc.readFacts(folder);
       if (!this.isCurrent(hostId, botId, epoch, folder)) {
@@ -273,7 +273,6 @@ export struct BotMemoryFactsPane {
       }
       const reply = await this.rpc.addFact(botId, text);
       changed = true;
-      reload = true;
       if (this.isCurrent(hostId, botId, epoch, folder)) {
         this.adding = '';
         this.problem = '';
@@ -289,11 +288,8 @@ export struct BotMemoryFactsPane {
         this.problem = botMemoryErrorText(failure);
       }
     } finally {
-      this.writing = false;
+      if (this.isCurrent(hostId, botId, epoch, folder)) this.writing = false;
       this.endWrite(changed);
-      if (reload && this.isCurrent(hostId, botId, epoch, folder)) {
-        await this.load(false);
-      }
     }
   }
 
@@ -392,7 +388,6 @@ export struct BotMemoryFactsPane {
       }
       await this.rpc.editFact(botId, this.editOriginal, nextText);
       changed = true;
-      reload = true;
       if (this.isCurrent(hostId, botId, epoch, folder)) {
         this.editOpen = false;
         this.editDraft = '';
@@ -415,7 +410,7 @@ export struct BotMemoryFactsPane {
         }
       }
     } finally {
-      this.writing = false;
+      if (this.isCurrent(hostId, botId, epoch, folder)) this.writing = false;
       this.endWrite(changed);
       if (reload && this.isCurrent(hostId, botId, epoch, folder)) {
         await this.load(false);
@@ -491,7 +486,7 @@ export struct BotMemoryFactsPane {
         return;
       }
       const reply = await this.rpc.forgetFact(botId, target.rawLine);
-      reload = true;
+      reload = !reply.forgot;
       if (this.isCurrent(hostId, botId, epoch, folder)) {
         if (reply.forgot) {
           changed = true;
@@ -515,7 +510,7 @@ export struct BotMemoryFactsPane {
         }
       }
     } finally {
-      this.writing = false;
+      if (this.isCurrent(hostId, botId, epoch, folder)) this.writing = false;
       this.endWrite(changed);
       if (reload && this.isCurrent(hostId, botId, epoch, folder)) {
         await this.load(false);
@@ -537,7 +532,7 @@ export struct BotMemoryFactsPane {
         }
       }
       .height(this.actionHeight()).padding({ left: 8, right: 10 }).backgroundColor(Color.Transparent)
-      .focusBox(actionFocus()).onClick(() => this.onBack())
+      .enabled(!this.locked && !this.writing).focusBox(actionFocus()).onClick(() => this.onBack())
       Column({ space: 1 }) {
         Text(t('bot_memory_fact_title', '当前事实')).fontSize(NAV_TITLE.fontSize)
           .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
@@ -575,7 +570,7 @@ export struct BotMemoryFactsPane {
           .fontColor($r('app.color.orca_secondary')).width('100%')
         Row({ space: 8 }) {
           TextInput({ text: this.adding, placeholder: t('bot_memory_fact_add_placeholder', '输入一条长期事实') })
-            .height(this.actionHeight()).layoutWeight(1).enabled(this.inputEnabled())
+            .height(this.actionHeight()).layoutWeight(1).enabled(this.canWriteNow())
             .onChange((value: string) => { this.adding = value; })
           Button(t('bot_memory_fact_save', '保存'))
             .height(this.actionHeight()).fontSize(15).enabled(this.addEnabled())
@@ -681,6 +676,10 @@ export struct BotMemoryFactsPane {
         Column({ space: 10 }) {
           if (!this.online) {
             Text(t('bot_memory_fact_offline', '等待连接电脑。')).fontSize(CHAT_META.fontSize)
+              .fontColor($r('app.color.orca_warning')).width('100%').padding({ left: 4, right: 4 })
+          }
+          if (!this.capabilities.includes(BOTS_MOBILE)) {
+            Text(t('bot_mgmt_upgrade', '此功能需要更新电脑端 Orca。')).fontSize(CHAT_META.fontSize)
               .fontColor($r('app.color.orca_warning')).width('100%').padding({ left: 4, right: 4 })
           }
           if (this.truncated) {

@@ -1,8 +1,9 @@
 import { BotTidyUpData, BotTidyUpFiled, BotTidyUpLast, BotTidyUpPatch } from '../rpc/BotRpc';
 import { localized } from './models/Localized';
+import { t } from './models/Localizer';
 import {
-  BotUpkeepScope, supportsTidyTime, tidyCounts, tidyFailure, tidyPatch, tidyStatus, tidyTimes, tidyUndoId,
-  undoResult, upkeep, upkeepError, upkeepStamp, validTidyTime, validTidyView
+  BotUpkeepScope, formatUpkeep, supportsTidyTime, tidyCounts, tidyFailure, tidyPatch, tidyStatus, tidyTimes, tidyUndoId,
+  undoResult, upkeepError, upkeepStamp, validTidyTime, validTidyView
 } from './models/BotUpkeep';
 import { GroupedCard } from './primitives/GroupedCard';
 
@@ -79,10 +80,10 @@ export struct BotTidyUpPane {
     if (!this.canStart() || !this.current()) return;
     const snapshot = this.snapshot;
     this.getUIContext().showAlertDialog({
-      title: upkeep('bot_tidy_now'),
-      message: this.botName + '\n\n' + upkeep('bot_tidy_confirm'),
+      title: t('bot_tidy_now', '立即整理'),
+      message: this.botName + '\n\n' + t('bot_tidy_confirm', '将读取此 Bot 的聊天，可能改写主记忆文件、主题文件和归档。'),
       primaryButton: { value: localized($r('app.string.action_cancel')), defaultFocus: true, action: () => {} },
-      secondaryButton: { value: upkeep('bot_tidy_now'), action: () => this.write('start', snapshot) }
+      secondaryButton: { value: t('bot_tidy_now', '立即整理'), action: () => this.write('start', snapshot) }
     });
   }
 
@@ -92,28 +93,29 @@ export struct BotTidyUpPane {
     if (!last || !rowId || !this.available() || this.dirty() || !this.current()) return;
     const snapshot = this.snapshot;
     this.getUIContext().showAlertDialog({
-      title: upkeep('bot_tidy_revert'),
-      message: this.botName + ' · ' + upkeepStamp(last.at) + '\n' + tidyCounts(last) + '\n\n' + upkeep('bot_mgmt_restore'),
+      title: t('bot_tidy_revert', '撤销上次整理'),
+      message: this.botName + ' · ' + upkeepStamp(last.at) + '\n' + tidyCounts(last) +
+        '\n\n' + t('bot_mgmt_restore', '仅尝试恢复主记忆文件中未被覆盖的部分。主题、归档和后续编辑不会回退。'),
       primaryButton: { value: localized($r('app.string.action_cancel')), defaultFocus: true, action: () => {} },
-      secondaryButton: { value: upkeep('bot_tidy_revert'), action: () => this.write('undo', snapshot, rowId) }
+      secondaryButton: { value: t('bot_tidy_revert', '撤销上次整理'), action: () => this.write('undo', snapshot, rowId) }
     });
   }
 
   private async write(action: TidyAction, snapshot: number, rowId: string = ''): Promise<void> {
     if (!this.current() || this.scope!.writing) return;
     if (action === 'undo' && (!rowId || rowId !== tidyUndoId(this.view) || snapshot !== this.snapshot)) {
-      this.notice = upkeep('bot_tidy_stale');
+      this.notice = t('bot_tidy_stale', '上次整理已变化，请刷新后重新确认。');
       return;
     }
     if (snapshot !== this.snapshot) {
-      this.notice = upkeep('bot_mgmt_reconfirm');
+      this.notice = t('bot_mgmt_reconfirm', '内容已变化，请核对后重新确认。');
       return;
     }
     if (!this.available() || (action === 'start' && !this.canStart())) return;
     if (action === 'save' ? !this.dirty() : this.dirty()) return;
     const patch = this.patch();
     if (!this.beginWrite(snapshot)) {
-      this.notice = upkeep('bot_mgmt_reconfirm');
+      this.notice = t('bot_mgmt_reconfirm', '内容已变化，请核对后重新确认。');
       return;
     }
     const scope = this.scope!;
@@ -123,14 +125,15 @@ export struct BotTidyUpPane {
         const bot = await scope.rpc.updateBot(scope.botId, { tidyUp: patch });
         if (!this.current()) return;
         this.draft = {};
-        this.notice = upkeep(bot?.id === scope.botId ? 'bot_tidy_saved' : 'bot_mgmt_unknown');
+        this.notice = bot?.id === scope.botId ?
+          t('bot_tidy_saved', '已保存整理计划。') : t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
       } else if (action === 'start') {
         const reply = await scope.rpc.startBotTidyUp(scope.botId);
         if (!this.current()) return;
         if (reply?.started === true) {
           this.onStarted();
         } else {
-          this.notice = upkeep('bot_mgmt_unknown');
+          this.notice = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
         }
       } else {
         const reply = await scope.rpc.undoBotTidyUp(scope.botId, rowId);
@@ -150,7 +153,7 @@ export struct BotTidyUpPane {
 
   private clockValue(): string {
     const at = this.draft.at ?? this.view?.setting.at;
-    return at && validTidyTime(at) ? at : upkeep('bot_tidy_choose');
+    return at && validTidyTime(at) ? at : t('bot_tidy_choose', '选择时间');
   }
 
   @Builder
@@ -158,10 +161,10 @@ export struct BotTidyUpPane {
     GroupedCard({ onSheet: true }) {
       Column({ space: 10 }) {
         Row({ space: 10 }) {
-          Text(upkeep('bot_tidy_schedule')).fontSize(16).fontWeight(FontWeight.Medium)
+          Text(t('bot_tidy_schedule', '定期整理')).fontSize(16).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_ink')).layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.draft.on ?? this.view!.setting.on })
-            .width(52).height(48).accessibilityText(upkeep('bot_tidy_schedule')).enabled(this.available())
+            .width(52).height(48).accessibilityText(t('bot_tidy_schedule', '定期整理')).enabled(this.available())
             .onChange(value => this.setEnabled(value))
         }.width('100%')
         Text(tidyStatus(this.view!, this.pending)).fontSize(15).fontColor($r('app.color.orca_ink'))
@@ -169,13 +172,14 @@ export struct BotTidyUpPane {
           Text(tidyFailure(this.view!.failure)).fontColor($r('app.color.orca_danger')).fontSize(15)
         }
         if (this.draft.on ?? this.view!.setting.on) {
-          Select([{ value: upkeep('bot_tidy_night') }, { value: upkeep('bot_tidy_week') }])
+          Select([{ value: t('bot_tidy_night', '每晚') }, { value: t('bot_tidy_week', '每 7 天') }])
             .selected((this.draft.every ?? this.view!.setting.every) === 'week' ? 1 : 0)
-            .value(upkeep((this.draft.every ?? this.view!.setting.every) === 'week' ? 'bot_tidy_week' : 'bot_tidy_night'))
+            .value((this.draft.every ?? this.view!.setting.every) === 'week' ?
+              t('bot_tidy_week', '每 7 天') : t('bot_tidy_night', '每晚'))
             .width('100%').height(48).enabled(this.available())
             .onSelect(index => this.setPeriod(index))
           if (supportsTidyTime(this.capabilities)) {
-            Text(upkeep('bot_tidy_clock')).fontColor($r('app.color.orca_secondary')).fontSize(14)
+            Text(t('bot_tidy_clock', '电脑本地时间（此后运行）')).fontColor($r('app.color.orca_secondary')).fontSize(14)
             Select(tidyTimes(this.view!.setting.at).map((at): SelectOption => ({ value: at })))
               .selected(tidyTimes(this.view!.setting.at).indexOf(this.clockValue())).value(this.clockValue())
               .width('100%').height(48).enabled(this.available())
@@ -183,7 +187,7 @@ export struct BotTidyUpPane {
           }
         }
         if (this.dirty()) {
-          Button(upkeep('bot_tidy_save')).width('100%').constraintSize({ minHeight: 48 })
+          Button(t('bot_tidy_save', '保存整理计划')).width('100%').constraintSize({ minHeight: 48 })
             .enabled(this.available()).onClick(() => this.write('save', this.snapshot))
           Button($r('app.string.action_cancel')).width('100%').constraintSize({ minHeight: 48 })
             .enabled(!this.locked).onClick(() => this.draft = {})
@@ -206,20 +210,21 @@ export struct BotTidyUpPane {
   summary(last: BotTidyUpLast) {
     GroupedCard({ onSheet: true }) {
       Column({ space: 10 }) {
-        Text(upkeep('bot_tidy_last', upkeepStamp(last.at))).fontSize(16).fontWeight(FontWeight.Medium)
+        Text(formatUpkeep(t('bot_tidy_last', '上次有变更的整理 · %s'), upkeepStamp(last.at))).fontSize(16).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_ink'))
-        Text(upkeep('bot_tidy_read', last.chats, Math.max(1, Math.round(last.tookMs / 60000))))
+        Text(formatUpkeep(t('bot_tidy_read', '读取聊天 %d 个 · 耗时约 %d 分钟'), last.chats, Math.max(1, Math.round(last.tookMs / 60000))))
           .fontSize(14).fontColor($r('app.color.orca_secondary'))
         Text(tidyCounts(last)).fontSize(15).fontColor($r('app.color.orca_ink'))
-        this.details(upkeep('bot_tidy_learned'), last.learned)
-        this.details(upkeep('bot_tidy_replaced'), last.replaced)
+        this.details(t('bot_tidy_learned', '学习'), last.learned)
+        this.details(t('bot_tidy_replaced', '替换'), last.replaced)
         ForEach(last.filed, (item: BotTidyUpFiled) => {
-          Text(upkeep('bot_tidy_filed', item.topic, item.count)).fontSize(15).fontColor($r('app.color.orca_secondary'))
+          Text(formatUpkeep(t('bot_tidy_filed', '归入主题「%s」%d 条'), item.topic, item.count))
+            .fontSize(15).fontColor($r('app.color.orca_secondary'))
         }, (_item: BotTidyUpFiled, index: number) => this.snapshot + '/' + index)
         if (last.undone) {
-          Text(upkeep('bot_tidy_undone')).fontColor($r('app.color.orca_secondary'))
+          Text(t('bot_tidy_undone', '这次整理已撤销。')).fontColor($r('app.color.orca_secondary'))
         } else if (tidyUndoId(this.view)) {
-          Button(upkeep('bot_tidy_revert')).width('100%').constraintSize({ minHeight: 48 })
+          Button(t('bot_tidy_revert', '撤销上次整理')).width('100%').constraintSize({ minHeight: 48 })
             .fontColor($r('app.color.orca_danger')).backgroundColor($r('app.color.orca_danger_surface'))
             .enabled(this.available() && !this.dirty()).onClick(() => this.confirmUndo())
         }
@@ -237,9 +242,9 @@ export struct BotTidyUpPane {
           this.plan()
           if (this.view.setting.on && !this.dirty()) {
             if (this.paused) {
-              Text(upkeep('bot_tidy_paused')).fontColor($r('app.color.orca_secondary'))
+              Text(t('bot_tidy_paused', 'Bot 已暂停，请先恢复运行。')).fontColor($r('app.color.orca_secondary'))
             }
-            Button(upkeep('bot_tidy_now')).width('100%').constraintSize({ minHeight: 48 })
+            Button(t('bot_tidy_now', '立即整理')).width('100%').constraintSize({ minHeight: 48 })
               .enabled(this.canStart()).onClick(() => this.confirmStart())
           }
           if (this.view.last) {
@@ -247,7 +252,7 @@ export struct BotTidyUpPane {
               this.summary(last)
             }, (_last: BotTidyUpLast) => this.snapshot.toString())
           } else {
-            Text(upkeep('bot_tidy_empty')).fontColor($r('app.color.orca_secondary'))
+            Text(t('bot_tidy_empty', '暂无整理摘要。')).fontColor($r('app.color.orca_secondary'))
           }
         } else if (this.reading) {
           Text($r('app.string.loading')).fontColor($r('app.color.orca_secondary'))

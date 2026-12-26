@@ -1,3 +1,4 @@
+import { BotFactsToolsRpc } from './BotFactsToolsRpc';
 import { BotGroupsRpc } from './BotGroupsRpc';
 import { SidebarOptions, WorkspaceVisibility } from './WorkspaceVisibility';
 import { AutomationRpc } from './AutomationRpc';
@@ -625,7 +626,7 @@ export class RuntimeRpc {
   private chatStatusListeners = new Set<() => void>();
   readonly workspace: WorkspaceRpc;
   readonly groups: BotGroupsRpc;
-  // TODO(C-mem2): 在 RuntimeRpc 中用当前 session 构造只读属性 botFactsTools。
+  readonly botFactsTools: BotFactsToolsRpc;
   readonly automations: AutomationRpc;
   readonly browser: BrowserRpc;
   readonly artifacts: ArtifactsRpc;
@@ -639,6 +640,7 @@ export class RuntimeRpc {
 
   constructor(session: HostSession, random: RandomSource) {
     this.workspace = new WorkspaceRpc(session);
+    this.botFactsTools = new BotFactsToolsRpc(session);
     this.groups = new BotGroupsRpc(session);
     this.automations = new AutomationRpc(session);
     this.browser = new BrowserRpc(session);

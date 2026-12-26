@@ -295,6 +295,7 @@ export interface BotToolsSnapshot {
 export class BotToolsController {
   private readonly rpc: BotFactsToolsRpc;
   private readonly notify: () => void;
+  private readonly active: () => boolean;
   private botId = '';
   private capabilities: string[] = [];
   private lastList?: BotToolsListReply = undefined;
@@ -310,7 +311,8 @@ export class BotToolsController {
   private hint = '';
   private loaded = false;
 
-  constructor(rpc: BotFactsToolsRpc, notify: () => void) {
+  constructor(rpc: BotFactsToolsRpc, notify: () => void, active: () => boolean = () => true) {
+    this.active = active;
     this.rpc = rpc;
     this.notify = notify;
   }
@@ -328,7 +330,7 @@ export class BotToolsController {
   }
 
   setTarget(botId: string, capabilities: string[]): void {
-    if (this.checking && this.botId) {
+    if (this.checking && this.botId && this.active()) {
       this.rpc.cancelToolCheck(this.botId).catch(() => {});
     }
     this.listSeq++;
@@ -351,7 +353,7 @@ export class BotToolsController {
   markOffline(): void {
     this.listSeq++;
     this.checkSeq++;
-    if (this.checking && this.botId) {
+    if (this.checking && this.botId && this.active()) {
       this.rpc.cancelToolCheck(this.botId).catch(() => {});
     }
     this.loading = false;
@@ -364,11 +366,11 @@ export class BotToolsController {
 
   async load(): Promise<void> {
     const botId = this.botId;
-    if (!botId) {
+    if (!botId || !this.active()) {
       return;
     }
     const seq = ++this.listSeq;
-    const current = (): boolean => seq === this.listSeq && botId === this.botId;
+    const current = (): boolean => seq === this.listSeq && botId === this.botId && this.active();
     this.loading = true;
     this.problem = '';
     this.notify();
@@ -400,11 +402,11 @@ export class BotToolsController {
 
   async requestCheck(scope: BotToolCheckScope = 'all'): Promise<void> {
     const botId = this.botId;
-    if (!botId || this.checking) {
+    if (!botId || !this.active() || this.checking) {
       return;
     }
     const seq = ++this.checkSeq;
-    const current = (): boolean => seq === this.checkSeq && botId === this.botId;
+    const current = (): boolean => seq === this.checkSeq && botId === this.botId && this.active();
     this.checking = true;
     this.problem = '';
     this.hint = t('bot_tools_checking', '正在检查连接问题…');
@@ -448,7 +450,7 @@ export class BotToolsController {
     this.checking = false;
     this.hint = t('bot_tools_check_canceled', '已取消检查。');
     this.notify();
-    if (!botId) {
+    if (!botId || !this.active()) {
       return;
     }
     try {

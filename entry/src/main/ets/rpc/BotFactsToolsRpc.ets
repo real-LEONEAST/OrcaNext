@@ -264,10 +264,11 @@ function normalizeProblems(raw: Record<string, RawToolProblem> | undefined): Rec
 }
 
 export class BotFactsToolsRpc {
-  private readonly session: HostSession;
+  // ArkUI copies @Prop objects. Keep the live session behind a function so it is never copied with a pane.
+  private readonly call: (method: string, params: Object, timeout: number, extend?: boolean) => Promise<Object | undefined>;
 
   constructor(session: HostSession) {
-    this.session = session;
+    this.call = (method, params, timeout, extend) => session.call(method, params, timeout, extend);
   }
 
   async readFacts(folderWorkspaceId: string): Promise<BotMemoryDocument> {
@@ -277,7 +278,7 @@ export class BotFactsToolsRpc {
     }
     const params: FilesReadParams = { worktree, relativePath: 'MEMORY.md' };
     try {
-      const reply = requireObject(await this.session.call('files.read', params, 30000));
+      const reply = requireObject(await this.call('files.read', params, 30000));
       const raw = reply as FilesReadRaw;
       if (typeof raw.content !== 'string') {
         throw new RpcError('protocol', 'Unexpected memory document');
@@ -302,7 +303,7 @@ export class BotFactsToolsRpc {
       throw new RpcError('invalid_argument', 'Missing text');
     }
     const params: MemoryAddParams = { botId, text };
-    const reply = requireObject(await this.session.call('bots.memory.edit', params, 30000));
+    const reply = requireObject(await this.call('bots.memory.edit', params, 30000));
     const raw = reply as MemoryAddRaw;
     return { alreadyInMemory: raw.alreadyInMemory === true };
   }
@@ -315,7 +316,7 @@ export class BotFactsToolsRpc {
       throw new RpcError('invalid_argument', 'Missing text');
     }
     const params: MemoryEditParams = { botId, text, fact: oldText };
-    requireObject(await this.session.call('bots.memory.edit', params, 30000));
+    requireObject(await this.call('bots.memory.edit', params, 30000));
   }
 
   async forgetFact(botId: string, rawLine: string): Promise<BotMemoryForgetReply> {
@@ -323,14 +324,14 @@ export class BotFactsToolsRpc {
       throw new RpcError('invalid_argument', 'A memory line is required');
     }
     const params: MemoryForgetParams = { botId, fact: rawLine };
-    const reply = requireObject(await this.session.call('bots.memory.forget', params, 30000));
+    const reply = requireObject(await this.call('bots.memory.forget', params, 30000));
     const raw = reply as MemoryForgetRaw;
     return { forgot: raw.forgot === true };
   }
 
   async listTools(botId: string): Promise<BotToolsListReply> {
     const params: BotOnlyParams = { botId };
-    const reply = requireObject(await this.session.call('bots.tools.list', params, 20000));
+    const reply = requireObject(await this.call('bots.tools.list', params, 20000));
     const raw = reply as RawToolsList;
     const result: BotToolsListReply = {
       agent: typeof raw.agent === 'string' ? raw.agent : '',
@@ -351,13 +352,13 @@ export class BotFactsToolsRpc {
       throw new RpcError('invalid_argument', 'Unsupported tool check scope');
     }
     const params: ToolsProblemsParams = { botId, scope };
-    const reply = requireObject(await this.session.call('bots.tools.problems', params, 125000, false));
+    const reply = requireObject(await this.call('bots.tools.problems', params, 125000, false));
     const raw = reply as RawToolsProblems;
     return { problems: normalizeProblems(raw.problems) };
   }
 
   async cancelToolCheck(botId: string): Promise<void> {
     const params: BotOnlyParams = { botId };
-    await this.session.call('bots.tools.cancelProblems', params, 15000);
+    await this.call('bots.tools.cancelProblems', params, 15000);
   }
 }

@@ -18,7 +18,7 @@ import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
 import { BotManagementSheet } from './BotManagementSheet';
-import { BotUpkeepScope, upkeep, upkeepError } from './models/BotUpkeep';
+import { BotUpkeepScope, upkeepError } from './models/BotUpkeep';
 import {
   BotDecisionDraft, BotDecisionSender, BotDecisionSet, botItemDecisions, decisionDraftKey, needsDecisionHistory,
   readDecisionPage
@@ -102,7 +102,7 @@ export struct BotItemsPage {
       const host = this.service!.getHostSnapshot(this.hostId);
       this.state = host?.state ?? ConnectionState.Idle;
       if (this.settingsScope && !this.settingsScope.current()) {
-        if (this.settingsScope.writing) this.problem = upkeep('bot_mgmt_unknown');
+        if (this.settingsScope.writing) this.problem = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
         this.closeSettings();
       }
       if (this.state === ConnectionState.Connected && this.epoch !== host?.connectionEpoch) {
@@ -513,7 +513,7 @@ export struct BotItemsPage {
       const rpc = this.service!.rpcFor(this.hostId);
       const target = this.service!.getHostSnapshot(this.hostId);
       if (target?.state !== ConnectionState.Connected || target.connectionEpoch !== this.epoch) {
-        this.problem = upkeep('bot_mgmt_unknown');
+        this.problem = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
         return;
       }
       this.settingsScope = new BotUpkeepScope(this.hostId, this.bot!.id, this.epoch, rpc, scope => {
@@ -941,7 +941,7 @@ export struct BotItemsPage {
         Button({ type: ButtonType.Normal }) {
           UiIcon({ glyph: $r('app.media.ui_settings'), iconSize: 18, tint: $r('app.color.orca_muted') })
         }.width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-          .accessibilityText(upkeep('bot_mgmt_title')).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .accessibilityText(t('bot_mgmt_title', 'Bot 设置')).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .enabled(this.online())
           .onClick(() => this.openBotSettings())
       }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 2 })
@@ -1037,7 +1037,7 @@ export struct BotItemsPage {
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
       .bindSheet($$this.botSettingsOpen, this.botSettingsSheet(), {
-        title: { title: upkeep('bot_mgmt_title') }, height: SheetSize.LARGE, showClose: true,
+        title: { title: t('bot_mgmt_title', 'Bot 设置') }, height: SheetSize.LARGE, showClose: true,
         onWillDismiss: (action: DismissSheetAction) => {
           if (this.settingsScope?.writing) return;
           if (action.reason === DismissReason.PRESS_BACK && this.settingsPage !== 'home') {
