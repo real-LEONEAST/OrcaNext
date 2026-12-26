@@ -30,7 +30,7 @@ jobs:
       HAPSTORE_ASSET_PATTERN: ${{ vars.HAPSTORE_ASSET_PATTERN }}
     steps:
       - name: Checkout publish script
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -72,7 +72,7 @@ jobs:
           import sys
 
           sys.path.insert(0, ".github/scripts")
-          from publish_hapstore import prepare_release_notes, select_release_asset
+          from publish_hapstore import emit_notes_preview, prepare_release_notes, select_release_asset
 
           release_json = Path(sys.argv[1])
           out_dir = Path(sys.argv[2])
@@ -88,6 +88,7 @@ jobs:
           )
 
           (out_dir / "notes.md").write_text(notes, encoding="utf-8", newline="\n")
+          emit_notes_preview(notes)
           (out_dir / "tag.txt").write_text(tag_name, encoding="utf-8", newline="\n")
           (out_dir / "asset_name.txt").write_text(asset_name, encoding="utf-8", newline="\n")
           PYEOF
