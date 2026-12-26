@@ -183,6 +183,23 @@ export interface DesktopBotList {
   botsEnabled?: boolean;
   capabilities?: string[];
   needsYou?: Record<string, number>;
+  needsYouAt?: number;
+  needsYouStaleInMs?: number;
+}
+
+export interface BotNeedsYou {
+  counts: Record<string, number>;
+  at?: number;
+  staleInMs?: number;
+}
+
+interface SubscriptionEvent {
+  type: string;
+  subscriptionId?: string;
+}
+
+export interface RuntimeClientEvent extends SubscriptionEvent {
+  needsYou?: BotNeedsYou;
 }
 
 export interface BotConversation {
@@ -359,6 +376,10 @@ interface ChatOrcaStop {
   cause: string;
 }
 
+export interface ChatItemOwner extends AgentMailSender {
+  botId?: string;
+}
+
 export interface ChatItemBody extends ChatContentFields, PromptFields {
   kind: string;
   role?: string;
@@ -382,7 +403,7 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
   noteId?: string;
   by?: string | BotItemNoteAuthor;
   entries?: BotItemNoteEntry[];
-  owner?: AgentMailSender;
+  owner?: ChatItemOwner;
 }
 
 interface ChatMessageAuthor {
@@ -584,7 +605,7 @@ interface AgentReadParams { paneKeys: string[]; read: boolean; upToTimestamp: nu
 interface AgentReadResult { applied: boolean }
 interface NotificationSubscribeParams { includeDesktopSuppressed: boolean }
 interface NotificationGetMissedParams extends NotificationSubscribeParams { lastSeenSeq: number; epoch?: string }
-interface NotificationUnsubscribeParams { subscriptionId: string }
+interface SubscriptionParams { subscriptionId: string }
 interface BotUpdateReply { bot?: DesktopBot }
 interface RpcCode { code?: string }
 
@@ -698,6 +719,46 @@ export class RuntimeRpc {
 
   async listBots(): Promise<DesktopBotList> {
     return await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
+  }
+
+  subscribeClientEvents(listener: (event?: RuntimeClientEvent, error?: Error) => void): SessionSubscription {
+    const params: Record<string, boolean> = {};
+    return this.subscribeWithReadyId<RuntimeClientEvent>('runtime.clientEvents.subscribe', params,
+      'runtime.clientEvents.unsubscribe', listener);
+  }
+
+  private subscribeWithReadyId<T extends SubscriptionEvent>(method: string, params: Object, unsubscribe: string,
+    listener: (event?: T, error?: Error) => void): SessionSubscription {
+    let subscriptionId = '';
+    let readyEpoch = -1;
+    let closing = false;
+    const stream = this.session.subscribe(method, params, unsubscribe,
+      (_id: string): SubscriptionParams | undefined => subscriptionId ? { subscriptionId } : undefined,
+      (value?: Object, error?: Error) => {
+        const event = value as T | undefined;
+        if (event?.type === 'ready') {
+          subscriptionId = event.subscriptionId ?? '';
+          readyEpoch = this.session.connectionEpoch;
+        }
+        if (!closing) {
+          listener(event, error);
+        } else if (event?.type === 'ready' && subscriptionId) {
+          stream.unsubscribe().catch(() => {});
+        }
+      }, this.readTimeout, false);
+    return {
+      unsubscribe: async (): Promise<void> => {
+        // The host assigns the id. A close during setup must consume ready before releasing the stream.
+        if (closing) {
+          return;
+        }
+        closing = true;
+        if ((subscriptionId && readyEpoch === this.session.connectionEpoch) ||
+          this.session.state !== ConnectionState.Connected) {
+          await stream.unsubscribe();
+        }
+      }
+    };
   }
 
   async updateBot(botId: string, updates: BotUpdatePatch): Promise<DesktopBot | undefined> {
@@ -941,29 +1002,8 @@ export class RuntimeRpc {
 
   subscribeNotifications(listener: (event?: AgentNotificationEvent, error?: Error) => void): SessionSubscription {
     const params: NotificationSubscribeParams = { includeDesktopSuppressed: true };
-    let subscriptionId = '';
-    let closing = false;
-    const stream = this.session.subscribe('notifications.subscribe', params, 'notifications.unsubscribe',
-      (_id: string): NotificationUnsubscribeParams | undefined => subscriptionId ? { subscriptionId } : undefined,
-      (value?: Object, error?: Error) => {
-        const event = value as AgentNotificationEvent | undefined;
-        if (event?.type === 'ready') {
-          subscriptionId = event.subscriptionId ?? '';
-        }
-        if (!closing) {
-          listener(event, error);
-        } else if (subscriptionId) {
-          stream.unsubscribe().catch(() => {});
-        }
-      }, this.readTimeout, false);
-    return {
-      unsubscribe: async (): Promise<void> => {
-        closing = true;
-        if (subscriptionId || this.session.state !== ConnectionState.Connected) {
-          await stream.unsubscribe();
-        }
-      }
-    };
+    return this.subscribeWithReadyId<AgentNotificationEvent>('notifications.subscribe', params,
+      'notifications.unsubscribe', listener);
   }
 
   subscribeTabs(worktree: string, listener: (event?: SessionTabsEvent, error?: Error) => void): SessionSubscription {
@@ -1441,7 +1481,7 @@ export class RuntimeRpc {
     let readyEpoch = -1;
     let closing = false;
     const stream = this.session.subscribe('accounts.subscribe', undefined, 'accounts.unsubscribe',
-      (_id: string): NotificationUnsubscribeParams | undefined => subscriptionId ? { subscriptionId } : undefined,
+      (_id: string): SubscriptionParams | undefined => subscriptionId ? { subscriptionId } : undefined,
       (value?: Object) => {
         const event = value as HostUsageEvent | undefined;
         if (event?.type === 'ready') {

@@ -1,4 +1,5 @@
-import { BOTS_MOBILE } from '../rpc/BotRpc';
+import { AgentTarget, sessionIdForPane } from '../rpc/AgentActivity';
+import { BOTS_MOBILE, botFolderWorktreeTarget } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
 import { ChatTailCache } from '../storage/ChatTailCache';
@@ -22,6 +23,46 @@ export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mob
     id: row.chatId, title: row.title, home: row.origin === 'home', closed: row.closed,
     liveSessionId: row.liveSessionId ?? row.chatId, agent: bot.agent, worktreeId: bot.folderWorkspaceId
   }));
+}
+
+export interface BotConversationMatch {
+  bot: DesktopBot;
+  chat: BotConversation;
+}
+
+export async function findBotConversation(rpc: RuntimeRpc, hostId: string, target: AgentTarget,
+  current: () => boolean): Promise<BotConversationMatch | undefined> {
+  const sessionId = sessionIdForPane(target.paneKey);
+  const folder = target.worktreeId.startsWith('id:') ? target.worktreeId.slice(3) : target.worktreeId;
+  if (!hostId || hostId !== target.hostId || !sessionId || !folder.startsWith('folder:') || !current()) {
+    return undefined;
+  }
+  const listing = await rpc.listBots();
+  if (!current() || listing.botsEnabled === false) {
+    return undefined;
+  }
+  const candidates = listing.bots.filter(bot => botFolderWorktreeTarget(bot.folderWorkspaceId) === 'id:' + folder);
+  if (!candidates.length) {
+    return undefined;
+  }
+  const status = await rpc.status().catch(() => undefined);
+  const mobile = status?.capabilities?.includes(BOTS_MOBILE) === true;
+  let match: BotConversationMatch | undefined;
+  for (const bot of candidates) {
+    if (!current()) {
+      return undefined;
+    }
+    const chats = await readBotConversations(rpc, bot, mobile);
+    for (const chat of chats) {
+      if (chat.id === sessionId || chat.liveSessionId === sessionId) {
+        if (match || (chat.worktreeId && botFolderWorktreeTarget(chat.worktreeId) !== 'id:' + folder)) {
+          return undefined;
+        }
+        match = { bot, chat };
+      }
+    }
+  }
+  return current() ? match : undefined;
 }
 
 export async function openBotHomeConversation(rpc: RuntimeRpc, bot: DesktopBot,

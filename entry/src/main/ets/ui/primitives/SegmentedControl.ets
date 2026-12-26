@@ -15,6 +15,7 @@ import {
   resolveSegmentThumbLayout,
   resolveSelectedSegmentIndex
 } from './PrimitiveModels';
+import { UnreadDotBadge } from './StatusIndicator';
 
 export { SEGMENT_INNER_RADIUS, SEGMENT_OUTER_RADIUS, SEGMENT_TRACK_PADDING };
 
@@ -22,6 +23,7 @@ export interface SegmentOption {
   value: string;
   label: string;
   glyph?: Resource;
+  badgeCount?: number;
   accessibilityLabel?: string;
 }
 
@@ -106,6 +108,11 @@ export struct SegmentedControl {
                 .fontColor(this.selectedIndex() === index ? $r('app.color.orca_ink') : $r('app.color.orca_secondary'))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+              if ((option.badgeCount ?? 0) > 0) {
+                UnreadDotBadge({ count: option.badgeCount, showCount: true, tone: 'danger' })
+                  .flexShrink(0)
+              }
             }
             .justifyContent(FlexAlign.Center)
             .alignItems(VerticalAlign.Center)
@@ -127,7 +134,7 @@ export struct SegmentedControl {
           .accessibilityText(option.accessibilityLabel ?? option.label)
           .accessibilitySelected(this.selectedIndex() === index)
           .onClick(() => this.selectOption(option.value))
-        }, (option: SegmentOption) => option.value)
+        }, (option: SegmentOption) => option.value + ':' + option.label + ':' + (option.badgeCount ?? 0))
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
