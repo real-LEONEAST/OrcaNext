@@ -204,6 +204,7 @@ export struct MoreTabReorderView {
         GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
       }
     }.width('100%').height(ROW_HEIGHT)
+      .borderRadius(RADIUS.control)
       .backgroundColor((this.reducedEffects ? this.dragTo : this.dragFrom) === index ?
         $r('app.color.orca_raised') : $r('app.color.orca_sheet_group'))
       .translate({ y: this.displacement(index) })

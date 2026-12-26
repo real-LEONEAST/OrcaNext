@@ -34,6 +34,8 @@ import { WorkspaceTools } from './WorkspaceTools';
 import { workspacePath, workspaceReference } from '../rpc/WorkspaceRpc';
 import { localized, localizedArgs } from './models/Localized';
 import { AGENT_VIEW_PREFERENCE_KEY, parseAgentViewPreference } from './models/Batch3aModels';
+import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 
 interface SessionView {
   kind: string;
@@ -931,6 +933,7 @@ export struct SessionDetailPage {
         }
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .borderRadius(RADIUS.control)
       .backgroundColor(tab.id === this.selectedId && mode === this.mode ?
         $r('app.color.orca_soft_accent') : Color.Transparent)
       .accessibilityText(tabTitle(tab) + (mode === 'terminal' ? ' · ' + localized($r('app.string.session_tab_terminal')) : '') +
@@ -946,7 +949,7 @@ export struct SessionDetailPage {
         this.tabsOpen = false;
       })
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 
   @Builder
@@ -955,7 +958,7 @@ export struct SessionDetailPage {
       if (this.canCreateBrowser()) {
         ListItem() {
           Button(this.browserBusy ? localized($r('app.string.session_new_web_tab_busy')) : localized($r('app.string.session_new_web_tab')), { type: ButtonType.Normal })
-            .width('100%').height(44).enabled(!this.browserBusy && !this.tabActionBusy)
+            .width('100%').height(44).borderRadius(RADIUS.control).enabled(!this.browserBusy && !this.tabActionBusy)
             .focusBox(actionFocus()).onClick(() => this.createBrowser())
         }
       }
@@ -971,13 +974,15 @@ export struct SessionDetailPage {
               SymbolGlyph($r('sys.symbol.plus')).fontSize(19).fontColor([$r('app.color.orca_accent')])
               Text($r('app.string.session_new_agent')).fontSize(15).fontColor($r('app.color.orca_accent'))
             }.width('100%')
-          }.width('100%').height(48).padding({ left: 12, right: 12 }).backgroundColor(Color.Transparent)
+          }.width('100%').height(48).padding({ left: 12, right: 12 })
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
             .accessibilityText($r('app.string.session_new_agent')).focusBox(actionFocus())
             .onClick(() => this.closeTabsForLaunch())
         }
         ListItem() {
           Button(this.terminalCreateId ? localized($r('app.string.session_check_new_terminal')) : localized($r('app.string.session_new_terminal')), { type: ButtonType.Normal })
-            .width('100%').height(44).enabled(!this.terminalBusy).onClick(() => this.createTerminal())
+            .width('100%').height(44).borderRadius(RADIUS.control)
+            .enabled(!this.terminalBusy).onClick(() => this.createTerminal())
         }
       }
       ForEach(this.tabs, (tab: SessionTab) => {
@@ -1041,9 +1046,11 @@ export struct SessionDetailPage {
           .focusBox(actionFocus(true)).onClick(() => this.submitTabAction())
         if (this.tabAction === 'rename' && this.tabActionTarget?.type === 'terminal' && !this.tabActionCheck) {
           Button(localized($r('app.string.session_restore_terminal_name')), { type: ButtonType.Normal }).width('100%').height(44)
+            .borderRadius(RADIUS.control)
             .enabled(this.canSubmitTabAction()).focusBox(actionFocus()).onClick(() => this.submitTabAction(true))
         }
         Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal }).width('100%').height(44)
+          .borderRadius(RADIUS.control)
           .enabled(!this.tabActionBusy).focusBox(actionFocus()).onClick(() => this.detailSheetOpen = false)
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top)
@@ -1099,6 +1106,7 @@ export struct SessionDetailPage {
     Scroll() {
       Column({ space: 8 }) {
         Button(localized($r('app.string.session_single_terminal')), { type: ButtonType.Normal }).width('100%').height(44)
+          .borderRadius(RADIUS.control)
           .backgroundColor(this.secondaryTerminal ? $r('app.color.orca_raised') : $r('app.color.orca_list_selected'))
           .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
           .onClick(() => {
@@ -1107,6 +1115,7 @@ export struct SessionDetailPage {
           })
         ForEach(otherTerminalTabs(this.tabs, this.selected?.terminal ?? ''), (tab: SessionTab) => {
           Button(tabTitle(tab), { type: ButtonType.Normal }).width('100%').height(44)
+            .borderRadius(RADIUS.control)
             .backgroundColor(tab.terminal === this.secondaryTerminal ?
               $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
             .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
@@ -1310,15 +1319,17 @@ export struct SessionDetailPage {
                 .padding({ left: 5, right: 5, top: 2, bottom: 2 }).borderRadius(5)
                 .border({ width: 1, color: $r('app.color.orca_outline') })
             }.width('100%')
-          }.layoutWeight(1).height(44).padding({ left: 10, right: 10 }).borderRadius(5)
+          }.layoutWeight(1).height(44).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control)
             .backgroundColor($r('app.color.orca_raised')).accessibilityText(localized($r('app.string.session_switch_tabs')))
             .onClick(() => this.tabsOpen = true).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
           if (this.canLaunch()) {
             Button({ type: ButtonType.Normal }) {
               SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_accent')])
             }.width(44).height(44).padding(0).backgroundColor($r('app.color.orca_raised'))
-              .borderRadius(5).accessibilityText(localized($r('app.string.session_new_agent')))
+              .borderRadius(22).accessibilityText(localized($r('app.string.session_new_agent')))
               .onClick(() => this.launchOpen = true).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+              .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
           }
         }.width('100%').padding({ left: 8, right: 8, top: 2, bottom: 2 })
         .backgroundColor($r('app.color.orca_panel'))
@@ -1377,10 +1388,12 @@ export struct SessionDetailPage {
               .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
               .focusBox(actionFocus(true)).onClick(() => this.launchOpen = true)
             Button(this.terminalCreateId ? localized($r('app.string.session_check_new_terminal')) : localized($r('app.string.session_new_terminal')), { type: ButtonType.Normal })
+              .borderRadius(RADIUS.control)
               .enabled(!this.terminalBusy).onClick(() => this.createTerminal())
           }
           if (this.canCreateBrowser()) {
             Button(this.browserBusy ? localized($r('app.string.session_new_web_tab_busy')) : localized($r('app.string.session_new_web_tab')), { type: ButtonType.Normal })
+              .borderRadius(RADIUS.control)
               .enabled(!this.browserBusy && !this.tabActionBusy).focusBox(actionFocus()).onClick(() => this.createBrowser())
           }
         }.width('100%').layoutWeight(1).padding(16).justifyContent(FlexAlign.Center)

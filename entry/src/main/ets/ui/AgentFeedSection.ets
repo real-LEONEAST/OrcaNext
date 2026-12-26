@@ -8,6 +8,7 @@ import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/Gr
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 import {
   META,
   ROW_SUBTITLE,
@@ -107,6 +108,7 @@ export struct ActiveConversationRow {
     .width('100%')
     .constraintSize({ minHeight: 74 })
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .borderRadius(RADIUS.control)
     .backgroundColor(Color.Transparent)
     .accessibilityText(this.row.title + ' · ' + this.statusLabel() + ' · ' + this.row.hostName + ' · ' +
       worktreeTitle(this.row.tree) + (this.row.unread ? ' · ' + localized($r('app.string.unread')) : ''))
@@ -213,10 +215,13 @@ export struct AgentNoticeBanner {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding({ left: 12, right: 4, top: 6, bottom: 6 })
+        .borderRadius(RADIUS.control)
         .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .onClick(() => this.onOpen(this.notice!))
       ActionIcon({ glyph: $r('sys.symbol.xmark'), label: localized($r('app.string.agent_dismiss')), action: () => this.onDismiss(this.notice!) })
-    }.width('100%').constraintSize({ maxWidth: 460 }).padding(4).borderRadius(12)
+        .borderRadius(RADIUS.floating).clip(true)
+    }.width('100%').constraintSize({ maxWidth: 460 }).padding(4).borderRadius(RADIUS.surface)
     .backgroundColor($r('app.color.orca_panel')).border({ width: 0.5, color: $r('app.color.orca_floating_border') })
     .shadow(ShadowStyle.OUTER_DEFAULT_SM)
   }

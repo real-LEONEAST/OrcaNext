@@ -441,6 +441,7 @@ struct BotDetailPage {
                   UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
                 }.width('100%').alignItems(VerticalAlign.Center)
               }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 14, right: 14 })
+                .borderRadius(RADIUS.control)
                 .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
                 .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
                 .onClick(() => this.onChat(item))
@@ -1124,7 +1125,7 @@ struct BotDetail {
                       }
                     }.width('100%').alignItems(VerticalAlign.Center)
                   }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 10, right: 12 })
-                    .borderRadius(RADIUS.control)
+                    .borderRadius(RADIUS.control).clip(true)
                     .backgroundColor(item.id === this.chat.id && !this.viewingPage ?
                       $r('app.color.orca_raised') : Color.Transparent)
                     .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
@@ -2179,6 +2180,7 @@ struct Index {
     .width('100%')
     .constraintSize({ minHeight: 74 })
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .borderRadius(RADIUS.control)
     .backgroundColor(Color.Transparent)
     .onClick(() => this.openAgent(row, row.tree, row.time || undefined))
     .focusBox(actionFocus())
@@ -2203,6 +2205,7 @@ struct Index {
       }.width('100%').alignItems(VerticalAlign.Center)
     }
     .width('100%').constraintSize({ minHeight: 48 }).padding({ left: 16, right: 14 })
+    .borderRadius(RADIUS.control)
     .backgroundColor(Color.Transparent)
     .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
     .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
@@ -2294,7 +2297,7 @@ struct Index {
                 .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
               Blank()
               Button($r('app.string.sessions_clear_done'), { type: ButtonType.Normal })
-                .height(30).padding({ left: 8, right: 6 })
+                .height(30).padding({ left: 8, right: 6 }).borderRadius(RADIUS.tile)
                 .fontSize(SECTION_HEADER.fontSize).fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
                 .enabled(!this.clearingDone)
@@ -2610,7 +2613,7 @@ struct Index {
           .fontColor(this.isBottomTabActive(tabKey) ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.width('100%')
-    }.layoutWeight(1).height(49).padding(0).borderRadius(10)
+    }.layoutWeight(1).height(49).padding(0).borderRadius(RADIUS.tile)
     .backgroundColor(Color.Transparent)
     .accessibilityText(localized(title) +
       (this.bottomTabBadge(tabKey) > 0 ? '，' + this.bottomTabBadge(tabKey).toString() : '') +
@@ -2634,7 +2637,8 @@ struct Index {
         }
         UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
       }.width('100%').alignItems(VerticalAlign.Center)
-    }.width('100%').height(54).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+    }.width('100%').height(54).padding({ left: 16, right: 16 })
+      .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({
         pressed: {
@@ -2699,6 +2703,7 @@ struct Index {
           .layoutWeight(1).textAlign(TextAlign.Center)
         Button(this.moreEditing ? $r('app.string.more_done') : $r('app.string.more_edit'), { type: ButtonType.Normal })
           .height(36).constraintSize({ minWidth: 64 }).padding({ left: 8, right: 4 })
+          .borderRadius(RADIUS.tile)
           .fontSize(ROW_TITLE.fontSize).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
           .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
@@ -2735,7 +2740,8 @@ struct Index {
                     .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
                 }.width('100%').alignItems(VerticalAlign.Center)
-              }.width('100%').height(54).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+              }.width('100%').height(54).padding({ left: 16, right: 16 })
+                .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
                 .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
                 .stateStyles({
                   pressed: {
@@ -2774,7 +2780,8 @@ struct Index {
         }
       }
     }
-    .width('100%').height(this.railExpanded ? 48 : 54).padding(8).borderRadius(10).accessibilityText(localized(title))
+    .width('100%').height(this.railExpanded ? 48 : 54).padding(8)
+    .borderRadius(RADIUS.control).clip(true).accessibilityText(localized(title))
     .backgroundColor(this.isSectionActive(section) ? $r('app.color.orca_rail_selection') : Color.Transparent)
     .onClick(() => this.changeSection(section))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -3103,7 +3110,7 @@ struct Index {
   agentFeedback() {
     if (this.agentProblem) {
       Notice({ title: this.agentProblem, action: localized($r('app.string.action_close')), onAction: () => this.agentProblem = '' })
-        .constraintSize({ maxWidth: 460 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
+        .constraintSize({ maxWidth: 460 }).backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.surface)
     } else if (this.agentNotices.length) {
       ForEach(this.agentNotices.slice(0, 1), (notice: AgentNotice) => {
         AgentNoticeBanner({ notice,
