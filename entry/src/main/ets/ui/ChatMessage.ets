@@ -437,7 +437,15 @@ export struct ChatMessage {
             MarkdownText({
               source: this.row.value.sections[index].detail,
               messageCopy: this.copyAt(index),
-              compactWidth: this.row.value.role === 'user'
+              compactWidth: this.row.value.role === 'user',
+              imageReads: this.imageReads,
+              hostId: this.hostId,
+              sessionId: this.sessionId,
+              worktreeId: this.worktreeId,
+              connectionEpoch: this.connectionEpoch,
+              online: this.online,
+              canOpenMedia: this.canOpenMedia,
+              onMedia: this.onMedia
             })
           } else if (this.row.value.role === 'user' && this.row.value.sections[index].media?.kind === 'image') {
             ChatImageThumbnail({ media: this.imageMedia(index), imageReads: this.imageReads,

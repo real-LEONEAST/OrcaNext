@@ -2,6 +2,10 @@ import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { image } from '@kit.ImageKit';
+import { ChatImageThumbnail } from './ChatMediaSheet';
+import type { ChatImageReads } from './models/ChatImageReads';
+import type { ChatMediaRef } from '../rpc/ChatMedia';
 import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, MarkdownTable, MarkdownTableCell,
   markdownBlockHasText, parseMarkdown } from './models/ChatMarkdown';
 import { CodeTokenKind, SyntaxToken, highlightCode } from './models/CodeHighlight';
@@ -13,6 +17,7 @@ import {
 
 const TABLE_COL_MIN_WIDTH: number = 72;
 const TABLE_COL_MAX_WIDTH: number = 260;
+const TABLE_COL_IMAGE_MIN_WIDTH: number = 144;
 
 function tableTextAlign(align: string): TextAlign {
   if (align === 'right') {
@@ -33,19 +38,32 @@ function estimateTextUnits(text: string): number {
   return units;
 }
 
-function computeTableColumnWidths(table: MarkdownTable): number[] {
+export function computeTableColumnWidths(table: MarkdownTable): number[] {
   const count = table.header.length;
   const widths: number[] = [];
   for (let col = 0; col < count; col++) {
-    let maxUnits = estimateTextUnits(table.header[col]?.text ?? '');
+    let maxUnits = 0;
+    let hasImage = false;
+    const headerCell = table.header[col];
+    if (headerCell?.image) {
+      hasImage = true;
+    } else {
+      maxUnits = estimateTextUnits(headerCell?.text ?? '');
+    }
     for (const row of table.rows) {
-      const units = estimateTextUnits(row[col]?.text ?? '');
+      const cell = row[col];
+      if (cell?.image) {
+        hasImage = true;
+        continue;
+      }
+      const units = estimateTextUnits(cell?.text ?? '');
       if (units > maxUnits) {
         maxUnits = units;
       }
     }
     const padding = col === count - 1 ? 8 : 28;
-    const width = Math.max(TABLE_COL_MIN_WIDTH, Math.min(TABLE_COL_MAX_WIDTH, Math.round(maxUnits * 9.5) + padding));
+    const minWidth = hasImage ? TABLE_COL_IMAGE_MIN_WIDTH : TABLE_COL_MIN_WIDTH;
+    const width = Math.max(minWidth, Math.min(TABLE_COL_MAX_WIDTH, Math.round(maxUnits * 9.5) + padding));
     widths.push(width);
   }
   return widths;
@@ -248,7 +266,16 @@ export struct MarkdownText {
   @Prop messageCopy: string = '';
   @Prop isDocumentPreview: boolean = false;
   @Prop compactWidth: boolean = false;
+  imageReads?: ChatImageReads<image.PixelMap> = undefined;
+  @Prop hostId: string = '';
+  @Prop sessionId: string = '';
+  @Prop worktreeId: string = '';
+  @Prop connectionEpoch: number = 0;
+  @Prop online: boolean = false;
+  @Prop canOpenMedia: boolean = false;
+  onMedia: (media: ChatMediaRef) => void = () => {};
   @State private blocks: MarkdownBlock[] = [];
+  @State private tableWidths: number[][] = [];
   @State private firstContent: number = -1;
 
   aboutToAppear(): void {
@@ -257,8 +284,18 @@ export struct MarkdownText {
 
   private parse(): void {
     const blocks = parseMarkdown(this.source);
+    this.tableWidths = blocks.map((block: MarkdownBlock): number[] =>
+      block.table ? computeTableColumnWidths(block.table) : []);
     this.firstContent = blocks.findIndex(markdownBlockHasText);
     this.blocks = blocks;
+  }
+
+  private cellImageReady(cell: MarkdownTableCell): boolean {
+    return cell.image !== undefined && this.imageReads !== undefined && this.online;
+  }
+
+  private cellImage(cell: MarkdownTableCell): ChatMediaRef {
+    return cell.image ?? { kind: 'image', source: '', title: '' };
   }
 
   private inlineCodeBackground(): ResourceColor {
@@ -294,28 +331,42 @@ export struct MarkdownText {
   @Builder
   tableCell(cell: MarkdownTableCell, header: boolean, last: boolean, colWidth: number) {
     Column() {
-      Text() {
-        ForEach(cell.spans, (span: MarkdownSpan) => {
-          Span(span.text)
-            .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
-            .fontWeight(span.bold || header ? FontWeight.Medium : FontWeight.Regular)
-            .fontSize(span.code ? CODE_DENSE.fontSize : (header ? 15 : 16))
-            .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
-            .fontColor(header ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
-            .textBackgroundStyle({
-              color: span.code ? this.inlineCodeBackground() : Color.Transparent,
-              radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
-            })
-        }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
+      if (this.cellImageReady(cell)) {
+        ChatImageThumbnail({
+          media: this.cellImage(cell),
+          imageReads: this.imageReads,
+          hostId: this.hostId,
+          sessionId: this.sessionId,
+          worktreeId: this.worktreeId,
+          connectionEpoch: this.connectionEpoch,
+          online: this.online,
+          canOpenMedia: this.canOpenMedia,
+          onMedia: this.onMedia
+        })
+      } else {
+        Text() {
+          ForEach(cell.spans, (span: MarkdownSpan) => {
+            Span(span.text)
+              .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+              .fontWeight(span.bold || header ? FontWeight.Medium : FontWeight.Regular)
+              .fontSize(span.code ? CODE_DENSE.fontSize : (header ? 15 : 16))
+              .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
+              .fontColor(header ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
+              .textBackgroundStyle({
+                color: span.code ? this.inlineCodeBackground() : Color.Transparent,
+                radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
+              })
+          }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
+        }
+        .width('100%')
+        .fontSize(header ? 15 : 16)
+        .lineHeight(header ? '21fp' : '22fp')
+        .fontWeight(header ? 600 : FontWeight.Regular)
+        .textAlign(tableTextAlign(cell.align))
+        .wordBreak(WordBreak.BREAK_WORD)
+        .copyOption(CopyOptions.LocalDevice)
+        .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
       }
-      .width('100%')
-      .fontSize(header ? 15 : 16)
-      .lineHeight(header ? '21fp' : '22fp')
-      .fontWeight(header ? 600 : FontWeight.Regular)
-      .textAlign(tableTextAlign(cell.align))
-      .wordBreak(WordBreak.BREAK_WORD)
-      .copyOption(CopyOptions.LocalDevice)
-      .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
     }
     .width(colWidth)
     .padding({ left: 0, right: last ? 0 : 20, top: header ? 2 : 9, bottom: header ? 8 : 9 })
@@ -338,12 +389,12 @@ export struct MarkdownText {
   }
 
   @Builder
-  table(table: MarkdownTable) {
+  table(table: MarkdownTable, widths: number[]) {
     Scroll() {
       Column() {
-        this.tableRow(table.header, true, computeTableColumnWidths(table))
+        this.tableRow(table.header, true, widths)
         ForEach(table.rows, (row: MarkdownTableCell[]) => {
-          this.tableRow(row, false, computeTableColumnWidths(table))
+          this.tableRow(row, false, widths)
         }, (row: MarkdownTableCell[], index?: number) => JSON.stringify([index, row.map((cell: MarkdownTableCell): string => cell.text)]))
       }
       .alignItems(HorizontalAlign.Start)
@@ -367,7 +418,7 @@ export struct MarkdownText {
       })
     } else if (block.kind === 'table') {
       if (block.table) {
-        this.table(block.table)
+        this.table(block.table, this.tableWidths[index] ?? [])
       } else {
         this.prose(block)
       }
