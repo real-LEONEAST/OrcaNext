@@ -7,9 +7,12 @@ import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPost, GroupRemot
 import { ChatItem, DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../rpc/RuntimeRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState } from '../session/HostSession';
+import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatPromptCard } from './ChatPromptCard';
 import { Notice, PageTitle, actionFocus } from './Chrome';
+import { homePinMenu, watchHomePins } from './HomeBotList';
+import { InitialGroup } from './models/HomeBotList';
 import { localized, localizedArgs } from './models/Localized';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
@@ -29,6 +32,10 @@ interface GroupDraft {
 export struct BotGroupsPage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('hostChanged') hostId: string = '';
+  @Prop initialGroupId: string = '';
+  @State private pins: HomePinState = { keys: [], folded: [] };
+  private initialGroup = new InitialGroup();
+  private stopPins?: () => void;
   onBack: () => void = () => {};
   @State private online: boolean = false;
   @State private loading: boolean = false;
@@ -75,6 +82,7 @@ export struct BotGroupsPage {
 
   aboutToAppear(): void {
     this.alive = true;
+    this.stopPins = watchHomePins(this.getUIContext(), state => this.pins = state);
     this.stopWatching = this.service!.observeHosts(() => this.syncHost());
     this.timer = setInterval(() => {
       if (this.group && !(this.sheetOpen && this.sheet === 'edit') && !this.busy) {
@@ -85,6 +93,7 @@ export struct BotGroupsPage {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.stopPins?.();
     this.epoch = 0;
     this.request++;
     clearInterval(this.timer);
@@ -93,6 +102,7 @@ export struct BotGroupsPage {
   }
 
   private hostChanged(): void {
+    this.initialGroup = new InitialGroup();
     this.epoch = 0;
     this.groups = [];
     this.bots = [];
@@ -242,6 +252,10 @@ export struct BotGroupsPage {
         const listed = await this.rpc().list();
         if (this.alive && request === this.request) {
           this.groups = listed;
+          const initial = this.initialGroup.take(listed, this.initialGroupId);
+          if (initial) {
+            this.pick(initial);
+          }
         }
       } else {
         const before = older ? this.messages[0]?.sequence : undefined;
@@ -853,6 +867,9 @@ export struct BotGroupsPage {
             ForEach(this.groups, (group: BotGroup) => {
               IconListRow({ glyph: $r('app.media.ui_users_round'), label: group.name, available: this.online,
                 action: () => this.pick(group) }).borderRadius(11).backgroundColor($r('app.color.orca_panel'))
+                .bindContextMenu(homePinMenu(homePinKey(this.hostId, 'group', group.id),
+                  this.pins.keys.includes(homePinKey(this.hostId, 'group', group.id)), this.getUIContext()),
+                  ResponseType.LongPress)
             }, (group: BotGroup) => group.id + ':' + group.revision)
             if (!this.groups.length) {
               Notice({ title: this.loading ? localized($r('app.string.bg_loading')) : localized($r('app.string.bg_empty')) })
