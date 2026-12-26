@@ -390,10 +390,9 @@ struct BotDetailPage {
           bot: this.route!.bot,
           embedded: true,
           initialItemNumber: this.route!.itemNumber,
-          // TODO(C2): Enable these inputs when BotItemsPage declares the new properties.
-          // initialItemUid: this.route!.uid,
-          // initialQuestionId: this.route!.questionId,
-          // onItemsChanged: this.onItemsChanged,
+          initialItemUid: this.route!.uid,
+          initialQuestionId: this.route!.questionId,
+          onItemsChanged: this.onItemsChanged,
           onAutomations: (bot: DesktopBot) => this.onAutomations(bot),
           onChat: (chat: BotConversation) => this.onChat(chat),
           onBack: this.onBack

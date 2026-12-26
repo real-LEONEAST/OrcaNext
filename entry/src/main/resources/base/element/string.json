@@ -685,6 +685,8 @@
     { "name": "bot_item_open_failed", "value": "无法打开任务项。" },
     { "name": "bot_item_rejected", "value": "电脑拒绝了这次操作。请刷新任务项并核对状态。" },
     { "name": "bot_item_no_note", "value": "电脑未添加新留言，已刷新任务项。" },
+    { "name": "bot_item_chat_added", "value": "已添加" },
+    { "name": "bot_item_chat_question", "value": "需要你决定" },
     { "name": "bot_cancel_reason", "value": "已取消" },
     { "name": "bot_chat_missing", "value": "当前 Bot 的对话列表中没有这个会话。" },
     { "name": "bot_chat_open_failed", "value": "无法打开关联对话。" },

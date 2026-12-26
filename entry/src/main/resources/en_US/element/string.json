@@ -685,6 +685,8 @@
     { "name": "bot_item_open_failed", "value": "Unable to open the task." },
     { "name": "bot_item_rejected", "value": "The computer rejected the operation. Refresh tasks and verify the state." },
     { "name": "bot_item_no_note", "value": "The computer added no note; tasks were refreshed." },
+    { "name": "bot_item_chat_added", "value": "Added" },
+    { "name": "bot_item_chat_question", "value": "Needs your decision" },
     { "name": "bot_cancel_reason", "value": "Cancelled" },
     { "name": "bot_chat_missing", "value": "This session is not in the Bot conversation list." },
     { "name": "bot_chat_open_failed", "value": "Unable to open the linked conversation." },
