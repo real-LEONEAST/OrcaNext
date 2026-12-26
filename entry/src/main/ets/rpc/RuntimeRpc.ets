@@ -45,7 +45,8 @@ import {
 } from './ChatDelivery';
 import {
   BotChatTree, BotItemComment, BotItemCommentReceipt, BotItemPage, BotItemsList, BotItemSnoozeTarget,
-  BotItemStatusWrite, BotSession, BotTidyUpReply, BotUpdatePatch
+  BotItemStatusWrite, BotMemoryHistoryReply, BotMemoryUndoReply, botMethodUnavailable, BotSession,
+  BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotUpdatePatch
 } from './BotRpc';
 import { readUsageSummary, UsageSummary } from './UsageStatsRpc';
 
@@ -201,6 +202,8 @@ interface SubscriptionEvent {
 
 export interface RuntimeClientEvent extends SubscriptionEvent {
   needsYou?: BotNeedsYou;
+  botIds?: string[];
+  kinds?: string[];
 }
 
 export interface BotConversation {
@@ -592,6 +595,8 @@ interface TerminalStreamParams extends TerminalViewportParams {
 }
 interface TerminalOutputAck { streamToken: string; units: number }
 interface BotParams { botId: string }
+interface MemoryUndoParams extends BotParams { id: string }
+interface TidyUpUndoParams extends BotParams { rowId: string }
 interface BotUpdateParams { botId: string; updates: BotUpdatePatch }
 interface BotAvatarReply { png: string | null }
 const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(2 * 1024 * 1024 / 3) * 4;
@@ -620,6 +625,7 @@ export class RuntimeRpc {
   private chatStatusListeners = new Set<() => void>();
   readonly workspace: WorkspaceRpc;
   readonly groups: BotGroupsRpc;
+  // TODO(C-mem2): 在 RuntimeRpc 中用当前 session 构造只读属性 botFactsTools。
   readonly automations: AutomationRpc;
   readonly browser: BrowserRpc;
   readonly artifacts: ArtifactsRpc;
@@ -768,14 +774,37 @@ export class RuntimeRpc {
     return result?.bot;
   }
 
+  async readBotMemoryHistory(botId: string): Promise<BotMemoryHistoryReply> {
+    const params: BotParams = { botId };
+    return await this.session.call('bots.memory.history', params, this.readTimeout, false) as BotMemoryHistoryReply;
+  }
+
+  async undoBotMemory(botId: string, id: string): Promise<BotMemoryUndoReply> {
+    const params: MemoryUndoParams = { botId, id };
+    return await this.session.call('bots.memory.undo', params, 45000, false) as BotMemoryUndoReply;
+  }
+
+  async getBotTidyUp(botId: string): Promise<BotTidyUpReply> {
+    const params: BotParams = { botId };
+    return await this.session.call('bots.tidyUp.get', params, this.readTimeout, false) as BotTidyUpReply;
+  }
+
+  async startBotTidyUp(botId: string): Promise<BotTidyUpStartReply> {
+    const params: BotParams = { botId };
+    return await this.session.call('bots.tidyUp.now', params, 45000, false) as BotTidyUpStartReply;
+  }
+
+  async undoBotTidyUp(botId: string, rowId: string): Promise<BotTidyUpUndoReply> {
+    const params: TidyUpUndoParams = { botId, rowId };
+    return await this.session.call('bots.tidyUp.undo', params, 45000, false) as BotTidyUpUndoReply;
+  }
+
   async readBotTidyUp(botId: string): Promise<BotTidyUpReply | undefined> {
     try {
-      const params: BotParams = { botId };
-      return await this.session.call('bots.tidyUp.get', params, this.readTimeout, false) as BotTidyUpReply;
+      return await this.getBotTidyUp(botId);
     } catch (error) {
       const code = (error as RpcCode | undefined)?.code;
-      if (code === 'method_not_found' || code === 'method_not_supported' || code === 'unknown_method' ||
-        code === 'capability_missing' || code === 'unsupported' || code === 'permission_denied') {
+      if (botMethodUnavailable(code) || code === 'permission_denied') {
         return undefined;
       }
       throw error as Error;
