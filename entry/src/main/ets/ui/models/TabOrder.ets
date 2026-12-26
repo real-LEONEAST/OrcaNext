@@ -100,6 +100,23 @@ export function moveTabItem(order: ReadonlyArray<string>, id: ReorderableTabId, 
   return next;
 }
 
+// Indices refer to the supplied rows. Resolve their IDs before normalization so a stray
+// feed/more row or duplicate can never cause us to move a different destination.
+export function moveTabOrderItem(order: ReadonlyArray<string>, fromIndex: number, toIndex: number): ReorderableTabId[] {
+  const next = normalizeTabOrder(order);
+  if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex) ||
+    fromIndex < 0 || toIndex < 0 || fromIndex >= order.length || toIndex >= order.length) {
+    return next;
+  }
+  const from = next.indexOf(order[fromIndex] as ReorderableTabId);
+  const to = next.indexOf(order[toIndex] as ReorderableTabId);
+  if (from >= 0 && to >= 0 && from !== to) {
+    const item = next.splice(from, 1)[0];
+    next.splice(to, 0, item);
+  }
+  return next;
+}
+
 export function isDefaultTabOrder(order?: ReadonlyArray<string> | null): boolean {
   const normalized = normalizeTabOrder(order);
   for (let i = 0; i < DEFAULT_REORDERABLE_TABS.length; i++) {
