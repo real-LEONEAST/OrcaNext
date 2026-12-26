@@ -4,7 +4,7 @@ import { http } from '@kit.NetworkKit';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import {
-  APP_AUTHOR, APP_RELEASES, APP_REPOSITORY, APP_STORE, AppRelease, LATEST_RELEASE_API, parseRelease
+  APP_AUTHOR_NAME, APP_RELEASES, APP_REPOSITORY, APP_STORE, AppRelease, LATEST_RELEASE_API, parseRelease
 } from './models/AppRelease';
 import { localized, localizedArgs } from './models/Localized';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
@@ -132,7 +132,7 @@ export struct AboutSettings {
       GroupedCard({ onSheet: this.onSheet }) {
         Row({ space: 12 }) {
           Text($r('app.string.about_author')).fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_ink'))
-          Text(APP_AUTHOR).layoutWeight(1).textAlign(TextAlign.End).fontSize(ROW_TITLE.fontSize)
+          Text(APP_AUTHOR_NAME).layoutWeight(1).textAlign(TextAlign.End).fontSize(ROW_TITLE.fontSize)
             .fontColor($r('app.color.orca_secondary')).copyOption(CopyOptions.LocalDevice)
         }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
         GroupedDivider({ insetStart: 16 })

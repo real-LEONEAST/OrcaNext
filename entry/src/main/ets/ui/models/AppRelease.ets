@@ -1,4 +1,5 @@
 export const APP_AUTHOR = 'real-LEONEAST';
+export const APP_AUTHOR_NAME = 'LEONEAST';
 export const APP_REPOSITORY = 'https://github.com/' + APP_AUTHOR + '/OrcaNext';
 export const APP_STORE = 'https://www.sydxky.cn/detail.php?id=1432';
 export const APP_RELEASES = APP_REPOSITORY + '/releases';

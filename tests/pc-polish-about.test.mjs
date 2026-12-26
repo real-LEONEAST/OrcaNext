@@ -9,7 +9,7 @@ import {
 import { selectedNavigationTab } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
 import { stripCellWidth, stripFadeStops } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
 import {
-  APP_AUTHOR, APP_RELEASES, APP_REPOSITORY, APP_STORE, LATEST_RELEASE_API, compareVersions, parseRelease
+  APP_AUTHOR, APP_AUTHOR_NAME, APP_RELEASES, APP_REPOSITORY, APP_STORE, LATEST_RELEASE_API, compareVersions, parseRelease
 } from '../entry/src/main/ets/ui/models/AppRelease.ets';
 import { parseInline, parseMarkdown } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { BOTS_ITEMS, ITEM_QUESTION_ID } from '../entry/src/main/ets/rpc/BotRpc.ets';
@@ -154,6 +154,8 @@ test('release comparisons use SemVer including prerelease, build metadata and la
 test('About links match the project README and release notes are bounded plain text on a fixed origin', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.equal(APP_AUTHOR, 'real-LEONEAST');
+  assert.equal(APP_AUTHOR_NAME, 'LEONEAST');
+  assert.match(read('ui/AboutSettings'), /Text\(APP_AUTHOR_NAME\)/);
   assert.ok(readme.includes(APP_STORE) && readme.includes(APP_REPOSITORY));
   assert.equal(LATEST_RELEASE_API, 'https://api.github.com/repos/real-LEONEAST/OrcaNext/releases/latest');
   const reply = JSON.stringify({ tag_name: 'v1.0.0', html_url: 'https://other.invalid/', body: '\u202E' + '🐳'.repeat(320) });
