@@ -258,11 +258,13 @@ struct ChatMailRow {
         if (index > 0) {
           Divider().color($r('app.color.orca_border_subtle')).strokeWidth(0.5)
         }
-        // TODO(W2-A): pass service, hostId, botId, sessionId, connectionEpoch, caps, canAnswer, onItemsChanged, onSourceChat to BotItemChatCard after Track A merges.
         BotItemChatCard({ summary, disclosures: this.disclosures,
           disclosureKey: JSON.stringify([this.disclosureKey(), summary.uid, summary.number, summary.questionId, index]),
           canOpenItem: canRouteBotItem(this.canOpenItem, this.botChat, summary.ownerBotId), onOpenItem: this.onOpenItem,
           canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
+          service: this.service, hostId: this.hostId, botId: this.botId, sessionId: this.sessionId,
+          connectionEpoch: this.connectionEpoch, caps: this.caps, canAnswer: this.canAnswer,
+          onItemsChanged: this.onItemsChanged, onSourceChat: this.onSourceChat,
           fallbackDetail: this.summaries().length === 1 ? this.row.value.mail?.detail ?? '' : '',
           itemEventId: index === 0 ? this.row.value.mail?.itemEventId : undefined })
       }, (summary: BotItemSummary, index: number) => JSON.stringify([index, summary]))

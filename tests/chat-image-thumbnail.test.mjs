@@ -470,7 +470,7 @@ test('shared decode keeps the 512 px thumbnail bound while the viewer keeps its 
   assert.match(pane, /private openMedia\(media: ChatMediaRef\): void \{[\s\S]*?this\.mediaRpc = this\.service!\.rpcFor\(this\.hostId\);[\s\S]*?this\.mediaOpen = true;/);
 });
 
-test('Index, ChatPane and ChatMessage carry the Track A inputs and canAnswer waits for the real timeline', () => {
+test('inline ask inputs reach BotItemChatCard and canAnswer waits for the real timeline', () => {
   const paneCallAt = index.indexOf('ChatPane({ service: this.service, hostId: this.route!.hostId,');
   assert.ok(paneCallAt > -1, 'BotDetail must render ChatPane with the host binding');
   const paneCallBlock = index.slice(paneCallAt, index.indexOf('.layoutWeight(1)', paneCallAt));
@@ -521,24 +521,20 @@ test('Index, ChatPane and ChatMessage carry the Track A inputs and canAnswer wai
     assert.ok(paneMessageBlock.includes(fragment), fragment);
   }
 
-  const messageHead = message.slice(0, message.indexOf('private imageMedia('));
-  const mailHead = message.slice(message.indexOf('struct ChatMailRow'), message.indexOf('private disclosureKey(): string {\n    return JSON.stringify([this.conversation, this.row.key]);\n  }'));
+  const messageHead = message.slice(message.indexOf('struct ChatMessage'), message.indexOf('private imageMedia('));
+  const mailStart = message.indexOf('struct ChatMailRow');
+  const mailHead = message.slice(mailStart, message.indexOf('private disclosureKey()', mailStart));
   for (const field of ['service?: OrcaClientService', 'hostId: string', 'botId: string', 'sessionId: string',
     'connectionEpoch: number', 'caps: string[]', 'canAnswer: boolean', 'onItemsChanged: () => void', 'onSourceChat: (chatId: string) => void']) {
     assert.ok(messageHead.includes(field), `ChatMessage ${field}`);
     assert.ok(mailHead.includes(field), `ChatMailRow ${field}`);
   }
-  const mailRow = message.slice(message.indexOf('ChatMailRow({ row: this.row, conversation: this.conversation'));
-  for (const fragment of ['service: this.service', 'hostId: this.hostId', 'botId: this.botId', 'sessionId: this.sessionId',
-    'connectionEpoch: this.connectionEpoch', 'caps: this.caps', 'canAnswer: this.canAnswer',
-    'onItemsChanged: this.onItemsChanged', 'onSourceChat: this.onSourceChat']) {
-    assert.ok(mailRow.includes(fragment), fragment);
+  for (const component of ['ChatMailRow', 'BotItemChatCard']) {
+    const args = message.match(new RegExp(`\\b${component}\\(\\{([\\s\\S]*?)\\}\\)`))?.[1];
+    assert.ok(args, `Missing ${component} call`);
+    for (const prop of ['service', 'hostId', 'botId', 'sessionId', 'connectionEpoch', 'caps', 'canAnswer',
+      'onItemsChanged', 'onSourceChat']) {
+      assert.match(args, new RegExp(`(?:^|,)\\s*${prop}:\\s*this\\.${prop}\\s*(?:,|$)`), `${component}.${prop}`);
+    }
   }
-
-  const todo = '// TODO(W2-A): pass service, hostId, botId, sessionId, connectionEpoch, caps, canAnswer, onItemsChanged, onSourceChat to BotItemChatCard after Track A merges.';
-  const todoAt = message.indexOf(todo);
-  assert.ok(todoAt > -1, 'TODO(W2-A) comment must stay at the BotItemChatCard call');
-  const cardAt = message.indexOf('BotItemChatCard({ summary, disclosures: this.disclosures', todoAt);
-  assert.ok(cardAt > todoAt);
-  assert.equal(message.slice(todoAt, cardAt).trim(), todo);
 });
