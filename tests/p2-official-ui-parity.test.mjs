@@ -56,14 +56,15 @@ test('summarizeBotLive maps chatTree live state, running workers, and clean prev
   assert.equal(needsYou.workingCount, 1);
 });
 
-test('formatDecisionAnswer and botFolderWorktreeTarget format verified v1.4.319 payloads', () => {
+test('formatDecisionAnswer uses bare single answers and headed lines only for multi-question asks', () => {
   const decision = {
     question: '如何处理测试包？',
     replies: [{ label: '重新生成', recommended: true }, { label: '直接看 PR' }],
     multi: false
   };
-  assert.equal(formatDecisionAnswer(decision, ['重新生成']), '如何处理测试包？ → 重新生成');
-  assert.equal(formatDecisionAnswer({ question: '', replies: [] }, ['方案 A', '方案 B']), '方案 A、方案 B');
+  assert.equal(formatDecisionAnswer(decision, ['重新生成']), '重新生成');
+  assert.equal(formatDecisionAnswer(decision, ['重新生成'], true), '如何处理测试包？ → 重新生成');
+  assert.equal(formatDecisionAnswer({ question: '', replies: [] }, ['方案 A', '方案 B']), '方案 A, 方案 B');
   assert.equal(formatDecisionAnswer(decision, ['  ']), '');
 
   assert.equal(botFolderWorktreeTarget('home'), 'id:folder:home');
@@ -75,9 +76,18 @@ test('formatDecisionAnswer and botFolderWorktreeTarget format verified v1.4.319 
 
 test('P2 UI components wire decisions, read-only Bot files, segmented shell, expanded usage, and single-page automations', () => {
   const itemsPage = read('entry/src/main/ets/ui/BotItemsPage.ets');
-  assert.match(itemsPage, /item\.question\.decisions/);
-  assert.match(itemsPage, /submitDecisionReply\(/);
-  assert.match(itemsPage, /bot_reply_other/);
+  const listCard = itemsPage.slice(itemsPage.indexOf('  needsYouCard('), itemsPage.indexOf('  compactItemRow('));
+  const detail = itemsPage.slice(itemsPage.indexOf('  itemDetail() {'), itemsPage.indexOf('  build() {'));
+  for (const builder of [listCard, detail]) {
+    assert.match(builder, /BotItemDecisionCard\(\{/);
+    assert.match(builder, /onSubmit: .*this\.submitDecisionReply\(/);
+  }
+  const card = read('entry/src/main/ets/ui/BotItemDecisionCard.ets');
+  assert.match(card, /Text\(decision\.question\)/);
+  assert.match(card, /bot_reply_other/);
+  assert.match(card, /bot_reply_recommended/);
+  assert.match(card, /canSendDecision\(/);
+  assert.doesNotMatch(card, /TextOverflow\.Ellipsis/);
   assert.match(itemsPage, /itemAutomationsSection\(/);
 
   const filesPane = read('entry/src/main/ets/ui/BotFilesPane.ets');
