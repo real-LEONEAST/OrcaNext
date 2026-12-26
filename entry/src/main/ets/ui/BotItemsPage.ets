@@ -17,10 +17,8 @@ import { BotItemPicture } from './ChatMediaSheet';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
-import {
-  BotDecisionDraft, BotDecisionSender, BotDecisionSet, botItemDecisions, decisionDraftKey, needsDecisionHistory,
-  readDecisionPage
-} from './models/BotItemDecisions';
+import { beginAskRead, botAskSession, BotAskSession, BotAskState } from './models/BotAskSession';
+import { BotDecisionSet, needsDecisionHistory, readDecisionPage } from './models/BotItemDecisions';
 import { DetailHeader } from './DetailHeader';
 import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
@@ -73,11 +71,9 @@ export struct BotItemsPage {
   @State private activeOpen: boolean = true;
   @State private closedOpen: boolean = false;
   @State private selectMode: boolean = false;
-  @State private drafts: BotDecisionDraft[] = [];
-  @State private listAsks: BotDecisionSet[] = [];
-  @State private detailAsk?: BotDecisionSet = undefined;
+  @State private listAsks: BotAskState[] = [];
+  @State private detailAnswers?: BotAskState = undefined;
   @State private targetQuestion: string = '';
-  private sender: BotDecisionSender = new BotDecisionSender();
   @State private inlineReplyUid: string = '';
   @State private filterMode: string = 'all';
   private stopObserving?: () => void;
@@ -115,6 +111,14 @@ export struct BotItemsPage {
 
   private online(): boolean {
     return this.state === ConnectionState.Connected;
+  }
+
+  private askSession(): BotAskSession {
+    return botAskSession(this.hostId, this.bot!.id);
+  }
+
+  private get detailAsk(): BotDecisionSet | undefined {
+    return this.detailAnswers?.ask;
   }
 
   private async refresh(older: boolean = false): Promise<void> {
@@ -156,6 +160,7 @@ export struct BotItemsPage {
         }
         if (token !== this.token) return;
       }
+      const stamp = beginAskRead();
       const list = await rpc.readBotItems(this.bot!.id, older ? this.closedCursor : undefined);
       if (token !== this.token) {
         return;
@@ -166,11 +171,13 @@ export struct BotItemsPage {
       if (!this.uid) this.mediaEpoch = this.epoch;
       this.closedCursor = list.nextClosedCursor ?? '';
       if (!older) {
-        const asks: BotDecisionSet[] = [];
+        const asks: BotAskState[] = [];
         for (const item of owned) {
-          const ask = needsDecisionHistory(item) ? undefined : botItemDecisions(item);
+          // The detail read already resolved this item's full event history.
+          if (item.uid === this.uid) continue;
+          const ask = this.askSession().accept(stamp, item);
           if (ask) {
-            asks.push(ask);
+            asks.push(this.askSession().state(item.uid));
           }
         }
         this.listAsks = asks;
@@ -210,16 +217,17 @@ export struct BotItemsPage {
 
   private async loadPartialAsks(token: number): Promise<void> {
     for (const item of this.items.filter(item => needsDecisionHistory(item) &&
-      !this.listAsks.some(ask => ask.uid === item.uid))) {
+      !this.listAsks.some(state => state.ask?.uid === item.uid))) {
       if (token !== this.token || this.uid) {
         return;
       }
       try {
+        const stamp = beginAskRead();
         const page = await this.fetchItem(item.uid, token);
-        if (page && token === this.token) {
-          const ask = botItemDecisions(page.item, page.events);
+        if (page && page.item.uid === item.uid && token === this.token) {
+          const ask = this.askSession().accept(stamp, page.item, page.events);
           if (ask) {
-            this.listAsks = this.listAsks.concat(ask);
+            this.listAsks = this.listAsks.concat(this.askSession().state(item.uid));
           }
         }
       } catch (error) {
@@ -239,6 +247,7 @@ export struct BotItemsPage {
   }
 
   private async readItem(uid: string, token: number, before?: string): Promise<void> {
+    const stamp = beginAskRead();
     const data = await this.fetchItem(uid, token, before ? this.page : undefined);
     const resolvingNumber = !this.uid && this.pendingInitialItem && uid === String(this.initialItemNumber);
     if (token !== this.token || (uid !== this.uid && !resolvingNumber)) {
@@ -246,7 +255,10 @@ export struct BotItemsPage {
     }
     if (resolvingNumber && !data) return;
     this.page = data;
-    this.detailAsk = data ? botItemDecisions(data.item, data.events) : undefined;
+    if (!before || !data) {
+      const ask = data ? this.askSession().accept(stamp, data.item, data.events) : undefined;
+      this.detailAnswers = ask ? this.askSession().state(ask.uid) : undefined;
+    }
     if (!data) {
       this.mediaEpoch = 0;
       this.problem = localized($r('app.string.bot_item_moved'));
@@ -273,7 +285,7 @@ export struct BotItemsPage {
       this.targetQuestion = '';
       this.pendingInitialItem = false;
       this.page = undefined;
-      this.detailAsk = undefined;
+      this.detailAnswers = undefined;
       this.inlineReplyUid = '';
       this.comment = '';
       this.nextStatus = '';
@@ -513,23 +525,22 @@ export struct BotItemsPage {
       (this.uid && this.targetQuestion && this.targetQuestion !== ask.eventId)) {
       return;
     }
-    const host = this.hostId;
+    const session = this.askSession();
     const token = this.token;
-    const rpc = this.service!.rpcFor(host);
+    const epoch = this.epoch;
+    const rpc = this.service!.rpcFor(session.hostId);
+    const current = (): boolean => this.visible && this.online() && token === this.token && epoch === this.epoch &&
+      this.hostId === session.hostId && this.bot?.id === session.botId &&
+      this.service?.getHostSnapshot(session.hostId)?.connectionEpoch === epoch;
     this.write(async () => {
-      const result = await this.sender.send(host, ask, this.drafts, this.caps, async () => {
-        const latest = await this.fetchItem(ask.uid, token);
-        return latest && token === this.token && host === this.hostId ?
-          botItemDecisions(latest.item, latest.events) : undefined;
-      }, rpc);
+      const result = await session.send(ask, this.caps, rpc, current);
+      if (!current()) return;
       if (result === 'sent') {
         this.targetQuestion = '';
-        const keys = ask.open.map(index => decisionDraftKey(host, ask, index));
-        this.drafts = this.drafts.filter(draft => !keys.includes(draft.key));
       } else if (result === 'changed') {
-        this.problem = '问题已变更，请核对后重新回答。';
+        this.problem = localized($r('app.string.bot_ask_changed'));
       } else if (result === 'unconfirmed') {
-        this.problem = localized($r('app.string.bot_item_no_note'));
+        this.problem = localized($r('app.string.bot_ask_unconfirmed'));
       }
     });
   }
@@ -647,13 +658,13 @@ export struct BotItemsPage {
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%').alignItems(VerticalAlign.Top)
         .onClick(() => this.select(item.uid))
-      ForEach(this.listAsks.filter(ask => ask.uid === item.uid), (ask: BotDecisionSet) => {
-        this.attachments(ask.files ?? [], ask.images)
+      ForEach(this.listAsks.filter(state => state.ask?.uid === item.uid), (state: BotAskState) => {
+        this.attachments(state.ask!.files ?? [], state.ask!.images)
         BotItemDecisionCard({
-          ask, hostId: this.hostId, caps: this.caps, drafts: $drafts, available: this.canReply(),
+          ask: state.ask!, hostId: this.hostId, caps: this.caps, answers: state, available: this.canReply(),
           onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
         })
-      }, (ask: BotDecisionSet) => ask.eventId + '/' + ask.open.join())
+      }, (state: BotAskState) => JSON.stringify([state.ask?.eventId, state.ask?.open, state.ask?.decisions]))
       if (this.snoozeLabel(item.snoozedUntil)) {
         Text(this.snoozeLabel(item.snoozedUntil)).fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
       }
@@ -804,14 +815,15 @@ export struct BotItemsPage {
         Text(this.page.item.wait.text).fontColor($r('app.color.orca_muted'))
       }
       if (this.targetQuestion && this.detailAsk?.eventId !== this.targetQuestion) {
-        Text('原问题已结束或已被替换。').fontColor($r('app.color.orca_answer_destructive'))
+        Text($r('app.string.bot_ask_expired')).fontColor($r('app.color.orca_answer_destructive'))
         if (this.detailAsk) {
-          Button('查看当前问题').onClick(() => this.targetQuestion = '')
+          Button(localized($r('app.string.bot_ask_current'))).onClick(() => this.targetQuestion = '')
         }
-      } else if (this.detailAsk) {
+      } else if (this.detailAnswers && this.detailAsk) {
         this.attachments(this.detailAsk.files ?? [], this.detailAsk.images)
         BotItemDecisionCard({
-          ask: this.detailAsk, hostId: this.hostId, caps: this.caps, drafts: $drafts, available: this.canReply(),
+          ask: this.detailAsk, hostId: this.hostId, caps: this.caps, answers: this.detailAnswers,
+          available: this.canReply(),
           onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
         }).padding(16).borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_answer_surface'))
           .border({ width: 1, color: $r('app.color.orca_answer_border') })

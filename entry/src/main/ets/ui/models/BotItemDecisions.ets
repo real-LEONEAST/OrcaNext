@@ -266,10 +266,31 @@ export function canSkipDecision(caps: string[]): boolean {
   return caps.includes(ITEM_QUESTION_ID) && caps.includes(ITEM_COMMENT_SKIPPED);
 }
 
+export function answeredCount(ask: BotDecisionSet, submission: BotDecisionSubmission): number {
+  return ask.decisions.length - ask.open.length + submission.answered;
+}
+
 export function canSendDecision(ask: BotDecisionSet, submission: BotDecisionSubmission, caps: string[]): boolean {
-  return !!submission.text && submission.text.length <= 8000 &&
+  return submission.answered > 0 && !!submission.text && submission.text.length <= 8000 &&
     submission.answered + submission.skipped.length === ask.open.length &&
     (!submission.skipped.length || canSkipDecision(caps));
+}
+
+export function sameQuestions(ask: BotDecisionSet, fresh: BotDecisionSet): boolean {
+  return fresh.uid === ask.uid && fresh.eventId === ask.eventId &&
+    fresh.decisions.length === ask.decisions.length && fresh.decisions.every((decision, index) => {
+      const original = ask.decisions[index];
+      return decision.question === original.question && !!decision.multi === !!original.multi &&
+        decision.replies.length === original.replies.length && decision.replies.every((reply, slot) => {
+          const old = original.replies[slot];
+          return reply.label === old.label && (reply.detail ?? '') === (old.detail ?? '') &&
+            !!reply.recommended === !!old.recommended;
+        });
+    });
+}
+
+export function sameDecision(ask: BotDecisionSet, fresh?: BotDecisionSet): boolean {
+  return !!fresh && fresh.open.join() === ask.open.join() && sameQuestions(ask, fresh);
 }
 
 export class BotDecisionSender {
@@ -278,8 +299,9 @@ export class BotDecisionSender {
   private sent = new Set<string>();
 
   async send(host: string, ask: BotDecisionSet, drafts: BotDecisionDraft[], caps: string[],
-    latest: () => Promise<BotDecisionSet | undefined>, rpc: RuntimeRpc): Promise<string> {
-    const key = JSON.stringify([host, ask.uid, ask.eventId, ask.open.join()]);
+    latest: () => Promise<BotDecisionSet | undefined>, rpc: RuntimeRpc,
+    current: () => boolean = () => true): Promise<string> {
+    const key = JSON.stringify([host, ask.uid, ask.eventId]);
     const submission = decisionSubmission(host, ask, drafts);
     if (this.sending.has(key) || this.sent.has(key) || !canSendDecision(ask, submission, caps)) {
       return 'ignored';
@@ -287,25 +309,22 @@ export class BotDecisionSender {
     this.sending.add(key);
     try {
       const fresh = await latest();
-      if (!fresh || fresh.uid !== ask.uid || fresh.eventId !== ask.eventId || fresh.open.join() !== ask.open.join() ||
-        fresh.decisions.length !== ask.decisions.length || fresh.decisions.some((decision, index) =>
-          decision.question !== ask.decisions[index].question || !!decision.multi !== !!ask.decisions[index].multi ||
-          decision.replies.length !== ask.decisions[index].replies.length ||
-          decision.replies.some((reply, slot) => reply.label !== ask.decisions[index].replies[slot].label))) {
+      if (!current() || !sameDecision(ask, fresh)) {
         return 'changed';
       }
       const questionId = caps.includes(ITEM_QUESTION_ID) ? ask.eventId : undefined;
+      const stable = caps.includes(ITEM_COMMENT_ID);
       let request = this.pending.get(key);
-      if (!request || request.text !== submission.text || request.questionId !== questionId ||
+      if (!request || !!request.requestId !== stable || request.text !== submission.text || request.questionId !== questionId ||
         (request.skipped ?? []).join() !== submission.skipped.join()) {
-        request = rpc.prepareBotItemComment(ask.uid, submission.text, caps.includes(ITEM_COMMENT_ID), questionId);
+        request = rpc.prepareBotItemComment(ask.uid, submission.text, stable, questionId);
         if (submission.skipped.length) {
           request.skipped = submission.skipped;
         }
         this.pending.set(key, request);
       }
       const result = await rpc.commentOnBotItem(request);
-      if (result.eventId === null) {
+      if (!result?.eventId?.trim()) {
         return 'unconfirmed';
       }
       this.pending.delete(key);

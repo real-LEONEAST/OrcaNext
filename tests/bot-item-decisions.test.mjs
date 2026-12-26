@@ -6,7 +6,7 @@ import {
 } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import {
-  BotDecisionSender, botItemDecisions, canSendDecision, decisionDraft, decisionDraftKey, decisionSubmission,
+  answeredCount, BotDecisionSender, botItemDecisions, canSendDecision, decisionDraft, decisionDraftKey, decisionSubmission,
   isRiskyReply, needsDecisionHistory, pickDecision, readDecisionPage, typeDecision
 } from '../entry/src/main/ets/ui/models/BotItemDecisions.ets';
 
@@ -150,6 +150,7 @@ test('only a complete decision with at least one answer can submit. Skips need b
   assert.equal(canSendDecision(set, decisionSubmission(host, set, skipped), caps), false);
   const result = decisionSubmission(host, set, [pick(set, 0, 'A'), skip(set, 2)]);
   assert.deepEqual(result, { text: '哪个版本？ → A', skipped: [2], answered: 1 });
+  assert.equal(answeredCount(set, result), 2);
   assert.equal(canSendDecision(set, result, [ITEM_COMMENT_SKIPPED]), false);
   assert.equal(canSendDecision(set, result, [ITEM_QUESTION_ID]), false);
   assert.equal(canSendDecision(set, result, caps), true);
@@ -230,12 +231,36 @@ test('a preflight read blocks stale drafts on replacement, closure or another cl
     return { eventId: 'e30' };
   } }, {});
   for (const current of [undefined, { ...set, eventId: 'e20' }, { ...set, open: [] }, { ...set, uid: 'other' },
-    { ...set, decisions: [{ ...decision, question: '另一个问题' }] }]) {
+    { ...set, decisions: [{ ...decision, question: '另一个问题' }] },
+    { ...set, decisions: [{ ...decision, multi: true }] },
+    { ...set, decisions: [{ ...decision, replies: decision.replies.toReversed() }] },
+    { ...set, decisions: [{ ...decision, replies: [{ label: 'A', detail: 'changed' }, decision.replies[1]] }] },
+    { ...set, decisions: [{ ...decision, replies: [decision.replies[0], { label: 'B' }] }] }]) {
     assert.equal(await sender.send(host, set, [pick(set, 0, 'B')], [], async () => current, rpc), 'changed');
   }
   assert.equal(requests.length, 0);
   assert.equal(await sender.send(host, set, [pick(set, 0, 'A')], [], async () => set, rpc), 'sent');
   assert.deepEqual(requests, [{ item: 'u:1', text: 'A' }]);
+});
+
+test('an unconfirmed retry respects current host capabilities and never sends before the final epoch check', async () => {
+  const set = botItemDecisions(item());
+  const sender = new BotDecisionSender();
+  const requests = [];
+  const rpc = new RuntimeRpc({ call: async (_, params) => {
+    requests.push(params);
+    return { eventId: requests.length === 3 ? 'e20' : '' };
+  } }, { bytes: size => new Uint8Array(size).fill(1) });
+  const send = (capabilities, current) =>
+    sender.send(host, set, [pick(set, 0, 'A')], capabilities, async () => set, rpc, current);
+  assert.equal(await send(caps, () => false), 'changed');
+  assert.equal(requests.length, 0);
+  assert.equal(await send(caps), 'unconfirmed');
+  assert.equal(await send([ITEM_QUESTION_ID]), 'unconfirmed');
+  assert.equal(await send(caps), 'sent');
+  assert.ok(requests[0].requestId);
+  assert.equal(requests[1].requestId, undefined);
+  assert.ok(requests[2].requestId);
 });
 
 test('risk labels use Chinese prefixes and English word boundaries, independent of recommendation', () => {

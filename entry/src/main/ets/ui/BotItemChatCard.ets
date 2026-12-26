@@ -1,12 +1,17 @@
+import { OrcaClientService } from '../app/OrcaClientService';
 import { BotItemSummary } from '../rpc/BotItemMail';
 import { botAttachmentImages, extractBotItemAttachments } from '../rpc/BotItemAttachments';
 import { botItemStatusLabel } from '../rpc/BotRpc';
 import type { ChatMediaRef } from '../rpc/ChatMedia';
 import { BotAttachmentLink } from './BotItemAttachments';
+import { BotItemDecisionCard } from './BotItemDecisionCard';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
+import { BotAskState, botAskSession, canReadInlineAsk, openAskSource } from './models/BotAskSession';
+import { BotDecisionSet } from './models/BotItemDecisions';
 import { DisclosureState } from './models/DetailState';
 import { localized } from './models/Localized';
+import { friendlyError, sendError } from './models/Presentation';
 import { RADIUS } from './theme/Theme';
 import { CHAT_META, CHAT_ROW, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
@@ -15,19 +20,119 @@ export type OpenChatItem = (itemNumber?: number, itemEventId?: string, uid?: str
 
 @Component
 export struct BotItemChatCard {
-  @Require @Prop summary: BotItemSummary = { title: '', action: '' };
+  @Require @Prop @Watch('syncAsk') summary: BotItemSummary = { title: '', action: '' };
   @Prop fallbackDetail: string = '';
   @Prop itemEventId?: string = undefined;
-  @Prop canOpenItem: boolean = false;
+  @Prop @Watch('syncAsk') canOpenItem: boolean = false;
   @Prop canOpenMedia?: boolean = false;
   onMedia?: (media: ChatMediaRef) => void;
   onOpenItem: OpenChatItem = () => {};
+  service?: OrcaClientService;
+  @Prop @Watch('syncAsk') hostId: string = '';
+  @Prop @Watch('syncAsk') botId: string = '';
+  @Prop @Watch('syncAsk') sessionId: string = '';
+  @Prop @Watch('syncAsk') connectionEpoch: number = 0;
+  @Prop @Watch('syncAsk') caps: string[] = [];
+  @Prop @Watch('syncAsk') canAnswer: boolean = false;
+  onItemsChanged?: () => void;
+  onSourceChat?: (chatId: string) => void;
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop disclosureKey: string = '';
   @State private expanded: boolean = false;
+  @State private answers?: BotAskState = undefined;
+  @State private resolved: boolean = false;
+  @State private loading: boolean = false;
+  @State private problem: string = '';
+  private visible = false;
+  private generation = 0;
 
   aboutToAppear(): void {
     this.expanded = this.disclosures.isExpanded(this.disclosureKey);
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    this.generation++;
+  }
+
+  private canRead(): boolean {
+    return this.canOpenItem && canReadInlineAsk(this.summary, this.hostId, this.botId, this.sessionId,
+      this.connectionEpoch, this.caps, this.canAnswer, this.service);
+  }
+
+  private syncAsk(): void {
+    const token = ++this.generation;
+    this.answers = undefined;
+    this.resolved = false;
+    this.problem = '';
+    this.loading = false;
+    // A row can receive multiple identity and connection props in the same update.
+    if (this.visible) {
+      Promise.resolve().then(() => {
+        if (this.visible && this.generation === token) this.loadAsk();
+      });
+    }
+  }
+
+  private async loadAsk(source: boolean = false, notice: string = ''): Promise<void> {
+    if (this.loading || !this.canRead()) return;
+    if (source && !this.onSourceChat) {
+      this.openDetails();
+      return;
+    }
+    const uid = this.summary.uid!;
+    const token = ++this.generation;
+    const session = botAskSession(this.hostId, this.botId);
+    const current = (): boolean => token === this.generation && this.canRead();
+    this.loading = true;
+    this.problem = notice;
+    try {
+      const result = await session.read(uid, this.service!.rpcFor(this.hostId), current);
+      if (!current()) return;
+      this.resolved = !!result;
+      this.answers = result?.ask?.eventId === this.summary.questionId ? session.state(uid) : undefined;
+      if (source) {
+        openAskSource(result?.item, this.onSourceChat, () => this.openDetails());
+      }
+    } catch (error) {
+      if (current()) {
+        this.problem = friendlyError(error as Error, localized($r('app.string.bot_item_open_failed')));
+        if (source) this.openDetails();
+      }
+    } finally {
+      if (token === this.generation) this.loading = false;
+    }
+  }
+
+  private async submit(ask: BotDecisionSet): Promise<void> {
+    if (this.loading || !this.canRead() || ask.uid !== this.summary.uid || ask.eventId !== this.summary.questionId) {
+      return;
+    }
+    const token = this.generation;
+    const current = (): boolean => token === this.generation && this.canRead();
+    const session = botAskSession(this.hostId, this.botId);
+    const changed = this.onItemsChanged;
+    this.problem = '';
+    try {
+      const result = await session.send(ask, this.caps, this.service!.rpcFor(this.hostId), current);
+      if (result === 'sent') {
+        changed?.();
+        if (current()) await this.loadAsk();
+      } else if (current() && result === 'changed') {
+        await this.loadAsk(false, localized($r('app.string.bot_ask_changed')));
+      } else if (current() && result === 'unconfirmed') {
+        this.problem = localized($r('app.string.bot_ask_unconfirmed'));
+      }
+    } catch (error) {
+      if (current()) this.problem = sendError(error as Error, localized($r('app.string.bot_item_rejected')));
+    }
+  }
+
+  private openDetails(): void {
+    if (this.canNavigate()) {
+      this.onOpenItem(this.summary.number, this.summary.itemEventId ?? this.itemEventId,
+        this.summary.uid, this.summary.ownerBotId, this.summary.questionId);
+    }
   }
 
   private canNavigate(): boolean {
@@ -127,6 +232,7 @@ export struct BotItemChatCard {
           .onClick(() => {
             this.expanded = !this.expanded;
             this.disclosures.setExpanded(this.disclosureKey, this.expanded);
+            if (this.expanded) this.loadAsk();
           })
         if (this.canNavigate()) {
           Button({ type: ButtonType.Normal }) {
@@ -134,12 +240,7 @@ export struct BotItemChatCard {
           }.width(44).height(48).padding({ left: 16, right: 12 }).borderRadius(RADIUS.control)
             .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
             .accessibilityText(localized($r('app.string.bot_items')) + '，' + this.label())
-            .onClick(() => {
-              if (this.canNavigate()) {
-                this.onOpenItem(this.summary.number, this.summary.itemEventId ?? this.itemEventId,
-                  this.summary.uid, this.summary.ownerBotId, this.summary.questionId);
-              }
-            })
+            .onClick(() => this.openDetails())
         }
       }.width('100%').constraintSize({ minHeight: 48 })
       ForEach(this.attachments(), (media: ChatMediaRef) => {
@@ -149,6 +250,25 @@ export struct BotItemChatCard {
           }
         }).padding({ left: 40, right: 12 })
       }, (media: ChatMediaRef) => media.kind + '/' + media.source)
+      if (this.resolved && this.canRead()) {
+        Column({ space: 6 }) {
+          if (this.answers?.ask && this.answers.ask.eventId === this.summary.questionId) {
+            BotItemDecisionCard({
+              ask: this.answers.ask, hostId: this.hostId, caps: this.caps, answers: this.answers,
+              available: !this.loading, onSubmit: (ask: BotDecisionSet) => this.submit(ask)
+            })
+          } else if (this.expanded && !this.loading) {
+            Text($r('app.string.bot_ask_expired')).fontSize(CHAT_META.fontSize).fontColor($r('app.color.orca_secondary'))
+          }
+          Button(localized($r('app.string.bot_ask_source')), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: 44 }).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
+            .enabled(!this.loading && !this.answers?.busy).focusBox(actionFocus()).onClick(() => this.loadAsk(true))
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, bottom: 6 })
+      }
+      if (this.problem) {
+        Text(this.problem).fontSize(CHAT_META.fontSize).fontColor($r('app.color.orca_warning'))
+          .width('100%').padding({ left: 12, right: 12, bottom: 10 })
+      }
       if (this.expanded) {
         Scroll() {
           Text(this.summary.detail || this.fallbackDetail || this.label())
@@ -159,5 +279,14 @@ export struct BotItemChatCard {
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
       }
     }.width('100%')
+      .onVisibleAreaChange([0], (visible: boolean) => {
+        this.visible = visible;
+        if (visible) {
+          this.loadAsk();
+        } else {
+          this.generation++;
+          this.loading = false;
+        }
+      })
   }
 }
