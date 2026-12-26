@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
 import { AgentNotify } from '../app/AgentNotify';
@@ -12,11 +13,13 @@ import { BrowserRemoteTab, browserMethodUnavailable } from '../rpc/BrowserRpc';
 import {
   BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP, BrowserTabInfo
 } from '../rpc/BrowserProtocol';
-import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
+import { GroupPage } from '../rpc/BotGroupsRpc';
+import { BotConversation, DesktopBot, SessionTab, SessionTabs, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
 import { HostProfile } from '../storage/HostStores';
+import { LaunchPlaceStore } from '../storage/LaunchPlaceStore';
 import { TransportType } from '../transport/Transport';
 import { AccountUsagePage } from '../ui/AccountUsageSheet';
 import { AppLockPage } from '../ui/AppLockPage';
@@ -62,6 +65,7 @@ import {
   SessionSelection
 } from '../ui/models/DetailState';
 import { localized, localizedArgs } from '../ui/models/Localized';
+import { launchRoot, launchTab, LaunchPlace, LaunchRoute, VerifiedLaunch } from '../ui/models/LaunchPlace';
 import { t } from '../ui/models/Localizer';
 import { connectionLabel, friendlyError } from '../ui/models/Presentation';
 import { ChromeSurface, resolveChromeSurface } from '../ui/models/TopBarChrome';
@@ -140,6 +144,8 @@ struct DetailPlaceholder {
 
 class SessionRoute {
   hostId: string;
+  publishedSessionId: string = '';
+  restoredTabs?: SessionTabs;
   visibleSessionId: string = '';
   tree: Worktree;
   selection: SessionSelection = new SessionSelection();
@@ -158,6 +164,7 @@ class SessionRoute {
 
 class BotRoute {
   hostId: string;
+  stableChatId: string;
   visibleSessionId: string = '';
   chat: BotConversation;
   bot: DesktopBot;
@@ -167,6 +174,7 @@ class BotRoute {
 
   constructor(hostId: string, chat: BotConversation, bot: DesktopBot, verifyHome: boolean = false) {
     this.hostId = hostId;
+    this.stableChatId = verifyHome || chat.closed ? '' : chat.id;
     this.chat = chat;
     this.bot = bot;
     this.verifyHome = verifyHome;
@@ -181,13 +189,24 @@ class HostToolsRoute {
   readonly hostId: string;
   readonly initialBotId: string;
   readonly initialBotName: string;
-  readonly initialGroupId: string;
+  groupId: string;
+  restoredGroup?: GroupPage;
 
   constructor(hostId: string, initialBotId: string = '', initialBotName: string = '', initialGroupId: string = '') {
     this.hostId = hostId;
     this.initialBotId = initialBotId;
     this.initialBotName = initialBotName;
-    this.initialGroupId = initialGroupId;
+    this.groupId = initialGroupId;
+  }
+}
+
+class BotCatalogRoute {
+  hostId: string;
+  botId: string;
+
+  constructor(hostId: string, botId: string) {
+    this.hostId = hostId;
+    this.botId = botId;
   }
 }
 
@@ -511,7 +530,8 @@ struct BotDetailPage {
 @Component
 struct HomeBotCatalogPage {
   @Require service?: OrcaClientService = undefined;
-  @Require row?: HomeBotRow = undefined;
+  @Require route?: BotCatalogRoute = undefined;
+  onSelection: () => void = () => {};
   @Require scrollPosition: BotListPosition = new BotListPosition();
   onBack: () => void = () => {};
   onDetail: (name: string, param: Object) => void = () => {};
@@ -519,14 +539,15 @@ struct HomeBotCatalogPage {
   @State private botId: string = '';
 
   aboutToAppear(): void {
-    this.hostId = this.row!.hostId;
-    this.botId = this.row!.bot.id;
+    this.hostId = this.route!.hostId;
+    this.botId = this.route!.botId;
   }
 
   private switchHost(host: HostProfile): void {
     if (host.hostId !== this.hostId) {
       this.hostId = host.hostId;
       this.botId = '';
+      this.selectionChanged('');
     }
     const state = this.service!.getHostSnapshot(host.hostId)?.state;
     if (state === ConnectionState.Idle || state === ConnectionState.Failed) {
@@ -534,8 +555,15 @@ struct HomeBotCatalogPage {
     }
   }
 
+  private selectionChanged(id: string): void {
+    this.route!.hostId = this.hostId;
+    this.route!.botId = id;
+    this.onSelection();
+  }
+
   build() {
     BotConversationsPage({ service: this.service, hostId: this.hostId, active: true, botId: this.$botId,
+      onSelection: (id: string) => this.selectionChanged(id),
       scrollPosition: this.scrollPosition, showBack: true, onBack: this.onBack,
       onSwitchHost: (host: HostProfile) => this.switchHost(host),
       onOpen: (chat: BotConversation, bot: DesktopBot, verify: boolean) =>
@@ -665,6 +693,7 @@ struct BotDetail {
         if (chat) {
           this.setChat(chat);
           route.chat = chat;
+          route.stableChatId = this.catalogChatId(chat);
           route.verifyHome = false;
           this.homeReady = true;
           this.onResolved();
@@ -678,6 +707,12 @@ struct BotDetail {
         this.homeProblem = friendlyError(error as Error, localized($r('app.string.bot_home_sync_failed')));
       }
     }
+  }
+
+  private catalogChatId(chat: BotConversation): string {
+    const matches = this.botChats.filter(row => !row.closed && (row.id === chat.id ||
+      (row.liveSessionId && row.liveSessionId === (chat.liveSessionId ?? chat.id))));
+    return matches.length === 1 ? matches[0].id : '';
   }
 
   private async loadBotChats(force: boolean = false): Promise<void> {
@@ -705,6 +740,12 @@ struct BotDetail {
       const chats = await readBotConversations(rpc, route.bot, mobile);
       if (current()) {
         this.botChats = chats;
+        // Opening a home conversation can return a live session id. Save the catalog id once known.
+        const stable = this.catalogChatId(route.chat);
+        if (this.homeReady && stable && route.stableChatId !== stable) {
+          route.stableChatId = stable;
+          this.onResolved();
+        }
         this.loadWebTabs();
       }
     } catch {
@@ -1324,10 +1365,10 @@ struct Index {
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @StorageProp(TAB_ORDER_STORAGE_KEY) private tabOrderRaw: string = serializeTabOrder(DEFAULT_REORDERABLE_TABS);
   @LocalStorageProp('orcaSecurityReady') @Watch('securityLoaded') private securityReady: boolean = false;
-  @LocalStorageLink('orcaLocked') @Watch('syncVisibleChat') private locked: boolean = false;
+  @LocalStorageLink('orcaLocked') @Watch('gateChanged') private locked: boolean = false;
   @State private privacyChecked: boolean = false;
-  @State @Watch('syncVisibleChat') private privacyAgreed: boolean = false;
-  @LocalStorageProp('orcaWindow') private metrics: WindowMetrics = {
+  @State @Watch('gateChanged') private privacyAgreed: boolean = false;
+  @LocalStorageProp('orcaWindow') @Watch('tryLaunch') private metrics: WindowMetrics = {
     width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0, bottomSafeArea: 0, keyboardVisible: false
   };
   @State private hostId: string = '';
@@ -1376,14 +1417,18 @@ struct Index {
   private security?: SecurityPreferences;
   private appLock?: AppLock;
   private navigationRequest = 0;
+  private launch?: LaunchPlaceStore;
+  private chosenBot = '';
   private openingBotKey = '';
   private openingBotRequest = 0;
   private dragStartWidth: number = 0;
 
   aboutToAppear(): void {
+    this.launch = this.getUIContext().getSharedLocalStorage()?.get<LaunchPlaceStore>('orcaLaunchPlace');
     this.reportChrome();
     this.readSecurity();
     this.clientAvailable();
+    this.tryLaunch();
   }
 
   private chromeColor(route: string = this.topRoute): Resource {
@@ -1413,6 +1458,7 @@ struct Index {
 
   private securityLoaded(): void {
     this.readSecurity();
+    this.tryLaunch();
   }
 
   private readSecurity(): void {
@@ -1455,8 +1501,144 @@ struct Index {
     this.locked = false;
   }
 
+  private gateChanged(): void {
+    this.syncVisibleChat();
+    this.tryLaunch();
+  }
+
+  private interactive(): boolean {
+    return this.clientReady && !!this.client && this.metrics.width > 0 && this.metrics.height > 0 &&
+      this.securityReady && this.privacyChecked && this.security?.privacyAccepted() === true &&
+      !this.appLock?.isLocked() && this.canShowFeedback();
+  }
+
+  private tryLaunch(): void {
+    if (!this.launch || this.launch.decided || !this.client || !this.interactive()) {
+      return;
+    }
+    const request = this.navigationRequest;
+    const allowed = (): boolean => this.navigationRequest === request && this.section === 'feed' &&
+      !this.topRoute && !this.paths.size() && !this.pairing && !this.agentClick && !this.pairingUri && this.interactive();
+    this.launch.restore(this.client, allowed, () => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
+      (place, target) => this.applyLaunch(place, target));
+  }
+
+  private applyLaunch(place: LaunchPlace, target: VerifiedLaunch): void {
+    const id = place.hostId ?? '';
+    if (id) {
+      this.client!.selectHost(id);
+      this.hostId = id;
+    }
+    this.section = place.tab;
+    if (place.kind === 'session') {
+      const session = new SessionRoute(id, target.tree!);
+      session.publishedSessionId = place.sessionId!;
+      session.restoredTabs = target.tabs;
+      this.paths.pushPath({ name: 'session', param: session }, false);
+    } else if (place.kind === 'bot-chat') {
+      const chat = new BotRoute(id, target.chat!, target.bot!);
+      this.paths.pushPath({ name: place.tab === 'feed' ? 'home-bot-chat' : 'bot-chat', param: chat }, false);
+    } else if (place.kind === 'bot') {
+      if (place.tab === 'bot') {
+        this.chosenBot = place.botId!;
+        this.botId = this.chosenBot;
+      } else {
+        this.paths.pushPath({ name: 'home-bot-catalog', param: new BotCatalogRoute(id, place.botId!) }, false);
+      }
+    } else if (place.kind === 'group') {
+      const group = new HostToolsRoute(id, '', '', place.groupId);
+      group.restoredGroup = target.group;
+      this.paths.pushPath({ name: 'bot-groups', param: group }, false);
+    }
+    this.syncRoute();
+  }
+
+  private currentPlace(): LaunchRoute {
+    const names = this.paths.getAllPathName();
+    const tab = launchTab(this.section, names);
+    const top = names.pop() ?? '';
+    const param = top ? this.paths.getParamByIndex(this.paths.size() - 1) as Object : undefined;
+    if (top === 'session') {
+      const session = param as SessionRoute;
+      if (session.publishedSessionId) {
+        return { tab, kind: 'session', hostId: session.hostId, sessionId: session.publishedSessionId };
+      }
+    } else if (isBotChatRoute(top)) {
+      const bot = param as BotRoute;
+      if (bot.stableChatId) {
+        return { tab, kind: 'bot-chat', hostId: bot.hostId, botId: bot.bot.id, chatId: bot.stableChatId };
+      }
+      return { tab, kind: 'bot', hostId: bot.hostId, botId: bot.bot.id };
+    } else if (top === 'bot-items') {
+      const items = param as BotItemsRoute;
+      return { tab, kind: 'bot', hostId: items.hostId, botId: items.bot.id };
+    } else if (top === 'home-bot-catalog') {
+      const catalog = param as BotCatalogRoute;
+      if (catalog.botId) {
+        return { tab, kind: 'bot', hostId: catalog.hostId, botId: catalog.botId };
+      }
+      return launchRoot('bot', catalog.hostId);
+    } else if (top === 'bot-groups') {
+      const group = param as HostToolsRoute;
+      if (group.groupId) {
+        return { tab, kind: 'group', hostId: group.hostId, groupId: group.groupId };
+      }
+      return launchRoot('bot', group.hostId);
+    } else if (!top && tab === 'bot' && this.chosenBot) {
+      return { tab, kind: 'bot', hostId: this.hostId, botId: this.chosenBot };
+    }
+    return launchRoot(tab, this.hostId);
+  }
+
+  private rememberPlace(): void {
+    if (this.launch?.decided && this.client && this.isForeground && this.privacyAgreed && !this.locked) {
+      this.launch.remember(this.currentPlace());
+    }
+  }
+
+  private sessionSelected(route: SessionRoute, id: string): void {
+    if (route.publishedSessionId !== id) {
+      route.restoredTabs = undefined;
+      route.publishedSessionId = id;
+      this.rememberPlace();
+    }
+  }
+
+  private restoreMissing(route: SessionRoute): void {
+    if (this.topRoute === 'session' && this.paths.getParamByIndex(this.paths.size() - 1) === route &&
+      route.restoredTabs && this.navigationRequest === 0) {
+      this.changeSection('feed');
+    }
+  }
+
+  private groupSelected(route: HostToolsRoute, id: string): void {
+    route.groupId = id;
+    route.restoredGroup = undefined;
+    this.rememberPlace();
+  }
+
+  private openPairing(): void {
+    this.navigationRequest++;
+    this.launch?.cancel();
+    this.sheetOpen = true;
+  }
+
+  private openSessionFilter(): void {
+    this.navigationRequest++;
+    this.launch?.cancel();
+    this.sessionFilterOpen = true;
+  }
+
+  private popPage(): void {
+    this.navigationRequest++;
+    this.launch?.cancel();
+    this.paths.pop();
+    this.syncRoute();
+  }
+
   aboutToDisappear(): void {
     this.navigationRequest++;
+    this.launch?.dispose();
     this.itemCounts.stop();
     this.stopObserving?.();
     this.agentFeed?.stop();
@@ -1467,6 +1649,8 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    this.navigationRequest++;
+    this.launch?.cancel();
     if (this.sessionFilterOpen) {
       this.sessionFilterOpen = false;
       return true;
@@ -1491,6 +1675,7 @@ struct Index {
     }
     if (!this.paths.size() && this.compact() && this.section !== 'feed') {
       this.section = 'feed';
+      this.syncRoute();
       return true;
     }
     return false;
@@ -1530,6 +1715,7 @@ struct Index {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
           this.filters = new WorkspaceFilters();
           this.botId = '';
+          this.chosenBot = '';
         }
       });
       if (this.client) {
@@ -1546,6 +1732,7 @@ struct Index {
       }
       this.receivePairing();
       this.receiveAgentClick();
+      this.tryLaunch();
     }
   }
 
@@ -1571,10 +1758,12 @@ struct Index {
       return;
     }
     const hint = this.agentClick;
+    this.launch?.cancel();
+    this.navigationRequest++;
     this.agentClick = '';
     const target = decodeAgentNotifyTarget(hint);
     if (target) {
-      this.openAgentClick(target, ++this.navigationRequest);
+      this.openAgentClick(target, this.navigationRequest);
     }
   }
 
@@ -1595,6 +1784,8 @@ struct Index {
 
   private receivePairing(): void {
     if (this.client && this.pairingUri && !this.pairing) {
+      this.navigationRequest++;
+      this.launch?.cancel();
       this.pairingSeed = this.pairingUri;
       this.pairingUri = '';
       this.sheetOpen = true;
@@ -1620,11 +1811,22 @@ struct Index {
       this.itemCounts.refresh();
     }
     this.reportChrome();
+    if (this.launch?.decided) {
+      this.rememberPlace();
+    }
   }
 
   private foregroundChanged(): void {
     this.syncVisibleChat();
     this.syncItemCounts();
+    if (this.launch) {
+      if (this.isForeground) {
+        this.tryLaunch();
+      } else {
+        this.navigationRequest++;
+        this.launch.cancel();
+      }
+    }
   }
 
   private chatVisibility(route: SessionRoute | BotRoute, id: string, visible: boolean): void {
@@ -1681,7 +1883,7 @@ struct Index {
       return;
     }
     const chat: BotConversation = {
-      id: route.chat.id, liveSessionId: sessionId, title: route.chat.title, home: route.chat.home,
+      id: route.stableChatId || route.chat.id, liveSessionId: sessionId, title: route.chat.title, home: route.chat.home,
       agent: route.chat.agent, worktreeId: route.chat.worktreeId
     };
     this.paths.replacePath({ name: this.topRoute, param: new BotRoute(route.hostId, chat, route.bot) }, false);
@@ -1693,6 +1895,7 @@ struct Index {
     if (!isBotChatRoute(this.topRoute) || current !== route) {
       return;
     }
+    this.navigationRequest++;
     this.paths.replacePath({ name: routeName, param: new BotRoute(route.hostId, chat, route.bot, false) }, false);
     this.syncRoute();
   }
@@ -1758,6 +1961,7 @@ struct Index {
   }
 
   private openBotItemChat(itemsRoute: BotItemsRoute, chat: BotConversation): void {
+    this.navigationRequest++;
     if (this.paths.size() >= 2) {
       const prevName = this.paths.getAllPathName()[this.paths.size() - 2];
       const prevParam = isBotChatRoute(prevName) ?
@@ -1779,12 +1983,16 @@ struct Index {
   }
 
   private selectHost(host: HostProfile): void {
+    this.navigationRequest++;
+    this.launch?.cancel();
     if (host.hostId !== this.hostId) {
       this.hostId = host.hostId;
       this.filters = new WorkspaceFilters();
       this.botId = '';
+      this.chosenBot = '';
     }
     this.client!.selectHost(host.hostId);
+    this.rememberPlace();
     const state = this.client!.getHostSnapshot(host.hostId)?.state;
     if (state === ConnectionState.Idle || state === ConnectionState.Failed) {
       this.client!.connect(host.hostId).catch(() => {});
@@ -1822,6 +2030,7 @@ struct Index {
   }
 
   private async openHomeBot(row: HomeBotRow): Promise<void> {
+    this.launch?.cancel();
     if (this.openingBotKey === row.key && this.openingBotRequest === this.navigationRequest) {
       return;
     }
@@ -1865,7 +2074,10 @@ struct Index {
 
   private showHomeBot(row: HomeBotRow, chat?: BotConversation, verifyHome: boolean = false): void {
     const name = chat ? 'home-bot-chat' : 'home-bot-catalog';
-    const param: Object = chat ? new BotRoute(row.hostId, chat, row.bot, verifyHome) : row;
+    const param = chat ? new BotRoute(row.hostId, chat, row.bot, verifyHome) : new BotCatalogRoute(row.hostId, row.bot.id);
+    if (param instanceof BotRoute && param.chat.id === param.chat.liveSessionId) {
+      param.stableChatId = '';
+    }
     if (!this.compact() && (this.topRoute === 'home-bot-chat' || this.topRoute === 'home-bot-catalog')) {
       this.paths.replacePath({ name, param }, false);
     } else {
@@ -1875,6 +2087,7 @@ struct Index {
   }
 
   private async openAgent(target: AgentTarget, tree?: Worktree, time?: number, fromNotice: boolean = false): Promise<void> {
+    this.launch?.cancel();
     const request = ++this.navigationRequest;
     const host = this.client!.getHostSnapshot(target.hostId);
     if (host?.state !== ConnectionState.Connected) {
@@ -1952,6 +2165,7 @@ struct Index {
   }
 
   private openDetail(name: string, param?: Object, fromNotice: boolean = false): void {
+    this.launch?.cancel();
     this.navigationRequest++;
     const top = this.paths.getAllPathName().pop() ?? '';
     const current = fromNotice && top === 'session' ?
@@ -1965,6 +2179,7 @@ struct Index {
   }
 
   private changeSection(section: PrimarySection): void {
+    this.launch?.cancel();
     this.navigationRequest++;
     if (this.compact()) {
       this.section = section;
@@ -1983,6 +2198,8 @@ struct Index {
   }
 
   private openDiagnostics(hostId: string): void {
+    this.navigationRequest++;
+    this.launch?.cancel();
     this.diagnosticHost = hostId;
     this.diagnosticsOpen = true;
   }
@@ -2022,7 +2239,7 @@ struct Index {
       onSettings: () => this.openDetail('settings'),
       onDiagnostics: (id: string) => this.openDiagnostics(id),
       onNeedsYouCount: (count: number) => this.botsBadgeCount = count,
-      onAdd: () => this.sheetOpen = true,
+      onAdd: () => this.openPairing(),
       onOpen: (host: HostProfile) => this.openHost(host)
     })
   }
@@ -2032,7 +2249,7 @@ struct Index {
     ActivityPage({ rows: this.agentRows, errors: this.agentErrors, truncated: this.agentTruncated,
       onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
       onRead: (row: AgentActivityRow) => this.markRead(row, row.time),
-      onBack: () => { this.paths.pop(); } })
+      onBack: () => this.popPage() })
   }
 
   private async clearDoneSessions(): Promise<void> {
@@ -2343,7 +2560,7 @@ struct Index {
             glyph: $r('app.media.ui_list_filter'),
             label: localized($r('app.string.agents_filter_computer')),
             filled: sessionFilterActiveCount(this.agentFilterHost, this.agentSortMode) > 0,
-            action: () => this.sessionFilterOpen = true
+            action: () => this.openSessionFilter()
           })
           InlineSearchField({ query: this.sessionQuery, placeholder: t('sessions_search_placeholder', '搜索会话'),
             onQueryChange: (value: string) => this.sessionQuery = value }).layoutWeight(1)
@@ -2365,7 +2582,7 @@ struct Index {
             addLabel: localized($r('app.string.ws_new_tab')),
             bottomInset: bottomInset,
             onQueryChange: (value: string) => this.sessionQuery = value,
-            onFilter: () => this.sessionFilterOpen = true,
+            onFilter: () => this.openSessionFilter(),
             onAdd: () => { this.sessionSubTab = 'workspaces'; }
           })
         }.width('100%').layoutWeight(1)
@@ -2385,6 +2602,10 @@ struct Index {
   bots(active: boolean) {
     BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(),
       bottomInset: this.bottomInset(), botId: this.$botId,
+      onSelection: (id: string) => {
+        this.chosenBot = id;
+        this.rememberPlace();
+      },
       selectedChat: this.selectedBotChat, selectedHost: this.detailHost, scrollPosition: this.botScroll,
       onSwitchHost: (host: HostProfile) => this.selectHost(host),
       onHomeBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
@@ -2417,7 +2638,7 @@ struct Index {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
       showBack: back, embedded, bottomInset: back ? 0 : this.bottomInset(),
       selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
-      onBack: () => { this.paths.pop(); },
+      onBack: () => this.popPage(),
       wide: !this.compact(),
       onSwitchHost: (host: HostProfile) => {
         if (this.hostId !== host.hostId) {
@@ -2530,6 +2751,8 @@ struct Index {
 
   private handleBottomTabTap(tabId: BottomTabId): void {
     if (tabId === 'more') {
+      this.navigationRequest++;
+      this.launch?.cancel();
       this.moreEditing = false;
       this.moreOpen = true;
       return;
@@ -2965,8 +3188,13 @@ struct Index {
     Column() {
       if (name === 'session') {
         SessionDetailPage({ service: this.client, hostId: (param as SessionRoute).hostId,
+          restoredTabs: (param as SessionRoute).restoredTabs,
+          restoredSessionId: (param as SessionRoute).restoredTabs ? (param as SessionRoute).publishedSessionId : '',
+          onSelection: (id: string) => this.sessionSelected(param as SessionRoute, id),
+          onRestoreMissing: () => this.restoreMissing(param as SessionRoute),
           worktree: (param as SessionRoute).tree, selection: (param as SessionRoute).selection, drafts: this.drafts,
-          showBack: this.compact() || this.paths.getAllPathName()[this.paths.size() - 2] === 'agent-activity',
+          showBack: this.compact() || !!(param as SessionRoute).restoredTabs ||
+            this.paths.getAllPathName()[this.paths.size() - 2] === 'agent-activity',
           disclosures: this.disclosures,
           targetPane: (param as SessionRoute).target?.paneKey ?? '', launchOnOpen: (param as SessionRoute).launchOnOpen,
           createdSessionId: (param as SessionRoute).createdSessionId,
@@ -2975,7 +3203,7 @@ struct Index {
             this.openOwnedItem((param as SessionRoute).hostId, itemNumber, itemEventId, uid, ownerBotId, questionId),
           onTargetReady: (tab: SessionTab) => this.agentOpened(param as SessionRoute, tab),
           onChatVisibility: (id: string, visible: boolean) => this.chatVisibility(param as SessionRoute, id, visible),
-          onBack: () => { this.paths.pop(); } })
+          onBack: () => this.popPage() })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
           needsYouCount: this.needsYouCount(param as BotRoute),
@@ -2986,24 +3214,25 @@ struct Index {
           onOpenTask: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotRoute).hostId, bot.id, bot.name)),
-          onBack: () => { this.paths.pop(); },
+          onBack: () => this.popPage(),
           onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id), onResolved: () => this.syncRoute(),
           onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string,
             uid?: string, ownerBotId?: string, questionId?: string) =>
             this.openBotItems((param as BotRoute).hostId, bot, itemNumber, itemEventId, initialTab, uid, ownerBotId, questionId),
           onSwitchChat: (chat: BotConversation) => this.switchBotChat(name, param as BotRoute, chat) })
       } else if (name === 'home-bot-catalog') {
-        HomeBotCatalogPage({ service: this.client, row: param as HomeBotRow, scrollPosition: this.botScroll,
-          onBack: () => { this.paths.pop(); },
+        HomeBotCatalogPage({ service: this.client, route: param as BotCatalogRoute, scrollPosition: this.botScroll,
+          onSelection: () => this.rememberPlace(),
+          onBack: () => this.popPage(),
           onDetail: (routeName: string, routeParam: Object) => this.openDetail(routeName, routeParam) })
       } else if (name === 'agent-activity') {
         this.allActivity()
       } else if (name === 'artifacts') {
         ArtifactsPage({ service: this.client, hostId: this.hostId, wide: !this.compact(),
-          onBack: () => { this.paths.pop(); } })
+          onBack: () => this.popPage() })
       } else if (name === 'tasks') {
         TasksPage({ service: this.client, hostId: this.hostId, wide: !this.compact(),
-          onBack: () => { this.paths.pop(); } })
+          onBack: () => this.popPage() })
       } else if (name === 'bot-items') {
         BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
           needsYouCount: this.needsYouCount(param as BotItemsRoute),
@@ -3011,18 +3240,20 @@ struct Index {
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),
           onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
-          onBack: () => { this.paths.pop(); } })
+          onBack: () => this.popPage() })
       } else if (name === 'bot-groups') {
         BotGroupsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
-          initialGroupId: (param as HostToolsRoute).initialGroupId,
-          onBack: () => { this.paths.pop(); } })
+          initialGroupId: (param as HostToolsRoute).groupId,
+          restoredGroup: (param as HostToolsRoute).restoredGroup,
+          onSelection: (id: string) => this.groupSelected(param as HostToolsRoute, id),
+          onBack: () => this.popPage() })
       } else if (name === 'automations') {
         AutomationsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
           initialBotId: (param as HostToolsRoute).initialBotId,
           initialBotName: (param as HostToolsRoute).initialBotName,
-          onBack: () => { this.paths.pop(); } })
+          onBack: () => this.popPage() })
       } else if (name === 'settings' && this.compact()) {
-        SettingsPage({ service: this.client, onBack: () => { this.paths.pop(); },
+        SettingsPage({ service: this.client, onBack: () => this.popPage(),
           onDiagnostics: (id: string) => this.openDiagnostics(id) })
       } else if (this.compact()) {
         this.workspace(true)
@@ -3093,6 +3324,13 @@ struct Index {
           detail: this.clientFailed ? localized($r('app.string.home_hosts_failed_hint')) : '' })
       }
     }.width('100%').layoutWeight(1)
+    .onTouch((event: TouchEvent) => {
+      // Child menus and sheets on the feed may not have a route of their own.
+      if (event.type === TouchType.Down && this.launch && !this.launch.decided && this.interactive()) {
+        this.navigationRequest++;
+        this.launch.cancel();
+      }
+    })
     .bindSheet($$this.diagnosticsOpen, this.diagnosticsContent(), {
       height: SheetSize.LARGE, showClose: true,
       blurStyle: surfaceSheetBlurStyle(),

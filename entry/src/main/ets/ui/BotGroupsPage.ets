@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { IconButton, IconListRow } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { QuestionAnswer } from '../rpc/AgentControl';
-import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPost, GroupRemoteMember,
+import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPage, GroupPost, GroupRemoteMember,
   GroupRemoteReply, GroupReply, GroupThread } from '../rpc/BotGroupsRpc';
 import { ChatItem, DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../rpc/RuntimeRpc';
 import { RpcError } from '../rpc/RpcConnection';
@@ -34,6 +34,8 @@ export struct BotGroupsPage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop initialGroupId: string = '';
+  restoredGroup?: GroupPage;
+  onSelection: (id: string) => void = () => {};
   @State private pins: HomePinState = { keys: [], folded: [] };
   private initialGroup = new InitialGroup();
   private stopPins?: () => void;
@@ -83,6 +85,13 @@ export struct BotGroupsPage {
 
   aboutToAppear(): void {
     this.alive = true;
+    const page = this.restoredGroup;
+    if (page && this.initialGroup.take([page.group], this.initialGroupId)) {
+      this.group = page.group;
+      this.messages = page.messages;
+      this.hasEarlier = page.hasEarlier;
+      this.onSelection(page.group.id);
+    }
     this.stopPins = watchHomePins(this.getUIContext(), state => this.pins = state);
     this.stopWatching = this.service!.observeHosts(() => this.syncHost());
     this.timer = setInterval(() => {
@@ -108,6 +117,7 @@ export struct BotGroupsPage {
     this.groups = [];
     this.bots = [];
     this.group = undefined;
+    this.onSelection('');
     this.messages = [];
     this.thread = '';
     this.hasEarlier = false;
@@ -223,6 +233,7 @@ export struct BotGroupsPage {
     this.closePrompts();
     this.sheetOpen = false;
     this.group = group;
+    this.onSelection(group?.id ?? '');
     this.thread = thread;
     this.messages = [];
     this.hasEarlier = false;
@@ -256,6 +267,8 @@ export struct BotGroupsPage {
           const initial = this.initialGroup.take(listed, this.initialGroupId);
           if (initial) {
             this.pick(initial);
+          } else if (this.initialGroupId) {
+            this.onSelection?.('');
           }
         }
       } else {
