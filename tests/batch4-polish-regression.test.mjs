@@ -117,7 +117,7 @@ test('TabOrder locks feed first and more last, deduplicates, fills missing tabs,
   assert.equal(COMPACT_CUSTOM_SLOT_COUNT, 3);
   assert.equal(TAB_ORDER_STORAGE_KEY, 'orcaTabOrder');
   assert.equal(TAB_ORDER_PREF_KEY, 'tabOrder');
-  assert.deepEqual(DEFAULT_REORDERABLE_TABS, ['bot', 'agents', 'usage', 'activity', 'automation', 'tasks', 'artifacts']);
+  assert.deepEqual(DEFAULT_REORDERABLE_TABS, ['bot', 'agents', 'activity', 'usage', 'automation', 'tasks', 'artifacts']);
 
   assert.equal(isReorderableTabId('bot'), true);
   assert.equal(isReorderableTabId('tasks'), true);
@@ -128,11 +128,19 @@ test('TabOrder locks feed first and more last, deduplicates, fills missing tabs,
   // Default 5 compact slots and 4 More slots cover all 7 reorderable tabs without loss or overlap.
   const defaultCompact = resolveCompactBottomTabs();
   const defaultMore = resolveMoreSheetTabs();
-  assert.deepEqual(defaultCompact, ['feed', 'bot', 'agents', 'usage', 'more']);
-  assert.deepEqual(defaultMore, ['activity', 'automation', 'tasks', 'artifacts']);
+  assert.deepEqual(defaultCompact, ['feed', 'bot', 'agents', 'activity', 'more']);
+  assert.deepEqual(defaultMore, ['usage', 'automation', 'tasks', 'artifacts']);
   assert.equal(isDefaultTabOrder(DEFAULT_REORDERABLE_TABS), true);
 
-  // Normalization rejects locked/unknown/duplicate entries and appends missing entries in default order.
+  // A saved legacy default is preserved as-is, and missing tabs in short saved orders fill in legacy order.
+  const legacyDefault = ['bot', 'agents', 'usage', 'activity', 'automation', 'tasks', 'artifacts'];
+  assert.deepEqual(normalizeTabOrder(legacyDefault), legacyDefault);
+  assert.deepEqual(resolveCompactBottomTabs(legacyDefault), ['feed', 'bot', 'agents', 'usage', 'more']);
+  assert.deepEqual(resolveMoreSheetTabs(legacyDefault), ['activity', 'automation', 'tasks', 'artifacts']);
+  assert.deepEqual(normalizeTabOrder([]), [...DEFAULT_REORDERABLE_TABS]);
+  assert.deepEqual(normalizeTabOrder(['feed', 'more', 'bogus']), [...DEFAULT_REORDERABLE_TABS]);
+
+  // Normalization rejects locked/unknown/duplicate entries and appends missing entries in legacy order.
   const messy = ['feed', 'tasks', 'more', 'tasks', 'artifacts', 'bogus', 'settings', 'bot'];
   const normalized = normalizeTabOrder(messy);
   assert.deepEqual(normalized, ['tasks', 'artifacts', 'bot', 'agents', 'usage', 'activity', 'automation']);
@@ -147,9 +155,10 @@ test('TabOrder locks feed first and more last, deduplicates, fills missing tabs,
   assert.equal(canMoveTabItem(DEFAULT_REORDERABLE_TABS, 'artifacts', 1), false);
   assert.equal(canMoveTabItem(DEFAULT_REORDERABLE_TABS, 'artifacts', -1), true);
 
-  const promoted = moveTabItem(DEFAULT_REORDERABLE_TABS, 'activity', -1);
-  assert.deepEqual(resolveCompactBottomTabs(promoted), ['feed', 'bot', 'agents', 'activity', 'more']);
-  assert.deepEqual(resolveMoreSheetTabs(promoted), ['usage', 'automation', 'tasks', 'artifacts']);
+  const promoted = moveTabItem(DEFAULT_REORDERABLE_TABS, 'usage', -1);
+  assert.deepEqual(promoted, ['bot', 'agents', 'usage', 'activity', 'automation', 'tasks', 'artifacts']);
+  assert.deepEqual(resolveCompactBottomTabs(promoted), ['feed', 'bot', 'agents', 'usage', 'more']);
+  assert.deepEqual(resolveMoreSheetTabs(promoted), ['activity', 'automation', 'tasks', 'artifacts']);
 
   // Out-of-bounds move is a safe no-op returning normalized copy.
   assert.deepEqual(moveTabItem(DEFAULT_REORDERABLE_TABS, 'bot', -1), [...DEFAULT_REORDERABLE_TABS]);

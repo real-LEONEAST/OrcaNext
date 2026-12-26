@@ -23,6 +23,18 @@ export const COMPACT_CUSTOM_SLOT_COUNT = 3;
 export const DEFAULT_REORDERABLE_TABS: readonly ReorderableTabId[] = [
   'bot',
   'agents',
+  'activity',
+  'usage',
+  'automation',
+  'tasks',
+  'artifacts'
+];
+
+// Missing tabs in an existing saved order are appended in the legacy order so
+// older short preferences keep their exact historical fill result.
+const LEGACY_FALLBACK_TABS: readonly ReorderableTabId[] = [
+  'bot',
+  'agents',
   'usage',
   'activity',
   'automation',
@@ -52,8 +64,11 @@ export function normalizeTabOrder(input?: ReadonlyArray<string> | null): Reorder
       }
     }
   }
-  for (let i = 0; i < DEFAULT_REORDERABLE_TABS.length; i++) {
-    const fallback = DEFAULT_REORDERABLE_TABS[i];
+  if (result.length === 0) {
+    return DEFAULT_REORDERABLE_TABS.slice();
+  }
+  for (let i = 0; i < LEGACY_FALLBACK_TABS.length; i++) {
+    const fallback = LEGACY_FALLBACK_TABS[i];
     if (!result.includes(fallback)) {
       result.push(fallback);
     }
