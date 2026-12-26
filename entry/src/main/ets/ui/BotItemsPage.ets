@@ -1,28 +1,31 @@
 import { IconButton, UiIcon } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import {
-  BOTS_ITEMS, BotItem, BotItemComment, BotItemDecision, BotItemDecisionReply, BotItemEvent, BotItemGroups,
+  BOTS_ITEMS, BotItem, BotItemComment, BotItemEvent, BotItemGroups,
   BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite, botItemStatusLabel, botItemTimestamp,
-  formatDecisionAnswer, formatRelativeTime, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID,
-  ITEM_PLAIN_COMMENT, ITEM_QUESTION_ID, ITEM_WAITING, itemEventNumber, BotTidyUpReply, BotUpdatePatch
+  formatRelativeTime, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID,
+  ITEM_PLAIN_COMMENT, ITEM_WAITING, itemEventNumber, BotTidyUpReply, BotUpdatePatch
 } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
+import { BotItemDecisionCard } from './BotItemDecisionCard';
+import {
+  BotDecisionDraft, BotDecisionSender, BotDecisionSet, botItemDecisions, decisionDraftKey, needsDecisionHistory,
+  readDecisionPage
+} from './models/BotItemDecisions';
 import { DetailHeader } from './DetailHeader';
 import { localized, localizedArgs } from './models/Localized';
 import { friendlyError, sendError } from './models/Presentation';
 import { closedItemsSummary, ClosedItemsSummary } from './models/Batch3aModels';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { GroupedCard } from './primitives/GroupedCard';
-import {
-  DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, SEGMENT_MS, resolveMotionDuration
-} from './theme/Motion';
+import { PRESS_OPACITY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { RADIUS } from './theme/Theme';
 import {
-  BUTTON_COMPACT, MESSAGE_INPUT, META, ROW_SUBTITLE, ROW_TITLE, ROW_TITLE_MEDIUM, SECTION_HEADER,
+  META, ROW_SUBTITLE, ROW_TITLE, ROW_TITLE_MEDIUM, SECTION_HEADER,
   SECTION_PROMINENT, TABULAR_NUMS_FEATURE, lineHeightFp
 } from './theme/Typography';
 
@@ -34,6 +37,9 @@ export struct BotItemsPage {
   @Require bot?: DesktopBot = undefined;
   @Prop hostId: string = '';
   @Prop initialItemNumber: number = 0;
+  @Prop initialItemUid?: string = undefined;
+  @Prop initialQuestionId?: string = undefined;
+  onItemsChanged?: () => void;
   @Prop embedded: boolean = false;
   onBack: () => void = () => {};
   onChat: (chat: BotConversation) => void = () => {};
@@ -57,9 +63,12 @@ export struct BotItemsPage {
   @State private activeOpen: boolean = true;
   @State private closedOpen: boolean = false;
   @State private selectMode: boolean = false;
-  @State private multiSelected: Record<string, string[]> = {};
+  @State private drafts: BotDecisionDraft[] = [];
+  @State private listAsks: BotDecisionSet[] = [];
+  @State private detailAsk?: BotDecisionSet = undefined;
+  @State private targetQuestion: string = '';
+  private sender: BotDecisionSender = new BotDecisionSender();
   @State private inlineReplyUid: string = '';
-  @State private inlineReplyText: string = '';
   @State private filterMode: string = 'all';
   @State private botSettingsOpen: boolean = false;
   @State private settingsBusy: boolean = false;
@@ -69,7 +78,6 @@ export struct BotItemsPage {
   @State private settingsPaused: boolean = false;
   @State private settingsTidyUp?: BotTidyUpReply = undefined;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
-  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   private stopObserving?: () => void;
   private epoch = 0;
   private token = 0;
@@ -82,7 +90,9 @@ export struct BotItemsPage {
     this.settingsAgent = this.bot!.agent ?? '';
     this.settingsComputer = this.bot!.folderWorkspaceId ?? '';
     this.settingsPaused = this.bot!.paused === true;
-    this.pendingInitialItem = this.initialItemNumber > 0;
+    this.uid = this.initialItemUid?.trim() ?? '';
+    this.targetQuestion = this.initialQuestionId?.trim() ?? '';
+    this.pendingInitialItem = !this.uid && this.initialItemNumber > 0;
     this.stopObserving = this.service!.observeHosts(() => {
       const host = this.service!.getHostSnapshot(this.hostId);
       this.state = host?.state ?? ConnectionState.Idle;
@@ -124,6 +134,13 @@ export struct BotItemsPage {
         this.problem = localized($r('app.string.bot_items_unavailable'));
         return;
       }
+      // A chat link can point to an old closed item outside every loaded list page.
+      if (this.uid && !older) {
+        await this.readItem(this.uid, token);
+        if (token !== this.token) {
+          return;
+        }
+      }
       const list = await rpc.readBotItems(this.bot!.id, older ? this.closedCursor : undefined);
       if (token !== this.token) {
         return;
@@ -132,6 +149,16 @@ export struct BotItemsPage {
       const old = older ? this.items.filter(item => !owned.some(next => next.uid === item.uid)) : [];
       this.items = old.concat(owned);
       this.closedCursor = list.nextClosedCursor ?? '';
+      if (!older) {
+        const asks: BotDecisionSet[] = [];
+        for (const item of owned) {
+          const ask = needsDecisionHistory(item) ? undefined : botItemDecisions(item);
+          if (ask) {
+            asks.push(ask);
+          }
+        }
+        this.listAsks = asks;
+      }
       this.seen = Math.max(itemEventNumber(list.seenEventId), this.seen);
       this.selected = this.selected.filter(uid => this.items.some(item => item.uid === uid));
       if (this.pendingInitialItem && !this.uid) {
@@ -151,8 +178,8 @@ export struct BotItemsPage {
           this.problem = localizedArgs($r('app.string.bot_item_not_found'), this.initialItemNumber);
         }
       }
-      if (this.uid) {
-        await this.readItem(this.uid, token);
+      if (!this.uid) {
+        this.loadPartialAsks(token);
       }
     } catch (error) {
       if (token === this.token) {
@@ -165,19 +192,48 @@ export struct BotItemsPage {
     }
   }
 
+  private async loadPartialAsks(token: number): Promise<void> {
+    for (const item of this.items.filter(item => needsDecisionHistory(item) &&
+      !this.listAsks.some(ask => ask.uid === item.uid))) {
+      if (token !== this.token || this.uid) {
+        return;
+      }
+      try {
+        const page = await this.fetchItem(item.uid, token);
+        if (page && token === this.token) {
+          const ask = botItemDecisions(page.item, page.events);
+          if (ask) {
+            this.listAsks = this.listAsks.concat(ask);
+          }
+        }
+      } catch (error) {
+        if (token === this.token) {
+          this.problem = friendlyError(error as Error, localized($r('app.string.bot_item_open_failed')));
+        }
+      }
+    }
+  }
+
+  private fetchItem(uid: string, token: number, previous?: BotItemPage): Promise<BotItemPage | undefined> {
+    const rpc = this.service!.rpcFor(this.hostId);
+    return readDecisionPage(uid, this.bot!.id, before => rpc.readBotItem(uid, before),
+      () => token === this.token && this.visible, previous);
+  }
+
   private async readItem(uid: string, token: number, before?: string): Promise<void> {
-    const data = await this.service!.rpcFor(this.hostId).readBotItem(uid, before);
+    const data = await this.fetchItem(uid, token, before ? this.page : undefined);
     if (token !== this.token || uid !== this.uid) {
       return;
     }
-    if (data.item.uid !== uid || data.item.owner.botId !== this.bot!.id) {
-      this.page = undefined;
+    this.page = data;
+    this.detailAsk = data ? botItemDecisions(data.item, data.events) : undefined;
+    if (!data) {
       this.problem = localized($r('app.string.bot_item_moved'));
       return;
     }
-    const current = this.page?.events ?? [];
-    this.page = before ? { item: data.item, earlierCursor: data.earlierCursor,
-      events: data.events.filter(event => !current.some(next => next.id === event.id)).concat(current) } : data;
+    if (data.item.status === 'done' || data.item.status === 'canceled') {
+      this.closedOpen = true;
+    }
   }
 
   private async select(uid: string, older: boolean = false): Promise<void> {
@@ -186,12 +242,18 @@ export struct BotItemsPage {
     }
     if (uid !== this.uid) {
       this.uid = uid;
+      this.targetQuestion = '';
+      this.pendingInitialItem = false;
       this.page = undefined;
+      this.detailAsk = undefined;
+      this.inlineReplyUid = '';
       this.comment = '';
       this.nextStatus = '';
     }
     this.problem = '';
-    if (uid) {
+    if (!uid) {
+      this.refresh();
+    } else {
       const token = ++this.token;
       this.loading = true;
       try {
@@ -223,21 +285,24 @@ export struct BotItemsPage {
     } finally {
       if (this.visible) {
         await this.refresh();
+        this.onItemsChanged?.();
       }
       this.busy = false;
     }
   }
 
-  private post(answer: boolean): void {
-    if (!this.page || this.busy || this.loading || !this.online() || !this.comment.trim()) {
+  private submitInlineReply(item: BotItem): void {
+    if (this.busy || this.loading || !this.online() || !this.comment.trim()) {
       return;
     }
     const rpc = this.service!.rpcFor(this.hostId);
-    const item = this.page.item;
-    const questionId = answer && this.caps.includes(ITEM_QUESTION_ID) ? item.question?.eventId : undefined;
-    const plain = !answer && this.caps.includes(ITEM_PLAIN_COMMENT) ? true : undefined;
+    if ((this.pending && this.pending.item !== item.uid) ||
+      (!this.caps.includes(ITEM_PLAIN_COMMENT) && (item.question || item.waitingAsk))) {
+      return;
+    }
+    const plain = this.caps.includes(ITEM_PLAIN_COMMENT) ? true : undefined;
     const request = this.pending ??
-      rpc.prepareBotItemComment(item.uid, this.comment.trim(), this.caps.includes(ITEM_COMMENT_ID), questionId, plain);
+      rpc.prepareBotItemComment(item.uid, this.comment.trim(), this.caps.includes(ITEM_COMMENT_ID), undefined, plain);
     this.pending = request;
     this.write(async () => {
       try {
@@ -248,6 +313,7 @@ export struct BotItemsPage {
           return;
         }
         this.comment = '';
+        this.inlineReplyUid = '';
       } catch (error) {
         if (error instanceof RpcError && error.code !== 'timeout' && error.code !== 'disconnected') {
           this.pending = undefined;
@@ -491,107 +557,37 @@ export struct BotItemsPage {
     return localizedArgs($r('app.string.bot_items_snoozed_until'), clock);
   }
 
-  private multiKey(item: BotItem, decisionIndex: number): string {
-    return item.uid + ':' + decisionIndex.toString();
+  private toggleInlineReply(uid: string): void {
+    this.inlineReplyUid = this.inlineReplyUid === uid ? '' : uid;
+    this.comment = '';
   }
 
-  private isReplyPicked(key: string, label: string): boolean {
-    return (this.multiSelected[key] ?? []).includes(label);
+  private canReply(): boolean {
+    return this.online() && this.caps.includes(BOTS_ITEMS) && !this.busy && !this.loading && !this.pending;
   }
 
-  private toggleMultiReply(key: string, label: string): void {
-    const current = this.multiSelected[key] ?? [];
-    const updated = current.includes(label) ? current.filter(value => value !== label) : current.concat(label);
-    const next: Record<string, string[]> = {};
-    for (const entry of Object.keys(this.multiSelected)) {
-      next[entry] = this.multiSelected[entry];
-    }
-    next[key] = updated;
-    this.multiSelected = next;
-  }
-
-  private clearMultiKey(key: string): void {
-    if (!this.multiSelected[key]) {
+  private submitDecisionReply(ask: BotDecisionSet): void {
+    if (!this.canReply() || (this.uid && this.uid !== ask.uid) ||
+      (this.uid && this.targetQuestion && this.targetQuestion !== ask.eventId)) {
       return;
     }
-    const next: Record<string, string[]> = {};
-    for (const entry of Object.keys(this.multiSelected)) {
-      if (entry !== key) {
-        next[entry] = this.multiSelected[entry];
-      }
-    }
-    this.multiSelected = next;
-  }
-
-  private isDestructiveReply(label: string): boolean {
-    return /^(拒绝|取消|放弃|删除|阻止|decline|reject|deny|cancel|delete|abort)\b/i.test(label.trim());
-  }
-
-  private canSideBySideReplies(decision: BotItemDecision): boolean {
-    return !decision.multi && decision.replies.length === 2 &&
-      decision.replies.every(reply => !reply.detail);
-  }
-
-  private toggleInlineReply(itemUid: string): void {
-    const nextUid = this.inlineReplyUid === itemUid ? '' : itemUid;
-    const duration = resolveMotionDuration(SEGMENT_MS, this.reducedEffects);
-    const apply = (): void => {
-      this.inlineReplyUid = nextUid;
-      this.inlineReplyText = '';
-    };
-    if (duration <= 0) {
-      apply();
-      return;
-    }
-    try {
-      this.getUIContext().animateTo({ duration, curve: Curve.EaseOut }, apply);
-    } catch {
-      apply();
-    }
-  }
-
-  private submitInlineReply(item: BotItem): void {
-    const text = this.inlineReplyText.trim();
-    if (!text || this.busy || this.loading || !this.online() || this.pending) {
-      return;
-    }
-    const rpc = this.service!.rpcFor(this.hostId);
-    const questionId = this.caps.includes(ITEM_QUESTION_ID) ? item.question?.eventId : undefined;
-    const request = rpc.prepareBotItemComment(item.uid, text, this.caps.includes(ITEM_COMMENT_ID), questionId, undefined);
+    const host = this.hostId;
+    const token = this.token;
+    const rpc = this.service!.rpcFor(host);
     this.write(async () => {
-      const result = await rpc.commentOnBotItem(request);
-      if (result.eventId === null) {
+      const result = await this.sender.send(host, ask, this.drafts, this.caps, async () => {
+        const latest = await this.fetchItem(ask.uid, token);
+        return latest && token === this.token && host === this.hostId ?
+          botItemDecisions(latest.item, latest.events) : undefined;
+      }, rpc);
+      if (result === 'sent') {
+        this.targetQuestion = '';
+        const keys = ask.open.map(index => decisionDraftKey(host, ask, index));
+        this.drafts = this.drafts.filter(draft => !keys.includes(draft.key));
+      } else if (result === 'changed') {
+        this.problem = '问题已变更，请核对后重新回答。';
+      } else if (result === 'unconfirmed') {
         this.problem = localized($r('app.string.bot_item_no_note'));
-        return;
-      }
-      this.inlineReplyUid = '';
-      this.inlineReplyText = '';
-    });
-  }
-
-  private submitDecisionReply(item: BotItem, decision: BotItemDecision, labels: string[], multiKey: string = ''): void {
-    if (this.busy || this.loading || !this.online() || this.pending) {
-      return;
-    }
-    const text = formatDecisionAnswer(decision, labels);
-    if (!text) {
-      return;
-    }
-    const rpc = this.service!.rpcFor(this.hostId);
-    const questionId = this.caps.includes(ITEM_QUESTION_ID) ? item.question?.eventId : undefined;
-    const request = rpc.prepareBotItemComment(item.uid, text, this.caps.includes(ITEM_COMMENT_ID), questionId, undefined);
-    this.write(async () => {
-      const result = await rpc.commentOnBotItem(request);
-      if (result.eventId === null) {
-        this.problem = localized($r('app.string.bot_item_no_note'));
-        return;
-      }
-      if (multiKey) {
-        this.clearMultiKey(multiKey);
-      }
-      if (this.inlineReplyUid === item.uid) {
-        this.inlineReplyUid = '';
-        this.inlineReplyText = '';
       }
     });
   }
@@ -646,75 +642,29 @@ export struct BotItemsPage {
   }
 
   @Builder
-  decisionReplyButton(item: BotItem, decision: BotItemDecision, decisionIndex: number, reply: BotItemDecisionReply, split: boolean) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
-        if (decision.multi) {
-          UiIcon({
-            glyph: this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label) ?
-              $r('app.media.ui_check_circle') : $r('app.media.ui_help_circle'),
-            iconSize: 15,
-            tint: this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label) ?
-              $r('app.color.orca_on_create_action') : $r('app.color.orca_muted')
+  noteEditor(item: BotItem) {
+    TextArea({ text: this.comment, placeholder: localized($r('app.string.bot_enter_note')) }).maxLength(8000)
+      .constraintSize({ minHeight: 80, maxHeight: 150 }).enabled(!this.busy && !this.pending)
+      .backgroundColor($r('app.color.orca_answer_row'))
+      .onChange(value => this.comment = value)
+    Flex({ wrap: FlexWrap.Wrap }) {
+      if (this.pending) {
+        if (this.pending.requestId) {
+          Button(localized($r('app.string.bot_retry_note'))).margin(4).enabled(this.online() && !this.busy && !this.loading)
+            .onClick(() => this.submitInlineReply(item))
+        }
+        Button(localized($r('app.string.bot_end_confirm'))).margin(4).enabled(!this.busy)
+          .onClick(() => {
+            this.pending = undefined;
+            this.comment = '';
+            this.problem = '';
           })
-        }
-        Column({ space: 2 }) {
-          Text(reply.label)
-            .fontSize(BUTTON_COMPACT.fontSize)
-            .lineHeight(lineHeightFp(BUTTON_COMPACT))
-            .fontWeight(reply.recommended || this.isDestructiveReply(reply.label) ? 600 : 500)
-            .fontColor(
-              (decision.multi && this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label)) || (!decision.multi && reply.recommended) ?
-                $r('app.color.orca_on_create_action') :
-                this.isDestructiveReply(reply.label) ? $r('app.color.orca_answer_destructive') : $r('app.color.orca_ink')
-            )
-            .textAlign(split ? TextAlign.Center : TextAlign.Start)
-            .maxLines(split ? 2 : 3)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-          if (reply.detail) {
-            Text(reply.detail)
-              .fontSize(META.fontSize)
-              .lineHeight(lineHeightFp(META))
-              .fontColor(
-                (decision.multi && this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label)) || (!decision.multi && reply.recommended) ?
-                  $r('app.color.orca_on_create_action') : $r('app.color.orca_secondary')
-              )
-              .opacity((!decision.multi && reply.recommended) ? 0.85 : 1)
-              .textAlign(TextAlign.Start)
-              .width('100%')
-          }
-        }.layoutWeight(1).alignItems(split ? HorizontalAlign.Center : HorizontalAlign.Start)
-        if (reply.recommended && !split) {
-          Text(localized($r('app.string.bot_reply_recommended')))
-            .fontSize(11)
-            .fontWeight(600)
-            .fontColor(decision.multi ? $r('app.color.orca_accent') : $r('app.color.orca_on_create_action'))
-            .opacity(decision.multi ? 1 : 0.85)
-            .flexShrink(0)
-        }
-      }.width('100%').alignItems(VerticalAlign.Center)
-    }
-    .width('100%')
-    .constraintSize({ minHeight: 42 })
-    .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-    .borderRadius(RADIUS.control)
-    .backgroundColor(
-      (decision.multi && this.isReplyPicked(this.multiKey(item, decisionIndex), reply.label)) || (!decision.multi && reply.recommended) ?
-        $r('app.color.orca_create_action') : $r('app.color.orca_answer_row')
-    )
-    .enabled(this.online() && !this.busy && !this.loading && !this.pending)
-    .opacity(this.online() && !this.busy && !this.loading && !this.pending ? 1 : DISABLED_OPACITY)
-    .focusBox(actionFocus(!decision.multi && !!reply.recommended))
-    .hoverEffect(HoverEffect.Highlight)
-    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-    .onClick(() => {
-      if (decision.multi) {
-        this.toggleMultiReply(this.multiKey(item, decisionIndex), reply.label);
       } else {
-        this.submitDecisionReply(item, decision, [reply.label]);
+        IconButton({ glyph: $r('app.media.ui_send'), label: localized($r('app.string.bot_post_note')), showLabel: true, filled: true,
+          available: this.canReply() && !!this.comment.trim(),
+          action: () => this.submitInlineReply(item) }).margin(4)
       }
-    })
+    }
   }
 
   @Builder
@@ -746,8 +696,8 @@ export struct BotItemsPage {
             .fontWeight(ROW_TITLE_MEDIUM.fontWeight)
             .fontColor($r('app.color.orca_ink'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          if (item.question?.gist || item.question?.text || this.itemRelativeTime(item)) {
-            Text([item.question?.gist || item.question?.text || '',
+          if (item.question?.gist || this.itemRelativeTime(item)) {
+            Text([item.question?.gist || '',
               this.itemRelativeTime(item) ? '• ' + this.itemRelativeTime(item) : ''].filter(part => part).join('  '))
               .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE)).fontColor($r('app.color.orca_secondary'))
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
@@ -755,96 +705,21 @@ export struct BotItemsPage {
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%').alignItems(VerticalAlign.Top)
         .onClick(() => this.select(item.uid))
-      if (item.question?.decisions && item.question.decisions.length > 0) {
-        ForEach(item.question.decisions, (decision: BotItemDecision, decisionIndex: number) => {
-          Column({ space: 8 }) {
-            if (decision.question && item.question!.decisions!.length > 1) {
-              Text(decision.question)
-                .fontSize(ROW_SUBTITLE.fontSize)
-                .lineHeight(lineHeightFp(ROW_SUBTITLE))
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.orca_ink')).width('100%')
-            }
-            if (this.canSideBySideReplies(decision)) {
-              Row({ space: 8 }) {
-                ForEach(decision.replies, (reply: BotItemDecisionReply) => {
-                  Column() {
-                    this.decisionReplyButton(item, decision, decisionIndex, reply, true)
-                  }.layoutWeight(1)
-                }, (reply: BotItemDecisionReply, replyIndex: number) => replyIndex.toString() + ':' + reply.label)
-              }.width('100%')
-            } else {
-              Column({ space: 8 }) {
-                ForEach(decision.replies, (reply: BotItemDecisionReply) => {
-                  this.decisionReplyButton(item, decision, decisionIndex, reply, false)
-                }, (reply: BotItemDecisionReply, replyIndex: number) => replyIndex.toString() + ':' + reply.label)
-              }.width('100%')
-            }
-            if (decision.multi && (this.multiSelected[this.multiKey(item, decisionIndex)]?.length ?? 0) > 0) {
-              Button(localized($r('app.string.bot_reply_send')), { type: ButtonType.Normal })
-                .height(40).padding({ left: 16, right: 16 }).borderRadius(RADIUS.control)
-                .fontSize(BUTTON_COMPACT.fontSize).fontWeight(BUTTON_COMPACT.fontWeight)
-                .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
-                .enabled(this.online() && !this.busy && !this.loading && !this.pending)
-                .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-                .onClick(() => this.submitDecisionReply(item, decision,
-                  this.multiSelected[this.multiKey(item, decisionIndex)] ?? [], this.multiKey(item, decisionIndex)))
-            }
-          }.width('100%').alignItems(HorizontalAlign.Start)
-        }, (decision: BotItemDecision, decisionIndex: number) => decisionIndex.toString() + ':' + decision.question)
-      }
+      ForEach(this.listAsks.filter(ask => ask.uid === item.uid), (ask: BotDecisionSet) => {
+        BotItemDecisionCard({
+          ask, hostId: this.hostId, caps: this.caps, drafts: $drafts, available: this.canReply(),
+          onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
+        })
+      }, (ask: BotDecisionSet) => ask.eventId + '/' + ask.open.join())
       if (this.snoozeLabel(item.snoozedUntil)) {
         Text(this.snoozeLabel(item.snoozedUntil)).fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
       }
-      if (this.inlineReplyUid === item.uid) {
-        Column({ space: 8 }) {
-          TextArea({ text: this.inlineReplyText, placeholder: localized($r('app.string.bot_enter_note')) })
-            .maxLength(8000)
-            .constraintSize({ minHeight: 56, maxHeight: 136 })
-            .width('100%')
-            .fontSize(MESSAGE_INPUT.fontSize)
-            .lineHeight(lineHeightFp(MESSAGE_INPUT))
-            .fontColor($r('app.color.orca_ink'))
-            .backgroundColor($r('app.color.orca_answer_row'))
-            .borderRadius(RADIUS.control)
-            .enabled(this.online() && !this.busy && !this.pending)
-            .focusBox(actionFocus())
-            .onChange((value: string) => {
-              this.inlineReplyText = value;
-            })
-          Row({ space: 8 }) {
-            Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
-              .height(38).padding({ left: 12, right: 12 }).borderRadius(RADIUS.control)
-              .fontSize(BUTTON_COMPACT.fontSize)
-              .fontColor($r('app.color.orca_muted')).backgroundColor(Color.Transparent)
-              .enabled(!this.busy)
-              .onClick(() => this.toggleInlineReply(item.uid))
-            Blank()
-            Button(localized($r('app.string.bot_submit_answer')), { type: ButtonType.Normal })
-              .height(38).padding({ left: 16, right: 16 }).borderRadius(RADIUS.control)
-              .fontSize(BUTTON_COMPACT.fontSize).fontWeight(BUTTON_COMPACT.fontWeight)
-              .backgroundColor($r('app.color.orca_create_action'))
-              .fontColor($r('app.color.orca_on_create_action'))
-              .enabled(this.online() && !this.busy && !this.loading && !this.pending && !!this.inlineReplyText.trim())
-              .opacity(this.online() && !this.busy && !this.loading && !this.pending && !!this.inlineReplyText.trim() ? 1 : DISABLED_OPACITY)
-              .focusBox(actionFocus(true))
-              .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-              .onClick(() => this.submitInlineReply(item))
-          }.width('100%').alignItems(VerticalAlign.Center)
-        }.width('100%')
-      } else {
-        Button(localized(item.question?.decisions?.length ? $r('app.string.bot_reply_other') : $r('app.string.bot_reply_action')),
-          { type: ButtonType.Normal })
-          .width('100%')
-          .height(40)
-          .borderRadius(RADIUS.control)
-          .backgroundColor($r('app.color.orca_answer_row'))
-          .fontSize(BUTTON_COMPACT.fontSize)
-          .fontColor($r('app.color.orca_secondary'))
-          .focusBox(actionFocus())
-          .hoverEffect(HoverEffect.Highlight)
-          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-          .onClick(() => this.toggleInlineReply(item.uid))
+      if ((!item.question && !item.waitingAsk) || this.pending?.item === item.uid) {
+        Button(localized(this.inlineReplyUid === item.uid ? $r('app.string.action_cancel') : $r('app.string.bot_reply_action')))
+          .enabled(this.canReply()).onClick(() => this.toggleInlineReply(item.uid))
+        if (this.inlineReplyUid === item.uid) {
+          this.noteEditor(item)
+        }
       }
     }
     .width('100%')
@@ -940,8 +815,19 @@ export struct BotItemsPage {
       if (this.page.item.wait?.text) {
         Text(this.page.item.wait.text).fontColor($r('app.color.orca_muted'))
       }
-      if (this.page.item.question?.text) {
-        Notice({ title: localized($r('app.string.bot_waiting_answer')), detail: this.page.item.question.text })
+      if (this.targetQuestion && this.detailAsk?.eventId !== this.targetQuestion) {
+        Text('原问题已结束或已被替换。').fontColor($r('app.color.orca_answer_destructive'))
+        if (this.detailAsk) {
+          Button('查看当前问题').onClick(() => this.targetQuestion = '')
+        }
+      } else if (this.detailAsk) {
+        BotItemDecisionCard({
+          ask: this.detailAsk, hostId: this.hostId, caps: this.caps, drafts: $drafts, available: this.canReply(),
+          onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
+        }).padding(16).borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_answer_surface'))
+          .border({ width: 1, color: $r('app.color.orca_answer_border') })
+      } else if (this.page.item.question?.text) {
+        Text(this.page.item.question.text).fontColor($r('app.color.orca_secondary'))
       }
       Flex({ wrap: FlexWrap.Wrap }) {
         IconButton({ glyph: $r('app.media.ui_message_circle'), label: localized($r('app.string.bot_linked_chat')), showLabel: true, filled: true,
@@ -968,33 +854,13 @@ export struct BotItemsPage {
         }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
           .backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control)
       }, (event: BotItemEvent) => event.id)
-      TextArea({ text: this.comment, placeholder: localized($r('app.string.bot_enter_note')) }).maxLength(8000)
-        .constraintSize({ minHeight: 80, maxHeight: 150 }).enabled(!this.busy && !this.pending)
-        .onChange(value => this.comment = value)
-      Flex({ wrap: FlexWrap.Wrap }) {
-        if (this.pending) {
-          if (this.pending.requestId) {
-            Button(localized($r('app.string.bot_retry_note'))).margin(4).enabled(this.online() && !this.busy && !this.loading)
-              .onClick(() => this.post(false))
-          }
-          Button(localized($r('app.string.bot_end_confirm'))).margin(4).enabled(!this.busy)
-            .onClick(() => {
-              this.pending = undefined;
-              this.comment = '';
-              this.problem = '';
-            })
-        } else {
-          if (!this.page.item.question || this.caps.includes(ITEM_PLAIN_COMMENT)) {
-            IconButton({ glyph: $r('app.media.ui_send'), label: localized($r('app.string.bot_post_note')), showLabel: true, filled: true,
-              available: this.online() && !this.busy && !this.loading && !!this.comment.trim(),
-              action: () => this.post(false) }).margin(4)
-          }
-          if (this.page.item.question) {
-            IconButton({ glyph: $r('app.media.ui_arrow_up'), label: localized($r('app.string.bot_submit_answer')), showLabel: true, solid: true,
-              available: this.online() && !this.busy && !this.loading && !!this.comment.trim(),
-              action: () => this.post(true) }).margin(4)
-          }
-        }
+      if (this.detailAsk && this.caps.includes(ITEM_PLAIN_COMMENT)) {
+        Button(localized(this.inlineReplyUid === this.uid ? $r('app.string.action_cancel') : $r('app.string.bot_post_note')))
+          .enabled(this.canReply()).onClick(() => this.toggleInlineReply(this.uid))
+      }
+      if (this.pending || this.inlineReplyUid === this.uid || (!this.detailAsk &&
+        (this.caps.includes(ITEM_PLAIN_COMMENT) || (!this.page.item.question && !this.page.item.waitingAsk)))) {
+        this.noteEditor(this.page.item)
       }
     }
   }

@@ -7,6 +7,7 @@ export const PERSISTENT_NEEDS_YOU = 'bots.persistent-needs-you.v1';
 export const ITEM_COMMENT_ID = 'bots.item-comment-request-id.v1';
 export const ITEM_QUESTION_ID = 'bots.item-comment-question-id.v1';
 export const ITEM_PLAIN_COMMENT = 'bots.item-comment-plain.v1';
+export const ITEM_COMMENT_SKIPPED = 'bots.item-comment-skipped.v1';
 export const ITEM_CANCEL_NO_REASON = 'bots.item-cancel-no-reason.v1';
 
 export type BotLiveState = 'needs-you' | 'replying' | 'idle';
@@ -100,6 +101,7 @@ export interface BotItem {
   status: string;
   chat: BotItemChat;
   question: BotItemQuestion | null;
+  waitingAsk?: string;
   wait?: BotItemWait | null;
   lastEventId: string;
   othersLastEventId: string;
@@ -115,6 +117,28 @@ interface ItemActor {
   name?: string;
 }
 
+export interface BotAskOption {
+  label: string;
+  detail?: string;
+}
+
+export interface BotAskQuestion {
+  prompt: string;
+  options: BotAskOption[];
+  recommended?: number;
+  multi?: boolean;
+}
+
+export interface BotItemAsk {
+  context?: string;
+  questions: BotAskQuestion[];
+}
+
+export interface BotEventDecision {
+  picks?: number[];
+  other?: string;
+}
+
 interface ItemEventData {
   text?: string;
   title?: string;
@@ -122,6 +146,13 @@ interface ItemEventData {
   to?: string;
   reason?: string;
   note?: string;
+  ask?: BotItemAsk;
+  answers?: string;
+  plain?: boolean;
+  // Stored events may contain the skipped prompts. Writes take zero-based indices.
+  skipped?: string[] | number[];
+  decisions?: (BotEventDecision | null)[];
+  cause?: string;
 }
 
 export interface BotItemEvent {
@@ -184,6 +215,7 @@ export interface BotItemComment {
   requestId?: string;
   questionId?: string;
   plain?: boolean;
+  skipped?: number[];
 }
 
 export interface BotItemCommentReceipt {
@@ -219,7 +251,8 @@ export function groupBotItems(items: BotItem[]): BotItemGroups {
   for (const item of items) {
     if (item.status === 'done' || item.status === 'canceled') {
       closed.push(item);
-    } else if (item.status === 'needs_you' || !!item.question?.text?.trim()) {
+    } else if (item.status === 'needs_you' || !!item.waitingAsk || !!item.question?.text?.trim() ||
+      item.question?.partiallyAnswered === true) {
       needsYou.push(item);
     } else {
       active.push(item);
@@ -291,14 +324,59 @@ export function botFolderWorktreeTarget(folderWorkspaceId?: string | null): stri
   return 'id:folder:' + trimmed;
 }
 
-export function formatDecisionAnswer(decision: BotItemDecision, selectedLabels: string[]): string {
+export function decisionHeading(prompt: string): string {
+  for (const line of prompt.split('\n')) {
+    const code: string[] = [];
+    const heading = line.trim().replace(/^(#{1,6}|>|[-*+]|\d+[.)])(?:\s+|$)/, '')
+      .replace(/\x60([^\x60]*)\x60/g, (match: string, value: string) => {
+        code.push(value);
+        return '\u0000' + (code.length - 1).toString() + '\u0000';
+      })
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/(\*\*|__)(.+?)\1/g, '$2')
+      .replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, '$1$2')
+      .replace(/\u0000(\d+)\u0000/g, (match: string, index: string) => code[Number(index)] ?? '').trim();
+    if (heading) {
+      return heading;
+    }
+  }
+  return '';
+}
+
+export function formatDecisionAnswer(decision: BotItemDecision, selectedLabels: string[], multiple: boolean = false): string {
   const clean = selectedLabels.map(label => label.trim()).filter(label => label.length > 0);
   if (!clean.length) {
     return '';
   }
-  const joined = clean.join('、');
-  const title = decision.question.trim();
-  return title ? title + ' → ' + joined : joined;
+  const joined = clean.join(', ');
+  if (!multiple) {
+    return joined;
+  }
+  return decisionHeading(decision.question) + ' → ' + joined.replace(/\s+/g, ' ');
+}
+
+export function formatDecisionLines(decisions: BotItemDecision[], lines: string[]): string {
+  if (decisions.length === 1) {
+    return lines[0];
+  }
+  const heads = decisions.map(decision => decisionHeading(decision.question) + ' →');
+  const result: string[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const head = heads[index];
+    if (lines[index]) {
+      // Keep an answer containing an arrow from looking like a longer question.
+      const answer = lines[index].slice(head.length).trim();
+      let separator = ' ';
+      while (heads.some(other => other.length > head.length && (head + separator + answer).startsWith(other))) {
+        separator += ' ';
+      }
+      result.push(head + separator + answer);
+    } else if (heads.some((other, next) => next > index && other === head && !!lines[next])) {
+      // Distinct multiline questions can share their first line. Reserve the earlier slot.
+      result.push(head);
+    }
+  }
+  return result.join('\n');
 }
 
 export interface BotLiveSummary {
