@@ -10,7 +10,10 @@ import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { notificationManager, resetNotifications } from './platform/notification.mjs';
 import { resetPreferences } from './platform/storage.mjs';
 
-const context = {};
+const context = {
+  abilityInfo: { bundleName: 'com.leoneast.orcanext', name: 'EntryAbility' }
+};
+const statusTarget = { hostId: 'host', worktreeId: 'tree', paneKey: 'pane' };
 
 function freshNotifyState() {
   resetPreferences();
@@ -187,4 +190,193 @@ test('disabling notifications clears notifications and suppresses posting', asyn
 
   await notify.post(notice());
   assert.equal(notificationManager.published.length, 0);
+});
+
+test('status and background notifications use the silent content slot with alert-once', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+
+  await notify.syncStatus(1, 0, statusTarget);
+  await notify.post(notice());
+
+  assert.equal(notificationManager.published.length, 2);
+  const [summary, single] = notificationManager.published;
+  for (const request of [summary, single]) {
+    assert.equal(request.notificationSlotType, notificationManager.SlotType.CONTENT_INFORMATION);
+    assert.notEqual(request.notificationSlotType, notificationManager.SlotType.SERVICE_INFORMATION);
+    assert.equal(request.isAlertOnce, true);
+    assert.equal('sound' in request, false);
+    assert.ok(request.wantAgent);
+  }
+  assert.equal(summary.id, 7001);
+  assert.equal(summary.tapDismissed, false);
+  assert.equal(summary.isOngoing, true);
+  assert.equal(single.id, agentNotifyId(notice()));
+  assert.equal(single.tapDismissed, true);
+
+  const source = readFileSync(new URL('../entry/src/main/ets/app/AgentNotify.ets', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /SERVICE_INFORMATION/);
+  assert.equal(source.match(/SlotType\.CONTENT_INFORMATION/g).length, 2);
+});
+
+test('status notifications dedupe counts, target and display content until something changes', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+
+  await notify.syncStatus(1, 0, statusTarget);
+  await notify.syncStatus(1, 0, statusTarget);
+  await notify.syncStatus(1, 0, statusTarget);
+  assert.equal(notificationManager.published.length, 1);
+
+  await notify.syncStatus(2, 0, statusTarget);
+  assert.equal(notificationManager.published.length, 2);
+
+  await notify.syncStatus(2, 0, { ...statusTarget, paneKey: 'other' });
+  assert.equal(notificationManager.published.length, 3);
+
+  await notify.syncStatus(1, 1, statusTarget);
+  assert.equal(notificationManager.published.length, 4);
+
+  await notify.syncStatus(1, 1, statusTarget);
+  assert.equal(notificationManager.published.length, 4);
+});
+
+test('in-flight status publishes merge repeated calls and follow the newest state', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+  let release;
+  let started;
+  const began = new Promise(resolve => { started = resolve; });
+  notificationManager.publishHook = () => {
+    notificationManager.publishHook = undefined;
+    started();
+    return new Promise(resolve => { release = resolve; });
+  };
+
+  const first = notify.syncStatus(1, 0, statusTarget);
+  await began;
+  const second = notify.syncStatus(1, 0, statusTarget);
+  const third = notify.syncStatus(1, 0, statusTarget);
+  assert.equal(notificationManager.published.length, 0);
+  release();
+  await Promise.all([first, second, third]);
+  assert.equal(notificationManager.published.length, 1);
+
+  freshNotifyState();
+  const next = await AgentNotify.open(context);
+  let releaseLatest;
+  let startLatest;
+  const latestBegan = new Promise(resolve => { startLatest = resolve; });
+  notificationManager.publishHook = () => {
+    notificationManager.publishHook = undefined;
+    startLatest();
+    return new Promise(resolve => { releaseLatest = resolve; });
+  };
+  const running = next.syncStatus(1, 0, statusTarget);
+  await latestBegan;
+  const waiting = next.syncStatus(3, 2, statusTarget);
+  releaseLatest();
+  await Promise.all([running, waiting]);
+  assert.equal(notificationManager.published.length, 2);
+  assert.equal(notificationManager.published[1].id, 7001);
+  assert.match(notificationManager.published[1].content.normal.text, /2/);
+});
+
+test('a failed status publish is not remembered and retries on the next sync', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+  let failures = 1;
+  notificationManager.publishHook = async () => {
+    if (failures > 0) {
+      failures--;
+      throw new Error('publish failed');
+    }
+  };
+
+  await notify.syncStatus(1, 0, statusTarget);
+  assert.equal(notificationManager.published.length, 0);
+  await notify.syncStatus(1, 0, statusTarget);
+  assert.equal(notificationManager.published.length, 1);
+  await notify.syncStatus(1, 0, statusTarget);
+  assert.equal(notificationManager.published.length, 1);
+});
+
+test('zero counts clear the status signature and cancel a stale in-flight publish', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+  let release;
+  let started;
+  const began = new Promise(resolve => { started = resolve; });
+  notificationManager.publishHook = () => {
+    notificationManager.publishHook = undefined;
+    started();
+    return new Promise(resolve => { release = resolve; });
+  };
+
+  const active = notify.syncStatus(1, 0, statusTarget);
+  await began;
+  const cleared = notify.syncStatus(0, 0);
+  release();
+  await Promise.all([active, cleared]);
+
+  assert.equal(notificationManager.published.length, 1);
+  const sequence = notificationManager.events.map(event =>
+    event.type === 'publish' ? `publish:${event.id}` : event.type === 'cancel' ? `cancel:${event.id}` : event.type);
+  assert.deepEqual(sequence, ['cancel:7001', 'publish:7001', 'cancel:7001']);
+
+  await notify.syncStatus(1, 0, statusTarget);
+  assert.equal(notificationManager.published.length, 2);
+});
+
+test('the first sync cancels legacy 7001 once, then publishes silently without clearing all', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+
+  await notify.syncStatus(1, 0, statusTarget);
+  const first = notificationManager.events.map(event =>
+    event.type === 'publish' ? `publish:${event.id}` : event.type === 'cancel' ? `cancel:${event.id}` : event.type);
+  assert.deepEqual(first, ['cancel:7001', 'publish:7001']);
+  assert.equal(notificationManager.cancelAllCalls, 0);
+
+  notificationManager.events.length = 0;
+  await notify.syncStatus(2, 0, statusTarget);
+  const updated = notificationManager.events.map(event =>
+    event.type === 'publish' ? `publish:${event.id}` : event.type === 'cancel' ? `cancel:${event.id}` : event.type);
+  assert.deepEqual(updated, ['publish:7001']);
+
+  resetNotifications();
+  const reopened = await AgentNotify.open(context);
+  await reopened.syncStatus(1, 0, statusTarget);
+  const afterRestart = notificationManager.events.map(event =>
+    event.type === 'publish' ? `publish:${event.id}` : event.type === 'cancel' ? `cancel:${event.id}` : event.type);
+  assert.deepEqual(afterRestart, ['publish:7001']);
+  assert.equal(notificationManager.cancelAllCalls, 0);
+});
+
+test('disabling during an in-flight publish cancels the late status notification', async () => {
+  freshNotifyState();
+  const notify = await AgentNotify.open(context);
+  let release;
+  let started;
+  const began = new Promise(resolve => { started = resolve; });
+  notificationManager.publishHook = () => {
+    notificationManager.publishHook = undefined;
+    started();
+    return new Promise(resolve => { release = resolve; });
+  };
+
+  const active = notify.syncStatus(1, 0, statusTarget);
+  await began;
+  assert.equal(await notify.setEnabled(false), true);
+  release();
+  await active;
+
+  const publishIndex = notificationManager.events.findIndex(event => event.type === 'publish');
+  assert.ok(publishIndex >= 0);
+  assert.ok(notificationManager.events.slice(publishIndex + 1)
+    .some(event => event.type === 'cancel' && event.id === 7001));
+  assert.equal(notificationManager.cancelAllCalls, 1);
+
+  await notify.syncStatus(1, 0, statusTarget);
+  assert.equal(notificationManager.published.length, 1);
 });

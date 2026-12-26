@@ -161,13 +161,20 @@ test('ChatMarkdown removes blue inline code, gray blockquote cards, blue bullets
 
 test('ChatMessage and ChatPane fix user bubble symmetry, inline turn status, and subtask HarnessIcon pill', () => {
   const msg = read('entry/src/main/ets/ui/ChatMessage.ets');
-  assert.match(msg, /maxWidth: this\.row\.value\.role === 'user' \? '85%' : '100%'/);
+  assert.match(msg, /\.width\('85%'\)\.alignItems\(HorizontalAlign\.End\)/);
+  assert.equal(msg.match(/85%/g).length, 1);
+  assert.match(msg, /\.constraintSize\(\{ maxWidth: '100%' \}\)\s*\.padding\(\{ left: 14, right: 14, top: 10, bottom: 10 \}\)/);
   assert.match(msg, /\{ left: 14, right: 14, top: 10, bottom: 10 \}/);
   assert.doesNotMatch(msg, /top: 10, bottom: 2/);
   assert.match(msg, /RADIUS\.bubble/);
   assert.match(msg, /orca_chat_user_surface/);
   assert.match(msg, /orca_chat_user_border/);
   assert.doesNotMatch(msg, /backgroundColor\(\$r\('app\.color\.orca_chat_composer'\)\)/);
+  const actions = msg.slice(msg.indexOf('userActionsBar() {'), msg.indexOf('message() {'));
+  assert.match(actions, /CopyTextButton\(\{ text: this\.row\.value\.copyText \?\? ''/);
+  assert.match(actions, /agent22_rewind_action/);
+  const markdown = read('entry/src/main/ets/ui/ChatMarkdown.ets');
+  assert.match(markdown, /if \(!this\.compactWidth && index === this\.firstContent && this\.messageCopy\.trim\(\)\)/);
 
   const pane = read('entry/src/main/ets/ui/ChatPane.ets');
   // turnElapsedBar moved inside transcript tail ListItem (not pinned at top above Stack)

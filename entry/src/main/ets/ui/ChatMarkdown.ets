@@ -457,7 +457,7 @@ export struct MarkdownText {
   build() {
     Column({ space: 12 }) {
       ForEach(this.blocks, (block: MarkdownBlock, index: number) => {
-        if (index === this.firstContent && this.messageCopy.trim()) {
+        if (!this.compactWidth && index === this.firstContent && this.messageCopy.trim()) {
           Row({ space: 4 }) {
             Column() { this.content(block, index) }.layoutWeight(1)
             CopyTextButton({ text: this.messageCopy, label: localized($r('app.string.md_copy_body')) })

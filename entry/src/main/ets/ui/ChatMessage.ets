@@ -1,6 +1,6 @@
 import { image } from '@kit.ImageKit';
 import type { OrcaClientService } from '../app/OrcaClientService';
-import { DiffText, MarkdownText, copyChatText } from './ChatMarkdown';
+import { CopyTextButton, DiffText, MarkdownText, copyChatText } from './ChatMarkdown';
 import { ChatImageReads } from './models/ChatImageReads';
 import { ChatImageThumbnail } from './ChatMediaSheet';
 import { UiIcon } from './IconControls';
@@ -384,6 +384,10 @@ export struct ChatMessage {
       this.row.value.copyText ?? '' : '';
   }
 
+  private showUserActions(): boolean {
+    return !!this.row.value.copyText?.trim() || (this.canRewind && !!this.row.value.itemId);
+  }
+
   private assistantMoreMenu(): MenuElement[] {
     const text = this.row.value.copyText ?? '';
     const items: MenuElement[] = [
@@ -429,63 +433,90 @@ export struct ChatMessage {
   }
 
   @Builder
+  userActionsBar() {
+    Row({ space: 2 }) {
+      if (this.row.value.copyText?.trim()) {
+        CopyTextButton({ text: this.row.value.copyText ?? '', label: localized($r('app.string.chat_copy_message')) })
+      }
+      if (this.canRewind && this.row.value.itemId) {
+        Button(localized($r('app.string.agent22_rewind_action')), { type: ButtonType.Normal }).height(32)
+          .fontSize(META.fontSize).padding({ left: 0, right: 4 }).borderRadius(RADIUS.tile)
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+          .onClick(() => this.onRewind(this.row.value.itemId!))
+      }
+    }.alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
   message() {
     Row() {
-      Column({ space: DISCLOSURE_GAP }) {
-        ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
-          if (this.row.value.sections[index].kind === 'markdown') {
-            MarkdownText({
-              source: this.row.value.sections[index].detail,
-              messageCopy: this.copyAt(index),
-              compactWidth: this.row.value.role === 'user',
-              imageReads: this.imageReads,
-              hostId: this.hostId,
-              sessionId: this.sessionId,
-              worktreeId: this.worktreeId,
-              connectionEpoch: this.connectionEpoch,
-              online: this.online,
-              canOpenMedia: this.canOpenMedia,
-              onMedia: this.onMedia
-            })
-          } else if (this.row.value.role === 'user' && this.row.value.sections[index].media?.kind === 'image') {
-            ChatImageThumbnail({ media: this.imageMedia(index), imageReads: this.imageReads,
-              hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
-              connectionEpoch: this.connectionEpoch, online: this.online,
-              canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
-          } else if (this.row.value.sections[index].media && this.canOpenMedia) {
-            Button(this.row.value.sections[index].title + ' · ' + this.row.value.sections[index].media!.title,
-              { type: ButtonType.Normal }).height(42).constraintSize({ maxWidth: '100%' })
-              .borderRadius(RADIUS.control)
-              .onClick(() => this.onMedia(this.row.value.sections[index].media!))
-          } else {
-            ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
-              canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
-              canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
-              disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
+      if (this.row.value.role === 'user') {
+        Column() {
+          Column({ space: DISCLOSURE_GAP }) {
+            this.messageSections()
+            if (this.showUserActions()) {
+              this.userActionsBar()
+            }
           }
-        }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind,
-          this.row.value.sections[index].media?.kind ?? '', this.row.value.sections[index].media?.source ?? '',
-          this.row.value.sections[index].media?.title ?? '']))
-        if (this.showAssistantActions()) {
-          this.assistantActionsBar()
+          .alignItems(HorizontalAlign.Start)
+          .constraintSize({ maxWidth: '100%' })
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(RADIUS.bubble)
+          .backgroundColor($r('app.color.orca_chat_user_surface'))
+          .border({ width: 0.5, color: $r('app.color.orca_chat_user_border') })
+        }.width('85%').alignItems(HorizontalAlign.End)
+      } else {
+        Column({ space: DISCLOSURE_GAP }) {
+          this.messageSections()
+          if (this.showAssistantActions()) {
+            this.assistantActionsBar()
+          }
         }
-        if (this.canRewind && this.row.value.role === 'user' && this.row.value.itemId) {
-          Button(localized($r('app.string.agent22_rewind_action')), { type: ButtonType.Normal }).height(32)
-            .fontSize(META.fontSize).padding({ left: 0, right: 4 }).borderRadius(RADIUS.tile)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
-            .onClick(() => this.onRewind(this.row.value.itemId!))
-        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+        .constraintSize({ maxWidth: '100%' })
       }
-      .alignItems(HorizontalAlign.Start)
-      .width(this.row.value.role === 'user' ? undefined : '100%')
-      .constraintSize({ maxWidth: this.row.value.role === 'user' ? '85%' : '100%' })
-      .padding(this.row.value.role === 'user' ? { left: 14, right: 14, top: 10, bottom: 10 } : 0)
-      .borderRadius(this.row.value.role === 'user' ? RADIUS.bubble : 0)
-      .backgroundColor(this.row.value.role === 'user' ? $r('app.color.orca_chat_user_surface') : Color.Transparent)
-      .border(this.row.value.role === 'user' ? { width: 0.5, color: $r('app.color.orca_chat_user_border') } : { width: 0 })
     }.width('100%').constraintSize({ maxWidth: 780 })
       .margin({ top: this.row.value.gap })
       .justifyContent(this.row.value.role === 'user' ? FlexAlign.End : FlexAlign.Start)
+  }
+
+  @Builder
+  messageSections() {
+    ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
+      if (this.row.value.sections[index].kind === 'markdown') {
+        MarkdownText({
+          source: this.row.value.sections[index].detail,
+          messageCopy: this.copyAt(index),
+          compactWidth: this.row.value.role === 'user',
+          imageReads: this.imageReads,
+          hostId: this.hostId,
+          sessionId: this.sessionId,
+          worktreeId: this.worktreeId,
+          connectionEpoch: this.connectionEpoch,
+          online: this.online,
+          canOpenMedia: this.canOpenMedia,
+          onMedia: this.onMedia
+        })
+      } else if (this.row.value.role === 'user' && this.row.value.sections[index].media?.kind === 'image') {
+        ChatImageThumbnail({ media: this.imageMedia(index), imageReads: this.imageReads,
+          hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
+          connectionEpoch: this.connectionEpoch, online: this.online,
+          canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
+      } else if (this.row.value.sections[index].media && this.canOpenMedia) {
+        Button(this.row.value.sections[index].title + ' · ' + this.row.value.sections[index].media!.title,
+          { type: ButtonType.Normal }).height(42).constraintSize({ maxWidth: '100%' })
+          .borderRadius(RADIUS.control)
+          .onClick(() => this.onMedia(this.row.value.sections[index].media!))
+      } else {
+        ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
+          canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+          canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
+          disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
+      }
+    }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind,
+      this.row.value.sections[index].media?.kind ?? '', this.row.value.sections[index].media?.source ?? '',
+      this.row.value.sections[index].media?.title ?? '']))
   }
 
   build() {
