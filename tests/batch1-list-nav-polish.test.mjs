@@ -137,8 +137,16 @@ test('Index.ets removes native Select from agentsSection, migrates segments to S
   const rowEnd = index.indexOf('sessionFilterOptionRow(');
   const rowCode = index.slice(rowStart, rowEnd);
   assert.match(rowCode, /WorkingSpinnerRing\(/);
-  assert.match(rowCode, /HarnessIcon\(/);
-  assert.match(rowCode, /formatRelativeTime\(/);
+  assert.match(rowCode, /SemanticStatusDot\(/);
+  assert.equal(rowCode.match(/HarnessIcon\(/g)?.length, 1);
+  const rows = rowCode.split(/Row\(\{ space: \d+ \}\) \{/);
+  const title = rows.find(r => r.includes('Text(row.title)'));
+  const footer = rows.find(r => r.includes('worktreeTitle(row.tree)'));
+  assert.match(title, /Text\(row\.title\)[^]*?HarnessIcon\(\{[^}]*iconSize: 1[456] \}\)[^]*?sessionPreviewText\(row\)/);
+  assert.doesNotMatch(title, /formatRelativeTime/);
+  assert.match(footer, /worktreeTitle\(row\.tree\)[^]*?Text\(formatRelativeTime\(row\.time\)\)/);
+  assert.match(rowCode, /this\.openAgent\(row, row\.tree, row\.time \|\| undefined\)/);
+  assert.equal(index.match(/JSON\.stringify\(\[row\.key, row\.status, row\.time, row\.agentType, row\.model\]\)/g)?.length, 2);
   assert.match(rowCode, /TABULAR_NUMS_FEATURE/);
 
   const drawerStart = index.indexOf('chatSwitcherDrawer()');

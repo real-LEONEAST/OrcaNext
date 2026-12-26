@@ -10,6 +10,7 @@ import { ThemeStore } from './theme/ThemeStore';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { AccountUsageSheet } from './AccountUsageSheet';
+import { ConnectionDiagnosticsSheet } from './ConnectionDiagnosticsSheet';
 import { ConnectionState } from '../session/HostSession';
 import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
 import { AppLock } from '../security/AppLock';
@@ -28,12 +29,17 @@ import { SettingsPrefsSheet, settingsPrefsTitle } from './SettingsPrefsSheet';
 export { MoreTabReorderView } from './MoreTabReorderView';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
-type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'privacy' | SettingsPrefsGroup;
+type SettingsDetail = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'privacy' |
+  'connection' | 'effects' | 'notifications' | 'appLock' | 'diagnosticsLog' | SettingsPrefsGroup;
 
 @Component
 export struct SettingsPage {
   @Require service?: OrcaClientService = undefined;
-  @Prop wide: boolean = false;
+  @Prop @Watch('resetDetail') wide: boolean = false;
+  @Prop @Watch('resetDetail') active: boolean = true;
+  @Prop listWidth: number = 280;
+  @BuilderParam listDivider: () => void;
+  @BuilderParam mediumNavigation: () => void;
   @Prop showBack: boolean = true;
   onBack: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
@@ -42,9 +48,9 @@ export struct SettingsPage {
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @State private hosts: HostSnapshot[] = [];
   @State private version: string = '';
-  @State private usageHost: string = '';
+  @State private detailHostId: string = '';
   @State private sheetOpen: boolean = false;
-  @State private sheetKind: SettingsSheet = 'appearance';
+  @State private detailKind: SettingsDetail = 'appearance';
   @State private notifyEnabled: boolean = true;
   @State private notifyPermission: boolean = false;
   @State private languageMode: AppLanguage = 'system';
@@ -56,7 +62,7 @@ export struct SettingsPage {
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
-    this.stopObserving = this.service!.observeHosts(() => this.hosts = this.service!.listHostSnapshots());
+    this.stopObserving = this.service!.observeHosts(() => this.refreshHosts());
     this.notifyEnabled = this.notifier()?.enabled() ?? true;
     this.notifier()?.permissionGranted().then(granted => this.notifyPermission = granted).catch(() => {});
     this.languageMode = this.languageStore()?.mode() ?? 'system';
@@ -70,6 +76,21 @@ export struct SettingsPage {
 
   aboutToDisappear(): void {
     this.stopObserving?.();
+    this.openDiagnosticAfterClose = '';
+  }
+
+  private resetDetail(): void {
+    this.openDiagnosticAfterClose = '';
+    this.sheetOpen = false;
+    this.detailHostId = '';
+    this.detailKind = 'appearance';
+  }
+
+  private refreshHosts(): void {
+    this.hosts = this.service!.listHostSnapshots();
+    if (this.detailHostId && !this.hosts.some(host => host.profile.hostId === this.detailHostId)) {
+      this.resetDetail();
+    }
   }
 
   private agentViewPreferences(): preferences.Preferences | undefined {
@@ -272,6 +293,28 @@ export struct SettingsPage {
   }
 
   @Builder
+  effectsCard() {
+    GroupedCard({ onSheet: true }) {
+      Row({ space: 10 }) {
+        UiIcon({ glyph: $r('app.media.ui_sparkles'), iconSize: 19, tint: $r('app.color.orca_secondary') })
+        Column({ space: 2 }) {
+          Text(this.surfaceEffectsTitle())
+            .fontSize(ROW_TITLE.fontSize)
+            .lineHeight(lineHeightFp(ROW_TITLE))
+            .fontColor($r('app.color.orca_ink'))
+          Text(this.surfaceEffectsValue())
+            .fontSize(ROW_SUBTITLE.fontSize)
+            .lineHeight(lineHeightFp(ROW_SUBTITLE))
+            .fontColor($r('app.color.orca_secondary'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Toggle({ type: ToggleType.Switch, isOn: !this.reducedEffects })
+          .accessibilityText(this.surfaceEffectsTitle())
+          .onChange(immersive => this.setReducedEffects(!immersive))
+      }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 14, right: 14, top: 8, bottom: 8 })
+    }
+  }
+
+  @Builder
   appearance() {
     Column({ space: 12 }) {
       GroupedCard({ onSheet: true }) {
@@ -283,24 +326,7 @@ export struct SettingsPage {
             arrow: false, action: () => this.setTheme(mode) })
         }, (mode: ThemeMode) => mode)
       }
-      GroupedCard({ onSheet: true }) {
-        Row({ space: 10 }) {
-          UiIcon({ glyph: $r('app.media.ui_sparkles'), iconSize: 19, tint: $r('app.color.orca_secondary') })
-          Column({ space: 2 }) {
-            Text(this.surfaceEffectsTitle())
-              .fontSize(ROW_TITLE.fontSize)
-              .lineHeight(lineHeightFp(ROW_TITLE))
-              .fontColor($r('app.color.orca_ink'))
-            Text(this.surfaceEffectsValue())
-              .fontSize(ROW_SUBTITLE.fontSize)
-              .lineHeight(lineHeightFp(ROW_SUBTITLE))
-              .fontColor($r('app.color.orca_secondary'))
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Toggle({ type: ToggleType.Switch, isOn: !this.reducedEffects })
-            .accessibilityText(this.surfaceEffectsTitle())
-            .onChange(immersive => this.setReducedEffects(!immersive))
-        }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 14, right: 14, top: 8, bottom: 8 })
-      }
+      this.effectsCard()
     }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 16 })
   }
 
@@ -315,10 +341,8 @@ export struct SettingsPage {
                 GroupedDivider({ insetStart: 16 })
               }
               HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!,
-                service: this.service, settings: true, onDiagnostics: (hostId: string) => {
-                  this.openDiagnosticAfterClose = hostId;
-                  this.sheetOpen = false;
-                } })
+                service: this.service, settings: true,
+                onDiagnostics: (hostId: string) => this.showConnection(hostId) })
             }, (id: string) => id)
           }
         } else {
@@ -338,13 +362,52 @@ export struct SettingsPage {
     }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
   }
 
-  private openSheet(kind: SettingsSheet): void {
-    this.sheetKind = kind;
-    this.sheetOpen = true;
+  private selected(kind: SettingsDetail, hostId: string = ''): boolean {
+    return this.wide && this.detailKind === kind && this.detailHostId === hostId;
   }
 
-  private sheetTitle(): string {
-    switch (this.sheetKind) {
+  private openSetting(kind: SettingsDetail, hostId: string = ''): void {
+    this.detailHostId = hostId;
+    this.detailKind = kind;
+    this.sheetOpen = !this.wide;
+  }
+
+  private showConnection(hostId: string): void {
+    if (this.wide) {
+      this.openSetting('connection', hostId);
+    } else if (this.sheetOpen) {
+      this.openDiagnosticAfterClose = hostId;
+      this.sheetOpen = false;
+    } else {
+      this.onDiagnostics(hostId);
+    }
+  }
+
+  private sheetClosed(): void {
+    const hostId = this.openDiagnosticAfterClose;
+    this.openDiagnosticAfterClose = '';
+    if (!this.wide && this.active && !this.sheetOpen) {
+      this.detailHostId = '';
+      if (hostId && this.hosts.some(host => host.profile.hostId === hostId)) {
+        this.onDiagnostics(hostId);
+      }
+    }
+  }
+
+  private detailTitle(): string {
+    // Usage and connection diagnostics already render their own heading.
+    if (this.wide && this.detailHostId) {
+      const name = this.hosts.find(host => host.profile.hostId === this.detailHostId)?.profile.name;
+      if (name) {
+        return name;
+      }
+    }
+    switch (this.detailKind) {
+      case 'effects': return this.surfaceEffectsTitle();
+      case 'notifications': return localized($r('app.string.settings_system_notifications'));
+      case 'appLock': return localized($r('app.string.settings_app_lock'));
+      case 'diagnosticsLog': return localized($r('app.string.settings_diagnostics'));
+      case 'connection': return localized($r('app.string.settings_connection_diagnostics'));
       case 'usage': return localized($r('app.string.settings_usage'));
       case 'computers': return localized($r('app.string.settings_host_preferences'));
       case 'about': return localized($r('app.string.settings_about'));
@@ -352,13 +415,13 @@ export struct SettingsPage {
       case 'language': return localized($r('app.string.settings_language'));
       case 'terminal':
       case 'chat':
-      case 'browser': return settingsPrefsTitle(this.sheetKind);
+      case 'browser': return settingsPrefsTitle(this.detailKind);
       default: return localized($r('app.string.settings_appearance'));
     }
   }
 
   private sheetHeight(): SheetSize | Length {
-    switch (this.sheetKind) {
+    switch (this.detailKind) {
       case 'usage':
       case 'privacy': return SheetSize.LARGE;
       case 'computers': return '55%';
@@ -394,27 +457,85 @@ export struct SettingsPage {
     }.width('100%').align(Alignment.Top)
   }
 
-  @Builder
-  settingsSheet() {
-    if (this.sheetKind === 'usage') {
-      AccountUsageSheet({ service: this.service, hostId: this.usageHost })
-    } else if (this.sheetKind === 'computers') {
-      this.computers()
-    } else if (this.sheetKind === 'about') {
-      this.about()
-    } else if (this.sheetKind === 'privacy') {
-      this.privacy()
-    } else if (this.sheetKind === 'language') {
-      this.languageOptions()
-    } else if (this.sheetKind === 'terminal' || this.sheetKind === 'chat' || this.sheetKind === 'browser') {
-      SettingsPrefsSheet({ group: this.sheetKind, store: this.themeStore() })
+  private chooseSwitch(kind: SettingsDetail, action: () => void): void {
+    if (this.wide) {
+      this.openSetting(kind);
     } else {
-      this.appearance()
+      action();
     }
   }
 
-  build() {
+  private switchOptions(): SegmentOption[] {
+    return [
+      { value: 'on', label: localized($r('app.string.state_on')) },
+      { value: 'off', label: localized($r('app.string.state_off')) }
+    ];
+  }
+
+  // Keep the selection tied to the saved state if authorization or a write fails.
+  @Builder
+  switchControl(enabled: () => boolean, toggle: () => void) {
+    GroupedCard({ contentPadding: 14 }) {
+      SegmentedControl({ options: this.switchOptions(), selected: enabled() ? 'on' : 'off',
+        onChange: () => toggle() })
+    }
+  }
+
+  @Builder
+  simpleContent() {
+    if (this.detailKind === 'about') {
+      this.about()
+    } else if (this.detailKind === 'language') {
+      this.languageOptions()
+    } else if (this.detailKind === 'appearance') {
+      this.appearance()
+    } else {
+      Column() {
+        if (this.detailKind === 'effects') {
+          this.effectsCard()
+        } else if (this.detailKind === 'notifications') {
+          this.switchControl(() => this.notifyEnabled, () => this.toggleNotify())
+        } else if (this.detailKind === 'appLock') {
+          this.switchControl(() => this.appLockEnabled, () => this.toggleAppLock())
+        } else if (this.detailKind === 'diagnosticsLog') {
+          this.switchControl(() => this.diagnosticsEnabled, () => this.toggleDiagnostics())
+        }
+      }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET })
+    }
+  }
+
+  @Builder
+  settingsContent() {
+    if (this.detailKind === 'usage') {
+      AccountUsageSheet({ service: this.service, hostId: this.detailHostId })
+    } else if (this.detailKind === 'connection') {
+      // Each diagnostics subscription is bound to the host that was current at mount.
+      ForEach([this.detailHostId], (hostId: string) => {
+        ConnectionDiagnosticsSheet({ service: this.service, hostId })
+      }, (hostId: string) => hostId)
+    } else if (this.detailKind === 'computers') {
+      this.computers()
+    } else if (this.detailKind === 'privacy') {
+      this.privacy()
+    } else if (this.detailKind === 'terminal' || this.detailKind === 'chat' || this.detailKind === 'browser') {
+      SettingsPrefsSheet({ group: this.detailKind, store: this.themeStore() })
+    } else if (this.wide) {
+      Scroll() {
+        Column() {
+          this.simpleContent()
+        }.width('100%').constraintSize({ maxWidth: 640 })
+      }.width('100%').align(Alignment.Top)
+    } else {
+      this.simpleContent()
+    }
+  }
+
+  @Builder
+  categories() {
     Column() {
+      if (this.wide) {
+        this.mediumNavigation()
+      }
       PageTitle({ title: localized($r('app.string.settings_title')), showBack: !this.wide && this.showBack, onBack: this.onBack })
       Text(this.languageEpoch.toString()).visibility(Visibility.None).height(0)
       Scroll() {
@@ -426,53 +547,62 @@ export struct SettingsPage {
             .fontColor($r('app.color.orca_secondary'))
             .padding({ left: 6, top: 14, bottom: 6 })
           GroupedCard() {
-            IconListRow({ glyph: $r('app.media.ui_sun_moon'), label: localized($r('app.string.settings_appearance')), detail: this.themeText(this.themeMode),
-              action: () => this.openSheet('appearance') })
+            IconListRow({ glyph: $r('app.media.ui_sun_moon'), label: localized($r('app.string.settings_appearance')),
+              detail: this.themeText(this.themeMode), selected: this.selected('appearance'),
+              action: () => this.openSetting('appearance') })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_sparkles'), label: this.surfaceEffectsTitle(),
-              detail: this.surfaceEffectsValue(), arrow: false,
-              action: () => this.setReducedEffects(!this.reducedEffects) })
+              detail: this.surfaceEffectsValue(), arrow: this.wide, selected: this.selected('effects'),
+              action: () => this.chooseSwitch('effects', () => this.setReducedEffects(!this.reducedEffects)) })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_globe'), label: localized($r('app.string.settings_language')),
-              detail: this.languageText(this.languageMode), action: () => this.openSheet('language') })
+              detail: this.languageText(this.languageMode), selected: this.selected('language'),
+              action: () => this.openSetting('language') })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_bell'), label: localized($r('app.string.settings_system_notifications')),
-              detail: this.notifyEnabled ? (this.notifyPermission ? localized($r('app.string.state_on')) : localized($r('app.string.state_pending_auth'))) : localized($r('app.string.state_off')), arrow: false,
-              action: () => this.toggleNotify() })
+              detail: this.notifyEnabled ? (this.notifyPermission ? localized($r('app.string.state_on')) :
+                localized($r('app.string.state_pending_auth'))) : localized($r('app.string.state_off')),
+              arrow: this.wide, selected: this.selected('notifications'),
+              action: () => this.chooseSwitch('notifications', () => this.toggleNotify()) })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_shield'), label: localized($r('app.string.settings_app_lock')),
-              detail: this.appLockEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false, action: () => this.toggleAppLock() })
+              detail: this.appLockEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')),
+              arrow: this.wide, selected: this.selected('appLock'),
+              action: () => this.chooseSwitch('appLock', () => this.toggleAppLock()) })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_wrench'), label: localized($r('app.string.settings_diagnostics')),
-              detail: this.diagnosticsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')), arrow: false,
-              action: () => this.toggleDiagnostics() })
+              detail: this.diagnosticsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')),
+              arrow: this.wide, selected: this.selected('diagnosticsLog'),
+              action: () => this.chooseSwitch('diagnosticsLog', () => this.toggleDiagnostics()) })
           }
-          GroupedCard() {
-            Column({ space: 10 }) {
-              Row({ space: 10 }) {
-                UiIcon({ glyph: $r('app.media.ui_terminal'), iconSize: 19, tint: $r('app.color.orca_secondary') })
-                Column({ space: 2 }) {
-                  Text('智能体默认视图').fontSize(15).fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.orca_ink'))
-                  Text('新打开的智能体会话默认使用此视图，可在会话内单次切换。')
-                    .fontSize(12).lineHeight(18).fontColor($r('app.color.orca_secondary'))
-                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-              }.width('100%')
-              SegmentedControl({ options: this.agentViewOptions(), selected: this.agentDefaultView,
-                onChange: (value: string) => this.setAgentDefaultView(value) })
-            }.width('100%').padding(14)
-          }
+          Column() {
+            GroupedCard() {
+              Column({ space: 10 }) {
+                Row({ space: 10 }) {
+                  UiIcon({ glyph: $r('app.media.ui_terminal'), iconSize: 19, tint: $r('app.color.orca_secondary') })
+                  Column({ space: 2 }) {
+                    Text('智能体默认视图').fontSize(15).fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.orca_ink'))
+                    Text('新打开的智能体会话默认使用此视图，可在会话内单次切换。')
+                      .fontSize(12).lineHeight(18).fontColor($r('app.color.orca_secondary'))
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                }.width('100%')
+                SegmentedControl({ options: this.agentViewOptions(), selected: this.agentDefaultView,
+                  onChange: (value: string) => this.setAgentDefaultView(value) })
+              }.width('100%').padding(14)
+            }
+          }.width('100%').margin({ top: 16 })
 
           Column() {
             GroupedCard() {
               IconListRow({ glyph: $r('app.media.ui_terminal'), label: settingsPrefsTitle('terminal'),
-                action: () => this.openSheet('terminal') })
+                selected: this.selected('terminal'), action: () => this.openSetting('terminal') })
               this.line()
               IconListRow({ glyph: $r('app.media.ui_message_square'), label: settingsPrefsTitle('chat'),
-                action: () => this.openSheet('chat') })
+                selected: this.selected('chat'), action: () => this.openSetting('chat') })
               this.line()
               IconListRow({ glyph: $r('app.media.ui_globe'), label: settingsPrefsTitle('browser'),
-                action: () => this.openSheet('browser') })
+                selected: this.selected('browser'), action: () => this.openSetting('browser') })
             }
           }.width('100%').margin({ top: 16 })
 
@@ -483,17 +613,18 @@ export struct SettingsPage {
             .fontColor($r('app.color.orca_secondary'))
             .padding({ left: 6, top: 18, bottom: 6 })
           GroupedCard() {
-            IconListRow({ glyph: $r('app.media.ui_monitor'), label: localized($r('app.string.settings_host_preferences')), action: () => this.openSheet('computers') })
+            IconListRow({ glyph: $r('app.media.ui_monitor'), label: localized($r('app.string.settings_host_preferences')),
+              selected: this.selected('computers'), action: () => this.openSetting('computers') })
             ForEach(this.hosts, (host: HostSnapshot) => {
               this.line()
-              IconListRow({ glyph: $r('app.media.nav_usage'), label: localized($r('app.string.settings_usage')), detail: host.profile.name,
-                available: host.state === ConnectionState.Connected, action: () => {
-                  this.usageHost = host.profile.hostId;
-                  this.openSheet('usage');
-                } })
+              IconListRow({ glyph: $r('app.media.nav_usage'), label: localized($r('app.string.settings_usage')),
+                detail: host.profile.name, available: host.state === ConnectionState.Connected,
+                selected: this.selected('usage', host.profile.hostId),
+                action: () => this.openSetting('usage', host.profile.hostId) })
               this.line()
-              IconListRow({ glyph: $r('app.media.ui_terminal'), label: localized($r('app.string.settings_connection_diagnostics')), detail: host.profile.name,
-                action: () => this.onDiagnostics(host.profile.hostId) })
+              IconListRow({ glyph: $r('app.media.ui_terminal'), label: localized($r('app.string.settings_connection_diagnostics')),
+                detail: host.profile.name, selected: this.selected('connection', host.profile.hostId),
+                action: () => this.showConnection(host.profile.hostId) })
             }, (host: HostSnapshot) => host.profile.hostId + '/' + host.state + '/' + host.profile.name)
           }
 
@@ -505,24 +636,44 @@ export struct SettingsPage {
             .padding({ left: 6, top: 18, bottom: 6 })
           GroupedCard() {
             IconListRow({ glyph: $r('app.media.ui_info'), label: localized($r('app.string.settings_about')), detail: this.version,
-              action: () => this.openSheet('about') })
+              selected: this.selected('about'), action: () => this.openSetting('about') })
             this.line()
-            this.externalLinkRow($r('app.media.ui_shield_alert'), localized($r('app.string.settings_privacy')), () => this.openSheet('privacy'))
+            if (this.wide) {
+              IconListRow({ glyph: $r('app.media.ui_shield_alert'), label: localized($r('app.string.settings_privacy')),
+                selected: this.selected('privacy'), action: () => this.openSetting('privacy') })
+            } else {
+              this.externalLinkRow($r('app.media.ui_shield_alert'), localized($r('app.string.settings_privacy')),
+                () => this.openSetting('privacy'))
+            }
           }
         }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 20 })
           .alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.width('100%').height('100%').backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
-    .bindSheet($$this.sheetOpen, this.settingsSheet(), { title: { title: this.sheetTitle() },
-      height: this.sheetHeight(),
-      showClose: true, preferType: SheetType.BOTTOM,
-      blurStyle: surfaceSheetBlurStyle(),
-      backgroundColor: surfaceSheetBackground(this.theme === 'dark'), onDisappear: () => {
-        if (this.openDiagnosticAfterClose) {
-          const id = this.openDiagnosticAfterClose;
-          this.openDiagnosticAfterClose = '';
-          this.onDiagnostics(id);
-        }
-      } })
+    }.width(this.wide ? this.listWidth : '100%').height('100%')
+      .backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
+  }
+
+  build() {
+    Row() {
+      if (this.wide) {
+        this.categories()
+        this.listDivider()
+        Column() {
+          PageTitle({ title: this.detailTitle(), showBack: false })
+          Column() {
+            this.settingsContent()
+          }.width('100%').layoutWeight(1)
+        }.layoutWeight(1).height('100%').backgroundColor($r('app.color.orca_grouped'))
+      } else {
+        Column() {
+          this.categories()
+        }.width('100%').height('100%')
+        .bindSheet($$this.sheetOpen, this.settingsContent(), { title: { title: this.detailTitle() },
+          height: this.sheetHeight(), showClose: true, preferType: SheetType.BOTTOM,
+          blurStyle: surfaceSheetBlurStyle(),
+          backgroundColor: surfaceSheetBackground(this.theme === 'dark'), onDisappear: () => this.sheetClosed()
+        })
+      }
+    }.width('100%').height('100%')
   }
 }

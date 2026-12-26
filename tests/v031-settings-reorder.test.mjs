@@ -257,7 +257,8 @@ test('three preference sheets bind all keys and use the shared visual primitives
   const page = readUi('SettingsPage');
   const sheet = readUi('SettingsPrefsSheet');
   for (const group of ['terminal', 'chat', 'browser']) {
-    assert.ok(page.includes("this.openSheet('" + group + "')"));
+    assert.ok(page.includes("this.openSetting('" + group + "')"));
+    assert.ok(page.includes("selected: this.selected('" + group + "')"));
     assert.ok(sheet.includes('this.' + group + '()'));
   }
   for (const field of Object.keys(defaults)) {
@@ -272,6 +273,8 @@ test('three preference sheets bind all keys and use the shared visual primitives
 
 test('API 13 drag uses a sequential long press and pan with cancellation and accessible alternatives', () => {
   const view = readUi('MoreTabReorderView');
+  assert.match(view, /Text\(\$r\('app\.string\.more_reorder_hint'\)\)/);
+  assert.doesNotMatch(view, /底部标签栏|in the tab bar/);
   assert.match(view, /GestureGroup\(GestureMode\.Sequence,\s*LongPressGesture\([\s\S]*?PanGesture\(\{ direction: PanDirection\.Vertical/);
   assert.match(view, /\.onActionEnd\([\s\S]*?this\.finishDrag\(index, event\.offsetY\)/);
   assert.match(view, /\.onCancel\(\(\) => this\.cancelDrag\(\)\)/);
