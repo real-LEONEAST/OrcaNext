@@ -1,5 +1,5 @@
 import { utf8 } from '../protocol/Bytes';
-import { AgentMail, agentMail, chatMessageText, mailHarness } from '../rpc/AgentMail';
+import { AgentMail, agentMail, chatMessageText, mailHarness, mailItems } from '../rpc/AgentMail';
 import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 
@@ -57,6 +57,43 @@ function previewText(text: string): string {
   return safe.length > TEXT_LIMIT ? safe.slice(0, TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/, '') + '…' : safe;
 }
 
+function previewId(value?: string): string | undefined {
+  return value && validId(value) && /^[\w.:-]+$/.test(value) && previewText(value) === value ? value : undefined;
+}
+
+function previewField(value: string | undefined, limit: number): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const safe = previewText(value);
+  return safe.length > limit ? safe.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') + '…' : safe;
+}
+
+function previewSummaries(mail: AgentMail): BotItemSummary[] {
+  const items: BotItemSummary[] = [];
+  const summaries = mailItems(mail);
+  // Share the text budget across the batch so one long set of prompts cannot evict the session.
+  const budget = Math.floor(TEXT_LIMIT / Math.max(1, summaries.length));
+  for (const item of summaries) {
+    if (!item) {
+      continue;
+    }
+    const uid = previewId(item.uid);
+    const number = Number.isSafeInteger(item.number) ? item.number : undefined;
+    const title = previewField(item.title, 200);
+    if (!uid && number === undefined && !title) {
+      continue;
+    }
+    // Keep the display projection only. Raw note entries may carry images and other private payloads.
+    items.push({ uid, number, title, ownerBotId: previewId(item.ownerBotId), questionId: previewId(item.questionId),
+      itemEventId: previewId(item.itemEventId), status: previewField(item.status, 40) || undefined,
+      event: previewField(item.event, 40) || undefined, action: previewField(item.action, 160),
+      answered: item.answered === true, questionText: previewField(item.questionText, Math.min(2000, budget)) || undefined,
+      detail: previewField(item.detail, Math.min(4000, budget)) || undefined });
+  }
+  return items;
+}
+
 function previewItem(item: ChatItem): ChatItem | undefined {
   if (!item?.body || !validId(item.itemId) || !Number.isSafeInteger(item.sequence) ||
     !Number.isSafeInteger(item.revision)) {
@@ -70,25 +107,21 @@ function previewItem(item: ChatItem): ChatItem | undefined {
       time: Number.isFinite(mail.time) ? mail.time : undefined, icon: mailHarness(mail.icon),
       itemEventId: /^e\d+$/.test(mail.itemEventId ?? '') ? mail.itemEventId : undefined, answered: mail.answered === true
     };
-    if (mail.item && (Number.isSafeInteger(mail.item.number) || mail.item.title)) {
-      const sanitizedItem: BotItemSummary = {
-        number: Number.isSafeInteger(mail.item.number) ? mail.item.number : undefined,
-        title: previewText(mail.item.title ?? '').slice(0, 200),
-        status: typeof mail.item.status === 'string' && mail.item.status ? previewText(mail.item.status).slice(0, 40) : undefined,
-        action: previewText(mail.item.action ?? '').slice(0, 80)
-      };
-      previewMail.item = sanitizedItem;
+    const items = previewSummaries(mail);
+    if (items.length) {
+      previewMail.items = items;
     }
   }
   if (!previewMail && (item.body.kind !== 'message' || !['user', 'assistant', 'system'].includes(item.body.role ?? ''))) {
     return undefined;
   }
-  const text = previewText(chatMessageText(item.body));
+  const note = item.body.kind === 'bot-item-note';
+  const text = note ? '' : previewText(chatMessageText(item.body));
   const blocks: ChatTextBlock[] = [];
   if (text.trim()) {
     blocks.push({ type: 'text', text });
   }
-  const original = item.body.blocks;
+  const original = note ? undefined : item.body.blocks;
   for (const block of Array.isArray(original) ? original : []) {
     if (block && /^(?:attachment|file(?:-ref)?|image(?:-ref)?)$/.test(block.type)) {
       const label = [block.name, block.filename, block.alt].find(value => typeof value === 'string' && value);

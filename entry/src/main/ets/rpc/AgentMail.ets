@@ -2,6 +2,7 @@ import type { ChatItem, ChatItemBody } from './RuntimeRpc';
 import { BotItemMailRef, BotItemSummary, botItemMailUpdate, botItemNoteUpdate } from './BotItemMail';
 
 export interface AgentMailSender {
+  botId?: string;
   name?: string | null;
   party?: MailParty;
   agent?: string;
@@ -64,7 +65,16 @@ export interface AgentMail {
   icon?: AgentMailIcon;
   itemEventId?: string;
   answered?: boolean;
+  items?: BotItemSummary[];
+  // Single-item previews written by older releases.
   item?: BotItemSummary;
+}
+
+export function mailItems(mail?: AgentMail): BotItemSummary[] {
+  if (mail && Array.isArray(mail.items)) {
+    return mail.items;
+  }
+  return mail?.item ? [mail.item] : [];
 }
 
 export function chatMessageText(body: ChatItemBody): string {
@@ -135,9 +145,9 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
   const observedAt = item.observedAt;
   const time = typeof observedAt === 'number' && Number.isFinite(observedAt) && observedAt > 0 ? observedAt : undefined;
   if (body.kind === 'bot-item-note') {
-    const update = botItemNoteUpdate(body.entries, body.by, body.noteId, body.owner?.name);
+    const update = botItemNoteUpdate(body.entries, body.by, body.noteId, body.owner?.name, body.owner?.botId);
     return update ? { sender: '任务项', subject: update.subject, detail: update.detail, time, icon: 'items',
-      itemEventId: update.itemEventId, answered: update.answered, item: update.item } : undefined;
+      itemEventId: update.itemEventId, answered: update.answered, items: update.items } : undefined;
   }
   if (body.kind === 'agent-start' || body.kind === 'agent-handoff') {
     const worker = body.kind === 'agent-start' ? body.worker : typeof body.agent === 'object' ? body.agent : undefined;
@@ -185,7 +195,7 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
     isItemsSender(named) || Array.isArray(refs)) {
     const update = botItemMailUpdate(subject, textFromRange(text, notice?.content?.body) || text, refs, notice?.messageId);
     return { sender: '任务项', subject: update.subject, detail: update.detail, time, icon: 'items',
-      itemEventId: update.itemEventId, answered: update.answered, item: update.item };
+      itemEventId: update.itemEventId, answered: update.answered, items: update.items };
   }
   const fallbackAgent = typeof body.agent === 'string' ? body.agent : source?.agent;
   const requestAgent = typeof request === 'object' && request !== null ?

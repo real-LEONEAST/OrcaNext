@@ -42,6 +42,7 @@ import { ChatDictation } from './ChatDictation';
 import { localized, localizedArgs } from './models/Localized';
 import { ChatMessage } from './ChatMessage';
 import { ChatPromptCard } from './ChatPromptCard';
+import type { OpenChatItem } from './BotItemChatCard';
 import { activeTurnStartedAt, formatElapsedClock, formatQuoteDraft, interruptedTurnToContinue, latestChatTurn,
   legacyPendingPrompts, runningSubtasksForChat, streamingAssistantKey } from './models/ChatActions';
 import { sameTranscriptMessage, TranscriptItem, TranscriptMessage, transcriptRows } from './models/ChatTranscript';
@@ -91,7 +92,7 @@ export struct ChatPane {
   @Prop canOpenTask: boolean = false;
   onDiff: (path: string) => void = () => {};
   onReplace: (id: string) => void = () => {};
-  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
+  onOpenItem: OpenChatItem = () => {};
   onOpenTask: (row: AgentActivityRow) => void = () => {};
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop @Watch('syncConnection') connectionEpoch: number = 0;
@@ -2621,7 +2622,7 @@ export struct ChatPane {
               streaming: this.streamingKey === message.key,
               canQuote: !this.readOnly, onQuote: (text: string) => this.quoteMessage(text),
               canOpenItem: !!this.botId && this.online && this.canOpenBotItem,
-              onOpenItem: (itemNumber?: number, itemEventId?: string) => this.onOpenItem(itemNumber, itemEventId),
+              onOpenItem: this.onOpenItem,
               canOpenMedia: this.online, onMedia: (media: ChatMediaRef) => this.openMedia(media),
               canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
           }.width('100%').justifyContent(FlexAlign.Center)

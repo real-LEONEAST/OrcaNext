@@ -222,7 +222,10 @@ test('task item mail localizes owner choices, bot comments and status and merges
   assert.equal(rows.length, 2);
   assert.equal(rows[0].key, JSON.stringify(['mail', 'owner-note']));
   assert.equal(rows[0].mail.subject, answer.subject);
-  assert.equal(rows[1].mail.subject, 'Bot 评论了 · 验收通过。 可安排下个版本。');
+  assert.equal(rows[0].mail.items[0].action, '你回答了');
+  assert.equal(rows[0].mail.items[0].status, 'working');
+  assert.equal(rows[1].mail.subject, 'Bot 变更了状态 · 进行中 → 已完成');
+  assert.equal(rows[1].mail.items[0].action, '进行中 → 已完成');
   assert.match(rows[1].mail.detail, /验收通过。\n可安排下个版本。/);
   assert.match(rows[1].mail.detail, /进行中 → 已完成/);
 
