@@ -106,17 +106,19 @@ test('48 half-hour options, exact HH:mm, nonstandard existing time and legacy vi
 
 const read = path => readFileSync(new URL('../entry/src/main/' + path, import.meta.url), 'utf8');
 const source = name => read('ets/ui/' + name + '.ets').replaceAll('\r\n', '\n');
+const index = source('../pages/Index');
+const detail = index.slice(index.indexOf('struct BotDetailPage {'), index.indexOf('struct HomeBotCatalogPage {'));
 
 // Run the actual lifecycle, dialog and write callbacks without evaluating ArkUI builders.
 function component(name, extras = {}) {
-  const text = source(name);
-  const body = name === 'BotItemsPage' ?
-    text.slice(text.indexOf('  private closeSettings('), text.indexOf('  @Builder\n  botSettingsSheet(')) :
-    text.slice(text.indexOf('export struct ' + name + ' {') + ('export struct ' + name + ' {').length, text.indexOf('  @Builder'));
+  const text = name === 'BotDetailPage' ? detail : source(name);
+  const marker = 'struct ' + name + ' {';
+  const body = text.slice(text.indexOf(marker) + marker.length, text.indexOf('  @Builder'));
   const constants = text.match(/^const [A-Z_]+ = \d+;/gm) ?? [];
   const code = constants.join('\n') + '\nclass Component {' + body.replace(/@\w+(?:\([^)]*\))? /g, '') + '\n}';
   const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const inputs = { ...model, t, BOTS_MOBILE, ConnectionState: { Connected: 1 }, $r: key => key, localized: key => key, ...extras };
+  const inputs = { ...model, t, BOTS_MOBILE, ConnectionState: { Idle: 0, Connected: 1 }, DismissReason: { PRESS_BACK: 'back' },
+    $r: key => key, localized: key => key, ...extras };
   const instance = Function(...Object.keys(inputs), js + '\nreturn new Component();')(...Object.values(inputs));
   instance.getUIContext = () => ({ showAlertDialog: dialog => { instance.dialog = dialog; } });
   return instance;
@@ -140,25 +142,193 @@ function pane(name, rpc, values = {}) {
   return { ui, state };
 }
 
-test('settings handles synchronous rpcFor failure, closure and a new presentation of the same bot', () => {
-  const page = Object.assign(component('BotItemsPage'), {
-    visible: true, online: () => true, bot, epoch: 1, hostId: 'h',
-    service: { rpcFor: () => { throw { code: 'disconnected', message: 'private' }; },
-      getHostSnapshot: () => ({ state: 1, connectionEpoch: 1 }) }
+function detailPage() {
+  const host = { state: 1, connectionEpoch: 1 };
+  const rpc = {
+    status: () => ({ capabilities: caps }), listBots: () => ({ bots: [bot] }),
+    getBotTidyUp: () => ({ tidyUp: view() })
+  };
+  let notify;
+  const page = Object.assign(component('BotDetailPage'), {
+    route: { hostId: 'h', bot: { ...bot } }, loadMeta() {},
+    service: {
+      observeHosts(fn) { notify = fn; fn(); return () => { notify = undefined; }; },
+      getHostSnapshot: () => host, rpcFor: () => rpc
+    }
   });
+  page.aboutToAppear();
+  const dismiss = (reason = 'back') => page.dismissSettings({ reason, dismiss() { page.botSettingsOpen = false; } });
+  const open = async () => {
+    page.settingsActions()[0].action();
+    const sheet = Object.assign(component('BotManagementSheet'), {
+      scope: page.settingsScope, onSaved: (scope, updated) => page.settingsSaved(scope, updated)
+    });
+    Object.defineProperties(sheet, {
+      draft: { get: () => page.settingsDraft },
+      page: { get: () => page.settingsPage, set: value => page.settingsPage = value },
+      readOnlyReason: { get: () => page.settingsProblem }
+    });
+    sheet.aboutToAppear();
+    await setImmediate();
+    return sheet;
+  };
+  return { page, host, rpc, open, dismiss, notify };
+}
+
+test('settings handles synchronous rpcFor failure, closure and a new presentation of the same bot', () => {
+  const { page, host, rpc, dismiss } = detailPage();
+  page.service.rpcFor = () => { throw { code: 'disconnected', message: 'private' }; };
   page.openBotSettings();
-  assert.match(page.problem, /尚未确认/);
-  assert.ok(!page.botSettingsOpen);
-  page.service.rpcFor = () => ({});
+  assert.match(page.settingsProblem, /尚未确认/);
+  assert.equal(page.botSettingsOpen, true);
+  assert.equal(page.settingsScope, undefined);
+  dismiss();
+  page.service.rpcFor = () => rpc;
   page.openBotSettings();
   const old = page.settingsScope;
   assert.equal(old.current(), true);
-  page.closeSettings();
+  dismiss();
   page.openBotSettings();
   assert.equal(old.current(), false);
   assert.equal(page.settingsScope.current(), true);
-  page.service.getHostSnapshot = () => ({ state: 1, connectionEpoch: 2 });
+  host.connectionEpoch++;
   assert.equal(page.settingsScope.current(), false);
+  page.aboutToDisappear();
+});
+
+test('one gear on all three tabs opens read-only settings offline without acquiring an RPC client', async () => {
+  const { page, host, notify, open, dismiss } = detailPage();
+  host.state = 0;
+  notify();
+  let attempts = 0;
+  page.service.rpcFor = () => { attempts++; };
+  for (const tab of ['items', 'chat', 'files']) {
+    page.activeTab = tab;
+    const actions = page.settingsActions();
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].glyph, 'app.media.ui_settings');
+    assert.equal(actions[0].label, 'Bot 设置');
+    assert.notEqual(actions[0].enabled, false);
+    const sheet = await open();
+    assert.equal(page.botSettingsOpen, true);
+    assert.equal(sheet.readOnlyReason, 'app.string.bot_wait_connection');
+    assert.equal(sheet.scope, undefined);
+    await sheet.verify();
+    assert.equal(sheet.beginWrite(), false);
+    dismiss();
+    sheet.aboutToDisappear();
+  }
+  assert.equal(attempts, 0);
+  page.aboutToDisappear();
+});
+
+test('detail keeps one draft across back, dismissal, a tab change and failure, then clears it on confirmed save', async () => {
+  const { page, rpc, open, dismiss } = detailPage();
+  rpc.listBots = () => ({ bots: [{ ...bot, paused: true }] });
+  const first = await open();
+  first.editName('Draft');
+  first.editPaused(false);
+  first.editAgent('Temporary');
+  first.editAgent(bot.agent);
+  first.page = 'history';
+  dismiss();
+  assert.equal(first.page, 'home');
+  assert.equal(page.botSettingsOpen, true);
+  dismiss();
+  first.aboutToDisappear();
+  assert.equal(page.botSettingsOpen, false);
+  page.activeTab = 'files';
+  const draft = page.settingsDraft;
+  rpc.listBots = () => ({ bots: [{ ...bot, name: 'Remote', agent: 'Fresh', paused: true }] });
+  const second = await open();
+  assert.equal(second.draft, draft);
+  assert.equal(second.bot.agent, 'Fresh');
+  assert.deepEqual(second.identityChanges(), { name: 'Draft', paused: false });
+  second.editAgent('New');
+  rpc.updateBot = () => { throw { code: 'timeout' }; };
+  await second.saveIdentity();
+  assert.equal(page.bot.name, bot.name);
+  assert.equal(page.botSettingsOpen, true);
+  assert.equal(page.settingsDraft, draft);
+  dismiss('swipe');
+  second.aboutToDisappear();
+  const third = await open();
+  const calls = [];
+  rpc.updateBot = (id, patch) => { calls.push([id, patch]); return { ...bot, ...patch }; };
+  await third.saveIdentity();
+  assert.deepEqual(calls, [['b', { name: 'Draft', agent: 'New', paused: false }]]);
+  assert.equal(page.bot.name, 'Draft');
+  assert.equal(page.route.bot.agent, 'New');
+  assert.equal(page.bot.paused, false);
+  assert.deepEqual(page.settingsDraft, { hostId: 'h', botId: 'b' });
+  assert.equal(page.botSettingsOpen, false);
+  assert.equal(third.scope.writing, false);
+  third.aboutToDisappear();
+  page.aboutToDisappear();
+});
+
+test('disconnect locks dismissal until the pending write settles and rejects stale saves and verification', async () => {
+  const { page, host, rpc, notify, open, dismiss } = detailPage();
+  const late = Promise.withResolvers();
+  rpc.updateBot = () => late.promise;
+  const sheet = await open();
+  sheet.editName('Keep me');
+  const saving = sheet.saveIdentity();
+  dismiss('swipe');
+  assert.equal(page.botSettingsOpen, true);
+  host.state = 0;
+  notify();
+  host.connectionEpoch++;
+  host.state = 1;
+  notify();
+  dismiss();
+  assert.equal(page.botSettingsOpen, true);
+  assert.match(sheet.readOnlyReason, /尚未确认/);
+  late.resolve({ ...bot, name: 'Stale' });
+  await saving;
+  assert.equal(page.bot.name, bot.name);
+  assert.equal(page.settingsDraft.name, 'Keep me');
+  dismiss();
+  sheet.aboutToDisappear();
+  const oldRead = Promise.withResolvers();
+  rpc.listBots = () => oldRead.promise;
+  const previous = await open();
+  dismiss();
+  previous.aboutToDisappear();
+  rpc.listBots = () => ({ bots: [bot] });
+  const next = await open();
+  oldRead.resolve({ bots: [{ ...bot, name: 'Stale' }] });
+  await setImmediate();
+  assert.equal(previous.bot, undefined);
+  assert.deepEqual(next.identityChanges(), { name: 'Keep me' });
+  page.aboutToDisappear();
+  assert.equal(next.scope.current(), false);
+  assert.deepEqual(page.settingsDraft, { hostId: '', botId: '' });
+  next.aboutToDisappear();
+});
+
+test('changing host or bot isolates unsaved fields and invalidates the old presentation', async () => {
+  for (const [hostId, botId] of [['other', 'b'], ['h', 'other']]) {
+    const { page, rpc, open, dismiss } = detailPage();
+    const original = page.route.bot;
+    const sheet = await open();
+    sheet.editName('Private');
+    page.route = { hostId, bot: { ...bot, id: botId } };
+    assert.equal(sheet.scope.current(), false);
+    dismiss();
+    sheet.aboutToDisappear();
+    rpc.listBots = () => ({ bots: [page.route.bot] });
+    rpc.updateBot = (id, patch) => ({ id, ...patch });
+    const next = await open();
+    assert.deepEqual(page.settingsDraft, { hostId, botId });
+    next.editName('New title');
+    await next.saveIdentity();
+    assert.equal(original.name, bot.name);
+    assert.equal(page.route.bot.name, 'New title');
+    assert.equal(page.bot.name, 'New title');
+    next.aboutToDisappear();
+    page.aboutToDisappear();
+  }
 });
 
 test('a late history read cannot repopulate a closed pane, another host, bot or epoch, or a newer snapshot', async () => {
@@ -300,6 +470,8 @@ async function manager() {
   };
   const { scope, state } = target(rpc);
   sheet.scope = scope;
+  sheet.page = 'home';
+  sheet.draft = { hostId: scope.hostId, botId: scope.botId };
   sheet.aboutToAppear();
   await setImmediate();
   const tick = async () => {
@@ -440,7 +612,7 @@ test('closing or reconnecting during a facts reread blocks the pending write and
 test('only matching botsChanged events coalesce, refresh does not save identity, late events and reads are discarded', async () => {
   const { sheet, rpc, scope, state, timers, tick } = await manager();
   assert.equal(rpc.getCount, 1);
-  sheet.name = 'Draft';
+  sheet.editName('Draft');
   sheet.page = 'history';
   rpc.event({ type: 'botsChanged', botIds: ['other'] });
   rpc.event({ type: 'other' });
@@ -451,7 +623,7 @@ test('only matching botsChanged events coalesce, refresh does not save identity,
   assert.equal(timers.size, 1);
   await tick();
   sheet.page = 'home';
-  assert.equal(sheet.name, 'Draft');
+  assert.equal(sheet.draft.name, 'Draft');
   assert.equal(rpc.getCount, 2);
   assert.equal(sheet.revision, 2);
   const late = Promise.withResolvers();
@@ -470,7 +642,7 @@ test('only matching botsChanged events coalesce, refresh does not save identity,
   assert.equal(sheet.revision, 2);
   sheet.aboutToDisappear();
   assert.equal(rpc.closed, true);
-  assert.equal(sheet.name, '');
+  assert.equal(sheet.draft.name, 'Draft');
   rpc.event({ type: 'botsChanged' });
   assert.equal(timers.size, 0);
 });
@@ -580,7 +752,7 @@ test('identity save requires the original epoch, retains drafts across errors an
   const late = Promise.withResolvers();
   const calls = [];
   rpc.updateBot = (...args) => { calls.push(args); return late.promise; };
-  sheet.name = 'Changed';
+  sheet.editName('Changed');
   sheet.onSaved = () => assert.fail('stale identity write');
   const pending = sheet.saveIdentity();
   await sheet.saveIdentity();
@@ -590,20 +762,31 @@ test('identity save requires the original epoch, retains drafts across errors an
   await pending;
   sheet.aboutToDisappear();
   const next = await manager();
-  next.sheet.name = 'Draft';
+  next.sheet.editName('Draft');
   next.rpc.updateBot = () => { throw { code: 'timeout', message: 'private' }; };
   await next.sheet.saveIdentity();
   assert.match(next.sheet.problem, /尚未确认/);
-  assert.equal(next.sheet.name, 'Draft');
+  assert.equal(next.sheet.draft.name, 'Draft');
   assert.equal(next.sheet.locked, false);
   next.sheet.aboutToDisappear();
 });
 
 test('sheet wiring, accessible diff colors and local-only failure text', () => {
-  const page = source('BotItemsPage');
-  assert.match(page, /botSettingsSheet\(\)[\s\S]*BotManagementSheet\(\{/);
-  assert.match(page, /SheetSize\.LARGE/);
-  assert.match(page, /DismissReason\.PRESS_BACK/);
+  const items = source('BotItemsPage');
+  assert.doesNotMatch(items, /ui_settings|bot_mgmt_|BotManagementSheet|settingsScope|botSettingsOpen|\.bindSheet\(/);
+  assert.match(items, /ui_sliders_horizontal[\s\S]*\.bindMenu\(this\.filterMenu\(\)\)/);
+  assert.match(items, /if \(!this\.caps\.includes\(BOTS_ITEMS\)\)[\s\S]*?bot_items_unavailable[\s\S]*?return;/);
+  assert.equal(index.match(/BotManagementSheet\(\{/g).length, 1);
+  const quickActions = index.slice(index.indexOf('  private headerQuickActions('), index.indexOf('  private setChatsOpen('));
+  assert.doesNotMatch(quickActions, /ui_settings/);
+  assert.match(quickActions, /this\.supportsItems[\s\S]*?'items'\)[\s\S]*?else \{[\s\S]*?ui_info[\s\S]*?'chat'\)/);
+  assert.equal(detail.match(/\.bindSheet\(/g).length, 1);
+  assert.match(detail, /DetailHeader\(\{[\s\S]*quickActions: this\.settingsActions\(\)[\s\S]*this\.botSegmentBar\(\)/);
+  assert.match(detail, /botSettingsSheet\(\)[\s\S]*BotManagementSheet\(\{[\s\S]*draft: \$settingsDraft/);
+  assert.match(detail, /SheetSize\.LARGE/);
+  assert.match(detail, /onWillDismiss: .*this\.dismissSettings\(action\)/);
+  assert.match(source('BotManagementSheet'), /@Link draft: BotSettingsDraft/);
+  assert.match(source('BotManagementSheet'), /if \(this\.readOnlyReason\)[\s\S]*detail_read_only/);
   const history = source('BotMemoryHistoryPane');
   assert.match(history, /fontFamily\('monospace'\)/);
   assert.match(history, /orca_diff_remove.*orca_diff_add/);

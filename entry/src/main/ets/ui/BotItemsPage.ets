@@ -17,8 +17,6 @@ import { BotItemPicture } from './ChatMediaSheet';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
-import { BotManagementSheet } from './BotManagementSheet';
-import { BotUpkeepScope, upkeepError } from './models/BotUpkeep';
 import {
   BotDecisionDraft, BotDecisionSender, BotDecisionSet, botItemDecisions, decisionDraftKey, needsDecisionHistory,
   readDecisionPage
@@ -31,7 +29,6 @@ import { closedItemsSummary, ClosedItemsSummary } from './models/Batch3aModels';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { GroupedCard } from './primitives/GroupedCard';
 import { PRESS_OPACITY } from './theme/Motion';
-import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { RADIUS } from './theme/Theme';
 import {
   META, ROW_SUBTITLE, ROW_TITLE, ROW_TITLE_MEDIUM, SECTION_HEADER,
@@ -42,7 +39,7 @@ import {
 export struct BotItemsPage {
   @Require service?: OrcaClientService = undefined;
   @Require bot?: DesktopBot = undefined;
-  @Prop @Watch('closeSettings') hostId: string = '';
+  @Prop hostId: string = '';
   @Prop initialItemNumber: number = 0;
   @Prop initialItemUid?: string = undefined;
   @Prop initialQuestionId?: string = undefined;
@@ -83,10 +80,6 @@ export struct BotItemsPage {
   private sender: BotDecisionSender = new BotDecisionSender();
   @State private inlineReplyUid: string = '';
   @State private filterMode: string = 'all';
-  @State private botSettingsOpen: boolean = false;
-  @State private settingsPage: string = 'home';
-  private settingsScope?: BotUpkeepScope;
-  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   private stopObserving?: () => void;
   private epoch = 0;
   private token = 0;
@@ -101,10 +94,6 @@ export struct BotItemsPage {
     this.stopObserving = this.service!.observeHosts(() => {
       const host = this.service!.getHostSnapshot(this.hostId);
       this.state = host?.state ?? ConnectionState.Idle;
-      if (this.settingsScope && !this.settingsScope.current()) {
-        if (this.settingsScope.writing) this.problem = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
-        this.closeSettings();
-      }
       if (this.state === ConnectionState.Connected && this.epoch !== host?.connectionEpoch) {
         this.mediaEpoch = 0;
         this.epoch = host?.connectionEpoch ?? 0;
@@ -120,7 +109,6 @@ export struct BotItemsPage {
 
   aboutToDisappear(): void {
     this.visible = false;
-    this.closeSettings();
     this.token++;
     this.stopObserving?.();
   }
@@ -500,50 +488,6 @@ export struct BotItemsPage {
       { value: '未读项目', action: () => this.filterMode = 'unread' },
       { value: '已关闭项目', action: () => this.filterMode = 'closed' }
     ];
-  }
-
-  private closeSettings(): void {
-    this.settingsScope = undefined;
-    this.botSettingsOpen = false;
-  }
-
-  private openBotSettings(): void {
-    if (!this.visible || !this.online() || this.botSettingsOpen) return;
-    try {
-      const rpc = this.service!.rpcFor(this.hostId);
-      const target = this.service!.getHostSnapshot(this.hostId);
-      if (target?.state !== ConnectionState.Connected || target.connectionEpoch !== this.epoch) {
-        this.problem = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
-        return;
-      }
-      this.settingsScope = new BotUpkeepScope(this.hostId, this.bot!.id, this.epoch, rpc, scope => {
-        if (!this.visible || !this.botSettingsOpen || scope !== this.settingsScope) return false;
-        const host = this.service!.getHostSnapshot(this.hostId);
-        return host?.state === ConnectionState.Connected && scope.matches(this.hostId, this.bot!.id, host.connectionEpoch);
-      });
-      this.settingsPage = 'home';
-      this.botSettingsOpen = true;
-    } catch (error) {
-      this.problem = upkeepError(error as Error);
-    }
-  }
-
-  @Builder
-  botSettingsSheet() {
-    if (this.settingsScope) {
-      BotManagementSheet({
-        scope: this.settingsScope,
-        page: $settingsPage,
-        hostName: this.service!.getHostSnapshot(this.hostId)?.profile.name ?? '',
-        onSaved: (scope: BotUpkeepScope, bot: DesktopBot) => {
-          if (!scope.current() || bot.id !== scope.botId) return;
-          this.bot!.name = bot.name;
-          this.bot!.agent = bot.agent;
-          this.bot!.paused = bot.paused;
-          this.closeSettings();
-        }
-      })
-    }
   }
 
   private snoozeLabel(until?: number | null): string {
@@ -938,12 +882,6 @@ export struct BotItemsPage {
         }.width(36).height(36).padding(0).borderRadius(18).backgroundColor(Color.Transparent)
           .accessibilityText('筛选项目').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .bindMenu(this.filterMenu())
-        Button({ type: ButtonType.Normal }) {
-          UiIcon({ glyph: $r('app.media.ui_settings'), iconSize: 18, tint: $r('app.color.orca_muted') })
-        }.width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-          .accessibilityText(t('bot_mgmt_title', 'Bot 设置')).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .enabled(this.online())
-          .onClick(() => this.openBotSettings())
       }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 2 })
       if (!this.online()) {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
@@ -1036,20 +974,5 @@ export struct BotItemsPage {
         }.width('100%').constraintSize({ maxWidth: 780 }).padding(16).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
-      .bindSheet($$this.botSettingsOpen, this.botSettingsSheet(), {
-        title: { title: t('bot_mgmt_title', 'Bot 设置') }, height: SheetSize.LARGE, showClose: true,
-        onWillDismiss: (action: DismissSheetAction) => {
-          if (this.settingsScope?.writing) return;
-          if (action.reason === DismissReason.PRESS_BACK && this.settingsPage !== 'home') {
-            this.settingsPage = 'home';
-            return;
-          }
-          this.settingsScope = undefined;
-          action.dismiss();
-        },
-        blurStyle: surfaceSheetBlurStyle(),
-        backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
-        preferType: SheetType.BOTTOM
-      })
   }
 }

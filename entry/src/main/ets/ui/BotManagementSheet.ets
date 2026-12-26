@@ -1,4 +1,4 @@
-import { BOTS_MOBILE, BotTidyUpData } from '../rpc/BotRpc';
+import { BOTS_MOBILE, BotTidyUpData, BotUpdatePatch } from '../rpc/BotRpc';
 import { DesktopBot, RuntimeClientEvent } from '../rpc/RuntimeRpc';
 import { SessionSubscription } from '../session/HostSession';
 import { BotMemoryFactsPane } from './BotMemoryFactsPane';
@@ -15,16 +15,24 @@ import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 
 const MAX_TIDY_READS = 8;
 
+// Only edits live in the detail page. Missing fields follow the latest verified Bot.
+export interface BotSettingsDraft {
+  hostId: string;
+  botId: string;
+  name?: string;
+  agent?: string;
+  paused?: boolean;
+}
+
 @Component
 export struct BotManagementSheet {
-  @Require scope?: BotUpkeepScope = undefined;
+  scope?: BotUpkeepScope = undefined;
   @Link page: string;
+  @Link draft: BotSettingsDraft;
+  @Prop readOnlyReason: string = '';
   @Prop hostName: string = '';
   onSaved: (scope: BotUpkeepScope, bot: DesktopBot) => void = () => {};
   @State private bot?: DesktopBot = undefined;
-  @State private name: string = '';
-  @State private agent: string = '';
-  @State private paused: boolean = false;
   @State private capabilities: string[] = [];
   @State private problem: string = '';
   @State private locked: boolean = false;
@@ -69,14 +77,12 @@ export struct BotManagementSheet {
     clearTimeout(this.pollTimer);
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
-    this.name = '';
-    this.agent = '';
     this.bot = undefined;
     this.view = undefined;
   }
 
   private current(): boolean {
-    return this.visible && this.scope!.current();
+    return this.visible && !this.readOnlyReason && this.scope?.current() === true;
   }
 
   private back(page: string): void {
@@ -84,6 +90,7 @@ export struct BotManagementSheet {
   }
 
   private async verify(): Promise<void> {
+    if (!this.current() || this.locked) return;
     const scope = this.scope!;
     const request = ++this.verification;
     this.problem = '';
@@ -100,9 +107,6 @@ export struct BotManagementSheet {
         return;
       }
       this.bot = bot;
-      this.name = bot.name;
-      this.agent = bot.agent ?? '';
-      this.paused = bot.paused === true;
       this.refresh();
     } catch (error) {
       if (this.visible && scope.current(request, this.verification)) this.problem = upkeepError(error as Error);
@@ -184,9 +188,29 @@ export struct BotManagementSheet {
     }
   }
 
+  private editName(value: string): void {
+    if (!this.current() || !this.bot || this.locked) return;
+    this.draft.name = value === this.bot.name ? undefined : value;
+  }
+
+  private editAgent(value: string): void {
+    if (!this.current() || !this.bot || this.locked) return;
+    this.draft.agent = value === (this.bot.agent ?? '') ? undefined : value;
+  }
+
+  private editPaused(paused: boolean): void {
+    if (!this.current() || !this.bot || this.locked) return;
+    this.draft.paused = paused === (this.bot.paused === true) ? undefined : paused;
+  }
+
+  private identityChanges(): BotUpdatePatch {
+    if (!this.bot) return {};
+    return identityPatch(this.bot, this.draft.name ?? this.bot.name, this.draft.agent ?? this.bot.agent ?? '',
+      this.draft.paused ?? (this.bot.paused === true));
+  }
+
   private async saveIdentity(): Promise<void> {
-    if (!this.bot) return;
-    const patch = identityPatch(this.bot, this.name, this.agent, this.paused);
+    const patch = this.identityChanges();
     if (!Object.keys(patch).length || !this.beginWrite()) return;
     const scope = this.scope!;
     this.problem = '';
@@ -249,18 +273,18 @@ export struct BotManagementSheet {
           GroupedCard({ onSheet: true }) {
             Column({ space: 8 }) {
               Text(t('bot_mgmt_name', '名称')).fontSize(14).fontColor($r('app.color.orca_secondary'))
-              TextInput({ text: this.name }).height(48).width('100%').enabled(!this.locked)
-                .onChange(value => this.name = value)
+              TextInput({ text: this.draft.name ?? this.bot.name }).height(48).width('100%').enabled(!this.locked)
+                .onChange(value => this.editName(value))
               Text(t('bot_mgmt_agent', 'Agent')).fontSize(14).fontColor($r('app.color.orca_secondary'))
-              TextInput({ text: this.agent }).height(48).width('100%').enabled(!this.locked)
-                .onChange(value => this.agent = value)
+              TextInput({ text: this.draft.agent ?? this.bot.agent ?? '' }).height(48).width('100%').enabled(!this.locked)
+                .onChange(value => this.editAgent(value))
               Text(t('bot_mgmt_host', '所属电脑')).fontSize(14).fontColor($r('app.color.orca_secondary'))
               Text(this.hostName).fontSize(16).fontColor($r('app.color.orca_ink'))
               Row({ space: 8 }) {
                 Text(t('bot_mgmt_enabled', '启用 Bot')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: !this.paused }).enabled(!this.locked)
+                Toggle({ type: ToggleType.Switch, isOn: !(this.draft.paused ?? this.bot.paused) }).enabled(!this.locked)
                   .width(52).height(48).accessibilityText(t('bot_mgmt_enabled', '启用 Bot'))
-                  .onChange(value => this.paused = !value)
+                  .onChange(value => this.editPaused(!value))
               }.width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
           }
@@ -269,7 +293,7 @@ export struct BotManagementSheet {
           }
           Button(t('bot_mgmt_save', '保存 Bot 设置')).width('100%').constraintSize({ minHeight: 48 })
             .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
-            .enabled(!this.locked && Object.keys(identityPatch(this.bot, this.name, this.agent, this.paused)).length > 0)
+            .enabled(!this.locked && Object.keys(this.identityChanges()).length > 0)
             .onClick(() => this.saveIdentity())
           GroupedCard({ onSheet: true }) {
             this.navigation(t('bot_memory_fact_title', '当前事实'), 'facts')
@@ -291,7 +315,12 @@ export struct BotManagementSheet {
   }
 
   build() {
-    if (this.page === 'home') {
+    if (this.readOnlyReason) {
+      Column({ space: 8 }) {
+        Text($r('app.string.detail_read_only')).fontSize(16).fontColor($r('app.color.orca_ink'))
+        Text(this.readOnlyReason).fontSize(14).fontColor($r('app.color.orca_secondary'))
+      }.width('100%').padding(16)
+    } else if (this.page === 'home') {
       this.home()
     } else if (this.page === 'facts') {
       BotMemoryFactsPane({
