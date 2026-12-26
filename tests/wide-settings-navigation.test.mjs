@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import ts from 'typescript';
+import { replaceTopDetail } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { launchTab } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
+import { moveTabOrderItem, resolveCompactBottomTabs, resolveMoreSheetTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
+import { RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
+import { widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
+
+const read = name => readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8')
+  .replaceAll('\r', '');
+const index = read('pages/Index').split('struct Index {')[1];
+const settings = read('ui/SettingsPage');
+const full = ['usage', 'automation', 'activity', 'tasks', 'artifacts'];
+
+// Run the production event handlers against a small path stack without instantiating ArkUI.
+function handlers(source, names, bindings = {}) {
+  const code = names.map(name => {
+    const method = source.match(new RegExp('^  (?:private )?' + name + '\\([^]*?^  }', 'm'));
+    assert.ok(method, name);
+    return method[0];
+  }).join('\n');
+  const js = ts.transpileModule('class Page {\n' + code + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const Page = Function(...Object.keys(bindings), js + '\nreturn Page;')(...Object.values(bindings));
+  return new Page();
+}
+
+function router(width) {
+  const stack = [];
+  const paths = {
+    getAllPathName: () => stack.map(item => item.name),
+    pushPath: item => stack.push(item),
+    replacePath: item => { stack[stack.length - 1] = item; },
+    clear: () => stack.splice(0),
+    pop: () => stack.pop()
+  };
+  const page = handlers(index, ['compact', 'expanded', 'listWidth', 'windowChanged', 'handleBottomTabTap',
+    'openMoreTab', 'openDetail', 'changeSection', 'popPage', 'onBackPress', 'syncRoute'], {
+    widthClass, RAIL_WIDTH, replaceTopDetail, isBotChatRoute: () => false
+  });
+  return Object.assign(page, {
+    paths, stack, metrics: { width, height: 800 }, topRoute: '', section: 'feed', navigationRequest: 0,
+    syncVisibleChat() {}, syncItemCounts() {}, reportChrome() {}, tryLaunch() {}
+  });
+}
+
+function preferences(wide) {
+  const page = handlers(settings, ['resetDetail', 'refreshHosts', 'selected', 'openSetting', 'showConnection',
+    'sheetClosed', 'chooseSwitch', 'detailTitle']);
+  const hosts = ['A', 'B'].map(hostId => ({ profile: { hostId, name: 'Computer ' + hostId } }));
+  Object.assign(page, { wide, active: true, service: { listHostSnapshots: () => hosts }, diagnostics: [],
+    onDiagnostics(id) { this.diagnostics.push(id); } });
+  page.resetDetail();
+  page.refreshHosts();
+  return page;
+}
+
+test('rail and More track the current order, including a tab moved across the three-slot boundary', () => {
+  const initial = resolveCompactBottomTabs();
+  assert.deepEqual(initial, ['feed', 'bot', 'agents', 'activity', 'more']);
+  const order = moveTabOrderItem([...initial.slice(1, -1), ...resolveMoreSheetTabs()], 5, 0);
+  assert.deepEqual(resolveCompactBottomTabs(order), ['feed', 'tasks', 'bot', 'agents', 'more']);
+  const overflow = resolveMoreSheetTabs(order);
+  const active = (section, route = '', open = false, rail = true) =>
+    selectedNavigationTab(section, route, overflow, open, rail);
+  assert.equal(active('tasks'), 'tasks');
+  assert.equal(active('activity'), 'more');
+  assert.equal(active('feed', 'agent-activity'), 'more');
+  assert.equal(active('feed', 'tasks'), 'tasks');
+  assert.equal(active('feed', 'bot-chat'), 'bot');
+  assert.equal(active('feed', 'workspace'), 'agents');
+  assert.equal(active('agents', 'session'), 'agents');
+  assert.equal(active('activity', 'settings'), 'settings');
+  assert.equal(active('activity', 'settings', true), 'more');
+  assert.equal(active('feed', 'settings', false, false), 'more');
+});
+
+test('Settings replaces the shared list, preserves every underlying root and ignores a second tap', () => {
+  for (const width of [720, 1039, 1040, 1440]) {
+    const page = router(width);
+    for (const root of ['feed', 'bot', 'agents', ...full]) {
+      page.changeSection(root);
+      const before = full.includes(root) ? 'full' : 'list';
+      assert.equal(wideLayout(page.section, page.topRoute), before);
+      page.handleBottomTabTap('settings');
+      assert.equal(page.section, root);
+      assert.equal(page.topRoute, 'settings');
+      assert.equal(wideLayout(page.section, page.topRoute), 'settings');
+      assert.equal(launchTab(page.section, page.paths.getAllPathName()), root);
+      const original = page.stack[0];
+      page.openDetail('settings');
+      assert.equal(page.stack.length, 1);
+      assert.equal(page.stack[0], original);
+      page.popPage();
+      assert.equal(wideLayout(page.section, page.topRoute), before);
+    }
+  }
+});
+
+test('wide More opens roots even from Settings, compact keeps pushed detail routes and editor Back', () => {
+  for (const width of [720, 1040]) {
+    const page = router(width);
+    for (const id of [...full, 'bot', 'agents']) {
+      page.openDetail('settings');
+      page.handleBottomTabTap('more');
+      page.openMoreTab(id);
+      assert.equal(page.section, id);
+      assert.equal(page.topRoute, '');
+      assert.equal(page.moreOpen, false);
+    }
+  }
+  const phone = router(420);
+  phone.handleBottomTabTap('more');
+  phone.moreEditing = true;
+  assert.equal(phone.onBackPress(), true);
+  assert.equal(phone.moreEditing, false);
+  assert.equal(phone.moreOpen, true);
+  assert.equal(phone.onBackPress(), true);
+  assert.equal(phone.moreOpen, false);
+  for (const id of ['activity', 'tasks', 'artifacts']) {
+    phone.openMoreTab(id);
+    assert.equal(phone.section, 'feed');
+    assert.equal(phone.topRoute, id === 'activity' ? 'agent-activity' : id);
+    phone.popPage();
+  }
+});
+
+test('medium navigation is available over full pages, inside lists and inside the single Settings destination', () => {
+  assert.equal(RAIL_WIDTH, 72);
+  assert.equal(router(720).listWidth(999), 319.5);
+  assert.equal(router(1040).listWidth(999), 340);
+  assert.equal(index.match(/SettingsPage\(\{/g)?.length, 1);
+  assert.match(index, /name === 'settings'\) \{\s+SettingsPage\(\{[^]*?wide: !this\.compact\(\)[^]*?listWidth: this\.listWidth\(\), listDivider: this\.listDivider, mediumNavigation: this\.mediumNavigation/);
+  assert.match(index, /wideLayout\(this\.section, this\.topRoute\) === 'list'\) \{\s+this\.wideList\(\)\s+this\.listDivider\(\)/);
+  assert.match(index, /wideLayout\(this\.section, this\.topRoute\) === 'full'\) \{\s+this\.mediumNavigation\(\)/);
+  assert.match(index, /mediumNavigation\(\) \{\s+if \(!this\.expanded\(\) && !this\.compact\(\)\)[^]*?this\.primaryNavItems\(\)/);
+  assert.match(index, /wideList\(\) \{\s+Column\(\) \{\s+this\.mediumNavigation\(\)/);
+  assert.match(settings, /this\.mediumNavigation\(\)[^]*?width\(this\.wide \? this\.listWidth : '100%'\)/);
+  const layout = settings.slice(settings.indexOf('  build() {'));
+  const [wide, phone] = layout.split('} else {');
+  assert.match(wide, /this\.categories\(\)\s+this\.listDivider\(\)[^]*?this\.settingsContent\(\)/);
+  assert.doesNotMatch(wide, /bindSheet/);
+  assert.match(phone, /bindSheet\(\$\$this\.sheetOpen, this\.settingsContent\(\)/);
+});
+
+test('wide categories change the detail without opening a sheet or changing a switch', () => {
+  const page = preferences(true);
+  assert.match(settings, /detailKind: SettingsDetail = 'appearance'/);
+  assert.ok(page.selected('appearance'));
+  for (const kind of ['terminal', 'chat', 'browser', 'computers', 'language', 'privacy', 'about', 'appearance']) {
+    page.openSetting(kind);
+    assert.ok(page.selected(kind));
+    assert.equal(page.sheetOpen, false);
+    assert.ok(settings.includes("this.selected('" + kind + "')"));
+  }
+  for (const kind of ['effects', 'notifications', 'appLock', 'diagnosticsLog']) {
+    page.chooseSwitch(kind, () => assert.fail('left category mutated a preference'));
+    assert.ok(page.selected(kind));
+    assert.equal(page.sheetOpen, false);
+  }
+  const content = settings.slice(settings.indexOf('  settingsContent() {'), settings.indexOf('  categories() {'));
+  assert.doesNotMatch(content.split('SettingsPrefsSheet(')[0], /Scroll\(/);
+  assert.match(content, /SettingsPrefsSheet\(\{ group: this\.detailKind, store: this\.themeStore\(\) \}\)/);
+});
+
+test('both wide diagnostics entry points replace host subscriptions and removed hosts clear the selection', () => {
+  const page = preferences(true);
+  page.openSetting('computers');
+  page.showConnection('A');
+  assert.ok(page.selected('connection', 'A'));
+  assert.equal(page.detailTitle(), 'Computer A');
+  page.showConnection('B');
+  assert.equal(page.selected('connection', 'A'), false);
+  assert.ok(page.selected('connection', 'B'));
+  assert.equal(page.detailTitle(), 'Computer B');
+  assert.deepEqual(page.diagnostics, []);
+  assert.equal(page.sheetOpen, false);
+  assert.equal(page.openDiagnosticAfterClose, '');
+  assert.match(settings, /ForEach\(\[this\.detailHostId\][^]*?ConnectionDiagnosticsSheet\(\{ service: this\.service, hostId \}\)\s+}, \(hostId: string\) => hostId\)/);
+  assert.match(settings, /onDiagnostics: \(hostId: string\) => this\.showConnection\(hostId\)/);
+  assert.match(settings, /action: \(\) => this\.showConnection\(host\.profile\.hostId\)/);
+  page.hosts.pop();
+  page.refreshHosts();
+  assert.ok(page.selected('appearance'));
+  page.openSetting('usage', 'A');
+  assert.ok(page.selected('usage', 'A'));
+  assert.equal(page.detailTitle(), 'Computer A');
+  page.openSetting('language');
+  assert.equal(page.detailHostId, '');
+});
+
+test('compact preferences keep sheets and direct switches, and resizing cancels stale diagnostic callbacks', () => {
+  const page = preferences(false);
+  let changes = 0;
+  page.chooseSwitch('appLock', () => changes++);
+  assert.equal(changes, 1);
+  page.showConnection('A');
+  page.openSetting('computers');
+  assert.equal(page.sheetOpen, true);
+  page.showConnection('B');
+  assert.equal(page.sheetOpen, false);
+  assert.deepEqual(page.diagnostics, ['A']);
+  page.sheetClosed();
+  assert.deepEqual(page.diagnostics, ['A', 'B']);
+  page.openSetting('computers');
+  page.showConnection('A');
+  page.wide = true;
+  page.resetDetail();
+  page.sheetClosed();
+  assert.ok(page.selected('appearance'));
+  assert.deepEqual(page.diagnostics, ['A', 'B']);
+  const nav = router(420);
+  nav.openDetail('settings');
+  nav.diagnosticsOpen = true;
+  nav.diagnosticHost = 'B';
+  nav.metrics.width = 720;
+  nav.windowChanged();
+  assert.equal(nav.diagnosticsOpen, false);
+  assert.equal(nav.diagnosticHost, '');
+  assert.equal(nav.topRoute, 'settings');
+});
+
+test('default agent view has its own 16 vp top margin and retains internal spacing and persistence', () => {
+  const card = settings.slice(settings.indexOf("this.chooseSwitch('diagnosticsLog'"), settings.indexOf("settingsPrefsTitle('terminal')"));
+  assert.match(card, /Column\(\) \{\s+GroupedCard\(\) \{\s+Column\(\{ space: 10 \}\)[^]*?智能体默认视图/);
+  assert.match(card, /this\.setAgentDefaultView\(value\)[^]*?padding\(14\)\s+}\s+}\.width\('100%'\)\.margin\(\{ top: 16 \}\)/);
+  assert.match(settings, /prefs\?\.putSync\(AGENT_VIEW_PREFERENCE_KEY, next\)/);
+});

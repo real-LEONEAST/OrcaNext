@@ -31,9 +31,11 @@ test('chat, session, filter and More rows round the interactive surface', () => 
 test('drawer and rail keep selection and highlight on the same rounded button', () => {
   const chat = checkButton(index, 'this.onSwitchChat(item)');
   assert.match(chat, /\.backgroundColor\(item\.id === this\.chat\.id && !this\.viewingPage \?.*orca_raised.*: Color\.Transparent/);
-  const rail = checkButton(index, 'this.changeSection(section)');
-  assert.match(rail, /\.backgroundColor\(this\.isSectionActive\(section\) \?.*orca_rail_selection.*: Color\.Transparent/);
-  assert.doesNotMatch(checkButton(index, 'this.bottomTabBadge(tabKey)', 'RADIUS.tile'), /\.clip\(true\)/);
+  const rail = checkButton(index, 'this.handleBottomTabTap(tabKey)');
+  assert.match(rail, /\.backgroundColor\(this\.isBottomTabActive\(tabKey\) \?.*orca_rail_selection.*: Color\.Transparent/);
+  assert.doesNotMatch(rail, /\.layoutWeight\(/);
+  const bottom = index.slice(index.indexOf('  bottomNavButton('), index.indexOf('  moreNavRow('));
+  assert.doesNotMatch(checkButton(bottom, 'this.navIcon(tabKey', 'RADIUS.tile'), /\.clip\(true\)/);
 });
 
 test('session tabs and terminal layout options round their conditional backgrounds', () => {

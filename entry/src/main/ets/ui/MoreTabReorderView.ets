@@ -214,8 +214,7 @@ export struct MoreTabReorderView {
   build() {
     Column({ space: 12 }) {
       if (this.editing) {
-        Text(this.english ? 'Hold and drag a handle. The first 3 items appear in the tab bar.' :
-          '长按右侧把手拖动排序，前 3 项显示在底部标签栏。')
+        Text($r('app.string.more_reorder_hint'))
           .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
           .fontColor($r('app.color.orca_secondary')).textAlign(TextAlign.Center)
       }
