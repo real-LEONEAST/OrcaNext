@@ -1,15 +1,19 @@
 import { cachedBotHome, openBotHomeConversation, readBotConversations } from '../app/BotConversations';
+import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { BOTS_ITEMS, BOTS_MOBILE, BotLiveSummary, formatRelativeTime, summarizeBotLive } from '../rpc/BotRpc';
 import { BotConversation, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
+import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
 import { BotAvatar } from './BotAvatar';
 import { FloatingSearchBar } from './FloatingSearchBar';
+import { HomeBotList, homePinMenu, watchHomePins } from './HomeBotList';
 import { IconButton, UiIcon } from './IconControls';
 import { BotSearchCatalog, BotSearchRow, conversationTitle } from './models/BotSearch';
 import { BotListPosition } from './models/DetailState';
+import { HomeListItem } from './models/HomeBotList';
 import { localized, localizedArgs } from './models/Localized';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { friendlyError, sendError } from './models/Presentation';
@@ -49,10 +53,18 @@ export struct BotConversationsPage {
   onOpen: (chat: BotConversation, bot: DesktopBot, verifyHome: boolean) => void = () => {};
   onItems: (bot: DesktopBot) => void = () => {};
   onGroups: () => void = () => {};
+  onGroupOpen?: (hostId: string, groupId: string) => void;
+  onHomeBotOpen?: (row: HomeBotRow) => void;
   onAutomations: (bot?: DesktopBot) => void = () => {};
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private bots: DesktopBot[] = [];
+  @State private homeRows: HomeBotRow[] = [];
+  @State private homeHosts: HomeBotHost[] = [];
+  @State private pins: HomePinState = { keys: [], folded: [] };
+  private stopPins?: () => void;
+  private catalog?: HomeBots;
+  private pendingExpand?: HomeBotRow;
   @State private chats: BotConversation[] = [];
   @State private botsEnabled: boolean = true;
   @State private botStatus: ReadState = new ReadState();
@@ -87,6 +99,13 @@ export struct BotConversationsPage {
   aboutToAppear(): void {
     this.visible = true;
     this.botCollapsed = !this.wide && !this.botId;
+    this.stopPins = watchHomePins(this.getUIContext(), state => this.pins = state);
+    if (this.acrossHosts()) {
+      this.catalog = new HomeBots(this.service!, (rows, hosts) => {
+        this.homeRows = rows;
+        this.homeHosts = hosts;
+      });
+    }
     this.stopObserving = this.service!.observeHosts(() => this.syncHost());
   }
 
@@ -94,8 +113,23 @@ export struct BotConversationsPage {
     this.visible = false;
     clearTimeout(this.restoreTimer);
     this.stopObserving?.();
+    this.stopPins?.();
+    this.catalog?.stop();
     this.cancelReads();
     this.resetAction();
+  }
+
+  // A legacy host-only route has no way to open another host's chat.
+  private acrossHosts(): boolean {
+    return !this.showBack && !!this.onHomeBotOpen;
+  }
+
+  private hasHomeRows(): boolean {
+    return this.homeRows.length > 0 || this.homeHosts.some(host => host.groups.length > 0);
+  }
+
+  private syncCatalog(refresh: boolean): void {
+    this.catalog?.sync(this.service!.listHostSnapshots(), refresh, true, !!this.onGroupOpen);
   }
 
   private cancelReads(): void {
@@ -108,10 +142,16 @@ export struct BotConversationsPage {
   }
 
   private hostChanged(): void {
+    this.epoch = 0;
     if (this.bots.length || this.query) {
       this.searchInput.stopEditing();
     }
-    this.query = '';
+    if (!this.acrossHosts()) {
+      this.query = '';
+    }
+    if (this.pendingExpand?.hostId !== this.hostId) {
+      this.pendingExpand = undefined;
+    }
     this.restoreOffset = true;
     this.bots = [];
     this.chats = [];
@@ -127,13 +167,23 @@ export struct BotConversationsPage {
     if (!this.visible || !this.active) {
       return;
     }
+    this.syncCatalog(false);
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
     if (this.state === ConnectionState.Connected) {
+      if (this.epoch && this.epoch !== host?.connectionEpoch) {
+        this.cancelReads();
+        this.resetAction();
+        this.pendingExpand = undefined;
+        this.bots = [];
+        this.chats = [];
+        this.capabilities = [];
+      }
       this.epoch = host?.connectionEpoch ?? 0;
       this.problem = '';
       this.loadBots(false);
     } else {
+      this.pendingExpand = undefined;
       this.restoreOffset = true;
       this.bots = [];
       this.chats = [];
@@ -147,6 +197,10 @@ export struct BotConversationsPage {
     const rpc = this.service!.rpcFor(this.hostId);
     this.botRead.ensure<DesktopBotList>(this.pageId, 'bots.list', this.epoch, true, force,
       async () => {
+        const shared = this.catalog?.listingFor(this.hostId);
+        if (shared) {
+          return await shared;
+        }
         const status = await rpc.status().catch(() => undefined);
         const listing = await rpc.listBots();
         return { bots: listing.bots, botsEnabled: listing.botsEnabled, needsYou: listing.needsYou,
@@ -157,11 +211,16 @@ export struct BotConversationsPage {
         this.bots = listing.bots;
         this.needsYou = listing.needsYou ?? {};
         this.botSummaries = {};
-        if (this.capabilities.includes(BOTS_MOBILE)) {
+        if (!this.catalog && this.capabilities.includes(BOTS_MOBILE)) {
           this.loadBotSummaries(listing.bots);
         }
+        const requested = this.pendingExpand?.hostId === this.hostId ? this.pendingExpand.bot.id : '';
+        this.pendingExpand = undefined;
+        if (requested) {
+          this.botCollapsed = false;
+        }
         const selected = this.botCollapsed ? '' :
-          (this.bots.find(bot => bot.id === this.botId)?.id ?? (this.wide ? (this.bots[0]?.id ?? '') : ''));
+          (this.bots.find(bot => bot.id === (requested || this.botId))?.id ?? (this.wide ? (this.bots[0]?.id ?? '') : ''));
         if (selected !== this.botId || !this.botsEnabled) {
           this.chatRead.cancel();
           this.chats = [];
@@ -171,12 +230,14 @@ export struct BotConversationsPage {
         this.botId = selected;
         this.resetSearch();
         if (!selected || !this.botsEnabled) {
-          this.searchInput.stopEditing();
-          this.query = '';
+          if (!this.acrossHosts()) {
+            this.searchInput.stopEditing();
+            this.query = '';
+          }
           return;
         }
         this.loadChats(force);
-        if (this.query.trim()) {
+        if (!this.acrossHosts() && this.query.trim()) {
           this.loadSearchChats();
         }
       }, status => this.botStatus = status, error => friendlyError(error, localized($r('app.string.bot_read_failed'))));
@@ -190,7 +251,7 @@ export struct BotConversationsPage {
     this.chatRead.ensure<BotConversation[]>(this.pageId, 'bots.chats', this.epoch, true, force,
       () => this.readChats(bot, force), chats => {
         this.chats = chats;
-        if (this.query.trim()) {
+        if (!this.acrossHosts() && this.query.trim()) {
           this.searchCatalog.setChats(bot.id, chats);
           this.updateMatches();
         }
@@ -227,7 +288,7 @@ export struct BotConversationsPage {
   }
 
   private filtersChanged(): void {
-    if (this.query.trim()) {
+    if (!this.acrossHosts() && this.query.trim()) {
       this.updateMatches();
     }
   }
@@ -261,6 +322,8 @@ export struct BotConversationsPage {
       this.resetSearch();
       this.restoreOffset = true;
       this.restorePosition();
+    } else if (this.acrossHosts()) {
+      this.listScroller.scrollTo({ xOffset: 0, yOffset: 0 });
     } else if (!previous) {
       this.loadSearchChats();
     } else {
@@ -284,11 +347,27 @@ export struct BotConversationsPage {
   }
 
   private refresh(): void {
+    this.syncCatalog(true);
     if (this.state === ConnectionState.Connected) {
       this.loadBots(true);
     } else if (this.hostId) {
       this.service!.connect(this.hostId).catch(() => {});
     }
+  }
+
+  private expandBot(bot: DesktopBot, row?: HomeBotRow): void {
+    this.searchInput.stopEditing();
+    if (row && (row.hostId !== this.hostId || this.botStatus.phase !== 'ready')) {
+      const host = this.service!.getHostSnapshot(row.hostId);
+      if (host?.state === ConnectionState.Connected) {
+        this.pendingExpand = row;
+        if (row.hostId !== this.hostId) {
+          this.onSwitchHost(host.profile);
+        }
+      }
+      return;
+    }
+    this.selectBot(bot.id);
   }
 
   private selectBot(id: string): void {
@@ -410,24 +489,25 @@ export struct BotConversationsPage {
     }
   }
 
-  private botSubtitle(bot: DesktopBot): string {
-    const needsCount = this.needsYou[bot.id] ?? 0;
+  private botSubtitle(bot: DesktopBot, row?: HomeBotRow): string {
+    const needsCount = row?.needsYouCount ?? this.needsYou[bot.id] ?? 0;
+    const prefix = row ? row.hostName + ' · ' : '';
     if (needsCount > 0) {
-      return localizedArgs($r('app.string.bot_items_count'), needsCount);
+      return prefix + localizedArgs($r('app.string.bot_items_count'), needsCount);
     }
-    const summary = this.botSummaries[bot.id];
+    const summary = row ?? this.botSummaries[bot.id];
     if (summary && summary.workingCount > 0) {
-      return localizedArgs($r('app.string.bot_working_count'), summary.workingCount);
+      return prefix + localizedArgs($r('app.string.bot_working_count'), summary.workingCount);
     }
     if (bot.paused) {
-      return localized($r('app.string.queue_paused'));
+      return prefix + localized($r('app.string.queue_paused'));
     }
-    return summary?.preview ?? '';
+    return summary?.preview ? prefix + summary.preview : row?.hostName ?? '';
   }
 
-  private botTime(bot: DesktopBot): string {
-    const needsCount = this.needsYou[bot.id] ?? 0;
-    const summary = this.botSummaries[bot.id];
+  private botTime(bot: DesktopBot, row?: HomeBotRow): string {
+    const needsCount = row?.needsYouCount ?? this.needsYou[bot.id] ?? 0;
+    const summary = row ?? this.botSummaries[bot.id];
     if (needsCount > 0 || (summary && summary.workingCount > 0)) {
       return '';
     }
@@ -455,13 +535,13 @@ export struct BotConversationsPage {
   }
 
   @Builder
-  botRow(bot: DesktopBot) {
+  botRow(bot: DesktopBot, row?: HomeBotRow) {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 12 }) {
           Stack({ alignContent: Alignment.BottomEnd }) {
-            BotAvatar({ bot, hostId: this.hostId, avatarSize: 40, service: this.service })
-            if ((this.botSummaries[bot.id]?.workingCount ?? 0) > 0) {
+            BotAvatar({ bot, hostId: row?.hostId ?? this.hostId, avatarSize: 40, service: this.service })
+            if ((row?.workingCount ?? this.botSummaries[bot.id]?.workingCount ?? 0) > 0) {
               Stack({ alignContent: Alignment.Center }) {
                 WorkingSpinnerRing({ ringSize: 12 })
               }
@@ -478,15 +558,16 @@ export struct BotConversationsPage {
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (this.botSubtitle(bot)) {
+            if (this.botSubtitle(bot, row)) {
               Row({ space: 8 }) {
-                Text(this.botSubtitle(bot))
+                Text(this.botSubtitle(bot, row))
                   .fontSize(ROW_SUBTITLE.fontSize)
                   .lineHeight(lineHeightFp(ROW_SUBTITLE))
-                  .fontColor((this.needsYou[bot.id] ?? 0) > 0 ? $r('app.color.orca_status_question') : $r('app.color.orca_secondary'))
+                  .fontColor((row?.needsYouCount ?? this.needsYou[bot.id] ?? 0) > 0 ?
+                    $r('app.color.orca_status_question') : $r('app.color.orca_secondary'))
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                if (this.botTime(bot)) {
-                  Text(this.botTime(bot))
+                if (this.botTime(bot, row)) {
+                  Text(this.botTime(bot, row))
                     .fontSize(META.fontSize)
                     .lineHeight(lineHeightFp(META))
                     .fontFeature(TABULAR_NUMS_FEATURE)
@@ -497,8 +578,8 @@ export struct BotConversationsPage {
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
 
-          if ((this.needsYou[bot.id] ?? 0) > 0) {
-            UnreadDotBadge({ count: this.needsYou[bot.id] ?? 0, showCount: true, tone: 'danger' })
+          if ((row?.needsYouCount ?? this.needsYou[bot.id] ?? 0) > 0) {
+            UnreadDotBadge({ count: row?.needsYouCount ?? this.needsYou[bot.id] ?? 0, showCount: true, tone: 'danger' })
           }
         }.width('100%').alignItems(VerticalAlign.Center)
       }
@@ -506,29 +587,30 @@ export struct BotConversationsPage {
       .constraintSize({ minHeight: 64 })
       .padding({ left: 14, right: 6, top: 10, bottom: 10 })
       .backgroundColor(Color.Transparent)
-      .accessibilityText(localized($r('app.string.bot_open')) + ' ' + bot.name)
+      .accessibilityText(localized($r('app.string.bot_open')) + ' ' + bot.name + (row ? ' · ' + row.hostName : ''))
       .onClick(() => {
         this.searchInput.stopEditing();
-        this.openChat(bot, undefined, true);
+        if (row && this.onHomeBotOpen) {
+          this.onHomeBotOpen(row);
+        } else {
+          this.openChat(bot, undefined, true);
+        }
       })
-      .gesture(LongPressGesture({ repeat: false }).onAction(() => {
-        this.searchInput.stopEditing();
-        this.selectBot(bot.id);
-      }))
+      .bindContextMenu(homePinMenu(homePinKey(row?.hostId ?? this.hostId, 'bot', bot.id),
+        this.pins.keys.includes(homePinKey(row?.hostId ?? this.hostId, 'bot', bot.id)), this.getUIContext()),
+        ResponseType.LongPress)
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
 
       Button({ type: ButtonType.Normal }) {
-        DisclosureArrow({ expanded: bot.id === this.botId })
+        DisclosureArrow({ expanded: (!row || row.hostId === this.hostId) && bot.id === this.botId })
       }
       .width(38).height(44).padding(0).borderRadius(10)
       .backgroundColor(Color.Transparent)
-      .accessibilityText(bot.name + (bot.id === this.botId ? ' · ' + localized($r('app.string.bot_showing')) :
+      .accessibilityText(bot.name + ((!row || row.hostId === this.hostId) && bot.id === this.botId ?
+        ' · ' + localized($r('app.string.bot_showing')) :
         ' · ' + localized($r('app.string.bot_view'))))
-      .onClick(() => {
-        this.searchInput.stopEditing();
-        this.selectBot(bot.id);
-      })
+      .onClick(() => this.expandBot(bot, row))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
     }.width('100%').padding({ right: 6 }).alignItems(VerticalAlign.Center)
@@ -589,33 +671,55 @@ export struct BotConversationsPage {
   }
 
   @Builder
+  private conversations(bot: DesktopBot) {
+    Column() {
+      this.botActions(bot)
+      ReadNotice({ read: this.chatStatus, subject: localized($r('app.string.bot_chats')), retry: () => this.loadChats(true) })
+      if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
+        LoadingSkeleton({ label: localized($r('app.string.bot_loading_chats')), rows: [0, 1] })
+      } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
+        Notice({ title: localized($r('app.string.bot_no_chats')) })
+      }
+      ForEach(this.chats, (chat: BotConversation) => {
+        this.chatRow(bot, chat)
+      }, (chat: BotConversation) => this.chatKey(bot, chat))
+    }.width('100%').padding({ bottom: 6 })
+  }
+
+  @LocalBuilder
+  private homeBot(item: HomeListItem, divided: boolean) {
+    if (divided) {
+      GroupedDivider({ insetStart: DIVIDER_INSET_AVATAR })
+    }
+    this.botRow(item.row!.bot, item.row)
+    if (item.hostId === this.hostId && item.id === this.botId) {
+      this.conversations(item.row!.bot)
+    }
+  }
+
+  @Builder
   botList() {
     Scroll(this.listScroller) {
       Column({ space: 8 }) {
-        GroupedCard() {
-          ForEach(this.displayedBots(), (bot: DesktopBot, index: number) => {
-            if (index > 0) {
-              GroupedDivider({ insetStart: DIVIDER_INSET_AVATAR })
-            }
-            this.botRow(bot)
-            if (bot.id === this.botId) {
-              Column() {
-                this.botActions(bot)
-                ReadNotice({ read: this.chatStatus, subject: localized($r('app.string.bot_chats')), retry: () => this.loadChats(true) })
-                if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
-                  LoadingSkeleton({ label: localized($r('app.string.bot_loading_chats')), rows: [0, 1] })
-                } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
-                  Notice({ title: localized($r('app.string.bot_no_chats')) })
-                }
-                ForEach(this.chats, (chat: BotConversation) => {
-                  this.chatRow(bot, chat)
-                }, (chat: BotConversation) => this.chatKey(bot, chat))
-              }.width('100%').padding({ bottom: 6 })
-            }
-          }, (bot: DesktopBot) => bot.id + '/' + bot.name)
-        }
-        if (!this.displayedBots().length) {
-          Notice({ title: localized($r('app.string.bot_no_filtered')) })
+        if (this.acrossHosts()) {
+          HomeBotList({ rows: this.homeRows, hosts: this.homeHosts, pins: this.pins, query: this.query,
+            needsOnly: this.needsOnly, showPaused: this.showPaused, onGroupOpen: this.onGroupOpen,
+            botContent: this.homeBot })
+        } else {
+          GroupedCard() {
+            ForEach(this.displayedBots(), (bot: DesktopBot, index: number) => {
+              if (index > 0) {
+                GroupedDivider({ insetStart: DIVIDER_INSET_AVATAR })
+              }
+              this.botRow(bot)
+              if (bot.id === this.botId) {
+                this.conversations(bot)
+              }
+            }, (bot: DesktopBot) => bot.id + '/' + bot.name)
+          }
+          if (!this.displayedBots().length) {
+            Notice({ title: localized($r('app.string.bot_no_filtered')) })
+          }
         }
       }.width('100%').constraintSize({ maxWidth: 640 })
         .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 8, bottom: this.wide ? 16 : 74 + this.bottomInset })
@@ -693,6 +797,11 @@ export struct BotConversationsPage {
     }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 16 })
   }
 
+  private searchHint(): string {
+    return this.acrossHosts() ? localized($r('app.string.home_bot_search')) :
+      localized($r('app.string.bot_search_placeholder'));
+  }
+
   @Builder
   searchBar() {
     Row({ space: 8 }) {
@@ -701,13 +810,13 @@ export struct BotConversationsPage {
           this.searchInput.stopEditing();
           this.filterOpen = true;
         } })
-      Search({ value: this.query, placeholder: localized($r('app.string.bot_search_placeholder')), controller: this.searchInput })
+      Search({ value: this.query, placeholder: this.searchHint(), controller: this.searchInput })
         .layoutWeight(1).height(44).borderRadius(22)
         .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
         .placeholderColor($r('app.color.orca_muted')).textFont({ size: 15 })
         .searchIcon({ size: 18, color: $r('app.color.orca_muted') })
         .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 16, color: $r('app.color.orca_muted') } })
-        .accessibilityText(localized($r('app.string.bot_search_placeholder'))).focusBox(actionFocus())
+        .accessibilityText(this.searchHint()).focusBox(actionFocus())
         .onChange(value => this.changeQuery(value)).onSubmit(() => this.searchInput.stopEditing())
     }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 4, bottom: 8 })
     .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_border_subtle') })
@@ -748,14 +857,14 @@ export struct BotConversationsPage {
         HostSwitcher({ service: this.service, hostId: this.hostId, compact: true, onSelect: this.onSwitchHost })
           .constraintSize({ maxWidth: '80%' }).alignSelf(ItemAlign.Start).margin({ left: 12, bottom: 4 })
       }
-      if (this.state !== ConnectionState.Connected) {
+      if (this.state !== ConnectionState.Connected && !this.hasHomeRows()) {
         Notice({ title: this.hostId ? localized($r('app.string.bot_wait_connection')) : localized($r('app.string.bot_pair_hint')), detail: this.problem,
           action: this.hostId ? localized($r('app.string.action_reconnect')) : '', onAction: () => this.refresh() })
       } else {
-        ReadNotice({ read: this.botStatus, subject: 'Bot', retry: () => this.loadBots(true) })
-        if (!this.botsEnabled) {
+        ReadNotice({ read: this.botStatus, subject: 'Bot', retry: () => this.refresh() })
+        if (!this.botsEnabled && !this.hasHomeRows()) {
           Notice({ title: localized($r('app.string.bot_pc_closed')) })
-        } else if (this.bots.length === 0) {
+        } else if (this.acrossHosts() ? !this.hasHomeRows() : this.bots.length === 0) {
           if (this.botStatus.phase === 'loading' || this.botStatus.phase === 'slow') {
             LoadingSkeleton({ label: localized($r('app.string.bot_loading')) })
           } else if (this.botStatus.phase === 'ready') {
@@ -763,7 +872,7 @@ export struct BotConversationsPage {
           }
         } else if (this.wide) {
           this.searchBar()
-          if (this.query.trim()) {
+          if (!this.acrossHosts() && this.query.trim()) {
             this.searchResults()
           } else {
             this.botList()
@@ -771,7 +880,7 @@ export struct BotConversationsPage {
         } else {
           Stack({ alignContent: Alignment.Bottom }) {
             Column() {
-              if (this.query.trim()) {
+              if (!this.acrossHosts() && this.query.trim()) {
                 this.searchResults()
               } else {
                 this.botList()
@@ -779,8 +888,8 @@ export struct BotConversationsPage {
             }.width('100%').height('100%')
             FloatingSearchBar({
               query: this.query,
-              placeholder: localized($r('app.string.bot_search_placeholder')),
-              searchA11y: localized($r('app.string.bot_search_placeholder')),
+              placeholder: this.searchHint(),
+              searchA11y: this.searchHint(),
               filterLabel: localized($r('app.string.bot_filter')),
               filterActive: this.needsOnly || !this.showPaused,
               filterBadgeCount: (this.needsOnly ? 1 : 0) + (!this.showPaused ? 1 : 0),

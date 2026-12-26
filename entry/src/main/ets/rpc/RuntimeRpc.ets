@@ -181,8 +181,38 @@ export interface DesktopBot {
   folderWorkspaceId?: string;
 }
 
+export interface BotSidebarFolder {
+  id: string;
+  name: string;
+  folded: boolean;
+  keys: string[];
+}
+
+export interface BotSidebarFolders {
+  folders: BotSidebarFolder[];
+}
+
+function sidebarFolders(mirror?: BotSidebarFolders): BotSidebarFolders {
+  const folders: BotSidebarFolder[] = [];
+  const ids = new Set<string>();
+  if (mirror && Array.isArray(mirror.folders)) {
+    for (const folder of mirror.folders) {
+      if (typeof folder?.id !== 'string' || !folder.id || ids.has(folder.id) ||
+        typeof folder.name !== 'string' || !folder.name.trim() || !Array.isArray(folder.keys)) {
+        continue;
+      }
+      ids.add(folder.id);
+      const keys = folder.keys.filter(key => typeof key === 'string' && key.length > 0);
+      folders.push({ id: folder.id, name: folder.name.trim(), folded: folder.folded === true,
+        keys: Array.from(new Set(keys)) });
+    }
+  }
+  return { folders };
+}
+
 export interface DesktopBotList {
   bots: DesktopBot[];
+  botSidebarFolders?: BotSidebarFolders;
   botsEnabled?: boolean;
   capabilities?: string[];
   needsYou?: Record<string, number>;
@@ -727,7 +757,11 @@ export class RuntimeRpc {
   }
 
   async listBots(): Promise<DesktopBotList> {
-    return await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
+    const listing = await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
+    if (listing.botSidebarFolders !== undefined) {
+      listing.botSidebarFolders = sidebarFolders(listing.botSidebarFolders);
+    }
+    return listing;
   }
 
   subscribeClientEvents(listener: (event?: RuntimeClientEvent, error?: Error) => void): SessionSubscription {

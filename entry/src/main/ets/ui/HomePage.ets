@@ -1,13 +1,15 @@
-import { HomeBotRow, HomeBots, previewBots } from '../app/HomeBots';
+import { HomeBotHost, HomeBotRow, HomeBots, rankHomeBots } from '../app/HomeBots';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentActivityRow } from '../rpc/AgentActivity';
 import { formatRelativeTime, stripMarkdownPreview } from '../rpc/BotRpc';
 import { ConnectionState } from '../session/HostSession';
+import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { HostProfile } from '../storage/HostStores';
 import { SectionHeader, actionFocus } from './Chrome';
 import { ActiveConversationRow } from './AgentFeedSection';
 import { BotAvatar } from './BotAvatar';
 import { FloatingSearchBar } from './FloatingSearchBar';
+import { HomeBotList, homePinMenu, watchHomePins } from './HomeBotList';
 import { IconButton, UiIcon } from './IconControls';
 import {
   homeCompactBottomPadding,
@@ -15,7 +17,7 @@ import {
   hostSummarySubtitle
 } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
-import { t } from './models/Localizer';
+import { HomeListItem } from './models/HomeBotList';
 import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
 import { PairingSheet } from './PairingSheet';
 import {
@@ -174,6 +176,7 @@ export struct HostRow {
 @Component
 struct BotSummaryRow {
   @Require @Prop row: HomeBotRow;
+  @Prop pinned: boolean = false;
   service?: OrcaClientService;
   onOpen: (row: HomeBotRow) => void = () => {};
 
@@ -185,7 +188,7 @@ struct BotSummaryRow {
       return localizedArgs($r('app.string.bot_working_count'), this.row.workingCount);
     }
     const clean = stripMarkdownPreview(this.row.preview);
-    return clean || this.row.hostName;
+    return clean;
   }
 
   private timeText(): string {
@@ -218,7 +221,7 @@ struct BotSummaryRow {
             .fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Row({ space: 8 }) {
-            Text(this.subtitle())
+            Text(this.row.hostName + (this.subtitle() ? ' · ' + this.subtitle() : ''))
               .fontSize(ROW_SUBTITLE.fontSize)
               .lineHeight(lineHeightFp(ROW_SUBTITLE))
               .fontColor(this.row.needsYouCount > 0 ? $r('app.color.orca_status_question') : $r('app.color.orca_secondary'))
@@ -245,8 +248,11 @@ struct BotSummaryRow {
     .constraintSize({ minHeight: 64 })
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
     .backgroundColor(Color.Transparent)
-    .accessibilityText(localized($r('app.string.bot_open')) + ' ' + this.row.bot.name + ' · ' + this.subtitle())
+    .accessibilityText(localized($r('app.string.bot_open')) + ' ' + this.row.bot.name + ' · ' +
+      this.row.hostName + ' · ' + this.subtitle())
     .onClick(() => this.onOpen(this.row))
+    .bindContextMenu(homePinMenu(homePinKey(this.row.hostId, 'bot', this.row.bot.id), this.pinned,
+      this.getUIContext()), ResponseType.LongPress)
     .focusBox(actionFocus())
     .hoverEffect(HoverEffect.Highlight)
     .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
@@ -265,6 +271,7 @@ export struct HomePage {
   onAdd: () => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
   onBotOpen: (row: HomeBotRow) => void = () => {};
+  onGroupOpen?: (hostId: string, groupId: string) => void;
   onAllBots: () => void = () => {};
   onAgentOpen: (row: AgentActivityRow) => void = () => {};
   onAllActivity: () => void = () => {};
@@ -275,6 +282,10 @@ export struct HomePage {
   onOpenTasks: (() => void) | undefined = undefined;
   @State private hosts: HostSnapshot[] = [];
   @State private bots: HomeBotRow[] = [];
+  @State private botHosts: HomeBotHost[] = [];
+  @State private botQuery: string = '';
+  @State private pins: HomePinState = { keys: [], folded: [] };
+  private stopPins?: () => void;
   @State private showFirstPairing: boolean = false;
   @State private showPairingCode: boolean = false;
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
@@ -283,8 +294,10 @@ export struct HomePage {
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
-    this.botCatalog = new HomeBots(this.service!, rows => {
+    this.stopPins = watchHomePins(this.getUIContext(), state => this.pins = state);
+    this.botCatalog = new HomeBots(this.service!, (rows, hosts) => {
       this.catalogRows = rows;
+      this.botHosts = hosts;
       this.rankBots();
     });
     this.stopObserving = this.service!.observeHosts(() => {
@@ -293,22 +306,23 @@ export struct HomePage {
         this.showPairingCode = false;
         this.showFirstPairing = true;
       }
-      this.botCatalog?.sync(this.hosts, false, true);
+      this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
     });
   }
 
   aboutToDisappear(): void {
+    this.stopPins?.();
     this.stopObserving?.();
     this.botCatalog?.stop();
     this.botCatalog = undefined;
   }
 
   private refreshBots(): void {
-    this.botCatalog?.sync(this.hosts, true, true);
+    this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen);
   }
 
   private rankBots(): void {
-    this.bots = previewBots(this.catalogRows, this.agentRows);
+    this.bots = rankHomeBots(this.catalogRows, this.agentRows);
     const totalNeeds = this.catalogRows.reduce((sum, row) => sum + Math.max(0, row.needsYouCount), 0);
     this.onNeedsYouCount(totalNeeds);
   }
@@ -323,6 +337,19 @@ export struct HomePage {
 
   private activeCountForHost(hostId: string): number {
     return this.activeRows.filter((row: AgentActivityRow) => row.hostId === hostId).length;
+  }
+
+  private hasBotRows(): boolean {
+    return this.bots.length > 0 || this.botHosts.some(host => host.groups.length > 0);
+  }
+
+  @LocalBuilder
+  private summary(item: HomeListItem, divided: boolean) {
+    if (divided) {
+      GroupedDivider({ insetStart: DIVIDER_INSET_AVATAR })
+    }
+    BotSummaryRow({ row: item.row!, pinned: this.pins.keys.includes(item.key),
+      service: this.service, onOpen: this.onBotOpen })
   }
 
   @Builder
@@ -416,23 +443,21 @@ export struct HomePage {
                 .width('100%')
                 .margin({ bottom: 12 })
               }
-              if (this.bots.length) {
+              if (this.hasBotRows()) {
                 SectionHeader({
                   title: 'Bots',
-                  count: this.catalogRows.length || this.bots.length,
+                  count: this.bots.length + this.botHosts.reduce((sum, host) => sum + host.groups.length, 0),
                   actionLabel: localized($r('app.string.home_view_all_bots')),
                   onAction: this.onAllBots
                 })
-                Column() {
-                  GroupedCard() {
-                    ForEach(this.bots.map(row => row.key), (key: string, index: number) => {
-                      if (index > 0) {
-                        GroupedDivider({ insetStart: DIVIDER_INSET_AVATAR })
-                      }
-                      BotSummaryRow({ row: this.bots.find(row => row.key === key)!, service: this.service, onOpen: this.onBotOpen })
-                    }, (key: string) => key)
-                  }
-                }.width('100%').borderRadius(CARD_RADIUS)
+                Search({ value: this.botQuery, placeholder: localized($r('app.string.home_bot_search')) })
+                  .width('100%').height(42).borderRadius(CARD_RADIUS).margin({ bottom: 8 })
+                  .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+                  .placeholderColor($r('app.color.orca_muted')).textFont({ size: 15 })
+                  .accessibilityText(localized($r('app.string.home_bot_search'))).focusBox(actionFocus())
+                  .onChange(value => this.botQuery = value)
+                HomeBotList({ rows: this.bots, hosts: this.botHosts, query: this.botQuery, pins: this.pins,
+                  preview: true, onGroupOpen: this.onGroupOpen, botContent: this.summary })
               }
               if (this.activeRows.length) {
                 SectionHeader({
@@ -486,9 +511,9 @@ export struct HomePage {
                   .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
                   .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
               }
-              if (!this.bots.length || !this.activeRows.length) {
+              if (!this.hasBotRows() || !this.activeRows.length) {
                 Flex({ wrap: FlexWrap.Wrap }) {
-                  if (!this.bots.length) {
+                  if (!this.hasBotRows()) {
                     this.sectionAction(localized($r('app.string.home_view_all_bots')), this.onAllBots)
                   }
                   if (!this.activeRows.length) {
@@ -505,8 +530,8 @@ export struct HomePage {
 
           if (!this.wide) {
             FloatingSearchBar({
-              placeholder: t('home_search_or_new', '搜索或新建'),
-              searchA11y: t('home_search_or_new', '搜索或新建'),
+              placeholder: localized($r('app.string.home_search_sessions')),
+              searchA11y: localized($r('app.string.home_search_sessions')),
               showFilter: false,
               showAdd: true,
               addLabel: localized($r('app.string.action_add_computer')),
