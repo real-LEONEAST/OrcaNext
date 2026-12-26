@@ -13,7 +13,7 @@ import { connectionLabel, friendlyError } from './models/Presentation';
 import { ConnectionState } from '../session/HostSession';
 import { PairingAttemptError } from '../session/PairingRecovery';
 import { TransportType } from '../transport/Transport';
-import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS } from './theme/Theme';
+import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS, RADIUS } from './theme/Theme';
 
 type PairingRead = '' | 'scan' | 'paste';
 
@@ -343,7 +343,7 @@ export struct PairingSheet {
               .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           }
           Button(this.pairing ? localized($r('app.string.pairing_cancel')) : localized($r('app.string.pairing_change_code')), { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
-            .width('100%').fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+            .width('100%').borderRadius(RADIUS.control).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
             .enabled(!this.canceling).onClick(() => this.useNewCode())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })

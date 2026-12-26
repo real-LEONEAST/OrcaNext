@@ -2,6 +2,7 @@ import { drawing } from '@kit.ArkGraphics2D';
 import { ColorMetrics } from '@kit.ArkUI';
 import { actionFocus } from './Chrome';
 import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 
 @Component
 export struct UiIcon {
@@ -88,7 +89,7 @@ export struct IconListRow {
         }
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 12, top: 5, bottom: 5 })
-      .backgroundColor(Color.Transparent).enabled(this.available).opacity(this.available ? 1 : 0.55)
+      .borderRadius(RADIUS.control).backgroundColor(Color.Transparent).enabled(this.available).opacity(this.available ? 1 : 0.55)
       .accessibilityText([this.label, this.detail, this.selected ? '已选中' : ''].filter(value => value).join('，'))
       .onClick(() => this.action()).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })

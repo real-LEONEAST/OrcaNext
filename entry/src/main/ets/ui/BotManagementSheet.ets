@@ -12,6 +12,7 @@ import {
   affectsBot, BotUpkeepScope, formatUpkeep, identityPatch, tidyStatus, upkeepError, upkeepStamp, validTidyView
 } from './models/BotUpkeep';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { RADIUS } from './theme/Theme';
 
 const MAX_TIDY_READS = 8;
 
@@ -257,7 +258,7 @@ export struct BotManagementSheet {
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         DisclosureArrow()
       }.width('100%').padding(16)
-    }.width('100%').constraintSize({ minHeight: 48 }).padding(0).backgroundColor(Color.Transparent)
+    }.width('100%').constraintSize({ minHeight: 48 }).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
       .enabled(!this.locked).focusBox(actionFocus()).onClick(() => {
         if (!this.current() || this.locked) return;
         this.page = page;

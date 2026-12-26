@@ -8,6 +8,7 @@ import { localized, localizedArgs } from './models/Localized';
 import { DIVIDER_INSET_AVATAR, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { UnreadDotBadge } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 import { ROW_SUBTITLE, ROW_TITLE_MEDIUM, lineHeightFp } from './theme/Typography';
 
 function pinsError(ui: UIContext): void {
@@ -87,7 +88,7 @@ export struct HomeBotList {
         }
         DisclosureArrow({ expanded: !this.view.pinnedFolded })
       }.width('100%')
-    }.height(46).width('100%').padding({ left: 14, right: 14 }).backgroundColor(Color.Transparent)
+    }.height(46).width('100%').padding({ left: 14, right: 14 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
       .accessibilityText(this.foldLabel(localized($r('app.string.home_pinned')), this.view.pinnedFolded, this.view.pinnedNeeds))
       .onClick(() => this.toggle(PINNED_SECTION, this.view.pinnedFolded))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -120,7 +121,7 @@ export struct HomeBotList {
           UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
         }
       }.width('100%')
-    }.width('100%').constraintSize({ minHeight: 64 })
+    }.width('100%').constraintSize({ minHeight: 64 }).borderRadius(RADIUS.control)
       .padding({ left: 14, right: 14, top: 10, bottom: 10 }).backgroundColor(Color.Transparent)
       .accessibilityText(item.kind === 'folder' && !this.query.trim() ?
         this.foldLabel(item.name + ' · ' + item.hostName, item.folded, item.needsYouCount) :

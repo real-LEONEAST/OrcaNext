@@ -8,6 +8,7 @@ import {
 import { BrowserCast, BrowserCredentials, BrowserNavigation } from '../rpc/BrowserRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { Notice, actionFocus } from './Chrome';
+import { RADIUS } from './theme/Theme';
 import { BrowserGeometry, BrowserPoint, browserGeometry, browserPoint, browserWheelDelta } from './models/BrowserViewport';
 import { localized } from './models/Localized';
 import { friendlyError, sendError } from './models/Presentation';
@@ -568,6 +569,7 @@ export struct BrowserPane {
   @Builder
   tool(label: string, accessible: string, available: boolean, action: () => void) {
     Button(label, { type: ButtonType.Normal }).height(44).constraintSize({ minWidth: 40 }).padding({ left: 6, right: 6 })
+      .borderRadius(RADIUS.tile)
       .fontSize(13).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
       .enabled(available).opacity(available ? 1 : 0.45).accessibilityText(accessible)
       .focusBox(actionFocus()).onClick(action)

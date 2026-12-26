@@ -7,6 +7,7 @@ import {
   undoResult, upkeepClock, upkeepError, upkeepStamp
 } from './models/BotUpkeep';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { RADIUS } from './theme/Theme';
 
 const PAGE_SIZE = 40;
 
@@ -125,7 +126,7 @@ export struct BotMemoryHistoryPane {
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           DisclosureArrow({ expanded: this.expanded === row.id })
         }.width('100%')
-      }.width('100%').constraintSize({ minHeight: 48 }).padding(0).backgroundColor(Color.Transparent)
+      }.width('100%').constraintSize({ minHeight: 48 }).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
         .focusBox(actionFocus()).onClick(() => this.expanded = this.expanded === row.id ? '' : row.id)
       if (this.expanded === row.id) {
         ForEach(memoryDiff(row), (line: MemoryDiff) => {

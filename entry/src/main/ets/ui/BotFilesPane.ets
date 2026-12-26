@@ -10,6 +10,7 @@ import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 
 @Component
 export struct BotFilesPane {
@@ -239,7 +240,7 @@ export struct BotFilesPane {
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.orca_muted')])
         }
       }.width('100%')
-    }.width('100%').height(50).padding({ left: 14, right: 14 }).backgroundColor(Color.Transparent)
+    }.width('100%').height(50).padding({ left: 14, right: 14 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText(row.name)
@@ -254,7 +255,7 @@ export struct BotFilesPane {
         Text(match).fontSize(15).fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
       }.width('100%')
-    }.width('100%').height(48).padding({ left: 14, right: 14 }).backgroundColor(Color.Transparent)
+    }.width('100%').height(48).padding({ left: 14, right: 14 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText(match)
@@ -275,7 +276,7 @@ export struct BotFilesPane {
                 SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(15).fontColor([$r('app.color.orca_accent')])
                 Text(localized($r('app.string.action_back'))).fontSize(13).fontColor($r('app.color.orca_accent'))
               }
-            }.height(34).padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
+            }.height(34).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
               .focusBox(actionFocus()).onClick(() => this.goUp())
             Text(this.path || this.folder).fontSize(13).fontColor($r('app.color.orca_muted'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)

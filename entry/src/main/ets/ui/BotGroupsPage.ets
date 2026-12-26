@@ -11,6 +11,7 @@ import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatPromptCard } from './ChatPromptCard';
 import { Notice, PageTitle, actionFocus } from './Chrome';
+import { RADIUS } from './theme/Theme';
 import { homePinMenu, watchHomePins } from './HomeBotList';
 import { InitialGroup } from './models/HomeBotList';
 import { localized, localizedArgs } from './models/Localized';
@@ -583,7 +584,7 @@ export struct BotGroupsPage {
               action: () => this.applyContact(contact) })
           }, (contact: GroupContact) => contact.key + ':' + contact.name + ':' + contact.mentionable)
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').constraintSize({ maxHeight: 172 }).borderRadius(12)
+      }.width('100%').constraintSize({ maxHeight: 172 }).borderRadius(RADIUS.surface).clip(true)
         .backgroundColor($r('app.color.orca_panel')).border({ width: 1, color: $r('app.color.orca_outline') })
     }
   }
@@ -619,7 +620,7 @@ export struct BotGroupsPage {
                   SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
                 }
               }.width('100%')
-            }.height(46).width('100%').padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
+            }.height(46).width('100%').padding({ left: 8, right: 8 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
               .accessibilityText(bot.name + (this.members.includes(bot.id) ? ' · ' + localized($r('app.string.bg_selected')) :
               ' · ' + localized($r('app.string.bg_not_selected'))))
               .enabled(!this.busy).onClick(() => this.changeMember(bot.id)).focusBox(actionFocus())
@@ -649,7 +650,7 @@ export struct BotGroupsPage {
         }
         ForEach(this.contacts(), (contact: GroupContact) => {
           Button(contact.name + ' · ' + (contact.computer || this.hostName), { type: ButtonType.Normal })
-            .width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+            .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).focusBox(actionFocus())
             .enabled(this.composerReady() && this.botsReady && contact.mentionable).onClick(() => {
               this.contact = contact;
               this.sheetOpen = false;
@@ -670,7 +671,7 @@ export struct BotGroupsPage {
           Button(this.botName(prompt.botId) + (prompt.item.body.kind === 'approval' ?
             ' · ' + localized($r('app.string.bg_approval_suffix')) :
             ' · ' + localized($r('app.string.bg_question_suffix'))),
-            { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+            { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).focusBox(actionFocus())
             .backgroundColor(prompt.key === this.promptKey ?
               $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
             .fontColor($r('app.color.orca_ink')).enabled(!this.busy).onClick(() => this.promptKey = prompt.key)
@@ -866,7 +867,7 @@ export struct BotGroupsPage {
           Column({ space: 8 }) {
             ForEach(this.groups, (group: BotGroup) => {
               IconListRow({ glyph: $r('app.media.ui_users_round'), label: group.name, available: this.online,
-                action: () => this.pick(group) }).borderRadius(11).backgroundColor($r('app.color.orca_panel'))
+                action: () => this.pick(group) }).backgroundColor($r('app.color.orca_panel'))
                 .bindContextMenu(homePinMenu(homePinKey(this.hostId, 'group', group.id),
                   this.pins.keys.includes(homePinKey(this.hostId, 'group', group.id)), this.getUIContext()),
                   ResponseType.LongPress)

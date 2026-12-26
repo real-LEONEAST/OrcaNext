@@ -176,6 +176,7 @@ struct UsageProviderCard {
       }
       .width('100%')
       .constraintSize({ minHeight: 28 })
+      .borderRadius(RADIUS.control)
       .padding({ left: 4, right: 4, top: 6, bottom: 2 })
       .backgroundColor(Color.Transparent)
       .accessibilityText(this.provider.title + (this.expanded ? ' · ' + localized($r('app.string.aux_collapse_details')) :

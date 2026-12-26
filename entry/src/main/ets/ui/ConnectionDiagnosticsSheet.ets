@@ -1,4 +1,5 @@
 import { actionFocus } from './Chrome';
+import { RADIUS } from './theme/Theme';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import {
@@ -119,7 +120,7 @@ export struct ConnectionDiagnosticsSheet {
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           Button(this.reconnecting ? localized($r('app.string.aux_reconnecting')) :
       localized($r('app.string.host_reconnect')), { type: ButtonType.Normal })
-            .width('100%').constraintSize({ minHeight: 48 }).backgroundColor($r('app.color.orca_raised'))
+            .width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
             .fontColor($r('app.color.orca_accent')).enabled(!this.reconnecting).onClick(() => this.reconnect())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })

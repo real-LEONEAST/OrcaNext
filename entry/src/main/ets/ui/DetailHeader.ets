@@ -11,6 +11,7 @@ import { ChromeSurface } from './models/TopBarChrome';
 import { connectionLabel } from './models/Presentation';
 import { UnreadDotBadge } from './primitives/StatusIndicator';
 import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 import { COUNT_BADGE, NAV_SUBTITLE, NAV_TITLE, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 export interface HeaderQuickAction {
@@ -165,7 +166,7 @@ export struct DetailHeader {
       Text(connectionLabel(this.state, this.transport)).fontSize(12).fontColor($r('app.color.orca_muted'))
       Button(this.state === ConnectionState.Connected ? localized($r('app.string.detail_refresh_session')) :
       localized($r('app.string.action_reconnect')), { type: ButtonType.Normal })
-        .height(36).fontSize(13).onClick(() => {
+        .height(36).borderRadius(RADIUS.control).fontSize(13).onClick(() => {
           this.infoOpen = false;
           this.onRefresh();
         })
@@ -199,7 +200,7 @@ export struct DetailHeader {
       if (this.actions.length) {
         Button({ type: ButtonType.Normal }) {
           UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
-        }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+        }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
           .accessibilityText(localized($r('app.string.detail_more_actions')))
           .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
@@ -207,7 +208,7 @@ export struct DetailHeader {
       } else if (this.infoTitle) {
         Button({ type: ButtonType.Normal }) {
           UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
-        }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+        }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
           .accessibilityText(localized($r('app.string.detail_workspace_info')))
           .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })

@@ -5,7 +5,7 @@ import { AgentNotify } from '../app/AgentNotify';
 import { PageTitle, actionFocus } from './Chrome';
 import { HostRow } from './HomePage';
 import { AppLanguage, AppLanguageStore, restartAppForLanguage } from '../storage/AppLanguage';
-import { SCREEN_INSET, ThemeMode } from './theme/Theme';
+import { RADIUS, SCREEN_INSET, ThemeMode } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
@@ -263,6 +263,7 @@ export struct SettingsPage {
       }.width('100%').alignItems(VerticalAlign.Center)
     }
     .width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14, top: 6, bottom: 6 })
+    .borderRadius(RADIUS.control)
     .backgroundColor(Color.Transparent)
     .accessibilityText(label)
     .onClick(action)

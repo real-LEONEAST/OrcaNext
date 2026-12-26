@@ -7,6 +7,7 @@ import {
 import { localized } from './models/Localized';
 import { t } from './models/Localizer';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { RADIUS } from './theme/Theme';
 import {
   CHAT_META, META, NAV_SUBTITLE, NAV_TITLE, ROW_TITLE
 } from './theme/Typography';
@@ -196,7 +197,7 @@ export struct BotToolsPane {
           Text(localized($r('app.string.action_back'))).fontSize(15).fontColor($r('app.color.orca_accent'))
         }
       }
-      .height(48).padding({ left: 8, right: 10 }).backgroundColor(Color.Transparent)
+      .height(48).padding({ left: 8, right: 10 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
       .enabled(!this.locked).focusBox(actionFocus()).onClick(() => this.onBack())
       Column({ space: 1 }) {
         Text(t('bot_tools_title', '工具')).fontSize(NAV_TITLE.fontSize)
@@ -208,7 +209,7 @@ export struct BotToolsPane {
       Button({ type: ButtonType.Normal }) {
         UiIcon({ glyph: $r('app.media.ui_refresh_cw'), iconSize: 20, tint: $r('app.color.orca_ink') })
       }
-      .width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+      .width(48).height(48).padding(0).borderRadius(RADIUS.floating).backgroundColor(Color.Transparent)
       .enabled(this.online && !this.loading).opacity(this.online && !this.loading ? 1 : 0.4)
       .accessibilityText(t('bot_tools_refresh', '刷新工具清单')).focusBox(actionFocus())
       .onClick(() => { this.reload(); })
