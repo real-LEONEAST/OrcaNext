@@ -32,6 +32,27 @@ interface CreateTabParams {
 }
 
 interface CreateTabResult { browserPageId?: string }
+interface TabListParams { worktree: string }
+interface BrowserTabRaw {
+  browserPageId?: string;
+  url?: string;
+  title?: string;
+  active?: boolean;
+  index?: number;
+  loading?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  certificateFailure?: Object | null;
+  loadError?: Object | null;
+  worktreeId?: string | null;
+  profileId?: string;
+  profileLabel?: string;
+}
+interface TabListResultRaw { tabs?: BrowserTabRaw[] }
+interface TabCloseParams { worktree: string; page: string }
+interface TabCloseResultRaw { closed?: boolean }
+interface TabSwitchParams { worktree: string; page: string }
+interface TabSwitchResultRaw { switched?: number; browserPageId?: string }
 interface SubscriptionParams { subscriptionId: string }
 interface Unsubscribed { unsubscribed?: boolean }
 interface AckParams extends SubscriptionParams { seq: number }
@@ -46,6 +67,70 @@ interface NavigationResult { url?: string }
 
 export interface BrowserCredentials { username: string; password: string }
 export type BrowserNavigation = 'back' | 'forward' | 'reload' | 'stop';
+
+export interface BrowserRemoteTab {
+  browserPageId: string;
+  url: string;
+  title: string;
+  active: boolean;
+  index: number;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  certificateFailure: boolean;
+  loadError: boolean;
+}
+
+export interface BrowserTabListResult {
+  supported: boolean;
+  tabs: BrowserRemoteTab[];
+}
+
+export interface BrowserTabOpenResult {
+  supported: boolean;
+  browserPageId: string;
+}
+
+export interface BrowserTabCloseResult {
+  supported: boolean;
+  closed: boolean;
+}
+
+export interface BrowserTabActivateResult {
+  supported: boolean;
+  browserPageId: string;
+}
+
+const BROWSER_MISSING_METHOD_CODES: string[] = [
+  'method_not_found', 'method_not_supported', 'unknown_method', 'unsupported', 'browser_unavailable', 'forbidden'
+];
+
+export function browserMethodUnavailable(error: Error): boolean {
+  return error instanceof RpcError && BROWSER_MISSING_METHOD_CODES.includes(error.code);
+}
+
+function worktreeTarget(worktreeId: string): string {
+  return worktreeId.startsWith('id:') ? worktreeId : 'id:' + worktreeId;
+}
+
+function parseRemoteTab(raw: BrowserTabRaw, fallbackIndex: number): BrowserRemoteTab | undefined {
+  if (!raw || typeof raw.browserPageId !== 'string' || !raw.browserPageId) {
+    return undefined;
+  }
+  const index = typeof raw.index === 'number' && Number.isFinite(raw.index) ? raw.index : fallbackIndex;
+  return {
+    browserPageId: raw.browserPageId,
+    url: typeof raw.url === 'string' ? raw.url : '',
+    title: typeof raw.title === 'string' ? raw.title : '',
+    active: raw.active === true,
+    index,
+    loading: raw.loading === true,
+    canGoBack: raw.canGoBack === true,
+    canGoForward: raw.canGoForward === true,
+    certificateFailure: !!raw.certificateFailure && typeof raw.certificateFailure === 'object',
+    loadError: !!raw.loadError && typeof raw.loadError === 'object'
+  };
+}
 
 export interface BrowserViewer {
   onEvent: (event: BrowserEvent) => void;
@@ -85,19 +170,107 @@ export class BrowserRpc {
     this.session = session;
   }
 
-  async createTab(worktreeId: string, epoch: number): Promise<string> {
+  async createTab(worktreeId: string, epoch: number, inputUrl: string = 'about:blank'): Promise<string> {
     if (!worktreeId) {
       throw new RpcError('browser_scope', 'Select a workspace first');
     }
+    const address = browserAddress(inputUrl);
+    if (!address) {
+      throw new RpcError('browser_address', '请输入有效的 HTTP 或 HTTPS 地址。');
+    }
     const connection = this.session.rpcAtEpoch(epoch);
     const params: CreateTabParams = {
-      worktree: 'id:' + worktreeId, url: 'about:blank', waitForRegistration: true, activate: true, navigation: 'caller'
+      worktree: worktreeTarget(worktreeId), url: address, waitForRegistration: true, activate: true, navigation: 'caller'
     };
     const result = await connection.call('browser.tabCreate', params, 30000, false) as CreateTabResult | undefined;
     if (typeof result?.browserPageId !== 'string' || !result.browserPageId) {
       throw new RpcError('protocol', 'The host did not confirm a browser page id');
     }
     return result.browserPageId;
+  }
+
+  async listTabs(worktreeId: string, epoch: number): Promise<BrowserTabListResult> {
+    if (!worktreeId) {
+      return { supported: false, tabs: [] };
+    }
+    const connection = this.session.rpcAtEpoch(epoch);
+    const params: TabListParams = { worktree: worktreeTarget(worktreeId) };
+    try {
+      const result = await connection.call('browser.tabList', params, 15000, false) as TabListResultRaw | undefined;
+      if (!result || !Array.isArray(result.tabs)) {
+        throw new RpcError('protocol', 'The host did not return a browser tab list');
+      }
+      const tabs: BrowserRemoteTab[] = [];
+      for (let i = 0; i < result.tabs.length; i++) {
+        const tab = parseRemoteTab(result.tabs[i], tabs.length);
+        if (tab) {
+          tabs.push(tab);
+        }
+      }
+      return { supported: true, tabs };
+    } catch (error) {
+      if (browserMethodUnavailable(error as Error)) {
+        return { supported: false, tabs: [] };
+      }
+      throw error as Error;
+    }
+  }
+
+  async openTab(worktreeId: string, epoch: number, inputUrl: string): Promise<BrowserTabOpenResult> {
+    if (!worktreeId) {
+      throw new RpcError('browser_scope', 'Select a workspace first');
+    }
+    const address = browserAddress(inputUrl);
+    if (!address || address === 'about:blank') {
+      throw new RpcError('browser_address', '请输入有效的 HTTP 或 HTTPS 地址。');
+    }
+    try {
+      const browserPageId = await this.createTab(worktreeId, epoch, address);
+      return { supported: true, browserPageId };
+    } catch (error) {
+      if (browserMethodUnavailable(error as Error)) {
+        return { supported: false, browserPageId: '' };
+      }
+      throw error as Error;
+    }
+  }
+
+  async closeTab(worktreeId: string, page: string, epoch: number): Promise<BrowserTabCloseResult> {
+    if (!worktreeId || !page) {
+      throw new RpcError('browser_scope', 'Select a published browser page first');
+    }
+    const connection = this.session.rpcAtEpoch(epoch);
+    const params: TabCloseParams = { worktree: worktreeTarget(worktreeId), page };
+    try {
+      const result = await connection.call('browser.tabClose', params, 15000, false) as TabCloseResultRaw | undefined;
+      if (typeof result?.closed !== 'boolean') {
+        throw new RpcError('protocol', 'The host did not confirm the browser tab close');
+      }
+      return { supported: true, closed: result.closed };
+    } catch (error) {
+      if (browserMethodUnavailable(error as Error)) {
+        return { supported: false, closed: false };
+      }
+      throw error as Error;
+    }
+  }
+
+  async activateTab(worktreeId: string, page: string, epoch: number): Promise<BrowserTabActivateResult> {
+    if (!worktreeId || !page) {
+      throw new RpcError('browser_scope', 'Select a published browser page first');
+    }
+    const connection = this.session.rpcAtEpoch(epoch);
+    const params: TabSwitchParams = { worktree: worktreeTarget(worktreeId), page };
+    try {
+      const result = await connection.call('browser.tabSwitch', params, 15000, false) as TabSwitchResultRaw | undefined;
+      const browserPageId = typeof result?.browserPageId === 'string' && result.browserPageId ? result.browserPageId : page;
+      return { supported: true, browserPageId };
+    } catch (error) {
+      if (browserMethodUnavailable(error as Error)) {
+        return { supported: false, browserPageId: '' };
+      }
+      throw error as Error;
+    }
   }
 
   view(worktreeId: string, page: string, epoch: number, pagePrompts: boolean, viewer: BrowserViewer): BrowserCast {
@@ -113,7 +286,7 @@ export class BrowserRpc {
       const previous = this.active.close();
       this.retiring = this.retiring.then(() => previous);
     }
-    const cast = new BrowserCast(connection, { worktree: 'id:' + worktreeId, page }, viewer, this.retiring, pagePrompts);
+    const cast = new BrowserCast(connection, { worktree: worktreeTarget(worktreeId), page }, viewer, this.retiring, pagePrompts);
     this.active = cast;
     return cast;
   }
