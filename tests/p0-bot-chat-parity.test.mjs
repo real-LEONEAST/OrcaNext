@@ -59,19 +59,20 @@ test('quote formatter and streaming assistant detection support the minimal assi
   assert.match(chat, /this\.row\.value\.role === 'assistant' && !this\.streaming && !!\(this\.row\.value\.copyText\?\.trim\(\)\)/);
 });
 
-test('Bot item updates expose capsule metadata, survive tail cache, and wire clickable navigation', async () => {
+test('Bot item updates expose card metadata, survive tail cache, and wire item navigation', async () => {
   const note = botItemNoteUpdate(
     [{ event: 'status', number: 42, title: '对齐顶栏', from: 'planned', to: 'working' }],
     'bot',
     'm100',
     'OrcaNext开发总监'
   );
-  assert.deepEqual(note.item, {
-    number: 42,
-    title: '对齐顶栏',
-    status: 'working',
-    action: 'OrcaNext开发总监 变更了状态'
-  });
+  assert.equal(note.items.length, 1);
+  const [moved] = note.items;
+  assert.equal(moved.number, 42);
+  assert.equal(moved.title, '对齐顶栏');
+  assert.equal(moved.status, 'working');
+  assert.equal(moved.action, '待办 → 进行中');
+  assert.match(moved.detail, /OrcaNext开发总监 变更了状态/);
 
   const mail = botItemMailUpdate(
     'Your owner updated (item 7 "检查兼容")',
@@ -79,12 +80,13 @@ test('Bot item updates expose capsule metadata, survive tail cache, and wire cli
     [{ number: 7, eventId: 'e12' }],
     'msg_item_e12'
   );
-  assert.deepEqual(mail.item, {
-    number: 7,
-    title: '检查兼容',
-    status: 'done',
-    action: '你变更了状态'
-  });
+  assert.equal(mail.items.length, 1);
+  const [done] = mail.items;
+  assert.equal(done.number, 7);
+  assert.equal(done.title, '检查兼容');
+  assert.equal(done.status, 'done');
+  assert.equal(done.action, '已完成');
+  assert.match(done.detail, /你变更了状态/);
 
   const rawItem = {
     itemId: 'note-42',
@@ -100,8 +102,8 @@ test('Bot item updates expose capsule metadata, survive tail cache, and wire cli
     }
   };
   const parsed = agentMail(rawItem);
-  assert.equal(parsed.item.number, 42);
-  assert.equal(parsed.item.status, 'working');
+  assert.equal(parsed.items[0].number, 42);
+  assert.equal(parsed.items[0].status, 'working');
 
   let saved = '';
   const cache = new ChatTailCache('', async value => { saved = value; });
@@ -109,13 +111,13 @@ test('Bot item updates expose capsule metadata, survive tail cache, and wire cli
   await cache.flush();
   const cached = new ChatTailCache(saved).read('host', 'bot-home');
   const rows = transcriptRows(cached.items.map(item => ({ item, sections: chatSections(item.body) })), true);
-  assert.equal(rows[0].mail.item.number, 42);
-  assert.equal(rows[0].mail.item.title, '对齐顶栏');
-  assert.equal(rows[0].mail.item.status, 'working');
+  assert.equal(rows[0].mail.items[0].number, 42);
+  assert.equal(rows[0].mail.items[0].title, '对齐顶栏');
+  assert.equal(rows[0].mail.items[0].status, 'working');
 
   const changed = {
     ...rows[0],
-    mail: { ...rows[0].mail, item: { ...rows[0].mail.item, status: 'done' } }
+    mail: { ...rows[0].mail, items: [{ ...rows[0].mail.items[0], status: 'done' }] }
   };
   assert.equal(sameTranscriptMessage(rows[0], changed), false);
 
@@ -125,8 +127,12 @@ test('Bot item updates expose capsule metadata, survive tail cache, and wire cli
   assert.match(itemsPage, /bot_item_not_found/);
 
   const chat = read('entry/src/main/ets/ui/ChatMessage.ets');
-  assert.match(chat, /itemCapsuleRow\(/);
-  assert.match(chat, /this\.onOpenItem\(summary\.number, this\.row\.value\.mail\?\.itemEventId\)/);
+  assert.match(chat, /if \(this\.summaries\(\)\.length\) \{\s*this\.itemCards\(\)/);
+  assert.match(chat, /BotItemChatCard\(\{ summary,/);
+  const card = read('entry/src/main/ets/ui/BotItemChatCard.ets');
+  assert.match(card, /this\.onOpenItem\(this\.summary\.number, this\.summary\.itemEventId \?\? this\.itemEventId,\s*this\.summary\.uid, this\.summary\.ownerBotId, this\.summary\.questionId\)/);
+  const pane = read('entry/src/main/ets/ui/ChatPane.ets');
+  assert.match(pane, /canOpenItem: !!this\.botId && this\.online && this\.canOpenBotItem,\s*onOpenItem: this\.onOpenItem/);
 });
 
 test('automations filter by bot id, prefill selected bot on create, and keep global tab unchanged', () => {

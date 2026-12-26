@@ -3,29 +3,48 @@ import { botItemStatusLabel } from './BotRpc';
 import { t } from '../ui/models/Localizer';
 
 export interface BotItemMailRef {
+  uid?: string;
   eventId?: string;
   number?: number;
+  kind?: string;
 }
 
 export interface BotItemNoteAuthor {
   title?: string | null;
 }
 
+export interface BotItemNoteQuestion {
+  id?: string;
+  text?: string;
+}
+
 export interface BotItemNoteEntry {
+  uid?: string;
   event: string;
   number?: number;
   title?: string;
+  status?: string;
   from?: string;
   to?: string;
   note?: string;
   text?: string;
+  question?: BotItemNoteQuestion;
 }
 
 export interface BotItemSummary {
+  uid?: string;
+  ownerBotId?: string;
+  itemEventId?: string;
   number?: number;
   title: string;
   status?: string;
+  event?: string;
+  questionId?: string;
+  questionText?: string;
+  answered?: boolean;
   action: string;
+  detail?: string;
+  entries?: BotItemNoteEntry[];
 }
 
 export interface BotItemUpdate {
@@ -33,14 +52,13 @@ export interface BotItemUpdate {
   detail: string;
   itemEventId?: string;
   answered?: boolean;
-  item?: BotItemSummary;
+  items: BotItemSummary[];
 }
 
-interface ItemChange {
+interface ItemChange extends BotItemNoteEntry {
+  eventId?: string;
   action: string;
-  number?: number;
   title: string;
-  status?: string;
   words: string;
 }
 
@@ -80,25 +98,85 @@ function mailActionText(action: string): string {
   }
 }
 
-function summarize(changes: ItemChange[], actor: string, itemEventId?: string): BotItemUpdate {
+function transition(change: BotItemNoteEntry): string {
+  const status = change.to || change.status;
+  if (!status) {
+    return '';
+  }
+  const from = change.from;
+  return from && from !== status ? botItemStatusLabel(from) + ' → ' + botItemStatusLabel(status) :
+    botItemStatusLabel(status);
+}
+
+function groupChanges(changes: ItemChange[]): ItemChange[][] {
+  const groups = new Map<string, ItemChange[]>();
+  changes.forEach((change, index) => {
+    const key = change.uid ? 'uid:' + change.uid :
+      change.number !== undefined ? 'number:' + change.number.toString() : 'entry:' + index.toString();
+    const group = groups.get(key);
+    if (group) {
+      group.push(change);
+    } else {
+      groups.set(key, [change]);
+    }
+  });
+  return Array.from(groups.values());
+}
+
+function itemSummary(group: ItemChange[], actor: string, ownerBotId?: string, allowQuestion: boolean = false): BotItemSummary {
+  const latest = group.slice().reverse();
+  const moved = latest.find(change => change.event === 'status');
+  const made = group.find(change => change.event === 'made');
+  const answer = group.find(change => change.action === '回答了');
+  const primary = moved ?? made ?? answer ?? latest[0];
+  const status = moved?.status || moved?.to || made?.status || latest.find(change => change.status)?.status;
+  const title = latest.find(change => change.title)?.title ?? '';
+  const number = latest.find(change => change.number !== undefined)?.number;
+  const question = allowQuestion ? latest.find(change => change.event === 'commented' && change.question) : undefined;
+  let questionText = question?.question?.text || question?.text;
+  // Older notes put the question just before the move or after creation/the last move.
+  // A standalone comment, an owner reply or a delivery id is not a question.
+  if (allowQuestion && !question && status === 'needs_you' && (moved || made)) {
+    const at = group.indexOf(primary);
+    const comment = latest.find(change => change.event === 'commented');
+    const index = comment ? group.indexOf(comment) : -1;
+    if (comment && (index > at || (moved && index === at - 1))) {
+      questionText = comment.text || title;
+    }
+  }
+  let action = actor + mailActionText(primary.action);
+  if ((question || questionText) && (!status || status === 'needs_you')) {
+    action = t('bot_item_chat_question', '需要你决定');
+  } else if (answer) {
+    action = actor + mailActionText(answer.action);
+  } else if (moved && status) {
+    action = transition(moved);
+  } else if (made) {
+    action = t('bot_item_chat_added', '已添加');
+  }
+  const label = number ? '任务项 #' + number.toString() : '任务项';
+  const history = group.map(change =>
+    [actor + mailActionText(change.action), change.words].filter(value => value).join('\n')).join('\n\n');
+  const detail = (title ? label + ' · ' + title : label) + '\n' + history;
+  return { uid: primary.uid, ownerBotId, number, title, status, event: primary.event, action, detail,
+    itemEventId: group.find(change => change.eventId)?.eventId,
+    questionId: question?.question?.id, questionText, answered: !!answer, entries: group };
+}
+
+function summarize(changes: ItemChange[], actor: string, itemEventId?: string, ownerBotId?: string,
+  allowQuestion: boolean = false): BotItemUpdate {
+  const prefix = actor === '你' ? actor : actor + ' ';
+  const items = groupChanges(changes).map(group => itemSummary(group, prefix, ownerBotId, allowQuestion));
   const lead = changes.find(change => change.action === '回答了') ??
-    changes.find(change => change.action === '评论了') ?? changes[0];
-  const separator = actor === '你' ? '' : ' ';
+    changes.find(change => change.event === 'status' || change.event === 'made') ?? changes[0];
   const isAnswer = lead.action === '回答了';
   const excerpt = isAnswer ? answerPreview(lead.words) : singleLine(lead.words);
-  const detail = changes.map(change => {
-    const label = change.number ? '任务项 #' + change.number.toString() : '任务项';
-    return [change.title ? label + ' · ' + change.title : label, actor + separator + mailActionText(change.action),
-      change.words].filter(value => value).join('\n');
-  }).join('\n\n');
-  const item: BotItemSummary | undefined = lead.number !== undefined || lead.title ? {
-    number: lead.number,
-    title: lead.title,
-    status: lead.status,
-    action: actor + separator + mailActionText(lead.action)
-  } : undefined;
-  return { subject: [actor + separator + mailActionText(lead.action), excerpt].filter(value => value).join(' · ').slice(0, 180), detail,
-    itemEventId, answered: isAnswer && !!excerpt, item };
+  const ask = items.find(item => item.questionId || item.questionText);
+  const subject = ask ? [ask.action, ask.questionText].filter(value => value).join(' · ') :
+    [prefix + mailActionText(lead.action), excerpt].filter(value => value).join(' · ');
+  return { subject: subject.slice(0, 180), detail: items.map(item => item.detail).join('\n\n'),
+    itemEventId, answered: isAnswer && !!excerpt,
+    items: items.filter(item => !!item.uid || item.number !== undefined || !!item.title) };
 }
 
 function noteActor(by?: string | BotItemNoteAuthor, ownerName?: string | null): string {
@@ -114,7 +192,7 @@ function noteActor(by?: string | BotItemNoteAuthor, ownerName?: string | null): 
 }
 
 export function botItemNoteUpdate(entries: BotItemNoteEntry[] | undefined, by?: string | BotItemNoteAuthor,
-  noteId?: string, ownerName?: string | null): BotItemUpdate | undefined {
+  noteId?: string, ownerName?: string | null, ownerBotId?: string): BotItemUpdate | undefined {
   if (!Array.isArray(entries) || !entries.length) {
     return undefined;
   }
@@ -125,25 +203,40 @@ export function botItemNoteUpdate(entries: BotItemNoteEntry[] | undefined, by?: 
     }
     const title = singleLine(cleanText(entry.title));
     const number = Number.isSafeInteger(entry.number) ? entry.number : undefined;
-    if (entry.event === 'status' && cleanText(entry.to)) {
-      const rawStatus = cleanText(entry.to);
-      const state = botItemStatusLabel(rawStatus);
-      const from = cleanText(entry.from);
-      const transition = from && from !== entry.to ? botItemStatusLabel(from) + ' → ' + state : state;
-      changes.push({ action: '变更了状态', title, number, status: rawStatus,
-        words: [transition, cleanText(entry.note)].filter(value => value).join('\n') });
-    } else {
-      let action = '更新了任务项';
-      switch (entry.event) {
-        case 'made': action = '创建了任务项'; break;
-        case 'commented': action = '评论了'; break;
-        case 'linked': action = '添加了关联'; break;
-      }
-      changes.push({ action, title, number, words: cleanText(entry.text) });
+    const uid = cleanText(entry.uid) || undefined;
+    if (!uid && number === undefined && !title) {
+      continue;
     }
+    const change: ItemChange = { event: entry.event, uid, number, title, status: cleanText(entry.status) || undefined,
+      from: cleanText(entry.from) || undefined, to: cleanText(entry.to) || undefined, note: cleanText(entry.note) || undefined,
+      text: cleanText(entry.text) || undefined, action: '更新了任务项', words: cleanText(entry.text) };
+    switch (entry.event) {
+      case 'made':
+        change.action = '创建了任务项';
+        break;
+      case 'status':
+        change.action = '变更了状态';
+        change.words = [transition(change), change.note].filter(value => value).join('\n');
+        break;
+      case 'commented':
+        change.action = '评论了';
+        if (cleanText(entry.question?.id) || cleanText(entry.question?.text)) {
+          change.question = { id: cleanText(entry.question?.id) || undefined, text: cleanText(entry.question?.text) };
+          if (change.question.text && change.question.text !== change.words) {
+            change.words = [change.question.text, change.words].filter(value => value).join('\n');
+          }
+        }
+        break;
+      case 'linked':
+        change.action = '添加了关联';
+        break;
+    }
+    changes.push(change);
   }
+  // Only delivered notes have a matching transport message. Never derive a question id here.
   const delivery = /^m(\d+)$/.exec(cleanText(noteId))?.[1];
-  return changes.length ? summarize(changes, noteActor(by, ownerName), delivery ? 'e' + delivery : undefined) : undefined;
+  return changes.length ? summarize(changes, noteActor(by, ownerName), delivery ? 'e' + delivery : undefined,
+    cleanText(ownerBotId) || undefined, by !== 'owner') : undefined;
 }
 
 function itemMailActor(subject: string): string {
@@ -172,26 +265,39 @@ function mailStatus(words: string): string {
 
 function mailChange(words: string, title: string, number?: number): ItemChange {
   if (/\banswered your question\b/i.test(words)) {
-    return { action: '回答了', number, title, words: '' };
+    return { event: 'commented', action: '回答了', number, title, words: '' };
   }
   if (/\bcommented\b/i.test(words)) {
-    return { action: '评论了', number, title, words: '' };
+    return { event: 'commented', action: '评论了', number, title, words: '' };
   }
   const moved = /(?:moved it to|reopened it as)\s+(Planned|In progress|Waiting|Needs you|Done|Canceled)\b/i.exec(words);
   const status = moved ? mailStatus(moved[1]) :
     /\bmarked it Done\b/i.test(words) ? 'done' : /\bcanceled it\b/i.test(words) ? 'canceled' : '';
   if (status) {
     const note = /:\s*"(.+)"\s*$/.exec(words)?.[1] ?? '';
-    return { action: '变更了状态', number, title, status,
+    return { event: 'status', action: '变更了状态', number, title, status, to: status, note,
       words: [botItemStatusLabel(status), note].filter(value => value).join('\n') };
   }
   if (/\breassigned it\b/i.test(words)) {
-    return { action: '调整了负责人', number, title, words: '' };
+    return { event: 'reassigned', action: '调整了负责人', number, title, words: '' };
   }
   if (/\blinked to it\b/i.test(words)) {
-    return { action: '添加了关联', number, title, words: '' };
+    return { event: 'linked', action: '添加了关联', number, title, words: '' };
   }
-  return { action: '更新了任务项', number, title, words: '' };
+  return { event: 'edited', action: '更新了任务项', number, title, words: '' };
+}
+
+function attachReference(change: ItemChange, ref: BotItemMailRef): void {
+  change.uid = cleanText(ref.uid) || undefined;
+  change.eventId = change.eventId ?? /^e\d+$/.exec(cleanText(ref.eventId))?.[0];
+  if (change.action === '更新了任务项') {
+    switch (ref.kind) {
+      case 'made': change.event = 'made'; change.action = '创建了任务项'; break;
+      case 'status': change.event = 'status'; change.action = '变更了状态'; break;
+      case 'commented': change.event = 'commented'; change.action = '评论了'; break;
+      case 'linked': change.event = 'linked'; change.action = '添加了关联'; break;
+    }
+  }
 }
 
 export function botItemMailUpdate(subject: string, body: string, refs?: BotItemMailRef[],
@@ -203,8 +309,10 @@ export function botItemMailUpdate(subject: string, body: string, refs?: BotItemM
     const line = lines[index].trim();
     const change = /^-\s+item\s+(\d+)\s+"(.*)"\s*:\s*(.+)$/i.exec(line);
     if (change) {
-      const action = change[3].replace(/\s+\(event e\d+\):?$/i, '');
-      changes.push(mailChange(action, change[2], Number(change[1])));
+      const suffix = /\s+\(event (e\d+)\):?$/i.exec(change[3]);
+      const parsed = mailChange(suffix ? change[3].slice(0, suffix.index) : change[3], change[2], Number(change[1]));
+      parsed.eventId = suffix?.[1];
+      changes.push(parsed);
       continue;
     }
     const fence = /^(<{3,})$/.exec(line);
@@ -227,12 +335,33 @@ export function botItemMailUpdate(subject: string, body: string, refs?: BotItemM
       }
     }
   }
-  const firstRef = Array.isArray(refs) ? refs[0] : undefined;
+  const references = Array.isArray(refs) ? refs.filter(ref => !!ref) : [];
+  const firstRef = references[0];
   if (!changes.length) {
     const item = /\(item\s+(\d+)\s+"(.*)"\)\s*$/i.exec(subject);
     const change = mailChange(item ? subject.slice(0, item.index) : subject, item?.[2] ?? '',
       item ? Number(item[1]) : Number.isSafeInteger(firstRef?.number) ? firstRef?.number : undefined);
     change.words = change.words || firstQuote;
+    changes.push(change);
+  }
+  for (const change of changes) {
+    const ref = (change.eventId ? references.find(ref => ref.eventId === change.eventId) : undefined) ??
+      references.find(ref => ref.number === change.number && ref.kind === change.event) ??
+      references.find(ref => ref.number === change.number);
+    if (ref) {
+      attachReference(change, ref);
+    }
+  }
+  // Some envelopes only have a subject and botItems, without per-item body lines.
+  for (const ref of references) {
+    const uid = cleanText(ref.uid);
+    const number = Number.isSafeInteger(ref.number) ? ref.number : undefined;
+    if ((!uid && number === undefined) || changes.some(change =>
+      uid && change.uid ? uid === change.uid : number !== undefined && number === change.number)) {
+      continue;
+    }
+    const change = mailChange('', '', number);
+    attachReference(change, ref);
     changes.push(change);
   }
   const eventId = /^msg_item_(e\d+)$/.exec(messageId ?? '')?.[1] ??

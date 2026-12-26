@@ -15,7 +15,8 @@ import {
 import { workspacePath } from '../rpc/WorkspaceRpc';
 import { ChatMediaRef } from '../rpc/ChatMedia';
 import { BotItemSummary } from '../rpc/BotItemMail';
-import { botItemStatusLabel } from '../rpc/BotRpc';
+import { mailItems } from '../rpc/AgentMail';
+import { BotItemChatCard, OpenChatItem } from './BotItemChatCard';
 
 @Component
 struct ChatDisclosure {
@@ -27,8 +28,6 @@ struct ChatDisclosure {
   onDiff: (path: string) => void = () => {};
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
-  @Prop canOpenItem: boolean = false;
-  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
   @State private expanded: boolean = false;
 
   aboutToAppear(): void {
@@ -126,8 +125,6 @@ struct ChatActivity {
   onDiff: (path: string) => void = () => {};
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
-  @Prop canOpenItem: boolean = false;
-  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
   @State private expanded: boolean = false;
 
   private disclosureKey(): string {
@@ -199,7 +196,7 @@ struct ChatMailRow {
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
   @Prop canOpenItem: boolean = false;
-  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
+  onOpenItem: OpenChatItem = () => {};
   @State private expanded: boolean = false;
 
   private disclosureKey(): string {
@@ -236,77 +233,34 @@ struct ChatMailRow {
     }
   }
 
-  private itemSummary(): BotItemSummary | undefined {
+  private summaries(): BotItemSummary[] {
     const mail = this.row.value.mail;
-    if (!mail || mail.icon !== 'items' || !mail.item) {
-      return undefined;
-    }
-    return mail.item.number !== undefined || mail.item.title ? mail.item : undefined;
-  }
-
-  private itemDotColor(status?: string): Resource {
-    switch (status) {
-      case 'working': return $r('app.color.orca_status_working');
-      case 'needs_you':
-      case 'waiting': return $r('app.color.orca_status_question');
-      case 'done': return $r('app.color.orca_status_done');
-      case 'canceled': return $r('app.color.orca_muted');
-      default: return $r('app.color.orca_weak');
-    }
-  }
-
-  private itemCapsuleLabel(summary: BotItemSummary): string {
-    const head = summary.number !== undefined ? '#' + summary.number.toString() : '';
-    const title = summary.title.trim();
-    const label = head && title ? head + ' ' + title : (head || title);
-    return summary.status ? label + ' · ' + botItemStatusLabel(summary.status) : label;
+    return mail?.icon === 'items' ? mailItems(mail) : [];
   }
 
   @Builder
-  itemCapsuleRow(summary: BotItemSummary) {
-    Row({ space: 6 }) {
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 6 }) {
-          Blank().width(7).height(7).borderRadius(4).backgroundColor(this.itemDotColor(summary.status)).flexShrink(0)
-          Text(this.itemCapsuleLabel(summary)).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          if (summary.action) {
-            Text(summary.action).fontSize(META.fontSize).fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
-          }
-          UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 14, tint: $r('app.color.orca_muted') })
-        }.width('100%').alignItems(VerticalAlign.Center)
-      }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: 36 })
-        .padding({ left: 10, right: 8, top: 6, bottom: 6 })
-        .borderRadius(RADIUS.control)
-        .backgroundColor($r('app.color.orca_raised'))
-        .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
-        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-        .accessibilityText([summary.action, this.itemCapsuleLabel(summary), localized($r('app.string.bot_items'))]
-          .filter(part => part).join('，'))
-        .onClick(() => this.onOpenItem(summary.number, this.row.value.mail?.itemEventId))
-      if (this.row.value.mail?.detail || (this.row.value.activities?.length ?? 0) > 0) {
-        Button({ type: ButtonType.Normal }) {
-          DisclosureArrow({ expanded: this.expanded })
-        }.width(32).height(36).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
-          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .accessibilityText(this.expanded ? localized($r('app.string.chat_collapse_collab')) :
-            localized($r('app.string.chat_expand_collab')))
-          .onClick(() => {
-            this.expanded = !this.expanded;
-            this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
-          })
-      }
-    }.width('100%').padding({ left: 0, right: 0, top: 2, bottom: 2 }).alignItems(VerticalAlign.Center)
+  itemCards() {
+    Column() {
+      ForEach(this.summaries(), (summary: BotItemSummary, index: number) => {
+        if (index > 0) {
+          Divider().color($r('app.color.orca_border_subtle')).strokeWidth(0.5)
+        }
+        BotItemChatCard({ summary, disclosures: this.disclosures,
+          disclosureKey: JSON.stringify([this.disclosureKey(), summary.uid, summary.number, summary.questionId, index]),
+          canOpenItem: this.canOpenItem, onOpenItem: this.onOpenItem,
+          fallbackDetail: this.summaries().length === 1 ? this.row.value.mail?.detail ?? '' : '',
+          itemEventId: index === 0 ? this.row.value.mail?.itemEventId : undefined })
+      }, (summary: BotItemSummary, index: number) => JSON.stringify([index, summary]))
+    }.width('100%').borderRadius(RADIUS.control).clip(true).backgroundColor($r('app.color.orca_raised'))
+      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
   }
 
   build() {
     Column() {
-      if (this.canOpenItem && this.itemSummary()) {
-        this.itemCapsuleRow(this.itemSummary()!)
-      } else {
+      if (this.summaries().length) {
+        this.itemCards()
+      }
+      if (!this.summaries().length || (this.row.value.activities?.length ?? 0) > 0) {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 8 }) {
             this.sourceMark()
@@ -334,12 +288,14 @@ struct ChatMailRow {
             this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
           })
       }
-      if (this.expanded) {
+      if (this.expanded && (!this.summaries().length || (this.row.value.activities?.length ?? 0) > 0)) {
         Scroll() {
           Column({ space: 6 }) {
-            Text(this.row.value.mail?.detail ?? '').fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
-              .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.orca_chat_ink')).width('100%')
-              .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+            if (!this.summaries().length) {
+              Text(this.row.value.mail?.detail ?? '').fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
+                .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.orca_chat_ink')).width('100%')
+                .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+            }
             ForEach(this.row.value.activities ?? [], (entry: ActivityEntry) => {
               ChatDisclosure({ section: activityHeader(entry), details: entry.sections,
                 disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
@@ -371,7 +327,7 @@ export struct ChatMessage {
   @Prop canQuote: boolean = false;
   onQuote: (text: string) => void = () => {};
   @Prop canOpenItem: boolean = false;
-  onOpenItem: (itemNumber?: number, itemEventId?: string) => void = () => {};
+  onOpenItem: OpenChatItem = () => {};
 
   private showAssistantActions(): boolean {
     return this.row.value.role === 'assistant' && !this.streaming && !!(this.row.value.copyText?.trim());

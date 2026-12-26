@@ -1,5 +1,6 @@
 import type { ChatItem, ChatItemBody } from '../../rpc/RuntimeRpc';
-import { AgentMail, agentMail, silentBotReply } from '../../rpc/AgentMail';
+import { AgentMail, agentMail, mailItems, silentBotReply } from '../../rpc/AgentMail';
+import type { BotItemSummary } from '../../rpc/BotItemMail';
 import { workspacePath } from '../../rpc/WorkspaceRpc';
 import type { ChatSection } from './ChatMarkdown';
 import { transcriptGap } from './UiPolish';
@@ -67,15 +68,24 @@ function sameSections(left: ChatSection[], right: ChatSection[]): boolean {
   return left.length === right.length && left.every((section, index) => section === right[index]);
 }
 
+function sameMail(left?: AgentMail, right?: AgentMail): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (!left || !right || left.icon !== right.icon || left.sender !== right.sender || left.subject !== right.subject ||
+    left.detail !== right.detail || left.time !== right.time || left.itemEventId !== right.itemEventId ||
+    left.answered !== right.answered) {
+    return false;
+  }
+  // Include every item's routing and event fields, even when a replacement question has identical text.
+  return JSON.stringify(mailItems(left)) === JSON.stringify(mailItems(right));
+}
+
 export function sameTranscriptMessage(left: TranscriptMessage, right: TranscriptMessage): boolean {
   const activities = left.activities ?? [];
   const updated = right.activities ?? [];
   return left.role === right.role && left.gap === right.gap && sameSections(left.sections, right.sections) &&
-    left.copyText === right.copyText && left.mail?.icon === right.mail?.icon &&
-    left.mail?.sender === right.mail?.sender && left.mail?.subject === right.mail?.subject &&
-    left.mail?.detail === right.mail?.detail && left.mail?.time === right.mail?.time &&
-    left.mail?.item?.number === right.mail?.item?.number && left.mail?.item?.title === right.mail?.item?.title &&
-    left.mail?.item?.status === right.mail?.item?.status && left.mail?.item?.action === right.mail?.item?.action &&
+    left.copyText === right.copyText && sameMail(left.mail, right.mail) &&
     activities.length === updated.length && activities.every((row, index) =>
       row.key === updated[index].key && sameSections(row.sections, updated[index].sections));
 }
@@ -102,6 +112,32 @@ function runsPullRequestCreate(body: ChatItemBody): boolean {
   const input = body.input as ShellInput | string | undefined;
   const command = typeof input === 'string' ? input : input?.command ?? input?.CommandLine ?? '';
   return typeof command === 'string' && /(?:^|[;&|\n])\s*gh\s+pr\s+create\b/.test(command);
+}
+
+function mergeItemNotice(note: AgentMail, notice: AgentMail): AgentMail {
+  const items = mailItems(note).slice();
+  const references = mailItems(notice);
+  for (const ref of references) {
+    const index = items.findIndex(item => item.uid && ref.uid ? item.uid === ref.uid :
+      item.number !== undefined && item.number === ref.number);
+    if (index < 0) {
+      items.push(ref);
+      continue;
+    }
+    const item = items[index];
+    const answer = (ref.answered ?? (references.length === 1 && notice.answered)) && !item.questionId && !item.questionText;
+    const merged: BotItemSummary = {
+      uid: item.uid || ref.uid, ownerBotId: item.ownerBotId, number: item.number ?? ref.number,
+      title: item.title || ref.title, status: item.status || ref.status, event: item.event || ref.event,
+      answered: answer, action: answer ? ref.action : item.action, detail: answer ? ref.detail : item.detail,
+      questionId: item.questionId, questionText: item.questionText, itemEventId: ref.itemEventId ?? item.itemEventId,
+      entries: item.entries
+    };
+    items[index] = merged;
+  }
+  return { sender: note.sender, icon: note.icon, time: note.time, itemEventId: note.itemEventId, items,
+    subject: notice.answered ? notice.subject : note.subject, answered: notice.answered,
+    detail: items.map(item => item.detail).join('\n\n') || note.detail };
 }
 
 function botMailProjection(items: TranscriptItem[]): MailProjection {
@@ -138,9 +174,7 @@ function botMailProjection(items: TranscriptItem[]): MailProjection {
     const noteId = notice?.itemEventId ? itemNotes.get(notice.itemEventId) : undefined;
     if (noteId && notice) {
       // The transport prompted the turn. Its matching note is the row the person reads.
-      if (notice.answered) {
-        mail.set(noteId, notice);
-      }
+      mail.set(noteId, mergeItemNotice(mail.get(noteId)!, notice));
       mail.delete(item.itemId);
       hidden.add(item.itemId);
     }
@@ -256,7 +290,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
 
   for (const entry of items) {
     const item = entry.item;
-    const mail = collaboration?.mail.get(item.itemId);
+    const mail = !botChat && item.body.kind === 'bot-item-note' ? agentMail(item) : collaboration?.mail.get(item.itemId);
     const turn = item.turnScope?.turnItemId ?? '';
     if (turnRecord(item.body) || (turn && runTurn && turn !== runTurn && (mail || entry.sections.length))) {
       flush();
