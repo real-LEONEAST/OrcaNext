@@ -7,6 +7,7 @@ import {
   resolveCompactBottomTabs, resolveMoreSheetTabs, resolveRailTabs, serializeTabOrder, toggleTabVisibility
 } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import { selectedNavigationTab } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
+import { resolveDesktopTitleLayout, widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 import { stripCellWidth, stripFadeStops } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
 import {
   APP_AUTHOR, APP_AUTHOR_NAME, APP_RELEASES, APP_REPOSITORY, APP_STORE, LATEST_RELEASE_API, compareVersions, parseRelease
@@ -38,18 +39,50 @@ function component(source, names, dependencies = {}) {
   return Function(...Object.keys(dependencies), code + '\nreturn new Page();')(...Object.values(dependencies));
 }
 
-test('expanded titles and rail share one midpoint below the window bar across every root', () => {
-  const page = component(index, ['rootTitleInset']);
-  page.expanded = () => true;
-  for (const bar of [36, 40]) {
-    assert.equal(bar + page.rootTitleInset() + 56 / 2, bar + 10 + .5 + 8 + 54 / 2);
+test('desktop roots and both Settings panes align with the first rail button and clear the banner', () => {
+  const page = component(index, ['expanded', 'rootTitleInset', 'railMargin', 'feedbackTopOffset'], { widthClass });
+  for (const bar of [36, 37, 38, 39, 40]) {
+    const desktopTitle = resolveDesktopTitleLayout({ right: 8, width: 120, top: 0, height: bar }, 1040);
+    page.metrics = { width: 1040, height: 480, desktopTitle, top: 24 };
+    assert.equal(page.rootTitleInset(), 0);
+    assert.equal(page.railMargin(), bar - 7.5);
+    const firstCenter = page.railMargin() + .5 + 8 + 54 / 2;
+    const titleCenter = bar + page.rootTitleInset() + 56 / 2;
+    assert.equal(titleCenter, bar + 28);
+    assert.ok(Math.abs(firstCenter - titleCenter) <= 1);
+    assert.equal(page.feedbackTopOffset(), bar + 56 + 6);
   }
-  page.expanded = () => false;
-  assert.equal(page.rootTitleInset(), 0);
   assert.equal(index.match(/top: this\.rootTitleInset\(\)/g).length, 2);
   assert.match(index, /SettingsPage\(\{[^]*?titleInset: this\.rootTitleInset\(\)/);
   assert.equal(read('ui/SettingsPage').match(/top: this\.titleInset/g).length, 2);
+  const detail = index.slice(index.indexOf('  detailBody('), index.indexOf('  desktopTitle() {'));
+  assert.doesNotMatch(detail, /padding\(\{ top:|\.margin\(\{ top:/);
   assert.match(index, /moreSheet\(\) \{[^]*?\.height\(44\)\.alignItems\(VerticalAlign.Center\)[^]*?top: 16/);
+});
+
+test('only the expanded layout without desktop chrome keeps the original root inset', () => {
+  const page = component(index, ['compact', 'expanded', 'expandedDesktop', 'rootTitleInset', 'railMargin',
+    'showRail', 'feedbackTopOffset'], { widthClass });
+  Object.assign(page, { clientReady: true, client: {} });
+  for (const [width, height, expected] of [
+    [719, 480, 'compact'], [720, 480, 'medium'], [1039, 480, 'medium'],
+    [1040, 479, 'compact'], [1040, 480, 'expanded'], [1280, 800, 'expanded']
+  ]) {
+    for (const desktopTitle of [undefined, { height: 37, rightInset: 168 }]) {
+      page.metrics = { width, height, top: 24, desktopTitle };
+      const expanded = expected === 'expanded';
+      assert.equal(page.compact(), expected === 'compact');
+      assert.equal(page.showRail(), expanded);
+      assert.equal(page.expandedDesktop(), expanded && !!desktopTitle);
+      const inset = expanded && !desktopTitle ? 17.5 : 0;
+      assert.equal(page.rootTitleInset(), inset);
+      assert.equal(page.feedbackTopOffset(), (desktopTitle ? 37 : 24) + inset + 62);
+      if (expanded && !desktopTitle) {
+        assert.equal(page.railMargin(), 10);
+        assert.equal(page.railMargin() + 35.5, inset + 28);
+      }
+    }
+  }
 });
 
 test('every visibility combination preserves the locked entries, compact limit and hidden routing', () => {

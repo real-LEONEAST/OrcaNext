@@ -66,15 +66,29 @@ test('expanded rail scrolls all ordered destinations and keeps Settings outside 
   const index = read('entry/src/main/ets/pages/Index.ets');
   assert.doesNotMatch(index, /railExpanded|line_3_horizontal|nav_expand|nav_collapse|\bActionIcon\b/);
   assert.match(index, /this\.expanded\(\) \? RAIL_WIDTH : 0/);
-  assert.match(index, /desktopTitle\?\.rightInset \?\? 168/);
+  assert.match(index, /desktopTitle\?\.rightInset \?\? DESKTOP_TITLE_FALLBACK_RIGHT_INSET/);
   assert.match(index, /return resolveCompactBottomTabs\(this\.tabOrder\(\), parseHiddenTabs\(this\.tabOrderRaw\)\)/);
   assert.match(index, /return resolveMoreSheetTabs\(this\.tabOrder\(\), parseHiddenTabs\(this\.tabOrderRaw\), this\.expanded\(\)\)/);
-  const body = index.slice(index.indexOf('  pageBody() {'));
-  assert.match(body, /if \(this\.expanded\(\)\)[^]*?Scroll\(\)[^]*?ForEach\(resolveRailTabs\(this\.tabOrder\(\), parseHiddenTabs\(this\.tabOrderRaw\)\)[^]*?this\.sideNavButton\(this\.tabTitle\(tabId\), tabId, this\.tabGlyph\(tabId\), this\.tabSelectedGlyph\(tabId\)\)/);
+  const body = index.slice(index.indexOf('  navigationRail() {'), index.indexOf('  contentPanes() {'));
+  assert.match(body, /Scroll\(\)[^]*?ForEach\(resolveRailTabs\(this\.tabOrder\(\), parseHiddenTabs\(this\.tabOrderRaw\)\)[^]*?this\.sideNavButton\(this\.tabTitle\(tabId\), tabId, this\.tabGlyph\(tabId\), this\.tabSelectedGlyph\(tabId\)\)/);
   assert.match(body, /scrollBar\(BarState\.Off\)\s+this\.sideNavButton\(.*'settings'.*\)\s+}\.width\('100%'\)[^]*?}\.width\(RAIL_WIDTH\)/);
   assert.equal(index.match(/this\.navIcon\(tabKey, glyph, selectedGlyph\)/g)?.length, 2);
   const more = index.slice(index.indexOf('  moreSheet() {'), index.indexOf('  sideNavButton('));
   assert.match(more, /MoreTabReorderView\([^]*?rail: this\.expanded\(\)[^]*?if \(!this\.expanded\(\)\)[^]*?nav_settings/);
+});
+
+test('one stable navigation stack sits below the strip, with a full-height rail and separate sheet hosts', () => {
+  const index = read('entry/src/main/ets/pages/Index.ets').split('struct Index {')[1];
+  const shell = index.slice(index.indexOf('  pageBody() {'), index.indexOf('  agentFeedback() {'));
+  assert.match(shell, /Row\(\) \{\s+if \(this\.showRail\(\)\) \{\s+this\.navigationRail\(\)\s+}\s+Column\(\) \{\s+if \(this\.metrics\.desktopTitle\)/);
+  assert.match(shell, /this\.desktopTitle\(\)\s+}\s+}\s+this\.contentPanes\(\)/);
+  assert.equal(index.match(/Navigation\(this\.paths\)/g).length, 1);
+  assert.equal(index.match(/this\.contentPanes\(\)/g).length, 1);
+  assert.match(shell, /\.bindSheet\(\$\$this\.diagnosticsOpen/);
+  assert.match(index, /this\.pageBody\(\)[^]*?\.bindSheet\(\$\$this\.moreOpen[^]*?\.bindSheet\(\$\$this\.sheetOpen/);
+  const content = index.slice(index.indexOf('  contentPanes() {'), index.indexOf('  pageBody() {'));
+  assert.match(content, /if \(this\.clientReady && this\.client\)[^]*?Navigation\(this\.paths\)[^]*?home_hosts_loading/);
+  assert.doesNotMatch(content, /desktopTitle/);
 });
 
 test('Stage 2 uses FloatingSearchBar in compact mode and keeps wide mode docked', () => {

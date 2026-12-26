@@ -5,8 +5,9 @@ import ts from 'typescript';
 import { replaceTopDetail } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { launchTab } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
 import { moveTabOrderItem, parseHiddenTabs, parseTabOrder, resolveCompactBottomTabs, resolveMoreSheetTabs, resolveRailTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
-import { RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
-import { widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
+import { LIST_DIVIDER_WIDTH, RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
+import { fitsTitleBesideRail, widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
+import { resolveChromeSurface } from '../entry/src/main/ets/ui/models/TopBarChrome.ets';
 
 const read = name => readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8')
   .replaceAll('\r', '');
@@ -38,8 +39,10 @@ function router(width) {
     pop: () => stack.pop()
   };
   const page = handlers(index, ['compact', 'expanded', 'listWidth', 'windowChanged', 'handleBottomTabTap',
-    'openMoreTab', 'openDetail', 'changeSection', 'popPage', 'onBackPress', 'syncRoute'], {
-    widthClass, RAIL_WIDTH, replaceTopDetail, parseHiddenTabs, isBotChatRoute: () => false
+    'openMoreTab', 'openDetail', 'changeSection', 'popPage', 'onBackPress', 'syncRoute',
+    'expandedDesktop', 'showRail', 'needsFullTitle', 'desktopDetailStart', 'chromeColor'], {
+    widthClass, RAIL_WIDTH, LIST_DIVIDER_WIDTH, wideLayout, fitsTitleBesideRail, resolveChromeSurface,
+    $r: key => key.split('.').at(-1), replaceTopDetail, parseHiddenTabs, isBotChatRoute: () => false
   });
   return Object.assign(page, {
     paths, stack, metrics: { width, height: 800 }, topRoute: '', section: 'feed', navigationRequest: 0,
@@ -148,6 +151,59 @@ test('medium navigation is available over full pages, inside lists and inside th
   assert.match(wide, /this\.categories\(\)\s+this\.listDivider\(\)[^]*?this\.settingsContent\(\)/);
   assert.doesNotMatch(wide, /bindSheet/);
   assert.match(phone, /bindSheet\(\$\$this\.sheetOpen, this\.settingsContent\(\)/);
+});
+
+test('loading and failed startup retain the whole strip, narrow drag targets keep the same rail and content height', () => {
+  const page = router(1040);
+  page.metrics.desktopTitle = { height: 37, rightInset: 789 };
+  for (const [clientReady, client] of [[false, undefined], [false, {}], [true, undefined]]) {
+    Object.assign(page, { clientReady, client });
+    assert.equal(page.showRail(), false);
+    assert.equal(page.needsFullTitle(), false);
+  }
+  page.client = {};
+  assert.equal(page.showRail(), true);
+  assert.equal(page.needsFullTitle(), true);
+  page.metrics.desktopTitle.rightInset--;
+  assert.equal(page.needsFullTitle(), false);
+  const shell = index.slice(index.indexOf('  pageBody() {'), index.indexOf('  agentFeedback() {'));
+  assert.match(shell, /if \(this\.needsFullTitle\(\)\)[^]*?\.height\(this\.metrics\.desktopTitle\.height\)[^]*?else \{\s+this\.desktopTitle\(\)/);
+  assert.match(shell, /this\.contentPanes\(\)[^]*?if \(this\.needsFullTitle\(\)\)[^]*?this\.desktopTitle\(\)/);
+});
+
+test('desktop list, settings and empty canvas join the grouped strip, chat begins at the live divider', () => {
+  const page = router(1040);
+  Object.assign(page, { clientReady: true, client: {} });
+  Object.assign(page.metrics, { left: 0, desktopTitle: { height: 37, rightInset: 168 } });
+  assert.equal(LIST_DIVIDER_WIDTH, .5);
+  for (const route of ['session', 'bot-chat', 'home-bot-chat']) {
+    page.topRoute = route;
+    for (const width of [256, 301.5, 320, 340]) {
+      page.preferredListWidth = width;
+      assert.equal(page.desktopDetailStart(), 84 + width + .5);
+      assert.equal(page.chromeColor(), 'orca_chat_canvas');
+    }
+    page.section = 'activity';
+    assert.equal(page.desktopDetailStart(), 84);
+    page.section = 'feed';
+  }
+  page.topRoute = 'settings';
+  assert.equal(page.chromeColor(), 'orca_grouped');
+  page.metrics.width = 1039;
+  assert.equal(page.desktopDetailStart(), 0);
+  assert.equal(page.expandedDesktop(), false);
+  page.metrics.width = 1040;
+  delete page.metrics.desktopTitle;
+  assert.equal(page.expandedDesktop(), false);
+  assert.match(index, /SettingsPage\(\{[^]*?expandedDesktop: this\.expandedDesktop\(\)/);
+  assert.match(settings, /this\.wide && !this\.expandedDesktop \? \$r\('app\.color\.orca_list_surface'\) : \$r\('app\.color\.orca_grouped'\)/);
+  assert.match(index, /wideList\(\) \{[^]*?this\.expandedDesktop\(\) \? \$r\('app\.color\.orca_grouped'\) : \$r\('app\.color\.orca_list_surface'\)/);
+  assert.match(index, /width\(this\.desktopDetailStart\(\)\)[^]*?orca_grouped[^]*?backgroundColor\(this\.chromeColor\(\)\)/);
+  assert.match(index, /width\(LIST_DIVIDER_WIDTH\)[^]*?orca_outline[^]*?\.responseRegion\(\{ x: -4, width: 8\.5/);
+  assert.equal(index.match(/DetailPlaceholder\(\{ expandedDesktop: this\.expandedDesktop\(\) \}\)/g).length, 2);
+  const empty = read('pages/Index').split('class SessionRoute')[0];
+  assert.match(empty, /borderRadius\(18\)\.backgroundColor\(\$r\('app\.color\.orca_list_surface'\)\)/);
+  assert.match(empty, /this\.expandedDesktop \? \$r\('app\.color\.orca_grouped'\) : \$r\('app\.color\.orca_background'\)/);
 });
 
 test('wide categories change the detail without opening a sheet or changing a switch', () => {

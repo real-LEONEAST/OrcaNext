@@ -3,6 +3,7 @@ import { BottomTabId, ReorderableTabId } from './TabOrder';
 
 // Includes both 8 vp gutters so the split-pane width calculation matches the occupied space.
 export const RAIL_WIDTH = 84;
+export const LIST_DIVIDER_WIDTH = 0.5;
 export type NavigationTab = BottomTabId | 'settings';
 export type WideLayout = 'list' | 'full' | 'settings';
 

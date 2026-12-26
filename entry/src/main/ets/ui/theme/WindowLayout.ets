@@ -27,6 +27,7 @@ export interface TitleButtonArea {
 }
 
 export interface DesktopTitleLayout {
+  // Occupied height, including any non-draggable clearance below the strip.
   height: number;
   rightInset: number;
 }
@@ -52,6 +53,7 @@ export const WINDOW_STATUS_MAXIMIZE = 2;
 export const WINDOW_STATUS_FLOATING = 4;
 export const DESKTOP_TITLE_FALLBACK_RIGHT_INSET = 168;
 export const DESKTOP_TITLE_FALLBACK_HEIGHT = 40;
+export const DESKTOP_TITLE_GUTTER = 8;
 export const DESKTOP_TITLE_MIN_HEIGHT = 36;
 export const DESKTOP_TITLE_MAX_HEIGHT = 40;
 export const DESKTOP_TITLE_RECT_MAX_BOTTOM = 48;
@@ -106,18 +108,24 @@ export function validTitleButtonRect(buttons: TitleButtonArea | undefined, windo
   if (buttons.top < 0 || buttons.height <= 0 || buttons.top + buttons.height > DESKTOP_TITLE_RECT_MAX_BOTTOM) {
     return false;
   }
-  if (buttons.width < 0 || buttons.right < 0) {
+  if (buttons.width <= 0 || buttons.right < 0) {
     return false;
   }
   return windowWidth <= 0 || buttons.width + buttons.right <= windowWidth;
 }
 
 export function desktopTitleRightInset(buttons: TitleButtonArea): number {
-  return Math.ceil(buttons.width + buttons.right + 8);
+  return Math.ceil(buttons.width + buttons.right + DESKTOP_TITLE_GUTTER);
 }
 
 export function desktopTitleBarHeight(buttons: TitleButtonArea): number {
-  return Math.max(DESKTOP_TITLE_MIN_HEIGHT, Math.min(DESKTOP_TITLE_MAX_HEIGHT, Math.ceil(buttons.height)));
+  // A shifted button row can end below 40 vp. Clear its bottom edge even
+  // though only the first 40 vp are draggable.
+  return Math.max(DESKTOP_TITLE_MIN_HEIGHT, Math.ceil(buttons.top + buttons.height));
+}
+
+export function fitsTitleBesideRail(width: number, railWidth: number, title: DesktopTitleLayout): boolean {
+  return width - railWidth - DESKTOP_TITLE_GUTTER - title.rightInset >= titleMinWidth;
 }
 
 export function resolveDesktopTitleLayout(rect: TitleButtonArea | undefined, windowWidth: number): DesktopTitleLayout {

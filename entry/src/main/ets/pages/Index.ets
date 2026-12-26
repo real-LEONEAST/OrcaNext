@@ -102,7 +102,7 @@ import {
   resolveRailTabs,
   serializeTabOrder
 } from '../ui/models/TabOrder';
-import { NavigationTab, RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../ui/models/WideNavigation';
+import { LIST_DIVIDER_WIDTH, NavigationTab, RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../ui/models/WideNavigation';
 import { MoreTabReorderView } from '../ui/MoreTabReorderView';
 import { ThemeStore } from '../ui/theme/ThemeStore';
 import { RADIUS, SCREEN_INSET } from '../ui/theme/Theme';
@@ -122,11 +122,16 @@ import {
   BOTTOM_NAV_HEIGHT, NAV_BAR_GAP, NAV_BAR_HEIGHT, resolveSurfaceMaterialForPreference, surfaceBlurOptions,
   surfaceBlurStyle, surfaceBorder, surfaceShadow, surfaceSheetBackground, surfaceSheetBlurStyle
 } from '../ui/theme/SurfaceMaterial';
-import { WindowMetrics, widthClass } from '../ui/theme/WindowLayout';
+import {
+  DESKTOP_TITLE_FALLBACK_HEIGHT, DESKTOP_TITLE_FALLBACK_RIGHT_INSET, DESKTOP_TITLE_GUTTER,
+  DESKTOP_TITLE_MAX_HEIGHT, fitsTitleBesideRail, WindowMetrics, widthClass
+} from '../ui/theme/WindowLayout';
 import { WindowSafeArea } from '../ui/theme/WindowSafeArea';
 
 @Component
 struct DetailPlaceholder {
+  @Prop expandedDesktop: boolean = false;
+
   build() {
     Column({ space: 8 }) {
       Stack() {
@@ -139,7 +144,7 @@ struct DetailPlaceholder {
         .fontSize(13).lineHeight(20).fontColor($r('app.color.orca_muted')).textAlign(TextAlign.Center)
         .constraintSize({ maxWidth: 320 })
     }.width('100%').height('100%').padding(24).justifyContent(FlexAlign.Center)
-      .backgroundColor($r('app.color.orca_background'))
+      .backgroundColor(this.expandedDesktop ? $r('app.color.orca_grouped') : $r('app.color.orca_background'))
   }
 }
 
@@ -1706,6 +1711,19 @@ struct Index {
     return widthClass(this.metrics.width, this.metrics.height) === 'expanded';
   }
 
+  private expandedDesktop(): boolean {
+    return this.expanded() && !!this.metrics.desktopTitle;
+  }
+
+  private showRail(): boolean {
+    return this.expanded() && this.clientReady && !!this.client;
+  }
+
+  private needsFullTitle(): boolean {
+    const title = this.metrics.desktopTitle;
+    return !!title && this.showRail() && !fitsTitleBesideRail(this.metrics.width, RAIL_WIDTH, title);
+  }
+
   private bottomInset(): number {
     return this.compact() && !this.metrics.keyboardVisible ? BOTTOM_NAV_HEIGHT : 0;
   }
@@ -1715,8 +1733,16 @@ struct Index {
     const minDetail = this.expanded() ? 440 : 400;
     const maxList = this.expanded() ? 340 : 320;
     const minList = this.expanded() ? 256 : 248;
-    const limit = Math.min(maxList, this.metrics.width - railWidth - minDetail - 0.5);
+    const limit = Math.min(maxList, this.metrics.width - railWidth - minDetail - LIST_DIVIDER_WIDTH);
     return Math.max(minList, Math.min(limit, preferred ?? (this.expanded() ? 320 : 280)));
+  }
+
+  private desktopDetailStart(): number {
+    if (!this.expandedDesktop() || !this.showRail()) {
+      return 0;
+    }
+    const split = wideLayout(this.section, this.topRoute) === 'list';
+    return this.metrics.left + RAIL_WIDTH + (split ? this.listWidth() + LIST_DIVIDER_WIDTH : 0);
   }
 
   private windowSafeArea(): WindowSafeArea | undefined {
@@ -3040,10 +3066,14 @@ struct Index {
     }
   }
 
-  // Align the 56 vp title midpoint with the first rail button. Window chrome
-  // already occupies its own row, so never count its height as a second inset.
+  // The first button centre is 0.5 + 8 + 54/2 = 35.5 vp inside the panel.
+  // The title centre is 56/2 = 28 vp below the desktop strip.
+  private railMargin(): number {
+    return Math.max(10, (this.metrics.desktopTitle?.height ?? 0) - 7.5);
+  }
+
   private rootTitleInset(): number {
-    return this.expanded() ? 10 + 0.5 + 8 + 54 / 2 - 56 / 2 : 0;
+    return this.expanded() && !this.metrics.desktopTitle ? 17.5 : 0;
   }
 
   @Builder
@@ -3119,7 +3149,7 @@ struct Index {
       }.width('100%').height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
         .backgroundColor($r('app.color.orca_grouped'))
     } else {
-      DetailPlaceholder()
+      DetailPlaceholder({ expandedDesktop: this.expandedDesktop() })
     }
   }
 
@@ -3152,12 +3182,12 @@ struct Index {
         }
       }.width('100%').layoutWeight(1)
     }.width(this.listWidth()).height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
-      .backgroundColor($r('app.color.orca_list_surface'))
+      .backgroundColor(this.expandedDesktop() ? $r('app.color.orca_grouped') : $r('app.color.orca_list_surface'))
   }
 
   @LocalBuilder
   listDivider() {
-    Column().width(0.5).height('100%').backgroundColor($r('app.color.orca_outline'))
+    Column().width(LIST_DIVIDER_WIDTH).height('100%').backgroundColor($r('app.color.orca_outline'))
       .responseRegion({ x: -4, width: 8.5, height: '100%' })
       .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 1 })
         .onActionStart(() => this.dragStartWidth = this.listWidth())
@@ -3245,12 +3275,13 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (name === 'settings') {
         SettingsPage({ service: this.client, wide: !this.compact(), active: this.topRoute === 'settings',
-          titleInset: this.rootTitleInset(), listWidth: this.listWidth(), listDivider: this.listDivider, mediumNavigation: this.mediumNavigation,
+          expandedDesktop: this.expandedDesktop(), titleInset: this.rootTitleInset(),
+          listWidth: this.listWidth(), listDivider: this.listDivider, mediumNavigation: this.mediumNavigation,
           onBack: () => this.popPage(), onDiagnostics: (id: string) => this.openDiagnostics(id) })
       } else if (this.compact()) {
         this.workspace(true)
       } else {
-        DetailPlaceholder()
+        DetailPlaceholder({ expandedDesktop: this.expandedDesktop() })
       }
     }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
       .backgroundColor(this.chromeColor(name))
@@ -3260,6 +3291,7 @@ struct Index {
   desktopTitle() {
     Row() {
       Blank().layoutWeight(1).height('100%')
+        .constraintSize({ maxHeight: DESKTOP_TITLE_MAX_HEIGHT })
         .onTouch((event: TouchEvent) => {
           if (event.type === TouchType.Down) {
             event.stopPropagation();
@@ -3271,35 +3303,38 @@ struct Index {
         }))
     }
     .width('100%')
-    .height(this.metrics.desktopTitle?.height ?? 40)
-    .padding({ left: 8, right: this.metrics.desktopTitle?.rightInset ?? 168 })
+    .height(this.metrics.desktopTitle?.height ?? DESKTOP_TITLE_FALLBACK_HEIGHT)
+    .alignItems(VerticalAlign.Top)
+    .padding({ left: DESKTOP_TITLE_GUTTER, right: this.metrics.desktopTitle?.rightInset ?? DESKTOP_TITLE_FALLBACK_RIGHT_INSET })
     .backgroundColor(Color.Transparent)
     .hitTestBehavior(HitTestMode.Transparent)
   }
 
   @Builder
-  pageBody() {
+  navigationRail() {
+    Column() {
+      Column({ space: 4 }) {
+        Scroll() {
+          Column({ space: 4 }) {
+            ForEach(resolveRailTabs(this.tabOrder(), parseHiddenTabs(this.tabOrderRaw)), (tabId: BottomTabId) => {
+              this.sideNavButton(this.tabTitle(tabId), tabId, this.tabGlyph(tabId), this.tabSelectedGlyph(tabId))
+            }, (tabId: BottomTabId) => tabId)
+          }.width('100%')
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+        this.sideNavButton($r('app.string.nav_settings'), 'settings', $r('app.media.ui_settings'), $r('app.media.ui_settings'))
+      }.width('100%').height('100%').padding({ top: 8, left: 5, right: 5, bottom: 8 })
+        .backgroundColor($r('app.color.orca_panel'))
+        .border({ width: 0.5, color: $r('app.color.orca_outline') })
+        .borderRadius(RADIUS.floating).clip(true)
+        .shadow(surfaceShadow('navBar', this.theme === 'dark'))
+    }.width(RAIL_WIDTH).height('100%')
+      .padding({ top: this.railMargin(), left: 8, right: 8, bottom: this.railMargin() + this.metrics.bottomSafeArea })
+  }
+
+  @Builder
+  contentPanes() {
     Row() {
       if (this.clientReady && this.client) {
-        if (this.expanded()) {
-          Column() {
-            Column({ space: 4 }) {
-              Scroll() {
-                Column({ space: 4 }) {
-                  ForEach(resolveRailTabs(this.tabOrder(), parseHiddenTabs(this.tabOrderRaw)), (tabId: BottomTabId) => {
-                    this.sideNavButton(this.tabTitle(tabId), tabId, this.tabGlyph(tabId), this.tabSelectedGlyph(tabId))
-                  }, (tabId: BottomTabId) => tabId)
-                }.width('100%')
-              }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-              this.sideNavButton($r('app.string.nav_settings'), 'settings', $r('app.media.ui_settings'), $r('app.media.ui_settings'))
-            }.width('100%').height('100%').padding({ top: 8, left: 5, right: 5, bottom: 8 })
-              .backgroundColor($r('app.color.orca_panel'))
-              .border({ width: 0.5, color: $r('app.color.orca_outline') })
-              .borderRadius(RADIUS.floating).clip(true)
-              .shadow(surfaceShadow('navBar', this.theme === 'dark'))
-          }.width(RAIL_WIDTH).height('100%')
-            .padding({ top: 10, left: 8, right: 8, bottom: 10 + this.metrics.bottomSafeArea })
-        }
         if (!this.compact() && wideLayout(this.section, this.topRoute) === 'list') {
           this.wideList()
           this.listDivider()
@@ -3322,6 +3357,32 @@ struct Index {
       } else {
         Notice({ title: this.clientFailed ? localized($r('app.string.home_hosts_failed')) : localized($r('app.string.home_hosts_loading')),
           detail: this.clientFailed ? localized($r('app.string.home_hosts_failed_hint')) : '' })
+      }
+    }.width('100%').layoutWeight(1)
+  }
+
+  @Builder
+  pageBody() {
+    Stack({ alignContent: Alignment.Top }) {
+      Row() {
+        if (this.showRail()) {
+          this.navigationRail()
+        }
+        Column() {
+          if (this.metrics.desktopTitle) {
+            if (this.needsFullTitle()) {
+              // Reserve the same row for the full-width drag target below.
+              Row().width('100%').height(this.metrics.desktopTitle.height)
+            } else {
+              this.desktopTitle()
+            }
+          }
+          this.contentPanes()
+        }.layoutWeight(1).height('100%')
+      }.width('100%').height('100%')
+      if (this.needsFullTitle()) {
+        // The first button starts 1 vp below this strip, including on short windows.
+        this.desktopTitle()
       }
     }.width('100%').layoutWeight(1)
     .onTouch((event: TouchEvent) => {
@@ -3355,13 +3416,14 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      Column().width('100%').height('100%').backgroundColor(this.chromeColor())
+      Row() {
+        if (this.expandedDesktop()) {
+          Column().width(this.desktopDetailStart()).height('100%').backgroundColor($r('app.color.orca_grouped'))
+        }
+      }.width('100%').height('100%').backgroundColor(this.chromeColor()).hitTestBehavior(HitTestMode.None)
         .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM,
           SafeAreaEdge.START, SafeAreaEdge.END])
       Column() {
-        if (this.metrics.desktopTitle) {
-          this.desktopTitle()
-        }
         this.pageBody()
       }.width('100%').height('100%').padding({ top: this.contentTopInset(),
         left: this.metrics.left, right: this.metrics.right })

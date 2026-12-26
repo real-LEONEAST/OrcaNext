@@ -8,6 +8,9 @@ import {
   desktopTitleDevice,
   desktopTitleEnabled,
   desktopTitleRightInset,
+  DESKTOP_TITLE_GUTTER,
+  DESKTOP_TITLE_MAX_HEIGHT,
+  fitsTitleBesideRail,
   resolveDesktopTitleLayout,
   safeWindow,
   validTitleButtonRect,
@@ -15,6 +18,7 @@ import {
   WINDOW_STATUS_FULL_SCREEN,
   WINDOW_STATUS_MAXIMIZE
 } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
+import { RAIL_WIDTH } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
 
 const source = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
@@ -49,6 +53,10 @@ test('route top chrome resolves grouped pages and chat canvas consistently in li
   assert.equal(dark.get('orca_grouped'), '#0C0C0C');
   assert.equal(light.get('orca_chat_canvas'), '#FFFFFF');
   assert.equal(dark.get('orca_chat_canvas'), '#151515');
+  assert.equal(light.get('orca_list_surface'), '#F8F9FB');
+  assert.equal(dark.get('orca_list_surface'), '#131313');
+  assert.equal(light.get('orca_panel'), '#FFFFFF');
+  assert.equal(dark.get('orca_panel'), '#191919');
 });
 
 test('the canvas covers the bottom inset and the floating navigation stays above it', () => {
@@ -80,14 +88,15 @@ test('the canvas covers the bottom inset and the floating navigation stays above
   assert.equal(metrics(0).bottomSafeArea, 26);
 });
 
-test('title button rect uses vp directly and clamps the fallback inset and bar height', () => {
+test('title clearance includes the bottom of shifted buttons and ignores a zero-width rectangle', () => {
   const rect = { right: 12, top: 4, width: 120, height: 36 };
   assert.equal(validTitleButtonRect(rect, 900), true);
   assert.equal(desktopTitleRightInset(rect), 140);
-  assert.equal(desktopTitleBarHeight(rect), 36);
-  assert.deepEqual(resolveDesktopTitleLayout(rect, 900), { height: 36, rightInset: 140 });
+  assert.equal(desktopTitleBarHeight(rect), 40);
+  assert.deepEqual(resolveDesktopTitleLayout(rect, 900), { height: 40, rightInset: 140 });
 
-  assert.equal(validTitleButtonRect({ ...rect, right: 0, width: 0 }, 900), true);
+  assert.equal(validTitleButtonRect({ ...rect, right: 0, width: 0 }, 900), false);
+  assert.deepEqual(resolveDesktopTitleLayout({ ...rect, width: 0 }, 900), { height: 40, rightInset: 168 });
   assert.equal(validTitleButtonRect({ ...rect, right: -1 }, 900), false);
   assert.equal(validTitleButtonRect({ ...rect, top: -1 }, 900), false);
   assert.equal(validTitleButtonRect({ ...rect, height: 0 }, 900), false);
@@ -98,10 +107,29 @@ test('title button rect uses vp directly and clamps the fallback inset and bar h
 
   assert.equal(desktopTitleBarHeight({ ...rect, top: 0, height: 20 }), 36);
   assert.equal(desktopTitleBarHeight({ ...rect, top: 0, height: 37 }), 37);
-  assert.equal(desktopTitleBarHeight({ ...rect, top: 0, height: 48 }), 40);
+  assert.equal(desktopTitleBarHeight({ ...rect, top: 1.1, height: 36 }), 38);
+  assert.equal(desktopTitleBarHeight({ ...rect, top: 8, height: 40 }), 48);
+  assert.equal(DESKTOP_TITLE_MAX_HEIGHT, 40);
   assert.deepEqual(resolveDesktopTitleLayout({ ...rect, right: -1 }, 900), { height: 40, rightInset: 168 });
   assert.deepEqual(resolveDesktopTitleLayout(undefined, 0), { height: 40, rightInset: 168 });
   assert.deepEqual(resolveDesktopTitleLayout({ ...rect, width: 900 }, 900), { height: 40, rightInset: 168 });
+});
+
+test('drag safety checks both gutters, reserves the entire button area and falls back below 160 vp', () => {
+  assert.equal(DESKTOP_TITLE_GUTTER, 8);
+  for (const width of [1040, 1280]) {
+    const fallback = resolveDesktopTitleLayout(undefined, width);
+    assert.ok(fitsTitleBesideRail(width, RAIL_WIDTH, fallback));
+    assert.equal(width - RAIL_WIDTH - DESKTOP_TITLE_GUTTER - fallback.rightInset, width - 260);
+    const buttons = { right: 0, top: 0, width: width - 84 - 160 - 16, height: 37 };
+    const exact = resolveDesktopTitleLayout(buttons, width);
+    const narrow = resolveDesktopTitleLayout({ ...buttons, right: 0.1 }, width);
+    assert.equal(fitsTitleBesideRail(width, RAIL_WIDTH, exact), true);
+    assert.equal(fitsTitleBesideRail(width, RAIL_WIDTH, narrow), false);
+    assert.equal(width - DESKTOP_TITLE_GUTTER - narrow.rightInset, 243);
+  }
+  const safe = source('entry/src/main/ets/ui/theme/WindowSafeArea.ets');
+  assert.match(safe, /metrics\.height = Math\.max\(0, metrics\.height - titleLayout\.height\)/);
 });
 
 test('desktop title gating stays active in floating and maximized windows and the first invalid rect keeps immersion', () => {
@@ -158,10 +186,13 @@ test('WindowSafeArea and Index keep API 13 runtime guards and wire drag plus dou
 
   const index = source('entry/src/main/ets/pages/Index.ets');
   const start = index.indexOf('desktopTitle() {');
-  const end = index.indexOf('pageBody() {');
+  const end = index.indexOf('navigationRail() {');
   assert.ok(start > 0 && end > start);
   const strip = index.slice(start, end);
   assert.match(strip, /Blank\(\)\.layoutWeight\(1\)\.height\('100%'\)/);
+  assert.match(strip, /maxHeight: DESKTOP_TITLE_MAX_HEIGHT/);
+  assert.match(strip, /left: DESKTOP_TITLE_GUTTER, right: this\.metrics\.desktopTitle\?\.rightInset/);
+  assert.match(strip, /HitTestMode\.Transparent/);
   assert.match(strip, /event\.stopPropagation\(\)/);
   assert.match(strip, /startTitleMove\(\)/);
   assert.match(strip, /TapGesture\(\{ count: 2 \}\)/);

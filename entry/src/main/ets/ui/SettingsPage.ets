@@ -37,6 +37,7 @@ type SettingsDetail = 'usage' | 'appearance' | 'language' | 'computers' | 'about
 export struct SettingsPage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('resetDetail') wide: boolean = false;
+  @Prop expandedDesktop: boolean = false;
   @Prop @Watch('resetDetail') active: boolean = true;
   @Prop listWidth: number = 280;
   @Prop titleInset: number = 0;
@@ -653,7 +654,7 @@ export struct SettingsPage {
           .alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width(this.wide ? this.listWidth : '100%').height('100%').padding({ top: this.titleInset })
-      .backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
+      .backgroundColor(this.wide && !this.expandedDesktop ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
   }
 
   build() {

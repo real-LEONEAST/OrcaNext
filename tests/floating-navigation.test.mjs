@@ -8,7 +8,7 @@ import {
   DEFAULT_REORDERABLE_TABS, moveTabOrderItem, normalizeTabOrder, parseHiddenTabs, parseTabOrder,
   resolveCompactBottomTabs, resolveMoreSheetTabs, serializeTabOrder
 } from '../entry/src/main/ets/ui/models/TabOrder.ets';
-import { BOTTOM_NAV_HEIGHT, NAV_BAR_HEIGHT, NAV_BAR_GAP } from '../entry/src/main/ets/ui/theme/SurfaceMaterial.ets';
+import { BOTTOM_NAV_HEIGHT, NAV_BAR_HEIGHT, NAV_BAR_GAP, surfaceShadow } from '../entry/src/main/ets/ui/theme/SurfaceMaterial.ets';
 
 const base = fileURLToPath(new URL('../entry/src/main/ets/', import.meta.url));
 const read = file => readFileSync(join(base, file), 'utf8').replaceAll('\r', '');
@@ -22,10 +22,40 @@ test('floating navigation reserves its own height, gutters, and the live bottom 
   assert.match(bar, /\.height\(NAV_BAR_HEIGHT\)[^]*?\.border\(surfaceBorder\('navBar'[^]*?\.borderRadius\(NAV_BAR_HEIGHT \/ 2\)\.clip\(true\)[^]*?\.shadow\(/);
   assert.match(index, /if \(!this\.metrics\.keyboardVisible\) \{\s+Column\(\) \{\s+this\.primaryNavItems\(\)\s+}\.width\('100%'\)\.padding\(\{ left: 14, right: 14, bottom: this\.metrics\.bottomSafeArea \+ NAV_BAR_GAP/);
   assert.match(index, /this\.compact\(\) && !this\.metrics\.keyboardVisible \? BOTTOM_NAV_HEIGHT : 0/);
-  const rail = index.slice(index.indexOf('  pageBody() {'), index.indexOf('  agentFeedback() {'));
+  const rail = index.slice(index.indexOf('  navigationRail() {'), index.indexOf('  contentPanes() {'));
   assert.match(rail, /orca_panel[^]*?orca_outline[^]*?\.borderRadius\(RADIUS\.floating\)\.clip\(true\)\s+\.shadow\(surfaceShadow\('navBar'/);
-  assert.match(rail, /width\(RAIL_WIDTH\)\.height\('100%'\)\s+\.padding\(\{ top: 10, left: 8, right: 8, bottom: 10 \+ this\.metrics\.bottomSafeArea/);
-  assert.match(index, /this\.desktopTitle\(\)\s+}\s+this\.pageBody\(\)/);
+  assert.doesNotMatch(rail, /backgroundBlurStyle/);
+  assert.match(rail, /width\(RAIL_WIDTH\)\.height\('100%'\)/);
+  const padding = rail.match(/width\(RAIL_WIDTH\)[^]*?\.padding\((\{[^}]+\})\)/)[1];
+  const measure = Function('return (' + padding + ')');
+  const page = handlers(index, ['railMargin']);
+  for (const height of [0, 36, 37, 40]) {
+    for (const bottomSafeArea of [0, 24]) {
+      page.metrics = { desktopTitle: height ? { height } : undefined, bottomSafeArea };
+      const { top, bottom, left, right } = measure.call(page);
+      assert.ok(Math.abs(top - (bottom - bottomSafeArea)) <= 1);
+      assert.equal(top, height ? height - 7.5 : 10);
+      assert.deepEqual([left, right], [8, 8]);
+    }
+  }
+  for (const dark of [true, false]) {
+    assert.equal(surfaceShadow('navBar', dark, true).radius, 12);
+    assert.equal(surfaceShadow('navBar', dark, false).radius, 8);
+  }
+});
+
+test('default Settings label fits the fixed button and nine destinations can overflow only the scroll area', () => {
+  const button = index.slice(index.indexOf('  sideNavButton('), index.indexOf('  primaryNavItems() {'));
+  assert.match(button, /Column\(\{ space: 3 \}\)[^]*?this\.navIcon[^]*?\.fontSize\(11\)\.lineHeight\('15fp'\)[^]*?\.maxLines\(1\)/);
+  assert.match(button, /\.height\(54\)\.padding\(\{ top: 6, bottom: 6/);
+  assert.match(index, /navIcon\(tabKey: [^]*?}\.width\(32\)\.height\(24\)/);
+  assert.equal(24 + 3 + 15, 54 - 2 * 6);
+  const rail = index.slice(index.indexOf('  navigationRail() {'), index.indexOf('  contentPanes() {'));
+  assert.match(rail, /Column\(\{ space: 4 \}\)\s+{\s+Scroll\(\)[^]*?\.layoutWeight\(1\)\.align\(Alignment\.Top\)/);
+  assert.match(rail, /padding\(\{ top: 8, left: 5, right: 5, bottom: 8 \}\)[^]*?border\(\{ width: 0\.5/);
+  const scrollHeight = h => h - 2 * (29.5 + .5 + 8) - 4 - 54;
+  assert.ok(scrollHeight(480 + 37) > 54 && scrollHeight(480 + 37) < 9 * 54 + 8 * 4);
+  assert.ok(scrollHeight(800) >= 9 * 54 + 8 * 4);
 });
 
 function handlers(source, methods, imports = {}) {
