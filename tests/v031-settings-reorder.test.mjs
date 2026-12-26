@@ -9,10 +9,14 @@ import {
   normalizeSettingsPrefs, parseSettingsPrefs, serializeSettingsPrefs
 } from '../entry/src/main/ets/ui/models/SettingsPrefs.ets';
 import {
-  DEFAULT_REORDERABLE_TABS, moveTabOrderItem, normalizeTabOrder, resolveCompactBottomTabs, resolveMoreSheetTabs
+  DEFAULT_REORDERABLE_TABS, isDefaultTabOrder, moveTabOrderItem, normalizeTabOrder, parseTabOrder,
+  resolveCompactBottomTabs, resolveMoreSheetTabs
 } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 
 const readUi = file => readFileSync(new URL('../entry/src/main/ets/ui/' + file + '.ets', import.meta.url), 'utf8');
+
+const NEW_DEFAULT_TABS = ['bot', 'agents', 'activity', 'usage', 'automation', 'tasks', 'artifacts'];
+const LEGACY_DEFAULT_TABS = ['bot', 'agents', 'usage', 'activity', 'automation', 'tasks', 'artifacts'];
 
 const defaults = {
   terminalFontSize: 14, terminalInputMode: 'line', terminalSendEnter: true, terminalKeepScreenOn: false,
@@ -57,6 +61,35 @@ test('preferences round-trip, discard unknown fields and recover from malformed 
   for (const raw of [undefined, null, '', '  ', '{', 'null', '0', 'false', '[]', '"line"', {}]) {
     assert.deepEqual(parseSettingsPrefs(raw), defaults);
   }
+});
+
+test('tab order uses new defaults only without valid preferences and fills short orders in legacy order', () => {
+  assert.deepEqual(DEFAULT_REORDERABLE_TABS, NEW_DEFAULT_TABS);
+  assert.equal(isDefaultTabOrder(), true);
+  assert.deepEqual(resolveCompactBottomTabs(), ['feed', 'bot', 'agents', 'activity', 'more']);
+  assert.deepEqual(resolveMoreSheetTabs(), ['usage', 'automation', 'tasks', 'artifacts']);
+
+  for (const raw of [undefined, null, '', '  ', '[]', '["feed","more","bogus"]', ['feed', 'more']]) {
+    assert.deepEqual(parseTabOrder(raw), NEW_DEFAULT_TABS);
+  }
+  assert.deepEqual(normalizeTabOrder(), NEW_DEFAULT_TABS);
+  assert.deepEqual(normalizeTabOrder([]), NEW_DEFAULT_TABS);
+
+  assert.deepEqual(parseTabOrder(JSON.stringify(LEGACY_DEFAULT_TABS)), LEGACY_DEFAULT_TABS);
+  assert.deepEqual(normalizeTabOrder(LEGACY_DEFAULT_TABS), LEGACY_DEFAULT_TABS);
+  assert.equal(isDefaultTabOrder(LEGACY_DEFAULT_TABS), false);
+  assert.deepEqual(resolveCompactBottomTabs(LEGACY_DEFAULT_TABS), ['feed', 'bot', 'agents', 'usage', 'more']);
+  assert.deepEqual(resolveMoreSheetTabs(LEGACY_DEFAULT_TABS), ['activity', 'automation', 'tasks', 'artifacts']);
+
+  const customOrder = ['artifacts', 'tasks', 'automation', 'activity', 'usage', 'agents', 'bot'];
+  assert.deepEqual(parseTabOrder(JSON.stringify(customOrder)), customOrder);
+  assert.deepEqual(resolveCompactBottomTabs(customOrder), ['feed', 'artifacts', 'tasks', 'automation', 'more']);
+  assert.deepEqual(resolveMoreSheetTabs(customOrder), ['activity', 'usage', 'agents', 'bot']);
+
+  assert.deepEqual(parseTabOrder('["tasks","bot"]'),
+    ['tasks', 'bot', 'agents', 'usage', 'activity', 'automation', 'artifacts']);
+  assert.deepEqual(normalizeTabOrder(['activity', 'tasks']),
+    ['activity', 'tasks', 'bot', 'agents', 'usage', 'automation', 'artifacts']);
 });
 
 test('ThemeStore restores, merges and queues edits without clobbering appearance or tab order', async t => {
@@ -119,6 +152,24 @@ test('ThemeStore restores, merges and queues edits without clobbering appearance
   assert.equal(app.get('orcaThemeMode'), 'dark');
   assert.equal(app.get('orcaReducedEffects'), true);
   assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), normalizeTabOrder(['tasks', 'bot']));
+  assert.deepEqual(JSON.parse(app.get('orcaTabOrder')),
+    ['tasks', 'bot', 'agents', 'usage', 'activity', 'automation', 'artifacts']);
+
+  const lateTabs = new ThemeStore(context);
+  await Promise.all([lateTabs.setTabOrder(['activity', 'usage']), lateTabs.open()]);
+  const lateExpected = ['activity', 'usage', 'bot', 'agents', 'automation', 'tasks', 'artifacts'];
+  assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), lateExpected);
+  assert.equal(saved.get('tabOrder'), JSON.stringify(lateExpected));
+  const restartedTabs = new ThemeStore(context);
+  await restartedTabs.open();
+  assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), lateExpected);
+  await restartedTabs.resetTabOrder();
+  assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), NEW_DEFAULT_TABS);
+  assert.equal(saved.get('tabOrder'), JSON.stringify(NEW_DEFAULT_TABS));
+  const resetRestart = new ThemeStore(context);
+  await resetRestart.open();
+  assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), NEW_DEFAULT_TABS);
+
   failFlush = true;
   await assert.rejects(reopened.setSettingsPrefs({ chatShowElapsed: true }), /flush failed/);
   failFlush = false;
@@ -134,6 +185,46 @@ test('ThemeStore restores, merges and queues edits without clobbering appearance
   await assert.rejects(unavailable.setSettingsPrefs({ chatWrapCode: false }), /read settings/);
   assert.equal(saved.get(SETTINGS_PREFS_KEY), snapshot);
   assert.equal(app.get('orcaThemeMode'), 'dark');
+});
+
+test('ThemeStore restores the new default across restarts when no tab order is saved, without writing it back', async t => {
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === '@kit.AbilityKit') {
+        return { shortCircuit: true, url: 'data:text/javascript,export const ConfigurationConstant=' +
+          '{ColorMode:{COLOR_MODE_DARK:1,COLOR_MODE_LIGHT:0,COLOR_MODE_NOT_SET:-1}}' };
+      }
+      return next(specifier, context);
+    }
+  });
+  t.after(() => hook.deregister());
+  const { ThemeStore } = await import('../entry/src/main/ets/ui/theme/ThemeStore.ets');
+  const context = { config: { colorMode: 0 }, getApplicationContext: () => ({ setColorMode() {} }) };
+  const saved = new Map();
+  const app = new Map();
+  const previous = globalThis.AppStorage;
+  globalThis.AppStorage = { setOrCreate: (key, value) => app.set(key, value) };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.AppStorage;
+    else globalThis.AppStorage = previous;
+  });
+  t.mock.method(preferences, 'getPreferences', async (_context, options) => {
+    assert.equal(options.name, 'appearance');
+    return {
+      getSync: (key, fallback) => saved.get(key) ?? fallback,
+      get: (key, fallback) => saved.get(key) ?? fallback,
+      put: async (key, value) => saved.set(key, value),
+      flush: async () => {}
+    };
+  });
+  const fresh = new ThemeStore(context);
+  await fresh.open();
+  assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), NEW_DEFAULT_TABS);
+  assert.equal(saved.has('tabOrder'), false);
+  const restarted = new ThemeStore(context);
+  await restarted.open();
+  assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), NEW_DEFAULT_TABS);
+  assert.equal(saved.has('tabOrder'), false);
 });
 
 test('every insertion preserves the other six positions in order and the locked compact slots', () => {
