@@ -24,6 +24,7 @@ import { BotAvatar } from '../ui/BotAvatar';
 import { BotConversationsPage } from '../ui/BotConversationsPage';
 import { BotFilesPane } from '../ui/BotFilesPane';
 import { BotItemsPage } from '../ui/BotItemsPage';
+import { BotManagementSheet, BotSettingsDraft } from '../ui/BotManagementSheet';
 import { BotGroupsPage } from '../ui/BotGroupsPage';
 import { BotDrawerTabsFab, BotDrawerTabsSection } from '../ui/BotDrawerTabsSection';
 import { BrowserPane } from '../ui/BrowserPane';
@@ -37,6 +38,7 @@ import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader, HeaderQuickAction } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
 import { conversationTitle } from '../ui/models/BotSearch';
+import { BotUpkeepScope, upkeepError } from '../ui/models/BotUpkeep';
 import {
   DrawerSessionTabSource,
   DrawerWebTab,
@@ -173,6 +175,7 @@ function isBotChatRoute(name: string): boolean {
   return name === 'bot-chat' || name === 'home-bot-chat';
 }
 
+// TODO(A-home-route): wire onGroupOpen(hostId, groupId), root Bots onHomeBotOpen(row) -> openHomeBot(row), and HostToolsRoute.initialGroupId after B merges.
 class HostToolsRoute {
   readonly hostId: string;
   readonly initialBotId: string;
@@ -221,6 +224,13 @@ struct BotDetailPage {
   @State private transport?: TransportType = undefined;
   @State private epoch: number = 0;
   @State private activeTab: string = 'items';
+  @State private bot: DesktopBot = { id: '', name: '' };
+  @State private botSettingsOpen: boolean = false;
+  @State private settingsPage: string = 'home';
+  @State private settingsDraft: BotSettingsDraft = { hostId: '', botId: '' };
+  @State private settingsProblem: string = '';
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
+  private settingsScope?: BotUpkeepScope;
   @State private botChats: BotConversation[] = [];
   @State private chatsLoading: boolean = false;
   @Prop needsYouCount: number = 0;
@@ -231,6 +241,7 @@ struct BotDetailPage {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.syncSettingsTarget();
     this.activeTab = this.route!.initialTab || 'items';
     this.chatsEpoch = -1;
     this.stopObserving = this.service!.observeHosts(() => {
@@ -238,6 +249,11 @@ struct BotDetailPage {
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
       this.transport = snapshot?.connectionTransport;
+      if (this.settingsScope && !this.settingsProblem && !this.settingsScope.current()) {
+        // Keep the original write lock until its request settles, even if this host reconnects.
+        this.settingsProblem = this.settingsScope.writing || this.state === ConnectionState.Connected ?
+          t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。') : localized($r('app.string.bot_wait_connection'));
+      }
       this.loadMeta();
     });
   }
@@ -245,6 +261,72 @@ struct BotDetailPage {
   aboutToDisappear(): void {
     this.visible = false;
     this.stopObserving?.();
+    this.settingsScope = undefined;
+    this.botSettingsOpen = false;
+    this.settingsDraft = { hostId: '', botId: '' };
+  }
+
+  private syncSettingsTarget(): void {
+    const hostId = this.route!.hostId;
+    this.bot = this.route!.bot;
+    if (this.settingsDraft.hostId !== hostId || this.settingsDraft.botId !== this.bot.id) {
+      this.settingsDraft = { hostId, botId: this.bot.id };
+    }
+  }
+
+  private settingsActions(): HeaderQuickAction[] {
+    return [{
+      label: t('bot_mgmt_title', 'Bot 设置'),
+      glyph: $r('app.media.ui_settings'),
+      action: () => this.openBotSettings()
+    }];
+  }
+
+  private openBotSettings(): void {
+    if (!this.visible || this.botSettingsOpen) return;
+    this.syncSettingsTarget();
+    const hostId = this.settingsDraft.hostId;
+    const botId = this.settingsDraft.botId;
+    this.settingsPage = 'home';
+    this.settingsScope = undefined;
+    this.settingsProblem = '';
+    const target = this.service!.getHostSnapshot(hostId);
+    if (target?.state !== ConnectionState.Connected || target.connectionEpoch !== this.epoch) {
+      this.settingsProblem = localized($r('app.string.bot_wait_connection'));
+    } else {
+      try {
+        const rpc = this.service!.rpcFor(hostId);
+        this.settingsScope = new BotUpkeepScope(hostId, botId, this.epoch, rpc, scope => {
+          if (!this.visible || !this.botSettingsOpen || this.settingsProblem || scope !== this.settingsScope) return false;
+          const host = this.service!.getHostSnapshot(this.route!.hostId);
+          return host?.state === ConnectionState.Connected &&
+            scope.matches(this.route!.hostId, this.route!.bot.id, host.connectionEpoch);
+        });
+      } catch (error) {
+        this.settingsProblem = upkeepError(error as Error);
+      }
+    }
+    this.botSettingsOpen = true;
+  }
+
+  private dismissSettings(action: DismissSheetAction): void {
+    if (this.settingsScope?.writing) return;
+    if (action.reason === DismissReason.PRESS_BACK && this.settingsPage !== 'home' && !this.settingsProblem) {
+      this.settingsPage = 'home';
+      return;
+    }
+    this.settingsScope = undefined;
+    action.dismiss();
+  }
+
+  private settingsSaved(scope: BotUpkeepScope, updated: DesktopBot): void {
+    if (!scope.current() || updated.id !== scope.botId) return;
+    this.bot.name = updated.name;
+    this.bot.agent = updated.agent;
+    this.bot.paused = updated.paused;
+    this.settingsDraft = { hostId: scope.hostId, botId: scope.botId };
+    this.settingsScope = undefined;
+    this.botSettingsOpen = false;
   }
 
   private async loadMeta(): Promise<void> {
@@ -293,6 +375,18 @@ struct BotDetailPage {
         label: localized($r('app.string.bot_tab_files'))
       }
     ];
+  }
+
+  @Builder
+  botSettingsSheet() {
+    BotManagementSheet({
+      scope: this.settingsScope,
+      readOnlyReason: this.settingsProblem,
+      page: $settingsPage,
+      draft: $settingsDraft,
+      hostName: this.service!.getHostSnapshot(this.route!.hostId)?.profile.name ?? '',
+      onSaved: (scope: BotUpkeepScope, bot: DesktopBot) => this.settingsSaved(scope, bot)
+    })
   }
 
   @Builder
@@ -357,13 +451,14 @@ struct BotDetailPage {
   build() {
     Column() {
       DetailHeader({
-        title: this.route!.bot.name,
+        title: this.bot.name,
         state: this.state,
-        status: this.route!.bot.paused ? localized($r('app.string.queue_paused')) : '',
+        status: this.bot.paused ? localized($r('app.string.queue_paused')) : '',
         transport: this.transport,
         showBack: true,
         onBack: this.onBack,
-        avatarBot: this.route!.bot,
+        quickActions: this.settingsActions(),
+        avatarBot: this.bot,
         avatarHostId: this.route!.hostId,
         avatarService: this.service
       })
@@ -399,6 +494,13 @@ struct BotDetailPage {
         }).layoutWeight(1)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
+      .bindSheet($$this.botSettingsOpen, this.botSettingsSheet(), {
+        title: { title: t('bot_mgmt_title', 'Bot 设置') }, height: SheetSize.LARGE, showClose: true,
+        onWillDismiss: (action: DismissSheetAction) => this.dismissSettings(action),
+        blurStyle: surfaceSheetBlurStyle(),
+        backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
+        preferType: SheetType.BOTTOM
+      })
   }
 }
 
@@ -867,6 +969,12 @@ struct BotDetail {
         glyph: $r('app.media.ui_clipboard_list'),
         badgeCount: this.needsYouCount,
         action: () => this.onItems(this.route!.bot, 0, '', 'items')
+      });
+    } else {
+      actions.push({
+        label: localized($r('app.string.bot_open')),
+        glyph: $r('app.media.ui_info'),
+        action: () => this.onItems(this.route!.bot, 0, '', 'chat')
       });
     }
     const count = drawerTabCount(!!this.chat.id, this.webTabs.length);
@@ -1840,6 +1948,7 @@ struct Index {
 
   @Builder
   feed() {
+    // TODO(A-home-route): wire onGroupOpen(hostId, groupId), root Bots onHomeBotOpen(row) -> openHomeBot(row), and HostToolsRoute.initialGroupId after B merges.
     HomePage({ service: this.client, shown: this.shown, wide: !this.compact(), bottomInset: this.bottomInset(),
       pairing: this.$pairing,
       agentRows: this.agentRows, activeRows: this.activeAgentRows,
@@ -2220,6 +2329,7 @@ struct Index {
 
   @Builder
   bots(active: boolean) {
+    // TODO(A-home-route): wire onGroupOpen(hostId, groupId), root Bots onHomeBotOpen(row) -> openHomeBot(row), and HostToolsRoute.initialGroupId after B merges.
     BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(),
       bottomInset: this.bottomInset(), botId: this.$botId,
       selectedChat: this.selectedBotChat, selectedHost: this.detailHost, scrollPosition: this.botScroll,
@@ -2830,6 +2940,7 @@ struct Index {
           onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-groups') {
+        // TODO(A-home-route): wire onGroupOpen(hostId, groupId), root Bots onHomeBotOpen(row) -> openHomeBot(row), and HostToolsRoute.initialGroupId after B merges.
         BotGroupsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'automations') {

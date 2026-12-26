@@ -31,7 +31,7 @@ test('English strings are actually translated for navigation and settings', () =
 test('Bot management strings match all pane and model references, fallbacks and format arguments', () => {
   const base = strings('base');
   const english = strings('en_US');
-  const files = ['BotManagementSheet', 'BotMemoryHistoryPane', 'BotTidyUpPane', 'BotItemsPage', 'models/BotUpkeep',
+  const files = ['../pages/Index', 'BotManagementSheet', 'BotMemoryHistoryPane', 'BotTidyUpPane', 'BotItemsPage', 'models/BotUpkeep',
     'BotMemoryFactsPane', 'BotToolsPane', 'models/BotMemoryFacts', 'models/BotToolList'];
   const code = files.map(file => readFileSync(new URL(
     '../entry/src/main/ets/ui/' + file + '.ets', import.meta.url), 'utf8')).join('\n');
