@@ -3,7 +3,8 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
 import { AgentNotify } from '../app/AgentNotify';
 import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
-import { cachedBotHome, readBotConversations, readOrOpenBotHome } from '../app/BotConversations';
+import { cachedBotHome, findBotConversation, readBotConversations, readOrOpenBotHome } from '../app/BotConversations';
+import { BotItemCount, BotItemCounts } from '../app/BotItemCounts';
 import { HomeBotRow } from '../app/HomeBots';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
 import { BOTS_ITEMS, BOTS_MOBILE, botFolderWorktreeTarget, formatRelativeTime } from '../rpc/BotRpc';
@@ -157,6 +158,8 @@ class BotRoute {
   chat: BotConversation;
   bot: DesktopBot;
   verifyHome: boolean;
+  target?: AgentTarget;
+  targetTime?: number;
 
   constructor(hostId: string, chat: BotConversation, bot: DesktopBot, verifyHome: boolean = false) {
     this.hostId = hostId;
@@ -188,14 +191,20 @@ class BotItemsRoute {
   itemNumber: number;
   itemEventId: string;
   initialTab: string;
+  uid?: string;
+  ownerBotId?: string;
+  questionId?: string;
 
   constructor(hostId: string, bot: DesktopBot, itemNumber: number = 0, itemEventId: string = '',
-    initialTab: string = 'items') {
+    initialTab: string = 'items', uid?: string, ownerBotId?: string, questionId?: string) {
     this.hostId = hostId;
     this.bot = bot;
     this.itemNumber = itemNumber;
     this.itemEventId = itemEventId;
     this.initialTab = initialTab;
+    this.uid = uid;
+    this.ownerBotId = ownerBotId;
+    this.questionId = questionId;
   }
 }
 
@@ -214,7 +223,8 @@ struct BotDetailPage {
   @State private activeTab: string = 'items';
   @State private botChats: BotConversation[] = [];
   @State private chatsLoading: boolean = false;
-  @State private needsYouCount: number = 0;
+  @Prop needsYouCount: number = 0;
+  onItemsChanged: () => void = () => {};
   private chatsEpoch = -1;
   private visible = false;
   private stopObserving?: () => void;
@@ -253,10 +263,8 @@ struct BotDetailPage {
       const caps = status?.capabilities;
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
       const chats = await readBotConversations(rpc, route.bot, mobile);
-      const listing = await rpc.listBots().catch(() => undefined);
       if (current()) {
         this.botChats = chats;
-        this.needsYouCount = listing?.needsYou?.[route.bot.id] ?? 0;
       }
     } catch {
       // Keep items and files usable even if sibling chat listing fails.
@@ -272,8 +280,9 @@ struct BotDetailPage {
     return [
       {
         value: 'items',
-        label: this.needsYouCount > 0 ? `${itemsLabel} ${this.needsYouCount}` : itemsLabel,
-        accessibilityLabel: this.needsYouCount > 0 ? `${itemsLabel} ${this.needsYouCount}` : itemsLabel
+        label: itemsLabel,
+        badgeCount: this.needsYouCount,
+        accessibilityLabel: botItemsLabel(this.needsYouCount)
       },
       {
         value: 'chat',
@@ -293,6 +302,9 @@ struct BotDetailPage {
       selected: this.activeTab,
       onChange: (value: string) => {
         this.activeTab = value;
+        if (value === 'items') {
+          this.onItemsChanged();
+        }
       }
     })
   }
@@ -378,6 +390,10 @@ struct BotDetailPage {
           bot: this.route!.bot,
           embedded: true,
           initialItemNumber: this.route!.itemNumber,
+          // TODO(C2): Enable these inputs when BotItemsPage declares the new properties.
+          // initialItemUid: this.route!.uid,
+          // initialQuestionId: this.route!.questionId,
+          // onItemsChanged: this.onItemsChanged,
           onAutomations: (bot: DesktopBot) => this.onAutomations(bot),
           onChat: (chat: BotConversation) => this.onChat(chat),
           onBack: this.onBack
@@ -426,6 +442,11 @@ struct HomeBotCatalogPage {
   }
 }
 
+function botItemsLabel(count: number): string {
+  const label = localized($r('app.string.bot_tab_items'));
+  return count > 0 ? label + ' · ' + localizedArgs($r('app.string.bot_pending_items'), count.toString()) : label;
+}
+
 @Component
 struct BotDetail {
   @Require service?: OrcaClientService = undefined;
@@ -433,7 +454,10 @@ struct BotDetail {
   onBack: () => void = () => {};
   onReplace: (id: string) => void = () => {};
   onResolved: () => void = () => {};
-  onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string) => void = () => {};
+  onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string,
+    uid?: string, ownerBotId?: string, questionId?: string) => void = () => {};
+  onItemsChanged: () => void = () => {};
+  onReady: () => void = () => {};
   onSwitchChat: (chat: BotConversation) => void = () => {};
   onAutomations: (bot: DesktopBot) => void = () => {};
   @Require disclosures: DisclosureState = new DisclosureState();
@@ -452,7 +476,7 @@ struct BotDetail {
   @State private supportsItems: boolean = true;
   @State private chatsOpen: boolean = false;
   @State private chatsLoading: boolean = false;
-  @State private needsYouCount: number = 0;
+  @Prop needsYouCount: number = 0;
   @State private capabilities: string[] = [];
   @State private webTabs: DrawerWebTab[] = [];
   @State private webTabsSupported: boolean = false;
@@ -573,10 +597,8 @@ struct BotDetail {
       }
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
       const chats = await readBotConversations(rpc, route.bot, mobile);
-      const listing = await rpc.listBots().catch(() => undefined);
       if (current()) {
         this.botChats = chats;
-        this.needsYouCount = listing?.needsYou?.[route.bot.id] ?? 0;
         this.loadWebTabs();
       }
     } catch {
@@ -842,8 +864,9 @@ struct BotDetail {
     const actions: HeaderQuickAction[] = [];
     if (this.supportsItems) {
       actions.push({
-        label: localized($r('app.string.bot_items')),
+        label: botItemsLabel(this.needsYouCount),
         glyph: $r('app.media.ui_clipboard_list'),
+        badgeCount: this.needsYouCount,
         action: () => this.onItems(this.route!.bot, 0, '', 'items')
       });
     }
@@ -863,6 +886,7 @@ struct BotDetail {
 
   private setChatsOpen(open: boolean): void {
     if (open) {
+      this.onItemsChanged();
       this.loadWebTabs(true);
     }
     if (this.chatsOpen === open) {
@@ -930,6 +954,7 @@ struct BotDetail {
                 }.width('100%').alignItems(VerticalAlign.Center)
               }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 10 })
                 .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+                .accessibilityText(botItemsLabel(this.needsYouCount))
                 .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
                 .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
                 .onClick(() => {
@@ -1142,8 +1167,9 @@ struct BotDetail {
               canOpenTask: true,
               onOpenTask: (row: AgentActivityRow) => this.onOpenTask(row),
               canOpenBotItem: this.supportsItems,
-              onOpenItem: (itemNumber?: number, itemEventId?: string) =>
-                this.onItems(this.route!.bot, itemNumber ?? 0, itemEventId ?? '', 'items') }).layoutWeight(1)
+              onReady: this.onReady,
+              onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string, questionId?: string) =>
+                this.onItems(this.route!.bot, itemNumber, itemEventId, 'items', uid, ownerBotId, questionId) }).layoutWeight(1)
           }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
         }
       }.width('100%').height('100%')
@@ -1162,7 +1188,7 @@ struct Index {
   @LocalStorageProp('orcaForeground') @Watch('resumeAgentFeed') foreground: number = 0;
   @LocalStorageLink('pairingUri') @Watch('receivePairing') pairingUri: string = '';
   @LocalStorageLink('orcaAgentClick') @Watch('receiveAgentClick') agentClick: string = '';
-  @LocalStorageProp('orcaIsForeground') private isForeground: boolean = false;
+  @LocalStorageProp('orcaIsForeground') @Watch('syncItemCounts') private isForeground: boolean = false;
   @StorageProp('orcaLanguageEpoch') private languageEpoch: number = 0;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
@@ -1207,6 +1233,9 @@ struct Index {
   @State private agentErrors: number = 0;
   @State private agentTruncated: boolean = false;
   @State private agentProblem: string = '';
+  @State private itemCount?: BotItemCount = undefined;
+  private readonly itemCounts = new BotItemCounts((value?: BotItemCount) => { this.itemCount = value; });
+  private countRoute?: BotRoute | BotItemsRoute;
   private readonly paths = new NavPathStack();
   private readonly drafts = new Drafts();
   private readonly disclosures = new DisclosureState();
@@ -1298,6 +1327,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.navigationRequest++;
+    this.itemCounts.stop();
     this.stopObserving?.();
     this.agentFeed?.stop();
   }
@@ -1365,6 +1395,7 @@ struct Index {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
       this.stopObserving = this.client?.observeHosts(() => {
+        this.syncItemCounts();
         if (!this.client!.getHostSnapshot(this.hostId)) {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
           this.filters = new WorkspaceFilters();
@@ -1441,6 +1472,7 @@ struct Index {
   }
 
   private syncRoute(): void {
+    const previous = this.topRoute;
     this.topRoute = this.paths.getAllPathName().pop() ?? '';
     const session = this.topRoute === 'session' ?
       this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
@@ -1451,7 +1483,28 @@ struct Index {
     this.detailHost = session?.hostId ?? bot?.hostId ?? items?.hostId ?? '';
     this.selectedTree = session?.tree.id ?? '';
     this.selectedBotChat = bot?.chat.id ?? '';
+    this.countRoute = bot ?? items;
+    this.syncItemCounts();
+    if (previous === 'bot-items' && bot) {
+      this.itemCounts.refresh();
+    }
     this.reportChrome();
+  }
+
+  private syncItemCounts(): void {
+    const route = this.countRoute;
+    if (!route || !this.client || !this.isForeground) {
+      this.itemCounts.stop();
+      return;
+    }
+    const host = this.client.getHostSnapshot(route.hostId);
+    const rpc = host?.state === ConnectionState.Connected ? this.client.rpcFor(route.hostId) : undefined;
+    this.itemCounts.sync(route.hostId, route.bot.id, host?.connectionEpoch ?? 0, rpc);
+  }
+
+  private needsYouCount(route: BotRoute | BotItemsRoute): number {
+    const current = this.itemCount;
+    return current?.hostId === route.hostId && current.botId === route.bot.id ? current.count : 0;
   }
 
   private pageReturned(): void {
@@ -1484,13 +1537,18 @@ struct Index {
   }
 
   private openBotItems(hostId: string, bot: DesktopBot, itemNumber: number = 0, itemEventId: string = '',
-    initialTab: string = 'items'): void {
+    initialTab: string = 'items', uid?: string, ownerBotId?: string, questionId?: string): void {
+    if (ownerBotId && ownerBotId !== bot.id) {
+      this.openOwnedItem(hostId, itemNumber, itemEventId, uid, ownerBotId, questionId);
+      return;
+    }
+    this.navigationRequest++;
     if (this.paths.size() >= 2) {
       const prevName = this.paths.getAllPathName()[this.paths.size() - 2];
       const prevParam = prevName === 'bot-items' ?
         this.paths.getParamByIndex(this.paths.size() - 2) as BotItemsRoute : undefined;
       if (prevParam && prevParam.hostId === hostId && prevParam.bot.id === bot.id) {
-        if (!itemNumber || prevParam.itemNumber === itemNumber) {
+        if (!uid && !questionId && (!itemNumber || prevParam.itemNumber === itemNumber)) {
           this.paths.pop();
           this.syncRoute();
           return;
@@ -1498,8 +1556,44 @@ struct Index {
         this.paths.pop(false);
       }
     }
-    this.paths.pushPathByName('bot-items', new BotItemsRoute(hostId, bot, itemNumber, itemEventId, initialTab));
+    this.paths.pushPathByName('bot-items',
+      new BotItemsRoute(hostId, bot, itemNumber, itemEventId, initialTab, uid, ownerBotId, questionId));
     this.syncRoute();
+  }
+
+  private async openOwnedItem(hostId: string, itemNumber?: number, itemEventId?: string,
+    uid?: string, ownerBotId?: string, questionId?: string): Promise<void> {
+    if (!ownerBotId || (!uid && (itemNumber ?? 0) <= 0)) {
+      return;
+    }
+    const request = ++this.navigationRequest;
+    const source = this.paths.getParamByIndex(this.paths.size() - 1) as Object;
+    const host = this.client!.getHostSnapshot(hostId);
+    if (host?.state !== ConnectionState.Connected) {
+      return;
+    }
+    const current = (): boolean => {
+      const next = this.client!.getHostSnapshot(hostId);
+      return request === this.navigationRequest && next?.state === ConnectionState.Connected &&
+        host.connectionEpoch === next.connectionEpoch && this.paths.size() > 0 &&
+        this.paths.getParamByIndex(this.paths.size() - 1) === source;
+    };
+    try {
+      const listing = await this.client!.rpcFor(hostId).listBots();
+      if (!current()) {
+        return;
+      }
+      const owner = listing.bots.find(bot => bot.id === ownerBotId);
+      if (owner && listing.botsEnabled !== false) {
+        this.openBotItems(hostId, owner, itemNumber, itemEventId, 'items', uid, ownerBotId, questionId);
+      } else {
+        this.agentProblem = localized($r('app.string.bot_item_moved'));
+      }
+    } catch {
+      if (current()) {
+        this.agentProblem = localized($r('app.string.bot_item_open_failed'));
+      }
+    }
   }
 
   private openBotItemChat(itemsRoute: BotItemsRoute, chat: BotConversation): void {
@@ -1622,25 +1716,53 @@ struct Index {
       this.agentProblem = localized($r('app.string.agent_problem_target_not_connected'));
       return;
     }
+    const current = (): boolean => {
+      const next = this.client!.getHostSnapshot(target.hostId);
+      return request === this.navigationRequest && next?.state === ConnectionState.Connected &&
+        next.connectionEpoch === host.connectionEpoch;
+    };
     try {
-      const workspace = tree ?? await this.client!.rpcFor(target.hostId).readWorktree(target.worktreeId);
-      if (request !== this.navigationRequest) {
+      const rpc = this.client!.rpcFor(target.hostId);
+      const match = await findBotConversation(rpc, host.profile.hostId, target, current).catch(() => undefined);
+      if (!current()) {
+        return;
+      }
+      const workspace = match ? undefined : tree ?? await rpc.readWorktree(target.worktreeId);
+      if (!current()) {
         return;
       }
       this.agentProblem = '';
       this.selectHost(host.profile);
-      const route = new SessionRoute(target.hostId, workspace);
-      route.target = target;
-      route.targetTime = time;
-      route.fromNotice = fromNotice;
       this.notifier()?.cancel(target);
       this.agentFeed?.dismissTarget(target);
-      this.openDetail('session', route, fromNotice);
+      if (match) {
+        const route = new BotRoute(target.hostId, match.chat, match.bot);
+        route.target = target;
+        route.targetTime = time;
+        this.openDetail('bot-chat', route, fromNotice);
+      } else if (workspace) {
+        const route = new SessionRoute(target.hostId, workspace);
+        route.target = target;
+        route.targetTime = time;
+        route.fromNotice = fromNotice;
+        this.openDetail('session', route, fromNotice);
+      }
     } catch {
       if (request === this.navigationRequest) {
         this.agentProblem = localized($r('app.string.agent_problem_open_workspace_failed'));
       }
     }
+  }
+
+  private botAgentOpened(route: BotRoute): void {
+    if (!route.target || this.countRoute !== route) {
+      return;
+    }
+    const time = route.targetTime ?? this.agentFeed?.latestTime(route.target);
+    if (time && time > 0) {
+      this.markRead(route.target, time);
+    }
+    route.target = undefined;
   }
 
   private async markRead(target: AgentTarget, time: number): Promise<void> {
@@ -2668,18 +2790,24 @@ struct Index {
           targetPane: (param as SessionRoute).target?.paneKey ?? '', launchOnOpen: (param as SessionRoute).launchOnOpen,
           createdSessionId: (param as SessionRoute).createdSessionId,
           createdAgent: (param as SessionRoute).createdAgent,
+          onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string, questionId?: string) =>
+            this.openOwnedItem((param as SessionRoute).hostId, itemNumber, itemEventId, uid, ownerBotId, questionId),
           onTargetReady: (tab: SessionTab) => this.agentOpened(param as SessionRoute, tab),
           onBack: () => { this.paths.pop(); } })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
+          needsYouCount: this.needsYouCount(param as BotRoute),
+          onItemsChanged: () => this.itemCounts.refresh(),
+          onReady: () => this.botAgentOpened(param as BotRoute),
           drafts: this.drafts, disclosures: this.disclosures, activeTasks: this.agentRows,
           onOpenTask: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotRoute).hostId, bot.id, bot.name)),
           onBack: () => { this.paths.pop(); },
           onReplace: (id: string) => this.replaceBotChat(param as BotRoute, id), onResolved: () => this.syncRoute(),
-          onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string) =>
-            this.openBotItems((param as BotRoute).hostId, bot, itemNumber ?? 0, itemEventId ?? '', initialTab ?? 'items'),
+          onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string,
+            uid?: string, ownerBotId?: string, questionId?: string) =>
+            this.openBotItems((param as BotRoute).hostId, bot, itemNumber, itemEventId, initialTab, uid, ownerBotId, questionId),
           onSwitchChat: (chat: BotConversation) => this.switchBotChat(name, param as BotRoute, chat) })
       } else if (name === 'home-bot-catalog') {
         HomeBotCatalogPage({ service: this.client, row: param as HomeBotRow, scrollPosition: this.botScroll,
@@ -2695,6 +2823,8 @@ struct Index {
           bottomInset: this.bottomInset(), onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-items') {
         BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
+          needsYouCount: this.needsYouCount(param as BotItemsRoute),
+          onItemsChanged: () => this.itemCounts.refresh(),
           bottomInset: this.bottomInset(),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),

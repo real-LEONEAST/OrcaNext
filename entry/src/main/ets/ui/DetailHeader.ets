@@ -9,6 +9,7 @@ import { detailSubtitleText } from './models/Batch1Polish';
 import { localized } from './models/Localized';
 import { ChromeSurface } from './models/TopBarChrome';
 import { connectionLabel } from './models/Presentation';
+import { UnreadDotBadge } from './primitives/StatusIndicator';
 import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import { COUNT_BADGE, NAV_SUBTITLE, NAV_TITLE, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
@@ -16,6 +17,7 @@ export interface HeaderQuickAction {
   label: string;
   glyph?: Resource;
   badgeText?: string;
+  badgeCount?: number;
   enabled?: boolean;
   action: () => void;
 }
@@ -127,7 +129,13 @@ export struct DetailHeader {
         }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 4, right: 4 }).borderRadius(6)
           .border({ width: 1.5, color: $r('app.color.orca_ink') })
       } else if (item.glyph) {
-        UiIcon({ glyph: item.glyph, iconSize: 20, tint: $r('app.color.orca_ink') })
+        Stack({ alignContent: Alignment.TopEnd }) {
+          UiIcon({ glyph: item.glyph, iconSize: 20, tint: $r('app.color.orca_ink') })
+          if ((item.badgeCount ?? 0) > 0) {
+            UnreadDotBadge({ tone: 'question', dotSize: 8 })
+              .translate({ x: 3, y: -3 })
+          }
+        }
       }
     }.width(40).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
       .enabled(item.enabled !== false).opacity(item.enabled === false ? DISABLED_OPACITY : 1)
@@ -184,7 +192,8 @@ export struct DetailHeader {
         Row({ space: 2 }) {
           ForEach(this.quickActions.slice(0, 2), (item: HeaderQuickAction, index: number) => {
             this.quickActionButton(item)
-          }, (item: HeaderQuickAction, index: number) => index.toString() + ':' + item.label + ':' + (item.badgeText ?? ''))
+          }, (item: HeaderQuickAction, index: number) =>
+            index.toString() + ':' + item.label + ':' + (item.badgeText ?? '') + ':' + (item.badgeCount ?? 0))
         }.flexShrink(0)
       }
       if (this.actions.length) {

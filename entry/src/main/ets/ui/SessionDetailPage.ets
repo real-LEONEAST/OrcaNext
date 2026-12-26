@@ -4,6 +4,7 @@ import { AgentHistorySheet } from './AgentHistorySheet';
 import { AGENT_HISTORY, REVEAL_AGENT_SESSION } from '../rpc/AgentHistory';
 import { PHONE_DELETE, PHONE_RESTART_RESUME, chatDeleteRefusal } from '../rpc/AgentSessionExtras';
 import { sessionIdForPane } from '../rpc/AgentActivity';
+import { BOTS_ITEMS } from '../rpc/BotRpc';
 import {
   BROWSER_FLOATING_WORKSPACE, BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP
 } from '../rpc/BrowserProtocol';
@@ -94,6 +95,8 @@ export struct SessionDetailPage {
   @Prop createdAgent: string = '';
   onBack: () => void = () => {};
   onTargetReady: (tab: SessionTab) => void = () => {};
+  onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string,
+    questionId?: string) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private hostName: string = '';
   @State private transport?: TransportType = undefined;
@@ -1338,6 +1341,8 @@ export struct SessionDetailPage {
                 hostInterrupted: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.interrupted === true,
                 commandMenuRequest: this.commandMenuRequest,
                 onReady: () => this.targetReady(),
+                canOpenBotItem: this.capabilities?.includes(BOTS_ITEMS) === true,
+                onOpenItem: this.onOpenItem,
                 online: this.state === ConnectionState.Connected && this.selected?.sessionId === view.target,
                 connectionEpoch: this.connectionEpoch })
             } else if (view.kind === 'browser') {
