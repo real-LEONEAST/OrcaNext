@@ -12,6 +12,7 @@ export struct BotAvatar {
   @Require @Prop @Watch('syncAvatar') bot: DesktopBot;
   @Require @Prop @Watch('syncAvatar') hostId: string;
   @Prop avatarSize: number = DEFAULT_AVATAR_SIZE;
+  @Prop circular: boolean = false;
   service?: OrcaClientService;
   @State private appearance: BotAvatarAppearance = botAvatarAppearance({ id: '', name: '' }, '');
   @State private picture?: image.PixelMap = undefined;
@@ -102,10 +103,16 @@ export struct BotAvatar {
             .position({ x: -this.appearance.outfitColumn * this.avatarSize, y: -this.appearance.outfitRow * this.avatarSize })
         }
       } else {
-        Text(this.appearance.text).fontSize(Math.max(13, Math.round(this.avatarSize * 0.52))).fontWeight(FontWeight.Medium).maxLines(1)
-          .fontColor(this.appearance.dark ? '#f8fafc' : '#263448')
+        Text(this.appearance.text)
+          .fontSize(this.circular ? Math.round(this.avatarSize * 0.6) : Math.max(13, Math.round(this.avatarSize * 0.52)))
+          .fontWeight(this.circular ? 600 : FontWeight.Medium).maxLines(1)
+          .fontColor(this.circular ? $r('app.color.orca_secondary') : this.appearance.dark ? '#f8fafc' : '#263448')
       }
-    }.width(this.avatarSize).height(this.avatarSize).borderRadius(Math.max(7, Math.round(this.avatarSize * 0.24))).clip(true).backgroundColor(this.appearance.color)
+    }.width(this.avatarSize).height(this.avatarSize)
+      .borderRadius(this.circular ? this.avatarSize / 2 : Math.max(7, Math.round(this.avatarSize * 0.24)))
+      .clip(true)
+      .backgroundColor(this.circular && !this.picture && !this.appearance.mascot
+        ? $r('app.color.orca_raised') : this.appearance.color)
       .accessibilityLevel('no')
   }
 }

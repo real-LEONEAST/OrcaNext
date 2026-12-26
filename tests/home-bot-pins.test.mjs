@@ -325,13 +325,19 @@ test('the root disclosure switches by host before expanding, even with the same 
   assert.equal(page.query, 'same');
 });
 
-test('both catalogs share the pin menu, bilingual search strings and host-aware root callbacks', () => {
+test('Feed observes pins without a menu while Bots retains its menu, search and host-aware callbacks', () => {
   const feed = readUI('HomePage'), root = readUI('BotConversationsPage'), list = readUI('HomeBotList');
+  const strip = readUI('HomeBotStrip');
+  assert.match(feed, /HomeBotStrip\(\{/);
+  assert.match(feed, /watchHomePins\(/);
+  assert.doesNotMatch(feed + strip, /homePinMenu|HomeBotList\(\{|home_view_all_bots|InlineSearchField/);
+  assert.doesNotMatch(strip, /LongPress|bindContextMenu/);
+  assert.match(root, /HomeBotList\(\{/);
+  assert.match(root, /InlineSearchField\(/);
   for (const page of [feed, root]) {
-    assert.match(page, /HomeBotList\(\{/);
     assert.match(page, /onGroupOpen\?: \(hostId: string, groupId: string\) => void/);
   }
-  for (const page of [feed, root, list, readUI('BotGroupsPage')]) {
+  for (const page of [root, list, readUI('BotGroupsPage')]) {
     assert.match(page, /\.bindContextMenu\(homePinMenu\(/);
   }
   assert.match(root, /onHomeBotOpen\?: \(row: HomeBotRow\) => void/);

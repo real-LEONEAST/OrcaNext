@@ -39,8 +39,10 @@ class BotCatalog {
   listing?: DesktopBotList;
   request?: Promise<DesktopBotList>;
   generation = 0;
+  listingPending = false;
   groups?: BotGroup[];
   groupGeneration = 0;
+  groupsPending = false;
   readonly live = new Map<string, BotLiveCache>();
 
   constructor(host: HostSnapshot) {
@@ -81,9 +83,10 @@ export function previewBots(bots: HomeBotRow[], agents: AgentActivityRow[]): Hom
 export class HomeBots {
   private readonly catalogs = new Map<string, BotCatalog>();
   private readonly client: OrcaClientService;
-  private readonly publish: (rows: HomeBotRow[], hosts: HomeBotHost[]) => void;
+  private readonly publish: (rows: HomeBotRow[], hosts: HomeBotHost[], settled: boolean) => void;
+  private syncing = false;
 
-  constructor(client: OrcaClientService, publish: (rows: HomeBotRow[], hosts: HomeBotHost[]) => void) {
+  constructor(client: OrcaClientService, publish: (rows: HomeBotRow[], hosts: HomeBotHost[], settled: boolean) => void) {
     this.client = client;
     this.publish = publish;
   }
@@ -97,20 +100,25 @@ export class HomeBots {
         this.catalogs.delete(id);
       }
     });
+    // rpcFor can fail synchronously. Publish only after all hosts have registered their reads.
+    this.syncing = true;
     for (const host of online) {
       const id = host.profile.hostId;
       const catalog = this.catalogs.get(id) ?? new BotCatalog(host);
       this.catalogs.set(id, catalog);
       catalog.name = host.profile.name;
       if (refresh || !catalog.request) {
+        catalog.listingPending = true;
         catalog.request = this.load(id, catalog, ++catalog.generation, includeLive);
         // Only the selected host's conversation pane also awaits this request.
         catalog.request.catch(() => {});
       }
       if (includeGroups && (refresh || !catalog.groupGeneration)) {
+        catalog.groupsPending = true;
         this.loadGroups(id, catalog, ++catalog.groupGeneration);
       }
     }
+    this.syncing = false;
     this.update();
   }
 
@@ -135,6 +143,7 @@ export class HomeBots {
     }
     if (this.catalogs.get(id) === catalog && generation === catalog.groupGeneration) {
       catalog.groups = groups;
+      catalog.groupsPending = false;
       this.update();
     }
   }
@@ -148,6 +157,7 @@ export class HomeBots {
         throw new RpcError('disconnected', 'Bot catalog read was superseded');
       }
       catalog.listing = listing;
+      catalog.listingPending = false;
       catalog.live.clear();
       this.update();
       if (includeLive && listing.botsEnabled !== false && Array.isArray(listing.bots) && listing.bots.length > 0) {
@@ -166,6 +176,7 @@ export class HomeBots {
     } catch (error) {
       if (current()) {
         catalog.listing = undefined;
+        catalog.listingPending = false;
         this.update();
       }
       throw error as Error;
@@ -203,10 +214,17 @@ export class HomeBots {
   }
 
   private update(): void {
+    if (this.syncing) {
+      return;
+    }
     const rows = new Map<string, HomeBotRow>();
     const hosts: HomeBotHost[] = [];
+    let settled = true;
     this.catalogs.forEach((catalog, hostId) => {
       const listing = catalog.listing;
+      if (catalog.listingPending || (catalog.groupsPending && listing?.botsEnabled !== false)) {
+        settled = false;
+      }
       if (listing?.botsEnabled === false) {
         return;
       }
@@ -233,6 +251,6 @@ export class HomeBots {
         }
       }
     });
-    this.publish(Array.from(rows.values()), hosts);
+    this.publish(Array.from(rows.values()), hosts, settled);
   }
 }
