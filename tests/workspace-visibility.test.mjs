@@ -1,10 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sidebarVisible, WorkspaceVisibility } from '../entry/src/main/ets/rpc/WorkspaceVisibility.ets';
+import { workspaceActivity } from '../entry/src/main/ets/ui/models/WorkspacePresentation.ets';
 
 const tree = { id: 'a', repoId: 'p', branch: 'feature' };
 const sleep = { worktreeId: 'a', hasHostSidebarActivity: false, unread: true, agents: [{ state: 'done' }] };
 const view = { hideSleepingWorkspaces: true };
+
+test('the moon requires positive sleep evidence and never comes from age or a user-defined column', () => {
+  const now = 1800000000000;
+  const summary = (states, facts = {}) => workspaceActivity(
+    states.map(status => ({ status, unread: false, time: 1 })), now, { ...tree, lastActivityAt: 1, ...facts });
+  for (const states of [[], ['done'], ['idle'], ['unverifiable'], ['interrupted'], ['sleeping', 'idle']]) {
+    assert.equal(summary(states, { workspaceStatus: 'sleeping', isArchived: true }).sleeping, false);
+  }
+  assert.equal(summary([], { hasHostSidebarActivity: false }).sleeping, true);
+  assert.equal(summary([], { status: 'inactive' }).sleeping, true);
+  assert.equal(summary(['sleeping'], { hasHostSidebarActivity: true }).sleeping, false);
+  assert.equal(summary(['sleeping', 'asleep']).sleeping, true);
+  assert.equal(summary(['monitoring'], { hasHostSidebarActivity: false }).sleeping, false);
+  assert.equal(summary(['waiting', 'sleeping']).sleeping, false);
+});
 
 test('desktop sidebar activity overrides unread and stale agents, including active empty workspaces', () => {
   assert.equal(sidebarVisible(tree, sleep, view), false);

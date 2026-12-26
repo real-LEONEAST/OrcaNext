@@ -1,8 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { botAvatarAppearance } from '../entry/src/main/ets/ui/models/BotAvatar.ets';
+import { resolveSessionBot } from '../entry/src/main/ets/ui/models/SessionIdentity.ets';
+
+test('a late catalog or changed upload on another desktop cannot supply the session avatar', () => {
+  const row = { hostId: 'a', worktreeId: 'folder:room' };
+  const bot = { id: 'same', name: 'Builder', folderWorkspaceId: 'room' };
+  const other = { hostId: 'b', bot: { ...bot, avatar: 'upload:other' } };
+  assert.equal(resolveSessionBot(row, [other]), undefined);
+  for (const avatar of ['upload:1', 'upload:2']) {
+    const selected = resolveSessionBot(row, [other, { hostId: 'a', bot: { ...bot, avatar } }]);
+    assert.equal(botAvatarAppearance(selected, row.hostId).upload, avatar);
+  }
+});
+
+test('project and monochrome harness tints refresh with the theme without recoloring avatar photos', () => {
+  const read = file => readFileSync(new URL('../entry/src/main/ets/ui/' + file + '.ets', import.meta.url), 'utf8');
+  const project = read('WorkspaceIdentity');
+  const icon = read('primitives/HarnessIcon');
+  assert.match(project, /projectGlyphColor\(this\.repo\?\.badgeColor, this\.theme === 'dark'\)/);
+  assert.doesNotMatch(project.match(/Image\(this\.avatar\).*/)[0], /colorFilter/);
+  assert.match(icon, /@StorageProp\('orcaEffectiveTheme'\)/);
+  for (const pair of [['orca_ink', 'orca_chat_ink'], ['orca_secondary', 'orca_muted'], ['orca_accent', 'orca_brand_accent']]) {
+    assert.ok(icon.includes("this.theme === 'dark' ? $r('app.color." + pair[0] + "') : $r('app.color." + pair[1] + "')"));
+  }
+  for (const name of ['opencode', 'deveco']) {
+    assert.ok(icon.split('\n').some(line => line.includes('orca_harness_' + name) && line.includes('tint: this.vectorTint()')));
+  }
+  assert.match(icon, /Image\(\$r\('app\.media\.orca_harness_antigravity'\)\)/);
+});
 
 test('Bot avatar selects the host mascot, contrast rim and outfit and preserves legacy symbols', () => {
   const bot = { id: 'shared', name: 'Builder' };
