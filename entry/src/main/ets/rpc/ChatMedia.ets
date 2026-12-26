@@ -2,12 +2,13 @@ export interface ChatMediaRef { kind: string; source: string; title: string }
 export const VISUAL_MAX_BYTES = 512 * 1024;
 export const VISUAL_INLINE_MAX_CHARS = 3 * 1024 * 1024;
 export const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-export const IMAGE_RANGE_BYTES = 192 * 1024;
+export const ATTACHMENT_RANGE_BYTES = 192 * 1024;
+export const ATTACHMENT_READ = 'native-chat.text-attachment-read.v1';
 export interface VisualReply { ok: boolean; revision?: string; html?: string }
 export interface VisualImagePage {
   ok: boolean; revision: string; mimeType: string; sizeBytes: number; offset: number; base64: string;
 }
-export interface AttachmentImagePage {
+export interface AttachmentPage {
   snapshot: string; size: number; contentBase64: string; bytesRead: number; eof: boolean;
 }
 

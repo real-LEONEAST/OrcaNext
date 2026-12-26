@@ -1,4 +1,5 @@
 import { BotItemDecision, BotItemDecisionReply } from '../rpc/BotRpc';
+import { extractBotItemAttachments } from '../rpc/BotItemAttachments';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import {
@@ -58,6 +59,12 @@ export struct BotItemDecisionCard {
     return this.contentWidth >= 320 && decision.replies.length === 2 &&
       decision.replies.every(reply => !reply.detail && !reply.recommended && !isRiskyReply(reply.label) &&
         reply.label.length <= 6 && !reply.label.includes('\n'));
+  }
+
+  // Keep the original question intact for draft identity, answer headings and the pre-send refresh.
+  private displayQuestion(decision: BotItemDecision): BotItemDecision {
+    return { question: extractBotItemAttachments(decision.question).cleanText,
+      replies: decision.replies, multi: decision.multi };
   }
 
   @Builder
@@ -165,7 +172,7 @@ export struct BotItemDecisionCard {
         Text(this.ask.context).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
       }
       ForEach([this.ask.open[this.step()]], (index: number) => {
-        this.question(this.ask.decisions[index], index)
+        this.question(this.displayQuestion(this.ask.decisions[index]), index)
       }, (index: number) => this.draftKey(index))
       if (decisionSubmission(this.hostId, this.ask, this.drafts).text.length > 8000) {
         Text('回答过长，请缩短后发送。').fontSize(META.fontSize).fontColor($r('app.color.orca_answer_destructive'))

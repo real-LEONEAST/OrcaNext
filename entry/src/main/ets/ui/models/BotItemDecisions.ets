@@ -1,7 +1,8 @@
 import type { RuntimeRpc } from '../../rpc/RuntimeRpc';
+import { BotAttachmentFile, extractBotItemAttachments, uniqueBotFiles } from '../../rpc/BotItemAttachments';
 import {
   BotItem, BotItemAsk, BotItemComment, BotItemDecision, BotItemDecisionReply,
-  BotItemEvent, BotItemPage, decisionHeading, formatDecisionAnswer, formatDecisionLines, itemEventNumber,
+  BotItemEvent, BotItemImage, BotItemPage, decisionHeading, formatDecisionAnswer, formatDecisionLines, itemEventNumber,
   ITEM_COMMENT_ID, ITEM_COMMENT_SKIPPED, ITEM_QUESTION_ID
 } from '../../rpc/BotRpc';
 
@@ -9,6 +10,8 @@ export interface BotDecisionSet {
   uid: string;
   eventId: string;
   context: string;
+  images?: BotItemImage[];
+  files?: BotAttachmentFile[];
   decisions: BotItemDecision[];
   // Indices into the original ask, including when only one question remains.
   open: number[];
@@ -133,7 +136,19 @@ export function botItemDecisions(item: BotItem, events: BotItemEvent[] = []): Bo
       }
     }
   }
-  return active?.open.length ? active : undefined;
+  if (!active?.open.length) {
+    return undefined;
+  }
+  const id = active.eventId;
+  const data = events.find(event => event.id === id)?.data;
+  const question = item.question?.eventId === id ? item.question : undefined;
+  active.images = data?.images ?? question?.images;
+  const context = extractBotItemAttachments(active.context);
+  active.context = context.cleanText;
+  active.files = uniqueBotFiles([context, extractBotItemAttachments(data?.text ?? ''),
+    extractBotItemAttachments(question?.text ?? '')].concat(active.decisions.map(decision =>
+      extractBotItemAttachments(decision.question))));
+  return active;
 }
 
 export function needsDecisionHistory(item: BotItem): boolean {
@@ -159,14 +174,22 @@ export function mergeBotItemPage(current: BotItemPage, earlier: BotItemPage): Bo
 
 // The snapshot and newer events belong to the first read. Never replace them with an older page.
 export async function readDecisionPage(uid: string, botId: string,
-  read: (before?: string) => Promise<BotItemPage>, current: () => boolean,
+  read: (before: string | undefined, item: string) => Promise<BotItemPage>, current: () => boolean,
   previous?: BotItemPage): Promise<BotItemPage | undefined> {
+  const byNumber = /^[1-9]\d*$/.test(uid);
+  if (!uid || !botId || (byNumber && !Number.isSafeInteger(Number(uid))) || (previous && (previous.item.owner.botId !== botId ||
+    (byNumber ? previous.item.number !== Number(uid) : previous.item.uid !== uid)))) {
+    return undefined;
+  }
   let page = previous;
   let cursor = previous?.earlierCursor;
   const visited = new Set<string>();
   do {
-    const result = await read(cursor);
-    if (!current() || result.item.uid !== uid || result.item.owner.botId !== botId) {
+    const result = await read(cursor, page?.item.uid ?? uid);
+    const item = result.item;
+    if (!current() || typeof item?.uid !== 'string' || !item.uid || item.uid.trim() !== item.uid ||
+      item.owner?.botId !== botId ||
+      (byNumber && item.number !== Number(uid)) || (page ? item.uid !== page.item.uid : !byNumber && item.uid !== uid)) {
       return undefined;
     }
     page = page ? mergeBotItemPage(page, result) : result;

@@ -36,7 +36,7 @@ export async function uploadDocument(files: FileOperations, uri: string, path: s
 }
 
 // Keep a successful handoff readable while the receiving application opens the URI.
-async function pruneShares(cache: string): Promise<void> {
+export async function pruneShares(cache: string): Promise<void> {
   const names = await fileIo.listFile(cache);
   for (const name of names) {
     const match = /^orca-share-(\d+)-[a-f0-9-]+$/i.exec(name);
@@ -44,6 +44,19 @@ async function pruneShares(cache: string): Promise<void> {
       await fileIo.rmdir(cache + '/' + name).catch(() => {});
     }
   }
+}
+
+export function cachedShareData(local: string, name: string): systemShare.SharedData {
+  const dot = name.lastIndexOf('.');
+  let utd = 'general.file';
+  if (dot > 0) {
+    try {
+      utd = uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(name.slice(dot)) || utd;
+    } catch {
+      // A file can still be shared when the system has no matching type.
+    }
+  }
+  return new systemShare.SharedData({ utd, uri: fileUri.getUriFromPath(local), title: name });
 }
 
 export async function shareDocument(context: common.UIAbilityContext, files: FileOperations, path: string,
@@ -66,9 +79,7 @@ export async function shareDocument(context: common.UIAbilityContext, files: Fil
       await fileIo.close(file);
     }
     if (!active()) return;
-    const dot = name.lastIndexOf('.');
-    const utd = dot > 0 ? uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(name.slice(dot)) : 'general.file';
-    const data = new systemShare.SharedData({ utd: utd || 'general.file', uri: fileUri.getUriFromPath(local), title: name });
+    const data = cachedShareData(local, name);
     await new systemShare.ShareController(data).show(context, {});
     shown = true;
   } finally {
