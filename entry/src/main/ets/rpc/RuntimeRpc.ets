@@ -7,7 +7,8 @@ import { TasksRpc } from './TasksRpc';
 import type { BrowserTabInfo } from './BrowserProtocol';
 import { RandomSource } from '../crypto/Random';
 import { sha256 } from '../crypto/vendor/noble/sha2';
-import { toBase64, toHex, utf8 } from '../protocol/Bytes';
+import { fromBase64, toBase64, toHex, utf8 } from '../protocol/Bytes';
+import { botAttachmentFile } from './BotItemAttachments';
 import { HostDescriptor } from '../protocol/PairingOffer';
 import { ConnectionState, HostSession, SessionSubscription } from '../session/HostSession';
 import { TransportType } from '../transport/Transport';
@@ -27,7 +28,7 @@ import { FilePreview, WorkspaceRpc, workspaceReference } from './WorkspaceRpc';
 import { TerminalClient, TerminalStreamDecoder, TerminalStreamEvent, TerminalViewport } from './TerminalStream';
 import { HistoryChat, HistoryScan } from './AgentHistory';
 import {
-  AttachmentImagePage, CHAT_IMAGE_MAX_BYTES, IMAGE_RANGE_BYTES, VISUAL_MAX_BYTES, VisualImagePage, VisualReply,
+  AttachmentPage, ATTACHMENT_RANGE_BYTES, ATTACHMENT_READ, CHAT_IMAGE_MAX_BYTES, VISUAL_MAX_BYTES, VisualImagePage, VisualReply,
   base64Size, imageData, imageDataSource, inlineVisualImages, storedImageMime, visualImageSources
 } from './ChatMedia';
 import {
@@ -329,7 +330,7 @@ interface SessionIdParams { sessionId: string }
 interface RestartParams { sessionIds: string[] }
 interface McpParams { sessionId: string; operation: McpOperation }
 interface OkResult { ok: boolean }
-interface AttachmentImageParams { path: string; offset?: number; length?: number; expectedSnapshot?: string }
+interface AttachmentParams { path: string; offset?: number; length?: number; expectedSnapshot?: string }
 interface HostChatImageParams { worktree: string; path: string }
 interface VisualParams { sessionId: string; file: string }
 interface VisualImageParams { sessionId: string; src: string; offset: number; maxBytes: number }
@@ -595,7 +596,7 @@ interface BotUpdateParams { botId: string; updates: BotUpdatePatch }
 interface BotAvatarReply { png: string | null }
 const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(2 * 1024 * 1024 / 3) * 4;
 interface BotItemsParams extends BotParams { closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
-interface BotItemReadParams { item: string; newest: boolean; before?: string }
+interface BotItemReadParams { item: string; newest: boolean; before?: string; botId?: string }
 interface BotItemSnoozeParams { items: BotItemSnoozeTarget[]; until: number | null }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
 interface ChatParams { sessionId: string; cursor?: JournalCursor }
@@ -833,8 +834,8 @@ export class RuntimeRpc {
     return await this.session.call('bots.items.owner.list', params) as BotItemsList;
   }
 
-  async readBotItem(item: string, before?: string): Promise<BotItemPage> {
-    const params: BotItemReadParams = { item, newest: true, before };
+  async readBotItem(item: string, before?: string, botId?: string): Promise<BotItemPage> {
+    const params: BotItemReadParams = { item, newest: true, before, botId };
     return await this.session.call('bots.items.owner.show', params) as BotItemPage;
   }
 
@@ -1179,7 +1180,7 @@ export class RuntimeRpc {
         await this.session.call('files.readChatImage', params, 15000, false) as FilePreview : undefined;
       return result?.isImage ? imageData(result.mimeType ?? '', result.content ?? '') : '';
     }
-    const params: AttachmentImageParams = { path: source };
+    const params: AttachmentParams = { path: source };
     try {
       const result = await this.session.call('agentSessionAttachment.read', params, 15000, false) as FilePreview;
       return result?.isImage ? imageData(result.mimeType ?? '', result.content ?? '') : '';
@@ -1192,19 +1193,19 @@ export class RuntimeRpc {
     if (!mime || !active()) {
       return '';
     }
-    const probe = await this.readAttachmentImagePage({ path: source, offset: 0, length: 1 });
+    const probe = await this.readAttachmentPage({ path: source, offset: 0, length: 1 });
     if (!Number.isSafeInteger(probe.size) || probe.size <= 0 || probe.size > CHAT_IMAGE_MAX_BYTES ||
       !/^[a-f0-9]{64}$/.test(probe.snapshot)) {
       return '';
     }
     const parts: string[] = [];
-    for (let offset = 0; offset < probe.size; offset += IMAGE_RANGE_BYTES) {
+    for (let offset = 0; offset < probe.size; offset += ATTACHMENT_RANGE_BYTES) {
       if (!active()) {
         return '';
       }
-      const page = await this.readAttachmentImagePage({ path: source, offset, length: IMAGE_RANGE_BYTES,
+      const page = await this.readAttachmentPage({ path: source, offset, length: ATTACHMENT_RANGE_BYTES,
         expectedSnapshot: probe.snapshot });
-      const expected = Math.min(probe.size - offset, IMAGE_RANGE_BYTES);
+      const expected = Math.min(probe.size - offset, ATTACHMENT_RANGE_BYTES);
       if (page.snapshot !== probe.snapshot || page.size !== probe.size || page.bytesRead !== expected ||
         page.eof !== (offset + expected === probe.size) || base64Size(page.contentBase64) !== expected) {
         return '';
@@ -1214,8 +1215,85 @@ export class RuntimeRpc {
     return imageData(mime, parts.join(''));
   }
 
-  private async readAttachmentImagePage(params: AttachmentImageParams): Promise<AttachmentImagePage> {
-    return await this.session.call('agentSessionAttachment.readTextChunk', params, 15000, false) as AttachmentImagePage;
+  private async readAttachmentPage(params: AttachmentParams): Promise<AttachmentPage> {
+    return await this.session.call('agentSessionAttachment.readTextChunk', params, 15000, false) as AttachmentPage;
+  }
+
+  // The host-bound RPC object survives reconnects. Pin the authenticated socket and the runtime
+  // that supplied this view. Chunk replies do not carry the envelope's host metadata.
+  async downloadAttachment(path: string, runtimeId: string, connectionEpoch: number, active: () => boolean,
+    write: (bytes: Uint8Array) => Promise<number>, progress: (received: number, size: number) => void): Promise<number> {
+    if (!botAttachmentFile(path)) {
+      throw new RpcError('invalid_path', 'Invalid attachment');
+    }
+    const check = (): void => {
+      if (!active()) {
+        throw new RpcError('canceled', 'Attachment request canceled');
+      }
+      if (this.session.state !== ConnectionState.Connected || this.session.connectionEpoch !== connectionEpoch) {
+        throw new RpcError('disconnected', 'Connection changed');
+      }
+    };
+    const verifyHost = async (): Promise<void> => {
+      check();
+      const status = await this.status();
+      check();
+      if (!runtimeId || status.runtimeId !== runtimeId) {
+        throw new RpcError('disconnected', 'Runtime changed');
+      }
+      if (!Array.isArray(status.capabilities) || !status.capabilities.includes(ATTACHMENT_READ)) {
+        throw new RpcError('attachment_unsupported', 'Desktop update required');
+      }
+    };
+    await verifyHost();
+    let snapshot: string | undefined = undefined;
+    let size = -1;
+    let offset = 0;
+    do {
+      check();
+      const params: AttachmentParams = { path, offset, length: ATTACHMENT_RANGE_BYTES };
+      if (snapshot) {
+        params.expectedSnapshot = snapshot;
+      }
+      const page = await this.readAttachmentPage(params);
+      check();
+      if (typeof page?.snapshot !== 'string' || !/^[a-f0-9]{64}$/.test(page.snapshot) ||
+        (snapshot !== undefined && (page.snapshot !== snapshot || size !== page.size))) {
+        throw new RpcError('attachment_changed', 'Attachment changed');
+      }
+      snapshot = page.snapshot;
+      size = page.size;
+      if (!Number.isSafeInteger(size) || size < 0 || size > CHAT_ATTACHMENT_MAX_BYTES) {
+        throw new RpcError('attachment_size', 'Invalid attachment size');
+      }
+      const expected = Math.min(ATTACHMENT_RANGE_BYTES, size - offset);
+      if (expected <= 0 || page.bytesRead !== expected || page.eof !== (offset + expected === size) ||
+        typeof page.contentBase64 !== 'string' || page.contentBase64.length !== Math.ceil(expected / 3) * 4 ||
+        base64Size(page.contentBase64) !== expected) {
+        throw new RpcError('attachment_incomplete', 'Invalid attachment chunk');
+      }
+      let bytes: Uint8Array;
+      try {
+        bytes = fromBase64(page.contentBase64);
+      } catch {
+        throw new RpcError('attachment_incomplete', 'Invalid attachment encoding');
+      }
+      if (bytes.byteLength !== expected) {
+        throw new RpcError('attachment_incomplete', 'Invalid attachment length');
+      }
+      const written = await write(bytes);
+      check();
+      if (written !== expected) {
+        throw new RpcError('attachment_write', 'Incomplete cache write');
+      }
+      offset += written;
+      progress(offset, size);
+    } while (offset < size);
+    if (offset !== size) {
+      throw new RpcError('attachment_incomplete', 'Incomplete attachment');
+    }
+    await verifyHost();
+    return size;
   }
 
   async readChatVisual(sessionId: string, file: string, active: () => boolean): Promise<string> {

@@ -77,12 +77,18 @@ export interface BotItemDecision {
   multi?: boolean;
 }
 
+export interface BotItemImage {
+  path: string;
+  name: string;
+  bytes?: number;
+}
+
 export interface BotItemQuestion {
   eventId: string;
   text: string;
   gist?: string;
   decisions?: BotItemDecision[];
-  images?: Object[];
+  images?: BotItemImage[];
   partiallyAnswered?: boolean;
 }
 
@@ -141,6 +147,7 @@ export interface BotEventDecision {
 
 interface ItemEventData {
   text?: string;
+  images?: BotItemImage[];
   title?: string;
   from?: string;
   to?: string;

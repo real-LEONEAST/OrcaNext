@@ -1,5 +1,8 @@
 import { BotItemSummary } from '../rpc/BotItemMail';
+import { botAttachmentImages, extractBotItemAttachments } from '../rpc/BotItemAttachments';
 import { botItemStatusLabel } from '../rpc/BotRpc';
+import type { ChatMediaRef } from '../rpc/ChatMedia';
+import { BotAttachmentLink } from './BotItemAttachments';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { DisclosureState } from './models/DetailState';
@@ -16,6 +19,8 @@ export struct BotItemChatCard {
   @Prop fallbackDetail: string = '';
   @Prop itemEventId?: string = undefined;
   @Prop canOpenItem: boolean = false;
+  @Prop canOpenMedia?: boolean = false;
+  onMedia?: (media: ChatMediaRef) => void;
   onOpenItem: OpenChatItem = () => {};
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop disclosureKey: string = '';
@@ -27,6 +32,20 @@ export struct BotItemChatCard {
 
   private canNavigate(): boolean {
     return this.canOpenItem && (!!this.summary.uid || (this.summary.number ?? 0) > 0);
+  }
+
+  private attachments(): ChatMediaRef[] {
+    const media = new Map<string, ChatMediaRef>();
+    for (const entry of this.summary.entries ?? []) {
+      if (entry.event !== 'commented') continue;
+      for (const file of extractBotItemAttachments(entry.text ?? '').files) {
+        media.set(file.path, { kind: 'file', source: file.path, title: file.name });
+      }
+      for (const picture of botAttachmentImages(entry.images)) {
+        media.set(picture.path, { kind: 'image', source: picture.path, title: picture.name });
+      }
+    }
+    return Array.from(media.values());
   }
 
   private statusGlyph(): Resource {
@@ -123,6 +142,13 @@ export struct BotItemChatCard {
             })
         }
       }.width('100%').constraintSize({ minHeight: 48 })
+      ForEach(this.attachments(), (media: ChatMediaRef) => {
+        BotAttachmentLink({ name: media.title, available: !!this.canOpenMedia && !!this.onMedia,
+          open: () => {
+            if (this.canOpenMedia && this.summary.entries?.length) this.onMedia?.(media);
+          }
+        }).padding({ left: 40, right: 12 })
+      }, (media: ChatMediaRef) => media.kind + '/' + media.source)
       if (this.expanded) {
         Scroll() {
           Text(this.summary.detail || this.fallbackDetail || this.label())

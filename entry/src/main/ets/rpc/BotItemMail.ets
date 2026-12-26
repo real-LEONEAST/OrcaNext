@@ -1,4 +1,5 @@
-import { botItemStatusLabel } from './BotRpc';
+import { BotItemImage, botItemStatusLabel } from './BotRpc';
+import { extractBotItemAttachments } from './BotItemAttachments';
 
 import { t } from '../ui/models/Localizer';
 
@@ -28,6 +29,7 @@ export interface BotItemNoteEntry {
   to?: string;
   note?: string;
   text?: string;
+  images?: BotItemImage[];
   question?: BotItemNoteQuestion;
 }
 
@@ -133,7 +135,7 @@ function itemSummary(group: ItemChange[], actor: string, ownerBotId?: string, al
   const title = latest.find(change => change.title)?.title ?? '';
   const number = latest.find(change => change.number !== undefined)?.number;
   const question = allowQuestion ? latest.find(change => change.event === 'commented' && change.question) : undefined;
-  let questionText = question?.question?.text || question?.text;
+  let questionText = question?.question?.text || question?.words;
   // Older notes put the question just before the move or after creation/the last move.
   // A standalone comment, an owner reply or a delivery id is not a question.
   if (allowQuestion && !question && status === 'needs_you' && (moved || made)) {
@@ -141,7 +143,7 @@ function itemSummary(group: ItemChange[], actor: string, ownerBotId?: string, al
     const comment = latest.find(change => change.event === 'commented');
     const index = comment ? group.indexOf(comment) : -1;
     if (comment && (index > at || (moved && index === at - 1))) {
-      questionText = comment.text || title;
+      questionText = comment.words || title;
     }
   }
   let action = actor + mailActionText(primary.action);
@@ -209,7 +211,8 @@ export function botItemNoteUpdate(entries: BotItemNoteEntry[] | undefined, by?: 
     }
     const change: ItemChange = { event: entry.event, uid, number, title, status: cleanText(entry.status) || undefined,
       from: cleanText(entry.from) || undefined, to: cleanText(entry.to) || undefined, note: cleanText(entry.note) || undefined,
-      text: cleanText(entry.text) || undefined, action: '更新了任务项', words: cleanText(entry.text) };
+      text: cleanText(entry.text) || undefined, images: Array.isArray(entry.images) ? entry.images : undefined,
+      action: '更新了任务项', words: cleanText(entry.text) };
     switch (entry.event) {
       case 'made':
         change.action = '创建了任务项';
@@ -220,8 +223,11 @@ export function botItemNoteUpdate(entries: BotItemNoteEntry[] | undefined, by?: 
         break;
       case 'commented':
         change.action = '评论了';
+        // Preserve raw entries for on-demand media, but keep host paths out of display/cache fields.
+        change.words = extractBotItemAttachments(change.text ?? '').cleanText;
         if (cleanText(entry.question?.id) || cleanText(entry.question?.text)) {
-          change.question = { id: cleanText(entry.question?.id) || undefined, text: cleanText(entry.question?.text) };
+          change.question = { id: cleanText(entry.question?.id) || undefined,
+            text: extractBotItemAttachments(cleanText(entry.question?.text)).cleanText };
           if (change.question.text && change.question.text !== change.words) {
             change.words = [change.question.text, change.words].filter(value => value).join('\n');
           }
@@ -331,7 +337,8 @@ export function botItemMailUpdate(subject: string, body: string, refs?: BotItemM
       firstQuote = firstQuote || quote;
       const current = changes[changes.length - 1];
       if (current?.action === '回答了' || current?.action === '评论了') {
-        current.words = quote;
+        current.text = quote;
+        current.words = extractBotItemAttachments(quote).cleanText;
       }
     }
   }
@@ -341,7 +348,10 @@ export function botItemMailUpdate(subject: string, body: string, refs?: BotItemM
     const item = /\(item\s+(\d+)\s+"(.*)"\)\s*$/i.exec(subject);
     const change = mailChange(item ? subject.slice(0, item.index) : subject, item?.[2] ?? '',
       item ? Number(item[1]) : Number.isSafeInteger(firstRef?.number) ? firstRef?.number : undefined);
-    change.words = change.words || firstQuote;
+    if (!change.words && firstQuote) {
+      change.text = firstQuote;
+      change.words = extractBotItemAttachments(firstQuote).cleanText;
+    }
     changes.push(change);
   }
   for (const change of changes) {

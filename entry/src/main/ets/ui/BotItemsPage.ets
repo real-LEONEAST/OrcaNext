@@ -1,13 +1,19 @@
 import { IconButton, UiIcon } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import {
-  BOTS_ITEMS, BotItem, BotItemComment, BotItemEvent, BotItemGroups,
+  BOTS_ITEMS, BotItem, BotItemComment, BotItemEvent, BotItemGroups, BotItemImage,
   BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite, botItemStatusLabel, botItemTimestamp,
   formatRelativeTime, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID,
   ITEM_PLAIN_COMMENT, ITEM_WAITING, itemEventNumber, BotTidyUpReply, BotUpdatePatch
 } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
-import { BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
+import { BotConversation, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
+import {
+  BotAttachmentFile, BotComment, botAttachmentImages, extractBotItemAttachments, uniqueBotFiles
+} from '../rpc/BotItemAttachments';
+import { ATTACHMENT_READ } from '../rpc/ChatMedia';
+import { BotItemAttachments } from './BotItemAttachments';
+import { BotItemPicture } from './ChatMediaSheet';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
@@ -17,6 +23,7 @@ import {
 } from './models/BotItemDecisions';
 import { DetailHeader } from './DetailHeader';
 import { localized, localizedArgs } from './models/Localized';
+import { t } from './models/Localizer';
 import { friendlyError, sendError } from './models/Presentation';
 import { closedItemsSummary, ClosedItemsSummary } from './models/Batch3aModels';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
@@ -51,6 +58,12 @@ export struct BotItemsPage {
   @State private seen: number = 0;
   @State private selected: string[] = [];
   @State private page?: BotItemPage = undefined;
+  @State private filesOpen: boolean = false;
+  @State private loadedFiles: BotAttachmentFile[] = [];
+  @State private mediaEpoch: number = 0;
+  @State private runtimeId: string = '';
+  private mediaHost = '';
+  private mediaRpc?: RuntimeRpc;
   @State private uid: string = '';
   @State private busy: boolean = false;
   @State private loading: boolean = false;
@@ -92,15 +105,17 @@ export struct BotItemsPage {
     this.settingsPaused = this.bot!.paused === true;
     this.uid = this.initialItemUid?.trim() ?? '';
     this.targetQuestion = this.initialQuestionId?.trim() ?? '';
-    this.pendingInitialItem = !this.uid && this.initialItemNumber > 0;
+    this.pendingInitialItem = !this.uid && Number.isSafeInteger(this.initialItemNumber) && this.initialItemNumber > 0;
     this.stopObserving = this.service!.observeHosts(() => {
       const host = this.service!.getHostSnapshot(this.hostId);
       this.state = host?.state ?? ConnectionState.Idle;
       if (this.state === ConnectionState.Connected && this.epoch !== host?.connectionEpoch) {
+        this.mediaEpoch = 0;
         this.epoch = host?.connectionEpoch ?? 0;
         this.refresh();
       } else if (this.state !== ConnectionState.Connected) {
         this.epoch = 0;
+        this.mediaEpoch = 0;
         this.token++;
         this.loading = false;
       }
@@ -124,22 +139,37 @@ export struct BotItemsPage {
     const token = ++this.token;
     this.loading = true;
     try {
-      const rpc = this.service!.rpcFor(this.hostId);
+      const hostId = this.hostId;
+      const rpc = this.service!.rpcFor(hostId);
       const status = await rpc.status();
-      if (token !== this.token) {
+      if (token !== this.token || this.hostId !== hostId) {
         return;
       }
       this.caps = status.capabilities ?? [];
       if (!this.caps.includes(BOTS_ITEMS)) {
+        this.mediaEpoch = 0;
         this.problem = localized($r('app.string.bot_items_unavailable'));
         return;
       }
+      this.mediaHost = hostId;
+      this.mediaRpc = rpc;
+      this.runtimeId = status.runtimeId;
       // A chat link can point to an old closed item outside every loaded list page.
       if (this.uid && !older) {
         await this.readItem(this.uid, token);
         if (token !== this.token) {
           return;
         }
+      } else if (this.pendingInitialItem && !older) {
+        try {
+          await this.readItem(String(this.initialItemNumber), token);
+        } catch (error) {
+          // Older hosts may only support UID lookup. Retain the owned-list fallback below.
+          if (!(error instanceof RpcError) || error.code === 'disconnected' || error.code === 'timeout') {
+            throw error as Error;
+          }
+        }
+        if (token !== this.token) return;
       }
       const list = await rpc.readBotItems(this.bot!.id, older ? this.closedCursor : undefined);
       if (token !== this.token) {
@@ -148,6 +178,7 @@ export struct BotItemsPage {
       const owned = list.items.filter(item => item.owner.botId === this.bot!.id);
       const old = older ? this.items.filter(item => !owned.some(next => next.uid === item.uid)) : [];
       this.items = old.concat(owned);
+      if (!this.uid) this.mediaEpoch = this.epoch;
       this.closedCursor = list.nextClosedCursor ?? '';
       if (!older) {
         const asks: BotDecisionSet[] = [];
@@ -215,22 +246,32 @@ export struct BotItemsPage {
   }
 
   private fetchItem(uid: string, token: number, previous?: BotItemPage): Promise<BotItemPage | undefined> {
-    const rpc = this.service!.rpcFor(this.hostId);
-    return readDecisionPage(uid, this.bot!.id, before => rpc.readBotItem(uid, before),
-      () => token === this.token && this.visible, previous);
+    const hostId = this.hostId;
+    const botId = this.bot!.id;
+    const rpc = this.service!.rpcFor(hostId);
+    return readDecisionPage(uid, botId, (before, item) => rpc.readBotItem(item, before, botId),
+      () => token === this.token && this.visible && this.hostId === hostId && this.bot?.id === botId, previous);
   }
 
   private async readItem(uid: string, token: number, before?: string): Promise<void> {
     const data = await this.fetchItem(uid, token, before ? this.page : undefined);
-    if (token !== this.token || uid !== this.uid) {
+    const resolvingNumber = !this.uid && this.pendingInitialItem && uid === String(this.initialItemNumber);
+    if (token !== this.token || (uid !== this.uid && !resolvingNumber)) {
       return;
     }
+    if (resolvingNumber && !data) return;
     this.page = data;
     this.detailAsk = data ? botItemDecisions(data.item, data.events) : undefined;
     if (!data) {
+      this.mediaEpoch = 0;
       this.problem = localized($r('app.string.bot_item_moved'));
       return;
     }
+    this.uid = data.item.uid;
+    this.pendingInitialItem = false;
+    this.mediaEpoch = this.epoch;
+    this.loadedFiles = uniqueBotFiles(data.events.filter(event => event.kind === 'commented')
+      .map(event => extractBotItemAttachments(event.data.text ?? '')));
     if (data.item.status === 'done' || data.item.status === 'canceled') {
       this.closedOpen = true;
     }
@@ -242,6 +283,8 @@ export struct BotItemsPage {
     }
     if (uid !== this.uid) {
       this.uid = uid;
+      this.filesOpen = false;
+      this.loadedFiles = [];
       this.targetQuestion = '';
       this.pendingInitialItem = false;
       this.page = undefined;
@@ -697,7 +740,7 @@ export struct BotItemsPage {
             .fontColor($r('app.color.orca_ink'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
           if (item.question?.gist || this.itemRelativeTime(item)) {
-            Text([item.question?.gist || '',
+            Text([extractBotItemAttachments(item.question?.gist ?? '').cleanText,
               this.itemRelativeTime(item) ? '• ' + this.itemRelativeTime(item) : ''].filter(part => part).join('  '))
               .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE)).fontColor($r('app.color.orca_secondary'))
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
@@ -706,6 +749,7 @@ export struct BotItemsPage {
       }.width('100%').alignItems(VerticalAlign.Top)
         .onClick(() => this.select(item.uid))
       ForEach(this.listAsks.filter(ask => ask.uid === item.uid), (ask: BotDecisionSet) => {
+        this.attachments(ask.files ?? [], ask.images)
         BotItemDecisionCard({
           ask, hostId: this.hostId, caps: this.caps, drafts: $drafts, available: this.canReply(),
           onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
@@ -800,11 +844,56 @@ export struct BotItemsPage {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private mediaAvailable(): boolean {
+    return this.online() && this.mediaHost === this.hostId && this.mediaEpoch > 0 && this.mediaEpoch === this.epoch;
+  }
+
+  @Builder
+  attachments(files: BotAttachmentFile[], images?: BotItemImage[]) {
+    if (this.mediaAvailable()) {
+      ForEach(botAttachmentImages(images), (picture: BotItemImage) => {
+        BotItemPicture({ media: { kind: 'image', source: picture.path, title: picture.name },
+          rpc: this.mediaRpc, connectionEpoch: this.mediaEpoch })
+      }, (picture: BotItemImage) => picture.path)
+    }
+    ForEach(files, (file: BotAttachmentFile) => {
+      BotItemAttachments({ file, service: this.service, hostId: this.hostId, runtimeId: this.runtimeId,
+        connectionEpoch: this.mediaEpoch, online: this.mediaAvailable(), supported: this.caps.includes(ATTACHMENT_READ) })
+    }, (file: BotAttachmentFile) => file.path)
+  }
+
+  @Builder
+  commentBody(comment: BotComment, images?: BotItemImage[]) {
+    if (comment.cleanText) {
+      Text(comment.cleanText).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+    }
+    this.attachments(comment.files, images)
+  }
+
   @Builder
   itemDetail() {
     if (this.page) {
       Text(this.page.item.title).fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
       Text(botItemStatusLabel(this.page.item.status)).fontColor($r('app.color.orca_muted'))
+      if (this.loadedFiles.length) {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            UiIcon({ glyph: $r('app.media.ui_file_text'), tint: $r('app.color.orca_accent'), iconSize: 18 })
+            Text(t('bot_att_files', '附件') + ' · ' + this.loadedFiles.length.toString())
+              .fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_accent'))
+            UiIcon({ glyph: $r('app.media.ui_chevron_down'), tint: $r('app.color.orca_accent'), iconSize: 14 })
+              .rotate({ angle: this.filesOpen ? 180 : 0 })
+          }
+        }.backgroundColor(Color.Transparent).constraintSize({ minHeight: 44 }).focusBox(actionFocus())
+          .onClick(() => this.filesOpen = !this.filesOpen)
+        if (this.filesOpen) {
+          this.attachments(this.loadedFiles)
+        }
+      }
+      if (this.page.earlierCursor) {
+        Text(t('bot_att_earlier', '可点「更早的活动」查看之前的附件。'))
+          .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+      }
       if (this.page.item.description) {
         Text(this.page.item.description).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
       }
@@ -821,13 +910,14 @@ export struct BotItemsPage {
           Button('查看当前问题').onClick(() => this.targetQuestion = '')
         }
       } else if (this.detailAsk) {
+        this.attachments(this.detailAsk.files ?? [], this.detailAsk.images)
         BotItemDecisionCard({
           ask: this.detailAsk, hostId: this.hostId, caps: this.caps, drafts: $drafts, available: this.canReply(),
           onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
         }).padding(16).borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_answer_surface'))
           .border({ width: 1, color: $r('app.color.orca_answer_border') })
-      } else if (this.page.item.question?.text) {
-        Text(this.page.item.question.text).fontColor($r('app.color.orca_secondary'))
+      } else if (this.page.item.question) {
+        this.commentBody(extractBotItemAttachments(this.page.item.question.text ?? ''), this.page.item.question.images)
       }
       Flex({ wrap: FlexWrap.Wrap }) {
         IconButton({ glyph: $r('app.media.ui_message_circle'), label: localized($r('app.string.bot_linked_chat')), showLabel: true, filled: true,
@@ -848,9 +938,13 @@ export struct BotItemsPage {
         Column({ space: 3 }) {
           Text(event.actor.name || (event.actor.kind === 'owner' ? localized($r('app.string.bot_owner')) : 'Bot'))
             .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
-          Text(event.data.text || event.data.note || event.data.reason || event.data.title ||
-            (event.data.to ? botItemStatusLabel(event.data.to) : event.kind))
-            .fontColor($r('app.color.orca_ink'))
+          if (event.kind === 'commented') {
+            this.commentBody(extractBotItemAttachments(event.data.text ?? ''), event.data.images)
+          } else {
+            Text(event.data.text || event.data.note || event.data.reason || event.data.title ||
+              (event.data.to ? botItemStatusLabel(event.data.to) : event.kind))
+              .fontColor($r('app.color.orca_ink'))
+          }
         }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
           .backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control)
       }, (event: BotItemEvent) => event.id)
