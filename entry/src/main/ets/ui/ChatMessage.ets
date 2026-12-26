@@ -248,10 +248,10 @@ struct ChatMailRow {
         if (index > 0) {
           Divider().color($r('app.color.orca_border_subtle')).strokeWidth(0.5)
         }
-        // TODO(B): pass canOpenMedia={this.canOpenMedia} and onMedia={this.onMedia} after B merges
         BotItemChatCard({ summary, disclosures: this.disclosures,
           disclosureKey: JSON.stringify([this.disclosureKey(), summary.uid, summary.number, summary.questionId, index]),
           canOpenItem: canRouteBotItem(this.canOpenItem, this.botChat, summary.ownerBotId), onOpenItem: this.onOpenItem,
+          canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
           fallbackDetail: this.summaries().length === 1 ? this.row.value.mail?.detail ?? '' : '',
           itemEventId: index === 0 ? this.row.value.mail?.itemEventId : undefined })
       }, (summary: BotItemSummary, index: number) => JSON.stringify([index, summary]))
