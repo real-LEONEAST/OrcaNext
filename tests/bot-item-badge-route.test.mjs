@@ -323,6 +323,34 @@ test('route keeps uid, owner, number and question independent of the mail event 
   assert.match(read('ui/SessionDetailPage.ets'), /onOpenItem: this\.onOpenItem/);
 });
 
+test('an ordinary chat can open a change only for a verified owner on the same connection and source page', async () => {
+  const { page, stack } = router();
+  const source = stack[0];
+  const open = owner => page.openOwnedItem('h', 27, undefined, 'item-A', owner);
+  await open(undefined);
+  await open('unknown');
+  assert.deepEqual(stack, [source]);
+  const pending = Promise.withResolvers();
+  page.client.rpcFor = () => ({ listBots: () => pending.promise });
+  const stale = open(bot.id);
+  page.client.getHostSnapshot = () => ({ state: ConnectionState.Connected, connectionEpoch: 2 });
+  pending.resolve({ bots: [bot] });
+  await stale;
+  assert.deepEqual(stack, [source]);
+  const leaving = open(bot.id);
+  stack.push({ name: 'another-chat', param: {} });
+  await leaving;
+  assert.equal(stack.at(-1).name, 'another-chat');
+  stack.pop();
+  await open(bot.id);
+  assert.equal(stack.at(-1).name, 'bot-items');
+  assert.equal(stack.at(-1).param.uid, 'item-A');
+  assert.equal(stack.at(-1).param.ownerBotId, bot.id);
+  assert.equal(stack.at(-1).param.itemEventId, '');
+  stack.pop();
+  assert.deepEqual(stack, [source]);
+});
+
 test('the clipboard dot and segment badge disappear at zero without replacing the combined tab counter', () => {
   const header = read('ui/DetailHeader.ets');
   const segment = read('ui/primitives/SegmentedControl.ets');

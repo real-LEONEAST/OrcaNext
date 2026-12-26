@@ -2,6 +2,7 @@ import type { ChatItem, ChatItemBody } from '../../rpc/RuntimeRpc';
 import { AgentMail, agentMail, mailItems, silentBotReply } from '../../rpc/AgentMail';
 import type { BotItemSummary } from '../../rpc/BotItemMail';
 import { workspacePath } from '../../rpc/WorkspaceRpc';
+import { BotTurnEffect, projectBotTurnEffects, replyContent } from './BotTurnEffects';
 import type { ChatSection } from './ChatMarkdown';
 import { transcriptGap } from './UiPolish';
 
@@ -26,9 +27,10 @@ export interface TranscriptMessage {
   activitySummary?: string;
   copyText?: string;
   mail?: AgentMail;
+  turnEffects?: BotTurnEffect[];
 }
 
-interface MailProjection {
+export interface MailProjection {
   mail: Map<string, AgentMail>;
   folded: Map<string, ActivityEntry[]>;
   hidden: Set<string>;
@@ -86,6 +88,7 @@ export function sameTranscriptMessage(left: TranscriptMessage, right: Transcript
   const updated = right.activities ?? [];
   return left.role === right.role && left.gap === right.gap && sameSections(left.sections, right.sections) &&
     left.copyText === right.copyText && sameMail(left.mail, right.mail) &&
+    (left.turnEffects === right.turnEffects || JSON.stringify(left.turnEffects) === JSON.stringify(right.turnEffects)) &&
     activities.length === updated.length && activities.every((row, index) =>
       row.key === updated[index].key && sameSections(row.sections, updated[index].sections));
 }
@@ -140,7 +143,7 @@ function mergeItemNotice(note: AgentMail, notice: AgentMail): AgentMail {
     detail: items.map(item => item.detail).join('\n\n') || note.detail };
 }
 
-function botMailProjection(items: TranscriptItem[]): MailProjection {
+function botMailProjection(items: TranscriptItem[], botChat: boolean): MailProjection {
   const mail = new Map<string, AgentMail>();
   const folded = new Map<string, ActivityEntry[]>();
   const hidden = new Set<string>();
@@ -149,6 +152,9 @@ function botMailProjection(items: TranscriptItem[]): MailProjection {
   const openedBy = new Map<string, string>();
   for (const entry of items) {
     const item = entry.item;
+    if (!botChat && item.body.kind !== 'bot-item-note') {
+      continue;
+    }
     const message = agentMail(item);
     if (message) {
       mail.set(item.itemId, message);
@@ -165,6 +171,9 @@ function botMailProjection(items: TranscriptItem[]): MailProjection {
     }
   }
 
+  if (!botChat) {
+    return { mail, folded, hidden };
+  }
   const turns = new Map<string, QuietTurn>();
   let active = '';
   for (const entry of items) {
@@ -236,9 +245,23 @@ function botMailProjection(items: TranscriptItem[]): MailProjection {
   return { mail, folded, hidden };
 }
 
-export function transcriptRows(items: TranscriptItem[], botChat: boolean = false): TranscriptMessage[] {
+function remainingMail(mail: AgentMail, collapsed: Set<string>): AgentMail | undefined {
+  const original = mailItems(mail);
+  const items = original.filter(item => !item.uid || !collapsed.has(item.uid));
+  if (!items.length) {
+    return undefined;
+  }
+  // A delivery ID belongs to the original first item, never promote it to a different sibling.
+  return { sender: mail.sender, icon: mail.icon, time: mail.time, answered: mail.answered, items,
+    itemEventId: original[0] === items[0] ? mail.itemEventId : undefined,
+    subject: items[0].action, detail: items.map(item => item.detail).join('\n\n') };
+}
+
+export function transcriptRows(items: TranscriptItem[], botChat: boolean = false,
+  working: boolean = false, liveTurn: string = ''): TranscriptMessage[] {
   const rows: TranscriptMessage[] = [];
-  const collaboration = botChat ? botMailProjection(items) : undefined;
+  const collaboration = botMailProjection(items, botChat);
+  const effects = projectBotTurnEffects(items, collaboration, working, liveTurn);
   let previous = '';
   let run: ActivityEntry[] = [];
   let runTurn = '';
@@ -290,14 +313,21 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
 
   for (const entry of items) {
     const item = entry.item;
-    const mail = !botChat && item.body.kind === 'bot-item-note' ? agentMail(item) : collaboration?.mail.get(item.itemId);
+    let mail = collaboration.mail.get(item.itemId);
+    const collapsed = effects.collapsed.get(item.itemId);
+    if (mail && collapsed) {
+      mail = remainingMail(mail, collapsed);
+      if (!mail) {
+        continue;
+      }
+    }
     const turn = item.turnScope?.turnItemId ?? '';
     if (turnRecord(item.body) || (turn && runTurn && turn !== runTurn && (mail || entry.sections.length))) {
       flush();
     }
     if (mail) {
       const row: TranscriptMessage = { key: JSON.stringify(['mail', item.itemId]), role: '', sections: [], mail,
-        gap: 0, activities: collaboration?.folded.get(item.itemId) };
+        gap: 0, activities: collaboration.folded.get(item.itemId) };
       if (item.body.kind === 'message') {
         flush();
       }
@@ -308,17 +338,24 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       }
       continue;
     }
-    if (collaboration?.hidden.has(item.itemId)) {
+    if (collaboration.hidden.has(item.itemId)) {
       continue;
     }
     const silent = botChat && silentBotReply(item.body);
+    const turnEffects = effects.byReply.get(item.itemId);
+    let reply: TranscriptMessage | undefined;
     let prose: ChatSection[] = [];
     let proseStart = 0;
     const publishProse = (): void => {
       if (prose.length) {
         const copyText = prose.filter(section => section.kind === 'markdown').map(section => section.detail).join('\n\n');
-        rows.push({ key: JSON.stringify(['message', item.itemId, proseStart]), itemId: item.itemId, role: item.body.role ?? '',
-          sections: prose, gap: transcriptGap(previous, prose[0].kind), copyText: copyText.trim() ? copyText : undefined });
+        const row: TranscriptMessage = { key: JSON.stringify(['message', item.itemId, proseStart]), itemId: item.itemId,
+          role: item.body.role ?? '', sections: prose, gap: transcriptGap(previous, prose[0].kind),
+          copyText: copyText.trim() ? copyText : undefined };
+        rows.push(row);
+        if (turnEffects && prose.some(replyContent)) {
+          reply = row;
+        }
         previous = prose[prose.length - 1].kind;
         prose = [];
       }
@@ -370,6 +407,9 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       }
     });
     publishProse();
+    if (reply) {
+      reply.turnEffects = turnEffects;
+    }
   }
   flush();
   return rows;
