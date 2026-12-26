@@ -7,6 +7,7 @@ import { AgentNotify } from '../app/AgentNotify';
 import { parsePairingUri } from '../protocol/PairingUri';
 import { bindResourceManager } from '../ui/models/Localizer';
 import { AppLanguageStore } from '../storage/AppLanguage';
+import { LaunchPlaceStore } from '../storage/LaunchPlaceStore';
 import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
@@ -26,9 +27,12 @@ export default class EntryAbility extends UIAbility {
   private stopHosts?: () => void;
   private appLock?: AppLock;
   private language?: AppLanguageStore;
+  private launch?: LaunchPlaceStore;
 
   onCreate(want: Want): void {
     bindResourceManager(this.context.resourceManager);
+    this.launch = new LaunchPlaceStore(this.context);
+    this.ui.setOrCreate('orcaLaunchPlace', this.launch);
     this.language = AppLanguageStore.open(this.context);
     this.ui.setOrCreate('orcaAppLanguage', this.language);
     this.ui.setOrCreate('pairingUri', '');
@@ -61,6 +65,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want): void {
+    this.launch?.cancel();
     this.receivePairing(want);
     this.receiveAgent(want);
   }
@@ -81,6 +86,7 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     this.backgrounded = true;
+    this.launch?.background();
     this.client?.onBackground();
     this.ui.setOrCreate('orcaIsForeground', false);
     this.appLock?.background();
@@ -132,6 +138,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.launch?.dispose();
     this.stageGeneration++;
     this.safeArea?.stop();
     this.safeArea = undefined;
@@ -159,7 +166,13 @@ export default class EntryAbility extends UIAbility {
         }).catch(() => {
           hilog.warn(0x0000, 'OrcaNext', 'Unable to open the system notification settings');
         });
-        this.stopHosts = client.observeHosts(() => this.maybeRequestNotifyPermission());
+        let known = client.listHosts().map(host => host.hostId);
+        this.stopHosts = client.observeHosts(() => {
+          const ids = client.listHosts().map(host => host.hostId);
+          known.filter(id => !ids.includes(id)).forEach(id => this.launch?.removeHost(id));
+          known = ids;
+          this.maybeRequestNotifyPermission();
+        });
         this.ui.setOrCreate('orcaClient', client);
         this.ui.setOrCreate('clientFailed', false);
         this.ui.setOrCreate('clientReady', true);
@@ -175,6 +188,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     this.disposed = true;
+    this.launch?.dispose();
     this.stopHosts?.();
     this.stopHosts = undefined;
     this.client?.disconnectAll();
@@ -183,14 +197,18 @@ export default class EntryAbility extends UIAbility {
   private receiveAgent(want: Want): void {
     const hint = want.parameters?.['orcanextAgent'];
     if (typeof hint === 'string' && hint) {
+      this.launch?.cancel();
       this.ui.set('orcaAgentClick', hint);
     }
   }
 
   private receivePairing(want: Want): void {
     const uri = want.uri?.trim();
-    if (uri && /^orca:\/\/pair[/?#]/i.test(uri) && parsePairingUri(uri)) {
-      this.ui.set('pairingUri', uri);
+    if (uri && /^orca:\/\/pair[/?#]/i.test(uri)) {
+      this.launch?.cancel();
+      if (parsePairingUri(uri)) {
+        this.ui.set('pairingUri', uri);
+      }
     }
   }
 }

@@ -45,6 +45,7 @@ export struct BotConversationsPage {
   @Prop bottomInset: number = 0;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Link botId: string;
+  onSelection?: (id: string) => void;
   @State private botCollapsed: boolean = true;
   @Prop selectedChat: string = '';
   @Prop selectedHost: string = '';
@@ -227,6 +228,10 @@ export struct BotConversationsPage {
           this.chatStatus = new ReadState();
           this.resetAction();
         }
+        // A wide list may expand its first row for presentation. Only an explicit choice is restorable.
+        if (requested || selected !== this.botId || !this.botsEnabled) {
+          this.onSelection?.(this.botsEnabled && requested === selected ? selected : '');
+        }
         this.botId = selected;
         this.resetSearch();
         if (!selected || !this.botsEnabled) {
@@ -377,6 +382,7 @@ export struct BotConversationsPage {
       this.resetAction();
       this.botId = '';
       this.botCollapsed = true;
+      this.onSelection?.('');
       return;
     }
     this.botCollapsed = false;
@@ -386,6 +392,7 @@ export struct BotConversationsPage {
       this.chats = [];
       this.resetAction();
       this.botId = id;
+      this.onSelection?.(id);
       this.loadChats(false);
     }
   }

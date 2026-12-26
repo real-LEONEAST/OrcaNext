@@ -20,6 +20,7 @@ import { DetailHeader } from './DetailHeader';
 import { ChatDraft, detailKey, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
 import { sessionTabForPane } from './models/ChatActions';
 import { historyWorkspacePath } from './models/AgentHistoryRows';
+import { publishedSession } from './models/LaunchPlace';
 import { worktreeTitle } from './models/RecentWorktrees';
 import { connectionLabel, friendlyError, sendError } from './models/Presentation';
 import {
@@ -95,6 +96,10 @@ export struct SessionDetailPage {
   @Prop targetPane: string = '';
   @Prop createdSessionId: string = '';
   @Prop createdAgent: string = '';
+  @Prop restoredSessionId: string = '';
+  restoredTabs?: SessionTabs;
+  onSelection: (id: string) => void = () => {};
+  onRestoreMissing: () => void = () => {};
   onBack: () => void = () => {};
   onTargetReady: (tab: SessionTab) => void = () => {};
   onChatVisibility: (sessionId: string, visible: boolean) => void = () => {};
@@ -164,6 +169,8 @@ export struct SessionDetailPage {
   private seekingPane = '';
   private created?: SessionTab;
   private previewSession = '';
+  private exactSession = '';
+  private publishedChats = false;
   private defaultModeApplied = false;
 
   aboutToAppear(): void {
@@ -173,9 +180,12 @@ export struct SessionDetailPage {
       (parseAgentViewPreference(this.defaultAgentView) === 'tui' ? 'terminal' : 'chat');
     this.defaultModeApplied = !this.selection.tabId;
     this.seekingPane = this.targetPane;
-    if (this.createdSessionId) {
+    this.exactSession = this.restoredSessionId;
+    if (this.exactSession && this.restoredTabs) {
+      this.applyTabSnapshot(this.restoredTabs);
+    } else if (this.createdSessionId) {
       this.adoptCreatedSession();
-    } else {
+    } else if (!this.exactSession) {
       this.restoreChatPreview();
     }
     this.stopObserving = this.service!.observeHosts(() => this.ensureTabs());
@@ -321,11 +331,18 @@ export struct SessionDetailPage {
         this.problem = friendlyError(error as Error, localized($r('app.string.session_sync_tabs_failed')));
       }
       const snapshot = await rpc.listTabs(worktree);
-      if (generation === this.generation && !received && isPublishedTabSnapshot(snapshot)) {
-        this.applyTabSnapshot(snapshot);
+      if (generation === this.generation && !received) {
+        if (isPublishedTabSnapshot(snapshot)) {
+          this.applyTabSnapshot(snapshot);
+        } else if (this.exactSession) {
+          this.missingSession();
+        }
       }
     } catch (error) {
       if (generation === this.generation && !received) {
+        if (this.exactSession) {
+          this.missingSession();
+        }
         this.problem = friendlyError(error as Error, localized($r('app.string.session_read_tabs_failed')));
       }
     } finally {
@@ -338,10 +355,17 @@ export struct SessionDetailPage {
 
   private applyTabSnapshot(snapshot: SessionTabs): void {
     this.applyTabs({
-      type: 'snapshot', publicationEpoch: snapshot.publicationEpoch, snapshotVersion: snapshot.snapshotVersion,
+      type: 'snapshot', worktree: snapshot.worktree, publicationEpoch: snapshot.publicationEpoch,
+      snapshotVersion: snapshot.snapshotVersion,
       activeTabId: snapshot.activeTabId, tabs: snapshot.tabs, agentSessionsUnverifiable: snapshot.agentSessionsUnverifiable,
       clientHostedPagesUnreconciled: snapshot.clientHostedPagesUnreconciled
     });
+  }
+
+  private missingSession(): void {
+    this.missingTarget = true;
+    this.views = [];
+    this.onRestoreMissing();
   }
 
   private applyTabs(event: SessionTabsEvent): void {
@@ -353,6 +377,19 @@ export struct SessionDetailPage {
     this.epoch = epoch;
     this.version = version;
     this.tabs = reconcilePublishedTabs(event, this.tabs);
+    this.publishedChats = !!epoch && !event.agentSessionsUnverifiable && !this.worktree?.isArchived;
+    // Keep following the verified session, never the active or first tab of a later snapshot.
+    if (this.exactSession) {
+      const target = publishedSession(event, this.worktree!.id, this.exactSession);
+      if (!target) {
+        this.missingSession();
+        return;
+      }
+      this.tabsReady = true;
+      this.missingTarget = false;
+      this.select(target, 'chat');
+      return;
+    }
     if (this.previewSession && !event.agentSessionsUnverifiable) {
       if (!this.tabs.some(tab => tab.sessionId === this.previewSession)) {
         this.service!.chatTails.remove(this.hostId, this.previewSession);
@@ -486,6 +523,7 @@ export struct SessionDetailPage {
         this.created = undefined;
         this.desiredTerminalTab = '';
         this.missingTarget = false;
+        this.exactSession = '';
         this.desiredBrowserPage = page;
         if (!this.focusBrowserPage()) {
           this.browserFocusTimer = setTimeout(() => {
@@ -892,6 +930,12 @@ export struct SessionDetailPage {
   private selectMode(kind: string): void {
     this.mode = kind;
     this.selection.mode = kind;
+    const chat = kind === 'chat' && this.selected?.type === 'agent-session' ? this.selected : undefined;
+    if (this.exactSession && chat?.sessionId !== this.exactSession) {
+      this.exactSession = '';
+    }
+    this.onSelection(this.publishedChats && chat?.sessionId && publishedTab(this.tabs, chat) &&
+      this.tabs.filter(tab => tab.sessionId === chat.sessionId).length === 1 ? chat.sessionId : '');
     const target = kind === 'browser' ? this.selected?.browserPageId :
       kind === 'chat' ? this.selected?.sessionId : kind === 'terminal' ? this.selected?.terminal : undefined;
     if (!target && kind !== 'browser') {
