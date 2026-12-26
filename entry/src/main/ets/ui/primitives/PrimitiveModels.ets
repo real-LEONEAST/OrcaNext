@@ -80,23 +80,5 @@ export function formatUnreadCount(count: number): string {
   return count > 99 ? '99+' : count.toString();
 }
 
-export type HarnessKind = 'codex' | 'claude' | 'antigravity' | 'generic';
-
-export function resolveHarnessKind(raw: string): HarnessKind {
-  const normalized = raw.trim().toLowerCase();
-  if (!normalized) {
-    return 'generic';
-  }
-  if (normalized === 'codex' || normalized === 'openai' || normalized === 'openai-codex' ||
-    normalized.startsWith('codex-') || normalized.startsWith('openai-')) {
-    return 'codex';
-  }
-  if (normalized === 'claude' || normalized === 'anthropic' || normalized.startsWith('claude-')) {
-    return 'claude';
-  }
-  if (normalized === 'antigravity' || normalized === 'agy' || normalized === 'gemini' ||
-    normalized.startsWith('antigravity-') || normalized.startsWith('gemini-')) {
-    return 'antigravity';
-  }
-  return 'generic';
-}
+export type { HarnessKind } from '../../rpc/AgentHarness';
+export { resolveHarnessKind } from '../../rpc/AgentHarness';

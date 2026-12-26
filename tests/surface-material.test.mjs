@@ -94,7 +94,7 @@ test('Stage 1 fixes light grouped backgrounds, settings divider, and HomePage pa
   const home = read('entry/src/main/ets/ui/HomePage.ets');
   assert.match(home, /\.backgroundColor\(\$r\('app\.color\.orca_grouped'\)\)/);
   assert.match(home, /app\.string\.home_pair_computer/);
-  assert.match(home, /borderRadius\(CARD_RADIUS\)/);
+  assert.match(home, /InlineSearchField\(\{ query: this\.botQuery/);
 
   const settings = read('entry/src/main/ets/ui/SettingsPage.ets');
   assert.match(settings, /settings_system_notifications[\s\S]*?this\.line\(\)[\s\S]*?settings_app_lock/);
@@ -104,4 +104,29 @@ test('Stage 1 fixes light grouped backgrounds, settings divider, and HomePage pa
   assert.match(index, /agentsSection\([\s\S]*?\.backgroundColor\(\$r\('app\.color\.orca_grouped'\)\)/);
   assert.match(index, /surfaceBlurStyle\('navBar'\)/);
   assert.match(index, /bindSheet\(\$\$this\.moreOpen[\s\S]*?blurStyle:\s*surfaceSheetBlurStyle\(\)/);
+});
+
+test('home, session and Bot search clip native inputs to a capsule and add sheets use rounded fields', () => {
+  const ui = file => read('entry/src/main/ets/ui/' + file + '.ets');
+  const search = ui('FloatingSearchBar');
+  const inline = search.slice(search.indexOf('struct InlineSearchField'), search.indexOf('struct FloatingSearchBar'));
+  assert.match(inline, /Search\(\{[\s\S]*?\.backgroundColor\(Color\.Transparent\)/);
+  assert.match(inline, /orca_panel[\s\S]*?orca_border_subtle[\s\S]*?\.borderRadius\(BAR_HEIGHT \/ 2\)\.clip\(true\)/);
+  assert.equal(search.match(/\.borderRadius\(BAR_HEIGHT \/ 2\)\.clip\(true\)/g).length, 3);
+  assert.doesNotMatch(search, /\.borderRadius\(0\)/);
+  assert.match(ui('BotConversationsPage'), /InlineSearchField\([\s\S]*?controller: this\.searchInput/);
+  assert.match(ui('../pages/Index'), /InlineSearchField\(\{ query: this\.sessionQuery/);
+  for (const name of ['PairingSheet', 'WorkspaceCreateSheet', 'WorkspaceListPage']) {
+    const text = ui(name);
+    const fields = [...text.matchAll(/Text(?:Input|Area)\(\{[\s\S]*?\.onChange\(/g)];
+    assert.ok(fields.length, name);
+    for (const [field] of fields) {
+      assert.match(field, /\.borderRadius\((CHIP_RADIUS|RADIUS\.control|22)\)/, name);
+      assert.match(field, /\.backgroundColor\(/, name);
+      if (!field.includes('Color.Transparent')) {
+        assert.match(field, /orca_border_subtle/, name);
+        assert.match(field, /\.padding\(\{ left: 14, right: 14/, name);
+      }
+    }
+  }
 });

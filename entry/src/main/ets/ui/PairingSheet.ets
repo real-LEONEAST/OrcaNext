@@ -301,8 +301,9 @@ export struct PairingSheet {
               .id('orcaPairCode').accessibilityText($r('app.string.pairing_code')).fontSize(14).height(90).focusBox(actionFocus())
               .defaultFocus(!this.inline).width('100%')
               .maxLength(PAIRING_CODE_MAX + 1024).fontColor($r('app.color.orca_ink'))
-              .placeholderColor($r('app.color.orca_weak')).borderRadius(CHIP_RADIUS)
-              .backgroundColor($r('app.color.orca_panel')).enabled(!this.pairing)
+              .placeholderColor($r('app.color.orca_weak')).padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .backgroundColor($r('app.color.orca_raised')).enabled(!this.pairing)
+              .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(CHIP_RADIUS)
               .onChange((value: string) => {
                 if (value !== this.code) {
                   this.cancelRead();
@@ -322,12 +323,14 @@ export struct PairingSheet {
               .accessibilityText(localized($r('app.string.pairing_name_a11y'))).constraintSize({ minHeight: 46 }).fontSize(15).maxLength(80)
               .focusBox(actionFocus())
               .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-              .placeholderColor($r('app.color.orca_weak')).borderRadius(CHIP_RADIUS)
+              .placeholderColor($r('app.color.orca_weak')).padding({ left: 14, right: 14 })
+              .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(CHIP_RADIUS)
               .enabled(!this.pairing).onChange((value: string) => this.name = value)
           }
           .padding(CARD_PADDING).width('100%').alignItems(HorizontalAlign.Start)
-          .borderRadius(CARD_RADIUS).backgroundColor($r('app.color.orca_panel'))
+          .backgroundColor($r('app.color.orca_panel'))
           .border({ width: 1, color: $r('app.color.orca_outline') })
+          .borderRadius(CARD_RADIUS)
         }
         if (this.endpoint) {
           if (this.recovery !== 'replace') {

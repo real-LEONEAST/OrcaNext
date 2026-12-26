@@ -109,6 +109,21 @@ const source = name => read('ets/ui/' + name + '.ets').replaceAll('\r\n', '\n');
 const index = source('../pages/Index');
 const detail = index.slice(index.indexOf('struct BotDetailPage {'), index.indexOf('struct HomeBotCatalogPage {'));
 
+test('Bot enable and tidy switches keep the native aspect ratio and reserve 48 vp on the row', () => {
+  for (const name of ['BotManagementSheet', 'BotTidyUpPane']) {
+    const text = source(name);
+    const start = text.indexOf('Toggle({ type: ToggleType.Switch');
+    assert.ok(start > 0, name);
+    const control = text.slice(start, text.indexOf('.onChange', start));
+    assert.match(control, /\.flexShrink\(0\).*\.accessibilityText\(/);
+    assert.match(control, /\.responseRegion\(\{ x: -6, y: -14, width: 48, height: 48 \}\)/);
+    assert.doesNotMatch(control, /\.(width|height|layoutWeight|constraintSize)\(/);
+    const row = text.slice(text.lastIndexOf('Row(', start), start + 500);
+    assert.match(row, /\.layoutWeight\(1\)\s+Toggle\(/);
+    assert.match(row, /}\.width\('100%'\)\.constraintSize\(\{ minHeight: 48 \}\)\.alignItems\(VerticalAlign.Center\)/);
+  }
+});
+
 // Run the actual lifecycle, dialog and write callbacks without evaluating ArkUI builders.
 function component(name, extras = {}) {
   const text = name === 'BotDetailPage' ? detail : source(name);

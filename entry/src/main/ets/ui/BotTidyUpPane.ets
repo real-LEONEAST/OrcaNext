@@ -164,9 +164,10 @@ export struct BotTidyUpPane {
           Text(t('bot_tidy_schedule', '定期整理')).fontSize(16).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_ink')).layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.draft.on ?? this.view!.setting.on })
-            .width(52).height(48).accessibilityText(t('bot_tidy_schedule', '定期整理')).enabled(this.available())
+            .flexShrink(0).accessibilityText(t('bot_tidy_schedule', '定期整理')).enabled(this.available())
+            .responseRegion({ x: -6, y: -14, width: 48, height: 48 })
             .onChange(value => this.setEnabled(value))
-        }.width('100%')
+        }.width('100%').constraintSize({ minHeight: 48 }).alignItems(VerticalAlign.Center)
         Text(tidyStatus(this.view!, this.pending)).fontSize(15).fontColor($r('app.color.orca_ink'))
         if (this.view!.setting.on && (this.view!.failure || this.view!.error)) {
           Text(tidyFailure(this.view!.failure)).fontColor($r('app.color.orca_danger')).fontSize(15)

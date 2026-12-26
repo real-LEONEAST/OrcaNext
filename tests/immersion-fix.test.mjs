@@ -9,6 +9,7 @@ import {
   desktopTitleEnabled,
   desktopTitleRightInset,
   resolveDesktopTitleLayout,
+  safeWindow,
   validTitleButtonRect,
   WINDOW_STATUS_FLOATING,
   WINDOW_STATUS_FULL_SCREEN,
@@ -48,6 +49,34 @@ test('route top chrome resolves grouped pages and chat canvas consistently in li
   assert.equal(dark.get('orca_grouped'), '#0C0C0C');
   assert.equal(light.get('orca_chat_canvas'), '#FFFFFF');
   assert.equal(dark.get('orca_chat_canvas'), '#151515');
+});
+
+test('the bottom inset belongs to the actual nav material or detail canvas, never the outer page column', () => {
+  const index = source('entry/src/main/ets/pages/Index.ets');
+  const root = index.slice(index.lastIndexOf('  build() {'));
+  const tabs = index.slice(index.indexOf('  nativeRoot() {'), index.indexOf('  wideList() {'));
+  const detail = index.slice(index.indexOf('  detailBody('), index.indexOf('  desktopTitle() {'));
+  assert.match(root, /SafeAreaEdge\.TOP, SafeAreaEdge\.BOTTOM/);
+  assert.doesNotMatch(root, /bottom: this\.metrics\.bottomSafeArea/);
+  assert.match(tabs, /\.padding\(\{ bottom: this\.metrics\.bottomSafeArea \}\)[\s\S]*?if \(!this\.metrics\.keyboardVisible\)/);
+  assert.match(tabs, /this\.primaryNavItems\(\)\s+}\.width\('100%'\)\.padding\([^\n]*bottom: 3 \+ this\.metrics\.bottomSafeArea[^\n]*\s+\.backgroundColor\(resolveSurfaceMaterialForPreference\('navBar'/);
+  assert.match(detail, /\.padding\(\{ bottom: this\.metrics\.bottomSafeArea \}\)\s+\.backgroundColor\(this\.chromeColor\(name\)\)/);
+  assert.doesNotMatch(detail, /bottomInset: this\.bottomInset\(\)/);
+  const chat = source('entry/src/main/ets/ui/ChatPane.ets');
+  assert.match(chat, /backgroundColor\(\$r\('app\.color\.orca_chat_canvas'\)\)/);
+  assert.match(chat, /this\.chatUsageSheet\(\), \{[^]*?backgroundColor: \$r\('app\.color\.orca_grouped'\)/);
+  assert.match(tabs, /\.expandSafeArea\(\[SafeAreaType\.SYSTEM\], \[SafeAreaEdge\.BOTTOM\]\)/);
+  const safe = source('entry/src/main/ets/ui/theme/WindowSafeArea.ets');
+  assert.match(safe, /TYPE_NAVIGATION_INDICATOR/);
+  assert.match(safe, /setKeyboardAvoidMode\(KeyboardAvoidMode\.RESIZE\)/);
+  const bar = source('entry/src/main/ets/ui/theme/ThemeStore.ets');
+  assert.match(bar, /navigationBarColor: '#00000000', navigationBarContentColor: foreground/);
+  const empty = { top: 0, bottom: 0, left: 0, right: 0 };
+  const metrics = height => safeWindow(400, 800, empty, empty, { ...empty, bottom: 26 },
+    { top: 800 - height, left: 0, width: 400, height });
+  assert.equal(metrics(0).bottomSafeArea, 26);
+  assert.equal(metrics(300).bottomSafeArea, 0);
+  assert.equal(metrics(0).bottomSafeArea, 26);
 });
 
 test('title button rect uses vp directly and clamps the fallback inset and bar height', () => {

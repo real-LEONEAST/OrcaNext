@@ -2,6 +2,7 @@ import { image } from '@kit.ImageKit';
 import { drawing } from '@kit.ArkGraphics2D';
 import { fromBase64 } from '../protocol/Bytes';
 import type { Repo } from '../rpc/RuntimeRpc';
+import { HarnessIcon, resolveHarnessKind } from './primitives/HarnessIcon';
 
 function projectGlyph(name: string): Resource {
   switch (name) {
@@ -137,12 +138,11 @@ export struct ProjectMark {
 @Component
 export struct HarnessMark {
   @Prop agent: string = '';
+  @Prop model: string = '';
 
   build() {
-    if (this.agent === 'codex') {
-      Image($r('app.media.orca_harness_codex')).width(17).height(17).accessibilityLevel('no')
-    } else if (this.agent === 'claude' || this.agent === 'claude-agent-teams') {
-      Image($r('app.media.orca_harness_claude')).width(17).height(17).accessibilityLevel('no')
+    if (resolveHarnessKind(this.agent, this.model) !== 'generic') {
+      HarnessIcon({ harness: this.agent, model: this.model, iconSize: 17 })
     } else {
       SymbolGlyph($r('sys.symbol.code_square')).fontSize(16).fontColor([$r('app.color.orca_accent')])
         .accessibilityLevel('no')

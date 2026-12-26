@@ -280,6 +280,44 @@ test('openAgent routes a verified notification to the Bot and keeps normal sessi
   assert.equal(stack.at(-1).name, 'session');
 });
 
+test('banner visibility follows actual chat panes, top route, background and lock state', () => {
+  const { page, stack } = router();
+  let current;
+  page.agentFeed = { setVisibleChat: chat => { current = chat; } };
+  page.privacyAgreed = page.isForeground = true;
+  const session = { hostId: 'h', tree: { id: 'tree' } };
+  stack.push({ name: 'session', param: session });
+  page.syncRoute();
+  assert.equal(current, undefined);
+  page.chatVisibility(session, 'first', true);
+  page.chatVisibility(session, 'next', true);
+  page.chatVisibility(session, 'first', false);
+  assert.equal(current.sessionId, 'next', 'old tab unmount cannot clear the new chat');
+  page.chatVisibility(session, 'next', false);
+  assert.equal(current, undefined, 'terminal and browser are not conversations');
+  const route = { hostId: 'other', chat: { id: 'main', liveSessionId: 'live' }, bot };
+  stack.push({ name: 'home-bot-chat', param: route });
+  page.chatVisibility(route, 'live', true);
+  assert.deepEqual(current, { hostId: 'other', sessionId: 'live', conversationId: 'main' });
+  page.sheetOpen = true;
+  page.syncVisibleChat();
+  assert.equal(current, undefined);
+  page.sheetOpen = false;
+  page.isForeground = false;
+  page.foregroundChanged();
+  assert.equal(current, undefined);
+  page.isForeground = page.locked = true;
+  page.foregroundChanged();
+  assert.equal(current, undefined);
+  page.locked = false;
+  stack.push({ name: 'tasks', param: {} });
+  page.syncRoute();
+  assert.equal(current, undefined);
+  stack.pop();
+  page.syncVisibleChat();
+  assert.equal(current.sessionId, 'live');
+});
+
 test('chat and detail share one stream, refresh on return and resubscribe on foreground', async t => {
   const { page, stack } = router();
   const { counts, rpc, requests, streams, closed } = fixture(t);

@@ -32,7 +32,7 @@ import { AutomationsPage } from '../ui/AutomationsPage';
 import { AgentFeedSection, AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane } from '../ui/ChatPane';
 import { ActionIcon, Notice, PageTitle, actionFocus } from '../ui/Chrome';
-import { FloatingSearchBar } from '../ui/FloatingSearchBar';
+import { FloatingSearchBar, InlineSearchField } from '../ui/FloatingSearchBar';
 import { IconButton, UiIcon } from '../ui/IconControls';
 import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader, HeaderQuickAction } from '../ui/DetailHeader';
@@ -140,6 +140,7 @@ struct DetailPlaceholder {
 
 class SessionRoute {
   hostId: string;
+  visibleSessionId: string = '';
   tree: Worktree;
   selection: SessionSelection = new SessionSelection();
   launchOnOpen: boolean = false;
@@ -157,6 +158,7 @@ class SessionRoute {
 
 class BotRoute {
   hostId: string;
+  visibleSessionId: string = '';
   chat: BotConversation;
   bot: DesktopBot;
   verifyHome: boolean;
@@ -556,6 +558,7 @@ struct BotDetail {
   onBack: () => void = () => {};
   onReplace: (id: string) => void = () => {};
   onResolved: () => void = () => {};
+  onChatVisibility: (sessionId: string, visible: boolean) => void = () => {};
   onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string,
     uid?: string, ownerBotId?: string, questionId?: string) => void = () => {};
   onItemsChanged: () => void = () => {};
@@ -1278,6 +1281,8 @@ struct BotDetail {
               onReady: this.onReady,
               onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string, questionId?: string) =>
                 this.onItems(this.route!.bot, itemNumber, itemEventId, 'items', uid, ownerBotId, questionId) }).layoutWeight(1)
+              .onVisibleAreaChange([0], (visible: boolean) => this.onChatVisibility(sessionId, visible))
+              .onDisAppear(() => this.onChatVisibility(sessionId, false))
           }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
         }
       }.width('100%').height('100%')
@@ -1296,15 +1301,15 @@ struct Index {
   @LocalStorageProp('orcaForeground') @Watch('resumeAgentFeed') foreground: number = 0;
   @LocalStorageLink('pairingUri') @Watch('receivePairing') pairingUri: string = '';
   @LocalStorageLink('orcaAgentClick') @Watch('receiveAgentClick') agentClick: string = '';
-  @LocalStorageProp('orcaIsForeground') @Watch('syncItemCounts') private isForeground: boolean = false;
+  @LocalStorageProp('orcaIsForeground') @Watch('foregroundChanged') private isForeground: boolean = false;
   @StorageProp('orcaLanguageEpoch') private languageEpoch: number = 0;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @StorageProp(TAB_ORDER_STORAGE_KEY) private tabOrderRaw: string = serializeTabOrder(DEFAULT_REORDERABLE_TABS);
   @LocalStorageProp('orcaSecurityReady') @Watch('securityLoaded') private securityReady: boolean = false;
-  @LocalStorageLink('orcaLocked') private locked: boolean = false;
+  @LocalStorageLink('orcaLocked') @Watch('syncVisibleChat') private locked: boolean = false;
   @State private privacyChecked: boolean = false;
-  @State private privacyAgreed: boolean = false;
+  @State @Watch('syncVisibleChat') private privacyAgreed: boolean = false;
   @LocalStorageProp('orcaWindow') private metrics: WindowMetrics = {
     width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0, bottomSafeArea: 0, keyboardVisible: false
   };
@@ -1317,7 +1322,7 @@ struct Index {
   @State private agentFilterHost: string = '';
   @State private agentSortMode: string = 'recent';
   @State private sessionQuery: string = '';
-  @State private sessionFilterOpen: boolean = false;
+  @State @Watch('syncVisibleChat') private sessionFilterOpen: boolean = false;
   @State private sessionSubTab: string = 'sessions';
   @State private clearedDoneKeys: string[] = [];
   @State private clearingDone: boolean = false;
@@ -1325,11 +1330,11 @@ struct Index {
   @State private selectedBotChat: string = '';
   @State private railExpanded: boolean = false;
   @State private preferredListWidth?: number = undefined;
-  @State private sheetOpen: boolean = false;
-  @State private moreOpen: boolean = false;
+  @State @Watch('syncVisibleChat') private sheetOpen: boolean = false;
+  @State @Watch('syncVisibleChat') private moreOpen: boolean = false;
   @State private moreEditing: boolean = false;
   @State private botsBadgeCount: number = 0;
-  @State private diagnosticsOpen: boolean = false;
+  @State @Watch('syncVisibleChat') private diagnosticsOpen: boolean = false;
   @State private diagnosticHost: string = '';
   @State private pairing: boolean = false;
   @State private pairingSeed: string = '';
@@ -1385,8 +1390,8 @@ struct Index {
   }
 
   private feedbackTopOffset(): number {
-    const titleHeight = this.metrics.desktopTitle?.height ?? 0;
-    return (this.metrics.desktopTitle ? titleHeight : this.metrics.top) + 6;
+    // Clear the page header (52–56 vp) as well as the system bar or desktop drag strip.
+    return (this.metrics.desktopTitle?.height ?? this.metrics.top) + 56 + 6;
   }
 
   private securityLoaded(): void {
@@ -1592,11 +1597,42 @@ struct Index {
     this.selectedTree = session?.tree.id ?? '';
     this.selectedBotChat = bot?.chat.id ?? '';
     this.countRoute = bot ?? items;
+    this.syncVisibleChat();
     this.syncItemCounts();
     if (previous === 'bot-items' && bot) {
       this.itemCounts.refresh();
     }
     this.reportChrome();
+  }
+
+  private foregroundChanged(): void {
+    this.syncVisibleChat();
+    this.syncItemCounts();
+  }
+
+  private chatVisibility(route: SessionRoute | BotRoute, id: string, visible: boolean): void {
+    if (visible || route.visibleSessionId === id) {
+      route.visibleSessionId = visible ? id : '';
+      this.syncVisibleChat();
+    }
+  }
+
+  private syncVisibleChat(): void {
+    const name = this.paths.getAllPathName().pop() ?? '';
+    const bot = isBotChatRoute(name);
+    const route = bot || name === 'session' ?
+      this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute | BotRoute : undefined;
+    if (this.canShowFeedback() && route?.visibleSessionId) {
+      this.agentFeed?.setVisibleChat({ hostId: route.hostId, sessionId: route.visibleSessionId,
+        conversationId: bot ? (route as BotRoute).chat.id : undefined });
+    } else {
+      this.agentFeed?.setVisibleChat();
+    }
+  }
+
+  private canShowFeedback(): boolean {
+    return this.isForeground && this.privacyAgreed && !this.locked && !this.sheetOpen &&
+      !this.diagnosticsOpen && !this.moreOpen && !this.sessionFilterOpen;
   }
 
   private syncItemCounts(): void {
@@ -2113,7 +2149,7 @@ struct Index {
             .width('100%')
 
           Row({ space: 6 }) {
-            HarnessIcon({ harness: row.agentType ?? '', iconSize: 15, fallbackTint: $r('app.color.orca_muted') })
+            HarnessIcon({ harness: row.agentType ?? '', model: row.model ?? '', iconSize: 15 })
             Text(worktreeTitle(row.tree) + (row.hostName ? ' · ' + row.hostName : ''))
               .fontSize(META.fontSize)
               .lineHeight(lineHeightFp(META))
@@ -2227,7 +2263,7 @@ struct Index {
                     GroupedDivider({ insetStart: 44 })
                   }
                   this.sessionActivityRow(row)
-                }, (row: AgentActivityRow) => row.hostId + ':' + row.key + ':' + row.status + ':' + (row.time || 0).toString())
+                }, (row: AgentActivityRow) => JSON.stringify([row.key, row.status, row.time, row.agentType, row.model]))
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
@@ -2257,7 +2293,7 @@ struct Index {
                     GroupedDivider({ insetStart: 44 })
                   }
                   this.sessionActivityRow(row)
-                }, (row: AgentActivityRow) => row.hostId + ':' + row.key + ':' + row.status + ':' + (row.time || 0).toString())
+                }, (row: AgentActivityRow) => JSON.stringify([row.key, row.status, row.time, row.agentType, row.model]))
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
@@ -2290,14 +2326,8 @@ struct Index {
             filled: sessionFilterActiveCount(this.agentFilterHost, this.agentSortMode) > 0,
             action: () => this.sessionFilterOpen = true
           })
-          Search({ value: this.sessionQuery, placeholder: t('sessions_search_placeholder', '搜索会话') })
-            .layoutWeight(1).height(42).borderRadius(21)
-            .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-            .placeholderColor($r('app.color.orca_muted')).textFont({ size: 15 })
-            .searchIcon({ size: 18, color: $r('app.color.orca_muted') })
-            .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 16, color: $r('app.color.orca_muted') } })
-            .focusBox(actionFocus())
-            .onChange(value => this.sessionQuery = value)
+          InlineSearchField({ query: this.sessionQuery, placeholder: t('sessions_search_placeholder', '搜索会话'),
+            onQueryChange: (value: string) => this.sessionQuery = value }).layoutWeight(1)
         }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 8 })
         Column() {
           this.sessionListBody(bottomInset)
@@ -2812,14 +2842,17 @@ struct Index {
           } else {
             this.feed()
           }
-        }.width('100%').height('100%')
+        }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
+          .backgroundColor($r('app.color.orca_grouped'))
+        // One continuous material covers the buttons and gesture indicator. Only the buttons move up.
         if (!this.metrics.keyboardVisible) {
           Row() {
             this.primaryNavItems()
-          }.width('100%').padding({ left: 8, right: 8, top: 5, bottom: 3 })
+          }.width('100%').padding({ left: 8, right: 8, top: 5, bottom: 3 + this.metrics.bottomSafeArea })
           .backgroundColor(resolveSurfaceMaterialForPreference('navBar', this.theme === 'dark', this.reducedEffects).backgroundColor)
           .backgroundBlurStyle(surfaceBlurStyle('navBar'), surfaceBlurOptions())
           .border(surfaceBorder('navBar', this.theme === 'dark'))
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         }
       }.height('100%').width('100%')
     } else if (this.fullWidthSection()) {
@@ -2847,7 +2880,8 @@ struct Index {
         } else {
           this.automation()
         }
-      }.width('100%').height('100%')
+      }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
+        .backgroundColor($r('app.color.orca_grouped'))
     } else {
       DetailPlaceholder()
     }
@@ -2880,7 +2914,8 @@ struct Index {
           this.feed()
         }
       }.width('100%').layoutWeight(1)
-    }.width(this.listWidth()).height('100%').backgroundColor($r('app.color.orca_list_surface'))
+    }.width(this.listWidth()).height('100%').padding({ bottom: this.metrics.bottomSafeArea })
+      .backgroundColor($r('app.color.orca_list_surface'))
   }
 
   @Builder
@@ -2897,6 +2932,14 @@ struct Index {
   @Builder
   destination(name: string, param: Object) {
     NavDestination() {
+      this.detailBody(name, param)
+    }.hideTitleBar(true).backgroundColor(this.chromeColor(name))
+    .onShown(() => this.pageReturned())
+  }
+
+  @Builder
+  detailBody(name: string, param: Object) {
+    Column() {
       if (name === 'session') {
         SessionDetailPage({ service: this.client, hostId: (param as SessionRoute).hostId,
           worktree: (param as SessionRoute).tree, selection: (param as SessionRoute).selection, drafts: this.drafts,
@@ -2908,12 +2951,14 @@ struct Index {
           onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string, questionId?: string) =>
             this.openOwnedItem((param as SessionRoute).hostId, itemNumber, itemEventId, uid, ownerBotId, questionId),
           onTargetReady: (tab: SessionTab) => this.agentOpened(param as SessionRoute, tab),
+          onChatVisibility: (id: string, visible: boolean) => this.chatVisibility(param as SessionRoute, id, visible),
           onBack: () => { this.paths.pop(); } })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
           needsYouCount: this.needsYouCount(param as BotRoute),
           onItemsChanged: () => this.itemCounts.refresh(),
           onReady: () => this.botAgentOpened(param as BotRoute),
+          onChatVisibility: (id: string, visible: boolean) => this.chatVisibility(param as BotRoute, id, visible),
           drafts: this.drafts, disclosures: this.disclosures, activeTasks: this.agentRows,
           onOpenTask: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
@@ -2932,15 +2977,14 @@ struct Index {
         this.allActivity()
       } else if (name === 'artifacts') {
         ArtifactsPage({ service: this.client, hostId: this.hostId, wide: !this.compact(),
-          bottomInset: this.bottomInset(), onBack: () => { this.paths.pop(); } })
+          onBack: () => { this.paths.pop(); } })
       } else if (name === 'tasks') {
         TasksPage({ service: this.client, hostId: this.hostId, wide: !this.compact(),
-          bottomInset: this.bottomInset(), onBack: () => { this.paths.pop(); } })
+          onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-items') {
         BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
           needsYouCount: this.needsYouCount(param as BotItemsRoute),
           onItemsChanged: () => this.itemCounts.refresh(),
-          bottomInset: this.bottomInset(),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),
           onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
@@ -2962,8 +3006,8 @@ struct Index {
       } else {
         DetailPlaceholder()
       }
-    }.hideTitleBar(true).backgroundColor(this.chromeColor(name))
-    .onShown(() => this.pageReturned())
+    }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
+      .backgroundColor(this.chromeColor(name))
   }
 
   @Builder
@@ -3002,7 +3046,8 @@ struct Index {
             this.sideNavButton($r('app.string.nav_automation'), 'automation', $r('app.media.nav_automation'))
             Blank()
             this.sideNavButton($r('app.string.nav_settings'), 'settings', $r('app.media.ui_settings'))
-          }.width(this.railExpanded ? 168 : 72).height('100%').padding(8)
+          }.width(this.railExpanded ? 168 : 72).height('100%')
+            .padding({ top: 8, left: 8, right: 8, bottom: 8 + this.metrics.bottomSafeArea })
             .backgroundColor($r('app.color.orca_sidebar'))
             .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })
         }
@@ -3044,10 +3089,12 @@ struct Index {
       Notice({ title: this.agentProblem, action: localized($r('app.string.action_close')), onAction: () => this.agentProblem = '' })
         .constraintSize({ maxWidth: 460 }).backgroundColor($r('app.color.orca_panel')).borderRadius(12)
     } else if (this.agentNotices.length) {
-      AgentNoticeBanner({ notice: this.agentNotices[0],
-        onOpen: (notice: AgentNotice) => this.openAgent(notice, undefined, notice.time, true),
-        onDismiss: (notice: AgentNotice) => this.agentFeed?.dismiss(notice.key)
-      })
+      ForEach(this.agentNotices.slice(0, 1), (notice: AgentNotice) => {
+        AgentNoticeBanner({ notice,
+          onOpen: (target: AgentNotice) => this.openAgent(target, undefined, target.time, true),
+          onDismiss: (target: AgentNotice) => this.agentFeed?.dismiss(target.key)
+        })
+      }, (notice: AgentNotice) => notice.key)
     }
   }
 
@@ -3061,19 +3108,13 @@ struct Index {
           this.desktopTitle()
         }
         this.pageBody()
-        if (this.compact() && !this.metrics.keyboardVisible && !this.sheetOpen && !this.diagnosticsOpen &&
-          (this.agentProblem || this.agentNotices.length)) {
-          Column() {
-            this.agentFeedback()
-          }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
-        }
-      }.width('100%').height('100%').padding({ top: this.contentTopInset(), bottom: this.metrics.bottomSafeArea,
+      }.width('100%').height('100%').padding({ top: this.contentTopInset(),
         left: this.metrics.left, right: this.metrics.right })
-      if (!this.compact() && (this.agentProblem || (this.agentNotices.length && !this.sheetOpen && !this.diagnosticsOpen))) {
+      if (this.canShowFeedback() && (this.agentProblem || this.agentNotices.length)) {
         Column() {
           this.agentFeedback()
-        }.constraintSize({ maxWidth: 460 })
-          .margin({ top: this.feedbackTopOffset(), left: 12, right: 12 })
+        }.width('100%').constraintSize({ maxWidth: Math.min(460, Math.max(0, this.metrics.width - 24)) })
+          .margin({ top: this.feedbackTopOffset(), left: this.metrics.left + 12, right: this.metrics.right + 12 })
       }
       if (this.privacyChecked && !this.privacyAgreed) {
         PrivacyConsentPage({ onAgree: () => this.acceptPrivacy(), onDecline: () => this.declinePrivacy() })

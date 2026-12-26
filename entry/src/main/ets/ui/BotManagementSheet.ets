@@ -283,9 +283,10 @@ export struct BotManagementSheet {
               Row({ space: 8 }) {
                 Text(t('bot_mgmt_enabled', '启用 Bot')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
                 Toggle({ type: ToggleType.Switch, isOn: !(this.draft.paused ?? this.bot.paused) }).enabled(!this.locked)
-                  .width(52).height(48).accessibilityText(t('bot_mgmt_enabled', '启用 Bot'))
+                  .flexShrink(0).accessibilityText(t('bot_mgmt_enabled', '启用 Bot'))
+                  .responseRegion({ x: -6, y: -14, width: 48, height: 48 })
                   .onChange(value => this.editPaused(!value))
-              }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 48 }).alignItems(VerticalAlign.Center)
             }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
           }
           if (this.problem) {

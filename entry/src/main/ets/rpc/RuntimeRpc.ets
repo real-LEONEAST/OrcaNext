@@ -432,6 +432,7 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
   origin?: string;
   agent?: string | AgentMailSender;
   harness?: string;
+  model?: string;
   worker?: AgentMailSender;
   task?: string;
   botItems?: BotItemMailRef[];

@@ -10,6 +10,12 @@ import { HostSnapshot, OrcaClientService } from './OrcaClientService';
 const POLL_INTERVAL = 12000;
 const RECONNECT_SNAPSHOT_MS = 30000;
 
+export interface VisibleAgentChat {
+  hostId: string;
+  sessionId: string;
+  conversationId?: string;
+}
+
 interface ReconnectingRows {
   publicKey: string;
   rows: AgentActivityRow[];
@@ -65,6 +71,7 @@ export class AgentFeed {
   private readonly reconnecting = new Map<string, ReconnectingRows>();
   private readonly cursors = new Map<string, NotificationCursor>();
   private notices: AgentNotice[] = [];
+  private visibleChat?: VisibleAgentChat;
   private stopObserving?: () => void;
   private timer = -1;
   private readonly service: OrcaClientService;
@@ -143,6 +150,21 @@ export class AgentFeed {
   dismiss(key: string): void {
     this.notices = this.notices.filter(notice => notice.key !== key);
     this.update();
+  }
+
+  private inVisibleChat(notice: AgentNotice): boolean {
+    const chat = this.visibleChat;
+    return !!chat && !!chat.sessionId && chat.hostId === notice.hostId && !!notice.sessionId &&
+      (notice.sessionId === chat.sessionId || notice.sessionId === chat.conversationId);
+  }
+
+  setVisibleChat(chat?: VisibleAgentChat): void {
+    this.visibleChat = chat;
+    // Consume queued banners too, so they cannot reappear after leaving the conversation.
+    if (chat && this.notices.some(notice => this.inVisibleChat(notice))) {
+      this.notices = this.notices.filter(notice => !this.inVisibleChat(notice));
+      this.update();
+    }
   }
 
   dismissTarget(target: AgentTarget): void {
@@ -325,9 +347,13 @@ export class AgentFeed {
       } else {
         const notice = agentNotice(id, host.name, event);
         if (notice) {
-          this.notices = [notice, ...this.notices.filter(item =>
-            item.hostId !== id || !notice.notificationId || item.notificationId !== notice.notificationId)].slice(0, 20);
-          if (live && this.notices[0].key === notice.key) {
+          this.notices = this.notices.filter(item =>
+            item.hostId !== id || !notice.notificationId || item.notificationId !== notice.notificationId);
+          if (!this.inVisibleChat(notice)) {
+            this.notices = [notice, ...this.notices].slice(0, 20);
+          }
+          // System delivery has its own foreground check and never depends on the banner queue.
+          if (live) {
             this.onNotice?.(notice);
           }
         }

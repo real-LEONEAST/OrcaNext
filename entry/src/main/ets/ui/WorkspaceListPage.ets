@@ -17,6 +17,7 @@ import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceC
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { localized, localizedArgs } from './models/Localized';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
+import { RADIUS } from './theme/Theme';
 import { FloatingSearchBar } from './FloatingSearchBar';
 
 enum WorkspaceGrouping { Repository, Unread, None }
@@ -86,7 +87,7 @@ struct WorkspaceRowView {
     if (this.row.value.agent) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
-          HarnessMark({ agent: this.row.value.agent.agentType ?? '' })
+          HarnessMark({ agent: this.row.value.agent.agentType ?? '', model: this.row.value.agent.model ?? '' })
           Text(this.row.value.title).fontSize(14).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           if (this.row.value.agent.unread || agentRunning(this.row.value.agent.status)) {
@@ -616,6 +617,9 @@ export struct WorkspaceListPage {
               })
           }
           TextInput({ text: this.organizeName, placeholder: localized($r('app.string.ws_name_placeholder')) }).maxLength(160)
+            .width('100%').height(48).padding({ left: 14, right: 14 }).fontColor($r('app.color.orca_ink'))
+            .placeholderColor($r('app.color.orca_muted')).backgroundColor($r('app.color.orca_raised'))
+            .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(RADIUS.control)
             .enabled(!this.organizeBusy).onChange(value => this.organizeName = value)
           Button(localized($r('app.string.ws_save_name'))).enabled(!this.organizeBusy && !!this.organizeName.trim())
             .onClick(() => this.organize(this.organizeTree!, 'rename'))
@@ -727,6 +731,9 @@ export struct WorkspaceListPage {
         Column({ space: 8 }) {
           Button(localized($r('app.string.ws_back_filters'))).height(44).focusBox(actionFocus()).onClick(() => this.projectPickerOpen = false)
           TextInput({ text: this.projectQuery, placeholder: localized($r('app.string.ws_search_projects')) }).height(44).width('100%')
+            .padding({ left: 14, right: 14 }).fontColor($r('app.color.orca_ink'))
+            .placeholderColor($r('app.color.orca_muted')).backgroundColor($r('app.color.orca_raised'))
+            .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(22)
             .onChange(text => this.projectQuery = text)
           Button(localized($r('app.string.ws_select_all_projects'))).width('100%').height(44).onClick(() => this.filters.repoIds = [])
           ForEach(this.repos.filter(repo => this.matchesProject(repo)), (repo: Repo) => {
@@ -830,7 +837,7 @@ export struct WorkspaceListPage {
           SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([$r('app.color.orca_muted')])
             .accessibilityLevel('no')
           TextInput({ text: this.filters.query, placeholder: localized($r('app.string.ws_search_placeholder')) })
-            .accessibilityText(localized($r('app.string.ws_search'))).height(40).layoutWeight(1).fontSize(15).borderRadius(0)
+            .accessibilityText(localized($r('app.string.ws_search'))).height(40).layoutWeight(1).fontSize(15).borderRadius(RADIUS.control)
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink')).padding(0)
             .focusBox(actionFocus())
             .onChange(value => this.filters.query = value)
@@ -842,8 +849,9 @@ export struct WorkspaceListPage {
               .focusBox(actionFocus()).onClick(() => this.filters.query = '')
           }
         }.width('100%').height(44).padding({ left: 12, right: 6 })
-          .margin({ left: 12, right: 12, bottom: 6 }).borderRadius(22)
+          .margin({ left: 12, right: 12, bottom: 6 })
           .backgroundColor($r('app.color.orca_raised')).border({ width: 1, color: $r('app.color.orca_outline') })
+          .borderRadius(22).clip(true)
       }
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?

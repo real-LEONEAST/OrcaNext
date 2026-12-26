@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { agentMail } from '../entry/src/main/ets/rpc/AgentMail.ets';
+import { agentActivityRows, copyAgentRow } from '../entry/src/main/ets/rpc/AgentActivity.ets';
+import { resolveHarnessKind } from '../entry/src/main/ets/ui/primitives/PrimitiveModels.ets';
 import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { chatSections } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
@@ -166,10 +168,39 @@ test('collaboration badges use the matched sender harness, preserve snapshots an
   await cache.flush();
   assert.equal(transcript(new ChatTailCache(saved).read('host', 'bot-chat').items)[0].mail.icon, 'antigravity');
   const component = readFileSync(new URL('../entry/src/main/ets/ui/ChatMessage.ets', import.meta.url), 'utf8');
-  for (const resource of ['orca_harness_codex', 'orca_harness_claude', 'orca_harness_antigravity', 'ui_clipboard_list',
-    'ui_message_circle']) {
+  assert.match(component, /HarnessIcon\(\{ harness: this\.row\.value\.mail\.icon, iconSize: 17/);
+  for (const resource of ['ui_clipboard_list', 'ui_message_circle']) {
     assert.ok(component.includes('app.media.' + resource));
   }
+  const icon = readFileSync(new URL('../entry/src/main/ets/ui/primitives/HarnessIcon.ets', import.meta.url), 'utf8');
+  for (const harness of ['codex', 'claude', 'antigravity', 'opencode', 'deveco']) {
+    assert.ok(icon.includes('app.media.orca_harness_' + harness));
+  }
+});
+
+test('OpenCode and DevEco resolve on agent start, handoff, mail, cached previews and running subtasks', async () => {
+  for (const [raw, expected] of [['OpenCode', 'opencode'], [' opencode2 ', 'opencode'],
+    ['DevEco', 'deveco'], ['DEVECO/1214', 'deveco']]) {
+    assert.equal(resolveHarnessKind(raw), expected);
+    assert.equal(agentMail({ body: { kind: 'agent-start', worker: { agent: raw } } }).icon, expected);
+    assert.equal(agentMail({ body: { kind: 'agent-handoff', agent: { harness: raw } } }).icon, expected);
+  }
+  const worker = { name: 'Week 1 P0-3 (C)', agent: 'opencode2', model: 'deveco/1214' };
+  const start = { ...item('start', 'user', ''), body: { kind: 'agent-start', worker, task: 'Test the tab bar' } };
+  assert.equal(agentMail(start).icon, 'deveco');
+  const message = item('sender', 'user', 'Done');
+  message.body.from = { kind: 'agent', senders: [worker] };
+  assert.equal(agentMail(message).icon, 'deveco');
+  let saved;
+  const cache = new ChatTailCache('', async value => { saved = value; });
+  cache.write('host', 'bot-chat', 'epoch', [start]);
+  await cache.flush();
+  assert.equal(transcript(new ChatTailCache(saved).read('host', 'bot-chat').items)[0].mail.icon, 'deveco');
+  const [task] = agentActivityRows('host', 'desktop', { worktrees: [{ worktreeId: 'tree',
+    agents: [{ paneKey: 'pane', state: 'working', agentType: worker.agent, model: worker.model }] }] });
+  const row = copyAgentRow(task, 'done', true);
+  assert.equal(resolveHarnessKind(row.agentType, row.model), 'deveco');
+  assert.equal(resolveHarnessKind('custom', 'notdeveco/1214'), 'generic');
 });
 
 function itemAnswer() {

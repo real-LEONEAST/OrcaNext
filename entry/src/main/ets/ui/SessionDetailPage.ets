@@ -95,6 +95,7 @@ export struct SessionDetailPage {
   @Prop createdAgent: string = '';
   onBack: () => void = () => {};
   onTargetReady: (tab: SessionTab) => void = () => {};
+  onChatVisibility: (sessionId: string, visible: boolean) => void = () => {};
   onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string,
     questionId?: string) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
@@ -1345,6 +1346,8 @@ export struct SessionDetailPage {
                 onOpenItem: this.onOpenItem,
                 online: this.state === ConnectionState.Connected && this.selected?.sessionId === view.target,
                 connectionEpoch: this.connectionEpoch })
+                .onVisibleAreaChange([0], (visible: boolean) => this.onChatVisibility(view.target, visible))
+                .onDisAppear(() => this.onChatVisibility(view.target, false))
             } else if (view.kind === 'browser') {
               BrowserPane({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
                 pageId: view.target, tab: this.selected, unavailable: this.browserViewReason(),

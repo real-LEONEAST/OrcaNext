@@ -1,5 +1,6 @@
 import { DiffText, MarkdownText, copyChatText } from './ChatMarkdown';
 import { UiIcon } from './IconControls';
+import { HarnessIcon } from './primitives/HarnessIcon';
 import { DisclosureState } from './models/DetailState';
 import { DataRow } from './models/KeyedDataSource';
 import { ChatSection } from './models/ChatMarkdown';
@@ -224,12 +225,8 @@ struct ChatMailRow {
 
   @Builder
   sourceMark() {
-    if (this.row.value.mail?.icon === 'codex') {
-      Image($r('app.media.orca_harness_codex')).width(17).height(17).accessibilityLevel('no')
-    } else if (this.row.value.mail?.icon === 'claude') {
-      Image($r('app.media.orca_harness_claude')).width(17).height(17).accessibilityLevel('no')
-    } else if (this.row.value.mail?.icon === 'antigravity') {
-      Image($r('app.media.orca_harness_antigravity')).width(17).height(17).accessibilityLevel('no')
+    if (this.row.value.mail?.icon && this.row.value.mail.icon !== 'items') {
+      HarnessIcon({ harness: this.row.value.mail.icon, iconSize: 17 })
     } else {
       UiIcon({ glyph: this.row.value.mail?.icon === 'items' ? $r('app.media.ui_clipboard_list') :
         $r('app.media.ui_message_circle'), tint: $r('app.color.orca_muted'), iconSize: 17 })

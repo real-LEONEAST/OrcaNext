@@ -1,4 +1,5 @@
 import type { ChatItem, ChatItemBody } from './RuntimeRpc';
+import { KnownHarness, resolveHarnessKind } from './AgentHarness';
 import { BotItemMailRef, BotItemSummary, botItemMailUpdate, botItemNoteUpdate } from './BotItemMail';
 
 export interface AgentMailSender {
@@ -7,6 +8,7 @@ export interface AgentMailSender {
   party?: MailParty;
   agent?: string;
   harness?: string;
+  model?: string;
 }
 
 interface MailParty {
@@ -36,6 +38,7 @@ export interface AgentMessageSource {
   orchestration?: MailOrchestration | null;
   agent?: string;
   harness?: string;
+  model?: string;
 }
 
 interface BotRequestSender {
@@ -44,6 +47,7 @@ interface BotRequestSender {
   displayName?: string;
   agent?: string;
   harness?: string;
+  model?: string;
 }
 
 interface BotRequest {
@@ -55,7 +59,7 @@ interface MailPayload {
   botItems?: BotItemMailRef[];
 }
 
-export type AgentMailIcon = 'codex' | 'claude' | 'antigravity' | 'items';
+export type AgentMailIcon = KnownHarness | 'items';
 
 export interface AgentMail {
   sender: string;
@@ -121,18 +125,13 @@ function isItemsSender(value?: string | null): boolean {
   return typeof value === 'string' && value.trim().toLowerCase() === 'orca:items';
 }
 
-export function mailHarness(value?: string): AgentMailIcon | undefined {
-  switch (typeof value === 'string' ? value.trim().toLowerCase() : '') {
-    case 'codex': return 'codex';
-    case 'claude':
-    case 'claude-code':
-    case 'claude-agent-teams': return 'claude';
-    case 'antigravity':
-    case 'agy': return 'antigravity';
-    case 'items':
-    case 'orca:items': return 'items';
-    default: return undefined;
+export function mailHarness(value?: string, model?: string): AgentMailIcon | undefined {
+  const name = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (name === 'items' || name === 'orca:items') {
+    return 'items';
   }
+  const kind = resolveHarnessKind(name, model);
+  return kind === 'generic' ? undefined : kind;
 }
 
 export function agentMail(item: ChatItem): AgentMail | undefined {
@@ -157,7 +156,7 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
     const subject = body.kind === 'agent-start' ? '已启动协作' : '已交接协作';
     return { sender: readableSender(worker.name) || '协作代理', subject,
       detail: typeof body.task === 'string' && body.task.trim() ? body.task.trim() : subject, time,
-      icon: mailHarness(worker.agent) ?? mailHarness(worker.harness) };
+      icon: mailHarness(worker.agent, worker.model ?? body.model) ?? mailHarness(worker.harness) ?? mailHarness(body.harness) };
   }
   if (body.kind !== 'message' || body.role !== 'user') {
     return undefined;
@@ -199,8 +198,9 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
   }
   const fallbackAgent = typeof body.agent === 'string' ? body.agent : source?.agent;
   const requestAgent = typeof request === 'object' && request !== null ?
-    mailHarness(request.agent) ?? mailHarness(request.harness) : undefined;
-  const icon = mailHarness(sender?.agent) ?? mailHarness(sender?.harness) ?? mailHarness(fallbackAgent) ??
+    mailHarness(request.agent, request.model) ?? mailHarness(request.harness) : undefined;
+  const icon = mailHarness(sender?.agent, sender?.model) ?? mailHarness(sender?.harness) ??
+    mailHarness(fallbackAgent, source?.model ?? body.model) ??
     mailHarness(body.harness ?? source?.harness) ?? requestAgent;
   const result: AgentMail = { sender: botSender || named || readableSender(displayHeader) || '协作代理',
     subject: subject.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180), detail: text, time };

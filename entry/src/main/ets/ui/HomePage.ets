@@ -8,7 +8,7 @@ import { HostProfile } from '../storage/HostStores';
 import { SectionHeader, actionFocus } from './Chrome';
 import { ActiveConversationRow } from './AgentFeedSection';
 import { BotAvatar } from './BotAvatar';
-import { FloatingSearchBar } from './FloatingSearchBar';
+import { FloatingSearchBar, InlineSearchField } from './FloatingSearchBar';
 import { HomeBotList, homePinMenu, watchHomePins } from './HomeBotList';
 import { IconButton, UiIcon } from './IconControls';
 import {
@@ -28,7 +28,7 @@ import {
 } from './primitives/GroupedCard';
 import { SemanticStatusDot, UnreadDotBadge, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
-import { CARD_RADIUS, SCREEN_INSET } from './theme/Theme';
+import { SCREEN_INSET } from './theme/Theme';
 import {
   HOME_TITLE,
   META,
@@ -450,12 +450,8 @@ export struct HomePage {
                   actionLabel: localized($r('app.string.home_view_all_bots')),
                   onAction: this.onAllBots
                 })
-                Search({ value: this.botQuery, placeholder: localized($r('app.string.home_bot_search')) })
-                  .width('100%').height(42).borderRadius(CARD_RADIUS).margin({ bottom: 8 })
-                  .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-                  .placeholderColor($r('app.color.orca_muted')).textFont({ size: 15 })
-                  .accessibilityText(localized($r('app.string.home_bot_search'))).focusBox(actionFocus())
-                  .onChange(value => this.botQuery = value)
+                InlineSearchField({ query: this.botQuery, placeholder: localized($r('app.string.home_bot_search')),
+                  onQueryChange: (value: string) => this.botQuery = value }).margin({ bottom: 8 })
                 HomeBotList({ rows: this.bots, hosts: this.botHosts, query: this.botQuery, pins: this.pins,
                   preview: true, onGroupOpen: this.onGroupOpen, botContent: this.summary })
               }

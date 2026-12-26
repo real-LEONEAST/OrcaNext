@@ -8,7 +8,7 @@ import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
 import { BotAvatar } from './BotAvatar';
-import { FloatingSearchBar } from './FloatingSearchBar';
+import { FloatingSearchBar, InlineSearchField } from './FloatingSearchBar';
 import { HomeBotList, homePinMenu, watchHomePins } from './HomeBotList';
 import { IconButton, UiIcon } from './IconControls';
 import { BotSearchCatalog, BotSearchRow, conversationTitle } from './models/BotSearch';
@@ -810,14 +810,8 @@ export struct BotConversationsPage {
           this.searchInput.stopEditing();
           this.filterOpen = true;
         } })
-      Search({ value: this.query, placeholder: this.searchHint(), controller: this.searchInput })
-        .layoutWeight(1).height(44).borderRadius(22)
-        .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-        .placeholderColor($r('app.color.orca_muted')).textFont({ size: 15 })
-        .searchIcon({ size: 18, color: $r('app.color.orca_muted') })
-        .cancelButton({ style: CancelButtonStyle.INPUT, icon: { size: 16, color: $r('app.color.orca_muted') } })
-        .accessibilityText(this.searchHint()).focusBox(actionFocus())
-        .onChange(value => this.changeQuery(value)).onSubmit(() => this.searchInput.stopEditing())
+      InlineSearchField({ query: this.query, placeholder: this.searchHint(), controller: this.searchInput,
+        onQueryChange: (value: string) => this.changeQuery(value) }).layoutWeight(1)
     }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 4, bottom: 8 })
     .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_border_subtle') })
   }

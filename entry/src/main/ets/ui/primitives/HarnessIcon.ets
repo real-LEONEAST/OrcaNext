@@ -6,11 +6,12 @@ export { HarnessKind, resolveHarnessKind };
 @Component
 export struct HarnessIcon {
   @Prop harness: string = '';
+  @Prop model: string = '';
   @Prop iconSize: number = 18;
   @Prop fallbackTint: Resource = $r('app.color.orca_muted');
 
   private kind(): HarnessKind {
-    return resolveHarnessKind(this.harness);
+    return resolveHarnessKind(this.harness, this.model);
   }
 
   build() {
@@ -33,6 +34,10 @@ export struct HarnessIcon {
         .objectFit(ImageFit.Contain)
         .borderRadius(Math.max(2, Math.round(this.iconSize * 0.22)))
         .accessibilityLevel('no')
+    } else if (this.kind() === 'opencode') {
+      UiIcon({ glyph: $r('app.media.orca_harness_opencode'), iconSize: this.iconSize, tint: $r('app.color.orca_ink') })
+    } else if (this.kind() === 'deveco') {
+      UiIcon({ glyph: $r('app.media.orca_harness_deveco'), iconSize: this.iconSize, tint: $r('app.color.orca_brand_accent') })
     } else {
       UiIcon({
         glyph: $r('app.media.ui_terminal'),

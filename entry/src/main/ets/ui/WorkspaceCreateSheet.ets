@@ -4,6 +4,7 @@ import { Repo, Worktree } from '../rpc/RuntimeRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState } from '../session/HostSession';
 import { actionFocus } from './Chrome';
+import { RADIUS } from './theme/Theme';
 import { localized, localizedArgs } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { createCapabilityMissing, nextWorktreeAttempt, uncertainCreateError } from './models/OfficialParity';
@@ -217,6 +218,8 @@ export struct WorkspaceCreateSheet {
             .onSelect(index => this.draft.repoId = this.repos[index].id)
           TextInput({ text: this.nameSeed, placeholder: localized($r('app.string.ws_name_placeholder')) }).height(48).width('100%')
             .accessibilityText(localized($r('app.string.ws_name_placeholder'))).fontColor($r('app.color.orca_ink'))
+            .placeholderColor($r('app.color.orca_muted')).padding({ left: 14, right: 14 })
+            .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(RADIUS.control)
             .backgroundColor($r('app.color.orca_raised')).focusBox(actionFocus())
             .enabled(!this.draft.busy && !this.draft.pending && this.draft.created === undefined).onChange((value, preview) => {
               if (!preview?.value) {

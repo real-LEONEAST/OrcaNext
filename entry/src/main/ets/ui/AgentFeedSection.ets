@@ -92,7 +92,7 @@ export struct ActiveConversationRow {
             .width('100%')
 
           Row({ space: 6 }) {
-            HarnessIcon({ harness: this.row.agentType ?? '', iconSize: 15, fallbackTint: $r('app.color.orca_muted') })
+            HarnessIcon({ harness: this.row.agentType ?? '', model: this.row.model ?? '', iconSize: 15 })
             Text(worktreeTitle(this.row.tree))
               .fontSize(META.fontSize)
               .lineHeight(lineHeightFp(META))
@@ -155,7 +155,7 @@ export struct AgentFeedSection {
             }
           }.width('100%').padding({ right: row.unread && row.time > 0 ? 4 : 0 })
         }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.hostName, row.tree.displayName,
-          row.time, row.unread, row.status]))
+          row.time, row.unread, row.status, row.agentType, row.model]))
       }
     }
   }
@@ -183,6 +183,16 @@ export struct AgentNoticeBanner {
   @Require @Prop notice?: AgentNotice = undefined;
   onOpen: (notice: AgentNotice) => void = () => {};
   onDismiss: (notice: AgentNotice) => void = () => {};
+  private dismissTimer: number = -1;
+
+  aboutToAppear(): void {
+    const notice = this.notice!;
+    this.dismissTimer = setTimeout(() => this.onDismiss(notice), 5000);
+  }
+
+  aboutToDisappear(): void {
+    clearTimeout(this.dismissTimer);
+  }
 
   build() {
     Row({ space: 4 }) {

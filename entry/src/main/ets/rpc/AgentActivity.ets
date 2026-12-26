@@ -15,6 +15,7 @@ interface HostAgentRow {
   paneKey: string;
   state: string;
   agentType?: string;
+  model?: string;
   parentPaneKey?: string;
   conversationName?: string;
   displayName?: string;
@@ -55,6 +56,7 @@ export interface AgentActivityRow extends AgentTarget {
   tree: Worktree;
   title: string;
   agentType?: string;
+  model?: string;
   parentPaneKey?: string;
   status: string;
   unread: boolean;
@@ -94,6 +96,7 @@ export interface NotificationCursor {
 
 export interface AgentNotice extends AgentTarget {
   key: string;
+  sessionId?: string;
   notificationId?: string;
   hostName: string;
   title: string;
@@ -146,7 +149,7 @@ export function agentRunning(status: string): boolean {
 export function copyAgentRow(row: AgentActivityRow, status: string, unread: boolean): AgentActivityRow {
   return {
     key: row.key, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
-    tree: row.tree, title: row.title, agentType: row.agentType, parentPaneKey: row.parentPaneKey,
+    tree: row.tree, title: row.title, agentType: row.agentType, model: row.model, parentPaneKey: row.parentPaneKey,
     time: row.time, statusExpiresAt: row.statusExpiresAt, status, unread
   };
 }
@@ -201,7 +204,7 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
         hostId, hostName, tree, worktreeId: tree.id, paneKey: agent.paneKey, key: activityKey(target),
         title: agent.activity?.title || agent.conversationName || agent.taskTitle || agent.displayName ||
           agent.agentType || 'Agent',
-        agentType: agent.agentType, parentPaneKey: agent.parentPaneKey,
+        agentType: agent.agentType, model: agent.model, parentPaneKey: agent.parentPaneKey,
         status,
         unread: agent.activity?.unread ?? (state !== 'working' && (workspace.unread ?? false)),
         time: agent.activity?.sortAt ?? agent.stateStartedAt ?? agent.updatedAt ?? 0,
@@ -226,6 +229,7 @@ export function agentNotice(hostId: string, hostName: string, event: AgentNotifi
   }
   return {
     key: notificationKey(hostId, event.notificationEpoch, event.notificationSeq!), hostId, hostName, worktreeId, paneKey,
+    sessionId: event.structuredOrigin?.sessionId || sessionIdForPane(paneKey),
     notificationId: event.notificationId, time: event.emittedAt, title: event.title, body: event.body ?? ''
   };
 }

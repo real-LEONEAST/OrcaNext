@@ -2713,7 +2713,7 @@ export struct ChatPane {
       ForEach(this.runningSubtasks(), (task: AgentActivityRow) => {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 10 }) {
-            HarnessIcon({ harness: task.agentType ?? '', iconSize: 18, fallbackTint: $r('app.color.orca_muted') })
+            HarnessIcon({ harness: task.agentType ?? '', model: task.model ?? '', iconSize: 18 })
             Text(task.title)
               .fontSize(CHAT_ROW.fontSize)
               .lineHeight(lineHeightFp(CHAT_ROW))
@@ -2747,7 +2747,7 @@ export struct ChatPane {
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .accessibilityText(task.title + (task.stateStartedAt ? '，' + this.formatElapsedLabel(task.stateStartedAt) : ''))
         .onClick(() => { if (this.canOpenTask) { this.onOpenTask(task); } })
-      }, (task: AgentActivityRow) => task.key + ':' + task.status + ':' + (task.stateStartedAt ?? 0))
+      }, (task: AgentActivityRow) => JSON.stringify([task.key, task.status, task.stateStartedAt, task.agentType, task.model]))
     }.width('100%').constraintSize({ maxWidth: 780 })
   }
 
@@ -2880,13 +2880,16 @@ export struct ChatPane {
     }
     .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor($r('app.color.orca_chat_canvas'))
     .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
-      title: { title: localized($r('app.string.session_usage')) }, height: SheetSize.LARGE, showClose: true
+      title: { title: localized($r('app.string.session_usage')) }, height: SheetSize.LARGE, showClose: true,
+      backgroundColor: $r('app.color.orca_grouped')
     })
     .bindSheet($$this.rewindOpen, this.rewindSheet(), {
-      title: { title: localized($r('app.string.agent22_rewind_title')) }, height: '48%', showClose: true
+      title: { title: localized($r('app.string.agent22_rewind_title')) }, height: '48%', showClose: true,
+      backgroundColor: $r('app.color.orca_sheet_surface')
     })
     .bindSheet($$this.mediaOpen, this.mediaSheet(), {
       title: { title: this.media?.title ?? localized($r('app.string.agent22_media_title')) }, height: SheetSize.LARGE, showClose: true,
+      backgroundColor: $r('app.color.orca_sheet_surface'),
       onDisappear: () => { this.media = undefined; }
     })
   }
