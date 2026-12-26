@@ -161,8 +161,8 @@ export class RelaySession {
     return this.savingRoute?.catch(() => {}) ?? Promise.resolve();
   }
 
-  transport(candidate: RelayDialCredential): RelayWebSocketTransport {
-    return new RelayWebSocketTransport(this.route, candidate, (route: RelayRoute) => this.move(route));
+  transport(candidate: RelayDialCredential, current: () => boolean = () => true): RelayWebSocketTransport {
+    return new RelayWebSocketTransport(this.route, candidate, (route: RelayRoute) => this.move(route, current));
   }
 
   async canRecoverInstall(): Promise<boolean> {
@@ -201,17 +201,20 @@ export class RelaySession {
   // Re-read the lease: confirmation may have renewed it, or pairing may
   // have exchanged the original invitation for the first resume token.
   async resumeCandidate(previous?: RelayDialCredential): Promise<RelayDialCredential> {
-    const resumes = (await this.candidates()).filter(item => item.kind === 'resume');
-    const candidate = resumes.find(item => item.token === previous?.token) ?? resumes[0];
+    // A staged install is not a confirmed lease. Only ordinary selection may try to recover it.
+    const bundle = await this.read();
+    const resumes = [bundle.current, bundle.grace].filter(item => item && item.expiresAt > Date.now());
+    const candidate = resumes.find(item => item?.token === previous?.token) ?? resumes[0];
     if (!candidate) {
       throw new RelayError('credential');
     }
-    return candidate;
+    return { kind: 'resume', token: candidate.token, version: candidate.version, expiresAt: candidate.expiresAt };
   }
 
   async prepare(connection: RpcConnection, candidate?: RelayDialCredential, outerVersion?: number,
     firstPairing: boolean = false): Promise<void> {
     const bundle = await this.read();
+    this.checkOpen(connection);
     if (candidate?.kind === 'resume') {
       await this.confirmResume(connection, bundle, candidate, outerVersion);
       return;
@@ -245,7 +248,7 @@ export class RelaySession {
         reqId: toBase64Url(this.random.bytes(16))
       };
       const staged: Bundle = { v: 1, invite: bundle.invite, current, grace: bundle.grace, pending };
-      await this.write(staged);
+      await this.write(staged, connection);
     }
     let endpoints: Endpoints | undefined;
     if (recovering || (!bundle.invite && connection.transportType === TransportType.LAN)) {
@@ -284,8 +287,8 @@ export class RelaySession {
       endpoints = await this.getEndpoints(connection, { installReqId: pending.reqId });
     }
     const next = this.confirmedInstall(bundle, pending, endpoints, installed);
-    await this.refreshRoute(endpoints);
-    await this.write(next);
+    await this.refreshRoute(endpoints, connection);
+    await this.write(next, connection);
   }
 
   private confirmedInstall(bundle: Bundle, pending: Pending, endpoints: Endpoints, first?: Receipt): Bundle {
@@ -334,12 +337,12 @@ export class RelaySession {
       lease.version !== (outerVersion ?? used.version) || (expiry ?? lease.expiresAt) <= Date.now()) {
       throw new RelayError('confirmation');
     }
-    await this.refreshRoute(endpoints);
+    await this.refreshRoute(endpoints, connection);
     if (expiry !== undefined && expiry !== lease.expiresAt) {
       lease.expiresAt = expiry;
-      await this.write(next);
+      await this.write(next, connection);
     } else if (next !== bundle) {
-      await this.write(next);
+      await this.write(next, connection);
     }
   }
 
@@ -352,23 +355,34 @@ export class RelaySession {
     return response;
   }
 
-  private async refreshRoute(endpoints: Endpoints): Promise<void> {
+  private async refreshRoute(endpoints: Endpoints, connection: RpcConnection): Promise<void> {
     const route = endpoints.relay;
     if (route && route.assignmentEpoch > this.route.assignmentEpoch) {
       const next: RelayRoute = {
         v: 1, directorUrl: route.directorUrl, cellUrl: route.cellUrl, assignmentEpoch: route.assignmentEpoch,
         relayHostId: route.relayHostId, e2eeFraming: 2
       };
-      await this.move(next);
+      await this.move(next, () => connection.isOpen);
     }
   }
 
-  private async move(route: RelayRoute): Promise<void> {
-    const save = this.saveRoute(route);
+  private async move(route: RelayRoute, current: () => boolean): Promise<void> {
+    // A redirect can arrive before authentication. Serialize saves and recheck ownership
+    // after earlier disk writes, including writes issued by a retired network generation.
+    const save = this.settled().then(async () => {
+      if (!current()) {
+        throw new RelayError('peer_dropped');
+      }
+      if (route.assignmentEpoch > this.route.assignmentEpoch) {
+        await this.saveRoute(route);
+        this.route = route;
+      } else if (route.assignmentEpoch !== this.route.assignmentEpoch || route.cellUrl !== this.route.cellUrl) {
+        throw new RelayError('route');
+      }
+    });
     this.savingRoute = save;
     try {
       await save;
-      this.route = route;
     } finally {
       if (this.savingRoute === save) {
         this.savingRoute = undefined;
@@ -392,7 +406,14 @@ export class RelaySession {
     }
   }
 
-  private async write(bundle: Bundle): Promise<void> {
+  private checkOpen(connection: RpcConnection): void {
+    if (!connection.isOpen) {
+      throw new RpcError('disconnected', 'Relay setup canceled');
+    }
+  }
+
+  private async write(bundle: Bundle, connection: RpcConnection): Promise<void> {
+    this.checkOpen(connection);
     try {
       await this.credentials.putRelay(this.slot, JSON.stringify(bundle));
     } catch {

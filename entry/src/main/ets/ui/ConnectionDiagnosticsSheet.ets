@@ -6,6 +6,7 @@ import {
   DiagnosticChannel, DiagnosticEvent, DiagnosticPreference, DiagnosticStage, DiagnosticStatus, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { ConnectionState } from '../session/HostSession';
+import { RecoveryFailure, RecoverySample, RecoverySummary, RecoveryTrigger } from '../session/RecoveryMetrics';
 import { localized, localizedArgs } from './models/Localized';
 import { connectionLabel, friendlyError } from './models/Presentation';
 
@@ -15,6 +16,7 @@ export struct ConnectionDiagnosticsSheet {
   @Prop hostId: string = '';
   @State private host?: HostSnapshot = undefined;
   @State private events: DiagnosticEvent[] = [];
+  @State private recovery: RecoverySummary = { count: 0, canceled: 0, duplicates: 0 };
   @State private reconnecting: boolean = false;
   @State private problem: string = '';
   private stopObserving?: () => void;
@@ -24,7 +26,10 @@ export struct ConnectionDiagnosticsSheet {
     this.stopObserving = this.service!.observeHosts(() => this.host = this.service!.getHostSnapshot(this.hostId));
     if (this.host) {
       const log = this.service!.diagnosticsFor(this.hostId);
-      this.stopLog = log.observe(() => this.events = log.entries.reverse());
+      this.stopLog = log.observe(() => {
+        this.events = log.entries.reverse();
+        this.recovery = log.recovery.summary();
+      });
     }
   }
 
@@ -81,6 +86,64 @@ export struct ConnectionDiagnosticsSheet {
       default: return localized($r('app.string.diag_pref_auto'));
     }
   }
+
+  private triggerText(trigger: RecoveryTrigger): string {
+    switch (trigger) {
+      case RecoveryTrigger.Foreground: return localized($r('app.string.diag_recovery_foreground'));
+      case RecoveryTrigger.Available: return localized($r('app.string.diag_recovery_available'));
+      case RecoveryTrigger.WifiToCell: return localized($r('app.string.diag_recovery_wifi_cell'));
+      case RecoveryTrigger.CellToWifi: return localized($r('app.string.diag_recovery_cell_wifi'));
+      default: return localized($r('app.string.diag_recovery_changed'));
+    }
+  }
+
+  private outcome(sample: RecoverySample): string {
+    if (sample.channel) {
+      return localizedArgs(sample.replaced ? $r('app.string.diag_recovery_replaced') :
+        $r('app.string.diag_recovery_retained'), this.channelText(diagnosticChannel(sample.channel)));
+    }
+    switch (sample.failure) {
+      case RecoveryFailure.Network: return localized($r('app.string.diag_recovery_network'));
+      case RecoveryFailure.Timeout: return localized($r('app.string.diag_recovery_timeout'));
+      case RecoveryFailure.RateLimit: return localized($r('app.string.diag_recovery_rate_limit'));
+      case RecoveryFailure.Authentication: return localized($r('app.string.diag_recovery_auth'));
+      case RecoveryFailure.Lease: return localized($r('app.string.diag_recovery_lease'));
+      case RecoveryFailure.Storage: return localized($r('app.string.diag_recovery_storage'));
+      case RecoveryFailure.Other: return localized($r('app.string.diag_recovery_other'));
+      default: return localized($r('app.string.diag_recovery_canceled'));
+    }
+  }
+
+  private duration(ms?: number): string {
+    return ms === undefined ? '—' : localizedArgs($r('app.string.diag_recovery_duration'), ms);
+  }
+
+  @Builder
+  recoverySection() {
+    Column({ space: 8 }) {
+      Text($r('app.string.diag_recovery_title')).fontSize(16).fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.orca_ink'))
+      if (this.recovery.latest) {
+        Text(localizedArgs($r('app.string.diag_recovery_latest'), this.triggerText(this.recovery.latest.trigger),
+          this.duration(this.recovery.latest.elapsedMs), this.outcome(this.recovery.latest)))
+          .fontSize(14).fontColor($r('app.color.orca_ink'))
+        Text(localizedArgs($r('app.string.diag_recovery_business'), this.duration(this.recovery.latest.businessMs)))
+          .fontSize(14).fontColor($r('app.color.orca_muted'))
+        Text(localizedArgs($r('app.string.diag_recovery_samples'), this.recovery.count, this.recovery.canceled,
+          this.recovery.failureRate === undefined ? '—' : (this.recovery.failureRate * 100).toFixed(1) + '%'))
+          .fontSize(14).fontColor($r('app.color.orca_ink'))
+        Text(localizedArgs($r('app.string.diag_recovery_percentiles'), this.duration(this.recovery.p50),
+          this.duration(this.recovery.p95))).fontSize(14).fontColor($r('app.color.orca_ink'))
+      } else {
+        Text($r('app.string.diag_recovery_empty')).fontSize(14).fontColor($r('app.color.orca_muted'))
+      }
+      Text(localizedArgs($r('app.string.diag_recovery_duplicates'), this.recovery.duplicates))
+        .fontSize(14).fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.diag_recovery_window')).fontSize(13).fontColor($r('app.color.orca_muted'))
+    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).borderRadius(RADIUS.control)
+      .backgroundColor($r('app.color.orca_raised'))
+  }
+
   private async copy(): Promise<void> {
     try {
       const report = this.service!.diagnosticsFor(this.hostId).report(this.status(), this.preference(), this.channel());
@@ -127,6 +190,7 @@ export struct ConnectionDiagnosticsSheet {
           if (this.problem) {
             Text(this.problem).fontSize(14).fontColor($r('app.color.orca_danger'))
           }
+          this.recoverySection()
           Text($r('app.string.aux_recent_events')).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
           if (!this.events.length) {
             Text($r('app.string.aux_no_events')).fontSize(14).fontColor($r('app.color.orca_muted'))

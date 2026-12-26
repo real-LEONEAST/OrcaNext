@@ -1,3 +1,5 @@
+import { RECOVERY_TRIGGERS, RecoveryMetrics, RecoverySummary, setRecoveryRecording } from './RecoveryMetrics';
+
 export const DIAGNOSTIC_LIMIT = 30;
 
 // Diagnostics are opt-in: nothing is collected until the user enables the switch.
@@ -5,6 +7,7 @@ let recording = false;
 
 export function setDiagnosticsRecording(enabled: boolean): void {
   recording = enabled;
+  setRecoveryRecording(enabled);
 }
 
 export function diagnosticsRecording(): boolean {
@@ -75,7 +78,14 @@ export function diagnosticChannel(value: string): DiagnosticChannel {
 }
 
 // Only fixed labels and numbers cross the collection and export boundaries.
+function recoveryStats(summary: RecoverySummary): string {
+  const rate = summary.failureRate === undefined ? '—' : (summary.failureRate * 100).toFixed(1) + '%';
+  return '样本 ' + summary.count + ' · P50/P95 (ms) ' + (summary.p50 ?? '—') + '/' + (summary.p95 ?? '—') +
+    ' · 失败率 ' + rate + ' · 取消 ' + summary.canceled;
+}
+
 export class ConnectionDiagnostics {
+  readonly recovery = new RecoveryMetrics(() => this.publish());
   private readonly events: DiagnosticEvent[] = [];
   private readonly listeners = new Set<() => void>();
 
@@ -137,7 +147,30 @@ export class ConnectionDiagnostics {
     const active = channel !== undefined && CHANNELS.includes(channel) ? channel : '无';
     const lines = this.events.slice().reverse().map(event => new Date(event.time).toISOString() + ' · ' +
       event.channel + ' · ' + event.stage + ' · ' + event.elapsedMs + ' ms · ' + event.code);
+    const metrics = this.recovery.summary();
+    const last = metrics.latest;
+    const recovery: string[] = [];
+    if (last) {
+      recovery.push('最近恢复　' + last.trigger + ' · ' + last.elapsedMs + ' ms · ' +
+        (last.channel ?? last.failure ?? '已取消') + ' · 首次业务响应 (ms) ' + (last.businessMs ?? '—'));
+      recovery.push('最近 100 轮（观察 30 秒）　' + recoveryStats(metrics));
+      RECOVERY_TRIGGERS.forEach(trigger => {
+        const group = this.recovery.summary(trigger);
+        if (group.count) {
+          recovery.push(trigger + '　' + recoveryStats(group));
+        }
+      });
+      for (const replaced of [false, true]) {
+        const group = this.recovery.summary(undefined, replaced);
+        if (group.count) {
+          recovery.push((replaced ? '换链成功' : '原链恢复') + '　' + recoveryStats(group));
+        }
+      }
+    }
+    if (last || metrics.duplicates) {
+      recovery.push('重复发送（含手动重试）　' + metrics.duplicates);
+    }
     return ['OrcaNext 脱敏连接诊断', '状态　' + state, '当前通道　' + active, '连接偏好　' + route,
-      '最近事件（新到旧）', ...(lines.length ? lines : ['暂无连接记录'])].join('\n');
+      ...recovery, '最近事件（新到旧）', ...(lines.length ? lines : ['暂无连接记录'])].join('\n');
   }
 }

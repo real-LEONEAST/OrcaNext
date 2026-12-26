@@ -2,6 +2,19 @@ import WebSocket from 'ws';
 
 export const relayNetwork = {};
 
+export const connection = {
+  NetBearType: { BEARER_CELLULAR: 0, BEARER_WIFI: 1 },
+  async getDefaultNet() { return { netId: 1 }; },
+  async getNetCapabilities() { return { bearerTypes: [1] }; },
+  createNetConnection() {
+    return {
+      register(done) { done(); },
+      unregister(done) { done(); },
+      on() {}
+    };
+  }
+};
+
 export const http = {
   RequestMethod: { POST: 'POST' },
   HttpDataType: { STRING: 'string' },

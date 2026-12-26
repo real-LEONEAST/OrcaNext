@@ -33,6 +33,7 @@ interface Request {
 }
 
 interface Pending {
+  business: boolean;
   timer: number;
   timeout: number;
   deadline: number;
@@ -40,6 +41,19 @@ interface Pending {
   listener: StreamListener;
   stream: boolean;
   notifyOnDisconnect: boolean;
+}
+
+interface ChatOperation {
+  envelope?: ChatEnvelope;
+}
+
+interface ChatEnvelope {
+  clientOperationId?: string;
+}
+
+export interface RpcObservation {
+  sent: (operation: string) => void;
+  reply: () => void;
 }
 
 interface StreamResult {
@@ -77,9 +91,10 @@ export class RpcConnection {
   private readonly latch: FramingLatch;
   private readonly onDisconnected: (error: Error) => void;
   private readonly onHandshake?: () => void;
+  private readonly observation?: RpcObservation;
 
   constructor(transport: Transport, key: string, token: string, version: number, latch: FramingLatch,
-    random: RandomSource, onDisconnected: (error: Error) => void, onHandshake?: () => void) {
+    random: RandomSource, onDisconnected: (error: Error) => void, onHandshake?: () => void, observation?: RpcObservation) {
     this.transport = transport;
     this.key = key;
     this.token = token;
@@ -87,6 +102,7 @@ export class RpcConnection {
     this.latch = latch;
     this.onDisconnected = onDisconnected;
     this.onHandshake = onHandshake;
+    this.observation = observation;
     this.handshake = new ClientHandshake(key, version, latch, random, transport.relayHostId);
   }
 
@@ -241,14 +257,28 @@ export class RpcConnection {
     }
     const id = (++this.sent).toString();
     const request: Request = { id, deviceToken: this.token, method, params };
-    const pending: Pending = { timer: -1, timeout, deadline: Date.now() + Math.max(timeout, 120000),
+    const business = method !== 'status.get' && method !== 'runtime.clientCapabilities.update' &&
+      !method.startsWith('pairing.');
+    const pending: Pending = { business, timer: -1, timeout, deadline: Date.now() + Math.max(timeout, 120000),
       listener, stream, extendOnKeepalive, notifyOnDisconnect };
     this.pending.set(id, pending);
     this.arm(id, pending);
     const send = this.outgoing.then(async () => {
       const channel = this.channel;
       if (this.isOpen && channel && this.pending.has(id)) {
-        await this.transport.send(channel.sealText(JSON.stringify(request)));
+        const sending = this.transport.send(channel.sealText(JSON.stringify(request)));
+        // Count dispatches, including uncertain delivery. Queued requests forgotten before this point never count.
+        if (method === 'agentSession.send' && this.observation) {
+          try {
+            const operation = (params as ChatOperation | undefined)?.envelope?.clientOperationId;
+            if (operation) {
+              this.observation.sent(operation);
+            }
+          } catch {
+            // A diagnostics failure cannot change delivery or disconnect the socket.
+          }
+        }
+        await sending;
       }
     });
     this.outgoing = send.catch(() => this.fail(new RpcError('disconnected', 'WebSocket send failed. Delivery is unknown.')));
@@ -334,6 +364,13 @@ export class RpcConnection {
     // must not mask a silent foreground probe.
     if (id !== this.probeId) {
       this.receivedTraffic();
+    }
+    if (pending.business) {
+      try {
+        this.observation?.reply();
+      } catch {
+        // The authenticated reply still belongs to the caller.
+      }
     }
     if (!response.ok) {
       this.forget(id);

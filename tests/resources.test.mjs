@@ -19,6 +19,22 @@ test('base and en_US string resources expose the same keys', () => {
   const base = strings('base');
   const english = strings('en_US');
   assert.deepEqual([...english.keys()].sort(), [...base.keys()].sort());
+  for (const [key, text] of base) {
+    assert.deepEqual(english.get(key).match(/%(?:\d+\$)?[dsf]/g), text.match(/%(?:\d+\$)?[dsf]/g), key);
+  }
+});
+
+test('recovery diagnostics and attachment delivery have complete bilingual labels', () => {
+  const base = strings('base');
+  const english = strings('en_US');
+  const sheet = readFileSync(new URL('../entry/src/main/ets/ui/ConnectionDiagnosticsSheet.ets', import.meta.url), 'utf8');
+  const keys = new Set([...sheet.matchAll(/app\.string\.(diag_recovery_\w+)/g)].map(match => match[1]));
+  assert.deepEqual(keys, new Set([...base.keys()].filter(key => key.startsWith('diag_recovery_'))));
+  for (const key of [...keys, 'bot_att_busy', 'bot_att_partial', 'bot_att_share_unavailable', 'bot_att_timeout']) {
+    assert.match(base.get(key), /\p{Script=Han}/u, key);
+    assert.match(english.get(key), /[a-z]/i, key);
+    assert.doesNotMatch(english.get(key), /\p{Script=Han}/u, key);
+  }
 });
 
 test('Index string references resolve in both locales with matching format arguments', () => {
