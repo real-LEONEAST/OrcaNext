@@ -6,7 +6,11 @@ import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import { cachedBotHome, readBotConversations, readOrOpenBotHome } from '../app/BotConversations';
 import { HomeBotRow } from '../app/HomeBots';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
-import { BOTS_ITEMS, BOTS_MOBILE, formatRelativeTime } from '../rpc/BotRpc';
+import { BOTS_ITEMS, BOTS_MOBILE, botFolderWorktreeTarget, formatRelativeTime } from '../rpc/BotRpc';
+import { BrowserRemoteTab, browserMethodUnavailable } from '../rpc/BrowserRpc';
+import {
+  BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP, BrowserTabInfo
+} from '../rpc/BrowserProtocol';
 import { BotConversation, DesktopBot, SessionTab, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { AppLock } from '../security/AppLock';
@@ -20,6 +24,8 @@ import { BotConversationsPage } from '../ui/BotConversationsPage';
 import { BotFilesPane } from '../ui/BotFilesPane';
 import { BotItemsPage } from '../ui/BotItemsPage';
 import { BotGroupsPage } from '../ui/BotGroupsPage';
+import { BotDrawerTabsFab, BotDrawerTabsSection } from '../ui/BotDrawerTabsSection';
+import { BrowserPane } from '../ui/BrowserPane';
 import { AutomationsPage } from '../ui/AutomationsPage';
 import { AgentFeedSection, AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane } from '../ui/ChatPane';
@@ -30,6 +36,17 @@ import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
 import { DetailHeader, HeaderQuickAction } from '../ui/DetailHeader';
 import { HomePage } from '../ui/HomePage';
 import { conversationTitle } from '../ui/models/BotSearch';
+import {
+  DrawerSessionTabSource,
+  DrawerWebTab,
+  closeFallbackTarget,
+  compactAddress,
+  drawerTabCount,
+  drawerTabTitle,
+  mergeDrawerWebTabs,
+  normalizeNewTabUrl,
+  sessionBrowserTabs
+} from '../ui/models/DrawerTabs';
 import { agentClearedKey, drawerWorkspaceRows, partitionAgentSessions } from '../ui/models/AgentSessionFilter';
 import {
   agentSemanticStatus,
@@ -435,11 +452,25 @@ struct BotDetail {
   @State private chatsOpen: boolean = false;
   @State private chatsLoading: boolean = false;
   @State private needsYouCount: number = 0;
+  @State private capabilities: string[] = [];
+  @State private webTabs: DrawerWebTab[] = [];
+  @State private webTabsSupported: boolean = false;
+  @State private webCloseSupported: boolean = true;
+  @State private webCreateSupported: boolean = true;
+  @State private webLoading: boolean = false;
+  @State private webCreating: boolean = false;
+  @State private webNotice: string = '';
+  @State private closingPage: string = '';
+  @State private viewingPage: string = '';
+  @State private viewingTab?: DrawerWebTab = undefined;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @StorageProp(TAB_ORDER_STORAGE_KEY) private tabOrderRaw: string = serializeTabOrder(DEFAULT_REORDERABLE_TABS);
   private homeEpoch = -1;
   private chatsEpoch = -1;
+  private webTabsEpoch = -1;
+  private webTabsWorktree = '';
+  private webTabsRequest = 0;
   private visible = false;
   private stopObserving?: () => void;
 
@@ -447,6 +478,8 @@ struct BotDetail {
     this.visible = true;
     this.homeEpoch = -1;
     this.chatsEpoch = -1;
+    this.webTabsEpoch = -1;
+    this.webTabsWorktree = '';
     this.homeReady = !this.route!.verifyHome;
     this.setChat(this.route!.chat);
     this.stopObserving = this.service!.observeHosts(() => {
@@ -454,17 +487,33 @@ struct BotDetail {
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
       this.transport = snapshot?.connectionTransport;
+      if (this.state !== ConnectionState.Connected) {
+        this.webTabsEpoch = -1;
+        this.webTabsWorktree = '';
+        this.webLoading = false;
+        this.webCreating = false;
+        this.closingPage = '';
+      }
       this.verifyHome();
       this.loadBotChats();
+      this.loadWebTabs();
     });
   }
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.webTabsRequest++;
     this.stopObserving?.();
   }
 
   private setChat(chat: BotConversation): void {
+    if (this.chat.id && this.chat.id !== chat.id) {
+      this.showChat();
+      this.webTabsEpoch = -1;
+      this.webTabsWorktree = '';
+      this.webTabs = [];
+      this.webNotice = '';
+    }
     this.draft = this.drafts.chat(this.route!.hostId, chat.liveSessionId ?? chat.id);
     this.chat = chat;
   }
@@ -488,6 +537,7 @@ struct BotDetail {
           route.verifyHome = false;
           this.homeReady = true;
           this.onResolved();
+          this.loadWebTabs();
         } else {
           this.homeProblem = localized($r('app.string.bot_home_missing'));
         }
@@ -518,6 +568,7 @@ struct BotDetail {
       const caps = status?.capabilities;
       if (Array.isArray(caps)) {
         this.supportsItems = caps.includes(BOTS_ITEMS);
+        this.capabilities = caps;
       }
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
       const chats = await readBotConversations(rpc, route.bot, mobile);
@@ -525,12 +576,263 @@ struct BotDetail {
       if (current()) {
         this.botChats = chats;
         this.needsYouCount = listing?.needsYou?.[route.bot.id] ?? 0;
+        this.loadWebTabs();
       }
     } catch {
       // Keep the header usable even if the host fails to list sibling chats.
     } finally {
       if (current()) {
         this.chatsLoading = false;
+      }
+    }
+  }
+
+  private browserWorktreeId(): string {
+    const chatTree = this.chat.worktreeId ?? '';
+    if (chatTree) {
+      return chatTree;
+    }
+    return botFolderWorktreeTarget(this.route!.bot.folderWorkspaceId);
+  }
+
+  private browserUnavailable(): string {
+    if (!this.capabilities.length) {
+      return '';
+    }
+    return this.capabilities.includes(BROWSER_SCREENCAST) ? '' : localized($r('app.string.browser_unsupported'));
+  }
+
+  private viewingTabInfo(): BrowserTabInfo {
+    const tab = this.viewingTab;
+    return {
+      browserPageId: this.viewingPage,
+      url: tab ? tab.url : '',
+      loading: false
+    };
+  }
+
+  private viewingTitle(): string {
+    const tab = this.viewingTab;
+    if (tab) {
+      return drawerTabTitle(tab);
+    }
+    return this.viewingPage ? '网页标签' : conversationTitle(this.chat);
+  }
+
+  private syncViewingTab(): void {
+    if (!this.viewingPage) {
+      this.viewingTab = undefined;
+      return;
+    }
+    for (let i = 0; i < this.webTabs.length; i++) {
+      if (this.webTabs[i].browserPageId === this.viewingPage) {
+        this.viewingTab = this.webTabs[i];
+        return;
+      }
+    }
+  }
+
+  private async loadWebTabs(force: boolean = false): Promise<void> {
+    if (!this.visible || this.state !== ConnectionState.Connected) {
+      return;
+    }
+    const worktreeId = this.browserWorktreeId();
+    if (!worktreeId) {
+      this.webTabs = [];
+      this.webTabsSupported = false;
+      this.webLoading = false;
+      return;
+    }
+    const epoch = this.epoch;
+    if (!force && this.webTabsEpoch === epoch && this.webTabsWorktree === worktreeId) {
+      return;
+    }
+    this.webTabsEpoch = epoch;
+    this.webTabsWorktree = worktreeId;
+    const request = ++this.webTabsRequest;
+    const route = this.route!;
+    const current = (): boolean => this.visible && this.route === route && this.epoch === epoch &&
+      this.state === ConnectionState.Connected && request === this.webTabsRequest &&
+      this.browserWorktreeId() === worktreeId;
+    this.webLoading = !this.webTabs.length;
+    try {
+      const rpc = this.service!.rpcFor(route.hostId);
+      const listing = await rpc.browser.listTabs(worktreeId, epoch);
+      if (!current()) {
+        return;
+      }
+      this.webTabsSupported = listing.supported;
+      if (listing.supported) {
+        this.webTabs = mergeDrawerWebTabs(listing.tabs.map((tab: BrowserRemoteTab): DrawerWebTab => ({
+          browserPageId: tab.browserPageId,
+          title: tab.title,
+          url: tab.url,
+          active: tab.active,
+          index: tab.index
+        })));
+        this.webNotice = '';
+        this.syncViewingTab();
+        return;
+      }
+      const fallback = await rpc.listTabs(worktreeId).catch(() => undefined);
+      if (!current()) {
+        return;
+      }
+      const sources: DrawerSessionTabSource[] = (fallback?.tabs ?? []).map((tab: SessionTab): DrawerSessionTabSource => ({
+        id: tab.id,
+        type: tab.type,
+        title: tab.title,
+        url: tab.url ?? '',
+        browserPageId: tab.browserPageId ?? null,
+        isActive: tab.isActive
+      }));
+      this.webTabs = sessionBrowserTabs(sources);
+      this.syncViewingTab();
+    } catch (error) {
+      if (current()) {
+        this.webNotice = friendlyError(error as Error, '无法读取网页标签');
+      }
+    } finally {
+      if (current()) {
+        this.webLoading = false;
+      }
+    }
+  }
+
+  private showChat(): void {
+    this.viewingPage = '';
+    this.viewingTab = undefined;
+  }
+
+  private showWebTab(tab: DrawerWebTab): void {
+    if (!tab.browserPageId) {
+      return;
+    }
+    this.setChatsOpen(false);
+    this.viewingPage = tab.browserPageId;
+    this.viewingTab = tab;
+    this.webNotice = '';
+    const worktreeId = this.browserWorktreeId();
+    const epoch = this.epoch;
+    const hostId = this.route!.hostId;
+    if (worktreeId && this.state === ConnectionState.Connected) {
+      this.service!.rpcFor(hostId).browser.activateTab(worktreeId, tab.browserPageId, epoch).catch(() => {});
+    }
+  }
+
+  private async closeWebTab(tab: DrawerWebTab): Promise<void> {
+    if (this.closingPage || !this.webTabsSupported || !this.webCloseSupported ||
+      this.state !== ConnectionState.Connected) {
+      return;
+    }
+    const worktreeId = this.browserWorktreeId();
+    if (!worktreeId) {
+      return;
+    }
+    const epoch = this.epoch;
+    const hostId = this.route!.hostId;
+    const next = closeFallbackTarget(this.webTabs, tab.browserPageId, this.viewingPage);
+    this.closingPage = tab.browserPageId;
+    this.webNotice = '';
+    try {
+      const result = await this.service!.rpcFor(hostId).browser.closeTab(worktreeId, tab.browserPageId, epoch);
+      if (!this.visible || this.epoch !== epoch || this.browserWorktreeId() !== worktreeId) {
+        return;
+      }
+      if (!result.supported) {
+        this.webCloseSupported = false;
+        this.webNotice = localized($r('app.string.browser_update_desktop'));
+        return;
+      }
+      if (!result.closed) {
+        this.webNotice = '电脑未确认关闭网页标签。';
+        await this.loadWebTabs(true);
+        return;
+      }
+      this.webTabs = this.webTabs.filter((row: DrawerWebTab) => row.browserPageId !== tab.browserPageId);
+      if (this.viewingPage === tab.browserPageId) {
+        if (next) {
+          this.viewingPage = next.browserPageId;
+          this.viewingTab = next;
+          if (this.state === ConnectionState.Connected) {
+            this.service!.rpcFor(hostId).browser.activateTab(worktreeId, next.browserPageId, epoch).catch(() => {});
+          }
+        } else {
+          this.showChat();
+        }
+      }
+      await this.loadWebTabs(true);
+    } catch (error) {
+      if (this.visible) {
+        if (browserMethodUnavailable(error as Error)) {
+          this.webCloseSupported = false;
+          this.webNotice = localized($r('app.string.browser_update_desktop'));
+        } else {
+          this.webNotice = friendlyError(error as Error, '无法关闭网页标签');
+        }
+      }
+    } finally {
+      this.closingPage = '';
+    }
+  }
+
+  private async createWebTab(input: string): Promise<void> {
+    if (this.webCreating || !this.webTabsSupported || !this.webCreateSupported ||
+      this.state !== ConnectionState.Connected) {
+      return;
+    }
+    const address = normalizeNewTabUrl(input);
+    if (!address) {
+      this.webNotice = '请输入有效的 HTTP 或 HTTPS 地址。';
+      return;
+    }
+    const worktreeId = this.browserWorktreeId();
+    if (!worktreeId) {
+      this.webNotice = '';
+      return;
+    }
+    const epoch = this.epoch;
+    const hostId = this.route!.hostId;
+    this.webCreating = true;
+    this.webNotice = '';
+    try {
+      const result = await this.service!.rpcFor(hostId).browser.openTab(worktreeId, epoch, address);
+      if (!this.visible || this.epoch !== epoch || this.browserWorktreeId() !== worktreeId) {
+        return;
+      }
+      if (!result.supported || !result.browserPageId) {
+        this.webCreateSupported = false;
+        this.webNotice = localized($r('app.string.browser_update_desktop'));
+        return;
+      }
+      const page = result.browserPageId;
+      const existing = this.webTabs.find((row: DrawerWebTab) => row.browserPageId === page);
+      if (!existing) {
+        this.webTabs = mergeDrawerWebTabs(this.webTabs.concat([{
+          browserPageId: page,
+          title: '',
+          url: address,
+          active: true,
+          index: this.webTabs.length
+        }]));
+      }
+      this.viewingPage = page;
+      this.viewingTab = this.webTabs.find((row: DrawerWebTab) => row.browserPageId === page);
+      this.setChatsOpen(false);
+      await this.loadWebTabs(true);
+      this.syncViewingTab();
+    } catch (error) {
+      if (this.visible) {
+        if (browserMethodUnavailable(error as Error)) {
+          this.webCreateSupported = false;
+          this.webNotice = localized($r('app.string.browser_update_desktop'));
+        } else {
+          this.webNotice = friendlyError(error as Error, '无法新建网页标签');
+        }
+      }
+    } finally {
+      if (this.visible) {
+        this.webCreating = false;
       }
     }
   }
@@ -544,7 +846,7 @@ struct BotDetail {
         action: () => this.onItems(this.route!.bot, 0, '', 'items')
       });
     }
-    const count = Math.max(this.botChats.length, this.chat.id ? 1 : 0);
+    const count = drawerTabCount(!!this.chat.id, this.webTabs.length);
     actions.push({
       label: localizedArgs($r('app.string.bot_tab_count'), count),
       badgeText: count.toString(),
@@ -559,6 +861,9 @@ struct BotDetail {
   }
 
   private setChatsOpen(open: boolean): void {
+    if (open) {
+      this.loadWebTabs(true);
+    }
     if (this.chatsOpen === open) {
       return;
     }
@@ -607,9 +912,10 @@ struct BotDetail {
             action: () => this.setChatsOpen(false) })
         }.width('100%').padding({ left: 18, right: 8, top: 10, bottom: 4 }).alignItems(VerticalAlign.Center)
 
-        Scroll() {
-          Column({ space: 12 }) {
-            if (this.supportsItems) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          Scroll() {
+            Column({ space: 12 }) {
+              if (this.supportsItems) {
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 12 }) {
                   UiIcon({ glyph: $r('app.media.ui_clipboard_list'), iconSize: 19, tint: $r('app.color.orca_ink') })
@@ -651,36 +957,53 @@ struct BotDetail {
                           UiIcon({
                             glyph: $r('app.media.ui_message_square'),
                             iconSize: 16,
-                            tint: item.id === this.chat.id ? $r('app.color.orca_ink') : $r('app.color.orca_secondary')
+                            tint: item.id === this.chat.id && !this.viewingPage ? $r('app.color.orca_ink') : $r('app.color.orca_secondary')
                           })
                         }.width(24).height(24)
                       }
                       Text(conversationTitle(item))
                         .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
-                        .fontWeight(item.id === this.chat.id ? FontWeight.Medium : FontWeight.Regular)
+                        .fontWeight(item.id === this.chat.id && !this.viewingPage ? FontWeight.Medium : FontWeight.Regular)
                         .fontColor($r('app.color.orca_ink'))
                         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                       if (item.closed) {
                         Text(localized($r('app.string.bot_closed'))).fontSize(12).fontColor($r('app.color.orca_muted'))
                       }
-                      if (item.id === this.chat.id) {
+                      if (item.id === this.chat.id && !this.viewingPage) {
                         SemanticStatusDot({ status: 'done', dotSize: 7 })
                       }
                     }.width('100%').alignItems(VerticalAlign.Center)
                   }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 10, right: 12 })
                     .borderRadius(RADIUS.control)
-                    .backgroundColor(item.id === this.chat.id ? $r('app.color.orca_raised') : Color.Transparent)
+                    .backgroundColor(item.id === this.chat.id && !this.viewingPage ?
+                      $r('app.color.orca_raised') : Color.Transparent)
                     .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
                     .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
                     .onClick(() => {
                       this.setChatsOpen(false);
                       if (item.id !== this.chat.id) {
                         this.onSwitchChat(item);
+                      } else if (this.viewingPage) {
+                        this.showChat();
                       }
                     })
                 }, (item: BotConversation) => item.id + ':' + (item.title ?? '') + ':' + (item.closed ? '1' : '0'))
               }.width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start)
+
+            if (this.webTabs.length || this.webNotice || this.webLoading) {
+              BotDrawerTabsSection({
+                tabs: this.webTabs,
+                activePageId: this.viewingPage,
+                canClose: this.webTabsSupported && this.webCloseSupported &&
+                  this.state === ConnectionState.Connected,
+                loading: this.webLoading,
+                notice: this.webNotice,
+                closingPage: this.closingPage,
+                onOpenTab: (tab: DrawerWebTab) => this.showWebTab(tab),
+                onCloseTab: (tab: DrawerWebTab) => this.closeWebTab(tab)
+              })
+            }
 
             if (drawerWorkspaceRows(this.activeTasks, this.route!.hostId, this.chat.worktreeId ?? '', 6).length) {
               GroupedDivider({ insetStart: 8, insetEnd: 8 })
@@ -731,8 +1054,15 @@ struct BotDetail {
                 }.width('100%')
               }.width('100%').alignItems(HorizontalAlign.Start)
             }
-          }.width('100%').padding({ left: 10, right: 10, bottom: 20 }).alignItems(HorizontalAlign.Start)
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
+            }.width('100%').padding({ left: 10, right: 10, bottom: 84 }).alignItems(HorizontalAlign.Start)
+          }.width('100%').height('100%').align(Alignment.Top)
+          BotDrawerTabsFab({
+            visible: this.webTabsSupported && this.webCreateSupported &&
+              this.state === ConnectionState.Connected,
+            creating: this.webCreating,
+            onCreateTab: (url: string) => this.createWebTab(url)
+          })
+        }.width('100%').layoutWeight(1)
       }
       .width('82%').constraintSize({ maxWidth: 320 }).height('100%')
       .backgroundColor(resolveSurfaceMaterialForPreference('sheet', this.theme === 'dark', this.reducedEffects).backgroundColor)
@@ -751,7 +1081,14 @@ struct BotDetail {
     Stack({ alignContent: Alignment.End }) {
       Column() {
         DetailHeader({ title: conversationTitle(this.chat), state: this.state, status: this.route!.bot.name + (this.route!.bot.paused ? ' · ' + localized($r('app.string.queue_paused')) : ''),
-          transport: this.transport, showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly(),
+          transport: this.transport, showBack: this.showBack,
+          onBack: () => {
+            if (this.viewingPage) {
+              this.showChat();
+            } else {
+              this.onBack();
+            }
+          }, readOnly: !this.viewingPage && this.readOnly(),
           surface: 'orca_chat_canvas',
           avatarBot: this.route!.bot, avatarHostId: this.route!.hostId, avatarService: this.service,
           quickActions: this.headerQuickActions() })
@@ -765,20 +1102,49 @@ struct BotDetail {
             this.verifyHome();
           } })
         }
-        ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
-          ChatPane({ service: this.service, hostId: this.route!.hostId,
-            sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
-            botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
-            worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
-            disclosures: this.disclosures, online: this.homeReady && this.state === ConnectionState.Connected,
-            connectionEpoch: this.epoch,
-            activeTasks: this.activeTasks,
-            canOpenTask: true,
-            onOpenTask: (row: AgentActivityRow) => this.onOpenTask(row),
-            canOpenBotItem: this.supportsItems,
-            onOpenItem: (itemNumber?: number, itemEventId?: string) =>
-              this.onItems(this.route!.bot, itemNumber ?? 0, itemEventId ?? '', 'items') }).layoutWeight(1)
-        }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
+        if (this.viewingPage) {
+          Row({ space: 8 }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(15).fontColor([$r('app.color.orca_ink')])
+                Text('返回聊天').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+              }.alignItems(VerticalAlign.Center)
+            }.constraintSize({ minHeight: 36 }).padding({ left: 6, right: 10 }).borderRadius(RADIUS.pill)
+              .backgroundColor($r('app.color.orca_raised')).focusBox(actionFocus())
+              .onClick(() => this.showChat())
+            Column({ space: 1 }) {
+              Text(this.viewingTitle()).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              if (compactAddress(this.viewingTab ? this.viewingTab.url : '')) {
+                Text(compactAddress(this.viewingTab ? this.viewingTab.url : '')).fontSize(11)
+                  .fontColor($r('app.color.orca_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 4 }).alignItems(VerticalAlign.Center)
+          ForEach([this.viewingPage], (page: string) => {
+            BrowserPane({ service: this.service, hostId: this.route!.hostId, worktreeId: this.browserWorktreeId(),
+              pageId: page, tab: this.viewingTabInfo(), unavailable: this.browserUnavailable(),
+              online: this.state === ConnectionState.Connected, connectionEpoch: this.epoch,
+              pagePrompts: this.capabilities.includes(BROWSER_PAGE_PROMPTS),
+              historyState: this.capabilities.includes(BROWSER_HISTORY),
+              canStop: this.capabilities.includes(BROWSER_STOP) }).layoutWeight(1)
+          }, (page: string) => this.route!.hostId + ':' + this.browserWorktreeId() + ':' + page)
+        } else {
+          ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
+            ChatPane({ service: this.service, hostId: this.route!.hostId,
+              sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
+              botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
+              worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
+              disclosures: this.disclosures, online: this.homeReady && this.state === ConnectionState.Connected,
+              connectionEpoch: this.epoch,
+              activeTasks: this.activeTasks,
+              canOpenTask: true,
+              onOpenTask: (row: AgentActivityRow) => this.onOpenTask(row),
+              canOpenBotItem: this.supportsItems,
+              onOpenItem: (itemNumber?: number, itemEventId?: string) =>
+                this.onItems(this.route!.bot, itemNumber ?? 0, itemEventId ?? '', 'items') }).layoutWeight(1)
+          }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
+        }
       }.width('100%').height('100%')
       if (this.chatsOpen) {
         this.chatSwitcherDrawer()

@@ -1,0 +1,320 @@
+import { url } from '@kit.ArkTS';
+
+export interface DrawerWebTab {
+  browserPageId: string;
+  title: string;
+  url: string;
+  active: boolean;
+  index: number;
+}
+
+export interface DrawerHomeEntry {
+  id: string;
+  title: string;
+}
+
+export interface DrawerSessionTabSource {
+  id: string;
+  type: string;
+  title?: string;
+  url?: string;
+  browserPageId?: string | null;
+  isActive?: boolean;
+}
+
+export type DrawerTabKind = 'home' | 'web' | 'related';
+
+export interface DrawerTabEntry {
+  key: string;
+  kind: DrawerTabKind;
+  title: string;
+  subtitle: string;
+  active: boolean;
+  closable: boolean;
+  browserPageId: string;
+  url: string;
+}
+
+export interface DrawerOtherWorkspace {
+  key: string;
+  title: string;
+  subtitle: string;
+}
+
+export interface DrawerTabsMergeInput {
+  home?: DrawerHomeEntry;
+  homeActive: boolean;
+  webTabs: DrawerWebTab[];
+  relatedPages?: DrawerWebTab[];
+  activePageId: string;
+  otherWorkspaces?: DrawerOtherWorkspace[];
+  workspaceLimit?: number;
+}
+
+export interface DrawerTabsMerged {
+  tabs: DrawerTabEntry[];
+  workspaces: DrawerOtherWorkspace[];
+  count: number;
+}
+
+export function drawerTabCount(hasHome: boolean, webTabCount: number, relatedCount: number = 0): number {
+  const home = hasHome ? 1 : 0;
+  const web = Number.isFinite(webTabCount) ? Math.max(0, Math.floor(webTabCount)) : 0;
+  const related = Number.isFinite(relatedCount) ? Math.max(0, Math.floor(relatedCount)) : 0;
+  return home + web + related;
+}
+
+function safeHttpHref(raw: string): string {
+  const text = raw.trim();
+  if (!text || text.length > 8192 || /[\s\x00-\x1f\x7f\\]/.test(text) || text.startsWith('/')) {
+    return '';
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^https?:\/\//i.test(text) &&
+    !/^(?:localhost|[\w-]+(?:\.[\w-]+)+):\d+(?:[/?#]|$)/i.test(text)) {
+    return '';
+  }
+  try {
+    const parsed = url.URL.parseURL(/^https?:\/\//i.test(text) ? text : 'https://' + text);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname ||
+      parsed.username || parsed.password) {
+      return '';
+    }
+    return parsed.href;
+  } catch (_) {
+    return '';
+  }
+}
+
+export function normalizeNewTabUrl(input: string): string {
+  if (typeof input !== 'string') {
+    return '';
+  }
+  const text = input.trim();
+  if (!text || text === 'about:blank') {
+    return '';
+  }
+  return safeHttpHref(text);
+}
+
+export function compactHost(value: string): string {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || text === 'about:blank') {
+    return '';
+  }
+  const href = safeHttpHref(text);
+  if (!href) {
+    return '';
+  }
+  try {
+    const parsed = url.URL.parseURL(href);
+    const host = (parsed.hostname ?? '').replace(/^www\./i, '');
+    if (!host) {
+      return '';
+    }
+    return parsed.port ? host + ':' + parsed.port : host;
+  } catch (_) {
+    return '';
+  }
+}
+
+export function compactAddress(value: string): string {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || text === 'about:blank') {
+    return '';
+  }
+  const href = safeHttpHref(text);
+  if (!href) {
+    return '';
+  }
+  const host = compactHost(href);
+  if (!host) {
+    return '';
+  }
+  const withoutScheme = href.replace(/^https?:\/\//i, '');
+  const slash = withoutScheme.indexOf('/');
+  let rest = slash >= 0 ? withoutScheme.substring(slash) : '';
+  if (rest === '/' || rest === '') {
+    rest = '';
+  } else if (rest.endsWith('/')) {
+    rest = rest.substring(0, rest.length - 1);
+  }
+  return host + rest;
+}
+
+export function drawerTabTitle(tab: DrawerWebTab): string {
+  const title = typeof tab.title === 'string' ? tab.title.trim() : '';
+  if (title) {
+    return title;
+  }
+  const host = compactHost(typeof tab.url === 'string' ? tab.url : '');
+  return host || '新标签页';
+}
+
+export function drawerTabSubtitle(tab: DrawerWebTab): string {
+  const value = typeof tab.url === 'string' ? tab.url : '';
+  const address = compactAddress(value);
+  if (address) {
+    return address;
+  }
+  return value.trim() === 'about:blank' ? 'about:blank' : '';
+}
+
+export function mergeDrawerWebTabs(tabs: DrawerWebTab[]): DrawerWebTab[] {
+  const seen = new Set<string>();
+  const result: DrawerWebTab[] = [];
+  if (!Array.isArray(tabs)) {
+    return result;
+  }
+  for (let i = 0; i < tabs.length; i++) {
+    const tab = tabs[i];
+    if (!tab || typeof tab.browserPageId !== 'string' || !tab.browserPageId || seen.has(tab.browserPageId)) {
+      continue;
+    }
+    seen.add(tab.browserPageId);
+    const index = typeof tab.index === 'number' && Number.isFinite(tab.index) ? tab.index : result.length;
+    result.push({
+      browserPageId: tab.browserPageId,
+      title: typeof tab.title === 'string' ? tab.title : '',
+      url: typeof tab.url === 'string' ? tab.url : '',
+      active: tab.active === true,
+      index
+    });
+  }
+  return result.sort((left: DrawerWebTab, right: DrawerWebTab) => left.index - right.index);
+}
+
+export function sessionBrowserTabs(tabs: DrawerSessionTabSource[]): DrawerWebTab[] {
+  const result: DrawerWebTab[] = [];
+  if (!Array.isArray(tabs)) {
+    return result;
+  }
+  for (let i = 0; i < tabs.length; i++) {
+    const tab = tabs[i];
+    if (!tab || tab.type !== 'browser' || typeof tab.browserPageId !== 'string' || !tab.browserPageId) {
+      continue;
+    }
+    result.push({
+      browserPageId: tab.browserPageId,
+      title: typeof tab.title === 'string' ? tab.title : '',
+      url: typeof tab.url === 'string' ? tab.url : '',
+      active: tab.isActive === true,
+      index: result.length
+    });
+  }
+  return mergeDrawerWebTabs(result);
+}
+
+export function closeFallbackTarget(tabs: DrawerWebTab[], closingId: string, activeId: string): DrawerWebTab | undefined {
+  const ordered = mergeDrawerWebTabs(tabs);
+  const remaining: DrawerWebTab[] = [];
+  for (let i = 0; i < ordered.length; i++) {
+    if (ordered[i].browserPageId !== closingId) {
+      remaining.push(ordered[i]);
+    }
+  }
+  if (!remaining.length) {
+    return undefined;
+  }
+  if (activeId && activeId !== closingId) {
+    for (let i = 0; i < remaining.length; i++) {
+      if (remaining[i].browserPageId === activeId) {
+        return remaining[i];
+      }
+    }
+  }
+  let closingIndex = -1;
+  for (let i = 0; i < ordered.length; i++) {
+    if (ordered[i].browserPageId === closingId) {
+      closingIndex = i;
+      break;
+    }
+  }
+  if (closingIndex < 0) {
+    return remaining[0];
+  }
+  for (let i = closingIndex + 1; i < ordered.length; i++) {
+    if (ordered[i].browserPageId !== closingId) {
+      return ordered[i];
+    }
+  }
+  for (let i = closingIndex - 1; i >= 0; i--) {
+    if (ordered[i].browserPageId !== closingId) {
+      return ordered[i];
+    }
+  }
+  return remaining[0];
+}
+
+function mergeWorkspaces(rows: DrawerOtherWorkspace[], limit: number): DrawerOtherWorkspace[] {
+  const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 6;
+  const seen = new Set<string>();
+  const result: DrawerOtherWorkspace[] = [];
+  if (!Array.isArray(rows)) {
+    return result;
+  }
+  for (let i = 0; i < rows.length && result.length < max; i++) {
+    const row = rows[i];
+    if (!row || !row.key || seen.has(row.key)) {
+      continue;
+    }
+    seen.add(row.key);
+    result.push({
+      key: row.key,
+      title: typeof row.title === 'string' ? row.title : '',
+      subtitle: typeof row.subtitle === 'string' ? row.subtitle : ''
+    });
+  }
+  return result;
+}
+
+export function mergeDrawerTabs(input: DrawerTabsMergeInput): DrawerTabsMerged {
+  const entries: DrawerTabEntry[] = [];
+  const home = input.home;
+  if (home && home.id) {
+    entries.push({
+      key: 'home:' + home.id,
+      kind: 'home',
+      title: typeof home.title === 'string' && home.title.trim() ? home.title.trim() : '主聊天',
+      subtitle: '',
+      active: input.homeActive === true,
+      closable: false,
+      browserPageId: '',
+      url: ''
+    });
+  }
+  const webTabs = mergeDrawerWebTabs(input.webTabs);
+  for (let i = 0; i < webTabs.length; i++) {
+    const tab = webTabs[i];
+    entries.push({
+      key: 'web:' + tab.browserPageId,
+      kind: 'web',
+      title: drawerTabTitle(tab),
+      subtitle: drawerTabSubtitle(tab),
+      active: !!input.activePageId && tab.browserPageId === input.activePageId,
+      closable: true,
+      browserPageId: tab.browserPageId,
+      url: tab.url
+    });
+  }
+  const related = mergeDrawerWebTabs(Array.isArray(input.relatedPages) ? input.relatedPages : []);
+  for (let i = 0; i < related.length; i++) {
+    const tab = related[i];
+    entries.push({
+      key: 'related:' + tab.browserPageId,
+      kind: 'related',
+      title: drawerTabTitle(tab),
+      subtitle: drawerTabSubtitle(tab),
+      active: !!input.activePageId && tab.browserPageId === input.activePageId,
+      closable: false,
+      browserPageId: tab.browserPageId,
+      url: tab.url
+    });
+  }
+  const workspaces = mergeWorkspaces(Array.isArray(input.otherWorkspaces) ? input.otherWorkspaces : [],
+    input.workspaceLimit ?? 6);
+  return {
+    tabs: entries,
+    workspaces,
+    count: drawerTabCount(home !== undefined && !!home.id, webTabs.length, related.length)
+  };
+}
