@@ -11,6 +11,11 @@ export interface BotComment {
   files: BotAttachmentFile[];
 }
 
+// Keep the opaque reference byte-for-byte. Never let a bidi control reorder a displayed extension.
+export function attachmentDisplayName(name: string): string {
+  return name.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '_');
+}
+
 // These are opaque host references. Only the attachment RPC may resolve them.
 export function botAttachmentFile(path: string): BotAttachmentFile | undefined {
   if (typeof path !== 'string' || path.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(path) ||
@@ -25,7 +30,7 @@ export function botAttachmentFile(path: string): BotAttachmentFile | undefined {
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(parts[parts.length - 2])) {
     return undefined;
   }
-  return { path, name, isPasteText: /^orca-paste-.*\.txt$/.test(name) };
+  return { path, name: attachmentDisplayName(name), isPasteText: /^orca-paste-.*\.txt$/.test(name) };
 }
 
 // The desktop quotes whitespace and @, escaping only " in double quotes.
@@ -94,8 +99,8 @@ export function botAttachmentImages(images?: BotItemImage[]): BotItemImage[] {
   for (const image of Array.isArray(images) ? images : []) {
     const file = botAttachmentFile(image?.path);
     if (file && /\.(png|jpe?g|gif|webp)$/i.test(file.name)) {
-      const name = typeof image.name === 'string' && image.name.trim() && !/[\\/\x00-\x1f]/.test(image.name) ?
-        image.name : file.name;
+      const name = typeof image.name === 'string' && image.name.trim() && !/[\\/\x00-\x1f\x7f-\x9f]/.test(image.name) ?
+        attachmentDisplayName(image.name) : file.name;
       results.set(file.path, { path: file.path, name, bytes: image.bytes });
     }
   }

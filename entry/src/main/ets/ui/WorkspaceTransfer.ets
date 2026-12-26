@@ -59,9 +59,39 @@ export function cachedShareData(local: string, name: string): systemShare.Shared
   return new systemShare.SharedData({ utd, uri: fileUri.getUriFromPath(local), title: name });
 }
 
+let sharePanel: systemShare.ShareController | undefined = undefined;
+
+export function checkSharePanel(): void {
+  if (sharePanel) throw new RpcError('attachment_share', 'Share panel already open');
+}
+
+// show() only opens the panel. Keep one controller across workspace and Bot shares until dismiss.
+export async function showCachedShare(context: common.UIAbilityContext, local: string, name: string): Promise<void> {
+  checkSharePanel();
+  const panel = new systemShare.ShareController(cachedShareData(local, name));
+  const dismiss = (): void => {
+    if (sharePanel !== panel) return;
+    sharePanel = undefined;
+    try {
+      panel.off('dismiss', dismiss);
+    } catch {
+      // A disposed controller can no longer remove its listener.
+    }
+  };
+  sharePanel = panel;
+  try {
+    panel.on('dismiss', dismiss);
+    await panel.show(context, {});
+  } catch (error) {
+    dismiss();
+    throw error as Error;
+  }
+}
+
 export async function shareDocument(context: common.UIAbilityContext, files: FileOperations, path: string,
   active: () => boolean): Promise<void> {
   if (!safeFilePath(path)) throw new RpcError('invalid_path', 'Invalid path');
+  checkSharePanel();
   const name = path.split('/').pop()!;
   await pruneShares(context.cacheDir).catch(() => {});
   const dir = context.cacheDir + '/orca-share-' + Date.now() + '-' + util.generateRandomUUID();
@@ -79,8 +109,7 @@ export async function shareDocument(context: common.UIAbilityContext, files: Fil
       await fileIo.close(file);
     }
     if (!active()) return;
-    const data = cachedShareData(local, name);
-    await new systemShare.ShareController(data).show(context, {});
+    await showCachedShare(context, local, name);
     shown = true;
   } finally {
     if (!shown) await fileIo.rmdir(dir).catch(() => {});
