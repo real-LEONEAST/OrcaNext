@@ -356,7 +356,7 @@ export struct ChatImageThumbnail {
         .fontColor($r('app.color.orca_muted')).textAlign(TextAlign.Center).padding({ left: 8, right: 8 })
       if (this.online && this.failed) {
         Button(localized($r('app.string.action_retry')), { type: ButtonType.Normal }).height(32)
-          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+          .borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .onClick(() => this.load())
       }

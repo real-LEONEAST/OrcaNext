@@ -13,7 +13,7 @@ import { DisclosureArrow, actionFocus } from './Chrome';
 import { localized } from './models/Localized';
 import { DISCLOSURE_GAP } from './models/UiPolish';
 import { PRESS_OPACITY } from './theme/Motion';
-import { RADIUS } from './theme/Theme';
+import { RADIUS, SPACING } from './theme/Theme';
 import {
   CHAT_META, CHAT_ROW, CODE_DENSE, META, MONO_FONT_FAMILY, TABULAR_NUMS_FEATURE, lineHeightFp
 } from './theme/Typography';
@@ -56,12 +56,13 @@ struct ChatDisclosure {
   content(section: ChatSection) {
     if (section.media && this.canOpenMedia) {
       Button(section.media.kind === 'image' ? localized($r('app.string.agent22_media_open_image')) : localized($r('app.string.agent22_media_open_visual')), { type: ButtonType.Normal })
-        .margin({ left: 10, bottom: 8 }).onClick(() => this.onMedia(section.media!))
+        .borderRadius(RADIUS.control).margin({ left: 10, bottom: 8 }).onClick(() => this.onMedia(section.media!))
     }
     if (section.kind === 'diff') {
       DiffText({ text: section.detail })
       if (this.canOpenDiff && workspacePath(section.summary)) {
-        Button(localized($r('app.string.chat_view_changes')), { type: ButtonType.Normal }).margin({ left: 10, bottom: 8 })
+        Button(localized($r('app.string.chat_view_changes')), { type: ButtonType.Normal })
+          .borderRadius(RADIUS.control).margin({ left: 10, bottom: 8 })
           .onClick(() => this.onDiff(section.summary))
       }
     } else if (section.kind === 'reasoning' && section.detail.trim()) {
@@ -81,7 +82,7 @@ struct ChatDisclosure {
   build() {
     Column({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 8 }) {
+        Row({ space: SPACING.sm }) {
           UiIcon({
             glyph: this.iconGlyph(),
             iconSize: 15,
@@ -93,8 +94,9 @@ struct ChatDisclosure {
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           DisclosureArrow({ expanded: this.expanded })
         }.width('100%').alignItems(VerticalAlign.Center)
-      }.width('100%').constraintSize({ minHeight: 34 }).padding({ left: 2, right: 2, top: 4, bottom: 4 })
-        .backgroundColor(Color.Transparent)
+      }.width('100%').constraintSize({ minHeight: 34 })
+        .padding({ left: SPACING.sm, right: SPACING.sm, top: SPACING.xs, bottom: SPACING.xs })
+        .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .accessibilityText(this.section.title + '，' + this.section.summary + (this.expanded ? ' · ' + localized($r('app.string.chat_collapse')) :
@@ -153,7 +155,7 @@ struct ChatActivity {
   build() {
     Column({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 8 }) {
+        Row({ space: SPACING.sm }) {
           UiIcon({ glyph: this.iconGlyph(), iconSize: 15, tint: $r('app.color.orca_muted') })
           Text(this.row.value.activityTitle ?? '')
             .fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
@@ -164,8 +166,10 @@ struct ChatActivity {
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           DisclosureArrow({ expanded: this.expanded })
         }.width('100%').alignItems(VerticalAlign.Center)
-      }.width('100%').constraintSize({ minHeight: 34 }).padding({ left: 2, right: 2, top: 4, bottom: 4 })
-        .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      }.width('100%').constraintSize({ minHeight: 34 })
+        .padding({ left: SPACING.sm, right: SPACING.sm, top: SPACING.xs, bottom: SPACING.xs })
+        .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .accessibilityText((this.row.value.activityTitle ?? '') + '，' + (this.row.value.activitySummary ?? '') +
           (this.expanded ? ' · ' + localized($r('app.string.chat_collapse')) :
@@ -279,7 +283,7 @@ struct ChatMailRow {
       }
       if (!this.summaries().length || (this.row.value.activities?.length ?? 0) > 0) {
         Button({ type: ButtonType.Normal }) {
-          Row({ space: 8 }) {
+          Row({ space: SPACING.sm }) {
             this.sourceMark()
             Column({ space: 2 }) {
               Text(this.row.value.mail?.sender ?? '').fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
@@ -294,9 +298,12 @@ struct ChatMailRow {
                 .fontColor($r('app.color.orca_muted')).maxLines(1)
             }
             DisclosureArrow({ expanded: this.expanded })
-          }.width('100%')
-        }.width('100%').constraintSize({ minHeight: 40 }).padding({ left: 2, right: 2, top: 4, bottom: 4 })
-          .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').constraintSize({ minHeight: 40 })
+          .padding({ left: SPACING.sm, right: SPACING.sm, top: SPACING.xs, bottom: SPACING.xs })
+          .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
           .accessibilityText([this.row.value.mail?.sender, this.row.value.mail?.subject, this.timeLabel(),
             this.expanded ? localized($r('app.string.chat_collapse_collab')) :
         localized($r('app.string.chat_expand_collab'))].filter(part => part).join('，'))
@@ -393,13 +400,13 @@ export struct ChatMessage {
     Row({ space: 2 }) {
       Button({ type: ButtonType.Normal }) {
         SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(15).fontColor([$r('app.color.orca_muted')])
-      }.width(34).height(30).padding(0).borderRadius(7).backgroundColor(Color.Transparent).opacity(0.8)
+      }.width(34).height(30).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).opacity(0.8)
         .accessibilityText(localized($r('app.string.chat_copy_message')))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .onClick(() => copyChatText(this.getUIContext(), this.row.value.copyText ?? ''))
       Button({ type: ButtonType.Normal }) {
         UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 16, tint: $r('app.color.orca_muted') })
-      }.width(34).height(30).padding(0).borderRadius(7).backgroundColor(Color.Transparent).opacity(0.8)
+      }.width(34).height(30).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).opacity(0.8)
         .accessibilityText(localized($r('app.string.chat_more_actions')))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .bindMenu(this.assistantMoreMenu())
@@ -440,6 +447,7 @@ export struct ChatMessage {
           } else if (this.row.value.sections[index].media && this.canOpenMedia) {
             Button(this.row.value.sections[index].title + ' · ' + this.row.value.sections[index].media!.title,
               { type: ButtonType.Normal }).height(42).constraintSize({ maxWidth: '100%' })
+              .borderRadius(RADIUS.control)
               .onClick(() => this.onMedia(this.row.value.sections[index].media!))
           } else {
             ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
@@ -455,7 +463,7 @@ export struct ChatMessage {
         }
         if (this.canRewind && this.row.value.role === 'user' && this.row.value.itemId) {
           Button(localized($r('app.string.agent22_rewind_action')), { type: ButtonType.Normal }).height(32)
-            .fontSize(META.fontSize).padding({ left: 0, right: 4 })
+            .fontSize(META.fontSize).padding({ left: 0, right: 4 }).borderRadius(RADIUS.tile)
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
             .onClick(() => this.onRewind(this.row.value.itemId!))
         }

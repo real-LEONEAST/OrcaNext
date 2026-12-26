@@ -226,6 +226,7 @@ export struct BotItemChatCard {
           }.width('100%').alignItems(VerticalAlign.Top)
         }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: 48 })
           .padding({ left: 12, right: this.canNavigate() ? 0 : 12, top: 10, bottom: 10 })
+          .borderRadius(RADIUS.control)
           .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .accessibilityText(this.label() + '，' + (this.expanded ? localized($r('app.string.chat_collapse')) :
             localized($r('app.string.chat_expand'))))
@@ -261,7 +262,8 @@ export struct BotItemChatCard {
             Text($r('app.string.bot_ask_expired')).fontSize(CHAT_META.fontSize).fontColor($r('app.color.orca_secondary'))
           }
           Button(localized($r('app.string.bot_ask_source')), { type: ButtonType.Normal })
-            .constraintSize({ minHeight: 44 }).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
+            .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
             .enabled(!this.loading && !this.answers?.busy).focusBox(actionFocus()).onClick(() => this.loadAsk(true))
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, bottom: 6 })
       }

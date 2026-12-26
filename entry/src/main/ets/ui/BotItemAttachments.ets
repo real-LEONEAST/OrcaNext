@@ -37,6 +37,7 @@ export struct BotAttachmentLink {
         }
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 44 }).padding({ top: 6, bottom: 6 })
+      .borderRadius(RADIUS.control)
       .enabled(this.available).focusBox(actionFocus()).backgroundColor(Color.Transparent)
       .accessibilityText(this.name).onClick(() => { if (this.available) this.open(); })
   }

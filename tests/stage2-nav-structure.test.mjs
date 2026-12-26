@@ -78,5 +78,5 @@ test('Stage 2 uses FloatingSearchBar in compact mode and keeps wide mode docked'
 
   const composer = read('entry/src/main/ets/ui/ChatComposer.ets');
   assert.match(composer, /this\.permissionLabel/);
-  assert.match(composer, /borderRadius\(this\.expanded\(\) \? 20 : 24\)/);
+  assert.match(composer, /borderRadius\(this\.expanded\(\) \? RADIUS\.bubble : RADIUS\.floating\)/);
 });

@@ -52,7 +52,7 @@ import { IconButton, UiIcon } from './IconControls';
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
-import { RADIUS } from './theme/Theme';
+import { RADIUS, SCREEN_INSET, SPACING } from './theme/Theme';
 import {
   CHAT_META, CHAT_ROW, META, TABULAR_NUMS_FEATURE, lineHeightFp
 } from './theme/Typography';
@@ -2211,7 +2211,8 @@ export struct ChatPane {
             action: () => this.queueAction('agentSession.queuedMessageSend', message.messageId) })
           Button({ type: ButtonType.Normal }) {
             UiIcon({ glyph: $r('app.media.ui_ellipsis'), tint: $r('app.color.orca_muted') })
-          }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).enabled(this.canManageQueue())
+          }.width(44).height(44).padding(0).borderRadius(22)
+            .backgroundColor(Color.Transparent).enabled(this.canManageQueue())
             .accessibilityText(localized($r('app.string.queue_more'))).bindMenu(this.queueMenu(message, index)).focusBox(actionFocus())
         }.width('100%').constraintSize({ minHeight: 48 })
       }
@@ -2236,7 +2237,8 @@ export struct ChatPane {
             SymbolGlyph(this.queueExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
               .fontSize(15).fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
           }.width('100%')
-        }.height(44).layoutWeight(1).padding({ left: 12, right: 10 }).backgroundColor(Color.Transparent)
+        }.height(44).layoutWeight(1).padding({ left: 12, right: 10 })
+          .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
           .enabled(!this.editing).accessibilityText((this.queueExpanded ?
             localized($r('app.string.queue_collapse')) : localized($r('app.string.queue_expand'))) +
             localized($r('app.string.queue_title')) + '，' +
@@ -2265,7 +2267,7 @@ export struct ChatPane {
         Text(visibleBotMentions(this.queueText)).fontSize(13).fontColor($r('app.color.orca_ink')).padding(10)
           .copyOption(CopyOptions.LocalDevice)
       }
-    }.width('100%').constraintSize({ maxWidth: 780 }).borderRadius(13).clip(true)
+    }.width('100%').constraintSize({ maxWidth: 780 }).borderRadius(RADIUS.surface).clip(true)
       .backgroundColor($r('app.color.orca_panel')).border({ width: 0.5, color: $r('app.color.orca_outline') })
   }
 
@@ -2277,7 +2279,7 @@ export struct ChatPane {
           Row() {
             Text($r('app.string.quick_commands')).fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
             Button(localized($r('app.string.action_close')), { type: ButtonType.Normal }).height(36).fontSize(12)
-              .backgroundColor(Color.Transparent).onClick(() => this.closeCommandMenu())
+              .borderRadius(RADIUS.control).backgroundColor(Color.Transparent).onClick(() => this.closeCommandMenu())
           }.width('100%').padding({ left: 8, right: 4 })
           if (!this.canInsertSlash() && this.draft.text.trim()) {
             Text($r('app.string.quick_commands_hint')).fontSize(12).fontColor($r('app.color.orca_muted')).padding(6)
@@ -2293,11 +2295,12 @@ export struct ChatPane {
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
               }.width('100%')
             }.width('100%').constraintSize({ minHeight: 38 }).padding({ left: 8, right: 8 })
+              .borderRadius(RADIUS.control)
               .backgroundColor(Color.Transparent).enabled(this.canInsertSlash()).onClick(() => this.useSlash(command))
           }, (command: SlashCommand) => command.name)
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 132 })
-        .backgroundColor($r('app.color.orca_panel')).borderRadius(8)
+        .backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.surface).clip(true)
     } else if ((this.botMatches.length || this.fileMatches.length) && this.mentionDraft === this.draft.text && this.online) {
       Scroll() {
         Column() {
@@ -2317,7 +2320,7 @@ export struct ChatPane {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 205 })
-        .backgroundColor($r('app.color.orca_panel')).borderRadius(12)
+        .backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.surface).clip(true)
         .border({ width: 1, color: $r('app.color.orca_outline') })
     }
   }
@@ -2347,6 +2350,7 @@ export struct ChatPane {
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 10, top: 4, bottom: 4 })
+      .borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent).enabled(available).opacity(available ? 1 : 0.55)
       .accessibilityText(detail ? label + '，' + detail : label)
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).onClick(action)
@@ -2380,7 +2384,7 @@ export struct ChatPane {
             .fontColor([selected ? $r('app.color.orca_accent') : $r('app.color.orca_muted')])
         }
       }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
-    }.width('100%').constraintSize({ minHeight: 44 }).padding(0)
+    }.width('100%').constraintSize({ minHeight: 44 }).padding(0).borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent).enabled(enabled)
       .accessibilityText([label, detail, selected ? localized($r('app.string.option_current')) : ''].filter(value => value).join('，'))
       .onClick(action).focusBox(actionFocus())
@@ -2749,7 +2753,8 @@ export struct ChatPane {
       .height(this.working && this.turnStartedAt > 0 ? undefined : 0)
       .accessibilityLevel(this.working && this.turnStartedAt > 0 ? 'auto' : 'no')
     }
-    .width('100%').height('100%').padding({ left: 16, right: 16, top: 12, bottom: 8 })
+    .width('100%').height('100%')
+    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md, bottom: SPACING.sm })
     .alignListItem(ListItemAlign.Center).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
     .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
       if (offset !== 0 && isUserScroll(source)) {
@@ -2766,9 +2771,9 @@ export struct ChatPane {
 
   @Builder
   turnElapsedBar() {
-    Column({ space: 6 }) {
+    Column({ space: SPACING.sm }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 8 }) {
+        Row({ space: SPACING.sm }) {
           WorkingSpinnerRing({ ringSize: 14 })
           Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)))
             .fontSize(CHAT_META.fontSize)
@@ -2777,15 +2782,17 @@ export struct ChatPane {
             .fontColor($r('app.color.orca_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
           DisclosureArrow({ expanded: this.turnDetailsOpen })
-        }.alignItems(VerticalAlign.Center)
+        }.width('100%').alignItems(VerticalAlign.Center)
       }
-      .constraintSize({ minHeight: 34 })
-      .padding({ left: 0, right: 4, top: 6, bottom: 4 })
-      .backgroundColor(Color.Transparent)
+      .width('100%').constraintSize({ minHeight: 44 })
+      .padding({ left: SPACING.md, right: SPACING.md, top: SPACING.sm, bottom: SPACING.sm })
+      .borderRadius(RADIUS.control)
+      .backgroundColor($r('app.color.orca_code_block_surface'))
       .focusBox(actionFocus())
       .hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .opacity(0.7) } })
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
         '，' + localized($r('app.string.chat_turn_details')))
       .onClick(() => this.turnDetailsOpen = !this.turnDetailsOpen)
@@ -2808,7 +2815,7 @@ export struct ChatPane {
             .width('100%')
         }
         .width('100%')
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .padding({ left: SPACING.md, right: SPACING.md, top: SPACING.sm, bottom: SPACING.sm })
         .borderRadius(RADIUS.control)
         .backgroundColor($r('app.color.orca_code_block_surface'))
         .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
@@ -2818,7 +2825,7 @@ export struct ChatPane {
 
   @Builder
   runningSubtasksBar() {
-    Column({ space: 6 }) {
+    Column({ space: SPACING.sm }) {
       ForEach(this.runningSubtasks(), (task: AgentActivityRow) => {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 10 }) {
@@ -2843,8 +2850,8 @@ export struct ChatPane {
           }.width('100%').alignItems(VerticalAlign.Center)
         }
         .width('100%')
-        .height(42)
-        .padding({ left: 12, right: 14 })
+        .constraintSize({ minHeight: 44 })
+        .padding({ left: SPACING.md, right: 14, top: SPACING.sm, bottom: SPACING.sm })
         .borderRadius(RADIUS.pill)
         .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
         .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
@@ -2872,10 +2879,13 @@ export struct ChatPane {
         if (this.messageCount > 0 || (this.hasOlder && this.online) || this.historyProblem) {
           this.transcript()
           if (!this.follow) {
-            ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: localized($r('app.string.back_to_bottom')), action: () => this.bottom() })
-              .margin({ right: 8, bottom: 8 })
+            Stack() {
+              ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: localized($r('app.string.back_to_bottom')),
+                action: () => this.bottom() })
+                .borderRadius(RADIUS.floating).clip(true)
+            }.margin({ right: SPACING.sm, bottom: SPACING.sm })
               .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
-              .borderRadius(24)
+              .borderRadius(RADIUS.floating)
               .border(surfaceBorder('capsule', this.theme === 'dark'))
               .shadow(surfaceShadow('capsule', this.theme === 'dark'))
           }
@@ -2888,7 +2898,8 @@ export struct ChatPane {
             } else if (!this.problem) {
               Text($r('app.string.no_messages')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(10)
             }
-          }.width('100%').height('100%').padding({ left: 16, right: 16, top: 12, bottom: 8 }).alignItems(HorizontalAlign.Center)
+          }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
+            .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md, bottom: SPACING.sm })
         }
       }
       .width('100%').layoutWeight(1)
@@ -2942,7 +2953,7 @@ export struct ChatPane {
           }
         }
         this.completions()
-        Column({ space: 6 }) {
+        Column({ space: SPACING.sm }) {
           if (this.runningSubtasks().length) {
             this.runningSubtasksBar()
           }
@@ -2978,7 +2989,8 @@ export struct ChatPane {
             onPasteImages: () => this.pasteImages(),
             onInput: (value: string, caret: number) => this.composerChanged(value, caret)
           })
-        }.width('100%').padding({ left: 10, right: 10, bottom: 8 })
+        }.width('100%').alignItems(HorizontalAlign.Center)
+        .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: SPACING.sm })
         .bindSheet($$this.optionOpen, this.optionSheet(), {
           height: this.optionKind === 'add' ? '57%' : this.optionKind === 'settings' ? '51%' : '60%',
           preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
