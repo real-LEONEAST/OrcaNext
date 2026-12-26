@@ -1,5 +1,5 @@
 import { Configuration, UIAbility, Want } from '@kit.AbilityKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -95,9 +95,13 @@ export default class EntryAbility extends UIAbility {
     this.theme.open().catch(() => {
       hilog.warn(0x0000, 'OrcaNext', 'Unable to restore theme preference');
     });
-    // Leave 2-in-1 devices in their native freeform window mode.
-    const layout = deviceInfo.deviceType === '2in1' ? Promise.resolve(false) :
-      mainWindow.setWindowLayoutFullScreen(true).then(() => true).catch(() => false);
+    // Leave PC and 2-in-1 devices in their native freeform window mode.
+    const nativeDesktop = deviceInfo.deviceType === '2in1' || deviceInfo.deviceType === 'pc';
+    const layout = nativeDesktop ? Promise.resolve(false) :
+      mainWindow.setWindowLayoutFullScreen(true).then(() => true).catch((error: BusinessError) => {
+        hilog.warn(0x0000, 'OrcaNext', 'setWindowLayoutFullScreen failed code=%{public}d', error.code);
+        return false;
+      });
     layout.then(immersive => {
       if (generation !== this.stageGeneration) {
         return;

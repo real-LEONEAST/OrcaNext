@@ -1257,6 +1257,7 @@ export struct SessionDetailPage {
           tabState: this.selected?.chatStatus?.interrupted || this.selected?.agentStatus?.interrupted ? 'interrupted' :
             this.selected?.chatStatus?.state ?? this.selected?.agentStatus?.state ?? this.selected?.status ?? '',
           showBack: this.showBack,
+          surface: 'orca_chat_canvas',
           infoTitle: worktreeTitle(this.worktree!),
           branch: this.worktree!.branch?.replace(/^refs\/heads\//, '') ?? '',
           path: this.worktree!.path ?? '',

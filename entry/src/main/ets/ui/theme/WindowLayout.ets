@@ -47,6 +47,17 @@ const titleMinHeight = 24;
 const creaseMaxRatio = 0.35;
 const creaseThinBand = 8;
 
+export const WINDOW_STATUS_FULL_SCREEN = 1;
+export const WINDOW_STATUS_MAXIMIZE = 2;
+export const WINDOW_STATUS_FLOATING = 4;
+export const DESKTOP_TITLE_FALLBACK_RIGHT_INSET = 168;
+export const DESKTOP_TITLE_FALLBACK_HEIGHT = 40;
+export const DESKTOP_TITLE_MIN_HEIGHT = 36;
+export const DESKTOP_TITLE_MAX_HEIGHT = 40;
+export const DESKTOP_TITLE_RECT_MAX_BOTTOM = 48;
+export const DECOR_HEIGHT_MIN = 37;
+export const DECOR_HEIGHT_MAX = 112;
+
 export function widthClass(width: number, height: number): WidthClass {
   if (width < wideWindowMinWidth || Math.min(width, height) < 480) {
     return 'compact';
@@ -74,6 +85,53 @@ export function drawableInsets(drawable: AreaRect, area: AvoidRects): EdgeInsets
 export function fitsDesktopTitle(windowWidth: number, buttons: TitleButtonArea): boolean {
   return windowWidth >= wideWindowMinWidth && buttons.right >= 0 && buttons.top >= 0 &&
     buttons.width > 0 && buttons.height >= titleMinHeight && windowWidth - buttons.right - buttons.width >= titleMinWidth;
+}
+
+export function desktopTitleDevice(deviceType: string): boolean {
+  return deviceType === 'pc' || deviceType === '2in1';
+}
+
+export function desktopTitleEnabled(deviceType: string, windowStatus: number): boolean {
+  return desktopTitleDevice(deviceType) && windowStatus !== WINDOW_STATUS_FULL_SCREEN;
+}
+
+export function validTitleButtonRect(buttons: TitleButtonArea | undefined, windowWidth: number): boolean {
+  if (!buttons) {
+    return false;
+  }
+  if (!Number.isFinite(buttons.right) || !Number.isFinite(buttons.top) ||
+    !Number.isFinite(buttons.width) || !Number.isFinite(buttons.height)) {
+    return false;
+  }
+  if (buttons.top < 0 || buttons.height <= 0 || buttons.top + buttons.height > DESKTOP_TITLE_RECT_MAX_BOTTOM) {
+    return false;
+  }
+  if (buttons.width < 0 || buttons.right < 0) {
+    return false;
+  }
+  return windowWidth <= 0 || buttons.width + buttons.right <= windowWidth;
+}
+
+export function desktopTitleRightInset(buttons: TitleButtonArea): number {
+  return Math.ceil(buttons.width + buttons.right + 8);
+}
+
+export function desktopTitleBarHeight(buttons: TitleButtonArea): number {
+  return Math.max(DESKTOP_TITLE_MIN_HEIGHT, Math.min(DESKTOP_TITLE_MAX_HEIGHT, Math.ceil(buttons.height)));
+}
+
+export function resolveDesktopTitleLayout(rect: TitleButtonArea | undefined, windowWidth: number): DesktopTitleLayout {
+  if (!rect || !validTitleButtonRect(rect, windowWidth)) {
+    return { height: DESKTOP_TITLE_FALLBACK_HEIGHT, rightInset: DESKTOP_TITLE_FALLBACK_RIGHT_INSET };
+  }
+  return { height: desktopTitleBarHeight(rect), rightInset: desktopTitleRightInset(rect) };
+}
+
+export function decorHeightForRestore(height: number): number | undefined {
+  if (!Number.isFinite(height) || height < DECOR_HEIGHT_MIN || height > DECOR_HEIGHT_MAX) {
+    return undefined;
+  }
+  return Math.floor(height);
 }
 
 export function desktopTitleLayout(windowWidth: number, drawable: AreaRect, insets: EdgeInsets,

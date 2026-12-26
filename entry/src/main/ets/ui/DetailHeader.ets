@@ -7,6 +7,7 @@ import { ActionIcon, actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { detailSubtitleText } from './models/Batch1Polish';
 import { localized } from './models/Localized';
+import { ChromeSurface } from './models/TopBarChrome';
 import { connectionLabel } from './models/Presentation';
 import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import { COUNT_BADGE, NAV_SUBTITLE, NAV_TITLE, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
@@ -30,6 +31,7 @@ export struct DetailHeader {
   @Prop readOnly: boolean = false;
   @Prop showBack: boolean = true;
   @Prop showBottomBorder: boolean = false;
+  @Prop surface: ChromeSurface = 'orca_grouped';
   @Prop infoTitle: string = '';
   @Prop branch: string = '';
   @Prop path: string = '';
@@ -45,6 +47,16 @@ export struct DetailHeader {
 
   private subtitleText(): string {
     return detailSubtitleText(this.hostName, this.status, connectionLabel(this.state));
+  }
+
+  private surfaceColor(): Resource {
+    if (this.surface === 'orca_chat_canvas') {
+      return $r('app.color.orca_chat_canvas');
+    }
+    if (this.surface === 'orca_background') {
+      return $r('app.color.orca_background');
+    }
+    return $r('app.color.orca_grouped');
   }
 
   private moreActions(): MenuElement[] {
@@ -198,7 +210,7 @@ export struct DetailHeader {
     .width('100%')
     .height(54)
     .padding({ left: 4, right: 4 })
-    .backgroundColor($r('app.color.orca_background'))
+    .backgroundColor(this.surfaceColor())
     .border(this.showBottomBorder ? { width: { bottom: 0.5 }, color: $r('app.color.orca_border_subtle') } : { width: 0 })
     .bindPopup(this.infoOpen, {
       builder: this.workspaceInfo(), placement: Placement.BottomRight,

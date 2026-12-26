@@ -1,7 +1,11 @@
+import { ConfigurationConstant } from '@kit.AbilityKit';
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { AreaRect, desktopTitleLayout, drawableInsets, EdgeInsets, fitsDesktopTitle, safeWindow, TitleButtonArea } from './WindowLayout';
+import {
+  AreaRect, decorHeightForRestore, desktopTitleDevice, desktopTitleEnabled, DesktopTitleLayout, drawableInsets,
+  EdgeInsets, resolveDesktopTitleLayout, safeWindow, TitleButtonArea, validTitleButtonRect
+} from './WindowLayout';
 
 export class WindowSafeArea {
   private readonly mainWindow: window.Window;
@@ -16,17 +20,27 @@ export class WindowSafeArea {
   private bound = false;
   private foldBound = false;
   private titleBound = false;
-  private decorHidden = false;
-  private desktopTitleUnavailable = false;
+  private decorApplied = false;
+  private decorOriginalVisible = true;
+  private decorOriginalHeight = 0;
+  private decorOriginalButtonStyle?: window.DecorButtonStyle = undefined;
+  private titleReassertTimers: number[] = [];
+  private titleRectFailures = 0;
+  private correctingFullScreen = false;
+  private lastStatus: window.WindowStatusType = window.WindowStatusType.UNDEFINED;
+  private lastDecorColorMode = '';
   private readonly onAvoid = (change: window.AvoidAreaOptions): void => {
     if (this.bound && this.types.includes(change.type)) {
       this.areas.set(change.type, change.area);
       this.publish();
     }
   };
-  private readonly onSize = (_size: window.Size): void => this.refresh();
+  private readonly onSize = (_size: window.Size): void => {
+    this.syncDecorButtonStyle();
+    this.refresh();
+  };
   private readonly onFold = (_mode: display.FoldDisplayMode): void => this.refresh();
-  private readonly onStatus = (_status: window.WindowStatusType): void => this.refresh();
+  private readonly onStatus = (status: window.WindowStatusType): void => this.handleStatus(status);
   private readonly onTitle = (rect: window.TitleButtonRect): void => this.publish(rect);
 
   constructor(mainWindow: window.Window, storage: LocalStorage) {
@@ -43,13 +57,13 @@ export class WindowSafeArea {
     this.mainWindow.on('windowSizeChange', this.onSize);
     this.mainWindow.on('windowStatusChange', this.onStatus);
     if (canIUse('SystemCapability.Window.SessionManager')) {
-      // A custom title needs the API 14 window drag handler to replace the native drag region.
-      if (deviceInfo.deviceType === '2in1' && deviceInfo.sdkApiVersion >= 14) {
+      if (desktopTitleDevice(deviceInfo.deviceType) && deviceInfo.sdkApiVersion >= 11) {
         try {
           this.mainWindow.on('windowTitleButtonRectChange', this.onTitle);
           this.titleBound = true;
-        } catch {
-          // Keep the native frame when the platform cannot track the button area.
+        } catch (error) {
+          hilog.warn(0x0000, 'OrcaNext', 'window title rect tracking unsupported code=%{public}d',
+            (error as BusinessError).code);
         }
       }
       try {
@@ -57,14 +71,24 @@ export class WindowSafeArea {
           display.on('foldDisplayModeChange', this.onFold);
           this.foldBound = true;
         }
-      } catch {
-        // Fold geometry is optional on non-folding displays.
+      } catch (error) {
+        hilog.warn(0x0000, 'OrcaNext', 'window fold tracking unsupported code=%{public}d',
+          (error as BusinessError).code);
       }
     }
+    this.lastStatus = this.currentStatus();
+    this.applyDesktopTitle();
     this.refresh();
   }
 
   stop(): void {
+    this.clearTitleReassert();
+    this.titleRectFailures = 0;
+    this.correctingFullScreen = false;
+    if (this.decorApplied) {
+      this.restoreDesktopDecor();
+      this.decorApplied = false;
+    }
     if (!this.bound) {
       return;
     }
@@ -78,6 +102,7 @@ export class WindowSafeArea {
     }
     if (this.foldBound) {
       display.off('foldDisplayModeChange', this.onFold);
+      this.foldBound = false;
     }
     this.context = undefined;
   }
@@ -89,34 +114,288 @@ export class WindowSafeArea {
     this.types.forEach(type => {
       try {
         this.areas.set(type, this.mainWindow.getWindowAvoidArea(type));
-      } catch {
+      } catch (error) {
         this.areas.delete(type);
       }
     });
+    if (this.decorApplied) {
+      this.syncDecorButtonStyle();
+      this.reassertDecor();
+    }
     this.publish();
   }
 
   contentResized(): void {
-    if (this.titleBound) {
-      // ArkUI reports this during layout. Publish after the new drawable size has settled.
+    if (this.titleBound || this.decorApplied) {
       setTimeout(() => this.publish(), 0);
     }
   }
 
-  async startTitleMove(): Promise<void> {
-    if (!this.bound || !this.decorHidden) {
+  startTitleMove(): void {
+    if (!this.bound || !this.decorApplied || !desktopTitleDevice(deviceInfo.deviceType)) {
       return;
+    }
+    if (deviceInfo.sdkApiVersion < 14) {
+      return;
+    }
+    try {
+      this.mainWindow.startMoving().catch((error: BusinessError) => {
+        hilog.warn(0x0000, 'OrcaNext', 'window startMoving failed code=%{public}d', error.code);
+      });
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window startMoving threw code=%{public}d', (error as BusinessError).code);
+    }
+  }
+
+  toggleTitleWindowSize(): void {
+    if (!this.bound || !this.decorApplied || !desktopTitleDevice(deviceInfo.deviceType)) {
+      return;
+    }
+    const status = this.currentStatus();
+    this.correctingFullScreen = false;
+    try {
+      if (status === window.WindowStatusType.MAXIMIZE || status === window.WindowStatusType.FULL_SCREEN) {
+        this.mainWindow.recover().then(() => {
+          if (this.bound && this.decorApplied) {
+            this.reassertTitleWindow();
+          }
+        }).catch((error: BusinessError) => {
+          hilog.warn(0x0000, 'OrcaNext', 'window recover failed code=%{public}d', error.code);
+        });
+        return;
+      }
+      if (deviceInfo.sdkApiVersion >= 12) {
+        this.mainWindow.maximize(window.MaximizePresentation.EXIT_IMMERSIVE).then(() => {
+          if (this.bound && this.decorApplied) {
+            this.reassertTitleWindow();
+          }
+        }).catch((error: BusinessError) => {
+          hilog.warn(0x0000, 'OrcaNext', 'window maximize failed code=%{public}d', error.code);
+        });
+      }
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window size toggle threw code=%{public}d', (error as BusinessError).code);
+    }
+  }
+
+  private applyDesktopTitle(): void {
+    if (!desktopTitleDevice(deviceInfo.deviceType)) {
+      return;
+    }
+    if (!canIUse('SystemCapability.Window.SessionManager')) {
+      hilog.warn(0x0000, 'OrcaNext', 'desktop title skipped: SessionManager unavailable');
+      return;
+    }
+    if (deviceInfo.sdkApiVersion >= 18) {
+      try {
+        this.decorOriginalVisible = this.mainWindow.getWindowDecorVisible();
+      } catch (error) {
+        this.decorOriginalVisible = true;
+        hilog.warn(0x0000, 'OrcaNext', 'window getWindowDecorVisible failed code=%{public}d',
+          (error as BusinessError).code);
+      }
+    }
+    try {
+      this.decorOriginalHeight = this.mainWindow.getWindowDecorHeight();
+    } catch (error) {
+      this.decorOriginalHeight = 0;
+      hilog.warn(0x0000, 'OrcaNext', 'window getWindowDecorHeight failed code=%{public}d',
+        (error as BusinessError).code);
     }
     if (deviceInfo.sdkApiVersion >= 14) {
       try {
-        await this.mainWindow.startMoving();
+        this.decorOriginalButtonStyle = this.mainWindow.getDecorButtonStyle();
       } catch (error) {
-        if ((error as BusinessError).code === 801) {
-          this.desktopTitleUnavailable = true;
-          this.publish();
+        this.decorOriginalButtonStyle = undefined;
+        hilog.warn(0x0000, 'OrcaNext', 'window getDecorButtonStyle failed code=%{public}d',
+          (error as BusinessError).code);
+      }
+    }
+    if (deviceInfo.sdkApiVersion >= 14) {
+      try {
+        this.mainWindow.setWindowTitleMoveEnabled(false);
+      } catch (error) {
+        hilog.warn(0x0000, 'OrcaNext', 'window setWindowTitleMoveEnabled failed code=%{public}d',
+          (error as BusinessError).code);
+      }
+      this.applyDecorButtonStyle();
+    }
+    try {
+      this.mainWindow.setWindowDecorVisible(false);
+      this.decorApplied = true;
+      this.titleRectFailures = 0;
+      hilog.info(0x0000, 'OrcaNext',
+        `desktop title applied device=${deviceInfo.deviceType} sdk=${deviceInfo.sdkApiVersion} decorApplied=true`);
+    } catch (error) {
+      this.decorApplied = false;
+      hilog.warn(0x0000, 'OrcaNext', 'window setWindowDecorVisible(false) failed code=%{public}d',
+        (error as BusinessError).code);
+    }
+  }
+
+  private restoreDesktopDecor(): void {
+    if (deviceInfo.sdkApiVersion >= 14) {
+      try {
+        this.mainWindow.setWindowTitleMoveEnabled(true);
+      } catch (error) {
+        hilog.warn(0x0000, 'OrcaNext', 'window restore title move failed code=%{public}d',
+          (error as BusinessError).code);
+      }
+      try {
+        if (this.decorOriginalButtonStyle) {
+          this.mainWindow.setDecorButtonStyle(this.decorOriginalButtonStyle);
+        }
+      } catch (error) {
+        hilog.warn(0x0000, 'OrcaNext', 'window restore button style failed code=%{public}d',
+          (error as BusinessError).code);
+      }
+    }
+    try {
+      const restoreHeight = decorHeightForRestore(this.decorOriginalHeight);
+      if (restoreHeight !== undefined) {
+        this.mainWindow.setWindowDecorHeight(restoreHeight);
+      }
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window restore decor height failed code=%{public}d',
+        (error as BusinessError).code);
+    }
+    try {
+      const restoreVisible = deviceInfo.sdkApiVersion >= 18 ? this.decorOriginalVisible : true;
+      this.mainWindow.setWindowDecorVisible(restoreVisible);
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window restore decor visible failed code=%{public}d',
+        (error as BusinessError).code);
+    }
+    this.decorOriginalButtonStyle = undefined;
+    this.lastDecorColorMode = '';
+  }
+
+  private applyDecorButtonStyle(): void {
+    if (deviceInfo.sdkApiVersion < 14) {
+      return;
+    }
+    const dark = AppStorage.get<string>('orcaEffectiveTheme') === 'dark';
+    const mode = dark ? 'dark' : 'light';
+    const colorMode = dark ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
+      ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+    this.lastDecorColorMode = mode;
+    try {
+      this.mainWindow.setDecorButtonStyle({ colorMode });
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window setDecorButtonStyle failed code=%{public}d',
+        (error as BusinessError).code);
+    }
+  }
+
+  private syncDecorButtonStyle(): void {
+    if (!this.decorApplied || deviceInfo.sdkApiVersion < 14) {
+      return;
+    }
+    const dark = AppStorage.get<string>('orcaEffectiveTheme') === 'dark';
+    if ((dark ? 'dark' : 'light') === this.lastDecorColorMode) {
+      return;
+    }
+    this.applyDecorButtonStyle();
+  }
+
+  private currentStatus(): window.WindowStatusType {
+    try {
+      return this.mainWindow.getWindowStatus();
+    } catch (error) {
+      return window.WindowStatusType.UNDEFINED;
+    }
+  }
+
+  private handleStatus(status: window.WindowStatusType): void {
+    if (!this.bound) {
+      return;
+    }
+    const previous = this.lastStatus;
+    this.lastStatus = status;
+    if (desktopTitleDevice(deviceInfo.deviceType) && this.decorApplied) {
+      if (status === window.WindowStatusType.FULL_SCREEN) {
+        if (!this.correctingFullScreen) {
+          this.correctingFullScreen = true;
+          hilog.info(0x0000, 'OrcaNext', 'window entered FULL_SCREEN, correcting to maximized');
+          this.correctFullScreenStatus();
+        }
+        this.scheduleTitleReassert();
+      } else {
+        this.correctingFullScreen = false;
+        if (previous !== status) {
+          this.reassertTitleWindow();
+          this.scheduleTitleReassert();
         }
       }
     }
+    this.publish();
+  }
+
+  private correctFullScreenStatus(): void {
+    if (!this.bound || !this.decorApplied || !desktopTitleDevice(deviceInfo.deviceType)) {
+      return;
+    }
+    if (deviceInfo.sdkApiVersion < 12) {
+      return;
+    }
+    try {
+      this.mainWindow.maximize(window.MaximizePresentation.EXIT_IMMERSIVE).then(() => {
+        if (this.bound && this.decorApplied) {
+          this.reassertTitleWindow();
+          this.scheduleTitleReassert();
+        }
+      }).catch((error: BusinessError) => {
+        hilog.warn(0x0000, 'OrcaNext', 'window full screen correction failed code=%{public}d', error.code);
+      });
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window full screen correction threw code=%{public}d',
+        (error as BusinessError).code);
+    }
+  }
+
+  private clearTitleReassert(): void {
+    for (const timer of this.titleReassertTimers) {
+      clearTimeout(timer);
+    }
+    this.titleReassertTimers = [];
+  }
+
+  private scheduleTitleReassert(): void {
+    if (!this.bound || !this.decorApplied) {
+      return;
+    }
+    this.clearTitleReassert();
+    const delays: number[] = [150, 400];
+    for (const delay of delays) {
+      const timer = setTimeout(() => {
+        if (!this.bound || !this.decorApplied) {
+          return;
+        }
+        this.reassertTitleWindow();
+      }, delay);
+      this.titleReassertTimers.push(timer);
+    }
+  }
+
+  private reassertDecor(): void {
+    if (!this.bound || !this.decorApplied) {
+      return;
+    }
+    try {
+      this.mainWindow.setWindowDecorVisible(false);
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window reassert decor failed code=%{public}d',
+        (error as BusinessError).code);
+    }
+  }
+
+  private reassertTitleWindow(): void {
+    if (!this.bound || !this.decorApplied) {
+      return;
+    }
+    this.reassertDecor();
+    this.syncDecorButtonStyle();
+    this.publish();
   }
 
   private convert(px: number): number {
@@ -128,6 +407,14 @@ export class WindowSafeArea {
       width: this.convert(rect.width), height: this.convert(rect.height) };
   }
 
+  private toArea(rect?: window.TitleButtonRect): TitleButtonArea | undefined {
+    if (!rect) {
+      return undefined;
+    }
+    const area: TitleButtonArea = { right: rect.right, top: rect.top, width: rect.width, height: rect.height };
+    return area;
+  }
+
   private edges(type: window.AvoidAreaType, drawable: AreaRect): EdgeInsets {
     const area = this.areas.get(type);
     if (!area) {
@@ -137,61 +424,43 @@ export class WindowSafeArea {
       left: this.inVp(area.leftRect), right: this.inVp(area.rightRect) });
   }
 
-  private titleButtons(width: number, changed?: window.TitleButtonRect): TitleButtonArea | undefined {
-    if (!this.titleBound || this.desktopTitleUnavailable) {
-      return undefined;
-    }
-    try {
-      const status = this.mainWindow.getWindowStatus();
-      if (status === window.WindowStatusType.FLOATING || status === window.WindowStatusType.MAXIMIZE) {
-        const rect = changed ?? this.mainWindow.getTitleButtonRect();
-        const area: TitleButtonArea = { right: rect.right, top: rect.top, width: rect.width, height: rect.height };
-        if (fitsDesktopTitle(width, area)) {
-          return area;
-        }
-      }
-    } catch {
-      // Some window modes do not expose title buttons.
-    }
-    return undefined;
-  }
-
-  private updateDecor(hide: boolean): boolean {
-    if (this.decorHidden === hide) {
-      return false;
-    }
-    try {
-      this.mainWindow.setWindowDecorVisible(!hide);
-      this.decorHidden = hide;
-      return true;
-    } catch (error) {
-      if (hide && (error as BusinessError).code === 801) {
-        this.desktopTitleUnavailable = true;
-      }
-      return false;
-    }
-  }
-
   private publish(changedTitle?: window.TitleButtonRect): void {
     if (!this.bound || !this.context) {
       return;
     }
     let properties: window.WindowProperties;
-    let buttons: TitleButtonArea | undefined;
-    let manualInsets: boolean;
     try {
       properties = this.mainWindow.getWindowProperties();
-      const drawable = properties.drawableRect;
-      buttons = drawable?.width > 0 && drawable?.height > 0 ?
-        this.titleButtons(this.convert(properties.windowRect.width), changedTitle) : undefined;
-      if (this.updateDecor(buttons !== undefined)) {
-        properties = this.mainWindow.getWindowProperties();
-      }
-      manualInsets = this.enabled && this.mainWindow.getImmersiveModeEnabledState();
-    } catch {
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window getWindowProperties failed code=%{public}d',
+        (error as BusinessError).code);
       return;
     }
     const bounds = properties.windowRect;
+    const windowWidth = this.convert(bounds.width);
+    const status = this.currentStatus();
+    let rect = changedTitle;
+    if (this.decorApplied && !rect) {
+      try {
+        rect = this.mainWindow.getTitleButtonRect();
+      } catch (error) {
+        rect = undefined;
+      }
+    }
+    const area = this.toArea(rect);
+    const rectValid = validTitleButtonRect(area, windowWidth);
+    let titleLayout: DesktopTitleLayout | undefined;
+    if (this.decorApplied && desktopTitleEnabled(deviceInfo.deviceType, status)) {
+      titleLayout = resolveDesktopTitleLayout(area, windowWidth);
+      if (rectValid) {
+        this.titleRectFailures = 0;
+      } else {
+        this.titleRectFailures++;
+        if (this.titleRectFailures <= 3) {
+          this.scheduleTitleReassert();
+        }
+      }
+    }
     const hasDrawable = properties.drawableRect?.width > 0 && properties.drawableRect?.height > 0;
     const drawable: window.Rect = hasDrawable ?
       properties.drawableRect : { left: 0, top: 0, width: bounds.width, height: bounds.height };
@@ -200,25 +469,39 @@ export class WindowSafeArea {
     const keyboard = this.areas.get(window.AvoidAreaType.TYPE_KEYBOARD)?.bottomRect;
     const keyboardVp: AreaRect = keyboard ? this.inVp(keyboard, drawable.left, drawable.top) :
       { left: 0, top: 0, width: 0, height: 0 };
+    let manualInsets = false;
+    try {
+      manualInsets = this.enabled && this.mainWindow.getImmersiveModeEnabledState();
+    } catch (error) {
+      manualInsets = false;
+    }
     const metrics = safeWindow(drawableVp.width, drawableVp.height,
       manualInsets ? this.edges(window.AvoidAreaType.TYPE_SYSTEM, drawableVp) : empty,
       manualInsets ? this.edges(window.AvoidAreaType.TYPE_CUTOUT, drawableVp) : empty,
       manualInsets ? this.edges(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, drawableVp) : empty,
       keyboardVp);
-    if (this.decorHidden && buttons && hasDrawable) {
-      metrics.desktopTitle = desktopTitleLayout(this.convert(bounds.width), drawableVp, metrics, buttons);
-      metrics.height -= metrics.desktopTitle?.height ?? 0;
+    if (titleLayout) {
+      metrics.desktopTitle = titleLayout;
+      metrics.height = Math.max(0, metrics.height - titleLayout.height);
     }
+    const rectLog = area ? `${area.width}x${area.height}@${area.right},${area.top}` : 'none';
+    const rightInset = titleLayout ? titleLayout.rightInset : 0;
+    const barHeight = titleLayout ? titleLayout.height : 0;
+    const routeChrome = AppStorage.get<string>('orcaChromeSurface') ?? 'orca_grouped';
     hilog.info(0x0000, 'OrcaNext',
       `window metrics w=${metrics.width} h=${metrics.height} top=${metrics.top} bottom=${metrics.bottom} ` +
       `left=${metrics.left} right=${metrics.right} bottomSafeArea=${metrics.bottomSafeArea}${this.foldStatusLog()}`);
+    hilog.info(0x0000, 'OrcaNext',
+      `window chrome deviceType=${deviceInfo.deviceType} sdkApiVersion=${deviceInfo.sdkApiVersion} ` +
+      `windowStatus=${status} titleButtonRect=${rectLog} rightInset=${rightInset} barHeight=${barHeight} ` +
+      `decorApplied=${this.decorApplied} routeChromeColor=${routeChrome}`);
     this.storage.setOrCreate('orcaWindow', metrics);
   }
 
   private foldStatusLog(): string {
     try {
       return display.isFoldable() ? ` foldStatus=${display.getFoldStatus()}` : '';
-    } catch {
+    } catch (error) {
       return ' foldStatus=unknown';
     }
   }

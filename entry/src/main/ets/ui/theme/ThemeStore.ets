@@ -1,7 +1,8 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { window } from '@kit.ArkUI';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { REDUCED_EFFECTS_STORAGE_KEY } from './Motion';
 import {
   DEFAULT_REORDERABLE_TABS,
@@ -81,7 +82,7 @@ export class ThemeStore {
   syncBars(): void {
     const revision = ++this.barRevision;
     const mainWindow = this.window;
-    const foreground = this.actualDark ? '#F5F6F8' : '#0D0D0D';
+    const foreground = this.actualDark ? '#FAFAFA' : '#0A0A0A';
     const colorMode = this.actualDark ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
       ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
     this.barWrites = this.barWrites.then(async () => {
@@ -92,8 +93,9 @@ export class ThemeStore {
         if (deviceInfo.sdkApiVersion >= 14) {
           try {
             mainWindow.setDecorButtonStyle({ colorMode });
-          } catch {
-            // The system chooses the button color on unsupported windows.
+          } catch (error) {
+            hilog.warn(0x0000, 'OrcaNext', 'setDecorButtonStyle failed code=%{public}d',
+              (error as BusinessError).code);
           }
         }
       }
@@ -102,8 +104,9 @@ export class ThemeStore {
           statusBarColor: '#00000000', statusBarContentColor: foreground,
           navigationBarColor: '#00000000', navigationBarContentColor: foreground
         });
-      } catch {
-        // Some decorated windows retain the system's bar appearance.
+      } catch (error) {
+        hilog.warn(0x0000, 'OrcaNext', 'setWindowSystemBarProperties failed code=%{public}d',
+          (error as BusinessError).code);
       }
     });
   }

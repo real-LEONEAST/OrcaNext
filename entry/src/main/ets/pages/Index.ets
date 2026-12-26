@@ -44,6 +44,7 @@ import {
 import { localized, localizedArgs } from '../ui/models/Localized';
 import { t } from '../ui/models/Localizer';
 import { connectionLabel, friendlyError } from '../ui/models/Presentation';
+import { ChromeSurface, resolveChromeSurface } from '../ui/models/TopBarChrome';
 import { PairingSheet } from '../ui/PairingSheet';
 import { PrivacyConsentPage } from '../ui/PrivacyConsentPage';
 import { SessionDetailPage } from '../ui/SessionDetailPage';
@@ -751,6 +752,7 @@ struct BotDetail {
       Column() {
         DetailHeader({ title: conversationTitle(this.chat), state: this.state, status: this.route!.bot.name + (this.route!.bot.paused ? ' · ' + localized($r('app.string.queue_paused')) : ''),
           transport: this.transport, showBack: this.showBack, onBack: this.onBack, readOnly: this.readOnly(),
+          surface: 'orca_chat_canvas',
           avatarBot: this.route!.bot, avatarHostId: this.route!.hostId, avatarService: this.service,
           quickActions: this.headerQuickActions() })
         if (this.state !== ConnectionState.Connected) {
@@ -853,8 +855,34 @@ struct Index {
   private dragStartWidth: number = 0;
 
   aboutToAppear(): void {
+    this.reportChrome();
     this.readSecurity();
     this.clientAvailable();
+  }
+
+  private chromeColor(route: string = this.topRoute): Resource {
+    const surface = resolveChromeSurface(route, this.section);
+    if (surface === 'orca_chat_canvas') {
+      return $r('app.color.orca_chat_canvas');
+    }
+    if (surface === 'orca_background') {
+      return $r('app.color.orca_background');
+    }
+    return $r('app.color.orca_grouped');
+  }
+
+  private reportChrome(): void {
+    const surface: ChromeSurface = resolveChromeSurface(this.topRoute, this.section);
+    AppStorage.setOrCreate<string>('orcaChromeSurface', surface);
+  }
+
+  private contentTopInset(): number {
+    return this.metrics.desktopTitle ? 0 : this.metrics.top;
+  }
+
+  private feedbackTopOffset(): number {
+    const titleHeight = this.metrics.desktopTitle?.height ?? 0;
+    return (this.metrics.desktopTitle ? titleHeight : this.metrics.top) + 6;
   }
 
   private securityLoaded(): void {
@@ -1056,6 +1084,7 @@ struct Index {
     this.detailHost = session?.hostId ?? bot?.hostId ?? items?.hostId ?? '';
     this.selectedTree = session?.tree.id ?? '';
     this.selectedBotChat = bot?.chat.id ?? '';
+    this.reportChrome();
   }
 
   private pageReturned(): void {
@@ -2364,26 +2393,29 @@ struct Index {
       } else {
         DetailPlaceholder()
       }
-    }.hideTitleBar(true).backgroundColor($r('app.color.orca_background'))
+    }.hideTitleBar(true).backgroundColor(this.chromeColor(name))
     .onShown(() => this.pageReturned())
   }
 
   @Builder
   desktopTitle() {
     Row() {
-      Row() {
-        Image($r('app.media.desktop_title_icon')).width(20).height(20).objectFit(ImageFit.Contain).accessibilityLevel('no')
-        Text($r('app.string.app_name')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).margin({ left: 8 })
-      }.height('100%').layoutWeight(1).padding({ left: 16, right: 12 })
-      .onTouch((event: TouchEvent) => {
-        if (event.type === TouchType.Down) {
-          this.windowSafeArea()?.startTitleMove();
-        }
-      })
-      Blank().width(this.metrics.desktopTitle?.rightInset ?? 0).hitTestBehavior(HitTestMode.None)
-    }.width('100%').height(this.metrics.desktopTitle?.height ?? 0).hitTestBehavior(HitTestMode.Transparent)
-      .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+      Blank().layoutWeight(1).height('100%')
+        .onTouch((event: TouchEvent) => {
+          if (event.type === TouchType.Down) {
+            event.stopPropagation();
+            this.windowSafeArea()?.startTitleMove();
+          }
+        })
+        .gesture(TapGesture({ count: 2 }).onAction(() => {
+          this.windowSafeArea()?.toggleTitleWindowSize();
+        }))
+    }
+    .width('100%')
+    .height(this.metrics.desktopTitle?.height ?? 40)
+    .padding({ left: 8, right: this.metrics.desktopTitle?.rightInset ?? 168 })
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 
   @Builder
@@ -2452,7 +2484,7 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      Column().width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
+      Column().width('100%').height('100%').backgroundColor(this.chromeColor())
         .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM,
           SafeAreaEdge.START, SafeAreaEdge.END])
       Column() {
@@ -2466,13 +2498,13 @@ struct Index {
             this.agentFeedback()
           }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
         }
-      }.width('100%').height('100%').padding({ top: this.metrics.top, bottom: this.metrics.bottomSafeArea,
+      }.width('100%').height('100%').padding({ top: this.contentTopInset(), bottom: this.metrics.bottomSafeArea,
         left: this.metrics.left, right: this.metrics.right })
       if (!this.compact() && (this.agentProblem || (this.agentNotices.length && !this.sheetOpen && !this.diagnosticsOpen))) {
         Column() {
           this.agentFeedback()
         }.constraintSize({ maxWidth: 460 })
-          .margin({ top: this.metrics.top + (this.metrics.desktopTitle?.height ?? 0) + 6, left: 12, right: 12 })
+          .margin({ top: this.feedbackTopOffset(), left: 12, right: 12 })
       }
       if (this.privacyChecked && !this.privacyAgreed) {
         PrivacyConsentPage({ onAgree: () => this.acceptPrivacy(), onDecline: () => this.declinePrivacy() })
