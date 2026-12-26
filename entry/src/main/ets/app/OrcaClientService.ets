@@ -114,6 +114,7 @@ export class OrcaClientService {
   readonly chatTails: ChatTailCache;
   private selectedId?: string;
   private selection = 0;
+  private backgrounded = false;
   private readonly connections = new Map<string, HostConnection>();
   private readonly diagnostics = new Map<string, ConnectionDiagnostics>();
   private readonly operations = new Map<string, HostOperation>();
@@ -526,6 +527,9 @@ export class OrcaClientService {
       if (this.selection === selection) {
         this.selectedId = hostId;
       }
+      if (this.backgrounded) {
+        session.onBackground();
+      }
       session.enableReconnect(token);
       const entry: HostConnection = { state: session.state };
       this.connections.set(hostId, entry);
@@ -746,7 +750,13 @@ export class OrcaClientService {
     }
   }
 
+  onBackground(): void {
+    this.backgrounded = true;
+    this.connections.forEach(entry => entry.session?.onBackground());
+  }
+
   onForeground(): void {
+    this.backgrounded = false;
     this.connections.forEach(entry => entry.session?.onForeground());
   }
 
@@ -828,7 +838,7 @@ export class OrcaClientService {
     const session = existing?.session;
     if (existing?.rpc && (session?.state === ConnectionState.Connected ||
       session?.state === ConnectionState.Reconnecting)) {
-      if (session.state === ConnectionState.Reconnecting) {
+      if (!this.backgrounded && session.state === ConnectionState.Reconnecting) {
         session.onForeground();
       }
       return Promise.resolve(existing.rpc);
@@ -868,6 +878,9 @@ export class OrcaClientService {
       relay: this.createRelay(host.hostId, stored.credentialSlot, host.relay), preference: host.transportPreference
     };
     const session = new HostSession(target, this.makeTransport, this.hosts, this.random, this.diagnosticsFor(hostId));
+    if (this.backgrounded) {
+      session.onBackground();
+    }
     const started = session.start(true, undefined, entry.state === ConnectionState.Reconnecting);
     const rpc = this.attach(hostId, entry, session);
     await started;

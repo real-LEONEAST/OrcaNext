@@ -19,6 +19,7 @@ export default class EntryAbility extends UIAbility {
   private readonly ui = new LocalStorage();
   private disposed = false;
   private openingClient = false;
+  private backgrounded = false;
   private stageGeneration = 0;
   private theme?: ThemeStore;
   private safeArea?: WindowSafeArea;
@@ -65,6 +66,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    this.backgrounded = false;
     this.client?.onForeground();
     this.ui.setOrCreate('orcaIsForeground', true);
     this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
@@ -78,6 +80,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    this.backgrounded = true;
+    this.client?.onBackground();
     this.ui.setOrCreate('orcaIsForeground', false);
     this.appLock?.background();
     this.ui.set('orcaLocked', this.appLock?.isLocked() ?? false);
@@ -143,6 +147,9 @@ export default class EntryAbility extends UIAbility {
         client.disconnectAll();
       } else {
         this.client = client;
+        if (this.backgrounded) {
+          client.onBackground();
+        }
         AgentNotify.open(this.context).then((notify: AgentNotify) => {
           if (!this.disposed) {
             this.notify = notify;
