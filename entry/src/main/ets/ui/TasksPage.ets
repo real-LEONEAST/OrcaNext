@@ -25,6 +25,7 @@ import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/Gr
 import { SegmentOption, SegmentedControl } from './primitives/SegmentedControl';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 const TASK_SEGMENTS: SegmentOption[] = [
@@ -331,6 +332,7 @@ export struct TasksPage {
         .width(32)
         .height(32)
         .padding(0)
+        .borderRadius(RADIUS.tile)
         .backgroundColor(Color.Transparent)
         .focusBox(actionFocus())
         .accessibilityText('打开检查详情')
@@ -378,6 +380,7 @@ export struct TasksPage {
       Row({ space: 8 }) {
         Button('复制链接', { type: ButtonType.Normal })
           .height(38)
+          .borderRadius(RADIUS.control)
           .fontSize(13)
           .fontColor($r('app.color.orca_accent'))
           .backgroundColor($r('app.color.orca_raised'))
@@ -385,6 +388,7 @@ export struct TasksPage {
           .onClick(() => this.copyLink(item.url))
         Button('在浏览器打开', { type: ButtonType.Normal })
           .height(38)
+          .borderRadius(RADIUS.control)
           .fontSize(13)
           .fontColor($r('app.color.orca_on_primary'))
           .backgroundColor($r('app.color.orca_primary'))
@@ -439,6 +443,7 @@ export struct TasksPage {
       .width('100%')
       .constraintSize({ minHeight: 62 })
       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent)
       .focusBox(actionFocus())
       .hoverEffect(HoverEffect.Highlight)

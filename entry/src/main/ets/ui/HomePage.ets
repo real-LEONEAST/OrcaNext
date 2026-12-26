@@ -26,7 +26,7 @@ import {
 } from './primitives/GroupedCard';
 import { SemanticStatusDot } from './primitives/StatusIndicator';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
-import { SCREEN_INSET } from './theme/Theme';
+import { RADIUS, SCREEN_INSET } from './theme/Theme';
 import {
   HOME_TITLE,
   ROW_SUBTITLE,
@@ -113,7 +113,7 @@ export struct HostRow {
           }.constraintSize({ minHeight: 56 }).layoutWeight(1).padding({ left: 16, top: 8, bottom: 8 })
           Button({ type: ButtonType.Normal }) {
             UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 19, tint: $r('app.color.orca_ink') })
-          }.width(46).height(46).padding(0).backgroundColor(Color.Transparent)
+          }.width(46).height(46).padding(0).borderRadius(23).backgroundColor(Color.Transparent)
             .accessibilityText(this.host.profile.name + ' · ' + localized($r('app.string.host_actions')))
             .bindMenu(this.actions())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -144,6 +144,7 @@ export struct HostRow {
         .width('100%')
         .constraintSize({ minHeight: 62 })
         .padding({ left: 16, right: 14, top: 11, bottom: 11 })
+        .borderRadius(RADIUS.control)
         .backgroundColor(Color.Transparent)
         .accessibilityText(this.host.profile.name + ' · ' +
           connectionLabel(this.host.state, this.host.connectionTransport) + ' · ' +
@@ -270,7 +271,7 @@ export struct HomePage {
   sectionAction(label: string, action: () => void) {
     Button(label, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 }).fontSize(SECTION_HEADER.fontSize)
       .fontWeight(FontWeight.Medium)
-      .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+      .padding({ left: 8, right: 8 }).borderRadius(RADIUS.control).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
       .onClick(action).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
@@ -341,6 +342,7 @@ export struct HomePage {
                       .width('100%')
                       .constraintSize({ minHeight: 62 })
                       .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                      .borderRadius(RADIUS.control)
                       .backgroundColor(Color.Transparent)
                       .focusBox(actionFocus())
                       .hoverEffect(HoverEffect.Highlight)
@@ -408,6 +410,7 @@ export struct HomePage {
                         .layoutWeight(1)
                     }.width('100%').alignItems(VerticalAlign.Center)
                   }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                    .borderRadius(RADIUS.control)
                     .backgroundColor(Color.Transparent)
                     .accessibilityText(localized($r('app.string.home_pair_computer')))
                     .onClick(() => this.addComputer())

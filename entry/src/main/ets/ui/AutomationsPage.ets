@@ -18,7 +18,7 @@ import { HarnessIcon } from './primitives/HarnessIcon';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import { surfaceShadow, surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
-import { SCREEN_INSET } from './theme/Theme';
+import { RADIUS, SCREEN_INSET } from './theme/Theme';
 import {
   META,
   NAV_TITLE,
@@ -739,6 +739,7 @@ export struct AutomationsPage {
                         UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
                       }.width('100%').alignItems(VerticalAlign.Center)
                     }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                      .borderRadius(RADIUS.control)
                       .backgroundColor(Color.Transparent).onClick(() => this.openRun(run)).focusBox(actionFocus())
                       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
                   }, (run: AutomationRun) => run.id + ':' + run.status)
@@ -851,6 +852,7 @@ export struct AutomationsPage {
                         UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
                       }.width('100%').alignItems(VerticalAlign.Top)
                     }.width('100%').constraintSize({ minHeight: 62 }).padding({ left: 14, right: 14, top: 11, bottom: 11 })
+                      .borderRadius(RADIUS.control)
                       .backgroundColor(Color.Transparent)
                       .onClick(() => this.openRun(run)).focusBox(actionFocus())
                       .hoverEffect(HoverEffect.Highlight)

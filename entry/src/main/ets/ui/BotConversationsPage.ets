@@ -22,7 +22,7 @@ import { DIVIDER_INSET_AVATAR, GroupedCard, GroupedDivider } from './primitives/
 import { UnreadDotBadge, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
-import { SCREEN_INSET } from './theme/Theme';
+import { RADIUS, SCREEN_INSET } from './theme/Theme';
 import {
   META,
   PAGE_TITLE,
@@ -586,6 +586,7 @@ export struct BotConversationsPage {
       .layoutWeight(1)
       .constraintSize({ minHeight: 64 })
       .padding({ left: 14, right: 6, top: 10, bottom: 10 })
+      .borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent)
       .accessibilityText(localized($r('app.string.bot_open')) + ' ' + bot.name + (row ? ' · ' + row.hostName : ''))
       .onClick(() => {
@@ -661,7 +662,7 @@ export struct BotConversationsPage {
         }
       }.width('100%').alignItems(VerticalAlign.Center)
     }.constraintSize({ minHeight: 44 }).width('100%')
-    .padding({ left: 36, right: 14, top: 6, bottom: 6 }).borderRadius(8)
+    .padding({ left: 36, right: 14, top: 6, bottom: 6 }).borderRadius(RADIUS.control)
     .backgroundColor(this.isSelected(chat) ? $r('app.color.orca_list_selected') : Color.Transparent)
     .accessibilityText(conversationTitle(chat) + (chat.closed ? ' · ' + localized($r('app.string.bot_closed')) : '') +
       (this.isSelected(chat) ? ' · ' + localized($r('app.string.session_current_tab')) : ''))

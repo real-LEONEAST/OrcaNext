@@ -260,6 +260,7 @@ export struct WorkspaceCreateSheet {
           .onClick(() => this.submit()).focusBox(actionFocus(true))
         if (this.draft.created !== undefined && this.draft.pendingAgent === undefined && !this.draft.busy) {
           Button(localized($r('app.string.create_open_workspace')), { type: ButtonType.Normal }).width('100%').height(44)
+            .borderRadius(RADIUS.control)
             .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
             .focusBox(actionFocus()).onClick(() => {
               const tree = this.draft.created;

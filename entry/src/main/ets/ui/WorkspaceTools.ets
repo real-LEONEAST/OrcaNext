@@ -9,6 +9,7 @@ import { editablePreview, fileCapability, safeFilePath, validEntry } from '../rp
 import { WorkspaceFileAction } from './WorkspaceFileAction';
 import { DiffText } from './ChatMarkdown';
 import { Notice } from './Chrome';
+import { RADIUS } from './theme/Theme';
 import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { workspaceDiff } from './models/WorkspaceDiff';
@@ -475,7 +476,7 @@ export struct WorkspaceTools {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(subtitle).fontSize(12).fontColor($r('app.color.orca_muted'))
       }.width('100%')
-    }.width('100%').constraintSize({ minHeight: 44 }).padding(9).backgroundColor($r('app.color.orca_panel'))
+    }.width('100%').constraintSize({ minHeight: 44 }).padding(9).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_panel'))
       .enabled(this.online && !this.loading).onClick(open)
   }
 

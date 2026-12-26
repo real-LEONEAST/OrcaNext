@@ -17,7 +17,7 @@ import {
   resolveDisclosureAngle,
   resolvePressScale
 } from './theme/Motion';
-import { SCREEN_INSET } from './theme/Theme';
+import { RADIUS, SCREEN_INSET } from './theme/Theme';
 import {
   HOME_TITLE,
   META,
@@ -112,7 +112,7 @@ export struct ActionIcon {
     Button({ type: ButtonType.Normal }) {
       SymbolGlyph(this.glyph).fontSize(22).fontColor([$r('app.color.orca_ink')])
     }
-    .width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+    .width(48).height(48).padding(0).borderRadius(RADIUS.floating).backgroundColor(Color.Transparent)
     .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
     .stateStyles({
       pressed: {
@@ -269,6 +269,7 @@ export struct SectionHeader {
           .fontSize(SECTION_HEADER.fontSize)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_accent'))
+          .borderRadius(RADIUS.control)
           .backgroundColor(Color.Transparent)
           .enabled(this.actionEnabled)
           .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
@@ -298,6 +299,7 @@ export struct Notice {
       }
       if (this.action) {
         Button(this.action, { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
+          .borderRadius(RADIUS.control)
           .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).onClick(() => this.onAction())
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
@@ -318,6 +320,7 @@ export struct ReadNotice {
         Text(this.read.phase === 'slow' ? localized($r('app.string.read_slow')) + ' · ' + this.subject : this.read.problem)
           .fontSize(13).fontColor($r('app.color.orca_muted')).layoutWeight(1)
         Button(localized($r('app.string.action_retry')), { type: ButtonType.Normal }).height(44).fontSize(13)
+          .borderRadius(RADIUS.control)
           .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).onClick(() => this.retry())
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })

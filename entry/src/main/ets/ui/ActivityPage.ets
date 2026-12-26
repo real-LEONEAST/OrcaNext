@@ -13,6 +13,7 @@ import {
   surfaceBorder,
   surfaceShadow
 } from './theme/SurfaceMaterial';
+import { RADIUS } from './theme/Theme';
 import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 @Component
@@ -65,6 +66,7 @@ export struct ActivityPage {
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText(row.title + (row.unread ? ' · 未读' : ' · 已读'))

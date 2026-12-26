@@ -20,6 +20,7 @@ import {
 } from './models/Batch3Routes';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 @Component
@@ -320,6 +321,7 @@ export struct ArtifactsPage {
     .width('100%')
     .constraintSize({ minHeight: 64 })
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .borderRadius(RADIUS.control)
     .backgroundColor(Color.Transparent)
     .focusBox(actionFocus())
     .hoverEffect(HoverEffect.Highlight)
@@ -333,6 +335,7 @@ export struct ArtifactsPage {
     Row({ space: 8 }) {
       Button('复制链接', { type: ButtonType.Normal })
         .height(40)
+        .borderRadius(RADIUS.control)
         .fontSize(14)
         .fontColor($r('app.color.orca_accent'))
         .backgroundColor($r('app.color.orca_raised'))
@@ -340,6 +343,7 @@ export struct ArtifactsPage {
         .onClick(() => this.copyLink(link))
       Button('在浏览器打开', { type: ButtonType.Normal })
         .height(40)
+        .borderRadius(RADIUS.control)
         .fontSize(14)
         .fontColor($r('app.color.orca_on_primary'))
         .backgroundColor($r('app.color.orca_primary'))
@@ -424,6 +428,7 @@ export struct ArtifactsPage {
           if (safeHttpUrl(this.detailLink)) {
             Button('在浏览器打开原始链接', { type: ButtonType.Normal })
               .height(44)
+              .borderRadius(RADIUS.control)
               .fontSize(14)
               .fontColor($r('app.color.orca_accent'))
               .backgroundColor(Color.Transparent)
@@ -494,6 +499,7 @@ export struct ArtifactsPage {
                   if (this.nextCursor && !this.query.trim()) {
                     Button(this.loading ? '正在加载…' : '加载更多', { type: ButtonType.Normal })
                       .height(40)
+                      .borderRadius(RADIUS.control)
                       .fontColor($r('app.color.orca_accent'))
                       .backgroundColor(Color.Transparent)
                       .enabled(!this.loading)

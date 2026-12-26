@@ -7,6 +7,7 @@ import { RuntimeRpc, TerminalEvent, TerminalSendParams } from '../rpc/RuntimeRpc
 import { BINARY_TERMINAL, TerminalViewport, terminalViewport } from '../rpc/TerminalStream';
 import { SessionSubscription } from '../session/HostSession';
 import { Notice, actionFocus } from './Chrome';
+import { RADIUS } from './theme/Theme';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { localized, localizedArgs } from './models/Localized';
 import { FollowTail, isUserScroll } from './models/FollowTail';
@@ -594,7 +595,7 @@ export struct TerminalPane {
   @Builder
   shortcut(title: string) {
     Button(title, { type: ButtonType.Normal }).constraintSize({ minHeight: 34 }).fontSize(12).fontFamily('monospace')
-      .padding({ left: 8, right: 8 }).fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
+      .padding({ left: 8, right: 8 }).borderRadius(RADIUS.tile).fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
       .accessibilityText(localizedArgs($r('app.string.term_send_key'), title))
       .enabled(this.online && this.ready && !this.pending && !this.composing && this.pauseReason === InputPause.None)
       .onClick(() => this.queueInput(keyBytes(title, this.applicationCursor)))
@@ -655,6 +656,7 @@ export struct TerminalPane {
         Row({ space: 3 }) {
           Button($r('app.string.term_keys_edit'), { type: ButtonType.Normal })
             .enabled(!this.composing).height(34).fontSize(12).padding({ left: 8, right: 8 })
+            .borderRadius(RADIUS.tile)
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
             .onClick(() => {
               this.keyDraft = this.keyLayout || DEFAULT_KEYS;
@@ -667,6 +669,7 @@ export struct TerminalPane {
           Button(this.fontSize === 12 ? localized($r('app.string.term_font_small')) :
             this.fontSize === 17 ? localized($r('app.string.term_font_large')) : localized($r('app.string.term_font_medium')), { type: ButtonType.Normal })
             .height(34).fontSize(12).padding({ left: 8, right: 8 })
+            .borderRadius(RADIUS.tile)
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
             .bindMenu([
               { value: localized($r('app.string.term_font_small_only')), action: () => this.changeFont(12) },
@@ -678,11 +681,13 @@ export struct TerminalPane {
           if (this.showWeb) {
             Button(this.dimensions || localized($r('app.string.term_fit')), { type: ButtonType.Normal })
               .height(34).fontSize(12).padding({ left: 8, right: 8 })
+              .borderRadius(RADIUS.tile)
               .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
               .accessibilityText(localizedArgs($r('app.string.term_fit_a11y'), this.dimensions)).enabled(this.online && this.ready)
               .onClick(() => this.fitViewport())
           }
           Button(localized($r('app.string.term_clear')), { type: ButtonType.Normal }).height(34).fontSize(12).padding({ left: 8, right: 8 })
+            .borderRadius(RADIUS.tile)
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
             .accessibilityText(localized($r('app.string.term_clear_a11y'))).onClick(() => {
               if (this.showWeb) {
@@ -698,7 +703,7 @@ export struct TerminalPane {
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([this.follow ?
               $r('app.color.orca_console_muted') : $r('app.color.orca_console_text')])
-          }.width(34).height(34).padding(0).backgroundColor(Color.Transparent)
+          }.width(34).height(34).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
             .accessibilityText(localized($r('app.string.term_bottom'))).onClick(() => this.showWeb ? this.runWeb('bottom()') : this.bottom())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
