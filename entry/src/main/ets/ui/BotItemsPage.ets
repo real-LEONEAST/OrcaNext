@@ -4,7 +4,7 @@ import {
   BOTS_ITEMS, BotItem, BotItemComment, BotItemEvent, BotItemGroups, BotItemImage,
   BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite, botItemStatusLabel, botItemTimestamp,
   formatRelativeTime, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID,
-  ITEM_PLAIN_COMMENT, ITEM_WAITING, itemEventNumber, BotTidyUpReply, BotUpdatePatch
+  ITEM_PLAIN_COMMENT, ITEM_WAITING, itemEventNumber
 } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
@@ -17,6 +17,8 @@ import { BotItemPicture } from './ChatMediaSheet';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
+import { BotManagementSheet } from './BotManagementSheet';
+import { BotUpkeepScope, upkeep, upkeepError } from './models/BotUpkeep';
 import {
   BotDecisionDraft, BotDecisionSender, BotDecisionSet, botItemDecisions, decisionDraftKey, needsDecisionHistory,
   readDecisionPage
@@ -36,13 +38,11 @@ import {
   SECTION_PROMINENT, TABULAR_NUMS_FEATURE, lineHeightFp
 } from './theme/Typography';
 
-interface BotSettingsValues { name: string; agent: string; paused: boolean }
-
 @Component
 export struct BotItemsPage {
   @Require service?: OrcaClientService = undefined;
   @Require bot?: DesktopBot = undefined;
-  @Prop hostId: string = '';
+  @Prop @Watch('closeSettings') hostId: string = '';
   @Prop initialItemNumber: number = 0;
   @Prop initialItemUid?: string = undefined;
   @Prop initialQuestionId?: string = undefined;
@@ -84,12 +84,8 @@ export struct BotItemsPage {
   @State private inlineReplyUid: string = '';
   @State private filterMode: string = 'all';
   @State private botSettingsOpen: boolean = false;
-  @State private settingsBusy: boolean = false;
-  @State private settingsName: string = '';
-  @State private settingsAgent: string = '';
-  @State private settingsComputer: string = '';
-  @State private settingsPaused: boolean = false;
-  @State private settingsTidyUp?: BotTidyUpReply = undefined;
+  @State private settingsPage: string = 'home';
+  private settingsScope?: BotUpkeepScope;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   private stopObserving?: () => void;
   private epoch = 0;
@@ -99,16 +95,16 @@ export struct BotItemsPage {
 
   aboutToAppear(): void {
     this.visible = true;
-    this.settingsName = this.bot!.name;
-    this.settingsAgent = this.bot!.agent ?? '';
-    this.settingsComputer = this.bot!.folderWorkspaceId ?? '';
-    this.settingsPaused = this.bot!.paused === true;
     this.uid = this.initialItemUid?.trim() ?? '';
     this.targetQuestion = this.initialQuestionId?.trim() ?? '';
     this.pendingInitialItem = !this.uid && Number.isSafeInteger(this.initialItemNumber) && this.initialItemNumber > 0;
     this.stopObserving = this.service!.observeHosts(() => {
       const host = this.service!.getHostSnapshot(this.hostId);
       this.state = host?.state ?? ConnectionState.Idle;
+      if (this.settingsScope && !this.settingsScope.current()) {
+        if (this.settingsScope.writing) this.problem = upkeep('bot_mgmt_unknown');
+        this.closeSettings();
+      }
       if (this.state === ConnectionState.Connected && this.epoch !== host?.connectionEpoch) {
         this.mediaEpoch = 0;
         this.epoch = host?.connectionEpoch ?? 0;
@@ -124,6 +120,7 @@ export struct BotItemsPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.closeSettings();
     this.token++;
     this.stopObserving?.();
   }
@@ -505,90 +502,48 @@ export struct BotItemsPage {
     ];
   }
 
-  private openBotSettings(): void {
-    this.settingsName = this.bot!.name;
-    this.settingsAgent = this.bot!.agent ?? '';
-    this.settingsComputer = this.bot!.folderWorkspaceId ?? '';
-    this.settingsPaused = this.bot!.paused === true;
-    this.settingsTidyUp = undefined;
-    this.botSettingsOpen = true;
-    this.service!.rpcFor(this.hostId).readBotTidyUp(this.bot!.id).then(value => {
-      if (this.visible) {
-        this.settingsTidyUp = value;
-      }
-    }).catch(() => {});
+  private closeSettings(): void {
+    this.settingsScope = undefined;
+    this.botSettingsOpen = false;
   }
 
-  private async saveBotSettings(): Promise<void> {
-    if (this.settingsBusy || !this.online()) {
-      return;
-    }
-    const before: BotSettingsValues = { name: this.bot!.name, agent: this.bot!.agent ?? '', paused: this.bot!.paused === true };
-    const next: BotSettingsValues = { name: this.settingsName.trim() || before.name, agent: this.settingsAgent.trim() || before.agent,
-      paused: this.settingsPaused };
-    const patch: BotUpdatePatch = { name: next.name, agent: next.agent, paused: next.paused };
-    this.settingsBusy = true;
+  private openBotSettings(): void {
+    if (!this.visible || !this.online() || this.botSettingsOpen) return;
     try {
-      const updated = await this.service!.rpcFor(this.hostId).updateBot(this.bot!.id, patch);
-      this.bot!.name = updated?.name ?? next.name;
-      this.bot!.agent = updated?.agent ?? next.agent;
-      this.bot!.paused = updated?.paused ?? next.paused;
-      this.settingsName = this.bot!.name;
-      this.settingsAgent = this.bot!.agent ?? '';
-      this.settingsPaused = this.bot!.paused === true;
-      this.botSettingsOpen = false;
+      const rpc = this.service!.rpcFor(this.hostId);
+      const target = this.service!.getHostSnapshot(this.hostId);
+      if (target?.state !== ConnectionState.Connected || target.connectionEpoch !== this.epoch) {
+        this.problem = upkeep('bot_mgmt_unknown');
+        return;
+      }
+      this.settingsScope = new BotUpkeepScope(this.hostId, this.bot!.id, this.epoch, rpc, scope => {
+        if (!this.visible || !this.botSettingsOpen || scope !== this.settingsScope) return false;
+        const host = this.service!.getHostSnapshot(this.hostId);
+        return host?.state === ConnectionState.Connected && scope.matches(this.hostId, this.bot!.id, host.connectionEpoch);
+      });
+      this.settingsPage = 'home';
+      this.botSettingsOpen = true;
     } catch (error) {
-      this.settingsName = before.name;
-      this.settingsAgent = before.agent;
-      this.settingsPaused = before.paused;
-      this.problem = sendError(error as Error, 'Bot 设置保存失败');
-    } finally {
-      this.settingsBusy = false;
+      this.problem = upkeepError(error as Error);
     }
   }
 
   @Builder
   botSettingsSheet() {
-    Scroll() {
-      Column({ space: 12 }) {
-        GroupedCard({ onSheet: true }) {
-          Column({ space: 10 }) {
-            Text('名称').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
-            TextInput({ text: this.settingsName, placeholder: 'Bot 名称' }).width('100%')
-              .onChange(value => this.settingsName = value)
-            Text('Agent / 模型').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
-            TextInput({ text: this.settingsAgent, placeholder: '默认 Agent 或模型' }).width('100%')
-              .onChange(value => this.settingsAgent = value)
-            Text('所属电脑').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
-            Text(this.settingsComputer || '当前配对电脑').fontSize(14).fontColor($r('app.color.orca_ink'))
-            Row() {
-              Text(this.settingsPaused ? '已暂停' : '已启用').fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-              Toggle({ type: ToggleType.Switch, isOn: !this.settingsPaused }).enabled(!this.settingsBusy)
-                .onChange(value => this.settingsPaused = !value)
-            }.width('100%')
-          }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+    if (this.settingsScope) {
+      BotManagementSheet({
+        scope: this.settingsScope,
+        page: $settingsPage,
+        hostName: this.service!.getHostSnapshot(this.hostId)?.profile.name ?? '',
+        onSaved: (scope: BotUpkeepScope, bot: DesktopBot) => {
+          if (!scope.current() || bot.id !== scope.botId) return;
+          this.bot!.name = bot.name;
+          this.bot!.agent = bot.agent;
+          this.bot!.paused = bot.paused;
+          this.closeSettings();
         }
-        if (this.settingsTidyUp?.tidyUp) {
-          GroupedCard({ onSheet: true }) {
-            Column({ space: 4 }) {
-              Text('长期无活动 / 记忆维护').fontSize(14).fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.orca_ink'))
-              Text(this.settingsTidyUp!.tidyUp!.turnedOff ? '已暂停' :
-                this.settingsTidyUp!.tidyUp!.running ? '维护进行中' :
-                this.settingsTidyUp!.tidyUp!.setting?.on === false ? '未启用' : '按计划维护')
-                .fontSize(13).fontColor($r('app.color.orca_secondary'))
-              if (this.settingsTidyUp!.tidyUp!.last?.at) {
-                Text('上次维护 ' + formatRelativeTime(this.settingsTidyUp!.tidyUp!.last!.at))
-                  .fontSize(12).fontColor($r('app.color.orca_muted'))
-              }
-            }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
-          }
-        }
-        Button('保存', { type: ButtonType.Normal }).width('100%').height(44)
-          .enabled(!this.settingsBusy && this.online()).backgroundColor($r('app.color.orca_create_action'))
-          .fontColor($r('app.color.orca_on_create_action')).onClick(() => this.saveBotSettings())
-      }.width('100%').padding({ left: 16, right: 16, bottom: 22 })
-    }.width('100%').height('100%')
+      })
+    }
   }
 
   private snoozeLabel(until?: number | null): string {
@@ -985,8 +940,9 @@ export struct BotItemsPage {
           .bindMenu(this.filterMenu())
         Button({ type: ButtonType.Normal }) {
           UiIcon({ glyph: $r('app.media.ui_settings'), iconSize: 18, tint: $r('app.color.orca_muted') })
-        }.width(36).height(36).padding(0).borderRadius(18).backgroundColor(Color.Transparent)
-          .accessibilityText('Bot 设置').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        }.width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+          .accessibilityText(upkeep('bot_mgmt_title')).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .enabled(this.online())
           .onClick(() => this.openBotSettings())
       }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 2 })
       if (!this.online()) {
@@ -1081,7 +1037,16 @@ export struct BotItemsPage {
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
       .bindSheet($$this.botSettingsOpen, this.botSettingsSheet(), {
-        title: { title: 'Bot 设置' }, height: SheetSize.MEDIUM, showClose: true,
+        title: { title: upkeep('bot_mgmt_title') }, height: SheetSize.LARGE, showClose: true,
+        onWillDismiss: (action: DismissSheetAction) => {
+          if (this.settingsScope?.writing) return;
+          if (action.reason === DismissReason.PRESS_BACK && this.settingsPage !== 'home') {
+            this.settingsPage = 'home';
+            return;
+          }
+          this.settingsScope = undefined;
+          action.dismiss();
+        },
         blurStyle: surfaceSheetBlurStyle(),
         backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
         preferType: SheetType.BOTTOM

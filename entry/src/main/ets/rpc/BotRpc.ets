@@ -2,6 +2,7 @@ import { t } from '../ui/models/Localizer';
 
 export const BOTS_MOBILE = 'bots.mobile.v1';
 export const BOTS_ITEMS = 'bots.items.v1';
+export const BOTS_TIDY_UP_TIME = 'bots.tidy-up-time.v1';
 export const ITEM_WAITING = 'bots.item-waiting.v1';
 export const PERSISTENT_NEEDS_YOU = 'bots.persistent-needs-you.v1';
 export const ITEM_COMMENT_ID = 'bots.item-comment-request-id.v1';
@@ -180,34 +181,94 @@ export interface BotUpdatePatch {
   name?: string;
   agent?: string;
   paused?: boolean;
+  tidyUp?: BotTidyUpPatch;
 }
 
-export interface BotTidyUpSetting {
+export interface BotMemoryDelta {
+  line: string;
+  after: string | null;
+}
+
+interface MemoryChat { kind: 'chat'; sessionId: string; source: string | null }
+interface MemoryKept { kind: 'kept'; sessionId: string }
+interface MemoryOwner { kind: 'owner'; via?: 'cli' }
+interface MemoryBot { kind: 'bot'; sessionId: string }
+interface MemoryUndo { kind: 'undo'; of: string }
+interface MemoryTidyUp { kind: 'tidy-up' }
+export type BotMemoryAuthor = MemoryChat | MemoryKept | MemoryOwner | MemoryBot | MemoryUndo | MemoryTidyUp;
+
+interface BotMemoryChange {
+  added: BotMemoryDelta[];
+  removed: BotMemoryDelta[];
+}
+
+export interface BotMemoryHistoryRow {
+  id: string;
+  at: number;
+  by: BotMemoryAuthor;
+  chat: string | null;
+  change: BotMemoryChange;
+  undoable: boolean;
+}
+
+export interface BotMemoryHistoryReply { rows: BotMemoryHistoryRow[] }
+export interface BotMemoryUndoReply { undone: boolean }
+
+export interface BotTidyUpPatch {
   on?: boolean;
-  every?: string;
+  every?: 'night' | 'week';
   at?: string;
 }
 
+export interface BotTidyUpSetting {
+  on: boolean;
+  every: 'night' | 'week';
+  at?: string;
+  since?: number;
+  atSince?: number;
+}
+
+export interface BotTidyUpFailure {
+  code: string;
+  params?: Record<string, string | number>;
+}
+
+export interface BotTidyUpFiled { topic: string; count: number }
+
 export interface BotTidyUpLast {
-  at?: number;
-  tookMs?: number;
-  undone?: boolean;
-  error?: string;
-  failure?: string;
+  at: number;
+  tookMs: number;
+  rowId: string | null;
+  chats: number;
+  learned: string[];
+  replaced: string[];
+  filed: BotTidyUpFiled[];
+  moved: number;
+  merged: number;
+  skipped?: string[];
+  undone: boolean;
 }
 
 export interface BotTidyUpData {
-  setting?: BotTidyUpSetting;
-  last?: BotTidyUpLast | null;
-  running?: boolean;
-  turnedOff?: boolean;
-  turnedOffFailure?: string;
-  error?: string | null;
-  failure?: string;
+  setting: BotTidyUpSetting;
+  last: BotTidyUpLast | null;
+  running: boolean;
+  turnedOff: string | null;
+  turnedOffFailure?: BotTidyUpFailure;
+  error: string | null;
+  failure?: BotTidyUpFailure;
 }
 
 export interface BotTidyUpReply {
-  tidyUp?: BotTidyUpData;
+  tidyUp: BotTidyUpData;
+}
+
+export interface BotTidyUpStartReply { started: true }
+export interface BotTidyUpUndoReply extends BotTidyUpReply { undone: boolean }
+
+export function botMethodUnavailable(code?: string): boolean {
+  return code === 'method_not_found' || code === 'method_not_supported' || code === 'unknown_method' ||
+    code === 'capability_missing' || code === 'unsupported';
 }
 
 export interface BotItemPage {
