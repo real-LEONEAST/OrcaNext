@@ -73,6 +73,39 @@ test('Bot management strings match all pane and model references, fallbacks and 
   }
 });
 
+test('usage mode labels and unified percent copy keep one visible percent sign in both locales', () => {
+  const base = strings('base');
+  const english = strings('en_US');
+  assert.equal(base.get('usage_mode_used'), '已用');
+  assert.equal(base.get('usage_mode_remaining'), '剩余');
+  assert.equal(english.get('usage_mode_used'), 'Used');
+  assert.equal(english.get('usage_mode_remaining'), 'Remaining');
+  for (const key of ['aux_usage_percent_used', 'aux_usage_percent_remaining',
+    'aux_usage_percent_used_a11y', 'aux_usage_percent_remaining_a11y',
+    'aux_usage_used', 'aux_usage_used_a11y', 'aux_usage_remaining', 'aux_usage_remaining_a11y']) {
+    for (const [locale, map] of [['base', base], ['en_US', english]]) {
+      const template = map.get(key);
+      assert.match(template, /%s%%/, `${locale}:${key}`);
+      assert.equal(template.replace(/%s/g, '').replace(/%%/g, '').includes('%'), false, `${locale}:${key}`);
+    }
+    assert.deepEqual(english.get(key).match(/%s/g), base.get(key).match(/%s/g), key);
+  }
+});
+
+test('shared reorder hint, silent notification label, and retained navigation keys stay bilingual', () => {
+  const base = strings('base');
+  const english = strings('en_US');
+  assert.doesNotMatch(base.get('more_reorder_hint'), /底部/);
+  assert.doesNotMatch(english.get('more_reorder_hint'), /\bbottom\b/i);
+  assert.match(base.get('settings_system_notifications'), /静默/);
+  assert.match(base.get('settings_system_notifications'), /通知中心/);
+  assert.match(english.get('settings_system_notifications'), /silent/i);
+  assert.match(english.get('settings_system_notifications'), /notification center/i);
+  for (const key of ['nav_home', 'nav_expand', 'nav_collapse']) {
+    assert.ok(base.has(key) && english.has(key), key);
+  }
+});
+
 test('Agent session release strings have English translations, matching format arguments and a call site', () => {
   const base = strings('base');
   const english = strings('en_US');

@@ -23,6 +23,14 @@ import {
   serializeTabOrder
 } from '../models/TabOrder';
 import { parseThemeMode, ThemeMode } from './Theme';
+import {
+  DEFAULT_USAGE_DISPLAY_MODE,
+  UsageDisplayMode,
+  USAGE_DISPLAY_PREF_KEY,
+  USAGE_DISPLAY_STORAGE_KEY,
+  parseUsageDisplayMode,
+  serializeUsageDisplayMode
+} from '../models/UsageDisplay';
 
 export class ThemeStore {
   private readonly context: common.UIAbilityContext;
@@ -34,9 +42,11 @@ export class ThemeStore {
   private userChoice = false;
   private reducedChoice = false;
   private tabOrderChoice = false;
+  private usageDisplayChoice = false;
   private preference: ThemeMode = 'system';
   private reducedEffects: boolean = false;
   private tabOrder: ReorderableTabId[] = normalizeTabOrder(DEFAULT_REORDERABLE_TABS);
+  private usageDisplayMode: UsageDisplayMode = DEFAULT_USAGE_DISPLAY_MODE;
   private settingsPrefs?: SettingsPrefs;
   private systemDark: boolean;
   private actualDark: boolean;
@@ -70,6 +80,15 @@ export class ThemeStore {
       }
     } catch {
       // Keep default tab order if preferences lookup fails.
+    }
+    try {
+      const savedUsageDisplay = await this.store.get(USAGE_DISPLAY_PREF_KEY, DEFAULT_USAGE_DISPLAY_MODE) as string;
+      if (!this.usageDisplayChoice) {
+        this.usageDisplayMode = parseUsageDisplayMode(savedUsageDisplay);
+        AppStorage.setOrCreate<string>(USAGE_DISPLAY_STORAGE_KEY, serializeUsageDisplayMode(this.usageDisplayMode));
+      }
+    } catch {
+      // Keep default used/remaining display if preferences lookup fails.
     }
     if (!this.userChoice) {
       this.apply(mode);
@@ -177,6 +196,26 @@ export class ThemeStore {
     return this.setTabOrder(DEFAULT_REORDERABLE_TABS);
   }
 
+  async setUsageDisplayMode(mode: string): Promise<void> {
+    const next = parseUsageDisplayMode(mode);
+    this.usageDisplayChoice = true;
+    this.usageDisplayMode = next;
+    const serialized = serializeUsageDisplayMode(next);
+    AppStorage.setOrCreate<string>(USAGE_DISPLAY_STORAGE_KEY, serialized);
+    this.writes = this.writes.catch(() => {}).then(async () => {
+      try {
+        if (!this.store) {
+          this.store = await preferences.getPreferences(this.context, { name: 'appearance' });
+        }
+        await this.store.put(USAGE_DISPLAY_PREF_KEY, serialized);
+        await this.store.flush();
+      } catch {
+        // Retain in-memory usage display preference if persistence fails.
+      }
+    });
+    return this.writes;
+  }
+
   // Restore once, including when an edit arrives before open() has finished.
   private restoreSettingsPrefs(store: preferences.Preferences): void {
     if (this.settingsPrefs) {
@@ -243,6 +282,7 @@ export class ThemeStore {
     AppStorage.setOrCreate<ThemeMode>('orcaEffectiveTheme', this.actualDark ? 'dark' : 'light');
     AppStorage.setOrCreate<boolean>(REDUCED_EFFECTS_STORAGE_KEY, this.reducedEffects);
     AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(this.tabOrder));
+    AppStorage.setOrCreate<string>(USAGE_DISPLAY_STORAGE_KEY, serializeUsageDisplayMode(this.usageDisplayMode));
     this.syncBars();
   }
 }

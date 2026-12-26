@@ -6,14 +6,25 @@ import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { DisclosureArrow, HostSwitcher, Notice, actionFocus } from './Chrome';
 import { IconButton } from './IconControls';
-import { clampUsagePercent, usageMeterTone } from './models/Batch1Polish';
+import { usageMeterTone } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
 import { connectionLabel, friendlyError } from './models/Presentation';
+import {
+  DEFAULT_USAGE_DISPLAY_MODE,
+  UsageDisplayMode,
+  UsageDisplayResult,
+  USAGE_DISPLAY_STORAGE_KEY,
+  parseUsageDisplayMode,
+  resolveUsageDisplay,
+  serializeUsageDisplayMode
+} from './models/UsageDisplay';
 import { DIVIDER_INSET_TEXT, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { HarnessIcon } from './primitives/HarnessIcon';
+import { SegmentedControl, SegmentOption } from './primitives/SegmentedControl';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS, SCREEN_INSET } from './theme/Theme';
+import { ThemeStore } from './theme/ThemeStore';
 import {
   BADGE,
   META,
@@ -31,6 +42,7 @@ struct UsageReadingCard {
   @Prop providerId: string = '';
   @Prop showAccount: boolean = true;
   @Prop preview: boolean = false;
+  @Prop displayMode: UsageDisplayMode = 'used';
 
   private status(): string {
     if (this.reading.fetching || this.reading.rateLimits?.status === 'fetching') {
@@ -40,6 +52,22 @@ struct UsageReadingCard {
       return localized($r('app.string.aux_usage_failed'));
     }
     return localized($r('app.string.aux_usage_unsupported'));
+  }
+
+  private displayValue(meter: UsageMeter): UsageDisplayResult {
+    return resolveUsageDisplay(meter.percent, this.displayMode);
+  }
+
+  private percentLabel(value: UsageDisplayResult): string {
+    const key: Resource = value.mode === 'remaining' ?
+      $r('app.string.aux_usage_percent_remaining') : $r('app.string.aux_usage_percent_used');
+    return localizedArgs(key, value.percent.toString());
+  }
+
+  private percentAccessibilityLabel(meter: UsageMeter, value: UsageDisplayResult): string {
+    const key: Resource = value.mode === 'remaining' ?
+      $r('app.string.aux_usage_percent_remaining_a11y') : $r('app.string.aux_usage_percent_used_a11y');
+    return localizedArgs(key, meter.label, value.percent.toString());
   }
 
   private meterColor(usedPercent: number): Resource {
@@ -99,7 +127,7 @@ struct UsageReadingCard {
                 .fontColor($r('app.color.orca_ink'))
                 .layoutWeight(1)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(localizedArgs($r('app.string.aux_usage_used'), clampUsagePercent(meter.percent)))
+              Text(this.percentLabel(this.displayValue(meter)))
                 .fontSize(ROW_SUBTITLE.fontSize)
                 .lineHeight(lineHeightFp(ROW_SUBTITLE))
                 .fontWeight(FontWeight.Medium)
@@ -107,9 +135,9 @@ struct UsageReadingCard {
                 .fontColor($r('app.color.orca_ink'))
                 .flexShrink(0)
             }.width('100%').alignItems(VerticalAlign.Center)
-            Stack({ alignContent: Alignment.Start }) {
+            Stack({ alignContent: this.displayValue(meter).fillFromEnd ? Alignment.End : Alignment.Start }) {
               Row()
-                .width(`${clampUsagePercent(meter.percent)}%`)
+                .width(`${this.displayValue(meter).percent}%`)
                 .height(6)
                 .borderRadius(3)
                 .backgroundColor(this.meterColor(meter.percent))
@@ -120,8 +148,7 @@ struct UsageReadingCard {
             .clip(true)
             .backgroundColor($r('app.color.orca_raised'))
             .accessibilityGroup(true)
-            .accessibilityText(localizedArgs($r('app.string.aux_usage_used_a11y'), meter.label,
-              clampUsagePercent(meter.percent)))
+            .accessibilityText(this.percentAccessibilityLabel(meter, this.displayValue(meter)))
             if (meter.reset) {
               Text(localizedArgs($r('app.string.aux_usage_reset'), meter.reset))
                 .fontSize(META.fontSize)
@@ -139,6 +166,7 @@ struct UsageReadingCard {
 @Component
 struct UsageProviderCard {
   @Require @Prop provider: UsageProvider;
+  @Prop displayMode: UsageDisplayMode = 'used';
   @State private expanded: boolean = true;
 
   private updatedLabel(): string {
@@ -192,11 +220,11 @@ struct UsageProviderCard {
             if (index > 0) {
               GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
             }
-            UsageReadingCard({ reading: row, providerId: this.provider.id }).padding(16)
+            UsageReadingCard({ reading: row, providerId: this.provider.id, displayMode: this.displayMode }).padding(16)
           }, (row: UsageReading) => row.key)
         } else if (this.current()) {
-          UsageReadingCard({ reading: this.current()!, providerId: this.provider.id, showAccount: true, preview: true })
-            .padding(16)
+          UsageReadingCard({ reading: this.current()!, providerId: this.provider.id, showAccount: true, preview: true,
+            displayMode: this.displayMode }).padding(16)
         }
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -212,6 +240,7 @@ export struct AccountUsageSheet {
   @Prop @Watch('externalRefresh') refreshToken: number = 0;
   onLoadingChange: (loading: boolean) => void = () => {};
   sessionId: string = '';
+  @StorageProp(USAGE_DISPLAY_STORAGE_KEY) private usageDisplayRaw: string = DEFAULT_USAGE_DISPLAY_MODE;
   @State private loading: boolean = false;
   @State private problem: string = '';
   @State private reading?: RateLimits = undefined;
@@ -318,6 +347,36 @@ export struct AccountUsageSheet {
     }
   }
 
+  private displayMode(): UsageDisplayMode {
+    return parseUsageDisplayMode(this.usageDisplayRaw);
+  }
+
+  private displayOptions(): SegmentOption[] {
+    return [
+      { value: 'used', label: localized($r('app.string.usage_mode_used')) },
+      { value: 'remaining', label: localized($r('app.string.usage_mode_remaining')) }
+    ];
+  }
+
+  private setUsageDisplayMode(value: string): void {
+    const next = parseUsageDisplayMode(value);
+    AppStorage.setOrCreate<string>(USAGE_DISPLAY_STORAGE_KEY, serializeUsageDisplayMode(next));
+    const store = this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore');
+    if (store) {
+      store.setUsageDisplayMode(next).catch(() => {});
+    }
+  }
+
+  @Builder
+  usageDisplayControl() {
+    SegmentedControl({
+      options: this.displayOptions(),
+      selected: this.displayMode(),
+      onSheet: this.showHeader,
+      onChange: (value: string) => this.setUsageDisplayMode(value)
+    })
+  }
+
   @Builder
   summaryCard() {
     if (this.summary) {
@@ -366,16 +425,18 @@ export struct AccountUsageSheet {
           Notice({ title: this.problem })
         }
         this.summaryCard()
+        this.usageDisplayControl()
         if (this.reading) {
           GroupedCard() {
             UsageReadingCard({
               reading: { key: 'current', rateLimits: this.reading, label: this.accountLabel, fetching: false },
-              providerId: this.reading.provider
+              providerId: this.reading.provider,
+              displayMode: this.displayMode()
             }).padding(16)
           }
         } else if (!this.sessionId) {
           ForEach(this.providers, (provider: UsageProvider) => {
-            UsageProviderCard({ provider })
+            UsageProviderCard({ provider, displayMode: this.displayMode() })
           }, (provider: UsageProvider) => provider.id)
         }
       }.width('100%').constraintSize({ maxWidth: 700 })

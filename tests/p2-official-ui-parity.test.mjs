@@ -104,8 +104,13 @@ test('P2 UI components wire decisions, read-only Bot files, segmented shell, exp
 
   const usage = read('entry/src/main/ets/ui/AccountUsageSheet.ets');
   assert.match(usage, /@State private expanded: boolean = true;/);
-  assert.match(usage, /aux_usage_used/);
+  assert.match(usage, /SegmentedControl\(/);
+  assert.match(usage, /usage_mode_used/);
+  assert.match(usage, /usage_mode_remaining/);
+  assert.match(usage, /aux_usage_percent_used/);
+  assert.match(usage, /aux_usage_percent_remaining/);
   assert.match(usage, /aux_usage_active/);
+  assert.doesNotMatch(usage, /%d%/);
 
   const autos = read('entry/src/main/ets/ui/AutomationsPage.ets');
   assert.match(autos, /auto_recent_runs/);
