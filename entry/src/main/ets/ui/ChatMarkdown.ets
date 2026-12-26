@@ -273,6 +273,8 @@ export struct MarkdownText {
   @Prop online: boolean = false;
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
+  @Prop canOpenItem: boolean = false;
+  onItem: (number: number) => void = () => {};
   @State private blocks: MarkdownBlock[] = [];
   @State private tableWidths: number[][] = [];
   @State private firstContent: number = -1;
@@ -301,21 +303,42 @@ export struct MarkdownText {
     return this.isDocumentPreview ? $r('app.color.orca_code_inline_surface') : Color.Transparent;
   }
 
+  private itemAvailable(span: MarkdownSpan): boolean {
+    return this.canOpenItem && this.online && !this.isDocumentPreview && !!this.hostId && !!this.sessionId &&
+      Number.isSafeInteger(span.itemNumber) && (span.itemNumber ?? 0) > 0 && (span.itemNumber ?? 0) <= 9999999999;
+  }
+
+  private openItem(span: MarkdownSpan): void {
+    if (this.itemAvailable(span)) this.onItem(span.itemNumber!);
+  }
+
+  @Builder
+  itemLink(span: MarkdownSpan) {
+    Span(' ' + span.text + ' ')
+      .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_brand_accent'))
+      .textBackgroundStyle({ color: $r('app.color.orca_soft_accent'), radius: RADIUS.tile })
+      .onClick(() => this.openItem(span))
+  }
+
   @Builder
   prose(block: MarkdownBlock, secondary: boolean = false) {
     Text() {
       ForEach(block.spans, (span: MarkdownSpan) => {
-        Span(span.text)
-          .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
-          .fontWeight(span.bold ? 700 : (block.kind === 'heading' ? headingSpec(block.level).fontWeight : 400))
-          .fontSize(span.code ? CODE.fontSize : (block.kind === 'heading' ? headingSpec(block.level).fontSize : CHAT_BODY.fontSize))
-          .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
-          .fontColor(secondary ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
-          .textBackgroundStyle({
-            color: span.code ? this.inlineCodeBackground() : Color.Transparent,
-            radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
-          })
-      }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
+        if (this.itemAvailable(span)) {
+          this.itemLink(span)
+        } else {
+          Span(span.itemNumber ? '[' + span.text + '](item:' + span.itemNumber + ')' : span.text)
+            .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontWeight(span.bold ? 700 : (block.kind === 'heading' ? headingSpec(block.level).fontWeight : 400))
+            .fontSize(span.code ? CODE.fontSize : (block.kind === 'heading' ? headingSpec(block.level).fontSize : CHAT_BODY.fontSize))
+            .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
+            .fontColor(secondary ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
+            .textBackgroundStyle({
+              color: span.code ? this.inlineCodeBackground() : Color.Transparent,
+              radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
+            })
+        }
+      }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code, span.itemNumber]))
     }
     .width(this.compactWidth ? undefined : '100%')
     .constraintSize({ maxWidth: '100%' })
@@ -345,17 +368,21 @@ export struct MarkdownText {
       } else {
         Text() {
           ForEach(cell.spans, (span: MarkdownSpan) => {
-            Span(span.text)
-              .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
-              .fontWeight(span.bold || header ? FontWeight.Medium : FontWeight.Regular)
-              .fontSize(span.code ? CODE_DENSE.fontSize : (header ? 15 : 16))
-              .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
-              .fontColor(header ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
-              .textBackgroundStyle({
-                color: span.code ? this.inlineCodeBackground() : Color.Transparent,
-                radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
-              })
-          }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code]))
+            if (this.itemAvailable(span)) {
+              this.itemLink(span)
+            } else {
+              Span(span.itemNumber ? '[' + span.text + '](item:' + span.itemNumber + ')' : span.text)
+                .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+                .fontWeight(span.bold || header ? FontWeight.Medium : FontWeight.Regular)
+                .fontSize(span.code ? CODE_DENSE.fontSize : (header ? 15 : 16))
+                .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
+                .fontColor(header ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
+                .textBackgroundStyle({
+                  color: span.code ? this.inlineCodeBackground() : Color.Transparent,
+                  radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
+                })
+            }
+          }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code, span.itemNumber]))
         }
         .width('100%')
         .fontSize(header ? 15 : 16)

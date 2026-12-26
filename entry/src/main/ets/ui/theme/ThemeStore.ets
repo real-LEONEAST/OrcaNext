@@ -19,7 +19,7 @@ import {
   TAB_ORDER_PREF_KEY,
   TAB_ORDER_STORAGE_KEY,
   normalizeTabOrder,
-  parseTabOrder,
+  normalizeHiddenTabs, parseHiddenTabs, parseTabOrder,
   serializeTabOrder
 } from '../models/TabOrder';
 import { parseThemeMode, ThemeMode } from './Theme';
@@ -45,6 +45,7 @@ export class ThemeStore {
   private usageDisplayChoice = false;
   private preference: ThemeMode = 'system';
   private reducedEffects: boolean = false;
+  private hiddenTabs: ReorderableTabId[] = [];
   private tabOrder: ReorderableTabId[] = normalizeTabOrder(DEFAULT_REORDERABLE_TABS);
   private usageDisplayMode: UsageDisplayMode = DEFAULT_USAGE_DISPLAY_MODE;
   private settingsPrefs?: SettingsPrefs;
@@ -76,7 +77,8 @@ export class ThemeStore {
       const savedOrder = await this.store.get(TAB_ORDER_PREF_KEY, '') as string;
       if (!this.tabOrderChoice) {
         this.tabOrder = parseTabOrder(savedOrder);
-        AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(this.tabOrder));
+        this.hiddenTabs = parseHiddenTabs(savedOrder);
+        AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(this.tabOrder, this.hiddenTabs));
       }
     } catch {
       // Keep default tab order if preferences lookup fails.
@@ -173,10 +175,11 @@ export class ThemeStore {
     return this.writes;
   }
 
-  async setTabOrder(order: ReadonlyArray<string>): Promise<void> {
+  async setTabOrder(order: ReadonlyArray<string>, hidden: readonly string[] = this.hiddenTabs): Promise<void> {
     this.tabOrderChoice = true;
     this.tabOrder = normalizeTabOrder(order);
-    const serialized = serializeTabOrder(this.tabOrder);
+    this.hiddenTabs = normalizeHiddenTabs(hidden);
+    const serialized = serializeTabOrder(this.tabOrder, this.hiddenTabs);
     AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serialized);
     this.writes = this.writes.catch(() => {}).then(async () => {
       try {
@@ -193,7 +196,7 @@ export class ThemeStore {
   }
 
   async resetTabOrder(): Promise<void> {
-    return this.setTabOrder(DEFAULT_REORDERABLE_TABS);
+    return this.setTabOrder(DEFAULT_REORDERABLE_TABS, []);
   }
 
   async setUsageDisplayMode(mode: string): Promise<void> {
@@ -281,7 +284,7 @@ export class ThemeStore {
     AppStorage.setOrCreate<ThemeMode>('orcaThemeMode', this.preference);
     AppStorage.setOrCreate<ThemeMode>('orcaEffectiveTheme', this.actualDark ? 'dark' : 'light');
     AppStorage.setOrCreate<boolean>(REDUCED_EFFECTS_STORAGE_KEY, this.reducedEffects);
-    AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(this.tabOrder));
+    AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(this.tabOrder, this.hiddenTabs));
     AppStorage.setOrCreate<string>(USAGE_DISPLAY_STORAGE_KEY, serializeUsageDisplayMode(this.usageDisplayMode));
     this.syncBars();
   }

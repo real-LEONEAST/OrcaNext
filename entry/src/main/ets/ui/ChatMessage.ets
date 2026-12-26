@@ -490,6 +490,8 @@ export struct ChatMessage {
           source: this.row.value.sections[index].detail,
           messageCopy: this.copyAt(index),
           compactWidth: this.row.value.role === 'user',
+          canOpenItem: this.botChat && !!this.botId && this.canOpenItem,
+          onItem: (number: number) => this.onOpenItem(number),
           imageReads: this.imageReads,
           hostId: this.hostId,
           sessionId: this.sessionId,

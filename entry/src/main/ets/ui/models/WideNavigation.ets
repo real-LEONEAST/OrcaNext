@@ -38,5 +38,5 @@ export function selectedNavigationTab(section: PrimarySection, topRoute: string,
   } else if (topRoute === 'tasks' || topRoute === 'artifacts') {
     tab = topRoute;
   }
-  return !hasRail && overflow.some(id => id === tab) ? 'more' : tab;
+  return overflow.some(id => id === tab) ? 'more' : tab;
 }

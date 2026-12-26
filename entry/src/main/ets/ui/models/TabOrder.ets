@@ -1,7 +1,5 @@
-// Pure bottom navigation tab ordering model for compact 5-slot layout.
-// Slot 1 is always locked to 'feed' (动态), slot 5 is always locked to 'more' (更多),
-// and middle 3 slots come from the first 3 items of the 7 reorderable tabs.
-// The remaining 4 items appear in the More sheet so every destination stays reachable without duplicates.
+// Only reorderable IDs are stored. Feed, More and the independent Settings entry
+// cannot be hidden. Compact navigation takes at most three enabled destinations.
 
 export type LockedTabId = 'feed' | 'more';
 
@@ -76,24 +74,54 @@ export function normalizeTabOrder(input?: ReadonlyArray<string> | null): Reorder
   return result;
 }
 
-export function resolveCompactBottomTabs(order?: ReadonlyArray<string> | null): BottomTabId[] {
-  const normalized = normalizeTabOrder(order);
-  return [
-    'feed',
-    normalized[0],
-    normalized[1],
-    normalized[2],
-    'more'
-  ];
+interface SavedTabs {
+  order: ReorderableTabId[];
+  hidden: ReorderableTabId[];
 }
 
-// Both layouts read the full preference. Resizing never truncates or writes it.
-export function resolveRailTabs(order?: ReadonlyArray<string> | null): BottomTabId[] {
-  return ['feed', ...normalizeTabOrder(order), 'more'];
+export function normalizeHiddenTabs(input: readonly string[] = []): ReorderableTabId[] {
+  const hidden = DEFAULT_REORDERABLE_TABS.filter(id => input.includes(id));
+  // A corrupt preference must not remove every shortcut.
+  return hidden.length === DEFAULT_REORDERABLE_TABS.length ? [] : hidden;
 }
 
-export function resolveMoreSheetTabs(order?: ReadonlyArray<string> | null): ReorderableTabId[] {
-  return normalizeTabOrder(order).slice(COMPACT_CUSTOM_SLOT_COUNT);
+export function visibleTabs(order?: readonly string[] | null, hidden: readonly string[] = []): ReorderableTabId[] {
+  const excluded = normalizeHiddenTabs(hidden);
+  return normalizeTabOrder(order).filter(id => !excluded.includes(id));
+}
+
+export function resolveCompactBottomTabs(order?: readonly string[] | null, hidden: readonly string[] = []): BottomTabId[] {
+  return ['feed', ...visibleTabs(order, hidden).slice(0, COMPACT_CUSTOM_SLOT_COUNT), 'more'];
+}
+
+export function resolveRailTabs(order?: readonly string[] | null, hidden: readonly string[] = []): BottomTabId[] {
+  return ['feed', ...visibleTabs(order, hidden), 'more'];
+}
+
+export function resolveMoreSheetTabs(order?: readonly string[] | null, hidden: readonly string[] = [],
+  rail: boolean = false): ReorderableTabId[] {
+  const shown = rail ? resolveRailTabs(order, hidden) : resolveCompactBottomTabs(order, hidden);
+  return normalizeTabOrder(order).filter(id => !shown.includes(id));
+}
+
+// Enabling an overflow row on a phone must actually bring it into the bar.
+// Keep every other destination in relative order, including hidden ones.
+export function toggleTabVisibility(order: readonly string[], hidden: readonly string[], id: ReorderableTabId,
+  rail: boolean): SavedTabs {
+  const next = normalizeTabOrder(order);
+  const excluded = normalizeHiddenTabs(hidden);
+  const shown = visibleTabs(next, excluded);
+  if (excluded.includes(id)) {
+    excluded.splice(excluded.indexOf(id), 1);
+  } else if (rail || shown.indexOf(id) < COMPACT_CUSTOM_SLOT_COUNT) {
+    if (shown.length > 1 && next.includes(id)) excluded.push(id);
+    return { order: next, hidden: normalizeHiddenTabs(excluded) };
+  }
+  if (!rail && visibleTabs(next, excluded).indexOf(id) >= COMPACT_CUSTOM_SLOT_COUNT) {
+    next.splice(next.indexOf(id), 1);
+    next.splice(next.indexOf(shown[COMPACT_CUSTOM_SLOT_COUNT - 1]), 0, id);
+  }
+  return { order: next, hidden: excluded };
 }
 
 export function canMoveTabItem(order: ReadonlyArray<string>, id: ReorderableTabId, delta: -1 | 1): boolean {
@@ -147,8 +175,18 @@ export function isDefaultTabOrder(order?: ReadonlyArray<string> | null): boolean
   return true;
 }
 
-export function serializeTabOrder(order?: ReadonlyArray<string> | null): string {
-  return JSON.stringify(normalizeTabOrder(order));
+export function serializeTabOrder(order?: readonly string[] | null, hidden: readonly string[] = []): string {
+  const saved: SavedTabs = { order: normalizeTabOrder(order), hidden: normalizeHiddenTabs(hidden) };
+  return JSON.stringify(saved.hidden.length ? saved : saved.order);
+}
+
+export function parseHiddenTabs(raw?: string): ReorderableTabId[] {
+  try {
+    const saved = JSON.parse(raw ?? '') as SavedTabs;
+    return Array.isArray(saved?.order) && Array.isArray(saved.hidden) ? normalizeHiddenTabs(saved.hidden) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function parseTabOrder(raw: Object | string | null | undefined): ReorderableTabId[] {
@@ -164,6 +202,9 @@ export function parseTabOrder(raw: Object | string | null | undefined): Reordera
   }
   try {
     const parsed: Object = JSON.parse(trimmed);
+    if (Array.isArray((parsed as SavedTabs)?.order)) {
+      return normalizeTabOrder((parsed as SavedTabs).order);
+    }
     if (Array.isArray(parsed)) {
       return normalizeTabOrder(parsed.map((entry: Object) => String(entry)));
     }

@@ -1,5 +1,5 @@
 import type { OrcaClientService } from '../../app/OrcaClientService';
-import type { BotItemSummary } from '../../rpc/BotItemMail';
+import { BotItemSummary, pendingItemQuestion } from '../../rpc/BotItemMail';
 import { BOTS_ITEMS, BotItem, BotItemEvent, itemEventNumber } from '../../rpc/BotRpc';
 import type { RuntimeRpc } from '../../rpc/RuntimeRpc';
 import { ConnectionState } from '../../session/HostSession';
@@ -12,14 +12,28 @@ import {
 export function canReadInlineAsk(summary: BotItemSummary, hostId: string, botId: string, sessionId: string,
   epoch: number, caps: string[], canAnswer: boolean, service?: OrcaClientService): boolean {
   if (!canAnswer || !hostId?.trim() || !botId?.trim() || !sessionId?.trim() || !Number.isSafeInteger(epoch) ||
-    epoch <= 0 || !caps?.includes(BOTS_ITEMS) || summary.ownerBotId !== botId || summary.answered ||
-    !summary.uid?.trim() || summary.uid.trim() !== summary.uid || !summary.questionId?.trim() ||
-    !summary.entries?.some(entry => entry.event === 'commented' && entry.uid === summary.uid &&
-      entry.question?.id === summary.questionId)) {
+    epoch <= 0 || !caps?.includes(BOTS_ITEMS) || (summary.ownerBotId !== undefined && summary.ownerBotId !== botId) ||
+    !pendingItemQuestion(summary) || !summary.uid?.trim() || summary.uid.trim() !== summary.uid) {
     return false;
   }
+  // Older live notes omit the owner or question ID. A read is scoped to the
+  // current Bot, and readDecisionPage verifies the returned owner and UID.
+  const comment = summary.entries?.some(entry => entry.event === 'commented' && entry.uid === summary.uid &&
+    (summary.questionId ? entry.question?.id === summary.questionId :
+      !entry.question?.id && !!summary.questionText &&
+      (entry.question?.text === summary.questionText || entry.text === summary.questionText)));
+  if (!comment) return false;
   const host = service?.getHostSnapshot(hostId);
   return host?.profile.hostId === hostId && host.state === ConnectionState.Connected && host.connectionEpoch === epoch;
+}
+
+// Use only the current server-side question, never an event ID inferred
+// from a transport message. Legacy text must match the entire prompt set.
+export function inlineAskMatches(summary: BotItemSummary, ask?: BotDecisionSet): boolean {
+  if (!ask || !ask.open.length || !ask.eventId || ask.uid !== summary.uid || !pendingItemQuestion(summary)) return false;
+  if (summary.questionId) return ask.eventId === summary.questionId;
+  const text = summary.questionText?.trim().replace(/\s+/g, ' ');
+  return !!text && text === ask.decisions.map(decision => decision.question).join('\n').trim().replace(/\s+/g, ' ');
 }
 
 export function openAskSource(item: BotItem | undefined, onSourceChat: ((chatId: string) => void) | undefined,

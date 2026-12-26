@@ -192,6 +192,18 @@ export function homeBotStrip(rows: HomeBotRow[], hosts: HomeBotHost[], agents: A
   });
 }
 
+// Each cell owns its half-gutters. No trailing gap or partial fifth slot.
+export function stripCellWidth(width: number, count: number, loaded: boolean): number {
+  const columns = loaded ? Math.max(1, Math.min(4, count)) : 4;
+  return Number.isFinite(width) && width > 0 ? width / columns : 0;
+}
+
+export function stripFadeStops(width: number, count: number, offset: number): number[] {
+  const extent = (count - 4) * stripCellWidth(width, count, true);
+  const fade = width > 0 ? Math.min(18 / width, 0.06) : 0;
+  return [extent > 0 && offset > 0.5 ? fade : 0, extent - offset > 0.5 ? 1 - fade : 1];
+}
+
 export function stripPlaceholders(loaded: boolean, count: number): number {
   return loaded ? 0 : Math.max(0, 4 - count);
 }

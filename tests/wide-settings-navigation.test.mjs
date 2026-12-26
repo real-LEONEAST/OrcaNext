@@ -4,7 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { replaceTopDetail } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { launchTab } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
-import { moveTabOrderItem, parseTabOrder, resolveCompactBottomTabs, resolveMoreSheetTabs, resolveRailTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
+import { moveTabOrderItem, parseHiddenTabs, parseTabOrder, resolveCompactBottomTabs, resolveMoreSheetTabs, resolveRailTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import { RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
 import { widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 
@@ -39,7 +39,7 @@ function router(width) {
   };
   const page = handlers(index, ['compact', 'expanded', 'listWidth', 'windowChanged', 'handleBottomTabTap',
     'openMoreTab', 'openDetail', 'changeSection', 'popPage', 'onBackPress', 'syncRoute'], {
-    widthClass, RAIL_WIDTH, replaceTopDetail, isBotChatRoute: () => false
+    widthClass, RAIL_WIDTH, replaceTopDetail, parseHiddenTabs, isBotChatRoute: () => false
   });
   return Object.assign(page, {
     paths, stack, metrics: { width, height: 800 }, topRoute: '', section: 'feed', navigationRequest: 0,
@@ -66,7 +66,7 @@ test('rail and More track the current order, including a tab moved across the th
   assert.deepEqual(resolveCompactBottomTabs(order), ['feed', 'tasks', 'bot', 'agents', 'more']);
   const overflow = resolveMoreSheetTabs(order);
   const active = (section, route = '', open = false, rail = true) =>
-    selectedNavigationTab(section, route, overflow, open, rail);
+    selectedNavigationTab(section, route, rail ? resolveMoreSheetTabs(order, [], true) : overflow, open, rail);
   assert.equal(active('tasks'), 'tasks');
   assert.equal(active('activity'), 'activity');
   assert.equal(active('feed', 'agent-activity'), 'activity');

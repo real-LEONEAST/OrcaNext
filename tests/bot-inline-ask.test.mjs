@@ -63,7 +63,7 @@ test('only a live explicit note for this host, Bot, timeline and connection perm
   assert.equal(update.itemEventId, 'e99');
   assert.equal(summary.questionId, 'e10');
   assert.equal(allowed(), true);
-  for (const changes of [{ uid: '' }, { ownerBotId: 'other' }, { ownerBotId: undefined }, { answered: true },
+  for (const changes of [{ uid: '' }, { ownerBotId: 'other' }, { ownerBotId: '' }, { answered: true },
     { entries: undefined }, { entries: [{ ...note, uid: 'another' }] }, { questionId: undefined },
     { questionId: update.itemEventId }, { entries: [{ ...note, question: { text: note.title } }] }]) {
     assert.equal(allowed(changes), false);
@@ -275,7 +275,7 @@ test('chat and task cards share the same draft model, lazy reads, refresh hook a
   }
   assert.match(chat, /\.onVisibleAreaChange\(\[0\][\s\S]*?this\.loadAsk\(\)/);
   assert.match(chat, /if \(this\.expanded\) this\.loadAsk\(\)/);
-  assert.match(chat, /result\?\.ask\?\.eventId === this\.summary\.questionId/);
+  assert.match(chat, /inlineAskMatches\(this\.summary, result\?\.ask\)/);
   assert.match(chat, /if \(result === 'sent'\) \{\s*changed\?\.\(\);\s*if \(current\(\)\) await this\.loadAsk\(\)/);
   assert.match(chat, /openAskSource\(result\?\.item, this\.onSourceChat,/);
   assert.ok(chat.indexOf('BotItemDecisionCard({') > chat.indexOf('ForEach(this.attachments()'));

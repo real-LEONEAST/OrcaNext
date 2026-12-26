@@ -281,12 +281,12 @@ test('a tap resolves the latest row by host, kind and id after refresh or a host
   page.aboutToDisappear();
 });
 
-test('strip reserves one inset, aligns source lines, renders circular faces and exposes distinct spoken states', () => {
+test('strip shares a measured column width, aligns source lines, renders circular faces and exposes distinct spoken states', () => {
   const strip = readUI('HomeBotStrip'), avatar = readUI('BotAvatar');
   assert.match(strip, /LazyForEach\(this\.rows/);
-  assert.match(strip, /\.contentStartOffset\(SCREEN_INSET\)\.contentEndOffset\(SCREEN_INSET\)/);
+  assert.match(strip, /stripCellWidth\(this.viewport, this.items.length, this.loaded\)/);
   assert.match(strip, /\.margin\(\{ top: 8, bottom: 16 \}\)/);
-  assert.match(strip, /\.width\(68\)/);
+  assert.match(strip, /\.width\(this\.cellWidth\)/);
   assert.match(strip, /avatarSize: 54, circular: true/);
   assert.match(strip, /this\.items\.some\(item => !!item\.source\)/);
   assert.match(strip, /ellipsisMode\(EllipsisMode\.CENTER\)/);

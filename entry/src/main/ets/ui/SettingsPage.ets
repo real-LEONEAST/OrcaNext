@@ -9,6 +9,7 @@ import { RADIUS, SCREEN_INSET, ThemeMode } from './theme/Theme';
 import { ThemeStore } from './theme/ThemeStore';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
+import { AboutSettings } from './AboutSettings';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ConnectionDiagnosticsSheet } from './ConnectionDiagnosticsSheet';
 import { ConnectionState } from '../session/HostSession';
@@ -16,7 +17,7 @@ import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
 import { IconListRow, UiIcon } from './IconControls';
-import { localized, localizedArgs } from './models/Localized';
+import { localized } from './models/Localized';
 import { t } from './models/Localizer';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { ROW_SUBTITLE, ROW_TITLE, SECTION_HEADER, lineHeightFp } from './theme/Typography';
@@ -38,6 +39,7 @@ export struct SettingsPage {
   @Prop @Watch('resetDetail') wide: boolean = false;
   @Prop @Watch('resetDetail') active: boolean = true;
   @Prop listWidth: number = 280;
+  @Prop titleInset: number = 0;
   @BuilderParam listDivider: () => void;
   @BuilderParam mediumNavigation: () => void;
   @Prop showBack: boolean = true;
@@ -60,6 +62,7 @@ export struct SettingsPage {
   @State private agentDefaultView: AgentViewMode = 'chat';
   private openDiagnosticAfterClose: string = '';
   private stopObserving?: () => void;
+  private versionRead: number = 0;
 
   aboutToAppear(): void {
     this.stopObserving = this.service!.observeHosts(() => this.refreshHosts());
@@ -69,12 +72,16 @@ export struct SettingsPage {
     this.appLockEnabled = this.security()?.appLockEnabled() ?? false;
     this.diagnosticsEnabled = this.security()?.diagnosticsEnabled() ?? false;
     this.readAgentDefaultView();
+    const token = ++this.versionRead;
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
-      .then(info => this.version = info.versionName)
-      .catch(() => this.version = localized($r('app.string.settings_read_version_failed')));
+      .then(info => { if (token === this.versionRead) this.version = info.versionName; })
+      .catch(() => {
+        if (token === this.versionRead) this.version = localized($r('app.string.settings_read_version_failed'));
+      });
   }
 
   aboutToDisappear(): void {
+    this.versionRead++;
     this.stopObserving?.();
     this.openDiagnosticAfterClose = '';
   }
@@ -354,12 +361,7 @@ export struct SettingsPage {
 
   @Builder
   about() {
-    Column({ space: 8 }) {
-      Text('OrcaNext').fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-      Text($r('app.string.settings_tagline')).fontSize(14).fontColor($r('app.color.orca_secondary'))
-      Text(localizedArgs($r('app.string.settings_version'), this.version)).fontSize(14).fontColor($r('app.color.orca_secondary'))
-      Text($r('app.string.settings_license')).fontSize(14).fontColor($r('app.color.orca_muted'))
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+    AboutSettings({ version: this.version, onSheet: !this.wide })
   }
 
   private selected(kind: SettingsDetail, hostId: string = ''): boolean {
@@ -423,6 +425,7 @@ export struct SettingsPage {
   private sheetHeight(): SheetSize | Length {
     switch (this.detailKind) {
       case 'usage':
+      case 'about':
       case 'privacy': return SheetSize.LARGE;
       case 'computers': return '55%';
       case 'appearance': return 320;
@@ -519,7 +522,7 @@ export struct SettingsPage {
       this.privacy()
     } else if (this.detailKind === 'terminal' || this.detailKind === 'chat' || this.detailKind === 'browser') {
       SettingsPrefsSheet({ group: this.detailKind, store: this.themeStore() })
-    } else if (this.wide) {
+    } else if (this.wide || this.detailKind === 'about') {
       Scroll() {
         Column() {
           this.simpleContent()
@@ -649,7 +652,7 @@ export struct SettingsPage {
         }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 20 })
           .alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
-    }.width(this.wide ? this.listWidth : '100%').height('100%')
+    }.width(this.wide ? this.listWidth : '100%').height('100%').padding({ top: this.titleInset })
       .backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
   }
 
@@ -663,7 +666,7 @@ export struct SettingsPage {
           Column() {
             this.settingsContent()
           }.width('100%').layoutWeight(1)
-        }.layoutWeight(1).height('100%').backgroundColor($r('app.color.orca_grouped'))
+        }.layoutWeight(1).height('100%').padding({ top: this.titleInset }).backgroundColor($r('app.color.orca_grouped'))
       } else {
         Column() {
           this.categories()

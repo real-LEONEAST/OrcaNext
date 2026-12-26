@@ -1,18 +1,24 @@
+import { deviceInfo } from '@kit.BasicServicesKit';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import { BotAvatar } from './BotAvatar';
 import { actionFocus } from './Chrome';
-import { StripFace, StripItem, stripPlaceholders } from './models/HomeBotStrip';
+import { StripFace, StripItem, stripCellWidth, stripFadeStops, stripPlaceholders } from './models/HomeBotStrip';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { localized } from './models/Localized';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
-import { RADIUS, SCREEN_INSET } from './theme/Theme';
+import { RADIUS } from './theme/Theme';
 
 @Component
 struct StripButton {
   @ObjectLink item: DataRow<StripItem>;
+  @Prop cellWidth: number = 0;
   service?: OrcaClientService;
   onOpen: (key: string) => void = () => {};
   @State private visible: boolean = false;
+
+  private avatarScale(): number {
+    return Math.min(1, Math.max(0, this.cellWidth - 4) / 64);
+  }
 
   private statusLabel(): string {
     switch (this.item.value.status) {
@@ -121,7 +127,9 @@ struct StripButton {
   build() {
     Button({ type: ButtonType.Normal, stateEffect: false }) {
       Column() {
-        this.avatar()
+        Stack() {
+          this.avatar()
+        }.width(64).height(64).hitTestBehavior(HitTestMode.None).scale({ x: this.avatarScale(), y: this.avatarScale() })
         Text(this.item.value.name)
           .width('100%').margin({ top: 5 }).textAlign(TextAlign.Center)
           .fontSize(12).lineHeight('16fp').fontWeight(this.highlighted() ? 600 : 400)
@@ -135,7 +143,8 @@ struct StripButton {
         }
       }.width('100%')
     }
-    .width(68).padding(0).borderRadius(RADIUS.surface).backgroundColor(Color.Transparent)
+    .width(this.cellWidth).padding({ left: 2, right: 2 }).borderRadius(RADIUS.surface).clip(true)
+    .backgroundColor(Color.Transparent)
     .accessibilityText(this.label())
     .focusBox(actionFocus())
     .stateStyles({ pressed: { .opacity(0.6) }, normal: { .opacity(1) } })
@@ -152,6 +161,13 @@ export struct HomeBotStrip {
   onOpen: (key: string) => void = () => {};
   private readonly rows = new KeyedDataSource<StripItem>(item => item.key);
   private delay: number = -1;
+  private readonly scroller: Scroller = new Scroller();
+  @State private viewport: number = 320;
+  @State private scrollOffset: number = 0;
+  private pressX?: number;
+  private pressOffset: number = 0;
+  private dragging: boolean = false;
+  private suppressUntil: number = 0;
   @State private showSkeleton: boolean = false;
   @State private withSource: boolean = false;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
@@ -182,33 +198,104 @@ export struct HomeBotStrip {
     this.withSource = this.items.some(item => !!item.source);
   }
 
+  private cellWidth(): number {
+    return stripCellWidth(this.viewport, this.items.length, this.loaded);
+  }
+
+  private fade(): number[] {
+    return stripFadeStops(this.viewport, this.items.length, this.scrollOffset);
+  }
+
+  private mouse(event: MouseEvent): void {
+    if (event.action === MouseAction.Press && event.button === MouseButton.Left) {
+      this.pressX = event.windowX;
+      this.pressOffset = this.scroller.currentOffset().xOffset;
+      this.suppressUntil = 0;
+      this.dragging = false;
+    } else if (this.pressX !== undefined && event.action === MouseAction.Move && this.items.length > 4) {
+      if (deviceInfo.sdkApiVersion >= 15) {
+        const pressed = event.pressedButtons;
+        if (pressed && !pressed.includes(MouseButton.Left)) {
+          this.pressX = undefined;
+          this.dragging = false;
+          return;
+        }
+      }
+      const distance = this.pressX - event.windowX;
+      if (this.dragging || Math.abs(distance) >= 4) {
+        this.dragging = true;
+        const max = (this.items.length - 4) * this.cellWidth();
+        this.scroller.scrollTo({ xOffset: Math.max(0, Math.min(max, this.pressOffset + distance)), yOffset: 0 });
+      }
+    } else if (event.action === MouseAction.Release) {
+      this.pressX = undefined;
+      if (this.dragging && this.cellWidth() > 0) {
+        this.suppressUntil = Date.now() + 250;
+        const slot = Math.round(this.scroller.currentOffset().xOffset / this.cellWidth());
+        this.scroller.scrollTo({ xOffset: slot * this.cellWidth(), yOffset: 0, animation: true });
+      }
+      this.dragging = false;
+    }
+  }
+
+  private open(key: string): void {
+    if (!this.dragging && Date.now() >= this.suppressUntil) this.onOpen(key);
+  }
+
   @Builder
   private skeleton() {
     Column({ space: 8 }) {
       Row().width(54).height(54).borderRadius(27).backgroundColor('#787880')
       Row().width(40).height(10).borderRadius(5).backgroundColor('#787880')
-    }.width(68).padding({ top: 5 })
+    }.width(this.cellWidth()).padding({ top: 5 })
       .opacity(this.showSkeleton ? (this.theme === 'dark' ? 0.36 : 0.16) : 0)
       .accessibilityLevel('no-hide-descendants')
   }
 
   build() {
-    List({ space: 12 }) {
-      LazyForEach(this.rows, (row: DataRow<StripItem>) => {
-        ListItem() {
-          StripButton({ item: row, service: this.service, onOpen: this.onOpen })
-        }
-      }, (row: DataRow<StripItem>) => row.key)
-      ForEach([0, 1, 2, 3].slice(0, stripPlaceholders(this.loaded, this.items.length)), (index: number) => {
-        ListItem() {
-          this.skeleton()
-        }
-      }, (index: number) => 'skeleton-' + index)
+    Stack() {
+      List({ scroller: this.scroller }) {
+        LazyForEach(this.rows, (row: DataRow<StripItem>) => {
+          ListItem() {
+            StripButton({ item: row, cellWidth: this.cellWidth(), service: this.service,
+              onOpen: (key: string) => this.open(key) })
+          }.width(this.cellWidth())
+        }, (row: DataRow<StripItem>) => row.key)
+        ForEach([0, 1, 2, 3].slice(0, stripPlaceholders(this.loaded, this.items.length)), (index: number) => {
+          ListItem() {
+            this.skeleton()
+          }.width(this.cellWidth())
+        }, (index: number) => 'skeleton-' + index)
+      }
+      .listDirection(Axis.Horizontal).scrollBar(BarState.Off)
+      .scrollSnapAlign(ScrollSnapAlign.START).edgeEffect(EdgeEffect.None)
+      .alignListItem(ListItemAlign.Start).cachedCount(8)
+      .width('100%').height('100%')
+      .onMouse((event: MouseEvent) => this.mouse(event))
+      .onDidScroll(() => { this.scrollOffset = this.scroller.currentOffset().xOffset; })
+      if (this.items.length > 4) {
+        // Mask the list's alpha without painting a theme-dependent background.
+        Row().width('100%').height('100%')
+          .linearGradient({ direction: GradientDirection.Right, colors: [
+            [this.fade()[0] > 0 ? Color.Transparent : Color.White, 0], [Color.White, this.fade()[0]],
+            [Color.White, this.fade()[1]], [this.fade()[1] < 1 ? Color.Transparent : Color.White, 1]
+          ] })
+          .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
+          .hitTestBehavior(HitTestMode.None)
+      }
     }
-    .listDirection(Axis.Horizontal).scrollBar(BarState.Off)
-    .contentStartOffset(SCREEN_INSET).contentEndOffset(SCREEN_INSET)
-    .alignListItem(ListItemAlign.Start).cachedCount(8)
     .width('100%').height(this.withSource ? 'calc(69vp + 30fp)' : 'calc(69vp + 16fp)')
+    .onAreaChange((_, area) => {
+      const width = Number(area.width);
+      if (width > 0 && width !== this.viewport) {
+        const first = Math.round(this.scrollOffset / this.cellWidth());
+        this.viewport = width;
+        if (this.items.length > 4 && this.scrollOffset > 0) {
+          this.scroller.scrollToIndex(Math.min(first, this.items.length - 4), false, ScrollAlign.START);
+        }
+      }
+    })
+    .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
     .margin({ top: 8, bottom: 16 })
   }
 }

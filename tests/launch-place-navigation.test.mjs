@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { parseHiddenTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setImmediate as settle } from 'node:timers/promises';
@@ -95,7 +96,7 @@ function router(env, launch) {
     part(index, '  private receivePairing()', '  private syncRoute()')
   ].join('\n');
   const page = methods(handlers, {
-    SessionSelection, ConnectionState, launchRoot, launchTab, decodeAgentNotifyTarget: JSON.parse,
+    SessionSelection, ConnectionState, launchRoot, launchTab, parseHiddenTabs, decodeAgentNotifyTarget: JSON.parse,
     systemDateTime: { getUptime: Date.now, TimeType: { STARTUP: 0 } }, WorkspaceFilters: class {}
   }, part(index, 'class SessionRoute', '@Component\nstruct BotDetailPage'));
   const stack = [];

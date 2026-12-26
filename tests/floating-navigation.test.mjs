@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
 import {
-  DEFAULT_REORDERABLE_TABS, moveTabOrderItem, normalizeTabOrder, parseTabOrder,
+  DEFAULT_REORDERABLE_TABS, moveTabOrderItem, normalizeTabOrder, parseHiddenTabs, parseTabOrder,
   resolveCompactBottomTabs, resolveMoreSheetTabs, serializeTabOrder
 } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import { BOTTOM_NAV_HEIGHT, NAV_BAR_HEIGHT, NAV_BAR_GAP } from '../entry/src/main/ets/ui/theme/SurfaceMaterial.ets';
@@ -76,7 +76,7 @@ test('More has a dedicated sheet host, stable height, and commits a drag and arr
   assert.match(sheet, /dragBar: false/);
   const DismissReason = { PRESS_BACK: 0, SLIDE_DOWN: 3 };
   const page = handlers(index, ['tabOrder', 'handleBottomTabTap', 'finishMore', 'dismissMore', 'moreOpenChanged'], {
-    parseTabOrder, serializeTabOrder, DismissReason
+    parseHiddenTabs, parseTabOrder, serializeTabOrder, DismissReason
   });
   const writes = [];
   Object.assign(page, { navigationRequest: 0, moreOpen: false, tabOrderRaw: serializeTabOrder(DEFAULT_REORDERABLE_TABS),
@@ -92,7 +92,7 @@ test('More has a dedicated sheet host, stable height, and commits a drag and arr
   view.startDrag(4, -2);
   assert.equal(page.moreDragging, true);
   page.dismissMore({ reason: DismissReason.PRESS_BACK, dismiss: assert.fail });
-  view.finishDrag(4, -192);
+  view.finishDrag(4, -156);
   assert.equal(page.moreDragging, false);
   view.move(1, 0);
   assert.equal(page.moreDraft[0], 'automation');
@@ -113,12 +113,12 @@ test('More has a dedicated sheet host, stable height, and commits a drag and arr
 });
 
 function dragView(rail, change = () => {}, onDragging = () => {}) {
-  const view = handlers(reorder, ['rowTop', 'mouseButton', 'judgeDrag', 'startDrag', 'trackDrag', 'finishDrag', 'cancelDrag', 'move', 'displacement'], {
-    LAST_INDEX: DEFAULT_REORDERABLE_TABS.length - 1, ROW_HEIGHT: 52, SECTION_HEIGHT: 36, COMPACT_CUSTOM_SLOT_COUNT: 3,
-    MouseAction: { Press: 'down', Release: 'up' }, MouseButton: { Left: 'left' },
+  const view = handlers(reorder, ['rowTop', 'mouseButton', 'mouseMotion', 'judgeDrag', 'startDrag', 'trackDrag', 'finishDrag', 'cancelDrag', 'move', 'displacement'], {
+    LAST_INDEX: DEFAULT_REORDERABLE_TABS.length - 1, ROW_HEIGHT: 52,
+    deviceInfo: { sdkApiVersion: 26 }, MouseAction: { Press: 'down', Move: 'move', Release: 'up' }, MouseButton: { Left: 'left' },
     SourceType: { Mouse: 1 }, GestureJudgeResult: { CONTINUE: 0, REJECT: 1 }, normalizeTabOrder, moveTabOrderItem
   });
-  return Object.assign(view, { rail, order: DEFAULT_REORDERABLE_TABS.slice(), dragFrom: -1, onDragging,
+  return Object.assign(view, { rail, order: DEFAULT_REORDERABLE_TABS.slice(), pressedHandle: -1, dragFrom: -1, onDragging,
     onChange(order) { view.order = order; change(order); } });
 }
 
@@ -128,14 +128,20 @@ test('touch and mouse/trackpad button pans cross every slot, while wheel scrolli
       for (let from = 0; from < 7; from++) {
         for (let to = 0; to < 7; to++) {
           const view = dragView(rail);
-          assert.equal(view.judgeDrag(from, { source, fingerList: [{ id }] }), 0);
-          const y = i => i * 52 + (rail || i < 3 ? 0 : 36);
-          const dy = y(to) - y(from);
-          view.startDrag(from, Math.sign(dy));
-          view.trackDrag(from, dy);
+          const dy = (to - from) * 52;
+          const mouse = source === 1;
+          assert.equal(view.judgeDrag({ source, fingerList: [{ id }] }), mouse ? 1 : 0);
+          if (mouse) {
+            view.mouseButton(from, { action: 'down', button: 'left', windowY: 460 });
+            view.mouseMotion({ action: 'move', windowY: 460 + dy });
+          } else {
+            view.startDrag(from, Math.sign(dy));
+            view.trackDrag(from, dy);
+          }
           assert.equal(view.displacement(from), dy);
-          assert.equal(view.dragTo, to);
-          view.finishDrag(from, dy);
+          if (dy || !mouse) assert.equal(view.dragTo, to);
+          if (mouse) view.mouseMotion({ action: 'up', button: 'left', windowY: 460 + dy });
+          else view.finishDrag(from, dy);
           assert.deepEqual(view.order, moveTabOrderItem(DEFAULT_REORDERABLE_TABS, from, to));
           assert.equal(view.dragFrom, -1);
         }
@@ -144,14 +150,20 @@ test('touch and mouse/trackpad button pans cross every slot, while wheel scrolli
   }
   const view = dragView(false, assert.fail);
   const axis = { source: 1, fingerList: [{ id: 0 }] };
-  assert.equal(view.judgeDrag(6, axis), 1);
-  view.mouseButton(6, { action: 'down', button: 'right' });
-  assert.equal(view.judgeDrag(6, axis), 1);
-  view.mouseButton(6, { action: 'down', button: 'left' });
-  assert.equal(view.judgeDrag(6, { source: 1, fingerList: [] }), 0);
-  assert.equal(view.judgeDrag(2, axis), 1);
-  view.mouseButton(6, { action: 'up', button: 'left' });
-  assert.equal(view.judgeDrag(6, axis), 1);
+  assert.equal(view.judgeDrag(axis), 1);
+  view.mouseButton(6, { action: 'down', button: 'right', windowY: 460 });
+  view.mouseMotion({ action: 'move', windowY: 120 });
+  assert.equal(view.dragFrom, -1);
+  view.mouseButton(6, { action: 'down', button: 'left', windowY: 460 });
+  view.mouseMotion({ action: 'move', windowY: 458 });
+  assert.equal(view.dragFrom, -1);
+  view.mouseMotion({ action: 'up', button: 'left', windowY: 458 });
+  assert.equal(view.pressedHandle, -1);
+  view.mouseButton(6, { action: 'down', button: 'left', windowY: 460 });
+  view.mouseButton(6, { action: 'move', windowY: 330, pressedButtons: ['left'] });
+  assert.equal(view.dragFrom, 6);
+  view.mouseMotion({ action: 'move', windowY: 250, pressedButtons: [] });
+  assert.equal(view.dragFrom, -1);
   view.startDrag(6, -1000);
   assert.equal(view.dragTo, 0);
   view.cancelDrag();
@@ -164,6 +176,8 @@ test('the More badge follows a hidden Bots entry on the phone and never duplicat
   Object.assign(page, { botsBadgeCount: 7, moreSheetTabs: () => ['bot'], expanded: () => false });
   assert.equal(page.bottomTabBadge('more'), 7);
   page.expanded = () => true;
+  assert.equal(page.bottomTabBadge('more'), 7, 'hidden Bots still routes its badge to More on the rail');
+  page.moreSheetTabs = () => [];
   assert.equal(page.bottomTabBadge('more'), 0);
   assert.equal(page.bottomTabBadge('bot'), 7);
   page.expanded = () => false;

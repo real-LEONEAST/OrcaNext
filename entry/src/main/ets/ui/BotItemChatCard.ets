@@ -8,7 +8,7 @@ import { BotAttachmentLink } from './BotItemAttachments';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
-import { BotAskState, botAskSession, canReadInlineAsk, openAskSource } from './models/BotAskSession';
+import { BotAskState, botAskSession, canReadInlineAsk, inlineAskMatches, openAskSource } from './models/BotAskSession';
 import { BotDecisionSet } from './models/BotItemDecisions';
 import { DisclosureState } from './models/DetailState';
 import { localized } from './models/Localized';
@@ -103,7 +103,7 @@ export struct BotItemChatCard {
       const result = await session.read(uid, this.service!.rpcFor(this.hostId), current);
       if (!current()) return;
       this.resolved = !!result;
-      this.answers = result?.ask?.eventId === this.summary.questionId ? session.state(uid) : undefined;
+      this.answers = inlineAskMatches(this.summary, result?.ask) ? session.state(uid) : undefined;
       if (source) {
         openAskSource(result?.item, this.onSourceChat, () => this.openDetails());
       }
@@ -118,7 +118,7 @@ export struct BotItemChatCard {
   }
 
   private async submit(ask: BotDecisionSet): Promise<void> {
-    if (this.loading || !this.canRead() || ask.uid !== this.summary.uid || ask.eventId !== this.summary.questionId) {
+    if (this.loading || !this.canRead() || !inlineAskMatches(this.summary, ask)) {
       return;
     }
     const token = this.generation;
@@ -170,6 +170,10 @@ export struct BotItemChatCard {
     return this.hasMedia || (pendingItemQuestion(this.summary) && (!this.resolved || !!this.answers?.ask));
   }
 
+  private showAnswer(): boolean {
+    return this.resolved && this.canRead() && inlineAskMatches(this.summary, this.answers?.ask);
+  }
+
   private statusGlyph(): Resource {
     return botItemGlyph(itemUpdateKind(this.summary));
   }
@@ -214,7 +218,7 @@ export struct BotItemChatCard {
           this.disclosure()
         }
       }.constraintSize({ maxWidth: '100%' })
-      if (this.summary.questionText) {
+      if (this.summary.questionText && !this.showAnswer()) {
         Text(this.summary.questionText).fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
           .fontColor($r('app.color.orca_chat_ink')).width('100%').textAlign(TextAlign.Start)
           .wordBreak(WordBreak.BREAK_ALL)
@@ -268,9 +272,9 @@ export struct BotItemChatCard {
           }
         }).padding({ left: 40, right: 12 })
       }, (media: ChatMediaRef) => media.kind + '/' + media.source)
-      if (this.resolved && this.canRead() && (this.answers?.ask || this.expanded)) {
+      if (this.showAnswer() || (this.expanded && this.resolved && this.canRead())) {
         Column({ space: 6 }) {
-          if (this.answers?.ask && this.answers.ask.eventId === this.summary.questionId) {
+          if (this.answers?.ask && this.showAnswer()) {
             BotItemDecisionCard({
               ask: this.answers.ask, hostId: this.hostId, caps: this.caps, answers: this.answers,
               available: !this.loading, onSubmit: (ask: BotDecisionSet) => this.submit(ask)
@@ -283,6 +287,25 @@ export struct BotItemChatCard {
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
             .enabled(!this.loading && !this.answers?.busy).focusBox(actionFocus()).onClick(() => this.loadAsk(true))
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, bottom: 6 })
+      }
+      if (pendingItemQuestion(this.summary) && !this.resolved) {
+        if (this.loading) {
+          Text($r('app.string.bot_ask_loading')).fontSize(CHAT_META.fontSize)
+            .fontColor($r('app.color.orca_secondary')).padding({ bottom: 10 })
+        } else if (this.canNavigate()) {
+          Row() {
+            Button($r('app.string.bot_ask_details'), { type: ButtonType.Normal })
+              .layoutWeight(1).constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).clip(true)
+              .fontSize(CHAT_ROW.fontSize).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).onClick(() => this.openDetails())
+            if (this.canRead()) {
+              Button($r('app.string.action_retry'), { type: ButtonType.Normal })
+                .height(44).borderRadius(RADIUS.control).clip(true).fontSize(CHAT_ROW.fontSize)
+                .fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+                .focusBox(actionFocus()).onClick(() => this.loadAsk())
+            }
+          }.width('100%').padding({ left: 8, right: 8, bottom: 6 })
+        }
       }
       if (this.problem) {
         Text(this.problem).fontSize(CHAT_META.fontSize).fontColor($r('app.color.orca_warning'))

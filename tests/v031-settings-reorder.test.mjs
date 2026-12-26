@@ -163,7 +163,12 @@ test('ThemeStore restores, merges and queues edits without clobbering appearance
   const restartedTabs = new ThemeStore(context);
   await restartedTabs.open();
   assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), lateExpected);
-  await restartedTabs.resetTabOrder();
+  await restartedTabs.setTabOrder(lateExpected, ['bot', 'activity']);
+  const withHidden = new ThemeStore(context);
+  await withHidden.open();
+  assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), { order: lateExpected, hidden: ['bot', 'activity'] });
+  assert.equal(saved.get('tabOrder'), app.get('orcaTabOrder'));
+  await withHidden.resetTabOrder();
   assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), NEW_DEFAULT_TABS);
   assert.equal(saved.get('tabOrder'), JSON.stringify(NEW_DEFAULT_TABS));
   const resetRestart = new ThemeStore(context);
@@ -279,13 +284,13 @@ test('API 13 drag uses a direct handle pan with cancellation and accessible alte
   assert.match(view, /priorityGesture\(\s*PanGesture\(\{ direction: PanDirection\.Vertical, distance: 1/);
   assert.match(view, /onGestureJudgeBegin.*this\.judgeDrag/);
   assert.match(view, /\.onActionEnd\([\s\S]*?this\.finishDrag\(index, event\.offsetY\)/);
-  assert.match(view, /\.onActionCancel\(\(\) => this\.cancelDrag\(\)\)/);
+  assert.match(view, /\.onActionCancel\(\(\) => \{\s*if \(this\.pressedHandle < 0\) this\.cancelDrag\(\)/);
   assert.match(view, /@StorageProp\(REDUCED_EFFECTS_STORAGE_KEY\)/);
   assert.match(view, /this\.dragFrom < 0 \|\| this\.reducedEffects/);
   assert.match(view, /accessibilityText\(localized\([\s\S]*?more_move_up[\s\S]*?more_move_down/);
   assert.match(view, /this\.onReset\(\)/);
   assert.match(view, /this\.destination\('feed'[^]*?this\.item\(id, index\)/);
-  assert.match(view, /onClick\(\(\) => this\.onOpen\(id\)\)/);
+  assert.match(view, /onClick\(\(\) => \{\s*if \(this\.dragFrom < 0 && Date\.now\(\) >= this\.suppressClickUntil\) this\.onOpen\(id\)/);
   for (const src of [view, readUi('SettingsPrefsSheet'), readUi('SettingsPage')]) {
     assert.doesNotMatch(src, /(?<![.\w])animateTo\s*\(|\b(?:GestureHandler|PanGestureHandler|LongPressGestureHandler|systemMaterial|BlurStyleActivePolicy)\b/);
     assert.doesNotMatch(src, /Circle\(\).*\.fill\(/);

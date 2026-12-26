@@ -67,10 +67,10 @@ test('expanded rail scrolls all ordered destinations and keeps Settings outside 
   assert.doesNotMatch(index, /railExpanded|line_3_horizontal|nav_expand|nav_collapse|\bActionIcon\b/);
   assert.match(index, /this\.expanded\(\) \? RAIL_WIDTH : 0/);
   assert.match(index, /desktopTitle\?\.rightInset \?\? 168/);
-  assert.match(index, /return resolveCompactBottomTabs\(this\.tabOrder\(\)\)/);
-  assert.match(index, /return resolveMoreSheetTabs\(this\.tabOrder\(\)\)/);
+  assert.match(index, /return resolveCompactBottomTabs\(this\.tabOrder\(\), parseHiddenTabs\(this\.tabOrderRaw\)\)/);
+  assert.match(index, /return resolveMoreSheetTabs\(this\.tabOrder\(\), parseHiddenTabs\(this\.tabOrderRaw\), this\.expanded\(\)\)/);
   const body = index.slice(index.indexOf('  pageBody() {'));
-  assert.match(body, /if \(this\.expanded\(\)\)[^]*?Scroll\(\)[^]*?ForEach\(resolveRailTabs\(this\.tabOrder\(\)\)[^]*?this\.sideNavButton\(this\.tabTitle\(tabId\), tabId, this\.tabGlyph\(tabId\), this\.tabSelectedGlyph\(tabId\)\)/);
+  assert.match(body, /if \(this\.expanded\(\)\)[^]*?Scroll\(\)[^]*?ForEach\(resolveRailTabs\(this\.tabOrder\(\), parseHiddenTabs\(this\.tabOrderRaw\)\)[^]*?this\.sideNavButton\(this\.tabTitle\(tabId\), tabId, this\.tabGlyph\(tabId\), this\.tabSelectedGlyph\(tabId\)\)/);
   assert.match(body, /scrollBar\(BarState\.Off\)\s+this\.sideNavButton\(.*'settings'.*\)\s+}\.width\('100%'\)[^]*?}\.width\(RAIL_WIDTH\)/);
   assert.equal(index.match(/this\.navIcon\(tabKey, glyph, selectedGlyph\)/g)?.length, 2);
   const more = index.slice(index.indexOf('  moreSheet() {'), index.indexOf('  sideNavButton('));

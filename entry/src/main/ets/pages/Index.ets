@@ -95,6 +95,7 @@ import {
   DEFAULT_REORDERABLE_TABS,
   ReorderableTabId,
   TAB_ORDER_STORAGE_KEY,
+  parseHiddenTabs,
   parseTabOrder,
   resolveCompactBottomTabs,
   resolveMoreSheetTabs,
@@ -1397,6 +1398,7 @@ struct Index {
   @State @Watch('syncVisibleChat') private sheetOpen: boolean = false;
   @State @Watch('moreOpenChanged') private moreOpen: boolean = false;
   @State private moreDragging: boolean = false;
+  @State private moreHidden: ReorderableTabId[] = [];
   @State private moreDraft: ReorderableTabId[] = [];
   @State private botsBadgeCount: number = 0;
   @State @Watch('syncVisibleChat') private diagnosticsOpen: boolean = false;
@@ -1462,7 +1464,7 @@ struct Index {
 
   private feedbackTopOffset(): number {
     // Clear the page header (52–56 vp) as well as the system bar or desktop drag strip.
-    return (this.metrics.desktopTitle?.height ?? this.metrics.top) + 56 + 6;
+    return (this.metrics.desktopTitle?.height ?? this.metrics.top) + this.rootTitleInset() + 56 + 6;
   }
 
   private securityLoaded(): void {
@@ -2720,11 +2722,11 @@ struct Index {
   }
 
   private compactTabs(): BottomTabId[] {
-    return resolveCompactBottomTabs(this.tabOrder());
+    return resolveCompactBottomTabs(this.tabOrder(), parseHiddenTabs(this.tabOrderRaw));
   }
 
   private moreSheetTabs(): ReorderableTabId[] {
-    return resolveMoreSheetTabs(this.tabOrder());
+    return resolveMoreSheetTabs(this.tabOrder(), parseHiddenTabs(this.tabOrderRaw), this.expanded());
   }
 
   private themeStore(): ThemeStore | undefined {
@@ -2735,6 +2737,7 @@ struct Index {
     if (!this.moreOpen) {
       this.moreDragging = false;
       this.moreDraft = [];
+      this.moreHidden = [];
     }
     this.syncVisibleChat();
   }
@@ -2793,6 +2796,7 @@ struct Index {
       this.navigationRequest++;
       this.launch?.cancel();
       this.moreDraft = this.tabOrder();
+      this.moreHidden = parseHiddenTabs(this.tabOrderRaw);
       this.moreOpen = true;
       return;
     }
@@ -2832,13 +2836,14 @@ struct Index {
       return;
     }
     const next = this.moreDraft.slice();
+    const hidden = this.moreHidden.slice();
     this.moreOpen = false;
-    if (serializeTabOrder(next) !== this.tabOrderRaw) {
+    if (serializeTabOrder(next, hidden) !== this.tabOrderRaw) {
       const store = this.themeStore();
       if (store) {
-        store.setTabOrder(next).catch(() => {});
+        store.setTabOrder(next, hidden).catch(() => {});
       } else {
-        AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(next));
+        AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(next, hidden));
       }
     }
   }
@@ -2849,7 +2854,7 @@ struct Index {
   }
 
   private bottomTabBadge(tabKey: string): number {
-    return tabKey === 'bot' || (tabKey === 'more' && !this.expanded() && this.moreSheetTabs().includes('bot')) ?
+    return tabKey === 'bot' || (tabKey === 'more' && this.moreSheetTabs().includes('bot')) ?
       this.botsBadgeCount : 0;
   }
 
@@ -2915,7 +2920,7 @@ struct Index {
           .fontWeight(NAV_TITLE.fontWeight).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).textAlign(TextAlign.Center)
         Button($r('app.string.more_done'), { type: ButtonType.Normal })
-          .height(36).constraintSize({ minWidth: 64 }).padding({ left: 8, right: 4 })
+          .height(44).width(64).padding({ left: 4, right: 4 })
           .borderRadius(RADIUS.tile)
           .fontSize(ROW_TITLE.fontSize).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
@@ -2923,18 +2928,26 @@ struct Index {
           .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
           .enabled(!this.moreDragging)
           .onClick(() => this.finishMore())
-      }.width('100%').padding({ top: 4, bottom: 2 }).alignItems(VerticalAlign.Center)
+      }.width('100%').height(44).alignItems(VerticalAlign.Center)
 
       Scroll() {
         Column({ space: 12 }) {
           MoreTabReorderView({
             order: this.moreDraft,
+            hidden: this.moreHidden,
+            onVisibility: (order: ReorderableTabId[], hidden: ReorderableTabId[]) => {
+              this.moreDraft = order;
+              this.moreHidden = hidden;
+            },
             rail: this.expanded(),
             botBadge: this.botsBadgeCount,
             onOpen: (tabId: BottomTabId) => this.openMoreTab(tabId),
             onDragging: (dragging: boolean) => { this.moreDragging = dragging; },
             onChange: (next: ReorderableTabId[]) => { this.moreDraft = next; },
-            onReset: () => { this.moreDraft = DEFAULT_REORDERABLE_TABS.slice(); }
+            onReset: () => {
+              this.moreDraft = DEFAULT_REORDERABLE_TABS.slice();
+              this.moreHidden = [];
+            }
           })
           if (!this.expanded()) {
             GroupedCard({ onSheet: true }) {
@@ -2965,7 +2978,7 @@ struct Index {
           }
         }.width('100%').padding({ bottom: 20 }).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top).enableScrollInteraction(!this.moreDragging)
-    }.width('100%').height('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 2 })
+    }.width('100%').height('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 16 })
   }
 
   @Builder
@@ -2973,10 +2986,10 @@ struct Index {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 3 }) {
         this.navIcon(tabKey, glyph, selectedGlyph)
-        Text(title).fontSize(11).fontWeight(this.isBottomTabActive(tabKey) ? FontWeight.Medium : FontWeight.Regular)
+        Text(title).fontSize(11).lineHeight('15fp').fontWeight(this.isBottomTabActive(tabKey) ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(this.isBottomTabActive(tabKey) ? $r('app.color.orca_rail_active') : $r('app.color.orca_muted'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.width('100%')
+      }.width('100%').height('100%').justifyContent(FlexAlign.Center)
     }
     .width('100%').height(54).padding({ top: 6, bottom: 6, left: 2, right: 2 })
     .borderRadius(RADIUS.control).clip(true)
@@ -3025,6 +3038,12 @@ struct Index {
       case 'monitoring': return localized($r('app.string.agent_status_monitoring'));
       default: return localized($r('app.string.agent_status_unknown'));
     }
+  }
+
+  // Align the 56 vp title midpoint with the first rail button. Window chrome
+  // already occupies its own row, so never count its height as a second inset.
+  private rootTitleInset(): number {
+    return this.expanded() ? 10 + 0.5 + 8 + 54 / 2 - 56 / 2 : 0;
   }
 
   @Builder
@@ -3097,7 +3116,7 @@ struct Index {
         } else {
           this.automation()
         }
-      }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
+      }.width('100%').height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
         .backgroundColor($r('app.color.orca_grouped'))
     } else {
       DetailPlaceholder()
@@ -3132,7 +3151,7 @@ struct Index {
           this.feed()
         }
       }.width('100%').layoutWeight(1)
-    }.width(this.listWidth()).height('100%').padding({ bottom: this.metrics.bottomSafeArea })
+    }.width(this.listWidth()).height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
       .backgroundColor($r('app.color.orca_list_surface'))
   }
 
@@ -3226,7 +3245,7 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (name === 'settings') {
         SettingsPage({ service: this.client, wide: !this.compact(), active: this.topRoute === 'settings',
-          listWidth: this.listWidth(), listDivider: this.listDivider, mediumNavigation: this.mediumNavigation,
+          titleInset: this.rootTitleInset(), listWidth: this.listWidth(), listDivider: this.listDivider, mediumNavigation: this.mediumNavigation,
           onBack: () => this.popPage(), onDiagnostics: (id: string) => this.openDiagnostics(id) })
       } else if (this.compact()) {
         this.workspace(true)
@@ -3267,7 +3286,7 @@ struct Index {
             Column({ space: 4 }) {
               Scroll() {
                 Column({ space: 4 }) {
-                  ForEach(resolveRailTabs(this.tabOrder()), (tabId: BottomTabId) => {
+                  ForEach(resolveRailTabs(this.tabOrder(), parseHiddenTabs(this.tabOrderRaw)), (tabId: BottomTabId) => {
                     this.sideNavButton(this.tabTitle(tabId), tabId, this.tabGlyph(tabId), this.tabSelectedGlyph(tabId))
                   }, (tabId: BottomTabId) => tabId)
                 }.width('100%')

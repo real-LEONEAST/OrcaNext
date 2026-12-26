@@ -172,7 +172,7 @@ test('HomePage, BotConversationsPage, DetailHeader, AutomationsPage, SettingsPag
   assert.match(home, /GroupedCard\(/);
   assert.match(home, /Scroll\(\)[\s\S]*?HomeBotStrip\(\{[\s\S]*?if \(this\.onOpenTasks\)/);
   const strip = read('entry/src/main/ets/ui/HomeBotStrip.ets');
-  assert.match(strip, /List\(\{ space: 12 \}\)[\s\S]*?\.listDirection\(Axis\.Horizontal\)\.scrollBar\(BarState\.Off\)/);
+  assert.match(strip, /List\(\{ scroller: this\.scroller \}\)[\s\S]*?\.listDirection\(Axis\.Horizontal\)\.scrollBar\(BarState\.Off\)/);
   assert.match(strip, /WorkingSpinnerRing\(\{ ringSize: 64, strokeWidth: 2\.5, paused: !this\.visible \}\)/);
   assert.match(home, /FloatingSearchBar\(/);
   assert.doesNotMatch(home, /sys\.symbol\.folder/);

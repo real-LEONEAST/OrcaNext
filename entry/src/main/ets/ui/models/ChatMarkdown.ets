@@ -9,6 +9,7 @@ export interface MarkdownSpan {
   bold: boolean;
   italic: boolean;
   code: boolean;
+  itemNumber?: number;
 }
 
 export interface MarkdownTableCell {
@@ -49,7 +50,7 @@ export interface ChatSection {
 
 export function parseInline(text: string, bold: boolean = false, italic: boolean = false): MarkdownSpan[] {
   const spans: MarkdownSpan[] = [];
-  const inline = /\\([\\`*_])|(`+)([^\n]+?)\2(?!`)|(\*\*\*|___|\*\*|__|\*|_)(\S(?:.*?\S)??)\4/g;
+  const inline = /\\([\\`*_])|(`+)([^\n]+?)\2(?!`)|(\*\*\*|___|\*\*|__|\*|_)(\S(?:.*?\S)??)\4|\[([^\[\]\n]{1,512})\]\(item:([1-9]\d{0,9})\)/g;
   let offset = 0;
   let match = inline.exec(text);
   while (match) {
@@ -62,7 +63,16 @@ export function parseInline(text: string, bold: boolean = false, italic: boolean
       if (match.index > offset) {
         spans.push({ text: text.slice(offset, match.index), bold, italic, code: false });
       }
-      if (match[1] || match[2]) {
+      if (match[6]) {
+        // Local item links carry only a number. Images, escaped syntax and
+        // arbitrary URLs never acquire navigation privileges.
+        const previous = text.charAt(match.index - 1);
+        if (previous === '!' || previous === '\\' || !match[6].trim()) {
+          spans.push({ text: match[0], bold, italic, code: false });
+        } else {
+          spans.push({ text: match[6], bold, italic, code: false, itemNumber: Number(match[7]) });
+        }
+      } else if (match[1] || match[2]) {
         spans.push({ text: match[1] ?? match[3], bold, italic, code: !!match[2] });
       } else {
         spans.push(...parseInline(match[5], bold || mark.length >= 2, italic || mark.length % 2 === 1));
@@ -251,7 +261,7 @@ function fallbackImageSpans(text: string): MarkdownSpan[] {
 function safeTableCellSpans(text: string): MarkdownSpan[] {
   const spans: MarkdownSpan[] = [];
   for (const span of parseInline(text)) {
-    if (span.code) {
+    if (span.code || span.itemNumber !== undefined) {
       spans.push(span);
       continue;
     }
