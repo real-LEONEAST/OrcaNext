@@ -49,6 +49,19 @@ export interface BotItemSummary {
   entries?: BotItemNoteEntry[];
 }
 
+// A status carried by a comment describes the item, not what just happened.
+export function pendingItemQuestion(item: BotItemSummary): boolean {
+  return !item.answered && !!(item.questionId || item.questionText) &&
+    (!item.status || item.status === 'needs_you');
+}
+
+export function itemUpdateKind(item: BotItemSummary): string {
+  if (item.answered) return 'answered';
+  if (pendingItemQuestion(item)) return 'needs_you';
+  if (item.event === 'linked' || item.event === 'commented' || item.event === 'edited') return item.event;
+  return item.status || item.event || '';
+}
+
 export interface BotItemUpdate {
   subject: string;
   detail: string;

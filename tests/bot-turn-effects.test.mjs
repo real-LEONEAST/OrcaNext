@@ -28,10 +28,10 @@ const counts = rows => effects(rows).map(effect => [effect.kind, effect.items.le
 test('a comment and an ownerless w note produce one completion without inventing delivery or question IDs', () => {
   const result = rows([note('comment', [comment]), note('status', [done]), reply()]);
   assert.deepEqual(counts(result), [['done', 1]]);
-  assert.equal(cards(result).length, 1);
-  assert.match(cards(result)[0].detail, /构建完成/);
+  assert.equal(cards(result).length, 0);
   assert.deepEqual(effects(result)[0].items[0], {
     uid: 'A', number: 27, title: '交付安装包', status: 'done', added: false, ownerBotId: undefined, itemEventId: undefined,
+    history: ['Bot 评论了\n构建完成'],
   });
   assert.equal(result.at(-1).itemId, 'reply');
   assert.equal(result.at(-1).copyText, '已处理');
@@ -63,11 +63,10 @@ test('made takes priority for an item completed in the same turn, including acro
   assert.deepEqual(counts(rows([note('new', [made, other]), reply()])), [['updated', 2]]);
 });
 
-test('comments, edits, owner/worker/run updates, missing UID or by, and cached summaries stay standalone', () => {
+test('owner/worker/run updates, missing UID or by, and cached summaries stay standalone', () => {
   const cached = note('cache', undefined, 't', { by: undefined });
   cached.previewMail = { sender: '任务项', icon: 'items', subject: '更新', detail: '缓存', items: [done] };
-  const input = [note('comment', [comment]), note('edit', [{ ...comment, event: 'edited' }]),
-    note('owner', [done], 't', { by: 'owner' }), note('agent', [done], 't', { by: { title: 'worker' } }),
+  const input = [note('owner', [done], 't', { by: 'owner' }), note('agent', [done], 't', { by: { title: 'worker' } }),
     note('run', [done], 't', { run: { id: 'automation' } }), note('unknown', [done], 't', { by: undefined }),
     note('number', [{ ...done, uid: undefined }]), cached];
   for (const bot of [true, false]) {
@@ -191,7 +190,9 @@ test('silent, receipt, running, special-image and non-final replies cannot hide 
     assert.equal(cards(result).length, 1);
     assert.deepEqual(effects(result), []);
   }
-  assert.equal(cards(rows([reply(), changes, item('tool', { kind: 'tool-call', name: 'Read' })])).length, 1);
+  const followed = rows([reply(), changes, item('tool', { kind: 'tool-call', name: 'Read' })]);
+  assert.deepEqual(counts(followed), [['done', 1]]);
+  assert.equal(followed.at(-1).activityTitle, '工具活动');
 });
 
 test('a split assistant row attaches exactly once to the last image without copy text', () => {
@@ -281,4 +282,71 @@ test('even one change opens the sheet first, then navigates once after closing, 
   sheet.canOpenItem = false;
   sheet.sheetClosed();
   assert.equal(calls.length, 1);
+});
+
+test('same-turn links and repeated comments share one update across worker mail, tools and streaming', () => {
+  const change = { ...comment, number: 149, status: 'working' };
+  const input = [
+    note('linked', [{ ...change, event: 'linked', text: '' }], 't', { owner }),
+    item('worker', { kind: 'agent-start', worker: { name: 'Pi' }, task: '验证' }),
+    note('c1', [change], 't', { owner }),
+    item('tool', { kind: 'tool-call', name: 'Read' }),
+    note('c2', [change], 't', { owner }),
+    note('c3', [{ ...change, text: '回归通过' }], 't', { owner }),
+    reply()
+  ];
+  const original = structuredClone(input);
+  for (const active of [rows(input, true, 't'), rows(input.slice(0, -1)), rows(input, true)]) {
+    assert.deepEqual(effects(active), []);
+    const notices = cards(active);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0].action, /添加了关联.*评论了/);
+    assert.equal(notices[0].detail.match(/构建完成/g).length, 1);
+    assert.match(notices[0].detail, /回归通过/);
+  }
+  const result = rows(input);
+  assert.deepEqual(counts(result), [['updated', 1]]);
+  const [summary] = effects(result)[0].items;
+  assert.equal(summary.ownerBotId, owner.botId);
+  assert.equal(summary.number, 149);
+  assert.equal(summary.event, 'commented');
+  assert.deepEqual(summary.history, ['构建 Bot 添加了关联', '构建 Bot 评论了\n构建完成', '构建 Bot 评论了\n回归通过']);
+  assert.equal(cards(result).length, 0);
+  assert.ok(result.some(row => row.activityTitle === '工具活动'));
+  assert.ok(result.some(row => row.mail?.sender === 'Pi'));
+  assert.equal(result.at(-1).copyText, '已处理');
+  assert.deepEqual(input, original);
+});
+
+test('ordinary updates never swallow owner answers, another turn, attachments, asks or identical UIDs on other Bots', () => {
+  const differentOwner = { ...owner, botId: 'other' };
+  const withFile = { ...comment, text: '@"/tmp/agent-session-attachments/abc/release.hap"' };
+  const question = { ...comment, question: { id: 'e40', text: '确认吗？' } };
+  const input = [
+    note('a', [comment], 't', { owner }), note('b', [comment], 't', { owner: differentOwner }),
+    note('old', [comment], 'old', { owner }), note('owner', [comment], 't', { by: 'owner', owner }),
+    note('file', [withFile], 't', { owner }), note('ask', [question], 't', { owner }),
+    note('edit', [{ ...comment, event: 'edited' }], 't', { owner }), reply()
+  ];
+  assert.equal(cards(rows(input, true)).length, 6);
+  const result = rows(input);
+  assert.equal(cards(result).length, 4);
+  assert.ok(cards(result).some(item => item.questionId === 'e40'));
+  assert.ok(cards(result).some(item => item.entries?.[0].text?.includes('release.hap')));
+  assert.deepEqual(effects(result).map(group => group.items[0].ownerBotId), ['build', 'other']);
+  assert.equal(effects(result)[0].items[0].event, 'edited');
+  assert.equal(cards(rows([note('before', [comment]), user('human'), note('after', [comment])])).length, 2);
+});
+
+test('thread notes without a turn key combine locally across tools but never cross speech or a turn boundary', () => {
+  const first = note('link', [{ ...comment, event: 'linked' }], '');
+  const next = note('comment', [comment], '');
+  const tool = item('tool', { kind: 'tool-call', name: 'Read' }, '');
+  const result = rows([first, tool, next, reply()]);
+  assert.equal(cards(result).length, 1);
+  assert.match(cards(result)[0].action, /关联.*评论/);
+  assert.deepEqual(effects(result), []);
+  for (const boundary of [user('user', ''), reply('r', ''), item('t2', { kind: 'turn', state: 'running' }, '')]) {
+    assert.equal(cards(rows([first, boundary, next])).length, 2);
+  }
 });

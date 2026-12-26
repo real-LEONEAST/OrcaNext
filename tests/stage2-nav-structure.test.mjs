@@ -71,7 +71,7 @@ test('expanded rail shares the five ordered destinations and keeps Settings outs
   assert.match(index, /return resolveMoreSheetTabs\(this\.tabOrder\(\)\)/);
   const body = index.slice(index.indexOf('  pageBody() {'));
   assert.match(body, /if \(this\.expanded\(\)\)[^]*?Scroll\(\)[^]*?ForEach\(this\.compactTabs\(\)[^]*?this\.sideNavButton\(this\.tabTitle\(tabId\), tabId, this\.tabGlyph\(tabId\), this\.tabSelectedGlyph\(tabId\)\)/);
-  assert.match(body, /scrollBar\(BarState\.Off\)\s+this\.sideNavButton\(.*'settings'.*\)\s+}\.width\(RAIL_WIDTH\)/);
+  assert.match(body, /scrollBar\(BarState\.Off\)\s+this\.sideNavButton\(.*'settings'.*\)\s+}\.width\('100%'\)[^]*?}\.width\(RAIL_WIDTH\)/);
   assert.equal(index.match(/this\.navIcon\(tabKey, glyph, selectedGlyph\)/g)?.length, 2);
   const more = index.slice(index.indexOf('  moreSheet() {'), index.indexOf('  sideNavButton('));
   assert.match(more, /ForEach\(this\.moreSheetTabs\(\)[^]*?if \(!this\.expanded\(\)\)[^]*?nav_settings/);

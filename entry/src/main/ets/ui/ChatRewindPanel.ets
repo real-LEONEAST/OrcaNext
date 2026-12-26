@@ -1,5 +1,6 @@
 import { Notice, actionFocus } from './Chrome';
 import { localized } from './models/Localized';
+import { RADIUS } from './theme/Theme';
 
 @Component
 export struct RewindConfirmation {
@@ -21,9 +22,9 @@ export struct RewindConfirmation {
         Text(this.files === false ? $r('app.string.agent22_rewind_no_checkpoint') :
           $r('app.string.agent22_rewind_checkpoint_unconfirmed')).fontColor($r('app.color.orca_muted'))
       }
-      Button($r('app.string.agent22_rewind_chat_only'), { type: ButtonType.Normal }).width('100%')
+      Button($r('app.string.agent22_rewind_chat_only'), { type: ButtonType.Normal }).width('100%').borderRadius(RADIUS.control)
         .enabled(this.available).focusBox(actionFocus()).onClick(() => this.onRewind())
-      Button($r('app.string.action_cancel'), { type: ButtonType.Normal }).width('100%')
+      Button($r('app.string.action_cancel'), { type: ButtonType.Normal }).width('100%').borderRadius(RADIUS.control)
         .focusBox(actionFocus()).onClick(() => this.onCancel())
     }.padding(16).width('100%')
   }
@@ -47,7 +48,7 @@ export struct PendingRewindNotice {
         action: this.online && !this.checking ? localized($r('app.string.agent22_rewind_check_status')) : '',
         onAction: this.onCheck })
       if (this.canRelease) {
-        Button($r('app.string.agent22_rewind_release'), { type: ButtonType.Normal }).height(44)
+        Button($r('app.string.agent22_rewind_release'), { type: ButtonType.Normal }).height(44).borderRadius(RADIUS.control)
           .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_danger'))
           .focusBox(actionFocus()).onClick(() => this.onRelease())
       }

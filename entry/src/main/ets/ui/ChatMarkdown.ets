@@ -253,10 +253,9 @@ struct MarkdownCodeBlock {
     }
     .width('100%')
     .constraintSize({ maxWidth: '100%' })
-    .borderRadius(RADIUS.surface)
-    .clip(true)
     .backgroundColor($r('app.color.orca_code_block_surface'))
     .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+    .borderRadius(RADIUS.surface).clip(true)
   }
 }
 

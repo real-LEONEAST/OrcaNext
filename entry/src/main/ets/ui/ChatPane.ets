@@ -2267,8 +2267,9 @@ export struct ChatPane {
         Text(visibleBotMentions(this.queueText)).fontSize(13).fontColor($r('app.color.orca_ink')).padding(10)
           .copyOption(CopyOptions.LocalDevice)
       }
-    }.width('100%').constraintSize({ maxWidth: 780 }).borderRadius(RADIUS.surface).clip(true)
+    }.width('100%').constraintSize({ maxWidth: 780 })
       .backgroundColor($r('app.color.orca_panel')).border({ width: 0.5, color: $r('app.color.orca_outline') })
+      .borderRadius(RADIUS.surface).clip(true)
   }
 
   @Builder
@@ -2320,8 +2321,9 @@ export struct ChatPane {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 205 })
-        .backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.surface).clip(true)
+        .backgroundColor($r('app.color.orca_panel'))
         .border({ width: 1, color: $r('app.color.orca_outline') })
+        .borderRadius(RADIUS.surface).clip(true)
     }
   }
 
@@ -2604,7 +2606,7 @@ export struct ChatPane {
           .textAlign(this.optionKind === 'add' ? TextAlign.Center : TextAlign.Start)
           .layoutWeight(1)
         if (this.optionKind !== 'add') {
-          Button(localized($r('app.string.action_done')), { type: ButtonType.Normal }).height(38).padding({ left: 12, right: 4 })
+          Button(localized($r('app.string.action_done')), { type: ButtonType.Normal }).height(38).borderRadius(RADIUS.tile).padding({ left: 12, right: 4 })
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
             .onClick(() => this.optionOpen = false).focusBox(actionFocus())
         }
@@ -2816,9 +2818,9 @@ export struct ChatPane {
         }
         .width('100%')
         .padding({ left: SPACING.md, right: SPACING.md, top: SPACING.sm, bottom: SPACING.sm })
-        .borderRadius(RADIUS.control)
         .backgroundColor($r('app.color.orca_code_block_surface'))
         .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+        .borderRadius(RADIUS.control)
       }
     }.width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start).padding({ top: 10, bottom: 4 })
   }
@@ -2827,7 +2829,7 @@ export struct ChatPane {
   runningSubtasksBar() {
     Column({ space: SPACING.sm }) {
       ForEach(this.runningSubtasks(), (task: AgentActivityRow) => {
-        Button({ type: ButtonType.Normal }) {
+        Button({ type: ButtonType.Capsule }) {
           Row({ space: 10 }) {
             HarnessIcon({ harness: task.agentType ?? '', model: task.model ?? '', iconSize: 18 })
             Text(task.title)
@@ -2852,10 +2854,10 @@ export struct ChatPane {
         .width('100%')
         .constraintSize({ minHeight: 44 })
         .padding({ left: SPACING.md, right: 14, top: SPACING.sm, bottom: SPACING.sm })
-        .borderRadius(RADIUS.pill)
         .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
         .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
         .border(surfaceBorder('capsule', this.theme === 'dark'))
+        .borderRadius(22).clip(true)
         .shadow(surfaceShadow('capsule', this.theme === 'dark'))
         .enabled(this.canOpenTask)
         .focusBox(actionFocus())
@@ -2885,8 +2887,8 @@ export struct ChatPane {
                 .borderRadius(RADIUS.floating).clip(true)
             }.margin({ right: SPACING.sm, bottom: SPACING.sm })
               .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
-              .borderRadius(RADIUS.floating)
               .border(surfaceBorder('capsule', this.theme === 'dark'))
+              .borderRadius(RADIUS.floating)
               .shadow(surfaceShadow('capsule', this.theme === 'dark'))
           }
         } else {

@@ -597,8 +597,9 @@ export struct BotGroupsPage {
               action: () => this.applyContact(contact) })
           }, (contact: GroupContact) => contact.key + ':' + contact.name + ':' + contact.mentionable)
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').constraintSize({ maxHeight: 172 }).borderRadius(RADIUS.surface).clip(true)
+      }.width('100%').constraintSize({ maxHeight: 172 })
         .backgroundColor($r('app.color.orca_panel')).border({ width: 1, color: $r('app.color.orca_outline') })
+        .borderRadius(RADIUS.surface).clip(true)
     }
   }
 
@@ -763,7 +764,7 @@ export struct BotGroupsPage {
           .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
       }
       ForEach(message.images ?? [], (image: GroupImage) => {
-        Button(image.name, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 })
+        Button(image.name, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 }).borderRadius(RADIUS.control)
           .accessibilityText(localizedArgs($r('app.string.bg_preview_image'), image.name)).focusBox(actionFocus()).onClick(() => this.previewImage(image))
           .enabled(this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'))
       }, (image: GroupImage, index: number) => image.path + ':' + index.toString())
@@ -796,7 +797,7 @@ export struct BotGroupsPage {
       Text(this.contacts().map(contact => contact.name + (contact.computer ? ' (' + contact.computer + ')' : ''))
         .join(' · ')).maxLines(2).fontSize(13).layoutWeight(1).fontColor($r('app.color.orca_muted'))
       Button(this.contact ? '@' + this.contact.name : localized($r('app.string.bg_mention')), { type: ButtonType.Normal })
-        .constraintSize({ maxWidth: 160, minHeight: 40 }).enabled(this.composerReady() && this.botsReady)
+        .constraintSize({ maxWidth: 160, minHeight: 40 }).borderRadius(RADIUS.control).enabled(this.composerReady() && this.botsReady)
         .focusBox(actionFocus()).onClick(() => this.showSheet('contacts'))
     }.width('100%').padding({ left: 10, right: 10 })
     Scroll() {
@@ -812,14 +813,14 @@ export struct BotGroupsPage {
     }.width('100%').layoutWeight(1).align(Alignment.Top)
     if (this.prompts.length) {
       Button(localizedArgs($r('app.string.bg_prompts_count'), this.prompts.length), { type: ButtonType.Normal })
-        .height(44).enabled(this.online && this.roomReady && !this.busy).focusBox(actionFocus())
+        .height(44).borderRadius(RADIUS.control).enabled(this.online && this.roomReady && !this.busy).focusBox(actionFocus())
         .onClick(() => this.showSheet('prompts'))
     }
     if (this.attachments.length) {
       Scroll() {
         Row({ space: 5 }) {
           ForEach(this.attachments, (item: ChatDraftAttachment) => {
-            Button(item.name + ' ×', { type: ButtonType.Normal }).height(40).constraintSize({ maxWidth: 200 })
+            Button(item.name + ' ×', { type: ButtonType.Normal }).height(40).constraintSize({ maxWidth: 200 }).borderRadius(RADIUS.control)
               .accessibilityText(localizedArgs($r('app.string.bg_remove_attachment'), item.name)).enabled(!this.busy && !this.held && !this.picking)
               .onClick(() => this.attachments = this.attachments.filter(row => row.uri !== item.uri))
               .focusBox(actionFocus())

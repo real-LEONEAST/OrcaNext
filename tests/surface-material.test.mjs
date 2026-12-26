@@ -14,7 +14,7 @@ function alphaOf(rgba) {
 }
 
 test('SurfaceMaterial returns API 13 blur specs with contrast-safe opacity and highlights', () => {
-  assert.equal(BOTTOM_NAV_HEIGHT, 57);
+  assert.equal(BOTTOM_NAV_HEIGHT, 66);
   assert.equal(CARD_RADIUS, 16);
   assert.equal(isSurfaceBlurEnabled(false), true);
   assert.equal(isSurfaceBlurEnabled(true), false);
@@ -23,7 +23,8 @@ test('SurfaceMaterial returns API 13 blur specs with contrast-safe opacity and h
   assert.equal(navLight.useBlur, true);
   assert.equal(navLight.blurStyle, 'COMPONENT_REGULAR');
   assert.equal(navLight.border.width, 0.5);
-  assert.equal(navLight.border.topOnly, true);
+  assert.equal(navLight.border.topOnly, false);
+  assert.ok(navLight.shadow.radius > 0);
   assert.ok(alphaOf(navLight.backgroundColor) >= 0.72);
 
   const navDark = resolveSurfaceMaterial('navBar', true, true);
@@ -51,6 +52,8 @@ test('SurfaceMaterial returns API 13 blur specs with contrast-safe opacity and h
 test('SurfaceMaterial fallback mode switches cleanly to high-opacity solid surfaces', () => {
   const navFallback = resolveSurfaceMaterial('navBar', false, false);
   assert.equal(navFallback.useBlur, false);
+  assert.equal(navFallback.border.topOnly, false);
+  assert.ok(navFallback.shadow.radius > 0);
   assert.ok(alphaOf(navFallback.backgroundColor) >= 0.92);
   assert.equal(navFallback.border.color, '#E5E7EB');
 
@@ -113,7 +116,7 @@ test('home, session and Bot search clip native inputs to a capsule and add sheet
   const inline = search.slice(search.indexOf('struct InlineSearchField'), search.indexOf('struct FloatingSearchBar'));
   assert.match(inline, /Search\(\{[\s\S]*?\.backgroundColor\(Color\.Transparent\)/);
   assert.match(inline, /orca_panel[\s\S]*?orca_border_subtle[\s\S]*?\.borderRadius\(BAR_HEIGHT \/ 2\)\.clip\(true\)/);
-  assert.equal(search.match(/\.borderRadius\(BAR_HEIGHT \/ 2\)\.clip\(true\)/g).length, 3);
+  assert.equal(search.match(/\.borderRadius\(BAR_HEIGHT \/ 2\)\.clip\(true\)/g).length, 4);
   assert.doesNotMatch(search, /\.borderRadius\(0\)/);
   assert.match(ui('BotConversationsPage'), /InlineSearchField\([\s\S]*?controller: this\.searchInput/);
   assert.match(ui('../pages/Index'), /InlineSearchField\(\{ query: this\.sessionQuery/);

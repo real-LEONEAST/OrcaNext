@@ -286,11 +286,12 @@ test('Batch 4 wires drawer transitions, rotating disclosure arrows, dark mode ca
   assert.match(index, /TAB_ORDER_STORAGE_KEY/);
   assert.match(index, /resolveCompactBottomTabs\(/);
   assert.match(index, /resolveMoreSheetTabs\(/);
-  assert.match(index, /moveTabItem\(/);
+  assert.match(index, /order: this\.moreDraft/);
   assert.match(index, /MoreTabReorderView\(/);
 
   const reorderView = read('entry/src/main/ets/ui/MoreTabReorderView.ets');
   assert.match(reorderView, /more_pinned_first/);
+  assert.match(reorderView, /moveTabOrderItem\(/);
   assert.match(reorderView, /more_reset_order/);
   assert.doesNotMatch(index, /\.fontColor\('#FFFFFF'\)/);
 

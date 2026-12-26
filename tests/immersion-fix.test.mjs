@@ -51,7 +51,7 @@ test('route top chrome resolves grouped pages and chat canvas consistently in li
   assert.equal(dark.get('orca_chat_canvas'), '#151515');
 });
 
-test('the bottom inset belongs to the actual nav material or detail canvas, never the outer page column', () => {
+test('the canvas covers the bottom inset and the floating navigation stays above it', () => {
   const index = source('entry/src/main/ets/pages/Index.ets');
   const root = index.slice(index.lastIndexOf('  build() {'));
   const tabs = index.slice(index.indexOf('  nativeRoot() {'), index.indexOf('  wideList() {'));
@@ -59,13 +59,14 @@ test('the bottom inset belongs to the actual nav material or detail canvas, neve
   assert.match(root, /SafeAreaEdge\.TOP, SafeAreaEdge\.BOTTOM/);
   assert.doesNotMatch(root, /bottom: this\.metrics\.bottomSafeArea/);
   assert.match(tabs, /\.padding\(\{ bottom: this\.metrics\.bottomSafeArea \}\)[\s\S]*?if \(!this\.metrics\.keyboardVisible\)/);
-  assert.match(tabs, /this\.primaryNavItems\(\)\s+}\.width\('100%'\)\.padding\([^\n]*bottom: 3 \+ this\.metrics\.bottomSafeArea[^\n]*\s+\.backgroundColor\(resolveSurfaceMaterialForPreference\('navBar'/);
+  assert.match(tabs, /this\.primaryNavItems\(\)\s+}\.width\('100%'\)\.padding\(\{ left: 14, right: 14, bottom: this\.metrics\.bottomSafeArea \+ NAV_BAR_GAP/);
   assert.match(detail, /\.padding\(\{ bottom: this\.metrics\.bottomSafeArea \}\)\s+\.backgroundColor\(this\.chromeColor\(name\)\)/);
   assert.doesNotMatch(detail, /bottomInset: this\.bottomInset\(\)/);
   const chat = source('entry/src/main/ets/ui/ChatPane.ets');
   assert.match(chat, /backgroundColor\(\$r\('app\.color\.orca_chat_canvas'\)\)/);
   assert.match(chat, /this\.chatUsageSheet\(\), \{[^]*?backgroundColor: \$r\('app\.color\.orca_grouped'\)/);
-  assert.match(tabs, /\.expandSafeArea\(\[SafeAreaType\.SYSTEM\], \[SafeAreaEdge\.BOTTOM\]\)/);
+  assert.doesNotMatch(tabs, /\.expandSafeArea\(/);
+  assert.match(tabs, /\.padding\(\{ bottom: this\.metrics\.bottomSafeArea \}\)\s+\.backgroundColor\(\$r\('app\.color\.orca_grouped'\)\)/);
   const safe = source('entry/src/main/ets/ui/theme/WindowSafeArea.ets');
   assert.match(safe, /TYPE_NAVIGATION_INDICATOR/);
   assert.match(safe, /setKeyboardAvoidMode\(KeyboardAvoidMode\.RESIZE\)/);

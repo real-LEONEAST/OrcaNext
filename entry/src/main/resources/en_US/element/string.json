@@ -1520,7 +1520,7 @@
     { "name": "nav_artifacts", "value": "Artifacts" },
     { "name": "more_edit", "value": "Edit" },
     { "name": "more_done", "value": "Done" },
-    { "name": "more_reorder_hint", "value": "Reorder tabs. The first 3 items appear in the main tab bar." },
+    { "name": "more_reorder_hint", "value": "Hold and drag a handle or use the arrows. The first 3 items appear in the navigation bar." },
     { "name": "more_pinned_first", "value": "Always first" },
     { "name": "more_in_more", "value": "In \"More\"" },
     { "name": "more_reset_order", "value": "Reset default order" },

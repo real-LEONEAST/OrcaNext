@@ -679,9 +679,9 @@ export struct BotItemsPage {
     }
     .width('100%')
     .padding(16)
-    .borderRadius(RADIUS.surface)
     .backgroundColor($r('app.color.orca_answer_surface'))
     .border({ width: 1, color: $r('app.color.orca_answer_border') })
+    .borderRadius(RADIUS.surface)
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -828,8 +828,9 @@ export struct BotItemsPage {
           ask: this.detailAsk, hostId: this.hostId, caps: this.caps, answers: this.detailAnswers,
           available: this.canReply(),
           onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
-        }).padding(16).borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_answer_surface'))
+        }).padding(16).backgroundColor($r('app.color.orca_answer_surface'))
           .border({ width: 1, color: $r('app.color.orca_answer_border') })
+          .borderRadius(RADIUS.surface)
       } else if (this.page.item.question) {
         this.commentBody(extractBotItemAttachments(this.page.item.question.text ?? ''), this.page.item.question.images)
       }

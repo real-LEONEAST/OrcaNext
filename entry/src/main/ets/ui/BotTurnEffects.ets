@@ -1,11 +1,12 @@
 import type { OpenChatItem } from './BotItemChatCard';
 import { actionFocus } from './Chrome';
+import { botItemGlyph, botItemTint } from './BotItemIcon';
 import { UiIcon } from './IconControls';
 import { BotTurnEffect, BotTurnItem, canRouteBotItem } from './models/BotTurnEffects';
 import { localized, localizedArgs } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
-import { CHAT_META, CHAT_ROW, lineHeightFp } from './theme/Typography';
+import { CHAT_META, CHAT_ROW, META, lineHeightFp } from './theme/Typography';
 
 function effectLabel(effect: BotTurnEffect): string {
   const count = effect.items.length;
@@ -69,27 +70,15 @@ export struct BotTurnEffects {
     }
   }
 
+  private itemDetail(item: BotTurnItem): string {
+    const lines = item.history?.slice() ?? [];
+    if (item.status || !lines.length) lines.push(statusLabel(item.status));
+    return lines.join('\n');
+  }
+
   @Builder
-  statusIcon(status: string) {
-    if (status === 'done') {
-      UiIcon({ glyph: $r('app.media.ui_check_circle'), iconSize: 18, tint: $r('app.color.orca_status_done') })
-    } else if (status === 'needs_you') {
-      Column().width(18).height(18).borderRadius(9).backgroundColor($r('app.color.orca_status_question'))
-    } else {
-      Stack() {
-        Column().width(18).height(18).borderRadius(9).border({
-          width: status === 'working' ? 2 : 1.5,
-          color: status === 'working' ? $r('app.color.orca_status_working') : $r('app.color.orca_muted'),
-          style: status === 'planned' ? BorderStyle.Dashed : BorderStyle.Solid
-        })
-        if (status === 'canceled') {
-          Column().width(8).height(1.5).backgroundColor($r('app.color.orca_muted')).rotate({ angle: -45 })
-        } else if (status === 'waiting') {
-          Column().width(11).height(5.5).borderRadius({ bottomLeft: 6, bottomRight: 6 })
-            .backgroundColor($r('app.color.orca_muted')).translate({ y: 2.75 })
-        }
-      }.width(18).height(18)
-    }
+  statusIcon(kind: string) {
+    UiIcon({ glyph: botItemGlyph(kind), iconSize: 18, tint: botItemTint(kind) })
   }
 
   @Builder
@@ -99,12 +88,12 @@ export struct BotTurnEffects {
         ListItem() {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 12 }) {
-              this.statusIcon(item.status)
+              this.statusIcon(item.event ?? item.status)
               Column({ space: 2 }) {
                 Text(item.title || localized($r('app.string.bot_items')))
                   .fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
                   .fontColor($r('app.color.orca_ink')).wordBreak(WordBreak.BREAK_WORD).textAlign(TextAlign.Start)
-                Text(statusLabel(item.status)).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
+                Text(this.itemDetail(item)).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
                   .fontColor($r('app.color.orca_muted'))
               }.layoutWeight(1).constraintSize({ minWidth: 0 }).alignItems(HorizontalAlign.Start)
               if (this.canOpen(item)) {
@@ -114,7 +103,7 @@ export struct BotTurnEffects {
           }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
             .borderRadius(RADIUS.control)
             .backgroundColor(Color.Transparent).focusBox(actionFocus()).enabled(this.canOpen(item))
-            .accessibilityText((item.title || localized($r('app.string.bot_items'))) + ', ' + statusLabel(item.status))
+            .accessibilityText((item.title || localized($r('app.string.bot_items'))) + ', ' + this.itemDetail(item))
             .onClick(() => this.selectItem(item))
         }
       }, (item: BotTurnItem) => JSON.stringify(item))
@@ -125,12 +114,13 @@ export struct BotTurnEffects {
   build() {
     Button({ type: ButtonType.Normal, stateEffect: false }) {
       Row({ space: 2 }) {
-        Text(this.label()).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
+        Text(this.label()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
           .fontColor($r('app.color.orca_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1).constraintSize({ minWidth: 0 })
         UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 14, tint: $r('app.color.orca_muted') })
       }.constraintSize({ maxWidth: '100%' })
-    }.constraintSize({ maxWidth: '100%', minHeight: 44 }).padding({ left: 0, right: 0, top: 14, bottom: 14 })
+    }.constraintSize({ maxWidth: '100%', minHeight: 44 }).padding({ left: 0, right: 0, top: 12, bottom: 12 })
+      .borderRadius(RADIUS.tile)
       .backgroundColor(Color.Transparent).focusBox(actionFocus()).accessibilityText(this.label())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .onClick(() => { this.sheetOpen = true; })

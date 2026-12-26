@@ -181,7 +181,7 @@ export struct BotDrawerTabsFab {
         Text('新标签页').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_on_primary'))
       }.alignItems(VerticalAlign.Center)
     }.constraintSize({ minHeight: 46 }).padding({ left: 18, right: 18 })
-      .borderRadius(RADIUS.pill)
+      .borderRadius(23)
       .backgroundColor(this.theme === 'dark' ? $r('app.color.orca_primary') : $r('app.color.orca_ink'))
       .accessibilityText('新标签页')
       .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Auto)

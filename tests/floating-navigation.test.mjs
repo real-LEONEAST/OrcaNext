@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import ts from 'typescript';
+import {
+  DEFAULT_REORDERABLE_TABS, moveTabOrderItem, normalizeTabOrder, parseTabOrder,
+  resolveCompactBottomTabs, resolveMoreSheetTabs, serializeTabOrder
+} from '../entry/src/main/ets/ui/models/TabOrder.ets';
+import { BOTTOM_NAV_HEIGHT, NAV_BAR_HEIGHT, NAV_BAR_GAP } from '../entry/src/main/ets/ui/theme/SurfaceMaterial.ets';
+
+const base = fileURLToPath(new URL('../entry/src/main/ets/', import.meta.url));
+const read = file => readFileSync(join(base, file), 'utf8').replaceAll('\r', '');
+const index = read('pages/Index.ets').split('struct Index {')[1];
+const reorder = read('ui/MoreTabReorderView.ets');
+
+test('floating navigation reserves its own height, gutters, and the live bottom inset', () => {
+  assert.equal(BOTTOM_NAV_HEIGHT, NAV_BAR_HEIGHT + NAV_BAR_GAP);
+  assert.ok(NAV_BAR_GAP >= 6 && NAV_BAR_HEIGHT >= 54);
+  const bar = index.slice(index.indexOf('  primaryNavItems() {'), index.indexOf('  private agentHosts()'));
+  assert.match(bar, /\.height\(NAV_BAR_HEIGHT\)[^]*?\.border\(surfaceBorder\('navBar'[^]*?\.borderRadius\(NAV_BAR_HEIGHT \/ 2\)\.clip\(true\)[^]*?\.shadow\(/);
+  assert.match(index, /if \(!this\.metrics\.keyboardVisible\) \{\s+Column\(\) \{\s+this\.primaryNavItems\(\)\s+}\.width\('100%'\)\.padding\(\{ left: 14, right: 14, bottom: this\.metrics\.bottomSafeArea \+ NAV_BAR_GAP/);
+  assert.match(index, /this\.compact\(\) && !this\.metrics\.keyboardVisible \? BOTTOM_NAV_HEIGHT : 0/);
+  const rail = index.slice(index.indexOf('  pageBody() {'), index.indexOf('  agentFeedback() {'));
+  assert.match(rail, /orca_panel[^]*?orca_outline[^]*?\.borderRadius\(RADIUS\.floating\)\.clip\(true\)\s+\.shadow\(surfaceShadow\('navBar'/);
+  assert.match(rail, /width\(RAIL_WIDTH\)\.height\('100%'\)\s+\.padding\(\{ top: 10, left: 8, right: 8, bottom: 10 \+ this\.metrics\.bottomSafeArea/);
+  assert.match(index, /this\.desktopTitle\(\)\s+}\s+this\.pageBody\(\)/);
+});
+
+function handlers(source, methods, imports = {}) {
+  const code = methods.map(name => {
+    const method = source.match(new RegExp('^  private ' + name + '\\([^]*?^  }', 'm'));
+    assert.ok(method, name);
+    return method[0];
+  }).join('\n');
+  const js = ts.transpileModule('class Host {\n' + code + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  return Function(...Object.keys(imports), js + '\nreturn new Host();')(...Object.values(imports));
+}
+
+test('rail, phone and reorder rows use the same inbox, face, speech bubble, bell and dots', () => {
+  const host = handlers(index, ['tabGlyph', 'tabSelectedGlyph'], { $r: key => key.split('.').pop() });
+  for (const [id, outline, solid] of [
+    ['feed', 'nav_feed', 'nav_feed_solid'], ['bot', 'nav_bots', 'nav_bots_solid'],
+    ['agents', 'nav_agents', 'nav_agents_solid'], ['activity', 'ui_bell', 'nav_activity_solid'],
+    ['more', 'ui_ellipsis', 'ui_ellipsis']
+  ]) {
+    assert.equal(host.tabGlyph(id), outline);
+    assert.equal(host.tabSelectedGlyph(id), solid);
+    assert.ok(reorder.includes("app.media." + outline));
+    for (const name of [outline, solid]) assert.match(read('../resources/base/media/' + name + '.svg'), /viewBox="0 0 24 24"/);
+  }
+  assert.match(index, /'settings', \$r\('app.media.ui_settings'\)/);
+  assert.match(index, /Image\(selectedGlyph\)[^]*?\.fillColor\([^]*?orca_rail_active[^]*?orca_ink/);
+  const svg = name => read('../resources/base/media/' + name + '.svg');
+  assert.match(svg('nav_feed'), /M2 13\.5h/);
+  assert.match(svg('nav_bots'), /<circle[^]*?<ellipse[^]*?<ellipse/);
+  const path = svg('nav_agents').match(/ d="([^"]+)"/)[1];
+  assert.match(path, /-2\.8 4\.2/);
+  assert.ok(svg('nav_agents_solid').includes(path));
+  assert.equal(svg('ui_ellipsis').match(/cy="12"/g).length, 3);
+});
+
+test('More has a dedicated sheet host, stable height, and commits a drag and arrow moves only on Done', () => {
+  const sheet = index.match(/\.bindSheet\(\$\$this\.moreOpen,[^]*?\n +}\)/)[0];
+  assert.match(sheet, /height: SheetSize\.LARGE,/);
+  assert.doesNotMatch(sheet, /moreEditing|onDisappear/);
+  assert.match(index, /this\.pageBody\(\)\s+}\.width[^]*?\.bindSheet\(\$\$this\.moreOpen/);
+  assert.doesNotMatch(index, /\.bindSheet\(\$\$this\.diagnosticsOpen,[^]*?\n +}\)\s*\.bindSheet/);
+  assert.match(index, /Button\(this\.moreEditing \? \$r\('app\.string\.more_done'\) : \$r\('app\.string\.more_edit'\)/);
+  assert.match(index, /order: this\.moreDraft,[^]*?this\.moreDraft = next;[^]*?this\.moreDraft = DEFAULT_REORDERABLE_TABS\.slice\(\)/);
+  const DismissReason = { PRESS_BACK: 0, SLIDE_DOWN: 3 };
+  const page = handlers(index, ['tabOrder', 'toggleMoreEditing', 'dismissMore', 'moreOpenChanged'], {
+    parseTabOrder, serializeTabOrder, DismissReason
+  });
+  const writes = [];
+  Object.assign(page, { moreOpen: true, moreEditing: false, tabOrderRaw: serializeTabOrder(DEFAULT_REORDERABLE_TABS),
+    syncVisibleChat() {}, themeStore: () => ({ async setTabOrder(order) {
+      writes.push(order);
+      page.tabOrderRaw = serializeTabOrder(order);
+    } }) });
+  page.toggleMoreEditing();
+  assert.equal(page.moreEditing, true);
+  page.dismissMore({ reason: DismissReason.SLIDE_DOWN, dismiss: assert.fail });
+  assert.equal(page.moreOpen, true);
+  const view = handlers(reorder, ['trackDrag', 'finishDrag', 'cancelDrag', 'move'], {
+    LAST_INDEX: DEFAULT_REORDERABLE_TABS.length - 1, rowTop: i => 52 * i + (i >= 3 ? 36 : 0),
+    normalizeTabOrder, moveTabOrderItem
+  });
+  Object.assign(view, { editing: true, order: page.moreDraft, dragFrom: 4,
+    onChange(order) { view.order = page.moreDraft = order; } });
+  view.finishDrag(4, -192);
+  view.move(1, 0);
+  assert.equal(page.moreDraft[0], 'automation');
+  assert.equal(writes.length, 0);
+  page.toggleMoreEditing();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(resolveCompactBottomTabs(page.tabOrder()), ['feed', 'automation', 'bot', 'agents', 'more']);
+  assert.ok(resolveMoreSheetTabs(page.tabOrder()).includes('activity'));
+  assert.equal(page.moreEditing, false);
+  assert.equal(page.moreOpen, true);
+  page.toggleMoreEditing();
+  page.moreDraft = DEFAULT_REORDERABLE_TABS.slice();
+  page.dismissMore({ reason: DismissReason.PRESS_BACK, dismiss: assert.fail });
+  assert.equal(page.moreEditing, false);
+  page.moreOpen = false;
+  page.moreOpenChanged();
+  assert.deepEqual(page.moreDraft, []);
+  assert.equal(writes.length, 1);
+});
+
+test('both filter states keep the 38 vp Unread button clipped after the conditional border', () => {
+  const filter = read('ui/ActivityPage.ets').split('Button({ type: ButtonType.Capsule })')[1];
+  assert.match(filter, /'全部' : '未读'[^]*?\.height\(38\)[^]*?\.border\(this\.unreadOnly \? \{ width: 0 \} : surfaceBorder[^]*?\.borderRadius\(19\)\.clip\(true\)\s+\.shadow/);
+});
+
+// Scan each modifier chain to its end. A radius on another child or a sibling cannot satisfy it.
+function modifiers(text) {
+  let end = 0;
+  while (true) {
+    const call = text.slice(end).match(/^\s*\.\w+\(/);
+    if (!call) return text.slice(0, end);
+    end += call[0].length;
+    let depth = 1;
+    while (depth && end < text.length) {
+      if (text[end] === '(') depth++;
+      if (text[end] === ')') depth--;
+      end++;
+    }
+  }
+}
+
+test('closed borders own a final radius and normal buttons round their hover/focus surface throughout ArkUI', () => {
+  const failures = [];
+  for (const file of readdirSync(base, { recursive: true }).filter(f => f.endsWith('.ets'))) {
+    const code = read(file);
+    const report = offset => failures.push(file + ':' + code.slice(0, offset).split('\n').length);
+    assert.doesNotMatch(code, /\.borderRadius\(\s*(?:999|RADIUS\.pill)\s*\)/, file);
+    for (const match of code.matchAll(/\.border\(/g)) {
+      const chain = modifiers(code.slice(match.index));
+      if (/width:\s*\{\s*(left|right|top|bottom):[^,}]+\}/.test(chain)) continue; // Single-edge separator.
+      if (!chain.includes('.borderRadius(')) report(match.index);
+    }
+    for (const match of code.matchAll(/ButtonType\.Normal[^}\n]*}\)/g)) {
+      let rest = code.slice(match.index + match[0].length);
+      if (rest.startsWith(' {')) {
+        const indent = code.slice(code.lastIndexOf('\n', match.index) + 1, match.index).match(/^ */)[0];
+        rest = rest.slice(rest.indexOf('\n' + indent + '}') + indent.length + 2);
+      }
+      if (!modifiers(rest).includes('.borderRadius(')) report(match.index);
+    }
+  }
+  assert.deepEqual(failures, []);
+});

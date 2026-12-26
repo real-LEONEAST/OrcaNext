@@ -221,8 +221,9 @@ export struct AgentNoticeBanner {
         .onClick(() => this.onOpen(this.notice!))
       ActionIcon({ glyph: $r('sys.symbol.xmark'), label: localized($r('app.string.agent_dismiss')), action: () => this.onDismiss(this.notice!) })
         .borderRadius(RADIUS.floating).clip(true)
-    }.width('100%').constraintSize({ maxWidth: 460 }).padding(4).borderRadius(RADIUS.surface)
+    }.width('100%').constraintSize({ maxWidth: 460 }).padding(4)
     .backgroundColor($r('app.color.orca_panel')).border({ width: 0.5, color: $r('app.color.orca_floating_border') })
+    .borderRadius(RADIUS.surface)
     .shadow(ShadowStyle.OUTER_DEFAULT_SM)
   }
 }

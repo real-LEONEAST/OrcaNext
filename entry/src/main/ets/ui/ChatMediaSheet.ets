@@ -350,8 +350,9 @@ export struct ChatImageThumbnail {
   pictureFrame() {
     Image(this.picture)
       .width('100%').aspectRatio(4 / 3).objectFit(ImageFit.Contain)
-      .borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_panel'))
-      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).clip(true)
+      .backgroundColor($r('app.color.orca_panel'))
+      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+      .borderRadius(RADIUS.surface).clip(true)
       .accessibilityText(localized($r('app.string.agent22_media_open_image')) + '，' + this.displayName())
       .onClick(() => {
         if (this.picture && this.canOpenMedia && this.online) {
@@ -372,8 +373,9 @@ export struct ChatImageThumbnail {
           .onClick(() => this.load())
       }
     }.width('100%').aspectRatio(4 / 3).justifyContent(FlexAlign.Center)
-      .borderRadius(RADIUS.surface).backgroundColor($r('app.color.orca_panel'))
-      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).clip(true)
+      .backgroundColor($r('app.color.orca_panel'))
+      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+      .borderRadius(RADIUS.surface).clip(true)
       .accessibilityText(this.displayName() + '，' + this.statusText())
   }
 

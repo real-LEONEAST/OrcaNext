@@ -99,10 +99,11 @@ export struct BotItemDecisionCard {
       }.width('100%')
     }
     .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12, top: 10, bottom: 10 })
-    .borderRadius(RADIUS.control).backgroundColor(this.draft(index).labels.includes(reply.label) ?
+    .backgroundColor(this.draft(index).labels.includes(reply.label) ?
       $r('app.color.orca_soft_accent') : $r('app.color.orca_answer_row'))
     .border({ width: 1, color: this.draft(index).labels.includes(reply.label) ?
       $r('app.color.orca_accent') : Color.Transparent })
+    .borderRadius(RADIUS.control)
     .enabled(this.editable()).focusBox(actionFocus()).stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
     .onClick(() => this.update(pickDecision(this.draft(index), decision, reply.label)))
   }

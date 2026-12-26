@@ -185,11 +185,11 @@ test('ChatMessage and ChatPane fix user bubble symmetry, inline turn status, and
   assert.match(transcriptBody, /this\.turnElapsedBar\(\)/);
   assert.match(pane, /WorkingSpinnerRing\(\{ ringSize: 14 \}\)/);
 
-  // runningSubtasksBar upgraded with HarnessIcon, tabular-nums, RADIUS.pill
+  // A 44 vp minimum hit area uses a 22 vp radius after the material border.
   const subtasksBody = pane.slice(pane.indexOf('  runningSubtasksBar() {'), pane.indexOf('  build() {'));
   assert.match(subtasksBody, /HarnessIcon\(\{/);
   assert.match(subtasksBody, /TABULAR_NUMS_FEATURE/);
-  assert.match(subtasksBody, /RADIUS\.pill/);
+  assert.match(subtasksBody, /\.borderRadius\(22\)\.clip\(true\)/);
 });
 
 test('ChatComposer and ChatRichInput align to 38px controls, 56vp pill, shield icon, Motion, and MESSAGE_INPUT', () => {

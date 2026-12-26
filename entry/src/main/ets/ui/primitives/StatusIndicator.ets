@@ -3,7 +3,6 @@ import {
   SPINNER_CYCLE_MS,
   shouldAnimateMotion
 } from '../theme/Motion';
-import { RADIUS } from '../theme/Theme';
 import { COUNT_BADGE, TABULAR_NUMS_FEATURE, lineHeightFp } from '../theme/Typography';
 import {
   SemanticStatus,
@@ -76,7 +75,6 @@ export struct WorkingSpinnerRing {
     Blank()
       .width(this.ringSize)
       .height(this.ringSize)
-      .borderRadius(this.ringSize / 2)
       .border({
         width: this.resolvedStroke(),
         color: this.isStatic()
@@ -88,6 +86,7 @@ export struct WorkingSpinnerRing {
               left: $r('app.color.orca_status_working_track')
             }
       })
+      .borderRadius(this.ringSize / 2)
       .rotate({ angle: this.isStatic() ? 0 : this.angle })
       .onAppear(() => this.syncAnimation())
       .accessibilityLevel(this.label ? 'auto' : 'no')
@@ -154,7 +153,7 @@ export struct UnreadDotBadge {
         .textAlign(TextAlign.Center)
         .constraintSize({ minWidth: 18, minHeight: 18 })
         .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-        .borderRadius(RADIUS.pill)
+        .borderRadius(9)
         .backgroundColor(this.badgeFill())
         .accessibilityLevel(this.label ? 'auto' : 'no')
         .accessibilityText(this.label || formatUnreadCount(this.count))

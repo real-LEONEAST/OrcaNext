@@ -516,7 +516,7 @@ export struct AutomationsPage {
     Column() {
       Row({ space: 10 }) {
         Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
-          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).height(40)
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).height(40).borderRadius(RADIUS.tile)
           .onClick(() => this.formOpen = false)
         Column({ space: 2 }) {
           Text(this.editing ? localized($r('app.string.auto_edit_title')) : localized($r('app.string.auto_new')))
@@ -524,7 +524,7 @@ export struct AutomationsPage {
           Text(this.formName || localized($r('app.string.auto_new'))).fontSize(12).fontColor($r('app.color.orca_muted'))
         }.layoutWeight(1).alignItems(HorizontalAlign.Center)
         Button(this.pendingCreate ? localized($r('app.string.auto_retry_original')) :
-          localized($r('app.string.auto_save_short')), { type: ButtonType.Normal })
+          localized($r('app.string.auto_save_short')), { type: ButtonType.Normal }).borderRadius(RADIUS.tile)
           .backgroundColor(Color.Transparent)
           .fontColor(this.online && !this.busy && !!this.formName.trim() && !!this.formPrompt.trim() ?
             $r('app.color.orca_accent') : $r('app.color.orca_muted')).height(40)
@@ -868,7 +868,7 @@ export struct AutomationsPage {
         if (!this.selected) {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.orca_on_primary')])
-          }.width(52).height(52).margin({ right: 16, bottom: 16 + this.bottomInset })
+          }.width(52).height(52).borderRadius(26).margin({ right: 16, bottom: 16 + this.bottomInset })
             .backgroundColor($r('app.color.orca_primary'))
             .shadow(surfaceShadow('capsule', this.theme === 'dark'))
             .accessibilityText(localized($r('app.string.auto_new')))

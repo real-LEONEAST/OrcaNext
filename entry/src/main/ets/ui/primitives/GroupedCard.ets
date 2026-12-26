@@ -42,11 +42,10 @@ export struct GroupedCard {
       this.content()
     }
     .width('100%')
-    .borderRadius(this.cardRadius)
-    .clip(true)
     .padding(this.contentPadding)
     .backgroundColor(this.onSheet ? $r('app.color.orca_sheet_group') : $r('app.color.orca_panel'))
     .border(this.borderSpec())
+    .borderRadius(this.cardRadius).clip(true)
   }
 }
 

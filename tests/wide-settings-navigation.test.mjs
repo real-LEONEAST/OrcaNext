@@ -129,7 +129,7 @@ test('wide More opens roots even from Settings, compact keeps pushed detail rout
 });
 
 test('medium navigation is available over full pages, inside lists and inside the single Settings destination', () => {
-  assert.equal(RAIL_WIDTH, 72);
+  assert.equal(RAIL_WIDTH, 84);
   assert.equal(router(720).listWidth(999), 319.5);
   assert.equal(router(1040).listWidth(999), 340);
   assert.equal(index.match(/SettingsPage\(\{/g)?.length, 1);

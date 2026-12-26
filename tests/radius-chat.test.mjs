@@ -20,7 +20,7 @@ function section(source, start, end) {
 
 // Stop at the matching indentation so radii on children and sibling panels cannot satisfy a button check.
 function button(source, child) {
-  const blocks = source.matchAll(/^( *)Button\(\{ type: ButtonType\.Normal.*\) \{([\s\S]*?)^\1\}([^\n]*(?:\n +\.[^\n]*)*)/gm);
+  const blocks = source.matchAll(/^( *)Button\(\{ type: ButtonType\.(?:Normal|Capsule).*\) \{([\s\S]*?)^\1\}([^\n]*(?:\n +\.[^\n]*)*)/gm);
   const block = [...blocks].find(([, , body]) => body.includes(child));
   assert.ok(block, 'Missing button containing ' + child);
   return block[3];
@@ -64,7 +64,7 @@ test('elapsed title and details align across the transcript tail and the empty s
   assert.match(title, /backgroundColor\(\$r\('app\.color\.orca_code_block_surface'\)\)/);
   assert.match(title, feedback);
   assert.match(elapsed, /\.layoutWeight\(1\)\s+DisclosureArrow\(\{ expanded: this\.turnDetailsOpen \}\)\s+\}\.width\('100%'\)/);
-  const detail = section(elapsed, 'if (this.turnDetailsOpen)', '.border({');
+  const detail = section(elapsed, 'if (this.turnDetailsOpen)', 'maxWidth: 780');
   assert.match(detail, /\}\s*\.width\('100%'\)/);
   assert.match(detail, padding);
   assert.match(detail, control);
@@ -78,7 +78,8 @@ test('subtasks grow with content, keep elapsed time and navigation, and share tr
   const pill = button(tasks, 'Text(task.title)');
   assert.match(pill, /minHeight: 4[2-4]/);
   assert.doesNotMatch(pill, /\.height\(/);
-  assert.match(pill, /\.borderRadius\(RADIUS\.pill\)/);
+  assert.match(pill, /\.border\(surfaceBorder\('capsule'.*\s+\.borderRadius\(22\)\.clip\(true\)/);
+  assert.doesNotMatch(pill, /RADIUS\.pill|999/);
   assert.match(tasks, /formatElapsedLabel\(task\.stateStartedAt\)[\s\S]*?\.flexShrink\(0\)/);
   assert.match(tasks, /this\.onOpenTask\(task\)/);
   assert.match(tasks, /maxWidth: 780/);
@@ -130,7 +131,7 @@ test('Bot item actions keep independent rounded targets and lightweight turn fee
   }
   assert.match(button(ui('BotItemAttachments'), 'fileGlyph(this.name)'), control);
   const effects = ui('BotTurnEffects');
-  assert.match(button(effects, 'this.statusIcon(item.status)'), control);
+  assert.match(button(effects, 'this.statusIcon(item.event ?? item.status)'), control);
   assert.match(button(effects, 'Text(this.label())'), feedback);
   assert.match(effects, /Button\(\{ type: ButtonType.Normal, stateEffect: false \}\)/);
 });

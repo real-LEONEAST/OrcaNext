@@ -1520,7 +1520,7 @@
     { "name": "nav_artifacts", "value": "产物" },
     { "name": "more_edit", "value": "编辑" },
     { "name": "more_done", "value": "完成" },
-    { "name": "more_reorder_hint", "value": "调整顺序，前 3 项会显示在常用标签栏中。" },
+    { "name": "more_reorder_hint", "value": "长按右侧手柄拖动，或用箭头调整顺序。前 3 项显示在导航栏中。" },
     { "name": "more_pinned_first", "value": "始终在最前" },
     { "name": "more_in_more", "value": "在“更多”中" },
     { "name": "more_reset_order", "value": "恢复默认顺序" },

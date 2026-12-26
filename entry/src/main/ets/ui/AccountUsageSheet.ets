@@ -107,7 +107,7 @@ struct UsageReadingCard {
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.orca_accent'))
               .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-              .borderRadius(RADIUS.pill)
+              .borderRadius((BADGE.lineHeight + 8) / 2)
               .backgroundColor($r('app.color.orca_soft_accent'))
           }
         }.width('100%').alignItems(VerticalAlign.Center)

@@ -170,9 +170,9 @@ export struct MoreTabReorderView {
     }
     .width(44).height(ROW_HEIGHT).justifyContent(FlexAlign.Center)
     .accessibilityLevel('no')
-    .gesture(
+    .priorityGesture(
       GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 350, repeat: false }),
+        LongPressGesture({ duration: 250, repeat: false }),
         PanGesture({ direction: PanDirection.Vertical, distance: 2 })
           .onActionStart((event: GestureEvent) => {
             if (this.editing && this.dragFrom < 0) {

@@ -186,7 +186,7 @@ test('SurfaceMaterial fixes invisible light borders and supports reducedEffects 
 
   const navLight = resolveSurfaceMaterial('navBar', false, true);
   assert.equal(navLight.border.color, 'rgba(10, 10, 10, 0.08)');
-  assert.equal(navLight.border.topOnly, true);
+  assert.equal(navLight.border.topOnly, false);
 
   const sheetLight = resolveSurfaceMaterial('sheet', false, true);
   assert.equal(sheetLight.border.color, 'rgba(10, 10, 10, 0.08)');

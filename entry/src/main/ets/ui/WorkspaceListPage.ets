@@ -954,7 +954,7 @@ export struct WorkspaceListPage {
             UiIcon({ glyph: $r('app.media.ui_list_filter'), iconSize: 19,
               tint: this.filters.repoIds.length || this.filters.status ? $r('app.color.orca_accent') : $r('app.color.orca_ink') })
           }.width(44).height(44).padding(0).flexShrink(0).backgroundColor(Color.Transparent)
-            .border({ width: 0.5, color: $r('app.color.orca_separator') })
+            .border({ width: 0.5, color: $r('app.color.orca_separator') }).borderRadius(22).clip(true)
             .accessibilityText(localized($r('app.string.ws_filter_title')))
             .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(() => this.openFilters())
           InlineSearchField({ query: this.filters.query, placeholder: localized($r('app.string.ws_search')),

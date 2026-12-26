@@ -1,5 +1,6 @@
 import { OrcaClientService } from '../app/OrcaClientService';
-import { BotItemSummary } from '../rpc/BotItemMail';
+import { BotItemSummary, itemUpdateKind, pendingItemQuestion } from '../rpc/BotItemMail';
+import { botItemGlyph, botItemTint } from './BotItemIcon';
 import { botAttachmentImages, extractBotItemAttachments } from '../rpc/BotItemAttachments';
 import { botItemStatusLabel } from '../rpc/BotRpc';
 import type { ChatMediaRef } from '../rpc/ChatMedia';
@@ -13,14 +14,14 @@ import { DisclosureState } from './models/DetailState';
 import { localized } from './models/Localized';
 import { friendlyError, sendError } from './models/Presentation';
 import { RADIUS } from './theme/Theme';
-import { CHAT_META, CHAT_ROW, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
+import { CHAT_META, CHAT_ROW, META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 export type OpenChatItem = (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string,
   questionId?: string) => void;
 
 @Component
 export struct BotItemChatCard {
-  @Require @Prop @Watch('syncAsk') summary: BotItemSummary = { title: '', action: '' };
+  @Require @Prop @Watch('summaryChanged') summary: BotItemSummary = { title: '', action: '' };
   @Prop fallbackDetail: string = '';
   @Prop itemEventId?: string = undefined;
   @Prop @Watch('syncAsk') canOpenItem: boolean = false;
@@ -36,6 +37,7 @@ export struct BotItemChatCard {
   @Prop @Watch('syncAsk') canAnswer: boolean = false;
   onItemsChanged?: () => void;
   onSourceChat?: (chatId: string) => void;
+  @BuilderParam foldedActivity: () => void = this.emptyActivity;
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop disclosureKey: string = '';
   @State private expanded: boolean = false;
@@ -43,10 +45,16 @@ export struct BotItemChatCard {
   @State private resolved: boolean = false;
   @State private loading: boolean = false;
   @State private problem: string = '';
+  @State private hasMedia: boolean = false;
   private visible = false;
   private generation = 0;
 
+  @Builder
+  emptyActivity() {
+  }
+
   aboutToAppear(): void {
+    this.hasMedia = this.attachments().length > 0;
     this.expanded = this.disclosures.isExpanded(this.disclosureKey);
   }
 
@@ -58,6 +66,11 @@ export struct BotItemChatCard {
   private canRead(): boolean {
     return this.canOpenItem && canReadInlineAsk(this.summary, this.hostId, this.botId, this.sessionId,
       this.connectionEpoch, this.caps, this.canAnswer, this.service);
+  }
+
+  private summaryChanged(): void {
+    this.hasMedia = this.attachments().length > 0;
+    this.syncAsk();
   }
 
   private syncAsk(): void {
@@ -153,25 +166,21 @@ export struct BotItemChatCard {
     return Array.from(media.values());
   }
 
+  private prominent(): boolean {
+    return this.hasMedia || (pendingItemQuestion(this.summary) && (!this.resolved || !!this.answers?.ask));
+  }
+
   private statusGlyph(): Resource {
-    switch (this.summary.status) {
-      case 'working': return $r('app.media.ui_activity');
-      case 'done': return $r('app.media.ui_check_circle');
-      case 'canceled': return $r('app.media.ui_x');
-      case 'waiting': return $r('app.media.ui_pause');
-      case 'needs_you': return $r('app.media.ui_help_circle');
-      default: return this.summary.questionText ? $r('app.media.ui_help_circle') : $r('app.media.ui_clipboard_list');
-    }
+    return botItemGlyph(itemUpdateKind(this.summary));
   }
 
   private statusTint(): Resource {
-    switch (this.summary.status) {
-      case 'working': return $r('app.color.orca_status_working');
-      case 'done': return $r('app.color.orca_status_done');
-      case 'needs_you':
-      case 'waiting': return $r('app.color.orca_warning');
-      default: return $r('app.color.orca_secondary');
-    }
+    return botItemTint(itemUpdateKind(this.summary));
+  }
+
+  private updateLabel(): string {
+    return [this.summary.number !== undefined ? '#' + this.summary.number.toString() : '',
+      this.summary.action, this.summary.title].filter(value => value).join(' · ');
   }
 
   private label(): string {
@@ -218,15 +227,23 @@ export struct BotItemChatCard {
       Row() {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 8 }) {
-            UiIcon({ glyph: this.statusGlyph(), iconSize: 20, tint: this.statusTint() })
-            this.content()
-            if (!this.canNavigate()) {
+            if (this.prominent()) {
+              UiIcon({ glyph: this.statusGlyph(), iconSize: 20, tint: this.statusTint() })
+              this.content()
+            } else {
+              UiIcon({ glyph: this.statusGlyph(), iconSize: 15, tint: this.statusTint() })
+              Text(this.updateLabel()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                .fontColor($r('app.color.orca_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1).constraintSize({ minWidth: 0 })
+            }
+            if (!this.prominent() || !this.canNavigate()) {
               this.disclosure()
             }
-          }.width('100%').alignItems(VerticalAlign.Top)
-        }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: 48 })
-          .padding({ left: 12, right: this.canNavigate() ? 0 : 12, top: 10, bottom: 10 })
+          }.width('100%').alignItems(this.prominent() ? VerticalAlign.Top : VerticalAlign.Center)
+        }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: this.prominent() ? 48 : 36 })
           .borderRadius(RADIUS.control)
+          .padding(this.prominent() ? { left: 12, right: this.canNavigate() ? 0 : 12, top: 10, bottom: 10 } :
+            { left: 6, right: 4, top: 4, bottom: 4 })
           .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .accessibilityText(this.label() + '，' + (this.expanded ? localized($r('app.string.chat_collapse')) :
             localized($r('app.string.chat_expand'))))
@@ -238,12 +255,12 @@ export struct BotItemChatCard {
         if (this.canNavigate()) {
           Button({ type: ButtonType.Normal }) {
             UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 16, tint: $r('app.color.orca_secondary') })
-          }.width(44).height(48).padding({ left: 16, right: 12 }).borderRadius(RADIUS.control)
+          }.width(44).height(this.prominent() ? 48 : 36).padding({ left: 16, right: 12 }).borderRadius(RADIUS.control)
             .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
             .accessibilityText(localized($r('app.string.bot_items')) + '，' + this.label())
             .onClick(() => this.openDetails())
         }
-      }.width('100%').constraintSize({ minHeight: 48 })
+      }.width('100%')
       ForEach(this.attachments(), (media: ChatMediaRef) => {
         BotAttachmentLink({ name: media.title, available: !!this.canOpenMedia && !!this.onMedia,
           open: () => {
@@ -251,7 +268,7 @@ export struct BotItemChatCard {
           }
         }).padding({ left: 40, right: 12 })
       }, (media: ChatMediaRef) => media.kind + '/' + media.source)
-      if (this.resolved && this.canRead()) {
+      if (this.resolved && this.canRead() && (this.answers?.ask || this.expanded)) {
         Column({ space: 6 }) {
           if (this.answers?.ask && this.answers.ask.eventId === this.summary.questionId) {
             BotItemDecisionCard({
@@ -273,14 +290,19 @@ export struct BotItemChatCard {
       }
       if (this.expanded) {
         Scroll() {
-          Text(this.summary.detail || this.fallbackDetail || this.label())
-            .fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META)).fontColor($r('app.color.orca_chat_ink'))
-            .wordBreak(WordBreak.BREAK_ALL).textAlign(TextAlign.Start).width('100%')
-            .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+          Column({ space: 6 }) {
+            Text(this.summary.detail || this.fallbackDetail || this.label())
+              .fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META)).fontColor($r('app.color.orca_chat_ink'))
+              .wordBreak(WordBreak.BREAK_ALL).textAlign(TextAlign.Start).width('100%')
+              .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+            this.foldedActivity()
+          }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 248 }).padding({ left: 40, right: 12, bottom: 10 })
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
       }
     }.width('100%')
+      .backgroundColor(this.prominent() ? $r('app.color.orca_raised') : Color.Transparent)
+      .borderRadius(RADIUS.control).clip(true)
       .onVisibleAreaChange([0], (visible: boolean) => {
         this.visible = visible;
         if (visible) {

@@ -25,7 +25,7 @@ export struct InlineSearchField {
   build() {
     Row() {
       Search({ value: this.query, placeholder: this.placeholder, controller: this.controller })
-        .width('100%').height(44).borderRadius(RADIUS.pill)
+        .width('100%').height(44).borderRadius(22)
         .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink'))
         .placeholderColor($r('app.color.orca_muted')).textFont({ size: 15 })
         .searchIcon({ size: 18, color: $r('app.color.orca_muted') })
@@ -80,6 +80,7 @@ export struct FloatingSearchBar {
           .backgroundColor(this.capsuleBg())
           .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
           .border(surfaceBorder('capsule', this.theme === 'dark'))
+          .borderRadius(BAR_HEIGHT / 2).clip(true)
           .shadow(surfaceShadow('capsule', this.theme === 'dark'))
           .accessibilityText(this.filterLabel)
           .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
@@ -186,7 +187,7 @@ export struct FloatingSearchBar {
         Button({ type: ButtonType.Circle }) {
           UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 20, tint: $r('app.color.orca_on_primary') })
         }
-        .width(BAR_HEIGHT).height(BAR_HEIGHT).padding(0).flexShrink(0)
+        .width(BAR_HEIGHT).height(BAR_HEIGHT).padding(0).flexShrink(0).borderRadius(BAR_HEIGHT / 2)
         .backgroundColor($r('app.color.orca_primary'))
         .enabled(this.addEnabled).opacity(this.addEnabled ? 1 : DISABLED_OPACITY)
         .shadow(surfaceShadow('capsule', this.theme === 'dark'))

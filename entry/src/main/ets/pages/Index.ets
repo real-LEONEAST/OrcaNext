@@ -83,7 +83,6 @@ import { HarnessIcon } from '../ui/primitives/HarnessIcon';
 import { SegmentedControl, SegmentOption } from '../ui/primitives/SegmentedControl';
 import { SemanticStatusDot, UnreadDotBadge, WorkingSpinnerRing } from '../ui/primitives/StatusIndicator';
 import {
-  DISABLED_OPACITY,
   PANEL_MS,
   PRESS_OPACITY,
   REDUCED_EFFECTS_STORAGE_KEY,
@@ -95,8 +94,6 @@ import {
   DEFAULT_REORDERABLE_TABS,
   ReorderableTabId,
   TAB_ORDER_STORAGE_KEY,
-  canMoveTabItem,
-  moveTabItem,
   parseTabOrder,
   resolveCompactBottomTabs,
   resolveMoreSheetTabs,
@@ -119,8 +116,8 @@ import {
   lineHeightFp
 } from '../ui/theme/Typography';
 import {
-  BOTTOM_NAV_HEIGHT, resolveSurfaceMaterialForPreference, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder,
-  surfaceSheetBackground, surfaceSheetBlurStyle
+  BOTTOM_NAV_HEIGHT, NAV_BAR_GAP, NAV_BAR_HEIGHT, resolveSurfaceMaterialForPreference, surfaceBlurOptions,
+  surfaceBlurStyle, surfaceBorder, surfaceShadow, surfaceSheetBackground, surfaceSheetBlurStyle
 } from '../ui/theme/SurfaceMaterial';
 import { WindowMetrics, widthClass } from '../ui/theme/WindowLayout';
 import { WindowSafeArea } from '../ui/theme/WindowSafeArea';
@@ -1302,7 +1299,7 @@ struct BotDetail {
                 SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(15).fontColor([$r('app.color.orca_ink')])
                 Text('返回聊天').fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
               }.alignItems(VerticalAlign.Center)
-            }.constraintSize({ minHeight: 36 }).padding({ left: 6, right: 10 }).borderRadius(RADIUS.pill)
+            }.constraintSize({ minHeight: 36 }).padding({ left: 6, right: 10 }).borderRadius(18)
               .backgroundColor($r('app.color.orca_raised')).focusBox(actionFocus())
               .onClick(() => this.showChat())
             Column({ space: 1 }) {
@@ -1389,8 +1386,9 @@ struct Index {
   @State private selectedBotChat: string = '';
   @State private preferredListWidth?: number = undefined;
   @State @Watch('syncVisibleChat') private sheetOpen: boolean = false;
-  @State @Watch('syncVisibleChat') private moreOpen: boolean = false;
+  @State @Watch('moreOpenChanged') private moreOpen: boolean = false;
   @State private moreEditing: boolean = false;
+  @State private moreDraft: ReorderableTabId[] = [];
   @State private botsBadgeCount: number = 0;
   @State @Watch('syncVisibleChat') private diagnosticsOpen: boolean = false;
   @State private diagnosticHost: string = '';
@@ -2723,35 +2721,26 @@ struct Index {
     return this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore');
   }
 
-  private applyTabOrder(next: ReorderableTabId[]): void {
-    const serialized = serializeTabOrder(next);
-    const commit = (): void => {
-      this.tabOrderRaw = serialized;
-      const store = this.themeStore();
-      if (store) {
-        store.setTabOrder(next).catch(() => {});
-      } else {
-        AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serialized);
+  private moreOpenChanged(): void {
+    if (!this.moreOpen) {
+      this.moreEditing = false;
+      this.moreDraft = [];
+    }
+    this.syncVisibleChat();
+  }
+
+  private dismissMore(action: DismissSheetAction): void {
+    if (this.moreEditing) {
+      // A downward reorder must never be interpreted as a sheet dismissal.
+      if (action.reason === DismissReason.SLIDE_DOWN) {
+        return;
       }
-    };
-    if (this.reducedEffects) {
-      commit();
-      return;
+      if (action.reason === DismissReason.PRESS_BACK) {
+        this.moreEditing = false;
+        return;
+      }
     }
-    try {
-      this.getUIContext().animateTo(motionAnimateParam(PANEL_MS, this.reducedEffects, Curve.EaseOut), commit);
-    } catch {
-      commit();
-    }
-  }
-
-  private moveMoreTab(id: ReorderableTabId, delta: -1 | 1): void {
-    this.applyTabOrder(moveTabItem(this.tabOrder(), id, delta));
-  }
-
-  private resetMoreTabs(): void {
-    const defaults = parseTabOrder(DEFAULT_REORDERABLE_TABS);
-    this.applyTabOrder(defaults);
+    action.dismiss();
   }
 
   private tabTitle(tabId: BottomTabId): Resource {
@@ -2788,7 +2777,7 @@ struct Index {
       case 'bot': return $r('app.media.nav_bots_solid');
       case 'agents': return $r('app.media.nav_agents_solid');
       case 'usage': return $r('app.media.nav_usage_solid');
-      case 'activity': return $r('app.media.ui_bell');
+      case 'activity': return $r('app.media.nav_activity_solid');
       case 'automation': return $r('app.media.nav_automation_solid');
       case 'tasks': return $r('app.media.ui_list_checks');
       case 'artifacts': return $r('app.media.ui_layers');
@@ -2834,17 +2823,23 @@ struct Index {
   }
 
   private toggleMoreEditing(): void {
-    const next = !this.moreEditing;
-    if (this.reducedEffects) {
-      this.moreEditing = next;
+    if (!this.moreOpen) {
       return;
     }
-    try {
-      this.getUIContext().animateTo(motionAnimateParam(PANEL_MS, this.reducedEffects, Curve.EaseOut), () => {
-        this.moreEditing = next;
-      });
-    } catch {
-      this.moreEditing = next;
+    if (!this.moreEditing) {
+      this.moreDraft = this.tabOrder();
+      this.moreEditing = true;
+      return;
+    }
+    const next = this.moreDraft.slice();
+    this.moreEditing = false;
+    if (serializeTabOrder(next) !== this.tabOrderRaw) {
+      const store = this.themeStore();
+      if (store) {
+        store.setTabOrder(next).catch(() => {});
+      } else {
+        AppStorage.setOrCreate<string>(TAB_ORDER_STORAGE_KEY, serializeTabOrder(next));
+      }
     }
   }
 
@@ -2867,9 +2862,14 @@ struct Index {
   navIcon(tabKey: NavigationTab, glyph: Resource, selectedGlyph: Resource) {
     Stack({ alignContent: Alignment.TopEnd }) {
       Stack({ alignContent: Alignment.Center }) {
-        UiIcon({ glyph: this.isBottomTabActive(tabKey) ? selectedGlyph : glyph, iconSize: 22,
-          tint: this.isBottomTabActive(tabKey) ?
+        if (this.isBottomTabActive(tabKey) && selectedGlyph.id !== glyph.id) {
+          Image(selectedGlyph).width(22).height(22).objectFit(ImageFit.Contain)
+            .fillColor(this.expanded() ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
+            .accessibilityLevel('no')
+        } else {
+          UiIcon({ glyph, iconSize: 22, tint: this.isBottomTabActive(tabKey) ?
             (this.expanded() ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink')) : $r('app.color.orca_muted') })
+        }
       }.width(30).height(24)
       if (this.bottomTabBadge(tabKey) > 0) {
         Stack({ alignContent: Alignment.Center }) {
@@ -2896,7 +2896,7 @@ struct Index {
           .fontColor(this.isBottomTabActive(tabKey) ? $r('app.color.orca_ink') : $r('app.color.orca_muted'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.width('100%')
-    }.layoutWeight(1).height(49).padding(0).borderRadius(RADIUS.tile)
+    }.layoutWeight(1).height(49).padding(0).borderRadius(RADIUS.floating)
     .backgroundColor(Color.Transparent)
     .accessibilityText(this.navAccessibilityText(title, tabKey))
     .onClick(action)
@@ -2932,48 +2932,6 @@ struct Index {
   }
 
   @Builder
-  moreReorderRow(tabId: ReorderableTabId) {
-    Row({ space: 10 }) {
-      UiIcon({ glyph: this.tabGlyph(tabId), iconSize: 20, tint: $r('app.color.orca_ink') })
-      Text(this.tabTitle(tabId))
-        .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
-        .fontColor($r('app.color.orca_ink'))
-        .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Row({ space: 4 }) {
-        Button({ type: ButtonType.Normal }) {
-          SymbolGlyph($r('sys.symbol.chevron_up'))
-            .fontSize(15)
-            .fontColor([$r('app.color.orca_ink')])
-            .accessibilityLevel('no')
-        }
-        .width(34).height(34).padding(0).borderRadius(RADIUS.tile)
-        .backgroundColor($r('app.color.orca_raised'))
-        .enabled(canMoveTabItem(this.tabOrder(), tabId, -1))
-        .opacity(canMoveTabItem(this.tabOrder(), tabId, -1) ? 1 : DISABLED_OPACITY)
-        .accessibilityText(localized($r('app.string.more_move_up')) + ' ' + localized(this.tabTitle(tabId)))
-        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-        .onClick(() => this.moveMoreTab(tabId, -1))
-
-        Button({ type: ButtonType.Normal }) {
-          SymbolGlyph($r('sys.symbol.chevron_down'))
-            .fontSize(15)
-            .fontColor([$r('app.color.orca_ink')])
-            .accessibilityLevel('no')
-        }
-        .width(34).height(34).padding(0).borderRadius(RADIUS.tile)
-        .backgroundColor($r('app.color.orca_raised'))
-        .enabled(canMoveTabItem(this.tabOrder(), tabId, 1))
-        .opacity(canMoveTabItem(this.tabOrder(), tabId, 1) ? 1 : DISABLED_OPACITY)
-        .accessibilityText(localized($r('app.string.more_move_down')) + ' ' + localized(this.tabTitle(tabId)))
-        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-        .onClick(() => this.moveMoreTab(tabId, 1))
-      }.alignItems(VerticalAlign.Center)
-    }.width('100%').height(54).padding({ left: 16, right: 12 }).alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
   moreSheet() {
     Column({ space: 10 }) {
       Row() {
@@ -2996,10 +2954,10 @@ struct Index {
         Column({ space: 12 }) {
           if (this.moreEditing) {
             MoreTabReorderView({
-              order: this.tabOrder(),
+              order: this.moreDraft,
               editing: this.moreEditing,
-              onChange: (next: ReorderableTabId[]) => this.applyTabOrder(next),
-              onReset: () => this.resetMoreTabs()
+              onChange: (next: ReorderableTabId[]) => { this.moreDraft = next; },
+              onReset: () => { this.moreDraft = DEFAULT_REORDERABLE_TABS.slice(); }
             })
           } else {
             GroupedCard({ onSheet: true }) {
@@ -3072,10 +3030,17 @@ struct Index {
 
   @Builder
   primaryNavItems() {
-    ForEach(this.compactTabs(), (tabId: BottomTabId) => {
-      this.bottomNavButton(this.tabTitle(tabId), tabId,
-        this.tabGlyph(tabId), this.tabSelectedGlyph(tabId), () => this.handleBottomTabTap(tabId))
-    }, (tabId: BottomTabId) => tabId)
+    Row() {
+      ForEach(this.compactTabs(), (tabId: BottomTabId) => {
+        this.bottomNavButton(this.tabTitle(tabId), tabId,
+          this.tabGlyph(tabId), this.tabSelectedGlyph(tabId), () => this.handleBottomTabTap(tabId))
+      }, (tabId: BottomTabId) => tabId)
+    }.width('100%').height(NAV_BAR_HEIGHT).padding({ left: 6, right: 6 })
+      .backgroundColor(resolveSurfaceMaterialForPreference('navBar', this.theme === 'dark', this.reducedEffects).backgroundColor)
+      .backgroundBlurStyle(surfaceBlurStyle('navBar'), surfaceBlurOptions())
+      .border(surfaceBorder('navBar', this.theme === 'dark'))
+      .borderRadius(NAV_BAR_HEIGHT / 2).clip(true)
+      .shadow(surfaceShadow('navBar', this.theme === 'dark'))
   }
 
   private agentHosts(): HostProfile[] {
@@ -3135,15 +3100,11 @@ struct Index {
           }
         }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
           .backgroundColor($r('app.color.orca_grouped'))
-        // One continuous material covers the buttons and gesture indicator. Only the buttons move up.
+        // The page canvas continues under the gesture indicator. Only the capsule floats above it.
         if (!this.metrics.keyboardVisible) {
-          Row() {
+          Column() {
             this.primaryNavItems()
-          }.width('100%').padding({ left: 8, right: 8, top: 5, bottom: 3 + this.metrics.bottomSafeArea })
-          .backgroundColor(resolveSurfaceMaterialForPreference('navBar', this.theme === 'dark', this.reducedEffects).backgroundColor)
-          .backgroundBlurStyle(surfaceBlurStyle('navBar'), surfaceBlurOptions())
-          .border(surfaceBorder('navBar', this.theme === 'dark'))
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+          }.width('100%').padding({ left: 14, right: 14, bottom: this.metrics.bottomSafeArea + NAV_BAR_GAP })
         }
       }.height('100%').width('100%')
     } else if (wideLayout(this.section) === 'full') {
@@ -3181,11 +3142,9 @@ struct Index {
   @LocalBuilder
   mediumNavigation() {
     if (!this.expanded() && !this.compact()) {
-      Row() {
+      Column() {
         this.primaryNavItems()
-      }.width('100%').padding({ left: 4, right: 4, top: 2, bottom: 2 })
-        .backgroundColor($r('app.color.orca_sidebar'))
-        .border({ width: { bottom: 0.5 }, color: $r('app.color.orca_outline') })
+      }.width('100%').padding(8)
     }
   }
 
@@ -3339,19 +3298,23 @@ struct Index {
     Row() {
       if (this.clientReady && this.client) {
         if (this.expanded()) {
-          Column({ space: 4 }) {
-            Scroll() {
-              Column({ space: 4 }) {
-                ForEach(this.compactTabs(), (tabId: BottomTabId) => {
-                  this.sideNavButton(this.tabTitle(tabId), tabId, this.tabGlyph(tabId), this.tabSelectedGlyph(tabId))
-                }, (tabId: BottomTabId) => tabId)
-              }.width('100%')
-            }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-            this.sideNavButton($r('app.string.nav_settings'), 'settings', $r('app.media.ui_settings'), $r('app.media.ui_settings'))
+          Column() {
+            Column({ space: 4 }) {
+              Scroll() {
+                Column({ space: 4 }) {
+                  ForEach(this.compactTabs(), (tabId: BottomTabId) => {
+                    this.sideNavButton(this.tabTitle(tabId), tabId, this.tabGlyph(tabId), this.tabSelectedGlyph(tabId))
+                  }, (tabId: BottomTabId) => tabId)
+                }.width('100%')
+              }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+              this.sideNavButton($r('app.string.nav_settings'), 'settings', $r('app.media.ui_settings'), $r('app.media.ui_settings'))
+            }.width('100%').height('100%').padding({ top: 8, left: 5, right: 5, bottom: 8 })
+              .backgroundColor($r('app.color.orca_panel'))
+              .border({ width: 0.5, color: $r('app.color.orca_outline') })
+              .borderRadius(RADIUS.floating).clip(true)
+              .shadow(surfaceShadow('navBar', this.theme === 'dark'))
           }.width(RAIL_WIDTH).height('100%')
-            .padding({ top: 8, left: 8, right: 8, bottom: 8 + this.metrics.bottomSafeArea })
-            .backgroundColor($r('app.color.orca_sidebar'))
-            .border({ width: { right: 0.5 }, color: $r('app.color.orca_outline') })
+            .padding({ top: 10, left: 8, right: 8, bottom: 10 + this.metrics.bottomSafeArea })
         }
         if (!this.compact() && wideLayout(this.section, this.topRoute) === 'list') {
           this.wideList()
@@ -3389,12 +3352,6 @@ struct Index {
       blurStyle: surfaceSheetBlurStyle(),
       backgroundColor: surfaceSheetBackground(this.theme === 'dark')
     })
-    .bindSheet($$this.moreOpen, this.moreSheet(), {
-      height: this.moreEditing ? SheetSize.LARGE : 440, showClose: false, dragBar: true,
-      preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
-      backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
-      onDisappear: () => { this.moreEditing = false; }
-    })
   }
 
   @Builder
@@ -3424,6 +3381,13 @@ struct Index {
         this.pageBody()
       }.width('100%').height('100%').padding({ top: this.contentTopInset(),
         left: this.metrics.left, right: this.metrics.right })
+        // Sheets are keyed by their host node. Keep More separate from diagnostics and pairing.
+        .bindSheet($$this.moreOpen, this.moreSheet(), {
+          height: SheetSize.LARGE, showClose: false, dragBar: true,
+          preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
+          backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
+          onWillDismiss: (action: DismissSheetAction) => this.dismissMore(action)
+        })
       if (this.canShowFeedback() && (this.agentProblem || this.agentNotices.length)) {
         Column() {
           this.agentFeedback()

@@ -116,10 +116,9 @@ struct ChatDisclosure {
           }
         }
         .width('100%')
-        .borderRadius(RADIUS.control)
-        .clip(true)
         .backgroundColor(this.section.kind === 'permission' ? $r('app.color.orca_soft_accent') : $r('app.color.orca_code_block_surface'))
         .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+        .borderRadius(RADIUS.control).clip(true)
       }
     }.width('100%').constraintSize({ maxWidth: '100%' })
   }
@@ -256,12 +255,19 @@ struct ChatMailRow {
   }
 
   @Builder
+  mailActivity() {
+    ForEach(this.row.value.activities ?? [], (entry: ActivityEntry) => {
+      ChatDisclosure({ section: activityHeader(entry), details: entry.sections,
+        disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+        canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
+        disclosureKey: JSON.stringify([this.disclosureKey(), entry.key]) })
+    }, (entry: ActivityEntry) => entry.key)
+  }
+
+  @Builder
   itemCards() {
     Column() {
       ForEach(this.summaries(), (summary: BotItemSummary, index: number) => {
-        if (index > 0) {
-          Divider().color($r('app.color.orca_border_subtle')).strokeWidth(0.5)
-        }
         BotItemChatCard({ summary, disclosures: this.disclosures,
           disclosureKey: JSON.stringify([this.disclosureKey(), summary.uid, summary.number, summary.questionId, index]),
           canOpenItem: canRouteBotItem(this.canOpenItem, this.botChat, summary.ownerBotId), onOpenItem: this.onOpenItem,
@@ -270,18 +276,20 @@ struct ChatMailRow {
           connectionEpoch: this.connectionEpoch, caps: this.caps, canAnswer: this.canAnswer,
           onItemsChanged: this.onItemsChanged, onSourceChat: this.onSourceChat,
           fallbackDetail: this.summaries().length === 1 ? this.row.value.mail?.detail ?? '' : '',
-          itemEventId: index === 0 ? this.row.value.mail?.itemEventId : undefined })
+          itemEventId: index === 0 ? this.row.value.mail?.itemEventId : undefined }) {
+          if (index === 0) {
+            this.mailActivity()
+          }
+        }
       }, (summary: BotItemSummary, index: number) => JSON.stringify([index, summary]))
-    }.width('100%').borderRadius(RADIUS.control).clip(true).backgroundColor($r('app.color.orca_raised'))
-      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+    }.width('100%')
   }
 
   build() {
     Column() {
       if (this.summaries().length) {
         this.itemCards()
-      }
-      if (!this.summaries().length || (this.row.value.activities?.length ?? 0) > 0) {
+      } else {
         Button({ type: ButtonType.Normal }) {
           Row({ space: SPACING.sm }) {
             this.sourceMark()
@@ -312,20 +320,13 @@ struct ChatMailRow {
             this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
           })
       }
-      if (this.expanded && (!this.summaries().length || (this.row.value.activities?.length ?? 0) > 0)) {
+      if (this.expanded && !this.summaries().length) {
         Scroll() {
           Column({ space: 6 }) {
-            if (!this.summaries().length) {
-              Text(this.row.value.mail?.detail ?? '').fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
-                .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.orca_chat_ink')).width('100%')
-                .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-            }
-            ForEach(this.row.value.activities ?? [], (entry: ActivityEntry) => {
-              ChatDisclosure({ section: activityHeader(entry), details: entry.sections,
-                disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
-                canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
-                disclosureKey: JSON.stringify([this.disclosureKey(), entry.key]) })
-            }, (entry: ActivityEntry) => entry.key)
+            Text(this.row.value.mail?.detail ?? '').fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
+              .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.orca_chat_ink')).width('100%')
+              .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+            this.mailActivity()
           }.width('100%').padding({ left: 10, right: 10, top: 6, bottom: 8 })
         }.width('100%').align(Alignment.Top).constraintSize({ maxHeight: 248 })
           .border({ width: { left: 2 }, color: $r('app.color.orca_border_subtle') })
@@ -461,9 +462,9 @@ export struct ChatMessage {
           .alignItems(HorizontalAlign.Start)
           .constraintSize({ maxWidth: '100%' })
           .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-          .borderRadius(RADIUS.bubble)
           .backgroundColor($r('app.color.orca_chat_user_surface'))
           .border({ width: 0.5, color: $r('app.color.orca_chat_user_border') })
+          .borderRadius(RADIUS.bubble)
         }.width('85%').alignItems(HorizontalAlign.End)
       } else {
         Column({ space: DISCLOSURE_GAP }) {

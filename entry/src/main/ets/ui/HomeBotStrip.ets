@@ -5,7 +5,7 @@ import { StripFace, StripItem, stripPlaceholders } from './models/HomeBotStrip';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { localized } from './models/Localized';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
-import { SCREEN_INSET } from './theme/Theme';
+import { RADIUS, SCREEN_INSET } from './theme/Theme';
 
 @Component
 struct StripButton {
@@ -72,9 +72,10 @@ struct StripButton {
   @Builder
   private badge() {
     if (this.item.value.status === 'unread') {
-      Row().width(16).height(16).borderRadius(8)
+      Row().width(16).height(16)
         .backgroundColor($r('app.color.orca_status_done'))
         .border({ width: 2.5, color: $r('app.color.orca_grouped') })
+        .borderRadius(8)
         .position({ x: 44, y: 44 })
     } else if (this.item.value.status === 'needs-you' || this.dimmed()) {
       Stack() {
@@ -85,9 +86,10 @@ struct StripButton {
           this.moon()
         }
       }
-      .width(20).height(20).borderRadius(10)
+      .width(20).height(20)
       .backgroundColor(this.dimmed() ? $r('app.color.orca_muted') : $r('app.color.orca_status_question'))
       .border({ width: 2.5, color: $r('app.color.orca_grouped') })
+      .borderRadius(10)
       .position({ x: 42, y: 42 })
     }
   }
@@ -106,8 +108,9 @@ struct StripButton {
         }
       }.width(54).height(54).opacity(this.dimmed() ? 0.45 : 1)
       if (this.item.value.status === 'needs-you') {
-        Row().width(64).height(64).borderRadius(32)
+        Row().width(64).height(64)
           .border({ width: 2.5, color: $r('app.color.orca_status_question') })
+          .borderRadius(32)
       } else if (this.item.value.status === 'working') {
         WorkingSpinnerRing({ ringSize: 64, strokeWidth: 2.5, paused: !this.visible })
       }
@@ -132,7 +135,7 @@ struct StripButton {
         }
       }.width('100%')
     }
-    .width(68).padding(0).backgroundColor(Color.Transparent)
+    .width(68).padding(0).borderRadius(RADIUS.surface).backgroundColor(Color.Transparent)
     .accessibilityText(this.label())
     .focusBox(actionFocus())
     .stateStyles({ pressed: { .opacity(0.6) }, normal: { .opacity(1) } })

@@ -25,7 +25,10 @@ export interface SurfaceMaterialSpec {
   shadow?: SurfaceShadowSpec;
 }
 
-export const BOTTOM_NAV_HEIGHT = 57;
+export const NAV_BAR_HEIGHT = 58;
+export const NAV_BAR_GAP = 8;
+// The page already reserves the system inset. Only reserve the floating bar and its gap here.
+export const BOTTOM_NAV_HEIGHT = NAV_BAR_HEIGHT + NAV_BAR_GAP;
 export const REDUCED_EFFECTS_KEY = REDUCED_EFFECTS_STORAGE_KEY;
 
 export function isSurfaceBlurEnabled(reducedEffects: boolean = false): boolean {
@@ -40,7 +43,8 @@ export function resolveSurfaceMaterial(role: SurfaceRole, dark: boolean, blurEna
         useBlur: false,
         blurStyle: 'COMPONENT_REGULAR',
         backgroundColor: dark ? 'rgba(25, 25, 25, 0.96)' : 'rgba(255, 255, 255, 0.96)',
-        border: { width: 0.5, topOnly: true, color: dark ? '#14FFFFFF' : '#E5E7EB' }
+        border: { width: 0.5, topOnly: false, color: dark ? '#14FFFFFF' : '#E5E7EB' },
+        shadow: { radius: 8, color: dark ? '#38000000' : '#0F000000', offsetX: 0, offsetY: 2 }
       };
     }
     if (role === 'sheet') {
@@ -65,7 +69,8 @@ export function resolveSurfaceMaterial(role: SurfaceRole, dark: boolean, blurEna
       useBlur: true,
       blurStyle: 'COMPONENT_REGULAR',
       backgroundColor: dark ? 'rgba(25, 25, 25, 0.78)' : 'rgba(255, 255, 255, 0.78)',
-      border: { width: 0.5, topOnly: true, color: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(10, 10, 10, 0.08)' }
+      border: { width: 0.5, topOnly: false, color: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(10, 10, 10, 0.08)' },
+      shadow: { radius: 12, color: dark ? '#42000000' : '#14000000', offsetX: 0, offsetY: 3 }
     };
   }
 

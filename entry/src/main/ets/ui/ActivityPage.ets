@@ -102,14 +102,15 @@ export struct ActivityPage {
             .padding({ left: 12, right: 12, bottom: 88 + this.bottomInset })
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }.width('100%').height('100%')
-      Button({ type: ButtonType.Normal }) {
+      Button({ type: ButtonType.Capsule }) {
         Text(this.unreadOnly ? '全部' : '未读').fontSize(13).fontWeight(FontWeight.Medium)
           .fontColor(this.unreadOnly ? $r('app.color.orca_on_create_action') : $r('app.color.orca_ink'))
-      }.height(38).padding({ left: 16, right: 16 }).borderRadius(19)
+      }.height(38).padding({ left: 16, right: 16 })
         .backgroundColor(this.unreadOnly ? $r('app.color.orca_create_action') :
           resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
         .backgroundBlurStyle(this.unreadOnly ? BlurStyle.NONE : surfaceBlurStyle('capsule'), surfaceBlurOptions())
         .border(this.unreadOnly ? { width: 0 } : surfaceBorder('capsule', this.theme === 'dark'))
+        .borderRadius(19).clip(true)
         .shadow(surfaceShadow('capsule', this.theme === 'dark'))
         .margin({ right: 18, bottom: 18 + this.bottomInset })
         .focusBox(actionFocus(this.unreadOnly)).hoverEffect(HoverEffect.Highlight)

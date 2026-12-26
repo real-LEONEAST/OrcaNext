@@ -198,7 +198,7 @@ export struct ChatComposer {
           Text($r('app.string.composer_suggestion_accept')).fontSize(META.fontSize).fontColor($r('app.color.orca_accent'))
           UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 14, tint: $r('app.color.orca_accent') })
         }
-      }.height(34).padding({ left: 10, right: 10 }).borderRadius(RADIUS.pill).backgroundColor($r('app.color.orca_soft_accent'))
+      }.height(34).padding({ left: 10, right: 10 }).borderRadius(17).backgroundColor($r('app.color.orca_soft_accent'))
         .accessibilityText(localized($r('app.string.composer_suggestion_accept')))
         .accessibilityDescription(localized($r('app.string.composer_suggestion_hint')))
         .onClick(this.onAcceptSuggestion).focusBox(actionFocus())
@@ -254,7 +254,7 @@ export struct ChatComposer {
       .height(COMPOSER_BUTTON_SIZE)
       .constraintSize({ minWidth: COMPOSER_BUTTON_SIZE, maxWidth: compact ? COMPOSER_BUTTON_SIZE : '52%' })
       .padding({ left: compact ? 0 : 12, right: compact ? 0 : 10 })
-      .borderRadius(RADIUS.pill)
+      .borderRadius(COMPOSER_BUTTON_SIZE / 2)
       .backgroundColor(compact ? Color.Transparent : $r('app.color.orca_raised'))
       .accessibilityText([localized($r('app.string.composer_settings')), this.currentModelLabel(), this.permissionLabel, this.contextText]
         .filter(part => part).join('，'))
@@ -423,10 +423,10 @@ export struct ChatComposer {
     .alignItems(HorizontalAlign.Start)
     .justifyContent(FlexAlign.Center)
     .padding(this.expanded() ? { left: 12, right: 10, top: 10, bottom: 10 } : COMPOSER_PILL_PADDING)
-    .borderRadius(this.expanded() ? RADIUS.bubble : RADIUS.floating)
     .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
     .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
     .border(surfaceBorder('capsule', this.theme === 'dark'))
+    .borderRadius(this.expanded() ? RADIUS.bubble : RADIUS.floating)
     .shadow(this.expanded() ?
       { radius: 16, color: this.theme === 'dark' ? 'rgba(0, 0, 0, 0.44)' : 'rgba(0, 0, 0, 0.12)', offsetX: 0, offsetY: 4 } :
       surfaceShadow('capsule', this.theme === 'dark'))

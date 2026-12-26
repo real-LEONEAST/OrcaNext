@@ -127,8 +127,9 @@ export struct DetailHeader {
             .fontFeature(TABULAR_NUMS_FEATURE)
             .fontColor($r('app.color.orca_ink'))
             .maxLines(1)
-        }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 4, right: 4 }).borderRadius(6)
+        }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 4, right: 4 })
           .border({ width: 1.5, color: $r('app.color.orca_ink') })
+          .borderRadius(6)
       } else if (item.glyph) {
         Stack({ alignContent: Alignment.TopEnd }) {
           UiIcon({ glyph: item.glyph, iconSize: 20, tint: $r('app.color.orca_ink') })

@@ -141,12 +141,12 @@ export struct SegmentedControl {
     }
     .width('100%')
     .padding(SEGMENT_TRACK_PADDING)
-    .borderRadius(SEGMENT_OUTER_RADIUS)
     .backgroundColor(this.onSheet ? $r('app.color.orca_sheet_group') : $r('app.color.orca_background'))
     .border(this.showBorder ? {
       width: 0.5,
       color: this.theme === 'dark' ? $r('app.color.orca_composer_border') : $r('app.color.orca_border_subtle')
     } : { width: 0 })
+    .borderRadius(SEGMENT_OUTER_RADIUS)
     .opacity(this.disabled ? DISABLED_OPACITY : 1)
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       const measured = Number(newArea.width);

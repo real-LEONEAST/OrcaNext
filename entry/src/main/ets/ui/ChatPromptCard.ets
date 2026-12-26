@@ -281,9 +281,9 @@ export struct ChatPromptCard {
     }
     .width('100%')
     .padding(16)
-    .borderRadius(RADIUS.surface)
     .alignItems(HorizontalAlign.Start)
     .backgroundColor($r('app.color.orca_answer_surface'))
     .border({ width: 1, color: $r('app.color.orca_answer_border') })
+    .borderRadius(RADIUS.surface)
   }
 }

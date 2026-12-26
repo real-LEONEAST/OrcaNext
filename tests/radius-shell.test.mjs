@@ -35,7 +35,7 @@ test('drawer and rail keep selection and highlight on the same rounded button', 
   assert.match(rail, /\.backgroundColor\(this\.isBottomTabActive\(tabKey\) \?.*orca_rail_selection.*: Color\.Transparent/);
   assert.doesNotMatch(rail, /\.layoutWeight\(/);
   const bottom = index.slice(index.indexOf('  bottomNavButton('), index.indexOf('  moreNavRow('));
-  assert.doesNotMatch(checkButton(bottom, 'this.navIcon(tabKey', 'RADIUS.tile'), /\.clip\(true\)/);
+  assert.doesNotMatch(checkButton(bottom, 'this.navIcon(tabKey', 'RADIUS.floating'), /\.clip\(true\)/);
 });
 
 test('session tabs and terminal layout options round their conditional backgrounds', () => {
@@ -82,7 +82,7 @@ test('feed rows and a 16 vp floating notice keep a round close target and unclip
   assert.match(checkButton(feed, 'this.onOpen(this.notice!)'), /\.opacity\(PRESS_OPACITY\)/);
   const banner = feed.slice(feed.indexOf('export struct AgentNoticeBanner'));
   assert.match(banner, /agent_dismiss[\s\S]*?\.borderRadius\(RADIUS\.floating\)\.clip\(true\)/);
-  assert.match(banner, /maxWidth: 460 \}\)\.padding\(4\)\.borderRadius\(RADIUS\.surface\)\s+\.backgroundColor\(.*\n\s*\.shadow\(ShadowStyle\.OUTER_DEFAULT_SM\)/);
+  assert.match(banner, /maxWidth: 460 \}\)\.padding\(4\)\s+\.backgroundColor\(.*\s+\.borderRadius\(RADIUS\.surface\)\s+\.shadow\(ShadowStyle\.OUTER_DEFAULT_SM\)/);
   assert.match(index, /maxWidth: 460 \}\)\.backgroundColor\(.*\.borderRadius\(RADIUS\.surface\)/);
 });
 

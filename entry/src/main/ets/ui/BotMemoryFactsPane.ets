@@ -7,6 +7,7 @@ import {
 } from './models/BotMemoryFacts';
 import { localized } from './models/Localized';
 import { t } from './models/Localizer';
+import { RADIUS } from './theme/Theme';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import {
   BODY, CHAT_META, META, NAV_SUBTITLE, NAV_TITLE, ROW_TITLE, TABULAR_NUMS_FEATURE, lineHeightFp
@@ -531,7 +532,7 @@ export struct BotMemoryFactsPane {
           Text(localized($r('app.string.action_back'))).fontSize(15).fontColor($r('app.color.orca_accent'))
         }
       }
-      .height(this.actionHeight()).padding({ left: 8, right: 10 }).backgroundColor(Color.Transparent)
+      .height(this.actionHeight()).padding({ left: 8, right: 10 }).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
       .enabled(!this.locked && !this.writing).focusBox(actionFocus()).onClick(() => this.onBack())
       Column({ space: 1 }) {
         Text(t('bot_memory_fact_title', '当前事实')).fontSize(NAV_TITLE.fontSize)

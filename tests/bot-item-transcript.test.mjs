@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { itemUpdateKind, pendingItemQuestion } from '../entry/src/main/ets/rpc/BotItemMail.ets';
+import { botItemGlyph, botItemTint } from '../entry/src/main/ets/ui/BotItemIcon.ets';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { agentMail } from '../entry/src/main/ets/rpc/AgentMail.ets';
@@ -207,9 +209,9 @@ test('item card uses separate disclosure and route actions and high-contrast Bat
   const card = read('ets/ui/BotItemChatCard.ets');
   assert.match(card, /iconSize: 20/);
   assert.match(card, /ui_chevron_right'\), iconSize: 16/);
-  assert.match(card, /minHeight: 48/);
+  assert.match(card, /minHeight: this\.prominent\(\) \? 48 : 36/);
   assert.match(card, /maxLines\(2\)/);
-  assert.equal(card.match(/\.maxLines\(/g).length, 1);
+  assert.match(card, /Text\(this\.updateLabel\(\)\)\.fontSize\(META\.fontSize\)[^]*?\.maxLines\(1\)/);
   assert.match(card, /this\.disclosures\.setExpanded/);
   assert.match(card, /if \(this\.canNavigate\(\)\) \{\s*this\.onOpenItem/);
   assert.doesNotMatch(card, /commentBotItem|respondToPrompt|#[\da-f]{6}/i);
@@ -219,10 +221,51 @@ test('item card uses separate disclosure and route actions and high-contrast Bat
   for (const mode of ['base', 'dark']) {
     const colors = JSON.parse(read('resources/' + mode + '/element/color.json')).color;
     const palette = Object.fromEntries(colors.map(({ name, value }) => [name, value]));
-    const bg = luminance(palette.orca_raised);
     for (const [, token] of card.matchAll(/app\.color\.(\w+)/g)) {
+      if (token === 'orca_raised') continue; // Container background, not foreground text.
       const fg = luminance(palette[token]);
-      assert.ok((Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05) >= 4.5, mode + ' ' + token);
+      for (const surface of [palette.orca_raised, palette.orca_chat_canvas]) {
+        const bg = luminance(surface);
+        assert.ok((Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05) >= 4.5, mode + ' ' + token);
+      }
     }
   }
+});
+
+test('event icons take priority over stale working status and matched mail only has one disclosure', () => {
+  const original = globalThis.$r;
+  globalThis.$r = name => name.split('.').pop();
+  try {
+    for (const [summary, glyph] of [
+      [{ event: 'linked' }, 'ui_link'],
+      [{ event: 'commented' }, 'ui_message_circle'],
+      [{ event: 'status', answered: true }, 'ui_message_circle'],
+      [{ event: 'status' }, 'ui_progress_ring'],
+      [{ status: 'done' }, 'ui_check_circle'],
+      [{ status: 'planned' }, 'ui_circle'],
+      [{ status: 'canceled' }, 'ui_x_circle'],
+      [{ status: 'needs_you', questionText: '要继续吗？', event: 'commented' }, 'ui_help_circle']
+    ]) {
+      const item = { status: 'working', ...summary };
+      assert.equal(botItemGlyph(itemUpdateKind(item)), glyph);
+      assert.equal(pendingItemQuestion(item), !!summary.questionText);
+    }
+    assert.equal(botItemTint('done'), 'orca_status_done');
+    assert.equal(botItemTint('needs_you'), 'orca_status_question');
+    assert.equal(pendingItemQuestion({ questionId: 'e9', answered: true }), false);
+    assert.equal(pendingItemQuestion({ questionId: 'e9', status: 'done' }), false);
+  } finally {
+    if (original === undefined) delete globalThis.$r;
+    else globalThis.$r = original;
+  }
+  const ui = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '.ets', import.meta.url), 'utf8');
+  const mail = ui('ChatMessage').split('struct ChatMailRow {')[1].split('export struct ChatMessage')[0];
+  assert.match(mail, /if \(this\.summaries\(\)\.length\) \{\s+this\.itemCards\(\)\s+} else \{\s+Button/);
+  assert.match(mail, /if \(index === 0\) \{\s+this\.mailActivity\(\)/);
+  assert.doesNotMatch(mail.slice(mail.indexOf('  itemCards()'), mail.indexOf('  build()')), /\.border\(|orca_raised/);
+  const card = ui('BotItemChatCard');
+  assert.match(card, /this\.hasMedia \|\| \(pendingItemQuestion/);
+  assert.match(card, /if \(this\.expanded\) \{[^]*?this\.foldedActivity\(\)/);
+  assert.match(card, /this\.prominent\(\) \? \$r\('app\.color\.orca_raised'\) : Color\.Transparent/);
+  assert.doesNotMatch(card + ui('BotItemIcon'), /ui_activity/);
 });
