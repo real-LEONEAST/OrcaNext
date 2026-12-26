@@ -21,6 +21,16 @@ test('base and en_US string resources expose the same keys', () => {
   assert.deepEqual([...english.keys()].sort(), [...base.keys()].sort());
 });
 
+test('Index string references resolve in both locales with matching format arguments', () => {
+  const base = strings('base');
+  const english = strings('en_US');
+  const code = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  for (const [, key] of code.matchAll(/(?:app\.string\.|\bt\(')(\w+)/g)) {
+    assert.ok(base.has(key) && english.has(key), key);
+    assert.deepEqual(english.get(key).match(/%[ds]/g), base.get(key).match(/%[ds]/g), key);
+  }
+});
+
 test('English strings are actually translated for navigation and settings', () => {
   const english = strings('en_US');
   for (const key of ['nav_home', 'nav_workspace', 'settings_title', 'settings_app_lock', 'settings_system_notifications']) {

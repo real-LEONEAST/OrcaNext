@@ -21,6 +21,7 @@
     { "name": "agents_filter_computer", "value": "筛选电脑" },
     { "name": "sessions_tab_sessions", "value": "会话" },
     { "name": "sessions_tab_workspaces", "value": "工作区" },
+    { "name": "sessions_search_placeholder", "value": "搜索会话" },
     { "name": "sessions_clear_done", "value": "清除" },
     { "name": "sessions_clear_done_failed", "value": "部分已完成会话未能清除，请重试。" },
     { "name": "bot_drawer_chats", "value": "聊天" },

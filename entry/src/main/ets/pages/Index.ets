@@ -175,16 +175,17 @@ function isBotChatRoute(name: string): boolean {
   return name === 'bot-chat' || name === 'home-bot-chat';
 }
 
-// TODO(A-home-route): wire onGroupOpen(hostId, groupId), root Bots onHomeBotOpen(row) -> openHomeBot(row), and HostToolsRoute.initialGroupId after B merges.
 class HostToolsRoute {
   readonly hostId: string;
   readonly initialBotId: string;
   readonly initialBotName: string;
+  readonly initialGroupId: string;
 
-  constructor(hostId: string, initialBotId: string = '', initialBotName: string = '') {
+  constructor(hostId: string, initialBotId: string = '', initialBotName: string = '', initialGroupId: string = '') {
     this.hostId = hostId;
     this.initialBotId = initialBotId;
     this.initialBotName = initialBotName;
+    this.initialGroupId = initialGroupId;
   }
 }
 
@@ -1763,6 +1764,10 @@ struct Index {
     this.openDetail('session', route);
   }
 
+  private openHomeGroup(hostId: string, groupId: string): void {
+    this.openDetail('bot-groups', new HostToolsRoute(hostId, '', '', groupId));
+  }
+
   private async openHomeBot(row: HomeBotRow): Promise<void> {
     if (this.openingBotKey === row.key && this.openingBotRequest === this.navigationRequest) {
       return;
@@ -1948,11 +1953,11 @@ struct Index {
 
   @Builder
   feed() {
-    // TODO(A-home-route): wire onGroupOpen(hostId, groupId), root Bots onHomeBotOpen(row) -> openHomeBot(row), and HostToolsRoute.initialGroupId after B merges.
     HomePage({ service: this.client, shown: this.shown, wide: !this.compact(), bottomInset: this.bottomInset(),
       pairing: this.$pairing,
       agentRows: this.agentRows, activeRows: this.activeAgentRows,
       onBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
+      onGroupOpen: (hostId: string, groupId: string) => this.openHomeGroup(hostId, groupId),
       onAllBots: () => this.changeSection('bot'),
       onAgentOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
       onAllActivity: () => this.openDetail('agent-activity'),
@@ -2329,11 +2334,12 @@ struct Index {
 
   @Builder
   bots(active: boolean) {
-    // TODO(A-home-route): wire onGroupOpen(hostId, groupId), root Bots onHomeBotOpen(row) -> openHomeBot(row), and HostToolsRoute.initialGroupId after B merges.
     BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(),
       bottomInset: this.bottomInset(), botId: this.$botId,
       selectedChat: this.selectedBotChat, selectedHost: this.detailHost, scrollPosition: this.botScroll,
       onSwitchHost: (host: HostProfile) => this.selectHost(host),
+      onHomeBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
+      onGroupOpen: (hostId: string, groupId: string) => this.openHomeGroup(hostId, groupId),
       onOpen: (chat: BotConversation, bot: DesktopBot, verify: boolean) => {
         this.openDetail('bot-chat', new BotRoute(this.hostId, chat, bot, verify));
       },
@@ -2940,8 +2946,8 @@ struct Index {
           onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'bot-groups') {
-        // TODO(A-home-route): wire onGroupOpen(hostId, groupId), root Bots onHomeBotOpen(row) -> openHomeBot(row), and HostToolsRoute.initialGroupId after B merges.
         BotGroupsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
+          initialGroupId: (param as HostToolsRoute).initialGroupId,
           onBack: () => { this.paths.pop(); } })
       } else if (name === 'automations') {
         AutomationsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
