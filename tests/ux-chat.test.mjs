@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
 import { cachedBotHome } from '../entry/src/main/ets/app/BotConversations.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import {
@@ -13,6 +14,7 @@ import {
 import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
 import { Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { chatTailIndex, FollowTail } from '../entry/src/main/ets/ui/models/FollowTail.ets';
+import { SPACING } from '../entry/src/main/ets/ui/theme/Theme.ets';
 import { KeyedDataSource } from '../entry/src/main/ets/ui/models/KeyedDataSource.ets';
 
 const source = path => readFileSync(new URL('../entry/src/main/ets/' + path, import.meta.url), 'utf8');
@@ -251,4 +253,44 @@ test('initial placement includes the trailing anchor and live scrolling stays pa
   streamAppend();
   t.mock.timers.tick(64);
   assert.equal(jumps, 1);
+});
+
+test('measured dock clears the last row on resize without pulling a reader out of history', t => {
+  const pane = source('ui/ChatPane.ets');
+  const methods = pane.slice(pane.indexOf('  private scheduleBottom('), pane.indexOf('  private async transferAttachment('));
+  const js = ts.transpileModule('class Pane {\n' + methods + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const page = Function('chatTailIndex', 'SPACING', 'ScrollAlign', js + '\nreturn new Pane();')(
+    chatTailIndex, SPACING, { END: 'end' });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const jumps = [], offsets = [];
+  Object.assign(page, {
+    dockHeight: 0, dockContentHeight: 0, visible: true, readOnly: false, messageCount: 30,
+    online: true, hasOlder: true, historyProblem: '', tail: new FollowTail(),
+    scroller: { scrollToIndex: (...args) => jumps.push(args) },
+    dockScroller: { scrollTo: options => offsets.push(options.yOffset) }
+  });
+  for (const [width, height] of [[390, 64], [1040, 116], [1280, 168], [390, 221.25]]) {
+    page.resizeDock({ width, height }, true);
+    page.resizeDock({ width, height: height + 'vp' }, false);
+    assert.equal(page.transcriptEndInset(), Math.ceil(height) + SPACING.sm);
+    t.mock.timers.tick(64);
+    assert.deepEqual(jumps.pop(), [31, false, 'end']);
+  }
+  page.tail.userScroll();
+  page.resizeDock({ height: 196 }, false);
+  page.resizeDock({ height: 336 }, true);
+  assert.equal(offsets.at(-1), 140);
+  assert.equal(page.transcriptEndInset(), 196 + SPACING.sm);
+  page.tail.scrollStopped(false);
+  page.resizeDock({ height: 116 }, true);
+  page.resizeDock({ height: 116 }, false);
+  t.mock.timers.tick(64);
+  assert.deepEqual(jumps, []);
+  page.bottom();
+  t.mock.timers.tick(64);
+  assert.deepEqual(jumps, [[31, false, 'end']]);
+  page.readOnly = true;
+  assert.equal(page.transcriptEndInset(), SPACING.sm);
 });

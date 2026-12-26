@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { resolveSurfaceMaterialForPreference } from '../entry/src/main/ets/ui/theme/SurfaceMaterial.ets';
 
 const ui = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '.ets', import.meta.url), 'utf8')
   .replaceAll('\r\n', '\n');
@@ -74,7 +75,7 @@ test('elapsed title and details align across the transcript tail and the empty s
 });
 
 test('subtasks grow with content, keep elapsed time and navigation, and share transcript insets', () => {
-  const tasks = section(pane, '  runningSubtasksBar() {', '  build() {');
+  const tasks = section(pane, '  runningSubtasksBar() {', '  deliveryNotices() {');
   const pill = button(tasks, 'Text(task.title)');
   assert.match(pill, /minHeight: 4[2-4]/);
   assert.doesNotMatch(pill, /\.height\(/);
@@ -83,11 +84,41 @@ test('subtasks grow with content, keep elapsed time and navigation, and share tr
   assert.match(tasks, /formatElapsedLabel\(task\.stateStartedAt\)[\s\S]*?\.flexShrink\(0\)/);
   assert.match(tasks, /this\.onOpenTask\(task\)/);
   assert.match(tasks, /maxWidth: 780/);
-  const bottom = section(pane, 'this.completions()', '.bindSheet($$this.optionOpen');
+  const bottom = section(pane, '  composerDock() {', '.bindSheet($$this.optionOpen');
   for (const group of [tasks, bottom]) assert.match(group, /Column\(\{ space: SPACING\.sm \}\)/);
   assert.match(bottom, /\.alignItems\(HorizontalAlign\.Center\)/);
-  assert.match(bottom, /left: SCREEN_INSET, right: SCREEN_INSET, bottom: SPACING\.sm/);
+  assert.match(bottom, /left: SCREEN_INSET, right: SCREEN_INSET, bottom: this\.readOnly \? 0 : SPACING\.sm/);
   assert.match(section(pane, '  transcript() {', '  turnElapsedBar() {'), /left: SCREEN_INSET, right: SCREEN_INSET/);
+});
+
+test('messages scroll behind the transparent gaps around the task pills and composer', () => {
+  const layout = section(pane, 'Stack({ alignContent: Alignment.BottomEnd })', '.bindSheet($$this.promptOpen');
+  assert.match(layout, /this\.transcript\(\)[^]*?if \(!this\.readOnly \|\| this\.sendProblem\) \{\s+this\.composerDock\(\)\s+}\s+}\s+\.width\('100%'\)\.layoutWeight\(1\)/);
+  assert.match(layout, /back_to_bottom[^]*?bottom: this\.transcriptEndInset\(\)/);
+  assert.match(layout, /no_messages[^]*?bottom: this\.transcriptEndInset\(\)/);
+  const list = section(pane, '  transcript() {', '  turnElapsedBar() {');
+  assert.match(list, /\.height\('100%'\)\s+\.padding\(\{ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING\.md \}\)\s+\.contentEndOffset\(this\.transcriptEndInset\(\)\)/);
+  assert.match(list, /\.onSizeChange\(\(\) => this\.scheduleBottom\(\)\)/);
+  const dock = section(pane, '  composerDock() {', '.bindSheet($$this.optionOpen');
+  assert.match(dock, /this\.completions\(\)[^]*?this\.runningSubtasksBar\(\)[^]*?this\.queueCard\(\)[^]*?ChatComposer\(/);
+  assert.doesNotMatch(dock, /\.backgroundColor|\.backgroundBlurStyle|\.border\(|\.shadow\(/);
+  assert.match(dock, /this\.resizeDock\(size, true\)[^]*?maxHeight: 'calc\(100% - 64vp\)'[^]*?this\.resizeDock\(size, false\)/);
+  assert.match(dock, /this\.dockContentHeight > this\.dockHeight \? HitTestMode\.Default : HitTestMode\.None/);
+  const tasks = section(pane, '  runningSubtasksBar() {', '  deliveryNotices() {');
+  assert.equal(tasks.match(/\.backgroundColor\(/g).length, 1);
+  assert.match(tasks, /maxWidth: 780 \}\)\s+\.hitTestBehavior\(HitTestMode\.None\)/);
+  const composer = section(ui('ChatComposer'), '.constraintSize({ maxWidth: 780, minHeight:', '.bindSheet($$this.deliveryOpen');
+  for (const surface of [button(tasks, 'Text(task.title)'), composer]) {
+    assert.match(surface, /resolveSurfaceMaterialForPreference\('capsule', this\.theme === 'dark', this\.reducedEffects\)/);
+    assert.match(surface, /surfaceBlurStyle\('capsule'\)[^]*?surfaceBorder\('capsule'[^]*?surfaceShadow\('capsule'/);
+  }
+  for (const dark of [true, false]) {
+    for (const reduced of [true, false]) {
+      const style = resolveSurfaceMaterialForPreference('capsule', dark, reduced);
+      assert.equal(style.useBlur, !reduced);
+      assert.ok(Number(style.backgroundColor.match(/([\d.]+)\)$/)[1]) >= (reduced ? .96 : .78));
+    }
+  }
 });
 
 test('queue, back to bottom, completions and menu round their own interactive layers', () => {

@@ -217,6 +217,9 @@ export struct ChatPane {
   private readonly dictation = new ChatDictation();
   private liveContext?: ChatContextUsage;
   private readonly scroller = new Scroller();
+  private readonly dockScroller = new Scroller();
+  @State private dockHeight: number = 0;
+  @State private dockContentHeight: number = 0;
   private stream?: SessionSubscription;
   private generation = 0;
   private windowVersion = 0;
@@ -1807,6 +1810,28 @@ export struct ChatPane {
     });
   }
 
+  private resizeDock(size: SizeOptions, content: boolean): void {
+    const height = Math.ceil(parseFloat(size.height?.toString() ?? ''));
+    if (!Number.isFinite(height) || height < 0) {
+      return;
+    }
+    if (content) {
+      this.dockContentHeight = height;
+    } else if (height !== this.dockHeight) {
+      this.dockHeight = height;
+      // FollowTail ignores resize events while the reader is in history.
+      this.scheduleBottom();
+    }
+    if (this.dockHeight > 0 && this.dockContentHeight > this.dockHeight) {
+      // On a short window or with the IME open, keep the editor in reach.
+      this.dockScroller.scrollTo({ xOffset: 0, yOffset: this.dockContentHeight - this.dockHeight });
+    }
+  }
+
+  private transcriptEndInset(): number {
+    return (this.readOnly && !this.sendProblem ? 0 : this.dockHeight) + SPACING.sm;
+  }
+
   private tailIndex(): number {
     return chatTailIndex(this.messageCount, this.hasOlder && this.online, !!this.historyProblem);
   }
@@ -2756,7 +2781,9 @@ export struct ChatPane {
       .accessibilityLevel(this.working && this.turnStartedAt > 0 ? 'auto' : 'no')
     }
     .width('100%').height('100%')
-    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md, bottom: SPACING.sm })
+    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md })
+    .contentEndOffset(this.transcriptEndInset())
+    .onSizeChange(() => this.scheduleBottom())
     .alignListItem(ListItemAlign.Center).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
     .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
       if (offset !== 0 && isUserScroll(source)) {
@@ -2867,51 +2894,15 @@ export struct ChatPane {
         .onClick(() => { if (this.canOpenTask) { this.onOpenTask(task); } })
       }, (task: AgentActivityRow) => JSON.stringify([task.key, task.status, task.stateStartedAt, task.agentType, task.model]))
     }.width('100%').constraintSize({ maxWidth: 780 })
+      .hitTestBehavior(HitTestMode.None)
   }
 
-  build() {
-    Column({ space: 8 }) {
-      if (this.problem && this.online) {
-        Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
-      }
-      if (this.slow) {
-        Notice({ title: localized($r('app.string.read_slow')), action: localized($r('app.string.retry_chat')), onAction: () => this.load() })
-      }
-      Stack({ alignContent: Alignment.BottomEnd }) {
-        if (this.messageCount > 0 || (this.hasOlder && this.online) || this.historyProblem) {
-          this.transcript()
-          if (!this.follow) {
-            Stack() {
-              ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: localized($r('app.string.back_to_bottom')),
-                action: () => this.bottom() })
-                .borderRadius(RADIUS.floating).clip(true)
-            }.margin({ right: SPACING.sm, bottom: SPACING.sm })
-              .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
-              .border(surfaceBorder('capsule', this.theme === 'dark'))
-              .borderRadius(RADIUS.floating)
-              .shadow(surfaceShadow('capsule', this.theme === 'dark'))
-          }
-        } else {
-          Column() {
-            if (this.loading) {
-              LoadingSkeleton({ label: localized($r('app.string.loading_chat')), chat: true })
-            } else if (this.working && this.turnStartedAt > 0) {
-              this.turnElapsedBar()
-            } else if (!this.problem) {
-              Text($r('app.string.no_messages')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(10)
-            }
-          }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
-            .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md, bottom: SPACING.sm })
-        }
-      }
-      .width('100%').layoutWeight(1)
-      .bindSheet($$this.promptOpen, this.promptSheet(), {
-        title: { title: localized($r('app.string.pending_requests')) }, height: SheetSize.LARGE, showClose: true,
-        backgroundColor: $r('app.color.orca_background')
-      })
+  @Builder
+  deliveryNotices() {
+    Column({ space: SPACING.sm }) {
       if (this.sendProblem) {
         Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
-          .constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 16 })
+          .constraintSize({ maxWidth: 780 }).padding(SPACING.md)
       }
       if (!this.readOnly) {
         if (this.rewindBusy) {
@@ -2954,8 +2945,18 @@ export struct ChatPane {
             Notice({ title: localized($r('app.string.task_interrupted')), detail: localized($r('app.string.continue_unsupported')) })
           }
         }
-        this.completions()
-        Column({ space: SPACING.sm }) {
+      }
+    }.width('100%').constraintSize({ maxWidth: 780 })
+      .backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.surface)
+  }
+
+  @Builder
+  composerDock() {
+    Scroll(this.dockScroller) {
+      Column({ space: SPACING.sm }) {
+        this.deliveryNotices()
+        if (!this.readOnly) {
+          this.completions()
           if (this.runningSubtasks().length) {
             this.runningSubtasksBar()
           }
@@ -2991,15 +2992,67 @@ export struct ChatPane {
             onPasteImages: () => this.pasteImages(),
             onInput: (value: string, caret: number) => this.composerChanged(value, caret)
           })
-        }.width('100%').alignItems(HorizontalAlign.Center)
-        .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: SPACING.sm })
-        .bindSheet($$this.optionOpen, this.optionSheet(), {
-          height: this.optionKind === 'add' ? '57%' : this.optionKind === 'settings' ? '51%' : '60%',
-          preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
-          backgroundColor: surfaceSheetBackground(this.theme === 'dark'), showClose: false, dragBar: false,
-          onDisappear: () => this.optionClosed()
-        })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Center)
+        .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: this.readOnly ? 0 : SPACING.sm })
+        .hitTestBehavior(HitTestMode.None)
+        .onSizeChange((_, size) => this.resizeDock(size, true))
+    }.width('100%').height(this.dockContentHeight || undefined)
+      .constraintSize({ maxHeight: 'calc(100% - 64vp)' })
+      .scrollBar(BarState.Off)
+      .hitTestBehavior(this.dockContentHeight > this.dockHeight ? HitTestMode.Default : HitTestMode.None)
+      .onSizeChange((_, size) => this.resizeDock(size, false))
+      .bindSheet($$this.optionOpen, this.optionSheet(), {
+        height: this.optionKind === 'add' ? '57%' : this.optionKind === 'settings' ? '51%' : '60%',
+        preferType: SheetType.BOTTOM, blurStyle: surfaceSheetBlurStyle(),
+        backgroundColor: surfaceSheetBackground(this.theme === 'dark'), showClose: false, dragBar: false,
+        onDisappear: () => this.optionClosed()
+      })
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      if (this.problem && this.online) {
+        Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
       }
+      if (this.slow) {
+        Notice({ title: localized($r('app.string.read_slow')), action: localized($r('app.string.retry_chat')), onAction: () => this.load() })
+      }
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        if (this.messageCount > 0 || (this.hasOlder && this.online) || this.historyProblem) {
+          this.transcript()
+          if (!this.follow) {
+            Stack() {
+              ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: localized($r('app.string.back_to_bottom')),
+                action: () => this.bottom() })
+                .borderRadius(RADIUS.floating).clip(true)
+            }.margin({ right: SPACING.sm, bottom: this.transcriptEndInset() })
+              .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
+              .border(surfaceBorder('capsule', this.theme === 'dark'))
+              .borderRadius(RADIUS.floating)
+              .shadow(surfaceShadow('capsule', this.theme === 'dark'))
+          }
+        } else {
+          Column() {
+            if (this.loading) {
+              LoadingSkeleton({ label: localized($r('app.string.loading_chat')), chat: true })
+            } else if (this.working && this.turnStartedAt > 0) {
+              this.turnElapsedBar()
+            } else if (!this.problem) {
+              Text($r('app.string.no_messages')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(10)
+            }
+          }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
+            .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md, bottom: this.transcriptEndInset() })
+        }
+        if (!this.readOnly || this.sendProblem) {
+          this.composerDock()
+        }
+      }
+      .width('100%').layoutWeight(1)
+      .bindSheet($$this.promptOpen, this.promptSheet(), {
+        title: { title: localized($r('app.string.pending_requests')) }, height: SheetSize.LARGE, showClose: true,
+        backgroundColor: $r('app.color.orca_background')
+      })
     }
     .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor($r('app.color.orca_chat_canvas'))
     .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
