@@ -16,6 +16,7 @@ import { WorkspaceCreateDraft, WorkspaceCreateSheet, creatableRepo } from './Wor
 import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceConversationRows';
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { localized, localizedArgs } from './models/Localized';
+import { PRESS_OPACITY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { RADIUS } from './theme/Theme';
 import { FloatingSearchBar } from './FloatingSearchBar';
@@ -99,9 +100,10 @@ struct WorkspaceRowView {
         }.width('100%')
       }.width('100%').constraintSize({ minHeight: 44 })
         .padding({ left: 12 + (this.row.value.depth ?? 0) * 15, right: 12 })
-        .backgroundColor(Color.Transparent)
+        .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
         .accessibilityText(agentTitle(this.row.value.agent.agentType ?? '') + '，' + this.row.value.title)
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .onClick(() => this.onAgentOpen(this.row.value.agent!))
     } else if (this.row.value.worktree) {
       Row() {
@@ -148,11 +150,13 @@ struct WorkspaceRowView {
         if (this.row.value.childCount) {
           Button({ type: ButtonType.Normal }) {
             DisclosureArrow({ expanded: !this.row.value.collapsed })
-          }.width(44).height(44).padding(0).backgroundColor(Color.Transparent)
+          }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
             .accessibilityText(localizedArgs($r('app.string.ws_conversations_a11y'),
               this.row.value.collapsed ? localized($r('app.string.ws_expand')) : localized($r('app.string.ws_collapse')),
               this.row.value.title))
-            .focusBox(actionFocus()).onClick(() => this.onToggleWorktree(this.row.value.worktree!))
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+            .onClick(() => this.onToggleWorktree(this.row.value.worktree!))
         }
       }.width('100%').padding({ left: (this.row.value.depth ?? 0) * 15 })
     } else {
@@ -166,12 +170,12 @@ struct WorkspaceRowView {
           DisclosureArrow({ expanded: !this.row.value.collapsed })
         }
       }.constraintSize({ minHeight: 44 }).width('100%').padding({ left: 4, right: 8, top: 6, bottom: 6 })
-      .backgroundColor(Color.Transparent)
+      .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
       .accessibilityText(this.row.value.title + (this.row.value.collapsed ? ' · ' + localized($r('app.string.ws_expand')) :
         ' · ' + localized($r('app.string.ws_collapse'))))
       .onClick(() => this.onToggle(this.row.value.group ?? ''))
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
     }
   }
 
@@ -589,7 +593,7 @@ export struct WorkspaceListPage {
       localized($r('app.string.ws_pin'))) :
       (tree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread'))),
       { type: ButtonType.Normal })
-      .height('100%').padding(12).backgroundColor($r('app.color.orca_soft_accent'))
+      .height('100%').padding(12).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_soft_accent'))
       .fontColor($r('app.color.orca_ink')).enabled(!this.organizeBusy && this.state === ConnectionState.Connected)
       .onClick(() => this.organize(tree, action))
   }
@@ -627,7 +631,8 @@ export struct WorkspaceListPage {
             Text($r('app.string.ws_sleep_hint')).fontColor($r('app.color.orca_ink'))
             Button(localized($r('app.string.ws_sleep_confirm'))).enabled(!this.organizeBusy).onClick(() => this.organize(this.organizeTree!, 'sleep'))
           } else {
-            Button(localized($r('app.string.ws_sleep')), { type: ButtonType.Normal }).enabled(!this.organizeBusy).onClick(() => this.confirmSleep = true)
+            Button(localized($r('app.string.ws_sleep')), { type: ButtonType.Normal })
+              .borderRadius(RADIUS.control).enabled(!this.organizeBusy).onClick(() => this.confirmSleep = true)
           }
         }
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
@@ -666,7 +671,7 @@ export struct WorkspaceListPage {
               SymbolGlyph($r('sys.symbol.plus')).fontSize(18).fontColor([$r('app.color.orca_accent')])
             }.width('100%')
           }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .borderRadius(10).backgroundColor($r('app.color.orca_raised'))
+            .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
             .accessibilityText(localizedArgs($r('app.string.ws_new_tab_open'), worktreeTitle(tree)))
             .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
             .onClick(() => {
@@ -679,6 +684,7 @@ export struct WorkspaceListPage {
         }
         Divider().strokeWidth(0.5).color($r('app.color.orca_outline')).margin({ top: 4, bottom: 4 })
         Button($r('app.string.ws_new'), { type: ButtonType.Normal }).width('100%').height(48)
+          .borderRadius(RADIUS.control)
           .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
           .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
           .focusBox(actionFocus(true)).onClick(() => {
@@ -898,7 +904,7 @@ export struct WorkspaceListPage {
               Text($r('app.string.ws_filter')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             }
           }.height(46).padding({ left: 16, right: 16 }).backgroundColor($r('app.color.orca_raised'))
-            .borderRadius(10).accessibilityText(localized($r('app.string.ws_filter_title')))
+            .borderRadius(RADIUS.control).accessibilityText(localized($r('app.string.ws_filter_title')))
             .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(() => {
               this.projectPickerOpen = false;
               this.projectQuery = '';
@@ -907,7 +913,7 @@ export struct WorkspaceListPage {
           Blank()
           Button($r('app.string.ws_new'), { type: ButtonType.Normal })
             .height(46).padding({ left: 13, right: 13 }).backgroundColor($r('app.color.orca_raised'))
-            .fontColor($r('app.color.orca_ink')).fontSize(13).borderRadius(10)
+            .fontColor($r('app.color.orca_ink')).fontSize(13).borderRadius(RADIUS.control)
             .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
             .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
             .onClick(() => this.openCreate())
@@ -918,7 +924,7 @@ export struct WorkspaceListPage {
                 .fontColor($r('app.color.orca_on_primary'))
             }
           }.height(46).padding({ left: 14, right: 14 }).backgroundColor($r('app.color.orca_primary'))
-            .borderRadius(10).accessibilityText(localized($r('app.string.ws_new_tab')))
+            .borderRadius(RADIUS.control).accessibilityText(localized($r('app.string.ws_new_tab')))
             .enabled(this.state === ConnectionState.Connected)
             .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })

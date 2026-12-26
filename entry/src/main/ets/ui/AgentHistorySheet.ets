@@ -10,6 +10,8 @@ import { agentTitle } from '../rpc/AgentControl';
 import { localized, localizedArgs } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { hasAuthoritativeTabRead, missingSessionMethod } from './models/SessionManagement';
+import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 
 const HISTORY_PAGE_SIZE = 40;
 
@@ -342,9 +344,10 @@ export struct AgentHistorySheet {
             .fontSize(12).fontColor($r('app.color.orca_muted'))
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
-    }.width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 }).borderRadius(5)
+    }.width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 }).borderRadius(RADIUS.control)
       .backgroundColor($r('app.color.orca_panel'))
       .enabled(!!row.chat && this.canReveal && this.online && !this.unavailable && !this.loading && !this.opening)
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).onClick(() => this.open(row))
   }
 
@@ -357,7 +360,7 @@ export struct AgentHistorySheet {
             this.shown = HISTORY_PAGE_SIZE;
           })
         Button(this.loading ? localized($r('app.string.aux_reading')) : localized($r('app.string.action_refresh')), { type: ButtonType.Normal })
-          .height(44).enabled(this.online && !this.unavailable && !this.loading && !this.opening)
+          .height(44).borderRadius(RADIUS.tile).enabled(this.online && !this.unavailable && !this.loading && !this.opening)
           .focusBox(actionFocus()).onClick(() => this.load(true))
       }.width('100%')
       if (!this.online) {
@@ -391,13 +394,15 @@ export struct AgentHistorySheet {
                 Text(this.restartTitle(offer)).layoutWeight(1).maxLines(2)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_ink'))
                 Button($r('app.string.agent22_restart_one'), { type: ButtonType.Normal }).height(44)
+                  .borderRadius(RADIUS.tile)
                   .enabled(this.restartAvailable()).focusBox(actionFocus()).onClick(() => this.resume([offer.sessionId]))
-              }.width('100%').padding(8).backgroundColor($r('app.color.orca_panel')).borderRadius(5)
+              }.width('100%').padding(8).backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control)
             }
           }, (offer: RestartOffer) => offer.sessionId)
           if (this.restartShown < this.restartOffers.length) {
             ListItem() {
               Button($r('app.string.aux_show_more'), { type: ButtonType.Normal }).width('100%')
+                .borderRadius(RADIUS.control)
                 .onClick(() => this.restartShown += HISTORY_PAGE_SIZE)
             }
           }
@@ -407,7 +412,7 @@ export struct AgentHistorySheet {
                 this.historyRow(row)
                 if (row.chat && this.canDelete && this.online) {
                   Button(localized($r('app.string.agent22_delete_action')), { type: ButtonType.Normal }).height(40).fontColor($r('app.color.orca_danger'))
-                    .backgroundColor(Color.Transparent).enabled(!this.loading && !this.opening)
+                    .borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).enabled(!this.loading && !this.opening)
                     .onClick(() => this.confirmDelete(row))
                 }
               }.width('100%').alignItems(HorizontalAlign.End)
@@ -416,6 +421,7 @@ export struct AgentHistorySheet {
           if (this.shown < this.matches().length) {
             ListItem() {
               Button(localized($r('app.string.aux_show_more')), { type: ButtonType.Normal }).width('100%')
+                .borderRadius(RADIUS.control)
                 .onClick(() => this.shown += HISTORY_PAGE_SIZE)
             }
           }
