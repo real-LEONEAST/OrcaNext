@@ -159,8 +159,10 @@ test('HomePage, BotConversationsPage, DetailHeader, AutomationsPage, SettingsPag
   const home = read('entry/src/main/ets/ui/HomePage.ets');
   assert.match(home, /HOME_TITLE/);
   assert.match(home, /GroupedCard\(/);
-  assert.match(home, /GroupedDivider\(\{ insetStart: DIVIDER_INSET_AVATAR \}\)/);
-  assert.match(home, /WorkingSpinnerRing\(/);
+  assert.match(home, /Scroll\(\)[\s\S]*?HomeBotStrip\(\{[\s\S]*?if \(this\.onOpenTasks\)/);
+  const strip = read('entry/src/main/ets/ui/HomeBotStrip.ets');
+  assert.match(strip, /List\(\{ space: 12 \}\)[\s\S]*?\.listDirection\(Axis\.Horizontal\)\.scrollBar\(BarState\.Off\)/);
+  assert.match(strip, /WorkingSpinnerRing\(\{ ringSize: 64, strokeWidth: 2\.5, paused: !this\.visible \}\)/);
   assert.match(home, /FloatingSearchBar\(/);
   assert.doesNotMatch(home, /sys\.symbol\.folder/);
   assert.doesNotMatch(home, /sys\.symbol\.ellipsis_circle/);

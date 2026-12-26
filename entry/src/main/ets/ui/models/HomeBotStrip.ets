@@ -1,0 +1,197 @@
+import type { HomeBotHost, HomeBotRow } from '../../app/HomeBots';
+import { AgentActivityRow, agentNeedsYou, agentRunning, chatPaneKey } from '../../rpc/AgentActivity';
+import type { BotGroup, GroupMember } from '../../rpc/BotGroupsRpc';
+import type { DesktopBot } from '../../rpc/RuntimeRpc';
+import { homePinKey, HomePinState } from '../../storage/HomeBotPins';
+
+export type StripStatus = 'needs-you' | 'working' | 'paused' | 'offline' | 'unread' | 'idle';
+
+export interface StripFace {
+  x: number;
+  y: number;
+  size: number;
+  outline: number;
+  bot?: DesktopBot;
+  extra: number;
+}
+
+export interface StripItem {
+  key: string;
+  hostId: string;
+  id: string;
+  name: string;
+  source: string;
+  row?: HomeBotRow;
+  faces: StripFace[];
+  status: StripStatus;
+  time: number;
+}
+
+export function groupFaces(members: DesktopBot[]): StripFace[] {
+  const scale = 54 / 28;
+  const face = (index: number, x: number, y: number, size: number, front: boolean): StripFace => {
+    const extra = index === 2 && members.length > 3 ? members.length - 2 : 0;
+    return { x: x * scale, y: y * scale, size: size * scale, outline: front ? 1.5 * scale : 0,
+      bot: extra ? undefined : members[index], extra };
+  };
+  switch (members.length) {
+    case 0: return [];
+    case 1: return [face(0, 2, 2, 24, false)];
+    case 2: return [face(1, 10, 0, 18, false), face(0, 0, 10, 18, true)];
+    default: return [face(1, 12, 0, 16, false), face(0, 0, 0, 16, true), face(2, 6, 12, 16, true)];
+  }
+}
+
+class Activity {
+  needsYou = false;
+  working = false;
+  unread = false;
+  time = 0;
+
+  add(agent: AgentActivityRow): void {
+    this.needsYou = this.needsYou || agentNeedsYou(agent.status);
+    this.working = this.working || agentRunning(agent.status);
+    this.unread = this.unread || agent.unread;
+    if (Number.isFinite(agent.time)) {
+      this.time = Math.max(this.time, agent.time);
+    }
+  }
+
+  status(offline: boolean, row?: HomeBotRow): StripStatus {
+    if (this.needsYou || row?.needsYou || (row?.needsYouCount ?? 0) > 0 || row?.liveState === 'needs-you') {
+      return 'needs-you';
+    }
+    if (this.working || (row?.workingCount ?? 0) > 0 || row?.liveState === 'replying') {
+      return 'working';
+    }
+    if (row?.bot.paused) {
+      return 'paused';
+    }
+    if (offline) {
+      return 'offline';
+    }
+    // A group pane's unread flag belongs to the member session, not the room.
+    return row && this.unread ? 'unread' : 'idle';
+  }
+}
+
+function scoped(hostId: string, id: string): string {
+  return JSON.stringify([hostId, id]);
+}
+
+function groupItem(host: HomeBotHost, group: BotGroup, items: Map<string, StripItem>,
+  panes: Map<string, AgentActivityRow>, offline: boolean): StripItem {
+  const members: DesktopBot[] = [];
+  for (const member of group.members) {
+    const bot = items.get(homePinKey(host.hostId, 'bot', member?.botId))?.row?.bot;
+    if (bot) {
+      members.push(bot);
+    }
+  }
+  if (Array.isArray(group.remoteMembers)) {
+    for (const remote of group.remoteMembers) {
+      if (remote?.botId && typeof remote.name === 'string' && remote.name.trim()) {
+        members.push({ id: remote.botId, name: remote.name.trim() });
+      }
+    }
+  }
+
+  // Only sessions belonging to this room or one of its threads contribute.
+  const activity = new Activity();
+  const addSession = (member: GroupMember): void => {
+    if (typeof member?.sessionId === 'string' && member.sessionId.trim()) {
+      const agent = panes.get(scoped(host.hostId, chatPaneKey(member.sessionId)));
+      if (agent) {
+        activity.add(agent);
+      }
+    }
+  };
+  if (panes.size) {
+    group.members.forEach(addSession);
+    if (Array.isArray(group.threads)) {
+      for (const thread of group.threads) {
+        if (Array.isArray(thread?.members)) {
+          thread.members.forEach(addSession);
+        }
+      }
+    }
+  }
+  return { key: homePinKey(host.hostId, 'group', group.id), hostId: host.hostId, id: group.id,
+    name: group.name, source: host.hostName, faces: groupFaces(members),
+    status: activity.status(offline), time: activity.time };
+}
+
+function disambiguate(items: StripItem[]): void {
+  const firstHost = new Map<string, string>();
+  const duplicates = new Set<string>();
+  for (const item of items) {
+    const name = item.name.trim().toLowerCase();
+    if (firstHost.has(name) && firstHost.get(name) !== item.hostId) {
+      duplicates.add(name);
+    } else {
+      firstHost.set(name, item.hostId);
+    }
+  }
+  for (const item of items) {
+    item.source = duplicates.has(item.name.trim().toLowerCase()) ? item.source.trim() : '';
+  }
+}
+
+export function homeBotStrip(rows: HomeBotRow[], hosts: HomeBotHost[], agents: AgentActivityRow[],
+  pins: HomePinState, offlineHosts: Set<string> = new Set<string>()): StripItem[] {
+  const folders = new Map<string, Activity>();
+  const panes = new Map<string, AgentActivityRow>();
+  for (const agent of agents) {
+    if (typeof agent.worktreeId === 'string' && agent.worktreeId.startsWith('folder:')) {
+      const key = scoped(agent.hostId, agent.worktreeId);
+      const activity = folders.get(key) ?? new Activity();
+      activity.add(agent);
+      folders.set(key, activity);
+    }
+    if (agent.paneKey) {
+      panes.set(scoped(agent.hostId, agent.paneKey), agent);
+    }
+  }
+  const items = new Map<string, StripItem>();
+  for (const row of rows) {
+    const key = homePinKey(row.hostId, 'bot', row.bot.id);
+    const folder = row.bot.folderWorkspaceId;
+    const activity = typeof folder === 'string' && folder.trim()
+      ? folders.get(scoped(row.hostId, 'folder:' + folder)) ?? new Activity() : new Activity();
+    items.set(key, { key, hostId: row.hostId, id: row.bot.id, name: row.bot.name, source: row.hostName, row,
+      faces: [], status: activity.status(offlineHosts.has(row.hostId), row),
+      time: Math.max(activity.time, row.lastActiveAt ?? 0) });
+  }
+  for (const host of hosts) {
+    for (const group of host.groups) {
+      const item = groupItem(host, group, items, panes, offlineHosts.has(host.hostId));
+      items.set(item.key, item);
+    }
+  }
+
+  const ordered = Array.from(items.values());
+  disambiguate(ordered);
+  const positions = new Map<string, number>();
+  for (const key of pins.keys) {
+    if (items.has(key) && !positions.has(key)) {
+      positions.set(key, positions.size);
+    }
+  }
+  const rank = (item: StripItem): number =>
+    item.status === 'needs-you' ? -1 : positions.get(item.key) ?? positions.size;
+  return ordered.sort((a, b) => {
+    const priority = rank(a) - rank(b) || b.time - a.time;
+    if (priority) {
+      return priority;
+    }
+    // Untimed groups follow untimed Bots in the original directory order.
+    if (!a.time && (!a.row || !b.row)) {
+      return Number(!!b.row) - Number(!!a.row);
+    }
+    return a.name.localeCompare(b.name) || a.key.localeCompare(b.key);
+  });
+}
+
+export function stripPlaceholders(loaded: boolean, count: number): number {
+  return loaded ? 0 : Math.max(0, 4 - count);
+}
