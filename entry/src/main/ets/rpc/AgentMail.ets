@@ -1,5 +1,5 @@
 import type { ChatItem, ChatItemBody } from './RuntimeRpc';
-import { KnownHarness, resolveHarnessKind } from './AgentHarness';
+import { HarnessKind, resolveHarnessKind } from './AgentHarness';
 import { BotItemMailRef, BotItemSummary, botItemMailUpdate, botItemNoteUpdate } from './BotItemMail';
 
 export interface AgentMailSender {
@@ -59,7 +59,7 @@ interface MailPayload {
   botItems?: BotItemMailRef[];
 }
 
-export type AgentMailIcon = KnownHarness | 'items';
+export type AgentMailIcon = HarnessKind | 'items';
 
 export interface AgentMail {
   sender: string;
@@ -131,7 +131,22 @@ export function mailHarness(value?: string, model?: string): AgentMailIcon | und
     return 'items';
   }
   const kind = resolveHarnessKind(name, model);
-  return kind === 'generic' ? undefined : kind;
+  return !name && kind === 'generic' ? undefined : kind;
+}
+
+// Prefer explicit IDs to model providers. A custom sender can still supply
+// a recognized harness in a later field.
+function preferredMailIcon(model: string | undefined, ...names: (string | undefined)[]): AgentMailIcon | undefined {
+  let fallback: string | undefined = undefined;
+  for (const name of names) {
+    if (typeof name === 'string' && name.trim()) {
+      if (mailHarness(name) !== 'generic') {
+        return mailHarness(name, model);
+      }
+      fallback = fallback ?? name;
+    }
+  }
+  return mailHarness(fallback, model);
 }
 
 export function agentMail(item: ChatItem): AgentMail | undefined {
@@ -156,7 +171,7 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
     const subject = body.kind === 'agent-start' ? '已启动协作' : '已交接协作';
     return { sender: readableSender(worker.name) || '协作代理', subject,
       detail: typeof body.task === 'string' && body.task.trim() ? body.task.trim() : subject, time,
-      icon: mailHarness(worker.agent, worker.model ?? body.model) ?? mailHarness(worker.harness) ?? mailHarness(body.harness) };
+      icon: preferredMailIcon(worker.model ?? body.model, worker.agent, worker.harness, body.harness) };
   }
   if (body.kind !== 'message' || body.role !== 'user') {
     return undefined;
@@ -196,12 +211,10 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
     return { sender: '任务项', subject: update.subject, detail: update.detail, time, icon: 'items',
       itemEventId: update.itemEventId, answered: update.answered, items: update.items };
   }
-  const fallbackAgent = typeof body.agent === 'string' ? body.agent : source?.agent;
-  const requestAgent = typeof request === 'object' && request !== null ?
-    mailHarness(request.agent, request.model) ?? mailHarness(request.harness) : undefined;
-  const icon = mailHarness(sender?.agent, sender?.model) ?? mailHarness(sender?.harness) ??
-    mailHarness(fallbackAgent, source?.model ?? body.model) ??
-    mailHarness(body.harness ?? source?.harness) ?? requestAgent;
+  const fallbackAgent = typeof body.agent === 'string' ? body.agent : undefined;
+  const bot = typeof request === 'object' && request !== null ? request : undefined;
+  const icon = preferredMailIcon(sender?.model ?? source?.model ?? body.model ?? bot?.model,
+    sender?.agent, sender?.harness, fallbackAgent, source?.agent, body.harness, source?.harness, bot?.agent, bot?.harness);
   const result: AgentMail = { sender: botSender || named || readableSender(displayHeader) || '协作代理',
     subject: subject.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180), detail: text, time };
   if (icon) {

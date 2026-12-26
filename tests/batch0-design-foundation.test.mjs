@@ -302,7 +302,7 @@ test('Primitive models compute divider insets, concentric segments, spinner stro
   assert.equal(resolveHarnessKind('OpenAI-Codex'), 'codex');
   assert.equal(resolveHarnessKind('claude-agent-teams'), 'claude');
   assert.equal(resolveHarnessKind('antigravity'), 'antigravity');
-  assert.equal(resolveHarnessKind('gemini-cli'), 'antigravity');
+  assert.equal(resolveHarnessKind('gemini-cli'), 'gemini');
   assert.equal(resolveHarnessKind('custom-bot'), 'generic');
   assert.equal(resolveHarnessKind(''), 'generic');
 });

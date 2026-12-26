@@ -55,6 +55,9 @@ test('workspace harnesses use the first three distinct recognized kinds in feed 
   const rows = kinds.map(agentType => agent('done', { agentType,
     model: agentType === 'opencode2' ? 'deveco/1214' : '' }));
   assert.deepEqual(workspaceActivity(rows, now, tree).harnesses, ['codex', 'deveco', 'claude']);
+  const custom = ['custom', 'Pi', 'future', 'pi-cli'].map(agentType => agent('working', { agentType }));
+  assert.deepEqual(workspaceActivity(custom, now, tree).harnesses, ['pi', 'generic']);
+  assert.deepEqual(workspaceActivity([agent('done', { agentType: '' })], now, tree).harnesses, []);
   assert.deepEqual(workspaceActivity([], now, tree).harnesses, []);
 });
 

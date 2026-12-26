@@ -158,7 +158,7 @@ test('collaboration badges use the matched sender harness, preserve snapshots an
   structured.body.from.senders[1].agent = 'claude-agent-teams';
   assert.equal(agentMail(structured).icon, 'claude');
   structured.body.from.senders[1].agent = 'unrecognized';
-  assert.equal(agentMail(structured).icon, undefined);
+  assert.equal(agentMail(structured).icon, 'generic');
   structured.body.from.senders[1].harness = 'Antigravity';
   assert.equal(agentMail(structured).icon, 'antigravity');
 
@@ -172,10 +172,12 @@ test('collaboration badges use the matched sender harness, preserve snapshots an
   for (const resource of ['ui_clipboard_list', 'ui_message_circle']) {
     assert.ok(component.includes('app.media.' + resource));
   }
-  const icon = readFileSync(new URL('../entry/src/main/ets/ui/primitives/HarnessIcon.ets', import.meta.url), 'utf8');
-  for (const harness of ['codex', 'claude', 'antigravity', 'opencode', 'deveco']) {
-    assert.ok(icon.includes('app.media.orca_harness_' + harness));
-  }
+  const pi = structuredClone(structured);
+  pi.body.from.senders[1].agent = 'Pi';
+  pi.revision++;
+  cache.write('host', 'bot-chat', 'epoch', [pi]);
+  await cache.flush();
+  assert.equal(transcript(new ChatTailCache(saved).read('host', 'bot-chat').items)[0].mail.icon, 'pi');
 });
 
 test('OpenCode and DevEco resolve on agent start, handoff, mail, cached previews and running subtasks', async () => {

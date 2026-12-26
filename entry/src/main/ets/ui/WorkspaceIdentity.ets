@@ -3,7 +3,7 @@ import { drawing } from '@kit.ArkGraphics2D';
 import { fromBase64 } from '../protocol/Bytes';
 import type { Repo } from '../rpc/RuntimeRpc';
 import { projectBadgeColor, projectGlyphColor } from './models/WorkspacePresentation';
-import { HarnessIcon, resolveHarnessKind } from './primitives/HarnessIcon';
+import { HarnessIcon } from './primitives/HarnessIcon';
 
 function projectGlyph(name: string): Resource {
   switch (name) {
@@ -136,12 +136,7 @@ export struct HarnessMark {
   @Prop muted: boolean = false;
 
   build() {
-    if (resolveHarnessKind(this.agent, this.model) !== 'generic') {
-      HarnessIcon({ harness: this.agent, model: this.model, iconSize: this.muted ? 14 : 17, muted: this.muted })
-    } else {
-      SymbolGlyph($r('sys.symbol.code_square')).fontSize(this.muted ? 14 : 16)
-        .fontColor([this.muted ? $r('app.color.orca_muted') : $r('app.color.orca_accent')])
-        .accessibilityLevel('no')
-    }
+    HarnessIcon({ harness: this.agent, model: this.model, iconSize: this.muted ? 14 : 17, muted: this.muted,
+      fallbackTint: $r('app.color.orca_accent') })
   }
 }

@@ -39,6 +39,7 @@ export function workspaceActivity(agents: AgentActivityRow[], now: number, tree?
   let needsYou = false;
   let running = false;
   let sleeping = agents.length > 0;
+  let hasCustomHarness = false;
   const harnesses: HarnessKind[] = [];
   for (const agent of agents) {
     if (Number.isFinite(agent.time)) {
@@ -50,10 +51,16 @@ export function workspaceActivity(agents: AgentActivityRow[], now: number, tree?
     sleeping = sleeping && (agent.status === 'sleeping' || agent.status === 'asleep');
     if (harnesses.length < 3) {
       const kind = resolveHarnessKind(agent.agentType ?? '', agent.model);
-      if (kind !== 'generic' && !harnesses.includes(kind)) {
+      if (kind === 'generic') {
+        hasCustomHarness = hasCustomHarness || (typeof agent.agentType === 'string' && !!agent.agentType.trim());
+      } else if (!harnesses.includes(kind)) {
         harnesses.push(kind);
       }
     }
+  }
+  // One terminal mark for custom agents, without displacing known icons.
+  if (hasCustomHarness && harnesses.length < 3) {
+    harnesses.push('generic');
   }
   const status: SemanticStatus = needsYou ? 'question' : running ? 'working' : unread ? 'done' : 'idle';
   const facts = tree as ActivityTree | undefined;

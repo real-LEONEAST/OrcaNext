@@ -26,10 +26,9 @@ test('project and monochrome harness tints refresh with the theme without recolo
   for (const pair of [['orca_ink', 'orca_chat_ink'], ['orca_secondary', 'orca_muted'], ['orca_accent', 'orca_brand_accent']]) {
     assert.ok(icon.includes("this.theme === 'dark' ? $r('app.color." + pair[0] + "') : $r('app.color." + pair[1] + "')"));
   }
-  for (const name of ['opencode', 'deveco']) {
-    assert.ok(icon.split('\n').some(line => line.includes('orca_harness_' + name) && line.includes('tint: this.vectorTint()')));
-  }
-  assert.match(icon, /Image\(\$r\('app\.media\.orca_harness_antigravity'\)\)/);
+  assert.match(icon, /UiIcon\(\{ glyph: harnessGlyph\(this\.kind\(\)\).*tint: this\.vectorTint\(this\.kind\(\)\)/);
+  assert.doesNotMatch(icon, /\bImage\(/);
+  assert.match(project, /HarnessIcon\(\{ harness: this\.agent, model: this\.model/);
 });
 
 test('Bot avatar selects the host mascot, contrast rim and outfit and preserves legacy symbols', () => {
