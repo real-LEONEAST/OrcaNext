@@ -2,6 +2,7 @@ import { image } from '@kit.ImageKit';
 import { drawing } from '@kit.ArkGraphics2D';
 import { fromBase64 } from '../protocol/Bytes';
 import type { Repo } from '../rpc/RuntimeRpc';
+import { projectBadgeColor, projectGlyphColor } from './models/WorkspacePresentation';
 import { HarnessIcon, resolveHarnessKind } from './primitives/HarnessIcon';
 
 function projectGlyph(name: string): Resource {
@@ -90,16 +91,8 @@ export struct ProjectMark {
     }
   }
 
-  private badgeColor(): string {
-    const hex = this.repo?.badgeColor?.trim().replace(/^#/, '') ?? '';
-    if (/^[0-9a-f]{3}$/i.test(hex)) {
-      return '#' + hex.split('').map(char => char + char).join('');
-    }
-    return /^[0-9a-f]{6}$/i.test(hex) ? '#' + hex : '#737373';
-  }
-
   private letterColor(): string {
-    const hex = this.badgeColor();
+    const hex = projectBadgeColor(this.repo?.badgeColor);
     const target = this.theme === 'dark' ? 255 : 0;
     return '#' + [1, 3, 5].map(offset => {
       const channel = Number.parseInt(hex.slice(offset, offset + 2), 16);
@@ -108,7 +101,7 @@ export struct ProjectMark {
   }
 
   private glyphTint(): drawing.ColorFilter {
-    const hex = this.badgeColor();
+    const hex = projectGlyphColor(this.repo?.badgeColor, this.theme === 'dark');
     return drawing.ColorFilter.createBlendModeColorFilter({
       alpha: 255,
       red: Number.parseInt(hex.slice(1, 3), 16),
@@ -130,7 +123,8 @@ export struct ProjectMark {
         Image(projectGlyph(this.repo?.repoIcon?.name ?? '')).width(20).height(20).colorFilter(this.glyphTint())
       }
     }.width(26).height(26).borderRadius(6).clip(true)
-      .backgroundColor(this.repo?.repoIcon?.type === 'letters' ? '#33' + this.badgeColor().slice(1) : Color.Transparent)
+      .backgroundColor(this.repo?.repoIcon?.type === 'letters' ?
+        '#33' + projectBadgeColor(this.repo.badgeColor).slice(1) : Color.Transparent)
       .accessibilityLevel('no')
   }
 }
@@ -139,12 +133,14 @@ export struct ProjectMark {
 export struct HarnessMark {
   @Prop agent: string = '';
   @Prop model: string = '';
+  @Prop muted: boolean = false;
 
   build() {
     if (resolveHarnessKind(this.agent, this.model) !== 'generic') {
-      HarnessIcon({ harness: this.agent, model: this.model, iconSize: 17 })
+      HarnessIcon({ harness: this.agent, model: this.model, iconSize: this.muted ? 14 : 17, muted: this.muted })
     } else {
-      SymbolGlyph($r('sys.symbol.code_square')).fontSize(16).fontColor([$r('app.color.orca_accent')])
+      SymbolGlyph($r('sys.symbol.code_square')).fontSize(this.muted ? 14 : 16)
+        .fontColor([this.muted ? $r('app.color.orca_muted') : $r('app.color.orca_accent')])
         .accessibilityLevel('no')
     }
   }

@@ -1,5 +1,5 @@
 import { OrcaClientService } from '../app/OrcaClientService';
-import { agentRunning, AgentActivityRow } from '../rpc/AgentActivity';
+import { AgentActivityRow } from '../rpc/AgentActivity';
 import { agentTitle } from '../rpc/AgentControl';
 import { Repo, RepoList, Worktree, WorktreeList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
@@ -14,12 +14,17 @@ import { connectionLabel, friendlyError, sendError } from './models/Presentation
 import { isDetailSelected } from './models/UiPolish';
 import { WorkspaceCreateDraft, WorkspaceCreateSheet, creatableRepo } from './WorkspaceCreateSheet';
 import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceConversationRows';
+import {
+  WorkspaceActivity, WorkspaceExpansion, sameWorkspaceActivity, workspaceActivity, workspaceAgentsByTree
+} from './models/WorkspacePresentation';
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
+import { UiIcon } from './IconControls';
+import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { localized, localizedArgs } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { RADIUS } from './theme/Theme';
-import { FloatingSearchBar } from './FloatingSearchBar';
+import { FloatingSearchBar, InlineSearchField } from './FloatingSearchBar';
 
 enum WorkspaceGrouping { Repository, Unread, None }
 enum WorkspaceOrder { Host, Activity, Name }
@@ -48,8 +53,7 @@ export class WorkspaceFilters {
   showAgents: boolean = true;
   showBranch: boolean = true;
   showBadges: boolean = true;
-  foldedWorktrees: string[] = [];
-  collapsed: string[] = [];
+  readonly expansion = new WorkspaceExpansion();
 }
 
 interface WorkspaceRow {
@@ -61,9 +65,10 @@ interface WorkspaceRow {
   repo?: Repo;
   agent?: AgentActivityRow;
   depth?: number;
-  showBranch?: boolean;
+  branch?: string;
   showBadges?: boolean;
   childCount?: number;
+  activity?: WorkspaceActivity;
 }
 
 @Component
@@ -84,73 +89,116 @@ struct WorkspaceRowView {
       this.selectedWorktree);
   }
 
+  private details(): string {
+    const row = this.row.value;
+    const tree = row.worktree;
+    if (row.agent) {
+      return row.agent.status === 'monitoring' ? localized($r('app.string.ws_monitoring')) :
+        row.agent.unread ? localized($r('app.string.ws_unread')) : '';
+    }
+    return [row.repo?.displayName, row.branch,
+      row.showBadges && tree?.isPinned ? localized($r('app.string.ws_pinned')) : '',
+      row.showBadges && tree?.isArchived ? localized($r('app.string.ws_archived')) : '',
+      row.showBadges && row.activity?.unread ? localized($r('app.string.ws_has_unread')) : '']
+      .filter(part => !!part).join(' · ');
+  }
+
+  private activityLabel(): string {
+    const activity = this.row.value.activity;
+    if (activity?.sleeping) {
+      return localized($r('app.string.ws_sleep'));
+    }
+    switch (activity?.status) {
+      case 'question': return localized($r('app.string.agent_section_pending_action'));
+      case 'working': return this.row.value.agent?.status === 'monitoring' ? '' : localized($r('app.string.ws_running'));
+      default: return '';
+    }
+  }
+
+  private rowLabel(): string {
+    const row = this.row.value;
+    return [row.agent ? agentTitle(row.agent.agentType ?? '') : '', row.title, this.details(),
+      row.showBadges && row.worktree?.isMainWorktree ? localized($r('app.string.ws_main')) : '',
+      this.activityLabel(), row.activity?.time, this.isSelected() ? localized($r('app.string.ws_current')) : '']
+      .filter(part => !!part).join(' · ');
+  }
+
+  @Builder
+  private indicator() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.row.value.activity?.status === 'working') {
+        WorkingSpinnerRing({ ringSize: 14 })
+      } else if (this.row.value.activity?.sleeping) {
+        SymbolGlyph($r('sys.symbol.moon')).fontSize(14).fontColor([$r('app.color.orca_muted')])
+          .accessibilityLevel('no')
+      } else {
+        SemanticStatusDot({ status: this.row.value.activity?.status ?? 'idle', dotSize: 8 })
+          .opacity(this.row.value.activity?.status === 'idle' ? 0.45 : 1)
+      }
+    }.width(24).height(22).flexShrink(0)
+  }
+
+  @Builder
+  private content() {
+    Row({ space: 12 }) {
+      if (!this.row.value.childCount) {
+        this.indicator()
+      }
+      Column({ space: 2 }) {
+        Row({ space: 6 }) {
+          Text(this.row.value.title).fontSize(this.row.value.agent ? 14 : 16)
+            .fontWeight(this.row.value.activity?.unread || this.isSelected() ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.isSelected() ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            .constraintSize({ minHeight: 22 })
+          if (this.row.value.activity?.harnesses.length) {
+            Row({ space: 4 }) {
+              ForEach(this.row.value.activity.harnesses, (kind: string) => {
+                HarnessMark({ agent: kind, muted: true })
+              }, (kind: string) => kind)
+            }.height(22)
+          }
+        }.width('100%').alignItems(VerticalAlign.Top)
+        if (this.details() || this.row.value.activity?.time) {
+          Row({ space: 6 }) {
+            if (this.details()) {
+              Text(this.details()).fontSize(12).fontColor($r('app.color.orca_muted')).layoutWeight(1)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            } else {
+              Blank()
+            }
+            if (this.row.value.activity?.time) {
+              Text(this.row.value.activity.time).fontSize(13).fontColor($r('app.color.orca_muted'))
+                .maxLines(1).constraintSize({ maxWidth: '60%' }).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+          }.width('100%')
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Top)
+  }
+
   build() {
     if (this.row.value.agent) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 8 }) {
-          HarnessMark({ agent: this.row.value.agent.agentType ?? '', model: this.row.value.agent.model ?? '' })
-          Text(this.row.value.title).fontSize(14).fontColor($r('app.color.orca_ink'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-          if (this.row.value.agent.unread || agentRunning(this.row.value.agent.status)) {
-            Text(this.row.value.agent.unread ? localized($r('app.string.ws_unread')) :
-              this.row.value.agent.status === 'monitoring' ? localized($r('app.string.ws_monitoring')) :
-                localized($r('app.string.ws_running'))).fontSize(12)
-              .fontColor($r('app.color.orca_accent'))
-          }
-        }.width('100%')
+        this.content()
       }.width('100%').constraintSize({ minHeight: 44 })
-        .padding({ left: 12 + (this.row.value.depth ?? 0) * 15, right: 12 })
+        .padding({ left: 16 + (this.row.value.depth ?? 0) * 16, right: 16, top: 8, bottom: 8 })
         .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-        .accessibilityText(agentTitle(this.row.value.agent.agentType ?? '') + '，' + this.row.value.title)
+        .accessibilityText(this.rowLabel())
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
         .onClick(() => this.onAgentOpen(this.row.value.agent!))
     } else if (this.row.value.worktree) {
       Row() {
-        Button({ type: ButtonType.Normal }) {
-          Column({ space: 3 }) {
-            Row({ space: 8 }) {
-              if (this.row.value.repo) {
-                ProjectMark({ repo: this.row.value.repo })
-              } else {
-                SymbolGlyph($r('sys.symbol.folder')).fontSize(18).fontColor([$r('app.color.orca_muted')])
-                  .accessibilityLevel('no')
-              }
-              Text(this.row.value.title).fontSize(15).fontWeight(FontWeight.Medium)
-                .fontColor(this.isSelected() ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
-                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.width('100%')
-            Row({ space: 8 }) {
-              if (this.row.value.showBranch && distinctWorktreeBranch(this.row.value.worktree)) {
-                Text(distinctWorktreeBranch(this.row.value.worktree)).fontSize(12)
-                  .fontColor($r('app.color.orca_muted')).layoutWeight(1)
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              if (this.row.value.showBadges && this.row.value.worktree.isPinned) {
-                Text($r('app.string.ws_pinned')).fontSize(12).fontColor($r('app.color.orca_accent'))
-              }
-              if (this.row.value.showBadges && (this.row.value.worktree.isArchived || this.row.value.worktree.isUnread ||
-                this.row.value.worktree.isMainWorktree)) {
-                Text(this.row.value.worktree.isArchived ? localized($r('app.string.ws_archived')) :
-                  this.row.value.worktree.isUnread ? localized($r('app.string.ws_has_unread')) :
-                    localized($r('app.string.ws_main')))
-                  .fontSize(12).fontColor(this.row.value.worktree.isUnread && !this.row.value.worktree.isArchived ?
-                    $r('app.color.orca_accent') : $r('app.color.orca_muted'))
-              }
-            }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start)
-        }.layoutWeight(1).constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-        .borderRadius(8).backgroundColor(this.isSelected() ? $r('app.color.orca_list_selected') : $r('app.color.orca_panel'))
-        .accessibilityText(this.row.value.title + '，' + distinctWorktreeBranch(this.row.value.worktree) +
-          (this.isSelected() ? ' · ' + localized($r('app.string.ws_current')) : ''))
-        .onClick(() => this.onOpen(this.row.value.worktree!))
-        .gesture(LongPressGesture().onAction(() => this.onManage(this.row.value.worktree!)))
-        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         if (this.row.value.childCount) {
+          // The 44 vp disclosure target owns the leading 16 vp, the status slot and 4 vp of the gap.
           Button({ type: ButtonType.Normal }) {
-            DisclosureArrow({ expanded: !this.row.value.collapsed })
-          }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            Row() {
+              DisclosureArrow({ expanded: !this.row.value.collapsed }).width(16)
+              this.indicator()
+            }
+          }.width(44).height(44).padding({ left: 0, right: 4, top: 0, bottom: 0 })
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
             .accessibilityText(localizedArgs($r('app.string.ws_conversations_a11y'),
               this.row.value.collapsed ? localized($r('app.string.ws_expand')) : localized($r('app.string.ws_collapse')),
               this.row.value.title))
@@ -158,18 +206,29 @@ struct WorkspaceRowView {
             .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
             .onClick(() => this.onToggleWorktree(this.row.value.worktree!))
         }
-      }.width('100%').padding({ left: (this.row.value.depth ?? 0) * 15 })
+        Button({ type: ButtonType.Normal }) {
+          this.content()
+        }.layoutWeight(1).constraintSize({ minHeight: 44 })
+        .padding({ left: this.row.value.childCount ? 8 : 16, right: 16, top: 11, bottom: 11 })
+        .borderRadius(8).backgroundColor(Color.Transparent)
+        .accessibilityText(this.rowLabel())
+        .onClick(() => this.onOpen(this.row.value.worktree!))
+        .gesture(LongPressGesture().onAction(() => this.onManage(this.row.value.worktree!)))
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+      }.width('100%').alignItems(VerticalAlign.Top).borderRadius(8)
+        .backgroundColor(this.isSelected() ? $r('app.color.orca_list_selected') : Color.Transparent)
     } else {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
-          if (this.row.value.repo) {
+          if (this.row.value.repo?.repoIcon || this.row.value.repo?.badgeColor) {
             ProjectMark({ repo: this.row.value.repo })
           }
-          Text(this.row.value.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          Text(this.row.value.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           DisclosureArrow({ expanded: !this.row.value.collapsed })
         }
-      }.constraintSize({ minHeight: 44 }).width('100%').padding({ left: 4, right: 8, top: 6, bottom: 6 })
+      }.constraintSize({ minHeight: 44 }).width('100%').padding({ left: 16, right: 16, top: 6, bottom: 6 })
       .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
       .accessibilityText(this.row.value.title + (this.row.value.collapsed ? ' · ' + localized($r('app.string.ws_expand')) :
         ' · ' + localized($r('app.string.ws_collapse'))))
@@ -178,7 +237,6 @@ struct WorkspaceRowView {
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
     }
   }
-
 }
 
 @Component
@@ -208,8 +266,8 @@ export struct WorkspaceListPage {
   private readonly rows = new KeyedDataSource<WorkspaceRow>(row => row.key,
     (left, right) => left.title === right.title && left.collapsed === right.collapsed &&
       left.worktree === right.worktree && left.repo === right.repo && left.agent === right.agent &&
-      left.depth === right.depth && left.showBranch === right.showBranch && left.showBadges === right.showBadges &&
-      left.childCount === right.childCount);
+      left.depth === right.depth && left.branch === right.branch && left.showBadges === right.showBadges &&
+      left.childCount === right.childCount && sameWorkspaceActivity(left.activity, right.activity));
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private transport?: TransportType = undefined;
   @State private repoStatus: ReadState = new ReadState();
@@ -426,17 +484,14 @@ export struct WorkspaceListPage {
     }).sort((left, right) => this.compareWorktrees(left, right));
   }
 
-  private updateRows(): void {    const groups = new Map<string, Worktree[]>();
+  private updateRows(): void {
+    const now = Date.now();
+    const groups = new Map<string, Worktree[]>();
     const repos = new Map(this.repos.map((repo: Repo): [string, Repo] => [repo.id, repo]));
-    const conversations = new Map<string, AgentActivityRow[]>();
-    if (this.filters.showAgents) {
-      this.agents.filter(row => row.hostId === this.hostId).forEach(row => {
-        const worktreeAgents = conversations.get(row.worktreeId) ?? [];
-        worktreeAgents.push(row);
-        conversations.set(row.worktreeId, worktreeAgents);
-      });
-    }
+    const conversations = workspaceAgentsByTree(this.hostId, this.agents);
+    const childMatches = new Set<string>();
     const query = this.filters.query.trim().toLowerCase();
+    this.filters.expansion.begin(this.hostId, query);
     const visibility = this.hostId && this.state === ConnectionState.Connected ?
       this.service?.rpcFor(this.hostId).visibility : undefined;
     for (const tree of this.worktrees) {
@@ -448,8 +503,10 @@ export struct WorkspaceListPage {
           repos.get(tree.repoId)?.hiddenAt)) {
         continue;
       }
-      if (query && ![tree.displayName, tree.name, tree.branch, tree.path, repos.get(tree.repoId)?.displayName,
-        ...(conversations.get(tree.id) ?? []).map(agent => agent.title)]
+      if (query && this.filters.showAgents &&
+        conversations.get(tree.id)?.some(agent => agent.title.toLowerCase().includes(query))) {
+        childMatches.add(tree.id);
+      } else if (query && ![tree.displayName, tree.name, tree.branch, tree.path, repos.get(tree.repoId)?.displayName]
         .some(value => value?.toLowerCase().includes(query))) {
         continue;
       }
@@ -474,7 +531,7 @@ export struct WorkspaceListPage {
     }
     groupIds.forEach(group => {
       const groupKey = this.filters.grouping.toString() + ':' + group;
-      const closed = grouped && this.filters.collapsed.includes(groupKey);
+      const closed = grouped && !this.filters.expansion.groupOpen(groupKey);
       const repo = projectGroups ? repos.get(group) : undefined;
       if (grouped) {
         rows.push({ key: 'group:' + groupKey, group: groupKey,
@@ -484,15 +541,18 @@ export struct WorkspaceListPage {
         const items = groups.get(group)!;
         items.sort((left, right) => this.compareWorktrees(left, right));
         items.forEach(tree => {
-          const agents = workspaceConversationRows(conversations.get(tree.id) ?? []);
-          const collapsed = this.filters.foldedWorktrees.includes(tree.id);
-          const depth = grouped ? 1 : 0;
-          rows.push({ key: 'tree:' + tree.id, title: worktreeTitle(tree), worktree: tree, depth,
-            repo: repo ? undefined : repos.get(tree.repoId), collapsed, childCount: agents.length,
-            showBranch: this.filters.showBranch, showBadges: this.filters.showBadges });
-          if (!collapsed) {
-            agents.forEach(row => rows.push({ key: 'agent:' + row.agent.key, title: row.agent.title,
-              agent: row.agent, depth: depth + row.depth + 1 }));
+          const agents = conversations.get(tree.id) ?? [];
+          const childCount = this.filters.showAgents ? agents.length : 0;
+          const collapsed = !this.filters.expansion.treeOpen(tree.id, childMatches.has(tree.id));
+          rows.push({ key: 'tree:' + tree.id, title: worktreeTitle(tree), worktree: tree,
+            repo: repo ? undefined : repos.get(tree.repoId), collapsed, childCount,
+            branch: this.filters.showBranch ? distinctWorktreeBranch(tree) : '',
+            showBadges: this.filters.showBadges, activity: workspaceActivity(agents, now, tree) });
+          if (childCount && !collapsed) {
+            workspaceConversationRows(agents).forEach(row => rows.push({
+              key: 'agent:' + row.agent.key, title: row.agent.title, agent: row.agent,
+              depth: Math.min(2, row.depth + 1), activity: workspaceActivity([row.agent], now)
+            }));
           }
         });
       }
@@ -502,13 +562,19 @@ export struct WorkspaceListPage {
   }
 
   private toggleWorktree(id: string): void {
-    this.filters.foldedWorktrees = this.filters.foldedWorktrees.includes(id) ?
-      this.filters.foldedWorktrees.filter(key => key !== id) : [...this.filters.foldedWorktrees, id];
+    this.filters.expansion.toggle('tree', id);
+    this.updateRows();
   }
 
   private toggleGroup(group: string): void {
-    this.filters.collapsed = this.filters.collapsed.includes(group) ?
-      this.filters.collapsed.filter(key => key !== group) : [...this.filters.collapsed, group];
+    this.filters.expansion.toggle('group', group);
+    this.updateRows();
+  }
+
+  private openFilters(): void {
+    this.projectPickerOpen = false;
+    this.projectQuery = '';
+    this.filterOpen = true;
   }
 
   private openCreate(): void {
@@ -663,10 +729,10 @@ export struct WorkspaceListPage {
               Column({ space: 2 }) {
                 Text(worktreeTitle(tree)).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-                Text([tree.isMainWorktree ? localized($r('app.string.ws_main')) : '',
-                  distinctWorktreeBranch(tree)].filter(part => part).join(' · '))
-                  .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                if (distinctWorktreeBranch(tree)) {
+                  Text(distinctWorktreeBranch(tree)).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                }
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               SymbolGlyph($r('sys.symbol.plus')).fontSize(18).fontColor([$r('app.color.orca_accent')])
             }.width('100%')
@@ -838,27 +904,6 @@ export struct WorkspaceListPage {
             label: this.state === ConnectionState.Connected ? localized($r('app.string.ws_refresh')) : localized($r('app.string.ws_reconnect')), action: () => this.refresh() })
         }.width('100%').padding({ left: 8, right: 4, bottom: 2 })
       }
-      if (this.wide) {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([$r('app.color.orca_muted')])
-            .accessibilityLevel('no')
-          TextInput({ text: this.filters.query, placeholder: localized($r('app.string.ws_search_placeholder')) })
-            .accessibilityText(localized($r('app.string.ws_search'))).height(40).layoutWeight(1).fontSize(15).borderRadius(RADIUS.control)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_ink')).padding(0)
-            .focusBox(actionFocus())
-            .onChange(value => this.filters.query = value)
-          if (this.filters.query.length > 0) {
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.xmark')).fontSize(15).fontColor([$r('app.color.orca_muted')])
-            }.width(32).height(32).padding(0).backgroundColor(Color.Transparent)
-              .accessibilityText(localized($r('app.string.ws_close_search')))
-              .focusBox(actionFocus()).onClick(() => this.filters.query = '')
-          }
-        }.width('100%').height(44).padding({ left: 12, right: 6 })
-          .margin({ left: 12, right: 12, bottom: 6 })
-          .backgroundColor($r('app.color.orca_raised')).border({ width: 1, color: $r('app.color.orca_outline') })
-          .borderRadius(22).clip(true)
-      }
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
           connectionLabel(this.state, this.transport) : localized($r('app.string.ws_wait_connection')),
@@ -878,6 +923,14 @@ export struct WorkspaceListPage {
         } else if (this.rowCount === 0 && this.hasWorktrees && this.treeStatus.phase === 'ready') {
           Notice({ title: this.filters.query || this.filters.repoIds.length || this.filters.status ?
             localized($r('app.string.ws_no_match')) : localized($r('app.string.ws_empty')) })
+          if (this.wide && !this.filters.query && !this.filters.repoIds.length && !this.filters.status &&
+            this.repos.some(creatableRepo)) {
+            Button($r('app.string.ws_new'), { type: ButtonType.Normal })
+              .height(44).padding({ left: 14, right: 14 }).margin({ left: 16 })
+              .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_panel'))
+              .fontColor($r('app.color.orca_ink')).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+              .onClick(() => this.openCreate())
+          }
         }
       }
       if (this.wide) {
@@ -895,42 +948,27 @@ export struct WorkspaceListPage {
               end: () => this.swipeButton(item.value.worktree!, 'pin'), edgeEffect: SwipeEdgeEffect.None } : {})
           }, (row: DataRow<WorkspaceRow>) => row.key)
         }
-        .width('100%').layoutWeight(1).cachedCount(3).padding({ left: 12, right: 12, bottom: 8 })
-        .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
+        .width('100%').layoutWeight(1).cachedCount(3).padding({ bottom: 8 })
         Row({ space: 8 }) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.line_3_horizontal')).fontSize(19).fontColor([$r('app.color.orca_ink')])
-              Text($r('app.string.ws_filter')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-            }
-          }.height(46).padding({ left: 16, right: 16 }).backgroundColor($r('app.color.orca_raised'))
-            .borderRadius(RADIUS.control).accessibilityText(localized($r('app.string.ws_filter_title')))
-            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(() => {
-              this.projectPickerOpen = false;
-              this.projectQuery = '';
-              this.filterOpen = true;
-            })
-          Blank()
-          Button($r('app.string.ws_new'), { type: ButtonType.Normal })
-            .height(46).padding({ left: 13, right: 13 }).backgroundColor($r('app.color.orca_raised'))
-            .fontColor($r('app.color.orca_ink')).fontSize(13).borderRadius(RADIUS.control)
-            .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
-            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-            .onClick(() => this.openCreate())
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([$r('app.color.orca_on_primary')])
-              Text($r('app.string.ws_new_tab')).fontSize(15).fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.orca_on_primary'))
-            }
-          }.height(46).padding({ left: 14, right: 14 }).backgroundColor($r('app.color.orca_primary'))
-            .borderRadius(RADIUS.control).accessibilityText(localized($r('app.string.ws_new_tab')))
+          Button({ type: ButtonType.Circle }) {
+            UiIcon({ glyph: $r('app.media.ui_list_filter'), iconSize: 19,
+              tint: this.filters.repoIds.length || this.filters.status ? $r('app.color.orca_accent') : $r('app.color.orca_ink') })
+          }.width(44).height(44).padding(0).flexShrink(0).backgroundColor(Color.Transparent)
+            .border({ width: 0.5, color: $r('app.color.orca_separator') })
+            .accessibilityText(localized($r('app.string.ws_filter_title')))
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(() => this.openFilters())
+          InlineSearchField({ query: this.filters.query, placeholder: localized($r('app.string.ws_search')),
+            onQueryChange: (value: string) => this.filters.query = value })
+            .layoutWeight(1)
+          Button({ type: ButtonType.Circle }) {
+            UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 20, tint: $r('app.color.orca_on_create_action') })
+          }.width(44).height(44).padding(0).flexShrink(0).backgroundColor($r('app.color.orca_create_action'))
+            .accessibilityText(localized($r('app.string.ws_new_tab')) + ' · ' + localized($r('app.string.ws_new')))
             .enabled(this.state === ConnectionState.Connected)
             .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
             .onClick(() => this.newTabOpen = true)
         }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
-        .border({ width: { top: 0.5 }, color: $r('app.color.orca_outline') })
       } else {
         Stack({ alignContent: Alignment.Bottom }) {
           List() {
@@ -947,8 +985,7 @@ export struct WorkspaceListPage {
                 end: () => this.swipeButton(item.value.worktree!, 'pin'), edgeEffect: SwipeEdgeEffect.None } : {})
             }, (row: DataRow<WorkspaceRow>) => row.key)
           }
-          .width('100%').height('100%').cachedCount(3).padding({ left: 12, right: 12, bottom: 68 + this.bottomInset })
-          .divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 16, endMargin: 16 })
+          .width('100%').height('100%').cachedCount(3).padding({ bottom: 68 + this.bottomInset })
           FloatingSearchBar({
             query: this.filters.query,
             placeholder: localized($r('app.string.ws_search_placeholder')),
@@ -961,17 +998,14 @@ export struct WorkspaceListPage {
             addEnabled: this.state === ConnectionState.Connected,
             bottomInset: this.bottomInset,
             onQueryChange: (value: string) => this.filters.query = value,
-            onFilter: () => {
-              this.projectPickerOpen = false;
-              this.projectQuery = '';
-              this.filterOpen = true;
-            },
+            onFilter: () => this.openFilters(),
             onAdd: () => this.newTabOpen = true
           })
         }.width('100%').layoutWeight(1)
       }
     }
     .alignItems(HorizontalAlign.Start).width('100%').height('100%')
+    .backgroundColor($r('app.color.orca_grouped'))
     .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.LARGE, showClose: true,
       blurStyle: surfaceSheetBlurStyle(),
       backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
