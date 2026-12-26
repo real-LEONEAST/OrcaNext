@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import nacl from 'tweetnacl';
+import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { ClientHandshake } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
 import { SystemRandom } from '../entry/src/main/ets/crypto/Random.ets';
@@ -43,7 +44,7 @@ async function fixture(t, options = {}) {
   const state = {
     lan: options.lan ?? false, lanDials: 0, helloCount: 0, events: [], dials: [], installCalls: [],
     endpoint: route, receipts: new Map(), current: undefined, grace: undefined, consumed: false,
-    lostInstallReply: false, confirmations: 0, dropLan: undefined, resolveCalls: 0
+    lostInstallReply: false, confirmations: 0, dropLan: undefined, resolveCalls: 0, probes: []
   };
   const expiry = () => Date.now() + 30 * days;
   const offer = {
@@ -72,6 +73,7 @@ async function fixture(t, options = {}) {
         assert.equal(request.type, 'e2ee_auth');
         assert.equal(request.transcriptHashB64, channel.authenticated.transcriptHashB64);
         authenticated = true;
+        if (mode !== 'lan') state.dropRelay = (code = 4408) => peer.close(code, '');
         peer.send(channel.seal(channel.authenticated));
         return;
       }
@@ -80,13 +82,40 @@ async function fixture(t, options = {}) {
       switch (request.method) {
         case 'status.get': {
           const status = { runtimeId: options.runtimeId ?? 'fixture', machineName: '测试电脑' };
-          if (request.params?.probe && state.probeDelay && mode !== 'lan') {
-            setTimeout(() => respond(status), state.probeDelay);
+          if (request.params?.probe && mode !== 'lan') {
+            const reply = () => respond(status);
+            state.probes.push({
+              reply, keepalive: () => peer.send(channel.seal({ _keepalive: true })),
+              binary: () => peer.send(Uint8Array.from(channel.sealBinary([1, 2])).buffer)
+            });
+            if (state.holdProbes) break;
+            if (state.probeDelay) setTimeout(reply, state.probeDelay);
+            else reply();
           } else {
             respond(status);
           }
           break;
         }
+        case 'terminal.send':
+          // Deliberately leave delivery uncertain when the socket is replaced.
+          break;
+        case 'session.tabs.subscribe':
+        case 'notifications.subscribe':
+          peer.send(channel.seal({ id: request.id, ok: true, streaming: true,
+            result: { type: 'ready', subscriptionId: request.id, epoch: 'fixture' } }));
+          break;
+        case 'notifications.getMissedSince':
+          respond({ epoch: 'fixture', notifications: [] });
+          break;
+        case 'notifications.unsubscribe':
+        case 'session.tabs.unsubscribe':
+          respond({});
+          break;
+        case 'worktree.ps':
+          if (state.holdRows) state.releaseRows = respond;
+          else respond({ snapshotId: 'initial', worktrees: [{ worktreeId: 'tree',
+            agents: [{ paneKey: 'pane', state: 'working', updatedAt: Date.now() }] }] });
+          break;
         case 'runtime.clientCapabilities.update':
           respond({});
           break;
@@ -152,6 +181,10 @@ async function fixture(t, options = {}) {
               renewed: lease === state.current, resumeExpiresAt: state.current.expiresAt,
               graceExpiresAt: state.grace?.expiresAt
             };
+            if (state.holdConfirmation) {
+              state.confirm = () => respond(result);
+              break;
+            }
           }
           respond(result);
           break;
@@ -643,6 +676,7 @@ test('authenticated not-found after the invitation expires clears the pending at
 });
 
 test('LAN rotation sends expected current hash, retains grace, and resumes with grace when current is refused', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const mock = await fixture(t, { lan: true });
   const client = mock.client();
   const host = await client.pair(mock.pairingCode);
@@ -661,6 +695,14 @@ test('LAN rotation sends expected current hash, retains grace, and resumes with 
   await client.setTransportPreference(host.hostId, 'relay');
   assert.equal(client.activeTransport, 'relay');
   assert.deepEqual(mock.state.dials.slice(-2).map(dial => dial.token), [rotated.current.token, rotated.grace.token]);
+  const before = mock.state.dials.length;
+  client.onBackground();
+  mock.state.holdProbes = true;
+  client.onForeground();
+  t.mock.timers.tick(500);
+  await flush();
+  assert.deepEqual(mock.state.dials.slice(before).map(dial => dial.token), [rotated.grace.token]);
+  assert.equal(mock.state.confirmations, 2);
   await client.removeHost(host.hostId);
   assert.equal(await mock.credentials.getRelay(slot), undefined);
 });
@@ -791,6 +833,338 @@ test('isolated LAN falls back to slow Relay for pairing and retries a transient 
   await advance(9000);
   assert.equal(resumed.state, ConnectionState.Connected);
   assert.equal(mock.state.lanDials, 2);
+});
+
+async function foregroundFixture(t, preference = 'auto', options = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  t.mock.method(Math, 'random', () => 0);
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    await flush();
+  };
+  const mock = await fixture(t, options);
+  const client = mock.client();
+  const { hostId } = await client.pair(mock.pairingCode);
+  if (preference !== 'auto') await client.setTransportPreference(hostId, preference);
+  const { state } = mock;
+  state.lanHang = true;
+  state.holdProbes = true;
+  const epoch = () => client.getHostSnapshot(hostId).connectionEpoch;
+  const calls = method => state.events.filter(([, name]) => name === method).length;
+  return { client, hostId, state, advance, epoch, initial: epoch(), calls, dials: state.dials.length };
+}
+
+for (const preference of ['relay', 'auto']) {
+  test(preference + ' replaces a half-open Relay at 500 ms despite a pending probe and a dead LAN', async t => {
+    const { client, state, advance, epoch, initial, dials } = await foregroundFixture(t, preference);
+    await advance(15000);
+    assert.equal(state.probes.length, 1);
+    client.onBackground();
+    await advance(60000);
+    assert.equal(state.probes.length, 1);
+    assert.equal(client.state, ConnectionState.Connected);
+    client.onForeground();
+    await flush();
+    assert.equal(state.probes.length, 2);
+    state.probes[0].reply(); // Retired request on the same authenticated socket.
+    await advance(499);
+    assert.equal(state.dials.length, dials);
+    assert.equal(epoch(), initial);
+    await advance(1);
+    assert.equal(state.dials.length, dials + 1);
+    assert.equal(state.lanDials, 1);
+    assert.equal(client.activeTransport, 'relay');
+    const next = epoch();
+    assert.ok(next > initial);
+    state.probes[1].reply();
+    await advance(9000);
+    assert.equal(epoch(), next);
+    assert.equal(client.state, ConnectionState.Connected);
+    assert.equal(state.probes.length, 2);
+    if (preference === 'auto') {
+      state.lanHang = false;
+      state.lan = true;
+      state.dropRelay();
+      await flush();
+      await advance(500);
+      assert.equal(client.activeTransport, 'lan');
+    }
+  });
+}
+
+test('a healthy foreground reply bypasses the previous 9 s probe without replacing the socket', async t => {
+  const { client, state, advance, epoch, initial, dials } = await foregroundFixture(t);
+  state.holdProbes = false;
+  state.probeDelay = 9000;
+  await advance(15000);
+  client.onBackground();
+  state.probeDelay = 100;
+  client.onForeground();
+  await flush();
+  assert.equal(state.probes.length, 2);
+  await advance(100);
+  await advance(8900);
+  assert.equal(state.dials.length, dials);
+  assert.equal(epoch(), initial);
+  assert.equal(client.activeTransport, 'relay');
+  await advance(6100);
+  assert.equal(state.probes.length, 3);
+});
+
+test('a 9 s Relay dial survives the 4 s probe deadline without another dial or keepalive extension', async t => {
+  const { client, state, advance, epoch, initial, dials } = await foregroundFixture(t);
+  state.cellDelay = 9000;
+  client.onBackground();
+  client.onForeground();
+  await flush();
+  state.probes[0].keepalive();
+  await advance(500);
+  assert.equal(state.dials.length, dials + 1);
+  await advance(3499);
+  assert.equal(client.state, ConnectionState.Connected);
+  state.probes[0].keepalive();
+  await flush();
+  await advance(1);
+  assert.equal(client.state, ConnectionState.Reconnecting);
+  assert.equal(epoch(), initial);
+  await advance(5499);
+  assert.equal(state.dials.length, dials + 1);
+  assert.equal(state.lanDials, 1);
+  await advance(1);
+  assert.equal(client.activeTransport, 'relay');
+  assert.ok(epoch() > initial);
+  assert.equal(state.confirmations, 1);
+});
+
+test('an ordinary reply or binary frame retires a foreground probe and its redundant candidate', async t => {
+  const { client, state, advance, epoch, initial, dials } = await foregroundFixture(t);
+  client.onBackground();
+  client.onForeground();
+  await flush();
+  assert.equal((await client.rpc.status()).runtimeId, 'fixture');
+  await advance(4000);
+  assert.equal(state.dials.length, dials);
+  state.holdConfirmation = true;
+  client.onBackground();
+  client.onForeground();
+  await advance(500);
+  assert.equal(state.confirmations, 1);
+  state.probes.at(-1).binary();
+  await flush();
+  state.confirm();
+  await advance(20000);
+  assert.equal(epoch(), initial);
+  assert.equal(client.activeTransport, 'relay');
+  assert.equal(state.dials.length, dials + 1);
+});
+
+test('foreground handover waits for the confirmed lease, restores streams once and never replays writes', async t => {
+  const { client, state, advance, epoch, initial, calls } = await foregroundFixture(t);
+  state.holdConfirmation = true;
+  const updates = [];
+  const tabs = client.rpc.subscribeTabs('tree', event => updates.push(event.type));
+  const pending = assert.rejects(client.rpc.sendTerminal({ terminal: 'term', text: 'once' }), { code: 'disconnected' });
+  await flush();
+  client.onBackground();
+  client.onForeground();
+  await advance(500);
+  assert.equal(state.confirmations, 1);
+  assert.equal(epoch(), initial);
+  assert.equal(calls('session.tabs.subscribe'), 1);
+  assert.equal(client.activeTransport, 'relay');
+  state.confirm();
+  await flush();
+  await pending;
+  assert.ok(epoch() > initial);
+  assert.deepEqual(updates, ['ready', 'ready']);
+  assert.equal(calls('session.tabs.subscribe'), 2);
+  assert.equal(calls('terminal.send'), 1);
+  assert.equal(state.installCalls.length, 1);
+  await tabs.unsubscribe();
+  assert.equal(calls('session.tabs.unsubscribe'), 1);
+});
+
+test('a rejected confirmation cannot supersede the live socket or replay a subscription', async t => {
+  const { client, state, advance, epoch, initial, calls } = await foregroundFixture(t, 'auto', { wrongResumeBasis: true });
+  client.rpc.subscribeTabs('tree', () => {});
+  await flush();
+  client.onBackground();
+  client.onForeground();
+  await advance(500);
+  assert.equal(state.confirmations, 1);
+  state.probes[0].reply();
+  await flush();
+  await advance(4000);
+  assert.equal(client.activeTransport, 'relay');
+  assert.equal(epoch(), initial);
+  assert.equal(calls('session.tabs.subscribe'), 1);
+});
+
+test('background cancels a pending retry, then a disconnected host resumes immediately on its last Relay', async t => {
+  const { client, hostId, state, advance, epoch, initial, dials } = await foregroundFixture(t);
+  state.dropRelay();
+  await flush();
+  client.onBackground();
+  await client.connect(hostId);
+  await advance(60000);
+  assert.equal(client.state, ConnectionState.Reconnecting);
+  assert.equal(state.dials.length, dials);
+  client.onForeground();
+  await flush();
+  assert.equal(state.dials.length, dials + 1);
+  assert.equal(state.lanDials, 1);
+  assert.ok(epoch() > initial);
+  assert.equal(client.activeTransport, 'relay');
+});
+
+test('a LAN retry already stalled at background entry cannot hold up or overwrite foreground Relay recovery', async t => {
+  const { client, state, advance, epoch, initial, dials } = await foregroundFixture(t);
+  state.dropRelay();
+  await flush();
+  await advance(250);
+  assert.equal(state.lanDials, 2);
+  client.onBackground();
+  client.onForeground();
+  await flush();
+  const resumed = epoch();
+  assert.ok(resumed > initial);
+  assert.equal(client.activeTransport, 'relay');
+  await advance(10000);
+  assert.equal(epoch(), resumed);
+  assert.equal(state.dials.length, dials + 1);
+  assert.equal(state.lanDials, 2);
+});
+
+test('rapid lifecycle changes invalidate old confirmations and manual disconnect wins over outstanding work', async t => {
+  const { client, state, advance, epoch, initial, dials } = await foregroundFixture(t);
+  state.holdConfirmation = true;
+  client.onForeground();
+  await advance(499);
+  client.onBackground();
+  await advance(1000);
+  assert.equal(state.dials.length, dials);
+  client.onForeground();
+  await advance(500);
+  const stale = state.confirm;
+  client.onBackground();
+  client.onForeground();
+  stale();
+  await flush();
+  assert.equal(epoch(), initial);
+  await advance(500);
+  assert.equal(state.confirmations, 2);
+  client.disconnect();
+  state.confirm();
+  client.onForeground();
+  await advance(120000);
+  assert.equal(client.state, ConnectionState.Idle);
+  assert.equal(state.dials.length, dials + 2);
+  assert.equal(state.lanDials, 1);
+});
+
+test('a speculative 4429 survives incumbent loss and repeated foreground events until retry is allowed', async t => {
+  const { client, state, advance, dials } = await foregroundFixture(t);
+  state.refusal = 4429;
+  client.onForeground();
+  await advance(500);
+  assert.equal(state.dials.length, dials + 1);
+  state.refusal = undefined;
+  client.onBackground();
+  state.dropRelay();
+  await flush();
+  client.onForeground();
+  await advance(1000);
+  client.onBackground();
+  client.onForeground();
+  await advance(3999);
+  assert.equal(state.dials.length, dials + 1);
+  assert.equal(client.state, ConnectionState.Reconnecting);
+  await advance(1);
+  assert.equal(client.activeTransport, 'relay');
+  assert.equal(state.dials.length, dials + 2);
+  assert.equal(state.lanDials, 1);
+});
+
+test('a disconnected resume observes the Director Retry-After across sleep and repeated foreground events', async t => {
+  const { client, state, advance, dials } = await foregroundFixture(t);
+  state.failCellOnce = 'close';
+  relayNetwork.resolve = async () => ({ responseCode: 429, header: { 'Retry-After': '12' } });
+  client.onBackground();
+  state.dropRelay();
+  await flush();
+  client.onForeground();
+  await flush();
+  assert.equal(client.state, ConnectionState.Reconnecting);
+  assert.equal(state.dials.length, dials + 1);
+  assert.equal(client.getHostSnapshot(client.activeHostId).lastError.retryAfterMs, 12000);
+  client.onBackground();
+  await advance(11000);
+  client.onForeground();
+  client.onForeground();
+  await advance(999);
+  assert.equal(state.dials.length, dials + 1);
+  await advance(1);
+  assert.equal(state.dials.length, dials + 2);
+  assert.equal(client.activeTransport, 'relay');
+});
+
+test('AgentFeed keeps same-host rows read-only through reconnect until the new epoch returns its own snapshot', async t => {
+  const { client, state, advance, calls, hostId } = await foregroundFixture(t);
+  const snapshots = [];
+  const feed = new AgentFeed(client, snapshot => snapshots.push(snapshot));
+  feed.start();
+  t.after(() => feed.stop());
+  await flush();
+  const row = snapshots.at(-1).rows[0];
+  assert.equal(row.hostId, hostId);
+  const before = snapshots.length;
+  state.holdRows = true;
+  client.onBackground();
+  state.dropRelay();
+  await flush();
+  assert.equal(client.state, ConnectionState.Reconnecting);
+  await assert.rejects(feed.markRead(row, row.time), { code: 'disconnected' });
+  feed.refresh();
+  assert.equal(calls('worktree.ps'), 1);
+  client.onForeground();
+  await advance(0);
+  assert.equal(client.activeTransport, 'relay');
+  assert.equal(calls('notifications.subscribe'), 2);
+  assert.equal(calls('worktree.ps'), 2);
+  await assert.rejects(feed.markRead(row, row.time), { code: 'disconnected' });
+  assert.ok(snapshots.length > before);
+  for (const snapshot of snapshots.slice(before)) {
+    assert.deepEqual(snapshot.rows, [row]);
+    assert.deepEqual(snapshot.worktreeRows, [row]);
+  }
+  state.releaseRows({ snapshotId: 'fresh', worktrees: [] });
+  await flush();
+  assert.deepEqual(snapshots.at(-1).rows, []);
+});
+
+test('AgentFeed drops the reconnect snapshot on expiry and on manual disconnect', async t => {
+  const { client, state, advance } = await foregroundFixture(t);
+  let snapshot;
+  const feed = new AgentFeed(client, value => snapshot = value);
+  feed.start();
+  t.after(() => feed.stop());
+  await flush();
+  for (const expire of [true, false]) {
+    client.onBackground();
+    state.dropRelay();
+    await flush();
+    assert.equal(snapshot.rows.length, 1);
+    if (expire) {
+      await advance(30000);
+      feed.refresh();
+    } else {
+      client.disconnect();
+    }
+    assert.deepEqual(snapshot.rows, []);
+    assert.deepEqual(snapshot.worktreeRows, []);
+    client.onForeground();
+    await flush();
+  }
 });
 
 test('saved Relay session keeps reconnecting after the initial attempt reports the desktop offline', async t => {

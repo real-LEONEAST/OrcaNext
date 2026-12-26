@@ -67,6 +67,55 @@ interface ProbeStatus {
   runtimeId: string;
 }
 
+const FOREGROUND_PROBE_MS = 4000;
+const RELAY_SILENCE_MS = 500;
+
+// Only the candidate belongs to a dial. The published socket stays usable
+// until the replacement completes authentication and Relay confirmation.
+class DialAttempt {
+  connection?: RpcConnection;
+  basis?: RelayDialCredential;
+  basisVersion?: number;
+  canceled = false;
+  readonly fast: boolean;
+  private stopBackoff?: () => void;
+
+  constructor(fast: boolean) {
+    this.fast = fast;
+  }
+
+  check(): void {
+    if (this.canceled) {
+      throw new RpcError('disconnected', 'Connection attempt canceled');
+    }
+  }
+
+  async backoff(error: Error, retry: number): Promise<void> {
+    this.check();
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, relayRetryDelay(error, retry, Math.random()));
+      this.stopBackoff = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    this.stopBackoff = undefined;
+    this.check();
+  }
+
+  cancel(): void {
+    this.canceled = true;
+    this.stopBackoff?.();
+    this.close();
+  }
+
+  close(): void {
+    const connection = this.connection;
+    this.connection = undefined;
+    connection?.close();
+  }
+}
+
 export const CLIENT_CAPABILITIES: string[] = [
   'agent-session.structured.v1', 'agent-session.structured.claude.v1',
   REGISTERED_AGENTS, PI_DIALOGS, CURRENT_REQUESTS, TURN_ITEMS, CHAT_LAUNCH_CHOICE, ITEM_WAITING, PERSISTENT_NEEDS_YOU,
@@ -85,10 +134,11 @@ export class HostSession {
   private relayBasisVersion?: number;
   private stopped = false;
   private automatic = false;
+  private backgrounded = false;
   private retryTimer = -1;
-  private stopRelayBackoff?: () => void;
   private probeTimer = -1;
-  private probing?: RpcConnection;
+  private resumeTimer = -1;
+  private attempt?: DialAttempt;
   private failures = 0;
   private retryingRelay = false;
   private retryNotBefore = 0;
@@ -176,9 +226,13 @@ export class HostSession {
     };
   }
 
-  // Pairing has bounded Relay retries. Saved profiles also keep retrying in the background.
+  // Pairing has bounded Relay retries. Saved profiles retry while the app is active.
   start(automatic: boolean, verify?: VerifyPairing, reconnecting: boolean = false): Promise<void> {
     this.automatic = automatic;
+    if (automatic && this.backgrounded && !this.stopped) {
+      this.setState(ConnectionState.Reconnecting);
+      return Promise.resolve();
+    }
     return this.runDial(automatic, verify, reconnecting);
   }
 
@@ -207,16 +261,44 @@ export class HostSession {
     }
   }
 
+  onBackground(): void {
+    this.backgrounded = true;
+    this.stopProbes();
+    this.stopRetry();
+    if (this.automatic) {
+      this.attempt?.cancel();
+    }
+  }
+
   onForeground(): void {
+    this.backgrounded = false;
     if (this.stopped || !this.automatic) {
       return;
     }
     if (this.current === ConnectionState.Connected && this.connection?.isOpen) {
-      this.armProbe(this.connection, 0);
-    } else if (this.retryTimer !== -1 && Date.now() >= this.retryNotBefore) {
-      clearTimeout(this.retryTimer);
-      this.retryTimer = -1;
-      this.runDial(true).catch(() => {});
+      this.stopProbes();
+      this.probe(this.connection, true);
+    } else if (this.current === ConnectionState.Reconnecting) {
+      this.resume();
+    }
+  }
+
+  private canResumeRelay(): boolean {
+    return !!this.target.relay && !!this.relayBasis && this.target.preference !== 'lan';
+  }
+
+  private resume(): void {
+    if (this.stopped || this.backgrounded || this.attempt) {
+      return;
+    }
+    this.stopRetry();
+    const remaining = this.retryNotBefore - Date.now();
+    if (remaining > 0) {
+      if (!this.connection) {
+        this.armRetry(remaining, true);
+      }
+    } else {
+      this.runDial(true, undefined, true, this.canResumeRelay()).catch(() => {});
     }
   }
 
@@ -285,9 +367,9 @@ export class HostSession {
 
   disconnect(): void {
     this.stopped = true;
-    this.stopRelayBackoff?.();
-    clearTimeout(this.retryTimer);
-    clearTimeout(this.probeTimer);
+    this.stopRetry();
+    this.stopProbes();
+    this.attempt?.cancel();
     const connection = this.connection;
     this.connection = undefined;
     this.streams.clear();
@@ -295,70 +377,112 @@ export class HostSession {
     this.setState(ConnectionState.Idle);
   }
 
-  private runDial(announce: boolean, verify?: VerifyPairing, reconnecting: boolean = false): Promise<void> {
+  private runDial(announce: boolean, verify?: VerifyPairing, reconnecting: boolean = false,
+    fast: boolean = false): Promise<void> {
     if (!this.dialWork) {
-      this.dialWork = this.dial(announce, verify, reconnecting).finally(() => {
+      const attempt = new DialAttempt(fast);
+      this.attempt = attempt;
+      this.dialWork = this.dial(attempt, announce, verify, reconnecting).finally(() => {
+        this.attempt = undefined;
         this.dialWork = undefined;
+        // A rapid background / foreground pair may arrive while close is settling.
+        if (attempt.canceled && this.current === ConnectionState.Reconnecting) {
+          this.resume();
+        }
       });
     }
     return this.dialWork;
   }
 
-  private async dial(announce: boolean, verify: VerifyPairing | undefined, reconnecting: boolean): Promise<void> {
+  private async dial(attempt: DialAttempt, announce: boolean, verify: VerifyPairing | undefined,
+    reconnecting: boolean): Promise<void> {
     if (this.stopped) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
-    this.diagnosticRoute = diagnosticChannel(this.target.preference ?? TransportType.LAN);
-    this.setState(reconnecting || this.failures !== 0 ? ConnectionState.Reconnecting : ConnectionState.Connecting,
-      this.connectionError);
-    if (this.stopped) {
-      throw new RpcError('disconnected', 'RPC session is closed');
+    this.diagnosticRoute = attempt.fast ? DiagnosticChannel.Relay :
+      diagnosticChannel(this.target.preference ?? TransportType.LAN);
+    if (!this.connection) {
+      this.setState(reconnecting || this.failures !== 0 ? ConnectionState.Reconnecting : ConnectionState.Connecting,
+        this.connectionError);
     }
     try {
-      const connection = await this.selectPath(announce, verify);
-      this.version = connection.version;
-      if (this.connection !== connection || !connection.isOpen) {
+      attempt.check();
+      const connection = await this.selectPath(attempt, announce, verify);
+      attempt.check();
+      if (!connection.isOpen) {
         throw new RpcError('disconnected', 'Connection closed during setup');
       }
-      this.streams.forEach(stream => this.attach(connection, stream));
-      this.diagnostic(DiagnosticStage.Ready, DiagnosticCode.Connected);
-      this.setState(ConnectionState.Connected);
-      if (this.automatic && this.connection === connection) {
-        this.armProbe(connection);
-      }
+      this.activate(attempt, connection);
     } catch (error) {
       const problem = error instanceof Error ? error : new Error('Connection failed');
-      const connection = this.connection;
-      this.connection = undefined;
-      connection?.close();
-      if (!this.stopped) {
-        if (!this.automatic || this.isTerminal(problem)) {
+      attempt.close();
+      if (!this.stopped && !attempt.canceled) {
+        if (this.connection) {
+          // A speculative refusal never tears down the still-live original.
+          this.rememberRateLimit(problem);
+        } else if (!this.automatic || this.isTerminal(problem, attempt.fast)) {
           this.setState(ConnectionState.Failed, problem);
         } else {
           this.scheduleRetry(problem);
         }
+      } else if (!this.stopped && !this.connection && this.current !== ConnectionState.Failed) {
+        this.setState(ConnectionState.Reconnecting, this.connectionError);
       }
       throw problem;
     }
   }
 
-  private async selectPath(announce: boolean, verify?: VerifyPairing): Promise<RpcConnection> {
+  private activate(attempt: DialAttempt, connection: RpcConnection): void {
+    this.stopRetry();
+    const previous = this.connection;
+    if (previous) {
+      this.stopProbes();
+      this.connection = undefined;
+      this.clearStreamIds();
+      previous.close();
+      // Epoch-bound observers can retire old subscriptions before we restore
+      // the ones owned by the session. Ordinary calls stay on the old socket.
+      this.setState(ConnectionState.Reconnecting);
+      attempt.check();
+    }
+    this.connection = connection;
+    attempt.connection = undefined;
+    this.attempt = undefined;
+    this.relayBasis = attempt.basis;
+    this.relayBasisVersion = attempt.basisVersion;
+    this.version = connection.version;
+    this.authenticatedEpoch = ++HostSession.lastConnectionEpoch;
+    this.diagnostic(DiagnosticStage.Ready, DiagnosticCode.Connected);
+    if (this.connection !== connection) {
+      return;
+    }
+    this.setState(ConnectionState.Connected);
+    this.streams.forEach(stream => {
+      if (stream.requestId === undefined && this.connection === connection) {
+        this.attach(connection, stream);
+      }
+    });
+    if (this.automatic && this.connection === connection) {
+      this.armProbe(connection);
+    }
+  }
+
+  private async selectPath(attempt: DialAttempt, announce: boolean, verify?: VerifyPairing): Promise<RpcConnection> {
     const relay = this.target.relay;
-    const preference = (verify ? this.firstPath : undefined) ?? this.target.preference ?? 'auto';
-    this.relayBasis = undefined;
-    this.relayBasisVersion = undefined;
+    const preference = attempt.fast ? 'relay' : (verify ? this.firstPath : undefined) ?? this.target.preference ?? 'auto';
     this.retryingRelay = preference === 'relay';
     if (preference !== 'relay') {
       this.attemptStarted = Date.now();
       try {
         let connection: RpcConnection;
         try {
-          connection = await this.open(this.makeTransport(this.target.endpoint), 2);
+          connection = await this.open(attempt, this.makeTransport(this.target.endpoint), 2);
         } catch (error) {
           if (!(error instanceof HandshakeError) || error.kind !== 'legacy_retry' || this.stopped) {
             throw error as Error;
           }
-          connection = await this.open(this.makeTransport(this.target.endpoint), 1);
+          attempt.check();
+          connection = await this.open(attempt, this.makeTransport(this.target.endpoint), 1);
         }
         await this.preparePath(connection, announce, verify);
         if (connection.isOpen) {
@@ -366,7 +490,8 @@ export class HostSession {
         }
         throw new RpcError('disconnected', 'LAN connection closed during setup');
       } catch (error) {
-        this.closeAttempt();
+        attempt.close();
+        attempt.check();
         this.diagnosticError(error as Error);
         if (this.stopped || !relay || preference === 'lan' || error instanceof LocalStorageError ||
           (error instanceof HandshakeError && (error.kind === 'auth' || error.kind === 'storage' ||
@@ -389,43 +514,45 @@ export class HostSession {
       throw error;
     }
     this.retryingRelay = true;
-    const retries = verify ? 2 : this.failures === 0 ? 1 : 0;
-    for (let attempt = 0; ; attempt++) {
+    const retries = attempt.fast ? 0 : verify ? 2 : this.failures === 0 ? 1 : 0;
+    for (let retry = 0; ; retry++) {
       try {
-        return await this.openRelayPath(relay, announce, verify);
+        return await this.openRelayPath(attempt, relay, announce, verify);
       } catch (error) {
+        attempt.check();
         const problem = error as Error;
         this.diagnosticError(problem);
-        if (this.stopped || attempt >= retries || !this.canRetryRelaySetup(problem)) {
+        if (retry >= retries || Date.now() < this.retryNotBefore || !this.canRetryRelaySetup(problem)) {
           throw problem;
         }
         this.diagnostic(DiagnosticStage.Reconnect, DiagnosticCode.Scheduled, Date.now());
-        await this.waitForRelayRetry(problem, attempt);
-        if (this.stopped) {
-          throw new RpcError('disconnected', 'RPC session is closed');
-        }
+        await attempt.backoff(problem, retry);
       }
     }
   }
 
-  private async openRelayPath(relay: RelaySession, announce: boolean, verify?: VerifyPairing): Promise<RpcConnection> {
+  private async openRelayPath(attempt: DialAttempt, relay: RelaySession, announce: boolean,
+    verify?: VerifyPairing): Promise<RpcConnection> {
     this.attemptStarted = Date.now();
     this.diagnostic(DiagnosticStage.Route, DiagnosticCode.Started);
-    const candidates = await relay.candidates(this.target.invite);
+    const candidates = attempt.fast ? [await relay.resumeCandidate(this.relayBasis)] :
+      await relay.candidates(this.target.invite);
     let refusal: Error = new RelayError('credential');
     for (const candidate of candidates) {
+      attempt.check();
       const transport = relay.transport(candidate);
       try {
-        const connection = await this.open(transport, 2);
+        const connection = await this.open(attempt, transport, 2);
         await this.preparePath(connection, announce, verify, candidate, transport.hello?.acceptedCredentialVersion);
         if (connection.isOpen) {
-          this.relayBasis = candidate;
-          this.relayBasisVersion = transport.hello?.acceptedCredentialVersion;
+          attempt.basis = candidate;
+          attempt.basisVersion = transport.hello?.acceptedCredentialVersion;
           return connection;
         }
         throw new RelayError('peer_dropped');
       } catch (error) {
-        this.closeAttempt();
+        attempt.close();
+        attempt.check();
         if (error instanceof RpcError) {
           if (error.code === 'timeout') {
             throw new RelayError('response_timeout');
@@ -462,18 +589,6 @@ export class HostSession {
     }
   }
 
-  private async waitForRelayRetry(error: Error, attempt: number): Promise<void> {
-    const delay = relayRetryDelay(error, attempt, Math.random());
-    await new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, delay);
-      this.stopRelayBackoff = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-    });
-    this.stopRelayBackoff = undefined;
-  }
-
   private async preparePath(connection: RpcConnection, announce: boolean, verify?: VerifyPairing,
     candidate?: RelayDialCredential, outerVersion?: number): Promise<void> {
     if (verify) {
@@ -482,7 +597,7 @@ export class HostSession {
     if (announce) {
       if (this.target.relay && connection.transportType === TransportType.LAN && this.target.preference !== 'lan') {
         const params: Probe = { probe: true };
-        const status = await connection.call('status.get', params, 8000) as ProbeStatus;
+        const status = await connection.call('status.get', params, 8000, false) as ProbeStatus;
         if (typeof status?.runtimeId !== 'string' || status.runtimeId.length === 0) {
           throw new RpcError('protocol', 'Desktop status is unavailable');
         }
@@ -492,16 +607,8 @@ export class HostSession {
     }
   }
 
-  private closeAttempt(): void {
-    const connection = this.connection;
-    this.connection = undefined;
-    connection?.close();
-  }
-
-  private async open(transport: Transport, version: number): Promise<RpcConnection> {
-    if (this.stopped) {
-      throw new RpcError('disconnected', 'RPC session is closed');
-    }
+  private async open(attempt: DialAttempt, transport: Transport, version: number): Promise<RpcConnection> {
+    attempt.check();
     this.diagnosticRoute = diagnosticChannel(transport.type);
     this.attemptStarted = Date.now();
     this.diagnostic(DiagnosticStage.Dial, DiagnosticCode.Started);
@@ -509,44 +616,81 @@ export class HostSession {
       version, this.latch, this.random, (error: Error) => {
         if (this.connection === connection) {
           this.lost(error);
+        } else if (attempt.connection === connection) {
+          this.rememberRateLimit(error);
         }
       }, () => this.diagnostic(DiagnosticStage.Handshake, DiagnosticCode.Started));
-    this.connection = connection;
+    attempt.connection = connection;
     await connection.open();
-    if (this.connection === connection && connection.isOpen) {
-      this.authenticatedEpoch = ++HostSession.lastConnectionEpoch;
-    }
+    attempt.check();
     return connection;
   }
 
-  private lost(error: Error): void {
-    if (!this.connection) {
-      return;
-    }
-    this.connection = undefined;
-    clearTimeout(this.probeTimer);
+  private clearStreamIds(): void {
     this.streams.forEach((stream) => {
       stream.requestId = undefined;
     });
+  }
+
+  private lost(error: Error): void {
+    const fastPending = this.resumeTimer !== -1;
+    this.stopProbes();
+    this.connection = undefined;
+    this.clearStreamIds();
     if (this.current !== ConnectionState.Connected) {
       return;
     }
     this.diagnosticError(error);
-    const tryOtherCredentials = error instanceof RelayError && error.kind === 'credential';
-    if (this.automatic && (!this.isTerminal(error) || tryOtherCredentials)) {
-      this.scheduleRetry(error);
-    } else {
+    if (!this.automatic || this.isTerminal(error, true)) {
+      this.attempt?.cancel();
       this.setState(ConnectionState.Failed, error);
+    } else if (error instanceof RelayError && error.kind === 'rate_limit') {
+      this.attempt?.cancel();
+      this.scheduleRetry(error);
+    } else if (this.attempt?.fast || fastPending) {
+      // The incumbent closed before the 500 ms grace period or while the
+      // replacement was opening. Never start a second retry alongside it.
+      this.setState(ConnectionState.Reconnecting, error);
+      this.resume();
+    } else {
+      this.scheduleRetry(error);
     }
   }
 
-  private isTerminal(error: Error): boolean {
+  private isTerminal(error: Error, singleCredential: boolean): boolean {
     if (error instanceof RelayError) {
-      return error.kind === 'credential' || error.kind === 'invite_expired';
+      // Refusal of one lease still allows normal selection to try a rotated lease.
+      return (!singleCredential && error.kind === 'credential') || error.kind === 'invite_expired';
     }
     return error instanceof LocalStorageError || (error instanceof HandshakeError &&
       (error.kind === 'auth' || error.kind === 'auth_unconfirmed' || error.kind === 'downgrade' ||
         error.kind === 'desktop_key' || error.kind === 'storage' || error.kind === 'crypto'));
+  }
+
+  private rememberRateLimit(error?: Error, delay?: number): void {
+    if (error instanceof RelayError && error.kind === 'rate_limit') {
+      const wait = delay ?? relayRetryDelay(error, this.failures, Math.random());
+      this.retryNotBefore = Math.max(this.retryNotBefore, Date.now() + wait);
+    }
+  }
+
+  private stopRetry(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = -1;
+  }
+
+  private armRetry(delay: number, resume: boolean): void {
+    if (this.backgrounded || this.stopped) {
+      return;
+    }
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = -1;
+      if (resume) {
+        this.resume();
+      } else {
+        this.runDial(true).catch(() => {});
+      }
+    }, delay);
   }
 
   private scheduleRetry(error?: Error): void {
@@ -555,42 +699,57 @@ export class HostSession {
     }
     const failures = this.failures++;
     const delay = this.retryingRelay ? relayRetryDelay(error, failures, Math.random()) : reconnectDelay(failures);
-    this.retryNotBefore = error instanceof RelayError && error.kind === 'rate_limit' ? Date.now() + delay : 0;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = -1;
-      this.runDial(true).catch(() => {});
-    }, delay);
+    this.rememberRateLimit(error, delay);
+    this.armRetry(Math.max(delay, this.retryNotBefore - Date.now()), false);
     this.diagnostic(DiagnosticStage.Reconnect, DiagnosticCode.Scheduled, Date.now());
     this.setState(ConnectionState.Reconnecting, error);
   }
 
-  private armProbe(connection: RpcConnection, delay: number = 15000): void {
-    if (this.probing === connection) {
+  private stopProbes(): void {
+    clearTimeout(this.probeTimer);
+    clearTimeout(this.resumeTimer);
+    this.probeTimer = -1;
+    this.resumeTimer = -1;
+    this.connection?.cancelProbe();
+  }
+
+  private armProbe(connection: RpcConnection): void {
+    if (this.backgrounded || this.stopped) {
       return;
     }
     clearTimeout(this.probeTimer);
-    this.probeTimer = setTimeout(async () => {
-      this.probing = connection;
-      const params: Probe = { probe: true };
-      try {
-        const timeout = connection.transportType === TransportType.RELAY ? 20000 : 8000;
-        await connection.call('status.get', params, timeout);
+    this.probeTimer = setTimeout(() => this.probe(connection, false), 15000);
+  }
+
+  private probe(connection: RpcConnection, foreground: boolean): void {
+    if (this.backgrounded || this.stopped || this.connection !== connection || !connection.isOpen) {
+      return;
+    }
+    if (foreground && this.canResumeRelay()) {
+      this.resumeTimer = setTimeout(() => {
+        this.resumeTimer = -1;
         if (this.connection === connection) {
-          this.failures = 0;
+          this.resume();
         }
-      } catch {
-        if (this.connection === connection) {
-          connection.close();
-        }
-      } finally {
-        if (this.probing === connection) {
-          this.probing = undefined;
-        }
-        if (this.connection === connection && connection.isOpen) {
-          this.armProbe(connection);
-        }
+      }, RELAY_SILENCE_MS);
+    }
+    const timeout = foreground ? FOREGROUND_PROBE_MS : connection.transportType === TransportType.RELAY ? 20000 : 8000;
+    const params: Probe = { probe: true };
+    connection.probe(params, timeout, (error?: Error) => {
+      if (this.connection !== connection || this.backgrounded) {
+        return;
       }
-    }, delay);
+      if (error) {
+        connection.close();
+        return;
+      }
+      this.stopProbes();
+      if (this.attempt?.fast) {
+        this.attempt.cancel();
+      }
+      this.failures = 0;
+      this.armProbe(connection);
+    });
   }
 
   private attach(connection: RpcConnection, stream: Stream): void {

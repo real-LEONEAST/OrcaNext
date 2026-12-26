@@ -198,6 +198,17 @@ export class RelaySession {
     return result;
   }
 
+  // Re-read the lease: confirmation may have renewed it, or pairing may
+  // have exchanged the original invitation for the first resume token.
+  async resumeCandidate(previous?: RelayDialCredential): Promise<RelayDialCredential> {
+    const resumes = (await this.candidates()).filter(item => item.kind === 'resume');
+    const candidate = resumes.find(item => item.token === previous?.token) ?? resumes[0];
+    if (!candidate) {
+      throw new RelayError('credential');
+    }
+    return candidate;
+  }
+
   async prepare(connection: RpcConnection, candidate?: RelayDialCredential, outerVersion?: number,
     firstPairing: boolean = false): Promise<void> {
     const bundle = await this.read();

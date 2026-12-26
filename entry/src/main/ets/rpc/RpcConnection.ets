@@ -68,6 +68,7 @@ export class RpcConnection {
   private sent = 0;
   private outgoing: Promise<void> = Promise.resolve();
   private readonly pending = new Map<string, Pending>();
+  private probeId?: string;
   private readonly binaryListeners = new Set<BinaryListener>();
   private readonly transport: Transport;
   private readonly key: string;
@@ -185,6 +186,37 @@ export class RpcConnection {
     return this.start(method, params, true, timeout, listener, extendOnKeepalive, notifyOnDisconnect);
   }
 
+  // A probe is expendable. Forgetting its request also prevents a queued send and
+  // makes any late reply invisible to the next foreground check.
+  probe(params: Object, timeout: number, done: (error?: Error) => void): void {
+    this.cancelProbe();
+    const id = this.start('status.get', params, false, timeout, (_value, error) => {
+      if (this.probeId === id) {
+        this.probeId = undefined;
+        done(error);
+      }
+    }, false);
+    this.probeId = id;
+  }
+
+  cancelProbe(): void {
+    if (this.probeId !== undefined) {
+      this.forget(this.probeId);
+      this.probeId = undefined;
+    }
+  }
+
+  private receivedTraffic(): void {
+    const id = this.probeId;
+    if (id !== undefined) {
+      const probe = this.pending.get(id);
+      if (probe) {
+        this.forget(id);
+        this.deliver(probe);
+      }
+    }
+  }
+
   forget(id: string): void {
     const pending = this.pending.get(id);
     if (pending) {
@@ -260,6 +292,7 @@ export class RpcConnection {
         } else {
           // Binary and text share the receive counter, even when no binary RPC streams were requested.
           const payload = this.channel.open(new Uint8Array(frame), FRAME_BINARY);
+          this.receivedTraffic();
           this.binaryListeners.forEach(listener => {
             try {
               listener(payload);
@@ -296,6 +329,11 @@ export class RpcConnection {
     const pending = this.pending.get(id);
     if (!pending) {
       return;
+    }
+    // Only actual RPC traffic counts. Keepalive hints and expired request IDs
+    // must not mask a silent foreground probe.
+    if (id !== this.probeId) {
+      this.receivedTraffic();
     }
     if (!response.ok) {
       this.forget(id);
