@@ -5,6 +5,15 @@ import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { REDUCED_EFFECTS_STORAGE_KEY } from './Motion';
 import {
+  DEFAULT_SETTINGS_PREFS,
+  SETTINGS_PREFS_KEY,
+  SettingsKeys,
+  SettingsPrefs,
+  normalizeSettingsPrefs,
+  parseSettingsPrefs,
+  serializeSettingsPrefs
+} from '../models/SettingsPrefs';
+import {
   DEFAULT_REORDERABLE_TABS,
   ReorderableTabId,
   TAB_ORDER_PREF_KEY,
@@ -28,6 +37,7 @@ export class ThemeStore {
   private preference: ThemeMode = 'system';
   private reducedEffects: boolean = false;
   private tabOrder: ReorderableTabId[] = normalizeTabOrder(DEFAULT_REORDERABLE_TABS);
+  private settingsPrefs?: SettingsPrefs;
   private systemDark: boolean;
   private actualDark: boolean;
 
@@ -36,10 +46,12 @@ export class ThemeStore {
     this.systemDark = context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     this.actualDark = this.systemDark;
     this.publish();
+    this.publishSettingsPrefs(DEFAULT_SETTINGS_PREFS);
   }
 
   async open(): Promise<void> {
     this.store = await preferences.getPreferences(this.context, { name: 'appearance' });
+    this.restoreSettingsPrefs(this.store);
     const mode = parseThemeMode(await this.store.get('mode', 'system') as string);
     try {
       const reduced = await this.store.get('reducedEffects', false) as boolean;
@@ -163,6 +175,57 @@ export class ThemeStore {
 
   async resetTabOrder(): Promise<void> {
     return this.setTabOrder(DEFAULT_REORDERABLE_TABS);
+  }
+
+  // Restore once, including when an edit arrives before open() has finished.
+  private restoreSettingsPrefs(store: preferences.Preferences): void {
+    if (this.settingsPrefs) {
+      return;
+    }
+    try {
+      this.settingsPrefs = parseSettingsPrefs(store.getSync(SETTINGS_PREFS_KEY, ''));
+      this.publishSettingsPrefs(this.settingsPrefs);
+    } catch {
+      // Keep the published defaults if this entry is unavailable.
+    }
+  }
+
+  async setSettingsPrefs(change: Partial<SettingsPrefs>): Promise<void> {
+    if (!this.store) {
+      try {
+        this.store = await preferences.getPreferences(this.context, { name: 'appearance' });
+      } catch {
+        throw new Error('Settings preferences unavailable');
+      }
+    }
+    const store = this.store;
+    this.restoreSettingsPrefs(store);
+    if (!this.settingsPrefs) {
+      // A partial edit must not replace unrelated preferences after a failed read.
+      throw new Error('Unable to read settings preferences');
+    }
+    this.settingsPrefs = normalizeSettingsPrefs(change, this.settingsPrefs);
+    this.publishSettingsPrefs(this.settingsPrefs);
+    const serialized = serializeSettingsPrefs(this.settingsPrefs);
+    this.writes = this.writes.catch(() => {}).then(async () => {
+      await store.put(SETTINGS_PREFS_KEY, serialized);
+      await store.flush();
+    });
+    return this.writes;
+  }
+
+  private publishSettingsPrefs(prefs: Readonly<SettingsPrefs>): void {
+    AppStorage.setOrCreate<number>(SettingsKeys.terminalFontSize, prefs.terminalFontSize);
+    AppStorage.setOrCreate<string>(SettingsKeys.terminalInputMode, prefs.terminalInputMode);
+    AppStorage.setOrCreate<boolean>(SettingsKeys.terminalSendEnter, prefs.terminalSendEnter);
+    AppStorage.setOrCreate<boolean>(SettingsKeys.terminalKeepScreenOn, prefs.terminalKeepScreenOn);
+    AppStorage.setOrCreate<boolean>(SettingsKeys.chatWrapCode, prefs.chatWrapCode);
+    AppStorage.setOrCreate<string>(SettingsKeys.chatEnterAction, prefs.chatEnterAction);
+    AppStorage.setOrCreate<boolean>(SettingsKeys.chatAutoFollow, prefs.chatAutoFollow);
+    AppStorage.setOrCreate<boolean>(SettingsKeys.chatShowElapsed, prefs.chatShowElapsed);
+    AppStorage.setOrCreate<string>(SettingsKeys.browserConnection, prefs.browserConnection);
+    AppStorage.setOrCreate<boolean>(SettingsKeys.browserAddressDetails, prefs.browserAddressDetails);
+    AppStorage.setOrCreate<boolean>(SettingsKeys.browserConfirmExternal, prefs.browserConfirmExternal);
   }
 
   private apply(mode: ThemeMode): void {

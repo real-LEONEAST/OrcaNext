@@ -21,9 +21,14 @@ import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/Gr
 import { ROW_SUBTITLE, ROW_TITLE, SECTION_HEADER, lineHeightFp } from './theme/Typography';
 import { AGENT_VIEW_PREFERENCE_KEY, AgentViewMode, parseAgentViewPreference } from './models/Batch3aModels';
 import { SegmentedControl, SegmentOption } from './primitives/SegmentedControl';
+import { SettingsPrefsGroup } from './models/SettingsPrefs';
+import { SettingsPrefsSheet, settingsPrefsTitle } from './SettingsPrefsSheet';
+
+// Expose the tab editor alongside SettingsPage for the host's More sheet.
+export { MoreTabReorderView } from './MoreTabReorderView';
 
 const THEMES: ThemeMode[] = ['system', 'light', 'dark'];
-type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'privacy';
+type SettingsSheet = 'usage' | 'appearance' | 'language' | 'computers' | 'about' | 'privacy' | SettingsPrefsGroup;
 
 @Component
 export struct SettingsPage {
@@ -344,7 +349,23 @@ export struct SettingsPage {
       case 'about': return localized($r('app.string.settings_about'));
       case 'privacy': return localized($r('app.string.settings_privacy'));
       case 'language': return localized($r('app.string.settings_language'));
+      case 'terminal':
+      case 'chat':
+      case 'browser': return settingsPrefsTitle(this.sheetKind);
       default: return localized($r('app.string.settings_appearance'));
+    }
+  }
+
+  private sheetHeight(): SheetSize | Length {
+    switch (this.sheetKind) {
+      case 'usage':
+      case 'privacy': return SheetSize.LARGE;
+      case 'computers': return '55%';
+      case 'appearance': return 320;
+      case 'terminal': return 510;
+      case 'chat':
+      case 'browser': return 410;
+      default: return 250;
     }
   }
 
@@ -384,6 +405,8 @@ export struct SettingsPage {
       this.privacy()
     } else if (this.sheetKind === 'language') {
       this.languageOptions()
+    } else if (this.sheetKind === 'terminal' || this.sheetKind === 'chat' || this.sheetKind === 'browser') {
+      SettingsPrefsSheet({ group: this.sheetKind, store: this.themeStore() })
     } else {
       this.appearance()
     }
@@ -439,6 +462,19 @@ export struct SettingsPage {
             }.width('100%').padding(14)
           }
 
+          Column() {
+            GroupedCard() {
+              IconListRow({ glyph: $r('app.media.ui_terminal'), label: settingsPrefsTitle('terminal'),
+                action: () => this.openSheet('terminal') })
+              this.line()
+              IconListRow({ glyph: $r('app.media.ui_message_square'), label: settingsPrefsTitle('chat'),
+                action: () => this.openSheet('chat') })
+              this.line()
+              IconListRow({ glyph: $r('app.media.ui_globe'), label: settingsPrefsTitle('browser'),
+                action: () => this.openSheet('browser') })
+            }
+          }.width('100%').margin({ top: 16 })
+
           Text(localized($r('app.string.settings_group_computers')))
             .fontSize(SECTION_HEADER.fontSize)
             .lineHeight(lineHeightFp(SECTION_HEADER))
@@ -477,8 +513,7 @@ export struct SettingsPage {
       }.width('100%').layoutWeight(1).align(Alignment.Top)
     }.width('100%').height('100%').backgroundColor(this.wide ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
     .bindSheet($$this.sheetOpen, this.settingsSheet(), { title: { title: this.sheetTitle() },
-      height: this.sheetKind === 'usage' || this.sheetKind === 'privacy' ?
-        SheetSize.LARGE : this.sheetKind === 'computers' ? '55%' : this.sheetKind === 'appearance' ? 320 : 250,
+      height: this.sheetHeight(),
       showClose: true, preferType: SheetType.BOTTOM,
       blurStyle: surfaceSheetBlurStyle(),
       backgroundColor: surfaceSheetBackground(this.theme === 'dark'), onDisappear: () => {
