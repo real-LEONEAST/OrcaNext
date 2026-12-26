@@ -101,8 +101,11 @@ test('shared reorder hint, silent notification label, and retained navigation ke
   assert.match(base.get('settings_system_notifications'), /通知中心/);
   assert.match(english.get('settings_system_notifications'), /silent/i);
   assert.match(english.get('settings_system_notifications'), /notification center/i);
-  for (const key of ['nav_home', 'nav_expand', 'nav_collapse']) {
+  for (const key of ['nav_home']) {
     assert.ok(base.has(key) && english.has(key), key);
+  }
+  for (const key of ['nav_expand', 'nav_collapse']) {
+    assert.equal(base.has(key) || english.has(key), false, key);
   }
 });
 

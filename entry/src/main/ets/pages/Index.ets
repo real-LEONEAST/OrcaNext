@@ -6,7 +6,7 @@ import { AgentNotify } from '../app/AgentNotify';
 import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import { cachedBotHome, findBotConversation, readBotConversations, readOrOpenBotHome } from '../app/BotConversations';
 import { BotItemCount, BotItemCounts } from '../app/BotItemCounts';
-import { HomeBotRow } from '../app/HomeBots';
+import { HomeBotRow, HomeBots } from '../app/HomeBots';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
 import { BOTS_ITEMS, BOTS_MOBILE, botFolderWorktreeTarget, formatRelativeTime } from '../rpc/BotRpc';
 import { BrowserRemoteTab, browserMethodUnavailable } from '../rpc/BrowserRpc';
@@ -65,6 +65,7 @@ import {
   SessionSelection
 } from '../ui/models/DetailState';
 import { localized, localizedArgs } from '../ui/models/Localized';
+import { resolveSessionBot } from '../ui/models/SessionIdentity';
 import { launchRoot, launchTab, LaunchPlace, LaunchRoute, VerifiedLaunch } from '../ui/models/LaunchPlace';
 import { t } from '../ui/models/Localizer';
 import { connectionLabel, friendlyError } from '../ui/models/Presentation';
@@ -1403,6 +1404,7 @@ struct Index {
   @State private agentErrors: number = 0;
   @State private agentTruncated: boolean = false;
   @State private agentProblem: string = '';
+  @State private homeBots: HomeBotRow[] = [];
   @State private itemCount?: BotItemCount = undefined;
   private readonly itemCounts = new BotItemCounts((value?: BotItemCount) => { this.itemCount = value; });
   private countRoute?: BotRoute | BotItemsRoute;
@@ -1413,6 +1415,7 @@ struct Index {
   private client?: OrcaClientService;
   private stopObserving?: () => void;
   private agentFeed?: AgentFeed;
+  private homeBotCatalog?: HomeBots;
   private security?: SecurityPreferences;
   private appLock?: AppLock;
   private navigationRequest = 0;
@@ -1641,6 +1644,8 @@ struct Index {
     this.itemCounts.stop();
     this.stopObserving?.();
     this.agentFeed?.stop();
+    this.homeBotCatalog?.stop();
+    this.homeBotCatalog = undefined;
   }
 
   onPageShow(): void {
@@ -1717,6 +1722,7 @@ struct Index {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
       this.stopObserving = this.client?.observeHosts(() => {
+        this.syncHomeBots();
         this.syncItemCounts();
         if (!this.client!.getHostSnapshot(this.hostId)) {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
@@ -1726,6 +1732,10 @@ struct Index {
         }
       });
       if (this.client) {
+        this.homeBotCatalog = new HomeBots(this.client, (rows: HomeBotRow[]) => {
+          this.homeBots = rows;
+        });
+        this.syncHomeBots();
         this.agentFeed = new AgentFeed(this.client, snapshot => {
           this.agentRows = snapshot.rows;
           this.activeAgentRows = snapshot.activeRows;
@@ -1741,6 +1751,13 @@ struct Index {
       this.receiveAgentClick();
       this.tryLaunch();
     }
+  }
+
+  private syncHomeBots(refresh: boolean = false): void {
+    if (!this.client || !this.homeBotCatalog) {
+      return;
+    }
+    this.homeBotCatalog.sync(this.client.listHostSnapshots(), refresh);
   }
 
   private notifier(): AgentNotify | undefined {
@@ -1885,6 +1902,7 @@ struct Index {
     this.syncRoute();
     this.shown++;
     this.agentFeed?.refresh();
+    this.syncHomeBots(true);
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.syncBars();
   }
 
@@ -1990,6 +2008,7 @@ struct Index {
 
   private resumeAgentFeed(): void {
     this.agentFeed?.refresh();
+    this.syncHomeBots(true);
     this.syncAgentStatus(this.agentRows);
   }
 
@@ -2350,6 +2369,20 @@ struct Index {
     return status;
   }
 
+  private sessionBot(row: AgentActivityRow): DesktopBot | undefined {
+    return resolveSessionBot(row, this.homeBots);
+  }
+
+  private sessionBotOrPlaceholder(row: AgentActivityRow): DesktopBot {
+    return resolveSessionBot(row, this.homeBots) ?? { id: '', name: '' };
+  }
+
+  private sessionRowKey(row: AgentActivityRow): string {
+    const bot = resolveSessionBot(row, this.homeBots);
+    return JSON.stringify([row.key, row.status, row.time, row.agentType, row.model, row.hostId,
+      bot?.id ?? '', bot?.avatar ?? '', bot?.avatarOutfit ?? '', bot?.avatarColor ?? '']);
+  }
+
   @Builder
   sessionActivityRow(row: AgentActivityRow) {
     Button({ type: ButtonType.Normal }) {
@@ -2375,8 +2408,11 @@ struct Index {
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-            // TODO(MB-B): wire resolveSessionBot(row, catalog) from ui/models/SessionIdentity.ets after B merges
-            HarnessIcon({ harness: row.agentType ?? '', model: row.model ?? '', iconSize: 15 })
+            if (this.sessionBot(row)) {
+              BotAvatar({ bot: this.sessionBotOrPlaceholder(row), hostId: row.hostId, avatarSize: 15, service: this.client })
+            } else {
+              HarnessIcon({ harness: row.agentType ?? '', model: row.model ?? '', iconSize: 15 })
+            }
           }.width('100%').alignItems(VerticalAlign.Center)
 
           Text(this.sessionPreviewText(row))
@@ -2510,7 +2546,7 @@ struct Index {
                     GroupedDivider({ insetStart: 44 })
                   }
                   this.sessionActivityRow(row)
-                }, (row: AgentActivityRow) => JSON.stringify([row.key, row.status, row.time, row.agentType, row.model]))
+                }, (row: AgentActivityRow) => this.sessionRowKey(row))
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
@@ -2540,7 +2576,7 @@ struct Index {
                     GroupedDivider({ insetStart: 44 })
                   }
                   this.sessionActivityRow(row)
-                }, (row: AgentActivityRow) => JSON.stringify([row.key, row.status, row.time, row.agentType, row.model]))
+                }, (row: AgentActivityRow) => this.sessionRowKey(row))
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }

@@ -146,7 +146,9 @@ test('Index.ets removes native Select from agentsSection, migrates segments to S
   assert.doesNotMatch(title, /formatRelativeTime/);
   assert.match(footer, /worktreeTitle\(row\.tree\)[^]*?Text\(formatRelativeTime\(row\.time\)\)/);
   assert.match(rowCode, /this\.openAgent\(row, row\.tree, row\.time \|\| undefined\)/);
-  assert.equal(index.match(/JSON\.stringify\(\[row\.key, row\.status, row\.time, row\.agentType, row\.model\]\)/g)?.length, 2);
+  assert.equal(index.match(/\(row: AgentActivityRow\) => this\.sessionRowKey\(row\)/g)?.length, 2);
+  assert.match(rowCode, /BotAvatar\(\{[^}]*hostId: row\.hostId[^}]*service: this\.client/);
+  assert.doesNotMatch(index, /TODO\(MB-B\)/);
   assert.match(rowCode, /TABULAR_NUMS_FEATURE/);
 
   const drawerStart = index.indexOf('chatSwitcherDrawer()');

@@ -30,8 +30,6 @@
     { "name": "nav_usage", "value": "用量" },
     { "name": "nav_automation", "value": "自动化" },
     { "name": "nav_settings", "value": "设置" },
-    { "name": "nav_expand", "value": "展开导航" },
-    { "name": "nav_collapse", "value": "收起导航" },
     { "name": "home_hint_title", "value": "选择一个工作区或会话开始" },
     { "name": "home_hint_body", "value": "从首页打开活跃对话，或选择电脑查看工作区。" },
     { "name": "home_computers", "value": "电脑" },

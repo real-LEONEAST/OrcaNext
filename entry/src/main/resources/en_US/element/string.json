@@ -30,8 +30,6 @@
     { "name": "nav_usage", "value": "Usage" },
     { "name": "nav_automation", "value": "Automation" },
     { "name": "nav_settings", "value": "Settings" },
-    { "name": "nav_expand", "value": "Expand navigation" },
-    { "name": "nav_collapse", "value": "Collapse navigation" },
     { "name": "home_hint_title", "value": "Select a workspace or session to start" },
     { "name": "home_hint_body", "value": "Open an active conversation from Home, or pick a computer to browse workspaces." },
     { "name": "home_computers", "value": "Computers" },
