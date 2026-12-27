@@ -344,3 +344,161 @@ test('workspace excludes explicitly unlisted parents but keeps idle children and
   const rows = agentActivityRows('host', 'Host', { worktrees: [{ worktreeId: 'w', agents }] }, true);
   assert.deepEqual(workspaceConversationRows(rows).map(r => [r.agent.paneKey, r.depth]), [['child', 0]]);
 });
+
+test('group writes enforce local roster and UTF-16 limits before the RPC and never send remoteBots', async () => {
+  const calls = [];
+  const group = { id: 'g', revision: 7, members: [{ botId: 'a', sessionId: 's' }],
+    remoteMembers: [{ botId: 'r', environmentId: 'peer' }] };
+  const rpc = new BotGroupsRpc({ async call(method, params) {
+    calls.push([method, params]);
+    return { group };
+  } });
+  const ids = Array.from({ length: 33 }, (_, i) => 'b' + i);
+  const valid = '汉'.repeat(62) + '🙂';
+  for (const [name, selected, existing] of [['x', ['a']], ['x', [], group], ['x', ids], ['x', ids, group],
+    ['x', ['a', 'a']], ['x', ['a', ' ']], [' ', ids.slice(1)], [valid + '字', ['a', 'b']],
+    ['a\u0000b', ['a', 'b']], ['a\u007fb', ['a', 'b']], ['ok\n', ['a'], group]]) {
+    await assert.rejects(rpc.save(name, selected, existing), { code: 'invalid_argument' });
+  }
+  assert.equal(calls.length, 0);
+  await rpc.save(' ' + valid + ' ', ids.slice(1));
+  await rpc.save('Edit', ['a'], group);
+  assert.deepEqual(calls.map(([method]) => method), ['bots.groups.create', 'bots.groups.update']);
+  assert.equal(calls[0][1].name, valid);
+  assert.deepEqual(calls[1][1], { name: 'Edit', botIds: ['a'], groupId: 'g', revision: 7 });
+  assert.ok(calls.every(([, write]) => !Object.hasOwn(write, 'remoteBots')));
+});
+
+test('group history refuses out-of-bound earlier pages and partial stop failures', async () => {
+  const group = { id: 'g', members: [] };
+  const row = { id: 'x', groupId: 'g', sequence: 9 };
+  let messages = [row];
+  const rpc = new BotGroupsRpc({ async call(method) {
+    if (method === 'bots.groups.stop') return { results: [{ ok: true }, { ok: false }] };
+    return { group, messages, hasEarlier: false };
+  } });
+  await assert.rejects(rpc.read('g', undefined, 9), { code: 'protocol' });
+  assert.equal((await rpc.read('g', undefined, 10)).messages.length, 1);
+  messages = [row, { ...row, sequence: 2 }];
+  await assert.rejects(rpc.read('g'), { code: 'protocol' });
+  await assert.rejects(rpc.stop('g', 't'), { code: 'rejected' });
+});
+
+test('group and projected topic each require a one-to-one bot/session mapping', async () => {
+  const a = { botId: 'a', sessionId: 's1' }, b = { botId: 'b', sessionId: 's2' };
+  const valid = [a, b];
+  const read = (members, threads, topic = 't') => new BotGroupsRpc({ async call() {
+    return { group: { id: 'g', members, threads }, messages: [] };
+  } }).read('g', topic);
+  for (const invalid of [[b, b], [a, { ...b, sessionId: 's1' }], [a, { ...b, botId: 'a' }],
+    [{ botId: 'a', sessionId: 's2' }, { botId: 'b', sessionId: 's1' }], [a, { ...b, sessionId: '' }]]) {
+    await assert.rejects(read(valid, [{ id: 't', members: invalid }]), { code: 'protocol' });
+    await assert.rejects(read(invalid, [{ id: 't', members: valid }]), { code: 'protocol' });
+  }
+  await assert.rejects(read([a, a], [], ''), { code: 'protocol' });
+  await assert.rejects(read(valid, [{ id: 't' }]), { code: 'protocol' });
+  await assert.rejects(read(valid, [{ id: 't', members: valid }, { id: 't', members: valid }]), { code: 'protocol' });
+  assert.deepEqual((await read(valid, [{ id: 't', members: [b, a] }])).group.members, valid);
+});
+
+test('a same-id group receipt still checks text, ordered images and owner, including legacy partial replies', async () => {
+  const post = { groupId: 'g', messageId: 'm1', text: 'hello', images: ['p1', 'p2'] };
+  const echo = { id: 'm1', groupId: 'g', text: 'hello', author: { kind: 'owner' }, images: [{ path: 'p1' }, { path: 'p2' }] };
+  const send = patch => new BotGroupsRpc({ async call() { return { message: { ...echo, ...patch } }; } }).send(post);
+  for (const patch of [{ text: 'wrong' }, { author: { kind: 'bot' } }, { images: [] },
+    { images: [{ path: 'p2' }, { path: 'p1' }] }]) {
+    await assert.rejects(send(patch), { code: 'protocol' });
+  }
+  assert.equal(await send({ text: undefined }), false);
+  assert.equal(await send({}), true);
+});
+
+test('a replacement Bot cannot inherit the prior approval key or accept its old card', async () => {
+  const item = { itemId: 'approval', sequence: 1, revision: 1, body: {
+    kind: 'approval', options: [{ id: 'ok', label: 'OK' }], resolution: { state: 'pending' }
+  } };
+  const calls = [];
+  const rpc = {
+    async readChat({ sessionId }) {
+      return { ok: true, page: { sessionId, fence: 5, epoch: 'e', items: [item], liveCursor: { epoch: 'e', sequence: 1 } } };
+    },
+    subscribeChat() { return { async unsubscribe() {} }; },
+    async respondToPrompt(...args) {
+      calls.push(args);
+      return { ok: true, value: { itemId: item.itemId, revision: 2, resolution: { state: 'resolved' } } };
+    }
+  };
+  let prompts = [];
+  const feed = new BotGroupPrompts(rpc, [], 'host/group', rows => { prompts = rows; });
+  const a = { botId: 'a', sessionId: 's' }, b = { botId: 'b', sessionId: 's' };
+  feed.sync([a]);
+  await Promise.resolve();
+  const old = prompts[0];
+  assert.equal(old.botId, 'a');
+  feed.sync([b]);
+  assert.deepEqual(prompts, []);
+  await Promise.resolve();
+  const current = prompts[0];
+  assert.equal(current.botId, 'b');
+  assert.notEqual(current.key, old.key);
+  await assert.rejects(feed.respond(old, 'ok'), { code: 'group_prompt_changed' });
+  await assert.rejects(feed.respond({ ...current, botId: 'a' }, 'ok'), { code: 'group_prompt_changed' });
+  assert.deepEqual(calls, []);
+  await feed.respond(current, 'ok');
+  assert.equal(calls.length, 1);
+  feed.sync([a]);
+  await Promise.resolve();
+  assert.equal(prompts.length, 1);
+  assert.notEqual(prompts[0].key, old.key);
+  await assert.rejects(feed.respond(old, 'ok'), { code: 'group_prompt_changed' });
+  feed.sync([a, b]);
+  await Promise.resolve();
+  assert.deepEqual(prompts, []);
+  item.body.owner = { botId: 'a' };
+  feed.sync([b]);
+  await Promise.resolve();
+  assert.deepEqual(prompts, []);
+  assert.equal(calls.length, 1);
+  feed.close();
+});
+
+test('late approval success and failure cannot settle, refence or restart a replacement epoch', async () => {
+  for (const fail of [false, true]) {
+    const pending = Promise.withResolvers();
+    let listener, prompts = [], reads = 0, closed = 0;
+    const sent = [];
+    const journal = (epoch, fence) => ({ sessionId: 's', epoch, fence, liveCursor: { epoch, sequence: 1 },
+      items: [{ itemId: 'same', sequence: 1, revision: 1, body: {
+        kind: 'approval', options: [{ id: 'ok', label: 'OK' }], resolution: { state: 'pending' }
+      } }] });
+    const resolved = fence => ({ ok: true, fence, value: {
+      itemId: 'same', revision: 2, resolution: { state: 'resolved' }
+    } });
+    const rpc = {
+      async readChat() { reads++; return { ok: true, page: journal('old', 1) }; },
+      subscribeChat(_id, fn) { listener = fn; return { async unsubscribe() { closed++; } }; },
+      async respondToPrompt(_id, fence) {
+        sent.push(fence);
+        return sent.length === 1 ? pending.promise : resolved(4);
+      }
+    };
+    const feed = new BotGroupPrompts(rpc, [], 'host/group', rows => { prompts = rows; });
+    feed.sync([{ sessionId: 's', botId: 'a' }]);
+    await Promise.resolve();
+    const old = prompts[0];
+    const submitting = feed.respond(old, 'ok');
+    listener({ type: 'batch', sessionId: 's', page: journal('new', 3), fence: 3 });
+    const current = prompts[0];
+    assert.notEqual(current.key, old.key);
+    if (fail) pending.reject(new Error('late failure'));
+    else pending.resolve(resolved(99));
+    await submitting;
+    assert.equal(reads, 1);
+    assert.equal(closed, 0);
+    assert.deepEqual(prompts, [current]);
+    await feed.respond(current, 'ok');
+    assert.deepEqual(sent, [1, 3]);
+    assert.deepEqual(prompts, []);
+    feed.close();
+  }
+});

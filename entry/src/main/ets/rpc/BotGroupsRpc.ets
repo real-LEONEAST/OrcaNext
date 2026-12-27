@@ -24,7 +24,7 @@ export interface BotGroup {
   remoteMembers?: GroupRemoteMember[];
   threads?: GroupThread[];
 }
-export interface GroupReply { botName: string; reply?: string | null; error?: string; revoked?: boolean }
+export interface GroupReply { botId?: string; botName: string; reply?: string | null; error?: string; revoked?: boolean }
 export interface GroupRemoteReply {
   name: string;
   computer?: string;
@@ -33,7 +33,7 @@ export interface GroupRemoteReply {
   reply?: GroupRemoteAnswer;
 }
 interface GroupRemoteAnswer { kind: string; text?: string }
-interface GroupAuthor { kind: string; name?: string }
+interface GroupAuthor { kind: string; id?: string; name?: string }
 export interface GroupImage { path: string; name: string; bytes: number }
 export interface GroupMessage {
   id: string;
@@ -73,6 +73,50 @@ export function isGroupStorePath(path: string): boolean {
       .test(path);
 }
 
+export function groupWriteIssue(name: string, ids: string[], editing: boolean): string {
+  if (!name.trim() || name.trim().length > 64 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+    return 'name';
+  }
+  if (ids.length < (editing ? 1 : 2)) {
+    return 'minimum';
+  }
+  if (ids.length > 32) {
+    return 'maximum';
+  }
+  return ids.some(id => typeof id !== 'string' || !id.trim()) || new Set(ids).size !== ids.length ? 'identity' : '';
+}
+
+export function uniqueGroupMembers(members: GroupMember[]): boolean {
+  if (!Array.isArray(members)) {
+    return false;
+  }
+  const bots = new Set<string>();
+  const sessions = new Set<string>();
+  for (const member of members) {
+    if (typeof member?.botId !== 'string' || !member.botId.trim() ||
+      typeof member.sessionId !== 'string' || !member.sessionId.trim() ||
+      bots.has(member.botId) || sessions.has(member.sessionId)) {
+      return false;
+    }
+    bots.add(member.botId);
+    sessions.add(member.sessionId);
+  }
+  return true;
+}
+
+function matchesImages(post: GroupPost, message: GroupMessage): boolean {
+  const paths = post.images ?? [];
+  const images = message.images ?? [];
+  return Array.isArray(images) && images.length === paths.length &&
+    paths.every((path, index) => path === images[index]?.path);
+}
+
+// File attachment paths are part of text. Only an exact owner echo can settle a pending draft.
+export function matchesGroupPost(post: GroupPost, message: GroupMessage): boolean {
+  return message.id === post.messageId && message.groupId === post.groupId && message.threadId === post.threadId &&
+    message.author?.kind === 'owner' && message.text === post.text && matchesImages(post, message);
+}
+
 export class BotGroupsRpc {
   private readonly session: HostSession;
   constructor(session: HostSession) {
@@ -87,21 +131,31 @@ export class BotGroupsRpc {
   async read(groupId: string, threadId?: string, beforeSequence?: number): Promise<GroupPage> {
     const target: GroupTarget = { groupId, threadId, beforeSequence };
     const reply = await this.session.call('bots.groups.read', target, 20000, false) as GroupPage;
-    if (reply.group?.id !== groupId || !Array.isArray(reply.group.members) || !Array.isArray(reply.messages) ||
-      reply.messages.some(row => row.groupId !== groupId || row.threadId !== threadId)) {
+    if (reply.group?.id !== groupId || !uniqueGroupMembers(reply.group.members) || !Array.isArray(reply.messages) ||
+      reply.messages.some(row => row.groupId !== groupId || row.threadId !== threadId ||
+        !row.id || !Number.isSafeInteger(row.sequence) || (beforeSequence !== undefined && row.sequence >= beforeSequence)) ||
+      new Set(reply.messages.map(row => row.id)).size !== reply.messages.length ||
+      new Set(reply.messages.map(row => row.sequence)).size !== reply.messages.length) {
       throw new RpcError('protocol', 'Unexpected group history');
     }
-    const topicMembers = threadId ? reply.group.threads?.find(topic => topic.id === threadId)?.members : undefined;
-    if (topicMembers && (topicMembers.length !== reply.group.members.length || topicMembers.some(member =>
-      !reply.group.members.some(current => current.botId === member.botId && current.sessionId === member.sessionId)))) {
-      throw new RpcError('protocol', 'Unexpected group topic members');
+    if (threadId) {
+      const topics = reply.group.threads?.filter(topic => topic.id === threadId) ?? [];
+      const members = topics[0]?.members;
+      if (topics.length !== 1 || !members || !uniqueGroupMembers(members) ||
+        members.length !== reply.group.members.length || members.some(member =>
+          !reply.group.members.some(current => current.botId === member.botId && current.sessionId === member.sessionId))) {
+        throw new RpcError('protocol', 'Unexpected group topic members');
+      }
     }
     return reply;
   }
 
   async save(name: string, botIds: string[], group?: BotGroup): Promise<BotGroup> {
+    if (groupWriteIssue(name, botIds, !!group) || (group && (!group.id || !Number.isSafeInteger(group.revision)))) {
+      throw new RpcError('invalid_argument', 'Invalid group or local roster');
+    }
     // The paired-device RPC accepts local Bot ids. Omitting remoteBots preserves the desktop roster.
-    const params: GroupWrite = { name, botIds, groupId: group?.id, revision: group?.revision };
+    const params: GroupWrite = { name: name.trim(), botIds: botIds.slice(), groupId: group?.id, revision: group?.revision };
     const reply = await this.session.call(group ? 'bots.groups.update' : 'bots.groups.create', params, 35000, false) as
       GroupReplyEnvelope;
     if (!reply.group?.id || group && reply.group.id !== group.id) {
@@ -125,14 +179,16 @@ export class BotGroupsRpc {
     return post;
   }
 
-  async send(post: GroupPost): Promise<void> {
+  async send(post: GroupPost): Promise<boolean> {
     const reply = await this.session.call('bots.groups.send', post, 45000, false) as GroupSendReply;
-    const stored = reply.message?.images;
-    if (reply.message?.id !== post.messageId || reply.message?.groupId !== post.groupId ||
-      reply.message?.threadId !== post.threadId || post.images &&
-      (!stored || stored.length !== post.images.length || stored.some((image, index) => image.path !== post.images![index]))) {
+    const message = reply.message;
+    if (message?.id !== post.messageId || message.groupId !== post.groupId || message.threadId !== post.threadId ||
+      !matchesImages(post, message) || (message.text !== undefined && message.text !== post.text) ||
+      (message.author !== undefined && message.author?.kind !== 'owner')) {
       throw new RpcError('protocol', 'Unexpected group message receipt');
     }
+    // Legacy hosts can return only the id. Wait for the history read before releasing the draft.
+    return matchesGroupPost(post, message);
   }
 
   async readImage(image: GroupImage): Promise<string> {
