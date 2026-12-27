@@ -1,3 +1,4 @@
+import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -70,6 +71,10 @@ export struct TasksPage {
   private client?: RuntimeRpc;
   private checksCache = new Map<string, TaskCheckRow[]>();
   private visible = false;
+  @State private stale: boolean = true;
+  @State private lastSyncedAt: number = 0;
+  private identity = '';
+  private previewKey = '';
   private revision = 0;
   private checkRevision = 0;
   private epoch = 0;
@@ -94,15 +99,41 @@ export struct TasksPage {
     this.checksProblem = '';
   }
 
-  private invalidate(): void {
+  private snapshotKey(): string {
+    return snapshotKind('tasks', this.identity, JSON.stringify([this.repo, taskLoadKey(this.filters, this.search)]));
+  }
+
+  private restoreTasks(): void {
+    const key = this.snapshotKey();
+    if (!key || this.previewKey === key || this.lastSyncedAt) return;
+    this.previewKey = key;
+    snapshots.read(this.hostId, key).then(page => {
+      if (!this.visible || this.previewKey !== key || this.snapshotKey() !== key || this.lastSyncedAt ||
+        this.result.rows.length || !page?.payload.tasks?.length) return;
+      const restored = new TaskSnapshot();
+      restored.rows = page.payload.tasks;
+      this.result = restored;
+      this.lastSyncedAt = page.savedAt;
+      this.stale = true;
+      this.projectRows();
+    });
+  }
+
+  private clearResults(): void {
+    this.lastSyncedAt = 0;
+    this.previewKey = '';
+    this.result = new TaskSnapshot();
+    this.groups = [];
+  }
+
+  private cancelReads(): void {
     this.revision++;
     this.resetChecks();
     this.checksCache.clear();
     this.loading = false;
     this.refreshing = false;
     this.feed = undefined;
-    this.result = new TaskSnapshot();
-    this.groups = [];
+    this.stale = true;
     this.scrolled = false;
     this.problem = '';
     this.hint = '';
@@ -112,10 +143,10 @@ export struct TasksPage {
 
   private disconnect(): void {
     this.cancelSearch();
-    this.search = this.input.trim();
+    this.input = this.search;
     this.queryTooLong = taskQueryTooLong(this.filters, this.search);
     this.filterOpen = false;
-    this.invalidate();
+    this.cancelReads();
     this.online = false;
     this.epoch = 0;
     this.client = undefined;
@@ -124,6 +155,8 @@ export struct TasksPage {
 
   private hostChanged(): void {
     this.disconnect();
+    this.clearResults();
+    this.identity = '';
     this.filters = new TaskFilters();
     this.input = '';
     this.search = '';
@@ -144,6 +177,13 @@ export struct TasksPage {
       return;
     }
     const host = this.service!.getHostSnapshot(this.hostId);
+    const identity = host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+    if (identity !== this.identity || !host || host.fault?.action === 'pair') {
+      this.disconnect();
+      this.clearResults();
+      this.identity = identity;
+    }
+    this.restoreTasks();
     const rpc = this.connectedRpc();
     if (!rpc || host?.state !== ConnectionState.Connected) {
       if (this.online) {
@@ -180,7 +220,8 @@ export struct TasksPage {
       return;
     }
     if (first) {
-      this.invalidate();
+      this.cancelReads();
+      this.restoreTasks();
     }
     const current = this.requestGuard(rpc);
     this.scrolled = false;
@@ -201,6 +242,12 @@ export struct TasksPage {
           this.catalog = taskSources(this.hostId, catalog.repos, this.repo);
         }
         const selected = selectTasks(this.catalog, this.filters.keys);
+        if (selected.lost || selected.reset || !selected.sources.length) this.clearResults();
+        if (!selected.sources.length) {
+          this.stale = false;
+          this.lastSyncedAt = Date.now();
+          snapshots.write(this.hostId, this.snapshotKey(), { tasks: [] });
+        }
         this.filters.keys = selected.keys;
         this.selectionReset = selected.reset;
         this.lostRepos = selected.lost;
@@ -208,6 +255,21 @@ export struct TasksPage {
       }
       await this.feed!.load(request, current, (result: TaskSnapshot) => {
         if (current()) {
+          const complete = result.completed === result.total;
+          if (this.lastSyncedAt && !complete) return;
+          if (this.result.rows.length && this.lastSyncedAt && result.failures.length && (first || this.stale)) {
+            // A partial fan-out cannot prove that missing rows were removed.
+            result.rows = this.result.rows;
+            result.newestBoundary = this.result.newestBoundary;
+            this.stale = true;
+          } else if (complete && result.successful) {
+            this.stale = false;
+            this.lastSyncedAt = Date.now();
+            this.previewKey = '';
+            if (!result.failures.length) {
+              snapshots.write(this.hostId, this.snapshotKey(), { tasks: result.rows });
+            }
+          }
           if (this.expandedId) {
             const before = this.result.rows.find(row => row.id === this.expandedId);
             const after = result.rows.find(row => row.id === this.expandedId);
@@ -215,8 +277,10 @@ export struct TasksPage {
               this.resetChecks();
             }
           }
+          const sameRows = this.result.rows === result.rows ||
+            JSON.stringify(this.result.rows) === JSON.stringify(result.rows);
           this.result = result;
-          this.projectRows();
+          if (!sameRows) this.projectRows();
         }
       }, retryKey);
     } catch {
@@ -340,9 +404,11 @@ export struct TasksPage {
     this.filters = next;
     this.search = text;
     this.queryTooLong = tooLong;
-    if (tooLong) {
-      this.invalidate();
-    } else if (reload) {
+    if (tooLong || reload) {
+      this.cancelReads();
+      this.clearResults();
+      if (tooLong) return;
+      this.restoreTasks();
       this.load('initial');
     } else {
       this.projectRows();
@@ -389,6 +455,7 @@ export struct TasksPage {
   }
 
   private toggleItem(clicked: TaskRow): void {
+    if (!this.online || this.stale) return;
     const row = this.result.rows.find(candidate => candidate.id === clicked.id);
     if (!row) {
       return;
@@ -441,6 +508,7 @@ export struct TasksPage {
   }
 
   private async copyLink(url: string): Promise<void> {
+    if (!this.online || this.stale) return;
     const safe = safeHttpUrl(url);
     if (!safe) {
       this.hint = '暂无可复制的链接';
@@ -456,6 +524,7 @@ export struct TasksPage {
   }
 
   private openExternal(url: string): void {
+    if (!this.online || this.stale) return;
     const safe = safeHttpUrl(url);
     if (!safe) {
       this.hint = '链接无效，无法打开';
@@ -676,6 +745,7 @@ export struct TasksPage {
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText((item.task.type === 'pr' ? 'PR' : 'Issue') + ' · ' + item.task.title + ' · ' + this.subtitle(item))
+      .enabled(this.online && !this.stale)
       .onClick(() => this.toggleItem(item))
       if (this.expandedId === item.id) {
         this.expanded(item.task)
@@ -858,13 +928,17 @@ export struct TasksPage {
     if (this.result.loadedOnly) {
       Notice({ title: localized($r('app.string.tasks_filter_loaded_only')) })
     }
-    if (this.loading && this.result.total > 0) {
+    if (this.lastSyncedAt && (this.stale || this.loading)) {
+      Text(this.loading ? localized($r('app.string.cache_sync_updating')) :
+        localized($r('app.string.cache_sync_last')) + ' · ' + formatRelativeTime(this.lastSyncedAt))
+        .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+    } else if (this.loading && this.result.total > 0) {
       Text(localizedArgs($r('app.string.tasks_repo_progress'), this.result.completed, this.result.total))
         .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
     }
-    if (this.loading && !this.result.rows.length) {
+    if (this.loading && !this.lastSyncedAt && !this.result.rows.length) {
       LoadingSkeleton({ label: '正在读取任务', rows: [0, 1, 2] })
-    } else if (!this.result.total) {
+    } else if (!this.result.total && !this.stale && !this.loading) {
       Notice({ title: localized($r('app.string.tasks_repo_empty_repos')) })
     } else if (this.result.failures.length) {
       Notice({ title: localized(this.result.successful ? $r('app.string.tasks_repo_partial_error') :
@@ -887,16 +961,16 @@ export struct TasksPage {
         }
       }, (group: TaskGroup) =>
         JSON.stringify([group.key, group.label, group.stream === 'review' ? group.rows.length : 0]))
-    } else if (!this.loading && this.result.successful && !this.result.failures.length) {
+    } else if (!this.stale && !this.loading && this.result.successful && !this.result.failures.length) {
       Notice({ title: localized($r('app.string.tasks_filter_no_results')) })
     }
-    if (!this.loading && this.result.hasMore) {
+    if (this.online && !this.stale && !this.loading && this.result.hasMore) {
       Button(localized($r('app.string.tasks_repo_load_more')), { type: ButtonType.Normal })
         .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
         .fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_panel'))
         .focusBox(actionFocus()).onClick(() => this.load('more'))
     }
-    if (!this.loading) {
+    if (this.online && !this.loading) {
       ForEach(this.result.failures, (failure: TaskFailure) => {
         Notice({
           title: failure.source.label + (failure.stream === 'list' ? '' : ' · ' + this.streamLabel(failure.stream)),
@@ -929,13 +1003,16 @@ export struct TasksPage {
             }
             if (this.queryTooLong) {
               Notice({ title: localized($r('app.string.tasks_filter_query_too_long')) })
-            } else if (!this.online) {
-              Notice({ title: '电脑未连接，连接后可查看任务' })
-            } else if (this.problem) {
-              Notice({ title: this.problem, action: localized($r('app.string.tasks_repo_retry')),
-                onAction: () => this.load('refresh') })
             } else {
-              this.taskList()
+              if (!this.online && !this.lastSyncedAt) {
+                Notice({ title: '电脑未连接，连接后可查看任务' })
+              } else if (this.problem) {
+                Notice({ title: this.problem, action: localized($r('app.string.tasks_repo_retry')),
+                  onAction: () => this.load('refresh') })
+              }
+              if ((this.online && !this.problem) || this.lastSyncedAt) {
+                this.taskList()
+              }
             }
           }
           .width('100%').constraintSize({ maxWidth: 640 })

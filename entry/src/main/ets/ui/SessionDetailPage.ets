@@ -1,3 +1,4 @@
+import { pairingScope } from '../storage/EncryptedSnapshotCache';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { ViewedPane, VisibleTail } from '../app/ViewedActivity';
 import { AgentLaunchDraft, AgentLaunchSheet } from './AgentLaunchSheet';
@@ -176,6 +177,7 @@ export struct SessionDetailPage {
   private launchSuggested = false;
   private seekingPane = '';
   private created?: SessionTab;
+  private identity = '';
   private previewSession = '';
   private exactSession = '';
   private publishedChats = false;
@@ -212,7 +214,10 @@ export struct SessionDetailPage {
     if (this.launchOnOpen || this.mode !== 'chat' || (this.seekingPane && !target)) {
       return;
     }
-    const page = this.service!.chatTails.workspaceChat(this.hostId, this.worktree!.id, this.selectedId, target);
+    const host = this.service!.getHostSnapshot(this.hostId);
+    if (host?.fault?.action === 'pair') return;
+    const page = this.service!.chatTails.localPreview(this.hostId, pairingScope(host?.profile), target,
+      this.worktree!.id, this.selectedId);
     if (page?.location) {
       this.selectedId = page.location.tabId;
       this.previewSession = page.sessionId;
@@ -223,9 +228,26 @@ export struct SessionDetailPage {
 
   private ensureTabs(): void {
     const host = this.service!.getHostSnapshot(this.hostId);
+    const identity = pairingScope(host?.profile);
+    if (this.identity && this.identity !== identity) {
+      this.tabsClosed();
+      this.views = [];
+      this.tabs = [];
+      this.publishedTabs = [];
+      this.selected = undefined;
+      this.previewSession = '';
+      this.startedEpoch = 0;
+      this.stopTabs();
+    }
+    this.identity = identity;
     this.state = host?.state ?? ConnectionState.Idle;
     this.hostName = host?.profile.name ?? '';
     this.transport = host?.connectionTransport;
+    if (!host || host.fault?.action === 'pair') {
+      this.views = [];
+      this.tabs = [];
+      this.previewSession = '';
+    }
     if (this.connectionEpoch !== host?.connectionEpoch || this.state !== ConnectionState.Connected) {
       this.selectionVersion++;
       this.tabsClosed();
@@ -353,15 +375,12 @@ export struct SessionDetailPage {
       if (generation === this.generation && !received) {
         if (isPublishedTabSnapshot(snapshot)) {
           this.applyTabSnapshot(snapshot);
-        } else if (this.exactSession) {
+        } else if (this.exactSession && !this.views.length) {
           this.missingSession();
         }
       }
     } catch (error) {
       if (generation === this.generation && !received) {
-        if (this.exactSession) {
-          this.missingSession();
-        }
         this.problem = friendlyError(error as Error, localized($r('app.string.session_read_tabs_failed')));
       }
     } finally {
@@ -399,6 +418,12 @@ export struct SessionDetailPage {
     }
     this.epoch = epoch;
     this.version = version;
+    if (event.agentSessionsUnverifiable && (this.exactSession || this.views[0]?.kind === 'chat')) {
+      this.tabsReady = false;
+      this.publishedChats = false;
+      this.publishView();
+      return;
+    }
     this.publishedTabs = (event.tabs ?? []).filter(tab => !tab.closed && (!tab.worktreeId ||
       tab.worktreeId === this.worktree!.id || tab.worktreeId === 'id:' + this.worktree!.id));
     this.tabs = reconcilePublishedTabs(event, this.tabs).filter(tab => !tab.closed && (!tab.worktreeId ||
@@ -1445,7 +1470,7 @@ export struct SessionDetailPage {
             if (view.kind === 'chat') {
               ChatPane({ service: this.service, hostId: this.hostId, sessionId: view.target,
                 draft: this.activeDraft, disclosures: this.disclosures,
-                worktreeId: this.worktree!.id, cacheTabId: this.selected?.id ?? '',
+                worktreeId: this.worktree!.id, cacheTabId: this.selected?.id ?? this.selectedId,
                 onDiff: (path: string) => this.openTools('git', path),
                 onReplace: (id: string) => {
                   if (this.visible && this.views[0]?.key === view.key) {
@@ -1459,7 +1484,8 @@ export struct SessionDetailPage {
                 onVisibleTail: (info: VisibleTail) => this.visibleTail(view, info),
                 canOpenBotItem: this.capabilities?.includes(BOTS_ITEMS) === true,
                 onOpenItem: this.onOpenItem,
-                online: this.state === ConnectionState.Connected && this.selected?.sessionId === view.target,
+                online: this.state === ConnectionState.Connected && this.tabsReady &&
+                  (this.publishedChats || this.created?.sessionId === view.target) && this.selected?.sessionId === view.target,
                 connectionEpoch: this.connectionEpoch })
                 .onVisibleAreaChange([0], (visible: boolean) => this.viewVisibility(view, visible))
                 .onDisAppear(() => this.viewVisibility(view, false))

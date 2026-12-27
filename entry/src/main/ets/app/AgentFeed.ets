@@ -1,3 +1,4 @@
+import { pairingScope, SessionSummary, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import {
   activeConversationRows, activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget,
@@ -9,7 +10,12 @@ import { HostSnapshot, OrcaClientService } from './OrcaClientService';
 import type { ReadChanges } from './ViewedActivity';
 
 const POLL_INTERVAL = 12000;
-const RECONNECT_SNAPSHOT_MS = 30000;
+function unverified(row: AgentActivityRow): AgentActivityRow {
+  const copy = copyAgentRow(row, row.status === 'done' ? 'done' : 'unverifiable', row.unread);
+  copy.paneKey = '';
+  copy.parentPaneKey = undefined;
+  return copy;
+}
 
 export interface VisibleAgentChat {
   hostId: string;
@@ -18,10 +24,10 @@ export interface VisibleAgentChat {
 }
 
 interface ReconnectingRows {
-  publicKey: string;
+  identity: string;
   rows: AgentActivityRow[];
   worktreeRows: AgentActivityRow[];
-  expiresAt: number;
+  active: AgentActivityRow[];
 }
 
 interface FeedSnapshot {
@@ -35,7 +41,8 @@ interface FeedSnapshot {
 
 class OnlineHost {
   name: string;
-  readonly publicKey: string;
+  readonly identity: string;
+  received = false;
   readonly rpc: RuntimeRpc;
   readonly epoch: number;
   snapshotId: string | null = null;
@@ -57,7 +64,7 @@ class OnlineHost {
 
   constructor(host: HostSnapshot, rpc: RuntimeRpc) {
     this.name = host.profile.name;
-    this.publicKey = host.profile.publicKeyB64;
+    this.identity = pairingScope(host.profile);
     this.rpc = rpc;
     this.epoch = host.connectionEpoch;
   }
@@ -71,6 +78,7 @@ function isMissingMethod(error: Error): boolean {
 export class AgentFeed {
   private readonly online = new Map<string, OnlineHost>();
   private readonly reconnecting = new Map<string, ReconnectingRows>();
+  private readonly previews = new Map<string, string>();
   private readonly cursors = new Map<string, NotificationCursor>();
   private notices: AgentNotice[] = [];
   private visibleChat?: VisibleAgentChat;
@@ -99,6 +107,7 @@ export class AgentFeed {
     this.stopObserving = undefined;
     clearInterval(this.timer);
     this.online.forEach(host => host.stream?.unsubscribe().catch(() => {}));
+    this.previews.clear();
     this.online.clear();
     this.reconnecting.clear();
   }
@@ -125,7 +134,7 @@ export class AgentFeed {
 
   async markRead(target: AgentTarget, through: number, botId?: string): Promise<void> {
     const host = this.online.get(target.hostId);
-    if (!host || this.reconnecting.has(target.hostId) || !target.paneKey || !Number.isFinite(through) || through <= 0) {
+    if (!host || !host.received || host.error || this.reconnecting.has(target.hostId) || !target.paneKey || !Number.isFinite(through) || through <= 0) {
       throw new RpcError('disconnected', 'No confirmed activity to mark read');
     }
     const key = JSON.stringify([target.paneKey, through]);
@@ -212,30 +221,52 @@ export class AgentFeed {
   private syncHosts(): void {
     const snapshots = this.service.listHostSnapshots();
     const connected = snapshots.filter(host => host.state === ConnectionState.Connected);
+    const retained = new Map<string, string>();
+    for (const snapshot of snapshots) {
+      if (snapshot.state !== ConnectionState.Failed && snapshot.fault?.action !== 'pair') {
+        retained.set(snapshot.profile.hostId, pairingScope(snapshot.profile));
+      }
+    }
+    this.previews.forEach((identity, id) => {
+      if (retained.get(id) !== identity) this.previews.delete(id);
+    });
     this.reconnecting.forEach((cached, id) => {
-      const next = snapshots.find(snapshot => snapshot.profile.hostId === id);
-      if (!next || next.profile.publicKeyB64 !== cached.publicKey ||
-        (next.state !== ConnectionState.Reconnecting && next.state !== ConnectionState.Connected)) {
+      if (retained.get(id) !== cached.identity) {
         this.reconnecting.delete(id);
+        this.cursors.delete(id);
+        this.notices = this.notices.filter(notice => notice.hostId !== id);
       }
     });
     this.online.forEach((host, id) => {
       const next = snapshots.find(snapshot => snapshot.profile.hostId === id);
-      if (next?.state !== ConnectionState.Connected || next.connectionEpoch !== host.epoch ||
+      if (next?.state !== ConnectionState.Connected || next.connectionEpoch !== host.epoch || retained.get(id) !== host.identity ||
         this.service.rpcFor(id) !== host.rpc) {
         // Keep display data only. Old callbacks, cursor reads and writes must
         // never target a host through its previous connection.
-        if (next?.state === ConnectionState.Reconnecting && next.profile.publicKeyB64 === host.publicKey &&
-          (host.rows.length || host.worktreeRows.length)) {
-          this.reconnecting.set(id, { publicKey: host.publicKey, rows: host.rows, worktreeRows: host.worktreeRows,
-            expiresAt: Date.now() + RECONNECT_SNAPSHOT_MS });
+        if (retained.get(id) === host.identity && (host.rows.length || host.worktreeRows.length)) {
+          this.reconnecting.set(id, { identity: host.identity, rows: host.rows.map(unverified),
+            worktreeRows: host.worktreeRows.map(unverified),
+            active: host.identity ? activeConversationRows(host.rows).map(unverified) : [] });
+        }
+        if (retained.get(id) !== host.identity) {
+          this.cursors.delete(id);
+          this.notices = this.notices.filter(notice => notice.hostId !== id);
         }
         this.online.delete(id);
         host.stream?.unsubscribe().catch(() => {});
       }
     });
+    for (const snapshot of snapshots) {
+      const id = snapshot.profile.hostId;
+      const identity = retained.get(id);
+      if (identity && !this.previews.has(id) && !this.reconnecting.has(id) && !this.online.get(id)?.received) {
+        this.previews.set(id, identity);
+        this.restore(id, snapshot.profile.name, identity);
+      }
+    }
     connected.forEach(snapshot => {
       const id = snapshot.profile.hostId;
+      if (!retained.has(id)) return;
       const existing = this.online.get(id);
       if (existing) {
         existing.name = snapshot.profile.name;
@@ -246,13 +277,30 @@ export class AgentFeed {
         this.subscribe(id, host);
       }
     });
-    const saved = new Set(snapshots.map(snapshot => snapshot.profile.hostId));
+    const saved = new Set(Array.from(retained.keys()));
     this.notices = this.notices.filter(notice => saved.has(notice.hostId));
     this.cursors.forEach((_cursor, id) => {
       if (!saved.has(id)) {
         this.cursors.delete(id);
       }
     });
+    this.update();
+  }
+
+  private async restore(id: string, hostName: string, identity: string): Promise<void> {
+    const page = await snapshots.read(id, snapshotKind('activity', identity));
+    if (!page?.payload.activity || this.previews.get(id) !== identity || this.online.get(id)?.received ||
+      this.reconnecting.has(id)) return;
+    const rows: AgentActivityRow[] = [];
+    const active: AgentActivityRow[] = [];
+    page.payload.activity.forEach((entry, index) => {
+      const row: AgentActivityRow = { key: JSON.stringify([id, 'preview', index]), hostId: id, hostName,
+        tree: entry.tree, worktreeId: entry.tree.id, paneKey: '', title: entry.title,
+        status: 'unverifiable', unread: false, time: entry.time };
+      rows.push(row);
+      if (entry.active) active.push(row);
+    });
+    this.reconnecting.set(id, { identity, rows, worktreeRows: rows, active });
     this.update();
   }
 
@@ -283,6 +331,10 @@ export class AgentFeed {
         host.rows = incoming;
         host.worktreeRows = agentActivityRows(id, host.name, reply, true);
         this.reconnecting.delete(id);
+        host.received = true;
+        const active = new Set(activeConversationRows(incoming).map(row => row.key));
+        snapshots.write(id, snapshotKind('activity', host.identity), { activity: incoming.map((row): SessionSummary =>
+          ({ title: row.title, tree: row.tree, time: row.time, active: active.has(row.key) })) });
         host.snapshotId = reply.snapshotId ?? null;
         host.truncated = reply.truncated === true;
       }
@@ -407,19 +459,14 @@ export class AgentFeed {
   private update(): void {
     const hosts = Array.from(this.online.values());
     const now = Date.now();
-    this.reconnecting.forEach((cached, id) => {
-      if (cached.expiresAt <= now) {
-        this.reconnecting.delete(id);
-      }
-    });
     const cached = Array.from(this.reconnecting.values());
-    const rows = hosts.flatMap(host => currentAgentRows(host.rows, now, host.error))
+    const rows = hosts.flatMap(host => host.error ? host.rows.map(unverified) : currentAgentRows(host.rows, now, false))
       .concat(cached.flatMap(host => currentAgentRows(host.rows, now, false)))
       .sort((left, right) => right.time - left.time);
     this.publish({
       rows,
-      activeRows: activeConversationRows(rows),
-      worktreeRows: hosts.flatMap(host => currentAgentRows(host.worktreeRows, now, host.error))
+      activeRows: activeConversationRows(rows).concat(cached.flatMap(host => host.active)).slice(0, 3),
+      worktreeRows: hosts.flatMap(host => host.error ? host.worktreeRows.map(unverified) : currentAgentRows(host.worktreeRows, now, false))
         .concat(cached.flatMap(host => currentAgentRows(host.worktreeRows, now, false))),
       notices: this.notices.filter(notice => this.online.has(notice.hostId)),
       errors: hosts.filter(host => host.error).length,

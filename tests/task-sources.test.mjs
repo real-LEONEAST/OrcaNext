@@ -5,6 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { TasksRpc } from '../entry/src/main/ets/rpc/TasksRpc.ets';
 import { parseWorkItemsReply, taskUiKey } from '../entry/src/main/ets/ui/models/Batch3Routes.ets';
+import * as cache from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import * as model from '../entry/src/main/ets/ui/models/TaskSources.ets';
 import * as filters from '../entry/src/main/ets/ui/models/TaskFilters.ets';
 
@@ -199,7 +200,7 @@ const pageCode = readFileSync(new URL('../entry/src/main/ets/ui/TasksPage.ets', 
 const controller = pageCode.slice(pageCode.indexOf('export struct TasksPage'), pageCode.indexOf('  @Builder'))
   .replace('export struct', 'class').replace(/@Watch\('[^']+'\) |@(Prop|Require|State) /g, '') + '\n}';
 const js = ts.transpileModule(controller, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const bindings = { ...model, ...filters, ConnectionState: { Connected: 'online' }, $r: key => key,
+const bindings = { ...cache, ...model, ...filters, ConnectionState: { Connected: 'online' }, $r: key => key,
   localized: key => key, localizedArgs: (key, ...args) => [key, ...args].join(' ') };
 const Page = Function(...Object.keys(bindings), js + '\nreturn TasksPage;')(...Object.values(bindings));
 
@@ -349,7 +350,10 @@ test('reconnect, replaced RPC, offline and disappearing fence pending lists and 
   a.state = 'offline';
   page.syncHost();
   assert.equal(page.refreshing || page.loading || page.online, false);
-  assert.deepEqual(page.result.rows, []);
+  assert.equal(page.stale, true);
+  assert.equal(visibleRows(page)[0].task.repo, 'id:next');
+  page.toggleItem(visibleRows(page)[0]);
+  assert.equal(page.expandedId, '');
   a.state = 'online';
   page.syncHost();
   page.aboutToDisappear();
@@ -359,6 +363,40 @@ test('reconnect, replaced RPC, offline and disappearing fence pending lists and 
   assert.equal(page.loading || page.refreshing, false);
   assert.equal(page.problem, '');
   assert.deepEqual(page.catalog, []);
+});
+
+test('manual refresh, failed source reads and offline remount retain a scoped read-only list', async () => {
+  const pending = Promise.withResolvers();
+  const a = host(repos(1), (_, p) => ({ items: p.query.includes('is:issue') ? [] :
+    [work(5, { title: 'Known task', url: 'https://example.org/5' })] }));
+  a.profile = { hostId: 'a', publicKeyB64: 'test-key' };
+  const page = mount({ a });
+  await tick();
+  const before = page.groups;
+  a.rpc.listRepos = () => pending.promise;
+  const loading = page.load('refresh');
+  assert.equal(page.groups, before);
+  assert.equal(page.stale, true);
+  pending.reject(Error('offline'));
+  await loading;
+  assert.equal(page.groups, before);
+  a.state = 'offline';
+  page.syncHost();
+  assert.equal(page.groups, before);
+  page.aboutToDisappear();
+  const restored = mount({ a });
+  await tick();
+  assert.equal(visibleRows(restored)[0].task.title, 'Known task');
+  assert.equal(visibleRows(restored)[0].task.url, '');
+  assert.equal(restored.stale, true);
+  restored.toggleItem(visibleRows(restored)[0]);
+  assert.equal(restored.expandedId, '');
+  a.profile.publicKeyB64 = 'replacement';
+  restored.syncHost();
+  await tick();
+  assert.deepEqual(restored.groups, []);
+  restored.aboutToDisappear();
+  await cache.snapshots.clearAll();
 });
 
 test('distinguishes catalog errors, no queryable repos, unsupported, unauthorized, partial failure and empty pages', async () => {

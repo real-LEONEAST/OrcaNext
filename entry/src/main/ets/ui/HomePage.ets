@@ -238,7 +238,8 @@ export struct HomePage {
       this.catalogRows = rows;
       this.botHosts = hosts;
       // Saved computers can still be connecting when the first host snapshot arrives.
-      if (settled && !this.hosts.some(host => host.state === ConnectionState.Connecting)) {
+      if (rows.length || hosts.some(host => host.groups.length && host.lastSyncedAt) ||
+        (settled && !this.hosts.some(host => host.state === ConnectionState.Connecting))) {
         this.catalogReady = true;
       }
       this.rebuildStrip();
@@ -268,11 +269,14 @@ export struct HomePage {
   private rebuildStrip(): void {
     const offline = new Set(this.hosts.filter(host => host.state !== ConnectionState.Connected)
       .map(host => host.profile.hostId));
+    this.botHosts.filter(host => host.stale).forEach(host => offline.add(host.hostId));
     this.stripItems = homeBotStrip(this.catalogRows, this.botHosts, this.agentRows, this.pins, offline);
   }
 
   private openStripItem(key: string): void {
     const item = this.stripItems.find(current => current.key === key);
+    const host = this.botHosts.find(value => value.hostId === item?.hostId);
+    if (item?.row?.stale || (!item?.row && host?.groupsStale)) return;
     if (item?.row) {
       this.onBotOpen(item.row);
     } else if (item) {
@@ -293,7 +297,7 @@ export struct HomePage {
   }
 
   private sideChats(): HomeBotRow[] {
-    return this.catalogRows.filter(row => !row.bot.paused &&
+    return this.catalogRows.filter(row => !row.stale && !row.bot.paused &&
       this.botHosts.some(host => host.hostId === row.hostId && host.creation?.mobile));
   }
 
@@ -384,7 +388,7 @@ export struct HomePage {
       if (this.matchingAgents().length) {
         GroupedCard() {
           ForEach(this.matchingAgents(), (row: AgentActivityRow) => {
-            ActiveConversationRow({ row, onOpen: this.onAgentOpen })
+            ActiveConversationRow({ row, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
           }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.time, row.status, row.unread]))
         }
       }
@@ -400,6 +404,10 @@ export struct HomePage {
         Text($r('app.string.home_search_empty')).fontSize(14).fontColor($r('app.color.orca_muted'))
       }
     }.width('100%').padding(SCREEN_INSET)
+  }
+
+  private openAgent(row: AgentActivityRow): void {
+    if (row.paneKey && row.status !== 'unverifiable') this.onAgentOpen(row);
   }
 
   private activeCountForHost(hostId: string): number {
@@ -453,8 +461,16 @@ export struct HomePage {
               if (this.query.trim()) {
                 this.searchResults()
               } else {
+                if (this.catalogReady && !this.stripItems.length && this.botHosts.some(host => host.stale)) {
+                  Text($r('app.string.cache_sync_unavailable')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                }
+                if (this.botHosts.some(host => host.syncing || host.stale || (host.groupsStale && host.groups.length > 0)) &&
+                  this.stripItems.length) {
+                  Text(this.botHosts.some(host => host.syncing) ? $r('app.string.cache_sync_updating') :
+                    $r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                }
                 if (!this.catalogReady || this.stripItems.length) {
-                  HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady, service: this.service,
+                  HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady || this.stripItems.length > 0, service: this.service,
                     onOpen: (key: string) => this.openStripItem(key) })
                 }
                 Column() {
@@ -520,7 +536,7 @@ export struct HomePage {
                         if (index > 0) {
                           GroupedDivider({ insetStart: 44 })
                         }
-                        ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
+                        ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
                       }, (key: string) => key)
                     }
                   }

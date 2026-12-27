@@ -1,3 +1,4 @@
+import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { UiIcon } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import {
@@ -90,6 +91,17 @@ export struct BotItemsPage {
   private token = 0;
   private visible = false;
   private pendingInitialItem = false;
+  @State private stale: boolean = true;
+  private scope = '';
+  private confirmed = false;
+
+  private previewItems(scope: string): void {
+    snapshots.read(this.hostId, scope).then(page => {
+      if (this.visible && this.scope === scope && !this.confirmed && page?.payload.items?.length) {
+        this.items = page.payload.items;
+      }
+    });
+  }
 
   aboutToAppear(): void {
     this.visible = true;
@@ -99,11 +111,34 @@ export struct BotItemsPage {
     this.stopObserving = this.service!.observeHosts(() => {
       const host = this.service!.getHostSnapshot(this.hostId);
       this.state = host?.state ?? ConnectionState.Idle;
+      const scope = host?.fault?.action === 'pair' ? '' :
+        snapshotKind('items', pairingScope(host?.profile), this.bot?.id);
+      if (this.scope !== scope) {
+        this.token++;
+        this.epoch = 0;
+        this.scope = scope;
+        this.confirmed = false;
+        this.stale = true;
+        this.items = [];
+        this.page = undefined;
+        this.listAsks = [];
+        this.detailAnswers = undefined;
+        this.closedCursor = '';
+        this.seen = 0;
+        this.selected = [];
+        this.nextStatus = '';
+        this.pending = undefined;
+        this.comment = '';
+        this.note = '';
+        if (scope) this.previewItems(scope);
+      }
       if (this.state === ConnectionState.Connected && this.epoch !== host?.connectionEpoch) {
+        this.stale = true;
         this.mediaEpoch = 0;
         this.epoch = host?.connectionEpoch ?? 0;
         this.refresh();
       } else if (this.state !== ConnectionState.Connected) {
+        this.stale = true;
         this.epoch = 0;
         this.mediaEpoch = 0;
         this.token++;
@@ -149,6 +184,8 @@ export struct BotItemsPage {
     }
     const token = ++this.token;
     this.loading = true;
+    if (!older) this.stale = true;
+    this.problem = '';
     try {
       const hostId = this.hostId;
       const rpc = this.service!.rpcFor(hostId);
@@ -189,7 +226,11 @@ export struct BotItemsPage {
       }
       const owned = list.items.filter(item => item.owner.botId === this.bot!.id);
       const old = older ? this.items.filter(item => !owned.some(next => next.uid === item.uid)) : [];
-      this.items = old.concat(owned);
+      const next = old.concat(owned);
+      if (JSON.stringify(this.items) !== JSON.stringify(next)) this.items = next;
+      this.confirmed = true;
+      this.stale = false;
+      snapshots.write(hostId, this.scope, { items: this.items });
       if (!this.uid) this.mediaEpoch = this.epoch;
       this.closedCursor = list.nextClosedCursor ?? '';
       if (!older) {
@@ -336,7 +377,7 @@ export struct BotItemsPage {
   }
 
   private async write(action: () => Promise<void>): Promise<void> {
-    if (!this.visible || this.busy || !this.online()) {
+    if (this.stale || !this.visible || this.busy || !this.online()) {
       return;
     }
     const hostId = this.hostId;
@@ -369,7 +410,7 @@ export struct BotItemsPage {
   }
 
   private submitInlineReply(item: BotItem): void {
-    if (this.busy || this.loading || !this.visible || !this.online() || !this.comment.trim() ||
+    if (this.stale || this.busy || this.loading || !this.visible || !this.online() || !this.comment.trim() ||
       (this.uid ? !this.currentDetail(item.uid) : this.inlineReplyUid !== item.uid)) {
       return;
     }
@@ -509,6 +550,7 @@ export struct BotItemsPage {
       },
       {
         value: localized($r('app.string.bot_mark_read')),
+        enabled: !this.stale && this.online() && !this.busy && !this.loading,
         action: () => {
           if (this.online() && !this.busy && !this.loading) {
             this.markRead();
@@ -620,7 +662,7 @@ export struct BotItemsPage {
   }
 
   private canReply(): boolean {
-    return this.online() && this.caps.includes(BOTS_ITEMS) && !this.busy && !this.loading && !this.pending;
+    return !this.stale && this.online() && this.caps.includes(BOTS_ITEMS) && !this.busy && !this.loading && !this.pending;
   }
 
   private currentCard(card: BotAskCard, detail: boolean): boolean {
@@ -719,7 +761,7 @@ export struct BotItemsPage {
         if (this.pending.requestId) {
           Button(localized($r('app.string.bot_retry_note')), { type: ButtonType.Normal })
             .margin(4).borderRadius(RADIUS.control).constraintSize({ minHeight: 44 })
-            .enabled(this.online() && !this.busy && !this.loading).onClick(() => this.submitInlineReply(item))
+            .enabled(!this.stale && this.online() && !this.busy && !this.loading).onClick(() => this.submitInlineReply(item))
         }
         Button(localized($r('app.string.bot_end_confirm')), { type: ButtonType.Normal })
           .margin(4).borderRadius(RADIUS.control).constraintSize({ minHeight: 44 })
@@ -882,7 +924,7 @@ export struct BotItemsPage {
               this.onAutomations(this.bot);
             }
           })
-        if (this.canCreateAutomation && this.online()) {
+        if (this.canCreateAutomation && this.online() && !this.stale) {
           GroupedDivider({ insetStart: 14 })
           Button({ type: ButtonType.Normal }) {
             Row({ space: 10 }) {
@@ -1273,7 +1315,10 @@ export struct BotItemsPage {
       }
       Scroll() {
         Column({ space: 12 }) {
-          if (this.loading) {
+          if (this.items.length && (this.stale || this.loading)) {
+            Text(this.loading ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
+              .fontSize(12).fontColor($r('app.color.orca_muted'))
+          } else if (this.loading) {
             Text($r('app.string.bot_reading_items')).fontColor($r('app.color.orca_muted'))
           }
           if (this.uid) {
@@ -1305,7 +1350,7 @@ export struct BotItemsPage {
                   this.statusControls()
                 }
               }
-            } else if (!this.loading && !this.problem && this.online()) {
+            } else if (!this.stale && !this.loading && !this.problem && this.online()) {
               Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
             }
             if (this.items.length && !this.groupedItems().needsYou.length && !this.groupedItems().active.length &&
@@ -1358,7 +1403,7 @@ export struct BotItemsPage {
               Button($r('app.string.bot_more_closed'), { type: ButtonType.Normal })
                 .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
                 .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
-                .enabled(!this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
+                .enabled(!this.stale && !this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
             }
             this.itemAutomationsSection()
           }
