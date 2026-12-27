@@ -1,3 +1,5 @@
+import { pairingScope, snapshotKind, snapshots } from '../../storage/EncryptedSnapshotCache';
+import type { CachedChatTail } from '../../storage/ChatTailCache';
 import type { OrcaClientService } from '../../app/OrcaClientService';
 import { readBotConversations } from '../../app/BotConversations';
 import { agentActivityRows, sessionIdForPane } from '../../rpc/AgentActivity';
@@ -149,6 +151,39 @@ export function publishedSession(snapshot: SessionTabs | SessionTabsEvent, workt
 
 function hostIdentity(host: HostProfile): string {
   return JSON.stringify([host.hostId, host.publicKeyB64, host.pairedDeviceId, host.hostDescriptor?.installationId]);
+}
+
+// Read-only data, deliberately incompatible with VerifiedLaunch. No RPC or navigation.
+// The caller supplies foreground/unlock/navigation guards for the lifetime of the preview.
+export async function localLaunchPreview(place: LaunchPlace, client: OrcaClientService,
+  allowed: () => boolean): Promise<CachedChatTail | undefined> {
+  const id = place.hostId;
+  if (!allowed() || !id || !canRestore(place, Date.now())) return undefined;
+  const profiles = client.listHosts().filter(profile => profile.hostId === id);
+  const identity = profiles.length === 1 ? pairingScope(profiles[0]) : '';
+  const current = (): boolean => {
+    const host = client.getHostSnapshot(id);
+    return allowed() && !!identity && host?.fault?.action !== 'pair' && host?.state !== ConnectionState.Failed &&
+      pairingScope(host?.profile) === identity;
+  };
+  if (!current()) return undefined;
+  if (place.kind === 'session' && place.sessionId) {
+    const page = client.chatTails.localPreview(id, identity, place.sessionId);
+    return page?.location ? page : undefined;
+  }
+  if (place.kind !== 'bot-chat' || !place.botId || !place.chatId) return undefined;
+  const directory = await snapshots.read(id, snapshotKind('chats', identity, place.botId));
+  if (!current()) return undefined;
+  const matches = directory?.payload.chats?.filter(chat => chat.id === place.chatId && !chat.closed);
+  if (matches?.length === 1) {
+    const chat = matches[0];
+    return client.chatTails.localPreview(id, identity, chat.liveSessionId || chat.id, '', '',
+      chat.home ? place.botId : '');
+  }
+  if (directory) return undefined;
+  const mapping = await snapshots.read(id, snapshotKind('home', identity, place.botId));
+  return current() && mapping?.payload.home === place.chatId ?
+    client.chatTails.localPreview(id, identity, place.chatId, '', '', place.botId) : undefined;
 }
 
 // The caller owns the deadline and cancellation. Never dial, change selection or open a chat here.

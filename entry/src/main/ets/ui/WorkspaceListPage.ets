@@ -1,3 +1,4 @@
+import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { ReadChanges } from '../app/ViewedActivity';
 import { AgentActivityRow } from '../rpc/AgentActivity';
@@ -301,6 +302,33 @@ export struct WorkspaceListPage {
   private stopObserving?: () => void;
   private epoch = 0;
   private scope?: string;
+  private identity = '';
+  @State private treeConfirmed: boolean = false;
+  @State private reposConfirmed: boolean = false;
+
+  private restoreWorkspace(identity: string): void {
+    const current = (): boolean => this.visible && this.identity === identity;
+    snapshots.read(this.hostId, snapshotKind('repos', identity)).then(page => {
+      if (current() && !this.reposConfirmed && !this.repos.length && page?.payload.repos) {
+        this.repos = page.payload.repos;
+        this.updateRows();
+      }
+    });
+    snapshots.read(this.hostId, snapshotKind('worktrees', identity)).then(page => {
+      if (current() && !this.hasWorktrees && page?.payload.worktrees?.length) {
+        this.applyWorktrees({ worktrees: page.payload.worktrees, totalCount: page.payload.worktrees.length,
+          truncated: page.payload.truncated === true });
+      }
+    });
+  }
+
+  private openAgent(row: AgentActivityRow): void {
+    if (this.treeConfirmed && row.paneKey && row.status !== 'unverifiable') this.onAgentOpen(row);
+  }
+
+  private openTree(tree: Worktree): void {
+    if (this.treeConfirmed) this.onOpen(tree);
+  }
   private visible = false;
 
   aboutToAppear(): void {
@@ -321,6 +349,10 @@ export struct WorkspaceListPage {
   }
 
   private cancelReads(): void {
+    this.treeConfirmed = false;
+    this.reposConfirmed = false;
+    this.organizeOpen = false;
+    this.createOpen = false;
     this.repoCatalogVersion++;
     this.repoCatalog = undefined;
     this.repoRead.cancel();
@@ -330,6 +362,7 @@ export struct WorkspaceListPage {
   }
 
   private hostChanged(): void {
+    this.identity = '';
     this.filterOpen = false;
     this.createOpen = false;
     this.epoch = 0;
@@ -352,11 +385,23 @@ export struct WorkspaceListPage {
       return;
     }
     const host = this.service!.getHostSnapshot(this.hostId);
-    this.transport = host?.connectionTransport;
     this.state = host?.state ?? ConnectionState.Idle;
+    const identity = host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+    if (this.identity !== identity) {
+      this.cancelReads();
+      this.identity = identity;
+      this.repos = [];
+      this.worktrees = [];
+      this.hasWorktrees = false;
+      this.truncated = false;
+      this.updateRows();
+      if (identity) this.restoreWorkspace(identity);
+    }
+    this.transport = host?.connectionTransport;
     this.needsPairing = host?.fault?.action === 'pair';
     this.connectionProblem = host?.fault ? faultMessage(host.fault, localized($r('app.string.ws_connect_failed'))) : '';
-    if (this.state === ConnectionState.Connected) {
+    if (this.state === ConnectionState.Connected && !this.needsPairing) {
+      if (this.epoch !== host?.connectionEpoch) this.cancelReads();
       this.epoch = host?.connectionEpoch ?? 0;
       this.ensureCatalog();
     } else {
@@ -396,6 +441,11 @@ export struct WorkspaceListPage {
         }).catch(() => {});
         return !scope && refreshed ? refreshed : rpc.readWorktrees(scope, force);
       }, listing => {
+        this.treeConfirmed = true;
+        if (!scope) {
+          snapshots.write(this.hostId, snapshotKind('worktrees', this.identity),
+            { worktrees: listing.worktrees, truncated: listing.truncated });
+        }
         this.applyWorktrees(listing);
         if (!scope && listing.truncated && onlyRepo) {
           this.loadWorktrees(false);
@@ -414,6 +464,8 @@ export struct WorkspaceListPage {
     }
     this.repoRead.ensure<RepoList>(this.pageId, 'repo.list', this.epoch, this.filters.repoIds.length === 0, force,
       () => rpc.readRepos(force), listing => {
+        this.reposConfirmed = true;
+        snapshots.write(this.hostId, snapshotKind('repos', this.identity), { repos: listing.repos });
         this.applyRepos(listing);
         const selected = this.filters.repoIds.filter(id => this.repos.some(repo => repo.id === id));
         if (selected.length !== this.filters.repoIds.length) {
@@ -444,6 +496,7 @@ export struct WorkspaceListPage {
   }
 
   private applyWorktrees(listing: WorktreeList): void {
+    if (this.hasWorktrees && this.worktrees === listing.worktrees && this.truncated === listing.truncated) return;
     this.worktrees = listing.worktrees;
     this.hasWorktrees = true;
     this.truncated = listing.truncated;
@@ -576,7 +629,7 @@ export struct WorkspaceListPage {
   }
 
   private openCreate(): void {
-    if (this.state !== ConnectionState.Connected || !this.repos.some(creatableRepo)) return;
+    if (!this.reposConfirmed || this.state !== ConnectionState.Connected || !this.repos.some(creatableRepo)) return;
     this.createDraft = this.createDrafts.get(this.hostId) ?? new WorkspaceCreateDraft();
     this.createDrafts.set(this.hostId, this.createDraft);
     const onlyRepo = this.filters.repoIds.length === 1 ? this.filters.repoIds[0] : '';
@@ -587,7 +640,7 @@ export struct WorkspaceListPage {
   }
 
   private openOrganize(tree: Worktree): void {
-    if (this.state !== ConnectionState.Connected || this.organizeBusy) {
+    if (!this.treeConfirmed || this.state !== ConnectionState.Connected || this.organizeBusy) {
       return;
     }
     this.organizeTree = tree;
@@ -605,7 +658,7 @@ export struct WorkspaceListPage {
 
   private async organize(tree: Worktree, action: string, status?: string): Promise<void> {
     const current = this.worktrees.find(row => row.id === tree.id);
-    if (!current || this.organizeBusy || this.state !== ConnectionState.Connected) {
+    if (!this.treeConfirmed || !current || this.organizeBusy || this.state !== ConnectionState.Connected) {
       return;
     }
     const host = this.hostId;
@@ -659,7 +712,7 @@ export struct WorkspaceListPage {
       (tree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread'))),
       { type: ButtonType.Normal })
       .height('100%').padding(12).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_soft_accent'))
-      .fontColor($r('app.color.orca_ink')).enabled(!this.organizeBusy && this.state === ConnectionState.Connected)
+      .fontColor($r('app.color.orca_ink')).enabled(this.treeConfirmed && !this.organizeBusy && this.state === ConnectionState.Connected)
       .onClick(() => this.organize(tree, action))
   }
 
@@ -680,7 +733,7 @@ export struct WorkspaceListPage {
           Button($r('app.string.ws_new_tab'), { type: ButtonType.Normal })
             .width('100%').height(48).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
             .fontColor($r('app.color.orca_accent')).focusBox(actionFocus())
-            .enabled(!this.organizeBusy && this.state === ConnectionState.Connected)
+            .enabled(this.treeConfirmed && !this.organizeBusy && this.state === ConnectionState.Connected)
             .onClick(() => {
               const tree = this.organizeTree;
               if (!tree || tree.isArchived || this.state !== ConnectionState.Connected) return;
@@ -887,13 +940,16 @@ export struct WorkspaceListPage {
           Text($r('app.string.ws_partial')).fontSize(12).fontColor($r('app.color.orca_muted'))
             .padding({ left: 16, right: 16, top: 4, bottom: 4 })
         }
-        if (this.rowCount === 0 && (this.treeStatus.phase === 'loading' || this.treeStatus.phase === 'slow')) {
+        if (this.rowCount > 0 && !this.treeConfirmed) {
+          Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+        }
+        if (this.rowCount === 0 && !this.hasWorktrees && (this.treeStatus.phase === 'loading' || this.treeStatus.phase === 'slow')) {
           LoadingSkeleton({ label: localized($r('app.string.ws_loading')) })
         } else if (this.rowCount === 0 && this.hasWorktrees && this.treeStatus.phase === 'ready') {
           Notice({ title: this.filters.query || this.filters.repoIds.length || this.filters.status ?
             localized($r('app.string.ws_no_match')) : localized($r('app.string.ws_empty')) })
           if (this.wide && !this.filters.query && !this.filters.repoIds.length && !this.filters.status &&
-            this.repos.some(creatableRepo)) {
+            this.reposConfirmed && this.repos.some(creatableRepo)) {
             Button($r('app.string.ws_new'), { type: ButtonType.Normal })
               .height(44).padding({ left: 14, right: 14 }).margin({ left: 16 })
               .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_panel'))
@@ -908,7 +964,7 @@ export struct WorkspaceListPage {
             ListItem() {
               WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
                 selectedWorktree: this.selectedWorktree,
-                onOpen: this.onOpen, onAgentOpen: this.onAgentOpen,
+                onOpen: (tree: Worktree) => this.openTree(tree), onAgentOpen: (row: AgentActivityRow) => this.openAgent(row),
                 onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
                 onToggle: (group: string) => this.toggleGroup(group),
                 onManage: (tree: Worktree) => this.openOrganize(tree) })
@@ -934,7 +990,7 @@ export struct WorkspaceListPage {
             UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 20, tint: $r('app.color.orca_on_create_action') })
           }.width(44).height(44).padding(0).flexShrink(0).backgroundColor($r('app.color.orca_create_action'))
             .borderRadius(RADIUS.control).accessibilityText(localized($r('app.string.ws_new')))
-            .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
+            .enabled(this.reposConfirmed && this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
             .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
             .onClick(() => { this.openCreate(); })
@@ -946,7 +1002,7 @@ export struct WorkspaceListPage {
               ListItem() {
                 WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
                   selectedWorktree: this.selectedWorktree,
-                  onOpen: this.onOpen, onAgentOpen: this.onAgentOpen,
+                  onOpen: (tree: Worktree) => this.openTree(tree), onAgentOpen: (row: AgentActivityRow) => this.openAgent(row),
                   onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
                   onToggle: (group: string) => this.toggleGroup(group),
                   onManage: (tree: Worktree) => this.openOrganize(tree) })
@@ -966,7 +1022,7 @@ export struct WorkspaceListPage {
             filterBadgeCount: this.filters.repoIds.length + (this.filters.status ? 1 : 0),
             showAdd: true,
             addLabel: localized($r('app.string.ws_new')),
-            addEnabled: this.state === ConnectionState.Connected && this.repos.some(creatableRepo),
+            addEnabled: this.reposConfirmed && this.state === ConnectionState.Connected && this.repos.some(creatableRepo),
             bottomInset: this.bottomInset,
             onQueryChange: (value: string) => this.filters.query = value,
             onFilter: () => this.openFilters(),

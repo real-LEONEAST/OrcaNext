@@ -1,3 +1,4 @@
+import { snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { AgentTarget, sessionIdForPane } from '../rpc/AgentActivity';
 import { BOTS_MOBILE, botFolderWorktreeTarget } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
@@ -12,6 +13,46 @@ export function cachedBotHome(cache: ChatTailCache, hostId: string, bot: Desktop
   const page = cache.botHome(hostId, bot.id);
   return page ? { id: page.sessionId, liveSessionId: page.sessionId, title: null, home: true,
     agent: bot.agent ?? '', agentSource: 'bot', worktreeId: bot.folderWorkspaceId } : undefined;
+}
+
+// Callers that navigate, launch or mark read must await a live directory. A preview
+// deliberately has no tabs or capabilities and is never returned on that path.
+class DirectoryScope {
+  readonly hostId: string;
+  readonly identity: string;
+  readonly epoch: number;
+  readonly requests = new Map<string, number>();
+  readonly current: () => boolean;
+
+  constructor(hostId: string, identity: string, epoch: number, current: () => boolean) {
+    this.current = current;
+    this.hostId = hostId;
+    this.identity = identity;
+    this.epoch = epoch;
+  }
+}
+
+const directories = new WeakMap<RuntimeRpc, DirectoryScope>();
+
+export function bindBotDirectory(rpc: RuntimeRpc, hostId: string, identity: string, epoch: number,
+  current: () => boolean = () => true): void {
+  const prior = directories.get(rpc);
+  if (identity && (prior?.hostId !== hostId || prior.identity !== identity || prior.epoch !== epoch)) {
+    directories.set(rpc, new DirectoryScope(hostId, identity, epoch, current));
+  }
+}
+
+export interface DirectoryPreview {
+  chats: BotConversation[];
+  stale: boolean;
+  lastSyncedAt: number;
+}
+
+export async function previewBotDirectory(hostId: string, identity: string, botId: string,
+  current: () => boolean): Promise<DirectoryPreview | undefined> {
+  const page = await snapshots.read(hostId, snapshotKind('chats', identity, botId));
+  return current() && page?.payload.chats ?
+    { chats: page.payload.chats, stale: true, lastSyncedAt: page.savedAt } : undefined;
 }
 
 export interface BotDirectory {
@@ -84,11 +125,20 @@ async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Pro
 
 export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
   selected?: BotConversation): Promise<BotDirectory> {
+  const scope = directories.get(rpc);
+  const ticket = (scope?.requests.get(bot.id) ?? 0) + 1;
+  scope?.requests.set(bot.id, ticket);
   const published = readBotTabs(rpc, bot);
   const chats = await readChats(rpc, bot, mobile);
   const tabs = await published;
   for (const chat of chats) {
     restoreAgent(rpc, bot, chat, tabs, selected);
+  }
+  if (scope && directories.get(rpc) === scope && scope.requests.get(bot.id) === ticket && scope.current()) {
+    snapshots.write(scope.hostId, snapshotKind('chats', scope.identity, bot.id), { chats });
+    const home = chats.find(chat => chat.home && !chat.closed);
+    snapshots.write(scope.hostId, snapshotKind('home', scope.identity, bot.id),
+      { home: home?.liveSessionId ?? home?.sessionId ?? '' });
   }
   return { chats, tabs };
 }

@@ -1,3 +1,4 @@
+import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -251,6 +252,8 @@ export struct ChatPane {
   private atTail = false;
   private visible = false;
   private activeEpoch = 0;
+  private previewIdentity = '';
+  private savedHome = '';
   private slowTimer = -1;
   @State private slow: boolean = false;
   @State private follow: boolean = true;
@@ -262,7 +265,10 @@ export struct ChatPane {
     if (!this.imageReads) {
       this.imageReads = this.createImageReads();
     }
-    const cached = this.service!.chatTails.read(this.hostId, this.sessionId);
+    const host = this.service!.getHostSnapshot(this.hostId);
+    this.previewIdentity = host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+    const cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
+      this.cacheTabId ? this.worktreeId : '', this.cacheTabId, this.botHome ? this.botId : '');
     if (cached && !this.timeline.journalEpoch) {
       this.timeline.restorePreview(cached.epoch, cached.items);
       this.renderTimeline(false, true);
@@ -418,7 +424,8 @@ export struct ChatPane {
     if (this.tailEpoch && this.tailEpoch !== this.connectionEpoch) {
       this.invalidateTail();
     }
-    if (this.visible && this.online) {
+    if (this.visible && this.online && this.previewIdentity &&
+      pairingScope(this.service?.getHostSnapshot(this.hostId)?.profile) === this.previewIdentity) {
       if (this.connectionEpoch !== 0 && this.activeEpoch !== this.connectionEpoch) {
         this.activeEpoch = this.connectionEpoch;
         this.imageReads?.clear();
@@ -861,7 +868,11 @@ export struct ChatPane {
     const location: ChatCacheLocation | undefined = this.cacheTabId && this.worktreeId ?
       { tabId: this.cacheTabId, worktreeId: this.worktreeId } : undefined;
     this.service!.chatTails.write(this.hostId, this.sessionId, this.timeline.journalEpoch,
-      this.timeline.confirmedTail(ordered, CHAT_TAIL_LIMIT), location, this.botHome && !this.readOnly ? this.botId : undefined);
+      this.timeline.confirmedTail(ordered, CHAT_TAIL_LIMIT), location, this.botHome && !this.readOnly ? this.botId : undefined, this.previewIdentity);
+    if (this.botHome && !this.readOnly && this.botId && this.savedHome !== this.sessionId && this.canWrite) {
+      this.savedHome = this.sessionId;
+      snapshots.write(this.hostId, snapshotKind('home', this.previewIdentity, this.botId), { home: this.sessionId });
+    }
     if (scroll) {
       this.scheduleBottom();
     }
@@ -1162,7 +1173,7 @@ export struct ChatPane {
 
   private async skipQuestion(): Promise<void> {
     const itemId = this.asyncQuestion?.itemId;
-    if (!itemId || this.skippingQuestion || !this.online || !this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
+    if (!itemId || this.skippingQuestion || !this.canWrite || !this.online || !this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
       return;
     }
     const generation = this.generation;
@@ -3190,7 +3201,7 @@ export struct ChatPane {
         if (this.asyncQuestion && this.asyncQuestion.itemId !== this.skippedQuestion &&
           this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
           Notice({ title: localized($r('app.string.agent22_question_title')), detail: this.asyncQuestion.text,
-            action: this.online && !this.skippingQuestion ? localized($r('app.string.agent22_question_skip')) : '',
+            action: this.canWrite && this.online && !this.skippingQuestion ? localized($r('app.string.agent22_question_skip')) : '',
             onAction: () => this.skipQuestion() })
         }
         if (this.draft.pendingSend && !this.draft.submitting) {
@@ -3287,6 +3298,10 @@ export struct ChatPane {
 
   build() {
     Column({ space: 8 }) {
+      if (this.messageCount && !this.canWrite && !this.readOnly && !this.problem) {
+        Text(this.online ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
+          .fontSize(12).fontColor($r('app.color.orca_muted'))
+      }
       if (this.problem && this.online) {
         Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
       }
@@ -3313,7 +3328,7 @@ export struct ChatPane {
               LoadingSkeleton({ label: localized($r('app.string.loading_chat')), chat: true })
             } else if (this.working && this.turnStartedAt > 0) {
               this.turnElapsedBar()
-            } else if (!this.problem) {
+            } else if (!this.problem && this.online && this.journalEpoch) {
               Text($r('app.string.no_messages')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(10)
             }
           }.width('100%').height('100%').alignItems(HorizontalAlign.Center)

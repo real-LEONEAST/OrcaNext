@@ -2,8 +2,10 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import {
-  canRestore, decodeLaunchPlace, launchRecord, LaunchPlace, LaunchRoute, sameLaunchRoute, VerifiedLaunch, verifyLaunch
+  canRestore, decodeLaunchPlace, launchRecord, LaunchPlace, LaunchRoute, sameLaunchRoute, localLaunchPreview, VerifiedLaunch, verifyLaunch
 } from '../ui/models/LaunchPlace';
+import type { CachedChatTail } from './ChatTailCache';
+import { snapshots } from './EncryptedSnapshotCache';
 
 const KEY = 'orca:launchPlace:v1';
 const DECISION_MS = 1000;
@@ -23,6 +25,7 @@ export class LaunchPlaceStore {
   private readonly removed = new Set<string>();
 
   constructor(context: common.UIAbilityContext) {
+    snapshots.bind(context.cacheDir);
     this.opening = this.open(context);
     this.initial = this.read();
   }
@@ -79,6 +82,8 @@ export class LaunchPlaceStore {
 
   removeHost(id: string): void {
     this.removed.add(id);
+    // EntryAbility already reports removed profiles here, including removal from outside HomePage.
+    snapshots.removeHost(id).catch(() => {});
     if (this.last?.hostId === id) {
       clearTimeout(this.stableTimer);
       this.last = undefined;
@@ -115,6 +120,14 @@ export class LaunchPlaceStore {
     clearTimeout(this.stableTimer);
   }
 
+  // A navigation timeout settles restore(), not a preview already shown by the caller.
+  async preview(client: OrcaClientService, allowed: () => boolean): Promise<CachedChatTail | undefined> {
+    const saved = await this.initial;
+    if (!saved || !saved.hostId) return undefined;
+    const current = (): boolean => !this.settled && allowed() && !this.removed.has(saved.hostId!);
+    return localLaunchPreview(saved, client, current);
+  }
+
   // The read starts in onCreate. The budget starts only at the first interactive foreground.
   async restore(client: OrcaClientService, allowed: () => boolean, uptime: () => number,
     apply: (place: LaunchPlace, target: VerifiedLaunch) => void): Promise<void> {
@@ -126,18 +139,21 @@ export class LaunchPlaceStore {
     const active = (): boolean => !this.settled && allowed() && uptime() < deadline;
     const fallback = (): void => {
       if (!this.settled) {
+        // Only navigation expires. Keep the previous location until the UI reports its next route.
         this.cancel();
-        if (allowed()) {
-          this.remember({ tab: 'feed', kind: 'tab' });
-        }
       }
     };
     this.deadlineTimer = setTimeout(fallback, DECISION_MS);
     try {
       const saved = await this.initial;
-      if (!active() || !saved || !canRestore(saved, Date.now()) || (saved.kind === 'tab' && saved.tab === 'feed')) {
+      if (!active()) return;
+      if (!saved || !canRestore(saved, Date.now())) {
+        // Forget invalid, expired and repeatedly interrupted routes, independently of network timeouts.
+        this.cancel();
+        this.remember({ tab: 'feed', kind: 'tab' });
         return;
       }
+      if (saved.kind === 'tab' && saved.tab === 'feed') return;
       const current = (): boolean => active() && !this.removed.has(saved.hostId ?? '');
       const target = await verifyLaunch(saved, client, current);
       if (!target || !target.current()) {
