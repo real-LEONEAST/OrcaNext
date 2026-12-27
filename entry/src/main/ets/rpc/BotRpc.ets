@@ -1,6 +1,9 @@
 import { t } from '../ui/models/Localizer';
+import type { DesktopBot } from './RuntimeRpc';
 
 export const BOTS_MOBILE = 'bots.mobile.v1';
+export const BOT_CREATE_CAP = 'bots.create.v1';
+export const BOT_GROUPS_CAP = 'bots.groups.v1';
 export const BOTS_ITEMS = 'bots.items.v1';
 export const BOTS_TIDY_UP_TIME = 'bots.tidy-up-time.v1';
 export const ITEM_WAITING = 'bots.item-waiting.v1';
@@ -57,6 +60,138 @@ export interface BotChatTree {
 
 export interface BotSession {
   sessionId: string;
+}
+
+export type BotInfo = DesktopBot;
+
+export interface BotAgentChoice {
+  id: string;
+  available: boolean;
+  unavailableReason?: string;
+  label?: string;
+  isSelf?: boolean;
+}
+
+export interface BotAgentChoicesResult {
+  agents: string[];
+  defaultAgent?: string;
+  unavailable: string[];
+  newChatAgents?: string[];
+  failed?: boolean;
+  // New bot and New chat have independent availability on the same host.
+  unavailableReasons?: Record<string, string>;
+  newChatUnavailable?: Record<string, string>;
+}
+
+// Orca 1.4.323 BOT_AGENTS. Display aliases and terminal-only programs are not wire IDs.
+const botAgents: string[] = [
+  'claude', 'codex', 'antigravity', 'grok', 'opencode', 'omp', 'pi', 'cursor', 'hermes',
+  'copilot', 'opencode2', 'kimi', 'kiro', 'aug', 'goose', 'kilo', 'mimo-code', 'gemini',
+  'droid', 'qwen-code', 'cline', 'devin', 'codebuddy', 'muse', 'dsh', 'qoder-cn'
+];
+
+export function isBotAgent(id: string): boolean {
+  return botAgents.includes(id);
+}
+
+interface ChatAgentRow {
+  agent: string;
+  unavailable?: string;
+}
+
+interface AgentChoicesReply {
+  agents?: string[];
+  defaultAgent?: string;
+  unavailable?: Record<string, string> | string[];
+  newChatAgents?: Array<ChatAgentRow | string>;
+  failed?: boolean;
+}
+
+export function decodeBotAgentChoices(value: Object | undefined, sideChat: boolean): BotAgentChoicesResult {
+  const reply = value as AgentChoicesReply;
+  const hasChats = Array.isArray(reply?.newChatAgents);
+  const failed = reply?.failed === true || !Array.isArray(reply?.agents);
+  // Keep an unknown self ID for the side-chat policy, but never offer it for manual creation.
+  const agents = failed ? (sideChat ? [] : botAgents.slice()) : sideChat ?
+    reply.agents!.filter(id => typeof id === 'string' && !!id.trim()) : botAgents.filter(id => reply.agents!.includes(id));
+  const result: BotAgentChoicesResult = { agents, unavailable: [] };
+  if (reply?.failed === true || (failed && !(sideChat && hasChats))) {
+    result.failed = true;
+  }
+  if (!failed) {
+    const priority = botAgents.slice();
+    priority.splice(priority.indexOf('antigravity'), 1);
+    priority.splice(priority.indexOf('pi') + 1, 0, 'antigravity');
+    result.defaultAgent = agents.find(id => id === reply?.defaultAgent) ?? priority.find(id => agents.includes(id));
+  }
+  const absent = reply?.unavailable;
+  if (Array.isArray(absent)) {
+    result.unavailable = absent.filter(isBotAgent);
+  } else if (absent && typeof absent === 'object') {
+    result.unavailableReasons = {};
+    for (const id of botAgents) {
+      if (typeof absent[id] === 'string') {
+        result.unavailable.push(id);
+        result.unavailableReasons[id] = absent[id];
+      }
+    }
+  }
+  if (hasChats) {
+    const ids: string[] = [];
+    const reasons: Record<string, string> = {};
+    for (const row of reply.newChatAgents!) {
+      const id = typeof row === 'string' ? row : row?.agent;
+      if (typeof id !== 'string' || !id.trim() || ids.includes(id)) {
+        continue;
+      }
+      ids.push(id);
+      if (typeof row === 'string' && result.unavailable.includes(id)) {
+        reasons[id] = result.unavailableReasons?.[id] ?? 'unavailable';
+      } else if (typeof row !== 'string' && isBotAgent(id) && typeof row.unavailable === 'string' && row.unavailable) {
+        reasons[id] = row.unavailable;
+      }
+    }
+    result.newChatAgents = ids;
+    result.newChatUnavailable = reasons;
+  }
+  return result;
+}
+
+export interface BotCreateParams {
+  name: string;
+  agent: string;
+  avatar?: string;
+  // The manual form supplies identity text. Only the structured seed goes on the wire.
+  seed?: string;
+}
+
+export interface BotCreateResult { bot: BotInfo }
+export interface BotResetHomeResult { sessionId?: string; bot?: BotInfo }
+
+export interface BotChatFlags {
+  working?: boolean;
+  needsYou?: boolean;
+  unread?: boolean;
+}
+
+export interface BotConversation extends BotChatFlags {
+  id: string;
+  sessionId?: string;
+  title: string | null;
+  home: boolean;
+  origin?: string;
+  originLabel?: string;
+  foldableRunOf?: string;
+  lastActiveAt?: number;
+  // The directory badge can combine activity and thread state. Keep the host evidence separate.
+  activityUnread?: boolean;
+  unseen?: boolean;
+  turnDone?: BotTurnDone;
+  closed?: boolean;
+  liveSessionId?: string;
+  agent: string;
+  agentSource?: 'selected' | 'tab' | 'bot';
+  worktreeId?: string;
 }
 
 export interface BotItemOwner {

@@ -1,6 +1,7 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentChoice, AgentCreateParams, agentTitle } from '../rpc/AgentControl';
 import { RpcError } from '../rpc/RpcConnection';
+import { hasAuthoritativeTabRead } from './models/SessionManagement';
 import { ConnectionState } from '../session/HostSession';
 import { actionFocus } from './Chrome';
 import { localized } from './models/Localized';
@@ -16,8 +17,10 @@ export class AgentLaunchDraft {
 @Component
 export struct AgentLaunchSheet {
   @Require service?: OrcaClientService = undefined;
-  @Prop hostId: string = '';
-  @Prop worktreeId: string = '';
+  @Prop @Watch('load') hostId: string = '';
+  @Prop @Watch('load') worktreeId: string = '';
+  @Prop @Watch('load') connectionGeneration: number = 0;
+  isCurrent: () => boolean = () => true;
   @ObjectLink draft: AgentLaunchDraft;
   onCreated: (sessionId: string, agent: string) => void = () => {};
   @State private choices: AgentChoice[] = [];
@@ -25,6 +28,7 @@ export struct AgentLaunchSheet {
   @State private loading: boolean = true;
   @State private catalogProblem: string = '';
   private visible = false;
+  private requestSeq = 0;
 
   aboutToAppear(): void {
     this.visible = true;
@@ -33,26 +37,44 @@ export struct AgentLaunchSheet {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.requestSeq++;
   }
 
   private async load(): Promise<void> {
+    const request = ++this.requestSeq;
+    if (!this.visible) {
+      return;
+    }
+    const hostId = this.hostId;
+    const worktree = this.worktreeId;
+    const current = (): boolean => this.visible && this.isCurrent() && request === this.requestSeq &&
+      this.hostId === hostId && this.worktreeId === worktree;
     this.loading = true;
+    this.choices = [];
     this.catalogProblem = '';
     try {
       const result = await this.service!.rpcFor(this.hostId).agentCatalog();
+      if (!current()) {
+        return;
+      }
       if (!Array.isArray(result?.agents)) {
         throw new RpcError('protocol', 'Invalid agent catalog');
       }
       this.choices = result.agents.filter(choice => typeof choice.agent === 'string' && choice.agent.length > 0);
     } catch (error) {
+      if (!current()) {
+        return;
+      }
       if (error instanceof RpcError && ['method_not_found', 'unknown_method', 'method_not_supported'].includes(error.code)) {
         this.choices = [{ agent: 'codex' }, { agent: 'claude' }];
       } else {
         this.catalogProblem = friendlyError(error as Error, localized($r('app.string.aux_agents_unreadable')));
       }
     } finally {
-      this.selected = this.draft.pending?.agent ?? this.choices[0]?.agent ?? '';
-      this.loading = false;
+      if (current()) {
+        this.selected = this.draft.pending?.agent ?? this.choices[0]?.agent ?? '';
+        this.loading = false;
+      }
     }
   }
 
@@ -65,55 +87,81 @@ export struct AgentLaunchSheet {
   }
 
   private async submit(): Promise<void> {
-    if (this.draft.busy || (!this.selected && !this.draft.pending)) {
+    if (!this.visible || !this.isCurrent() || this.draft.busy || (!this.selected && !this.draft.pending)) {
       return;
     }
-    this.draft.busy = true;
-    this.draft.problem = '';
-    const worktree = 'id:' + this.worktreeId;
-    const retry = this.draft.pending !== undefined;
+    const hostId = this.hostId;
+    const worktreeId = this.worktreeId;
+    const worktree = 'id:' + worktreeId;
+    const epoch = this.connectionGeneration;
+    const token = ++this.requestSeq;
+    const draft = this.draft;
+    const retry = draft.pending !== undefined;
+    const current = (): boolean => {
+      const host = this.service!.getHostSnapshot(hostId);
+      return this.visible && token === this.requestSeq && this.isCurrent() && this.hostId === hostId &&
+        this.worktreeId === worktreeId && host?.state === ConnectionState.Connected && host.connectionEpoch === epoch;
+    };
+    if (!current()) {
+      return;
+    }
+    draft.busy = true;
+    draft.problem = '';
     try {
-      if (this.service!.getHostSnapshot(this.hostId)?.state !== ConnectionState.Connected) {
-        throw new RpcError('disconnected', 'Host is offline');
-      }
-      const rpc = this.service!.rpcFor(this.hostId);
-      let request = this.draft.pending;
-      if (request) {
-        const tabs = await rpc.listTabs(worktree).catch(() => undefined);
-        const sessionId = request.envelope.sessionId;
-        if (tabs?.tabs.some(tab => tab.sessionId === sessionId)) {
-          this.finish(request);
+      const rpc = this.service!.rpcFor(hostId);
+      if (draft.pending) {
+        // Checking an uncertain result is a read, even if the tab has not been published yet.
+        const pending = draft.pending;
+        const snapshot = await rpc.listTabs(worktree);
+        if (!current()) {
           return;
         }
-      } else {
-        const support = await rpc.readAgentCreateSupport(worktree, this.selected);
-        if (support?.supported !== true) {
-          this.draft.problem = support?.reason === 'workspace-access' ? localized($r('app.string.aux_workspace_unavailable')) :
-            support?.reason === 'chat-program' ? localized($r('app.string.aux_install_agent')) :
-            localized($r('app.string.aux_launch_unavailable'));
-          return;
+        if (pending.worktree === worktree && (snapshot.worktree === worktree || snapshot.worktree === worktreeId) &&
+          hasAuthoritativeTabRead(snapshot, 'agent-session') &&
+          snapshot.tabs.some(tab => tab.type === 'agent-session' && tab.sessionId === pending.envelope.sessionId)) {
+          this.finish(pending);
+        } else {
+          draft.problem = localized($r('app.string.aux_create_unconfirmed'));
         }
-        request = rpc.prepareAgentCreate(worktree, this.selected);
-        this.draft.pending = request;
+        return;
       }
+      const agent = this.selected;
+      const support = await rpc.readAgentCreateSupport(worktree, agent);
+      if (!current()) {
+        return;
+      }
+      if (support?.supported !== true) {
+        draft.problem = support?.reason === 'workspace-access' ? localized($r('app.string.aux_workspace_unavailable')) :
+          support?.reason === 'chat-program' ? localized($r('app.string.aux_install_agent')) :
+          localized($r('app.string.aux_launch_unavailable'));
+        return;
+      }
+      const request = rpc.prepareAgentCreate(worktree, agent);
+      draft.pending = request;
       const result = await rpc.createAgent(request);
+      if (!current()) {
+        return;
+      }
       if (result?.ok && result.value?.sessionId === request.envelope.sessionId) {
         this.finish(request);
-      } else if (!retry && result?.ok === false && result.refusal?.createAttemptRefusedBeforeCommit === true) {
-        this.draft.pending = undefined;
-        this.draft.problem = localized($r('app.string.aux_create_rejected'));
+      } else if (result?.ok === false && result.refusal?.createAttemptRefusedBeforeCommit === true) {
+        draft.pending = undefined;
+        draft.problem = localized($r('app.string.aux_create_rejected'));
       } else {
-        this.draft.problem = localized($r('app.string.aux_create_maybe'));
+        draft.problem = localized($r('app.string.aux_create_maybe'));
       }
     } catch (error) {
+      if (!current()) {
+        return;
+      }
       if (!retry && error instanceof RpcError &&
         ['method_not_found', 'method_not_supported', 'unknown_method', 'permission_denied', 'invalid_params'].includes(error.code)) {
-        this.draft.pending = undefined;
+        draft.pending = undefined;
       }
-      this.draft.problem = this.draft.pending ? localized($r('app.string.aux_create_unconfirmed')) :
+      draft.problem = draft.pending ? localized($r('app.string.aux_create_unconfirmed')) :
         friendlyError(error as Error, localized($r('app.string.aux_create_failed')));
     } finally {
-      this.draft.busy = false;
+      draft.busy = false;
     }
   }
 

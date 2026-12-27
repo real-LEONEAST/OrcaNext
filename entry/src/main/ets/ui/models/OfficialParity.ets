@@ -3,12 +3,13 @@ import type { SessionTab } from '../../rpc/RuntimeRpc';
 import type { WorktreeCreateParams } from '../../rpc/AgentControl';
 import { RpcError } from '../../rpc/RpcConnection';
 import { ChatDraft } from './DetailState';
+import { visibleTabCount } from './DrawerTabs';
 import { tabActionUnavailable } from './SessionManagement';
 
 export const PROMPT_SUGGESTION = 'agent-session.prompt-suggestion.phone.v1';
 
 export function publishedTabCount(tabs: SessionTab[], tabsReady: boolean): number {
-  return tabsReady ? tabs.length : 0;
+  return tabsReady ? visibleTabCount(tabs) : 0;
 }
 
 export function completedSessionTabs(tabs: SessionTab[]): SessionTab[] {

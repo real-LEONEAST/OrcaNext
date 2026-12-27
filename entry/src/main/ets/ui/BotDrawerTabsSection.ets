@@ -4,10 +4,9 @@ import { localized } from './models/Localized';
 import {
   DrawerWebTab,
   drawerTabSubtitle,
-  drawerTabTitle,
-  normalizeNewTabUrl
+  drawerTabTitle
 } from './models/DrawerTabs';
-import { GroupedCard } from './primitives/GroupedCard';
+import { NewTabSheet } from './NewTabSheet';
 import {
   PANEL_MS,
   PRESS_OPACITY,
@@ -19,7 +18,6 @@ import { RADIUS } from './theme/Theme';
 import {
   META,
   ROW_TITLE,
-  SECTION_HEADER,
   lineHeightFp
 } from './theme/Typography';
 
@@ -108,82 +106,25 @@ export struct BotDrawerTabsSection {
 export struct BotDrawerTabsFab {
   @Prop visible: boolean = false;
   @Prop creating: boolean = false;
-  onCreateTab: (url: string) => void = () => {};
+  @Prop connected: boolean = true;
+  onNewTab?: () => void;
+  onCreateTab?: (url: string) => void;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @State private open: boolean = false;
-  @State private input: string = '';
-  @State private error: string = '';
-
-  private submit(): void {
-    if (this.creating) {
-      return;
-    }
-    const address = normalizeNewTabUrl(this.input);
-    if (!address) {
-      this.error = '请输入有效的 http/https 网址（已拦截不安全的协议）';
-      return;
-    }
-    this.error = '';
-    this.onCreateTab(address);
-  }
-
-  private closePanel(): void {
-    this.open = false;
-    this.error = '';
-  }
-
-  @Builder
-  newTabPanel() {
-    Column() {
-      GroupedCard({ contentPadding: 12 }) {
-        Column({ space: 8 }) {
-          Text('新标签页').width('100%').fontSize(SECTION_HEADER.fontSize)
-            .lineHeight(lineHeightFp(SECTION_HEADER)).fontWeight(SECTION_HEADER.fontWeight)
-            .fontColor($r('app.color.orca_ink'))
-          TextInput({ text: this.input, placeholder: localized($r('app.string.web_address_placeholder')) })
-            .width('100%').height(44).type(InputType.URL).maxLength(8192)
-            .enterKeyType(EnterKeyType.Go).enabled(!this.creating)
-            .accessibilityText('新标签页网址')
-            .onChange((value: string) => {
-              this.input = value;
-              this.error = '';
-            })
-            .onSubmit(() => this.submit())
-          if (this.error) {
-            Text(this.error).width('100%').fontSize(12).lineHeight('17fp')
-              .fontColor($r('app.color.orca_danger')).maxLines(2)
-          }
-          Row({ space: 8 }) {
-            Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
-              .layoutWeight(1).height(40).enabled(!this.creating)
-              .fontSize(14).fontColor($r('app.color.orca_ink'))
-              .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
-              .focusBox(actionFocus()).onClick(() => this.closePanel())
-            Button(this.creating ? '正在打开…' : '打开', { type: ButtonType.Normal })
-              .layoutWeight(1).height(40).enabled(!this.creating && !!this.input.trim())
-              .fontSize(14).fontColor($r('app.color.orca_on_primary'))
-              .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_primary'))
-              .focusBox(actionFocus(true)).onClick(() => this.submit())
-          }.width('100%')
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }
-    }.width('100%').padding({ left: 12, right: 12, bottom: 12 })
-      .transition(this.reducedEffects ? TransitionEffect.IDENTITY :
-        TransitionEffect.OPACITY.animation(motionAnimateParam(PANEL_MS, false, Curve.EaseOut)))
-  }
-
   @Builder
   newTabPill() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.plus')).fontSize(16).fontColor([$r('app.color.orca_on_primary')])
-        Text('新标签页').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_on_primary'))
+        Text(localized($r('app.string.ws_new_tab'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_on_primary'))
       }.alignItems(VerticalAlign.Center)
     }.constraintSize({ minHeight: 46 }).padding({ left: 18, right: 18 })
       .borderRadius(23)
+      .enabled(this.connected && !this.creating)
+      .opacity(this.connected && !this.creating ? 1 : 0.5)
       .backgroundColor(this.theme === 'dark' ? $r('app.color.orca_primary') : $r('app.color.orca_ink'))
-      .accessibilityText('新标签页')
+      .accessibilityText(localized($r('app.string.ws_new_tab')))
       .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Auto)
       .stateStyles({
         pressed: {
@@ -195,20 +136,34 @@ export struct BotDrawerTabsFab {
       .transition(this.reducedEffects ? TransitionEffect.IDENTITY :
         TransitionEffect.OPACITY.animation(motionAnimateParam(PANEL_MS, false, Curve.EaseOut)))
       .onClick(() => {
-        this.open = true;
-        this.error = '';
+        if (this.connected && !this.creating) {
+          if (this.onNewTab) {
+            this.onNewTab();
+          } else {
+            this.open = true;
+          }
+        }
       })
   }
 
   build() {
-    if (this.visible) {
-      Stack({ alignContent: Alignment.BottomEnd }) {
-        if (this.open) {
-          this.newTabPanel()
-        } else {
-          this.newTabPill()
-        }
-      }.width('100%').padding({ right: 12, bottom: 12 })
+    if (this.visible && (this.onNewTab || this.onCreateTab)) {
+      Row() {
+        this.newTabPill()
+      }.width('100%').justifyContent(FlexAlign.End).padding({ right: 12, bottom: 12 })
+        .bindSheet($$this.open, this.legacyWebSheet(), {
+          title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true
+        })
     }
+  }
+
+  // Compatibility for older URL-only callers. New callers own the sheet outside the drawer.
+  @Builder
+  legacyWebSheet() {
+    NewTabSheet({ mode: 'bot', connected: this.connected, busy: this.creating, webCreateSupported: true,
+      onOpenWeb: (url: string) => {
+        this.open = false;
+        this.onCreateTab?.(url);
+      }, onClose: () => this.open = false })
   }
 }

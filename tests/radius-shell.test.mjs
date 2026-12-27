@@ -46,10 +46,13 @@ test('session tabs and terminal layout options round their conditional backgroun
   assert.match(tab, /\.backgroundColor\(tab\.id === this\.selectedId && mode === this\.mode \?.*orca_soft_accent.*: Color\.Transparent/);
   assert.match(single, /\.backgroundColor\(this\.secondaryTerminal \?.*orca_raised.*: .*orca_list_selected/);
   assert.match(split, /\.backgroundColor\(tab\.terminal === this\.secondaryTerminal \?.*orca_list_selected.*: .*orca_raised/);
-  checkButton(detail, 'app.string.session_switch_tabs');
-  const header = detail.slice(detail.indexOf('app.string.session_switch_tabs'));
-  assert.match(checkButton(header, 'sys.symbol.plus', '22'), /\.width\(44\)\.height\(44\)/);
-  assert.match(detail, /\.border\(\{ width: \{ bottom: 0\.5 \}/);
+  const header = read('ui/DetailHeader');
+  assert.match(checkButton(header, '.accessibilityText(item.label)', '10'), /\.width\(44\)\.height\(44\)/);
+  assert.match(detail, /tabAction: this\.tabsAction\(\), showBottomBorder: true/);
+  assert.match(header, /this\.showBottomBorder \? \{ width: \{ bottom: 0\.5 \}/);
+  assert.match(detail, /List\(\)[\s\S]+\.scrollBar\(BarState\.Off\)\s+BotDrawerTabsFab\(/);
+  assert.match(checkButton(read('ui/BotDrawerTabsSection'), 'sys.symbol.plus', '23'), /minHeight: 46/);
+  assert.doesNotMatch(detail, /sys\.symbol\.plus/);
 });
 
 test('history and restart panels round both the row and its independent actions', () => {
@@ -88,8 +91,10 @@ test('feed rows and a 16 vp floating notice keep a round close target and unclip
 
 test('web tab actions and the drag highlight share the standard radius in either motion mode', () => {
   const tabs = read('ui/BotDrawerTabsSection');
-  checkButton(tabs, 'this.closePanel()');
-  checkButton(tabs, '!!this.input.trim()');
+  const sheet = read('ui/NewTabSheet');
+  assert.match(checkButton(sheet, 'app.string.action_back'), /\.height\(44\)/);
+  assert.match(checkButton(sheet, '!!this.input.trim()'), /\.height\(44\)/);
+  assert.match(checkButton(sheet, 'HarnessIcon('), /minHeight: 50/);
   assert.match(tabs, /\.borderRadius\(RADIUS\.control\)\.clip\(true\)\s+\.backgroundColor\(this\.isActive\(tab\) \?/);
   const reorder = read('ui/MoreTabReorderView');
   assert.match(reorder, /\.borderRadius\(RADIUS\.control\)\s+\.backgroundColor\(\(this\.reducedEffects \? this\.dragTo : this\.dragFrom\) === index \?/);

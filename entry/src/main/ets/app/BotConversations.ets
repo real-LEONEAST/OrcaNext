@@ -1,7 +1,7 @@
 import { AgentTarget, sessionIdForPane } from '../rpc/AgentActivity';
 import { BOTS_MOBILE, botFolderWorktreeTarget } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
-import { BotConversation, DesktopBot, RuntimeBotChatTreeRow, RuntimeRpc } from '../rpc/RuntimeRpc';
+import { BotConversation, DesktopBot, RuntimeBotChatTreeRow, RuntimeRpc, SessionTab, SessionTabs } from '../rpc/RuntimeRpc';
 import { ChatTailCache } from '../storage/ChatTailCache';
 
 export function cachedBotHome(cache: ChatTailCache, hostId: string, bot: DesktopBot,
@@ -11,10 +11,56 @@ export function cachedBotHome(cache: ChatTailCache, hostId: string, bot: Desktop
   }
   const page = cache.botHome(hostId, bot.id);
   return page ? { id: page.sessionId, liveSessionId: page.sessionId, title: null, home: true,
-    agent: bot.agent, worktreeId: bot.folderWorkspaceId } : undefined;
+    agent: bot.agent ?? '', agentSource: 'bot', worktreeId: bot.folderWorkspaceId } : undefined;
 }
 
-export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Promise<BotConversation[]> {
+export interface BotDirectory {
+  chats: BotConversation[];
+  tabs?: SessionTabs;
+}
+
+async function readBotTabs(rpc: RuntimeRpc, bot: DesktopBot): Promise<SessionTabs | undefined> {
+  const worktree = botFolderWorktreeTarget(bot.folderWorkspaceId);
+  if (!worktree) {
+    return undefined;
+  }
+  try {
+    const snapshot = await rpc.listTabs(worktree);
+    if (botFolderWorktreeTarget(snapshot?.worktree) === worktree && Array.isArray(snapshot?.tabs) &&
+      snapshot.publicationEpoch !== 'none' && !snapshot.publicationEpoch?.startsWith('none:')) {
+      return snapshot;
+    }
+  } catch {
+    // Older hosts can still answer the chat tree without publishing session tabs.
+  }
+  return undefined;
+}
+
+function tabAgent(tabs: SessionTab[], sessionId: string, workspace: string): string {
+  const matches = tabs.filter(tab => tab.sessionId === sessionId && !!tab.agent?.trim() && !tab.closed &&
+    (!tab.worktreeId || botFolderWorktreeTarget(tab.worktreeId) === workspace));
+  return matches.length === 1 ? matches[0].agent! : '';
+}
+
+function restoreAgent(rpc: RuntimeRpc, bot: DesktopBot, chat: BotConversation, snapshot?: SessionTabs,
+  selected?: BotConversation): void {
+  const workspace = botFolderWorktreeTarget(bot.folderWorkspaceId);
+  if (chat.worktreeId && botFolderWorktreeTarget(chat.worktreeId) !== workspace) {
+    return;
+  }
+  const session = chat.liveSessionId ?? chat.sessionId ?? chat.id;
+  const selectedId = selected?.liveSessionId ?? selected?.sessionId ?? selected?.id;
+  const explicit = selected?.agentSource === 'selected' && selectedId === session &&
+    (!selected.worktreeId || botFolderWorktreeTarget(selected.worktreeId) === workspace) ? selected.agent : '';
+  const tabs = snapshot && !snapshot.agentSessionsUnverifiable ? snapshot.tabs : [];
+  const published = chat.closed ? '' : tabAgent(tabs, session, workspace) || tabAgent(tabs, chat.id, workspace);
+  const remembered = rpc.selectedBotAgent?.(bot.id, session);
+  const legacy = chat.agent && chat.agentSource !== 'bot' ? chat.agent : '';
+  chat.agent = explicit || published || remembered || legacy || bot.agent || '';
+  chat.agentSource = explicit ? 'selected' : published ? 'tab' : remembered ? 'selected' : legacy ? chat.agentSource : 'bot';
+}
+
+async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Promise<BotConversation[]> {
   if (!mobile) {
     return (await rpc.listBotConversations(bot.id)).chats;
   }
@@ -25,7 +71,7 @@ export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mob
     const workers = row.running ?? [];
     return {
       id: row.chatId, title: row.title, home: row.origin === 'home', closed: row.closed,
-      liveSessionId: row.liveSessionId ?? row.chatId, agent: bot.agent, worktreeId: bot.folderWorkspaceId,
+      liveSessionId: row.liveSessionId ?? row.chatId, agent: '', worktreeId: bot.folderWorkspaceId,
       origin: row.origin, originLabel: row.originLabel, foldableRunOf: row.foldableRunOf,
       lastActiveAt: row.lastActiveAt, unread: !!row.unread || !!row.unseen,
       activityUnread: row.activityUnread ?? row.unread, unseen: row.unseen, turnDone: row.turnDone,
@@ -34,6 +80,22 @@ export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mob
         workers.some(worker => worker.state === 'running')
     };
   });
+}
+
+export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
+  selected?: BotConversation): Promise<BotDirectory> {
+  const published = readBotTabs(rpc, bot);
+  const chats = await readChats(rpc, bot, mobile);
+  const tabs = await published;
+  for (const chat of chats) {
+    restoreAgent(rpc, bot, chat, tabs, selected);
+  }
+  return { chats, tabs };
+}
+
+export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
+  selected?: BotConversation): Promise<BotConversation[]> {
+  return (await readBotDirectory(rpc, bot, mobile, selected)).chats;
 }
 
 export interface BotConversationMatch {
@@ -82,8 +144,10 @@ export async function openBotHomeConversation(rpc: RuntimeRpc, bot: DesktopBot,
   if (!opened.sessionId) {
     throw new Error('Missing Bot session');
   }
-  return { id: chat?.id ?? opened.sessionId, liveSessionId: opened.sessionId,
-    title: chat?.title ?? '主对话', home: true, agent: bot.agent, worktreeId: bot.folderWorkspaceId };
+  const home: BotConversation = { id: chat?.id ?? opened.sessionId, liveSessionId: opened.sessionId,
+    title: chat?.title ?? null, home: true, agent: '', worktreeId: bot.folderWorkspaceId };
+  restoreAgent(rpc, bot, home, undefined, chat);
+  return home;
 }
 
 function missingBotMethod(error: Error): boolean {
@@ -109,7 +173,8 @@ export async function readOrOpenBotHome(rpc: RuntimeRpc, bot: DesktopBot,
     return undefined;
   }
   try {
-    const chats = await readBotConversations(rpc, bot, false);
+    // Old hosts only expose bots.chats and may not support session.tabs.list.
+    const chats = await readChats(rpc, bot, false);
     return chats.find(chat => chat.home && !chat.closed) ?? chats.find(chat => chat.home);
   } catch (error) {
     if (!missingBotMethod(error as Error)) {
