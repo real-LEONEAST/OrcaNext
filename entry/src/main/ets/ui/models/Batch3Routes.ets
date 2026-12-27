@@ -245,6 +245,7 @@ export interface TaskItem {
   title: string;
   state: string;
   url: string;
+  createdAt: number;
   updatedAt: number;
   labels: string[];
   author: string;
@@ -253,6 +254,17 @@ export interface TaskItem {
   prRepo?: TaskRepoIdentity;
   checksSummary?: TaskCheckSummary;
   repo: string;
+}
+
+// Keep the wire id intact. A task number is only unique within its source and kind.
+export interface TaskOrigin {
+  hostId: string;
+  executionHostId: string;
+  repoId: string;
+}
+
+export function taskUiKey(source: TaskOrigin, item: TaskItem): string {
+  return JSON.stringify([source.hostId, source.executionHostId, source.repoId, item.type, item.number]);
 }
 
 export interface TaskCheckRow {
@@ -272,6 +284,7 @@ export interface TaskListPage {
   status: TaskListStatus;
   items: TaskItem[];
   message: string;
+  incomplete?: boolean;
 }
 
 export type TaskChecksStatus = 'ok' | 'unavailable' | 'error';
@@ -289,6 +302,7 @@ interface WorkItemRaw {
   title?: string;
   state?: string;
   url?: string;
+  createdAt?: string | number;
   updatedAt?: string | number;
   labels?: string[];
   author?: string | null;
@@ -372,8 +386,8 @@ function parseWorkItem(raw: WorkItemRaw, repo: string): TaskItem | undefined {
   if (!raw || typeof raw !== 'object') {
     return undefined;
   }
-  const number = safeCount(raw.number);
-  if (number <= 0) {
+  const number = raw.number;
+  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0) {
     return undefined;
   }
   const rawType = typeof raw.type === 'string' ? raw.type.toLowerCase() : '';
@@ -388,6 +402,7 @@ function parseWorkItem(raw: WorkItemRaw, repo: string): TaskItem | undefined {
     title: title.length > 512 ? title.slice(0, 512) : title,
     state: typeof raw.state === 'string' ? raw.state.toLowerCase() : 'open',
     url: safeHttpUrl(raw.url),
+    createdAt: artifactTimeMs(raw.createdAt),
     updatedAt: artifactTimeMs(raw.updatedAt),
     labels,
     author: typeof raw.author === 'string' ? raw.author : '',
@@ -407,7 +422,10 @@ export function parseWorkItemsReply(reply: Object | null | undefined, repo: stri
     return { status: 'error', items: [], message: '任务列表返回格式无效' };
   }
   const raw = reply as WorkItemsReplyRaw;
-  const rows = Array.isArray(raw.items) ? raw.items : [];
+  const rows = raw.items;
+  if (!Array.isArray(rows)) {
+    return { status: 'error', items: [], message: '任务列表返回格式无效' };
+  }
   const items: TaskItem[] = [];
   for (let index = 0; index < rows.length; index++) {
     const item = parseWorkItem(rows[index], repo);
@@ -415,14 +433,11 @@ export function parseWorkItemsReply(reply: Object | null | undefined, repo: stri
       items.push(item);
     }
   }
-  const errorText = raw.errors
-    ? (raw.errors.issues?.message || raw.errors.prs?.message || '')
-    : '';
-  return {
-    status: 'ok',
-    items,
-    message: typeof errorText === 'string' ? errorText : ''
-  };
+  const incomplete = !!(raw.errors?.issues || raw.errors?.prs || raw.error) || items.length !== rows.length;
+  if (!items.length && (raw.error || (raw.errors?.issues && raw.errors?.prs) || rows.length)) {
+    return { status: 'error', items: [], message: '暂时无法读取任务列表' };
+  }
+  return { status: 'ok', items, incomplete, message: '' };
 }
 
 export function parseTaskChecksReply(reply: Object | null | undefined): TaskChecksPage {

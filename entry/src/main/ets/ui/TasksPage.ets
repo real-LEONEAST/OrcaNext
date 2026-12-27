@@ -2,8 +2,7 @@ import { common, Want } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { formatRelativeTime } from '../rpc/BotRpc';
-import { Repo, RepoList } from '../rpc/RuntimeRpc';
-import { TasksRpc } from '../rpc/TasksRpc';
+import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, LoadingSkeleton, Notice, PageTitle, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
@@ -13,14 +12,16 @@ import {
   TaskItem,
   aggregateChecksState,
   checkRunState,
-  errorMessageOf,
-  filterTasks,
   safeHttpUrl,
   taskAuthorLabel,
   taskIndicatorLabel,
   taskIndicatorState,
   taskStateLabel
 } from './models/Batch3Routes';
+import { localized, localizedArgs } from './models/Localized';
+import {
+  TaskFailure, TaskRequest, TaskRow, TaskSnapshot, TaskSource, TaskSources, selectTasks, taskSources, withTaskSlot
+} from './models/TaskSources';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { SegmentOption, SegmentedControl } from './primitives/SegmentedControl';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
@@ -38,7 +39,7 @@ const TASK_SEGMENTS: SegmentOption[] = [
 export struct TasksPage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('hostChanged') hostId: string = '';
-  @Prop repo: string = '';
+  @Prop @Watch('hostChanged') repo: string = '';
   @Prop root: boolean = false;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
@@ -47,16 +48,19 @@ export struct TasksPage {
   @State private loading: boolean = false;
   @State private refreshing: boolean = false;
   @State private problem: string = '';
-  @State private notice: string = '';
   @State private hint: string = '';
-  @State private items: TaskItem[] = [];
+  @State private catalog: TaskSource[] = [];
+  @State private selection: string = '';
+  @State private selectionReset: boolean = false;
+  @State private result: TaskSnapshot = new TaskSnapshot();
   @State private segment: string = 'all';
-  @State private repoPath: string = '';
-  @State private repoLabel: string = '';
   @State private expandedId: string = '';
   @State private checks: TaskCheckRow[] = [];
   @State private checksLoading: boolean = false;
   @State private checksProblem: string = '';
+  private feed?: TaskSources;
+  private client?: RuntimeRpc;
+  private checksCache = new Map<string, TaskCheckRow[]>();
   private visible = false;
   private revision = 0;
   private checkRevision = 0;
@@ -70,26 +74,51 @@ export struct TasksPage {
 
   aboutToDisappear(): void {
     this.visible = false;
-    this.revision++;
-    this.checkRevision++;
     this.stopWatching?.();
+    this.disconnect();
+  }
+
+  private resetChecks(): void {
+    this.checkRevision++;
+    this.expandedId = '';
+    this.checks = [];
+    this.checksLoading = false;
+    this.checksProblem = '';
+  }
+
+  private invalidate(): void {
+    this.revision++;
+    this.resetChecks();
+    this.checksCache.clear();
+    this.loading = false;
+    this.refreshing = false;
+    this.feed = undefined;
+    this.result = new TaskSnapshot();
+    this.problem = '';
+    this.hint = '';
+    this.selectionReset = false;
+  }
+
+  private disconnect(): void {
+    this.invalidate();
+    this.online = false;
+    this.epoch = 0;
+    this.client = undefined;
+    this.catalog = [];
   }
 
   private hostChanged(): void {
-    this.revision++;
-    this.checkRevision++;
-    this.epoch = 0;
-    this.loading = false;
-    this.refreshing = false;
-    this.items = [];
-    this.repoPath = '';
-    this.repoLabel = '';
-    this.expandedId = '';
-    this.checks = [];
-    this.problem = '';
-    this.notice = '';
-    this.hint = '';
+    this.disconnect();
+    this.selection = '';
     this.syncHost();
+  }
+
+  private connectedRpc(): RuntimeRpc | undefined {
+    try {
+      return this.service!.rpcFor(this.hostId);
+    } catch {
+      return undefined;
+    }
   }
 
   private syncHost(): void {
@@ -97,138 +126,184 @@ export struct TasksPage {
       return;
     }
     const host = this.service!.getHostSnapshot(this.hostId);
-    this.online = host?.state === ConnectionState.Connected;
-    if (!this.online) {
-      this.epoch = 0;
-      this.revision++;
-      this.loading = false;
-    } else if (host && host.connectionEpoch !== this.epoch) {
-      this.epoch = host.connectionEpoch;
-      this.load(false);
-    }
-  }
-
-  private rpc(): TasksRpc {
-    return this.service!.rpcFor(this.hostId).tasks;
-  }
-
-  private async resolveRepo(): Promise<string> {
-    const fixed = this.repo.trim();
-    if (fixed) {
-      this.repoLabel = fixed;
-      return fixed;
-    }
-    try {
-      const catalog: RepoList = await this.service!.rpcFor(this.hostId).listRepos();
-      const visibleRepos: Repo[] = (catalog.repos ?? []).filter((repo: Repo) =>
-        !repo.hiddenAt && !!repo.path && !!repo.displayName);
-      if (visibleRepos.length) {
-        this.repoLabel = visibleRepos[0].displayName;
-        return visibleRepos[0].path;
+    const rpc = this.connectedRpc();
+    if (!rpc || host?.state !== ConnectionState.Connected) {
+      if (this.online) {
+        this.disconnect();
       }
-    } catch (error) {
-      this.hint = errorMessageOf(error as Error, '暂时无法读取仓库列表');
+    } else if (rpc !== this.client || host.connectionEpoch !== this.epoch) {
+      this.catalog = [];
+      this.client = rpc;
+      this.epoch = host.connectionEpoch;
+      this.online = true;
+      this.load('initial');
     }
-    return '';
   }
 
-  private async load(refresh: boolean): Promise<void> {
-    if (!this.online || this.loading) {
+  private requestGuard(rpc: RuntimeRpc): () => boolean {
+    const hostId = this.hostId;
+    const epoch = this.epoch;
+    const revision = this.revision;
+    const selection = this.selection;
+    return (): boolean => {
+      if (!this.visible || !this.online || hostId !== this.hostId || revision !== this.revision ||
+        selection !== this.selection || rpc !== this.client || epoch !== this.epoch) {
+        return false;
+      }
+      const host = this.service!.getHostSnapshot(hostId);
+      return host?.state === ConnectionState.Connected && host.connectionEpoch === epoch && rpc === this.connectedRpc();
+    };
+  }
+
+  private async load(request: TaskRequest, retryKey: string = ''): Promise<void> {
+    const rpc = this.client;
+    const first = request === 'initial' || request === 'refresh';
+    if (!this.visible || !this.online || !rpc || (!first && (this.loading || !this.feed))) {
       return;
     }
-    const revision = ++this.revision;
-    const current = (): boolean => this.visible && this.online && revision === this.revision;
-    this.loading = true;
-    this.hint = '';
-    if (refresh) {
-      this.refreshing = true;
+    if (first) {
+      this.invalidate();
+    } else {
+      this.revision++;
+      this.resetChecks();
+      this.checksCache.clear();
     }
-    this.problem = '';
-    this.notice = '';
+    let current = this.requestGuard(rpc);
+    this.loading = true;
+    this.refreshing = request === 'refresh';
     try {
-      if (!this.repoPath || refresh) {
-        const path = await this.resolveRepo();
-        if (!current()) {
-          return;
+      if (first) {
+        if (this.refreshing || !this.catalog.length) {
+          const catalog = await withTaskSlot(this.hostId, current, () => rpc.listRepos());
+          if (!current()) {
+            return;
+          }
+          if (!catalog || !Array.isArray(catalog.repos)) {
+            this.catalog = [];
+            this.problem = localized($r('app.string.tasks_repo_list_failed'));
+            return;
+          }
+          this.catalog = taskSources(this.hostId, catalog.repos, this.repo);
         }
-        if (!path) {
-          this.items = [];
-          this.notice = '暂无可用的 GitHub 仓库';
-          return;
-        }
-        this.repoPath = path;
+        const selected = selectTasks(this.catalog, this.selection);
+        this.selection = selected.key;
+        this.selectionReset = selected.reset;
+        current = this.requestGuard(rpc);
+        this.feed = new TaskSources(selected.sources, rpc.tasks);
       }
-      const page = await this.rpc().listWorkItems(this.repoPath, 30, '', 1, refresh);
-      if (!current()) {
-        return;
-      }
-      if (page.status === 'ok') {
-        this.items = page.items;
-        if (page.message) {
-          this.hint = '部分任务读取失败：' + page.message;
+      await this.feed!.load(request, current, (result: TaskSnapshot) => {
+        if (current()) {
+          if (this.expandedId) {
+            const before = this.result.rows.find(row => row.id === this.expandedId);
+            const after = result.rows.find(row => row.id === this.expandedId);
+            if (before?.task.headSha !== after?.task.headSha) {
+              this.checksCache.delete(this.expandedId);
+              this.resetChecks();
+            }
+          }
+          this.result = result;
         }
-      } else {
-        this.items = [];
-        if (page.status === 'error') {
-          this.problem = page.message || '暂时无法读取任务列表';
-        } else {
-          this.notice = page.message || '当前主机版本不支持任务列表';
-        }
-      }
-    } catch (error) {
+      }, retryKey);
+    } catch {
       if (current()) {
-        this.problem = errorMessageOf(error as Error, '暂时无法读取任务列表');
+        this.catalog = [];
+        this.problem = localized($r('app.string.tasks_repo_list_failed'));
       }
     } finally {
       if (current()) {
         this.loading = false;
-      }
-      if (current() && refresh) {
         this.refreshing = false;
       }
     }
   }
 
-  private toggleItem(item: TaskItem): void {
-    if (this.expandedId === item.id) {
-      this.expandedId = '';
-      this.checks = [];
-      this.checksProblem = '';
-      this.checksLoading = false;
+  private chooseRepo(key: string): void {
+    if (this.repo.trim() || this.selection === key ||
+      (key && !this.catalog.some(source => source.available && source.key === key))) {
       return;
     }
-    this.expandedId = item.id;
-    this.checks = [];
-    this.checksProblem = '';
-    this.checksLoading = false;
-    if (item.type === 'pr') {
-      this.loadChecks(item);
+    this.selection = key;
+    this.load('initial');
+  }
+
+  private repoLabel(): string {
+    const source = this.catalog.find(row => row.available && (this.repo.trim() !== '' || row.key === this.selection));
+    return source?.label ?? localized(this.repo.trim() ? $r('app.string.tasks_repo_unavailable') :
+      $r('app.string.tasks_repo_all'));
+  }
+
+  private repoMenu(): MenuElement[] {
+    const menu: MenuElement[] = [{
+      value: localized($r('app.string.tasks_repo_all')), action: () => this.chooseRepo('')
+    }];
+    for (const source of this.catalog) {
+      menu.push({
+        value: source.label + (source.available ? '' : ' · ' + localized($r('app.string.tasks_repo_unavailable'))),
+        enabled: source.available,
+        action: () => this.chooseRepo(source.key)
+      });
+    }
+    return menu;
+  }
+
+  private unavailableCount(): number {
+    return this.selection ? 0 : this.catalog.filter(source => !source.available).length;
+  }
+
+  private failureLabel(failure: TaskFailure): string {
+    if (failure.status === 'unavailable') {
+      return localized($r('app.string.tasks_repo_unsupported'));
+    }
+    if (failure.status === 'unauthorized') {
+      return localized($r('app.string.tasks_repo_unauthorized'));
+    }
+    return localized($r('app.string.tasks_repo_incomplete'));
+  }
+
+  private toggleItem(clicked: TaskRow): void {
+    const row = this.result.rows.find(candidate => candidate.id === clicked.id);
+    if (!row) {
+      return;
+    }
+    const close = this.expandedId === row.id;
+    this.resetChecks();
+    if (close) {
+      return;
+    }
+    this.expandedId = row.id;
+    if (row.task.type === 'pr') {
+      const cached = this.checksCache.get(row.id);
+      if (cached) {
+        this.checks = cached;
+      } else {
+        this.loadChecks(row.task, row.id);
+      }
     }
   }
 
-  private async loadChecks(item: TaskItem): Promise<void> {
+  private async loadChecks(item: TaskItem, key: string): Promise<void> {
+    const rpc = this.client;
+    if (!rpc) {
+      return;
+    }
+    const active = this.requestGuard(rpc);
     const revision = ++this.checkRevision;
-    const current = (): boolean => this.visible && this.expandedId === item.id && revision === this.checkRevision;
+    const current = (): boolean => active() && this.expandedId === key && revision === this.checkRevision;
     this.checksLoading = true;
-    this.checksProblem = '';
     try {
-      const page = await this.rpc().prChecks(this.repoPath, item, false);
-      if (!current()) {
+      const page = await withTaskSlot(this.hostId, current, () => rpc.tasks.prChecks(item.repo, item, false));
+      if (!current() || !page) {
         return;
       }
       if (page.status === 'ok') {
+        this.checksCache.set(key, page.checks);
         this.checks = page.checks;
       } else {
-        this.checks = [];
-        if (page.status === 'error') {
-          this.checksProblem = page.message || '暂时无法读取检查状态';
-        } else {
-          this.checksProblem = page.message || '当前版本暂不显示检查状态';
-        }
+        this.checksProblem = page.message;
       }
-    } catch (error) {
+    } catch {
       if (current()) {
-        this.checksProblem = errorMessageOf(error as Error, '暂时无法读取检查状态');
+        this.checksProblem = '暂时无法读取检查状态';
       }
     } finally {
       if (current()) {
@@ -269,16 +344,13 @@ export struct TasksPage {
     }
   }
 
-  private checksFor(item: TaskItem): TaskCheckRow[] {
-    return this.expandedId === item.id ? this.checks : [];
+  private indicatorOf(row: TaskRow): TaskCheckState {
+    return taskIndicatorState(row.task, this.expandedId === row.id ? this.checks : this.checksCache.get(row.id) ?? []);
   }
 
-  private indicatorOf(item: TaskItem): TaskCheckState {
-    return taskIndicatorState(item, this.checksFor(item));
-  }
-
-  private visibleRows(): TaskItem[] {
-    return filterTasks(this.items, this.segment, '');
+  private visibleRows(): TaskRow[] {
+    const segment = this.segment;
+    return this.result.rows.filter(row => segment === 'all' || row.task.type === segment);
   }
 
   private bottomPadding(): number {
@@ -296,11 +368,11 @@ export struct TasksPage {
   }
 
   @Builder
-  indicator(item: TaskItem) {
+  indicator(item: TaskRow) {
     if (this.indicatorOf(item) === 'pending') {
-      WorkingSpinnerRing({ ringSize: 16, label: item.title })
+      WorkingSpinnerRing({ ringSize: 16, label: item.task.title })
     } else {
-      SemanticStatusDot({ status: this.checkSemantic(this.indicatorOf(item)), dotSize: 8, label: item.title })
+      SemanticStatusDot({ status: this.checkSemantic(this.indicatorOf(item)), dotSize: 8, label: item.task.title })
     }
   }
 
@@ -403,6 +475,27 @@ export struct TasksPage {
 
   @Builder
   taskRow(item: TaskItem) {
+    Row({ space: 8 }) {
+      Text('#' + item.number.toString() + ' · ' + item.title)
+        .fontSize(ROW_TITLE_MEDIUM.fontSize)
+        .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.orca_ink'))
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (item.updatedAt > 0) {
+        Text(formatRelativeTime(item.updatedAt))
+          .fontSize(META.fontSize)
+          .fontFeature(TABULAR_NUMS_FEATURE)
+          .fontColor($r('app.color.orca_muted'))
+          .flexShrink(0)
+      }
+    }.width('100%')
+  }
+
+  @Builder
+  taskCard(item: TaskRow) {
     Column() {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 10 }) {
@@ -410,25 +503,14 @@ export struct TasksPage {
             this.indicator(item)
           }.width(18).height(20).flexShrink(0)
           Column({ space: 3 }) {
-            Row({ space: 8 }) {
-              Text('#' + item.number.toString() + ' · ' + item.title)
-                .fontSize(ROW_TITLE_MEDIUM.fontSize)
-                .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.orca_ink'))
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (item.updatedAt > 0) {
-                Text(formatRelativeTime(item.updatedAt))
-                  .fontSize(META.fontSize)
-                  .fontFeature(TABULAR_NUMS_FEATURE)
-                  .fontColor($r('app.color.orca_muted'))
-                  .flexShrink(0)
-              }
-            }.width('100%')
-            Text([item.type === 'pr' ? 'PR' : 'Issue', taskStateLabel(item.state),
-              taskIndicatorLabel(this.indicatorOf(item)), taskAuthorLabel(item)].join(' · '))
+            this.taskRow(item.task)
+            Text(localizedArgs($r('app.string.tasks_repo_source'), item.source.label))
+              .fontSize(META.fontSize)
+              .fontColor($r('app.color.orca_secondary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text([item.task.type === 'pr' ? 'PR' : 'Issue', taskStateLabel(item.task.state),
+              taskIndicatorLabel(this.indicatorOf(item)), taskAuthorLabel(item.task)].join(' · '))
               .fontSize(ROW_SUBTITLE.fontSize)
               .lineHeight(lineHeightFp(ROW_SUBTITLE))
               .fontColor($r('app.color.orca_muted'))
@@ -448,13 +530,94 @@ export struct TasksPage {
       .focusBox(actionFocus())
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-      .accessibilityText('#' + item.number.toString() + ' ' + item.title)
+      .accessibilityText(item.source.label + ' · #' + item.task.number.toString() + ' ' + item.task.title)
       .onClick(() => this.toggleItem(item))
       if (this.expandedId === item.id) {
-        this.expanded(item)
+        this.expanded(item.task)
       }
     }
     .width('100%')
+  }
+
+  @Builder
+  repoPicker() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        UiIcon({ glyph: $r('app.media.ui_sliders_horizontal'), iconSize: 16, tint: $r('app.color.orca_accent') })
+        Text(this.repoLabel())
+          .layoutWeight(1)
+          .fontSize(ROW_SUBTITLE.fontSize)
+          .fontColor($r('app.color.orca_ink'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (!this.repo.trim()) {
+          UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 16, tint: $r('app.color.orca_muted') })
+        }
+      }.width('100%')
+    }
+    .width('100%').constraintSize({ minHeight: 44 })
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .backgroundColor($r('app.color.orca_panel'))
+    .border({ width: 1, color: $r('app.color.orca_border_subtle') })
+    .borderRadius(RADIUS.control)
+    .enabled(this.online && !this.repo.trim() && this.catalog.length > 0)
+    .accessibilityText(localized($r('app.string.tasks_repo_filter')) + ' · ' + this.repoLabel())
+    .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+    .bindMenu(this.repoMenu())
+  }
+
+  @Builder
+  taskList() {
+    if (this.selectionReset) {
+      Notice({ title: localized($r('app.string.tasks_repo_selection_reset')) })
+    }
+    if (this.unavailableCount() > 0) {
+      Text(localized($r('app.string.tasks_repo_unavailable')) + ' · ' + this.unavailableCount())
+        .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+    }
+    if (this.loading && this.result.total > 0) {
+      Text(localizedArgs($r('app.string.tasks_repo_progress'), this.result.completed, this.result.total))
+        .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+    }
+    if (this.loading && !this.result.rows.length) {
+      LoadingSkeleton({ label: '正在读取任务', rows: [0, 1, 2] })
+    } else if (!this.result.total) {
+      Notice({ title: localized($r('app.string.tasks_repo_empty_repos')) })
+    } else if (this.result.failures.length) {
+      Notice({ title: localized(this.result.successful ? $r('app.string.tasks_repo_partial_error') :
+        $r('app.string.tasks_repo_all_failed')) })
+    }
+    if (this.visibleRows().length) {
+      GroupedCard() {
+        ForEach(this.visibleRows(), (item: TaskRow, index: number) => {
+          if (index > 0) {
+            GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+          }
+          this.taskCard(item)
+        }, (item: TaskRow) => item.id + ':' + item.task.updatedAt)
+      }
+      Notice({ title: '只读列表 · 点击条目查看检查摘要与只读操作' })
+    } else if (!this.loading && this.result.successful && !this.result.failures.length) {
+      Notice({ title: localized($r('app.string.tasks_repo_empty_page')) })
+    }
+    if (!this.loading && this.result.successful && this.result.firstPage) {
+      Text($r('app.string.tasks_repo_first_page')).fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+    }
+    if (!this.loading && this.result.hasMore) {
+      Button(localized($r('app.string.tasks_repo_load_more')), { type: ButtonType.Normal })
+        .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+        .fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_panel'))
+        .focusBox(actionFocus()).onClick(() => this.load('more'))
+    }
+    if (!this.loading) {
+      ForEach(this.result.failures, (failure: TaskFailure) => {
+        Notice({
+          title: failure.source.label, detail: this.failureLabel(failure),
+          action: localized($r('app.string.tasks_repo_retry')),
+          onAction: () => this.load('retry', failure.source.key)
+        })
+      }, (failure: TaskFailure) => failure.source.key + ':' + failure.status)
+    }
   }
 
   build() {
@@ -466,19 +629,12 @@ export struct TasksPage {
           label: '刷新任务',
           available: this.online && !this.refreshing,
           action: () => {
-            this.load(true);
+            this.load('refresh');
           }
         })
       }.width('100%').padding({ right: 4 })
       Column({ space: 8 }) {
-        if (this.repoLabel) {
-          Text('仓库 · ' + this.repoLabel)
-            .fontSize(13)
-            .fontColor($r('app.color.orca_muted'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-        }
+        this.repoPicker()
         SegmentedControl({
           options: TASK_SEGMENTS,
           selected: this.segment,
@@ -492,32 +648,16 @@ export struct TasksPage {
         .alignItems(HorizontalAlign.Start)
       Scroll() {
         Column({ space: 10 }) {
-          if (this.problem) {
-            Notice({ title: this.problem, action: '重试', onAction: () => this.load(true) })
-          } else if (!this.online) {
-            Notice({ title: '电脑未连接，连接后可查看任务' })
-          } else if (this.notice) {
-            Notice({ title: this.notice })
-          }
           if (this.hint) {
             Notice({ title: this.hint })
           }
-          if (this.loading && !this.items.length) {
-            LoadingSkeleton({ label: '正在读取任务', rows: [0, 1, 2] })
-          } else if (this.online && !this.problem && !this.notice) {
-            if (this.visibleRows().length) {
-              GroupedCard() {
-                ForEach(this.visibleRows(), (item: TaskItem, index: number) => {
-                  if (index > 0) {
-                    GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
-                  }
-                  this.taskRow(item)
-                }, (item: TaskItem) => item.id)
-              }
-              Notice({ title: '只读列表 · 点击条目查看检查摘要与只读操作' })
-            } else if (!this.loading) {
-              Notice({ title: this.segment === 'all' ? '暂无任务' : '当前筛选下暂无任务' })
-            }
+          if (!this.online) {
+            Notice({ title: '电脑未连接，连接后可查看任务' })
+          } else if (this.problem) {
+            Notice({ title: this.problem, action: localized($r('app.string.tasks_repo_retry')),
+              onAction: () => this.load('refresh') })
+          } else {
+            this.taskList()
           }
         }
         .width('100%')

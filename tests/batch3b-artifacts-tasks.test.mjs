@@ -22,7 +22,8 @@ import {
   safeHttpUrl,
   taskIndicatorLabel,
   taskIndicatorState,
-  taskStateLabel
+  taskStateLabel,
+  taskUiKey
 } from '../entry/src/main/ets/ui/models/Batch3Routes.ets';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
@@ -146,7 +147,7 @@ test('work items and pr checks parsing handles malformed rows and degrade codes'
     items: [
       {
         id: 'pr-1', type: 'pr', number: 12, title: 'Add tasks page', state: 'open',
-        url: 'https://github.com/o/r/pull/12', updatedAt: '2026-01-01T00:00:00Z',
+        url: 'https://github.com/o/r/pull/12', updatedAt: '2026-01-01T00:00:00Z', createdAt: '2025-02-03T00:00:00Z',
         labels: ['ui', '', 'ship'], author: 'alice', headSha: 'abc123',
         prRepo: { owner: 'o', repo: 'r' },
         checksSummary: { state: 'success', total: 3, passed: 3, failed: 0, pending: 0, neutral: 0 }
@@ -155,12 +156,17 @@ test('work items and pr checks parsing handles malformed rows and degrade codes'
       { type: 'pr', number: 0, title: 'bad number' },
       { type: 'pr', number: 9, title: 'bad url', url: 'javascript:x' }
     ],
-    errors: { issues: { message: 'partial' } }
+    errors: { issues: { message: 'C:/private/path' } }
   };
   const page = parseWorkItemsReply(reply, 'C:/repo');
   assert.equal(page.status, 'ok');
   assert.equal(page.items.length, 3);
   assert.equal(page.items[0].type, 'pr');
+  assert.equal(page.items[0].id, 'pr-1');
+  assert.equal(page.items[0].createdAt, Date.UTC(2025, 1, 3));
+  const source = { hostId: 'host', executionHostId: 'ssh:a', repoId: 'repo|one' };
+  assert.deepEqual(JSON.parse(taskUiKey(source, page.items[0])), ['host', 'ssh:a', 'repo|one', 'pr', 12]);
+  assert.equal(page.items[1].createdAt, 0);
   assert.equal(page.items[0].repo, 'C:/repo');
   assert.deepEqual(page.items[0].labels, ['ui', 'ship']);
   assert.equal(page.items[0].headSha, 'abc123');
@@ -169,8 +175,14 @@ test('work items and pr checks parsing handles malformed rows and degrade codes'
   assert.equal(page.items[1].type, 'issue');
   assert.equal(page.items[1].id, '7');
   assert.equal(page.items[2].url, '');
-  assert.equal(page.message, 'partial');
+  assert.equal(page.incomplete, true);
+  assert.doesNotMatch(page.message, /private/);
   assert.equal(parseWorkItemsReply(undefined, 'x').status, 'unavailable');
+  for (const malformed of [{}, { items: null }, { items: 'bad' }, { items: [{ number: 1.9 }] },
+    { items: [], error: 'bad' }, { items: [], errors: { issues: {}, prs: {} } }]) {
+    assert.equal(parseWorkItemsReply(malformed, 'x').status, 'error');
+  }
+  assert.deepEqual(parseWorkItemsReply({ items: [] }, 'x'), { status: 'ok', items: [], incomplete: false, message: '' });
 
   const checks = parseTaskChecksReply([
     { name: 'build', status: 'completed', conclusion: 'success', url: 'https://ci/1', checkRunId: 10 },
@@ -270,9 +282,24 @@ test('tasks RPC calls github.listWorkItems/github.prChecks and degrades unauthor
   const deniedChecks = await denied.prChecks('C:/repo', page.items[0]);
   assert.equal(deniedChecks.status, 'error');
 
-  const broken = new TasksRpc(fakeSession(() => { throw rpcFailure('timeout', 'timed out'); }));
-  assert.equal((await broken.listWorkItems('C:/repo')).status, 'error');
-  assert.equal((await broken.prChecks('C:/repo', page.items[0])).status, 'error');
+  const broken = new TasksRpc(fakeSession(() => { throw rpcFailure('timeout', 'private D:/secrets abc'); }));
+  for (const result of [await broken.listWorkItems('C:/repo'), await broken.prChecks('C:/repo', page.items[0])]) {
+    assert.equal(result.status, 'error');
+    assert.doesNotMatch(result.message, /private|secrets|abc/);
+  }
+});
+
+test('PR checks follow the item selector, SHA and fork identity even with a stale caller selection', async () => {
+  const session = fakeSession(() => []);
+  const rpc = new TasksRpc(session);
+  const prRepo = { owner: 'fork', repo: 'project', host: 'git.example' };
+  const item = parseWorkItemsReply({ items: [{ type: 'pr', number: 7, headSha: 'abc', prRepo }] }, 'id:b').items[0];
+  await rpc.prChecks('id:a', item);
+  assert.deepEqual(session.calls, [{
+    method: 'github.prChecks',
+    params: { repo: 'id:b', prNumber: 7, headSha: 'abc', prRepo, reason: 'visible', noCache: undefined },
+    timeout: 30000, extend: false
+  }]);
 });
 
 test('Batch 3a scope untouched and new pages/RPC wiring is present', () => {

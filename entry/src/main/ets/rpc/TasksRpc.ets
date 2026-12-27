@@ -1,7 +1,6 @@
 import type { HostSession } from '../session/HostSession';
 import {
   errorCodeOf,
-  errorMessageOf,
   isDegradeCode,
   isUnauthorizedCode,
   parseTaskChecksReply,
@@ -53,7 +52,7 @@ export class TasksRpc {
       repo: repoSelector,
       limit: safeLimit,
       query: trimmedQuery,
-      page: typeof page === 'number' && page > 0 ? Math.floor(page) : undefined,
+      page: typeof page === 'number' && Number.isSafeInteger(page) && page > 0 ? page : undefined,
       noCache: refresh ? true : undefined
     };
     try {
@@ -65,8 +64,9 @@ export class TasksRpc {
   }
 
   async prChecks(repo: string, item: TaskItem, refresh: boolean = false): Promise<TaskChecksPage> {
-    const repoSelector = repo.trim() || item.repo.trim();
-    if (!repoSelector || item.type !== 'pr' || !Number.isInteger(item.number) || item.number < 1) {
+    const repoSelector = item.repo.trim() || repo.trim();
+    if (!repoSelector || repoSelector.length > 4096 || item.type !== 'pr' ||
+      !Number.isSafeInteger(item.number) || item.number < 1) {
       return { status: 'unavailable', checks: [], message: '仅支持读取 PR 的检查状态' };
     }
     if (!item.headSha) {
@@ -97,7 +97,7 @@ export class TasksRpc {
       if (isUnauthorizedCode(code)) {
         return { status: 'error', checks: [], message: '主机未授权访问 GitHub' };
       }
-      return { status: 'error', checks: [], message: errorMessageOf(failure, '暂时无法读取检查状态') };
+      return { status: 'error', checks: [], message: '暂时无法读取检查状态' };
     }
   }
 
@@ -109,6 +109,6 @@ export class TasksRpc {
     if (isUnauthorizedCode(code)) {
       return { status: 'unauthorized', items: [], message: '主机未授权访问 GitHub' };
     }
-    return { status: 'error', items: [], message: errorMessageOf(failure, '暂时无法读取任务列表') };
+    return { status: 'error', items: [], message: '暂时无法读取任务列表' };
   }
 }
