@@ -5,6 +5,7 @@ import { formatRelativeTime } from '../rpc/BotRpc';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, LoadingSkeleton, Notice, PageTitle, actionFocus } from './Chrome';
+import { FloatingSearchBar } from './FloatingSearchBar';
 import { IconButton, UiIcon } from './IconControls';
 import {
   TaskCheckRow,
@@ -15,10 +16,13 @@ import {
   safeHttpUrl,
   taskAuthorLabel,
   taskIndicatorLabel,
-  taskIndicatorState,
   taskStateLabel
 } from './models/Batch3Routes';
 import { localized, localizedArgs } from './models/Localized';
+import {
+  TaskFilters, TaskGroup, TaskSort, TaskStatus, TaskStream, TaskTab, personalTasks, taskBadge, taskGroups,
+  taskLoadKey, taskQueries, taskQueryTooLong, withoutTaskPreset
+} from './models/TaskFilters';
 import {
   TaskFailure, TaskRequest, TaskRow, TaskSnapshot, TaskSource, TaskSources, selectTasks, taskSources, withTaskSlot
 } from './models/TaskSources';
@@ -28,12 +32,6 @@ import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndica
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
-
-const TASK_SEGMENTS: SegmentOption[] = [
-  { value: 'all', label: '全部' },
-  { value: 'pr', label: 'PR' },
-  { value: 'issue', label: 'Issue' }
-];
 
 @Component
 export struct TasksPage {
@@ -50,10 +48,20 @@ export struct TasksPage {
   @State private problem: string = '';
   @State private hint: string = '';
   @State private catalog: TaskSource[] = [];
-  @State private selection: string = '';
+  @State private filters: TaskFilters = new TaskFilters();
+  @State private draft: TaskFilters = new TaskFilters();
+  @State private filterOpen: boolean = false;
+  @State private pickingRepos: boolean = false;
+  @State private input: string = '';
+  @State private queryTooLong: boolean = false;
+  @State private groups: TaskGroup[] = [];
+  @State private narrow: boolean = false;
   @State private selectionReset: boolean = false;
+  @State private lostRepos: number = 0;
   @State private result: TaskSnapshot = new TaskSnapshot();
-  @State private segment: string = 'all';
+  private search: string = '';
+  private searchTimer: number = -1;
+  private scrolled: boolean = false;
   @State private expandedId: string = '';
   @State private checks: TaskCheckRow[] = [];
   @State private checksLoading: boolean = false;
@@ -94,12 +102,19 @@ export struct TasksPage {
     this.refreshing = false;
     this.feed = undefined;
     this.result = new TaskSnapshot();
+    this.groups = [];
+    this.scrolled = false;
     this.problem = '';
     this.hint = '';
     this.selectionReset = false;
+    this.lostRepos = 0;
   }
 
   private disconnect(): void {
+    this.cancelSearch();
+    this.search = this.input.trim();
+    this.queryTooLong = taskQueryTooLong(this.filters, this.search);
+    this.filterOpen = false;
     this.invalidate();
     this.online = false;
     this.epoch = 0;
@@ -109,7 +124,10 @@ export struct TasksPage {
 
   private hostChanged(): void {
     this.disconnect();
-    this.selection = '';
+    this.filters = new TaskFilters();
+    this.input = '';
+    this.search = '';
+    this.queryTooLong = false;
     this.syncHost();
   }
 
@@ -144,10 +162,10 @@ export struct TasksPage {
     const hostId = this.hostId;
     const epoch = this.epoch;
     const revision = this.revision;
-    const selection = this.selection;
+    const fixed = this.repo;
     return (): boolean => {
       if (!this.visible || !this.online || hostId !== this.hostId || revision !== this.revision ||
-        selection !== this.selection || rpc !== this.client || epoch !== this.epoch) {
+        fixed !== this.repo || rpc !== this.client || epoch !== this.epoch) {
         return false;
       }
       const host = this.service!.getHostSnapshot(hostId);
@@ -158,17 +176,14 @@ export struct TasksPage {
   private async load(request: TaskRequest, retryKey: string = ''): Promise<void> {
     const rpc = this.client;
     const first = request === 'initial' || request === 'refresh';
-    if (!this.visible || !this.online || !rpc || (!first && (this.loading || !this.feed))) {
+    if (!this.visible || !this.online || !rpc || this.queryTooLong || (!first && (this.loading || !this.feed))) {
       return;
     }
     if (first) {
       this.invalidate();
-    } else {
-      this.revision++;
-      this.resetChecks();
-      this.checksCache.clear();
     }
-    let current = this.requestGuard(rpc);
+    const current = this.requestGuard(rpc);
+    this.scrolled = false;
     this.loading = true;
     this.refreshing = request === 'refresh';
     try {
@@ -185,11 +200,11 @@ export struct TasksPage {
           }
           this.catalog = taskSources(this.hostId, catalog.repos, this.repo);
         }
-        const selected = selectTasks(this.catalog, this.selection);
-        this.selection = selected.key;
+        const selected = selectTasks(this.catalog, this.filters.keys);
+        this.filters.keys = selected.keys;
         this.selectionReset = selected.reset;
-        current = this.requestGuard(rpc);
-        this.feed = new TaskSources(selected.sources, rpc.tasks);
+        this.lostRepos = selected.lost;
+        this.feed = new TaskSources(selected.sources, rpc.tasks, taskQueries(this.filters, this.search));
       }
       await this.feed!.load(request, current, (result: TaskSnapshot) => {
         if (current()) {
@@ -197,11 +212,11 @@ export struct TasksPage {
             const before = this.result.rows.find(row => row.id === this.expandedId);
             const after = result.rows.find(row => row.id === this.expandedId);
             if (before?.task.headSha !== after?.task.headSha) {
-              this.checksCache.delete(this.expandedId);
               this.resetChecks();
             }
           }
           this.result = result;
+          this.projectRows();
         }
       }, retryKey);
     } catch {
@@ -217,37 +232,150 @@ export struct TasksPage {
     }
   }
 
-  private chooseRepo(key: string): void {
-    if (this.repo.trim() || this.selection === key ||
-      (key && !this.catalog.some(source => source.available && source.key === key))) {
+  private tabs(): SegmentOption[] {
+    return [
+      { value: 'forYou', label: localized($r('app.string.tasks_filter_for_you')) },
+      { value: 'issue', label: localized($r('app.string.tasks_filter_issues')) },
+      { value: 'pr', label: localized($r('app.string.tasks_filter_prs')) }
+    ];
+  }
+
+  private statuses(): SegmentOption[] {
+    const options: SegmentOption[] = [{ value: 'open', label: localized($r('app.string.tasks_filter_open')) }];
+    if (this.draft.tab === 'pr') {
+      options.push({ value: 'merged', label: localized($r('app.string.tasks_filter_merged')) });
+    }
+    options.push({ value: 'closed', label: localized($r('app.string.tasks_filter_closed')) });
+    return options;
+  }
+
+  private streamLabel(stream: TaskStream): string {
+    switch (stream) {
+      case 'review': return localized($r('app.string.tasks_filter_review_requested'));
+      case 'mine': return localized($r('app.string.tasks_filter_my_prs'));
+      case 'assigned': return localized($r('app.string.tasks_filter_assigned'));
+      default: return '';
+    }
+  }
+
+  private cancelSearch(): void {
+    if (this.searchTimer !== -1) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = -1;
+    }
+  }
+
+  private editSearch(value: string): void {
+    this.cancelSearch();
+    this.input = value;
+    if (!value.trim()) {
+      this.submitSearch();
+    } else {
+      this.searchTimer = setTimeout(() => this.submitSearch(), 300);
+    }
+  }
+
+  private submitSearch(): void {
+    this.commitFilters(this.filters, this.input);
+  }
+
+  private switchTab(value: string): void {
+    if (!this.filters.allTypes && value === this.filters.tab) {
       return;
     }
-    this.selection = key;
-    this.load('initial');
-  }
-
-  private repoLabel(): string {
-    const source = this.catalog.find(row => row.available && (this.repo.trim() !== '' || row.key === this.selection));
-    return source?.label ?? localized(this.repo.trim() ? $r('app.string.tasks_repo_unavailable') :
-      $r('app.string.tasks_repo_all'));
-  }
-
-  private repoMenu(): MenuElement[] {
-    const menu: MenuElement[] = [{
-      value: localized($r('app.string.tasks_repo_all')), action: () => this.chooseRepo('')
-    }];
-    for (const source of this.catalog) {
-      menu.push({
-        value: source.label + (source.available ? '' : ' · ' + localized($r('app.string.tasks_repo_unavailable'))),
-        enabled: source.available,
-        action: () => this.chooseRepo(source.key)
-      });
+    const next = new TaskFilters(this.filters);
+    next.tab = value as TaskTab;
+    next.status = 'open';
+    next.allTypes = false;
+    if (personalTasks(next)) {
+      next.sort = 'newest';
     }
-    return menu;
+    this.commitFilters(next, withoutTaskPreset(this.input));
+  }
+
+  private openFilters(): void {
+    this.draft = new TaskFilters(this.filters);
+    this.pickingRepos = false;
+    this.filterOpen = true;
+  }
+
+  private resetDraft(): void {
+    const next = new TaskFilters();
+    next.tab = this.filters.tab;
+    this.draft = next;
+  }
+
+  private setAllTypes(value: boolean): void {
+    this.draft.allTypes = value;
+    this.draft.status = 'open';
+    if (personalTasks(this.draft)) {
+      this.draft.sort = 'newest';
+    }
+  }
+
+  private toggleRepo(key: string): void {
+    if (this.repo.trim() || !this.catalog.some(source => source.available && source.key === key)) {
+      return;
+    }
+    const keys = this.draft.keys;
+    this.draft.keys = keys.includes(key) ? keys.filter(other => other !== key) : keys.concat(key);
+  }
+
+  private applyFilters(): void {
+    this.filterOpen = false;
+    const next = new TaskFilters(this.draft);
+    next.keys = this.repo.trim() ? [] : selectTasks(this.catalog, next.keys).keys;
+    const changePreset = next.status !== this.filters.status || next.allTypes !== this.filters.allTypes;
+    this.commitFilters(next, changePreset ? withoutTaskPreset(this.input) : this.input);
+  }
+
+  private commitFilters(next: TaskFilters, value: string): void {
+    this.cancelSearch();
+    this.scrolled = false;
+    this.input = value;
+    const text = value.trim();
+    const tooLong = taskQueryTooLong(next, text);
+    const reload = !tooLong && (this.queryTooLong ||
+      taskLoadKey(next, text) !== taskLoadKey(this.filters, this.search));
+    this.filters = next;
+    this.search = text;
+    this.queryTooLong = tooLong;
+    if (tooLong) {
+      this.invalidate();
+    } else if (reload) {
+      this.load('initial');
+    } else {
+      this.projectRows();
+    }
+  }
+
+  private projectRows(): void {
+    this.groups = taskGroups(this.result.rows, this.filters, this.search, this.result.newestBoundary);
+    if (this.expandedId && !this.groups.some(group => group.rows.some(row => row.id === this.expandedId))) {
+      this.resetChecks();
+    }
+  }
+
+  private reachEnd(): void {
+    if (this.scrolled && !this.loading && this.groups.length && this.result.hasMore) {
+      this.load('more');
+    }
+  }
+
+  private repoLabel(filters: TaskFilters = this.filters): string {
+    const selected = selectTasks(this.catalog, filters.keys);
+    if (this.repo.trim()) {
+      return selected.sources[0]?.label ?? localized($r('app.string.tasks_repo_unavailable'));
+    }
+    if (!selected.keys.length) {
+      return localized($r('app.string.tasks_repo_all'));
+    }
+    return selected.sources.length === 1 ? selected.sources[0].label :
+      localizedArgs($r('app.string.tasks_filter_selected_count'), selected.sources.length);
   }
 
   private unavailableCount(): number {
-    return this.selection ? 0 : this.catalog.filter(source => !source.available).length;
+    return this.filters.keys.length ? 0 : this.catalog.filter(source => !source.available).length;
   }
 
   private failureLabel(failure: TaskFailure): string {
@@ -272,7 +400,7 @@ export struct TasksPage {
     }
     this.expandedId = row.id;
     if (row.task.type === 'pr') {
-      const cached = this.checksCache.get(row.id);
+      const cached = this.checksCache.get(JSON.stringify([row.id, row.task.headSha]));
       if (cached) {
         this.checks = cached;
       } else {
@@ -296,7 +424,7 @@ export struct TasksPage {
         return;
       }
       if (page.status === 'ok') {
-        this.checksCache.set(key, page.checks);
+        this.checksCache.set(JSON.stringify([key, item.headSha]), page.checks);
         this.checks = page.checks;
       } else {
         this.checksProblem = page.message;
@@ -344,17 +472,30 @@ export struct TasksPage {
     }
   }
 
-  private indicatorOf(row: TaskRow): TaskCheckState {
-    return taskIndicatorState(row.task, this.expandedId === row.id ? this.checks : this.checksCache.get(row.id) ?? []);
+  private taskColor(item: TaskItem): Resource {
+    switch (item.state) {
+      case 'draft': return $r('app.color.orca_muted');
+      case 'merged': return $r('app.color.orca_syntax_function');
+      case 'closed': return item.type === 'issue' ? $r('app.color.orca_accent') : $r('app.color.orca_danger');
+      default: return $r('app.color.orca_online');
+    }
   }
 
-  private visibleRows(): TaskRow[] {
-    const segment = this.segment;
-    return this.result.rows.filter(row => segment === 'all' || row.task.type === segment);
+  private subtitle(item: TaskRow): string {
+    return [taskStateLabel(item.task.state), item.source.label + ' #' + item.task.number,
+      taskAuthorLabel(item.task)].join(' · ');
+  }
+
+  private groupTitle(group: TaskGroup): string {
+    return group.label || this.streamLabel(group.stream) + (group.stream === 'review' ? ' · ' + group.rows.length : '');
+  }
+
+  private groupRows(key: string): TaskRow[] {
+    return this.groups.find(group => group.key === key)?.rows ?? [];
   }
 
   private bottomPadding(): number {
-    return this.wide ? 16 : 24 + Math.max(0, this.bottomInset);
+    return this.wide ? 16 : 74 + Math.max(0, this.bottomInset);
   }
 
   private checkSemantic(state: TaskCheckState): 'done' | 'failed' | 'idle' {
@@ -368,11 +509,21 @@ export struct TasksPage {
   }
 
   @Builder
-  indicator(item: TaskRow) {
-    if (this.indicatorOf(item) === 'pending') {
-      WorkingSpinnerRing({ ringSize: 16, label: item.task.title })
+  indicator(item: TaskItem) {
+    if (item.type === 'issue') {
+      UiIcon({
+        glyph: item.state === 'closed' ? $r('app.media.ui_check_circle') : $r('app.media.ui_circle'),
+        tint: this.taskColor(item), iconSize: 18
+      })
     } else {
-      SemanticStatusDot({ status: this.checkSemantic(this.indicatorOf(item)), dotSize: 8, label: item.task.title })
+      Shape() {
+        Path().commands('M4 6V12 M10 4H12Q14 4 14 6V12 M11 1L8 4L11 7')
+        Path().commands('M2 4a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M2 14a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 ' +
+          'M12 14a2 2 0 1 0 4 0a2 2 0 1 0 -4 0')
+      }
+      .width(18).height(18).viewPort({ x: 0, y: 0, width: '18px', height: '18px' })
+      .stroke(this.taskColor(item)).strokeWidth('1.5px').fill(Color.Transparent)
+      .accessibilityLevel('no')
     }
   }
 
@@ -476,16 +627,16 @@ export struct TasksPage {
   @Builder
   taskRow(item: TaskItem) {
     Row({ space: 8 }) {
-      Text('#' + item.number.toString() + ' · ' + item.title)
+      Text(item.title)
         .fontSize(ROW_TITLE_MEDIUM.fontSize)
         .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.orca_ink'))
         .layoutWeight(1)
-        .maxLines(1)
+        .maxLines(this.narrow ? 2 : 1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (item.updatedAt > 0) {
-        Text(formatRelativeTime(item.updatedAt))
+      if (item.updatedAt || item.createdAt) {
+        Text(formatRelativeTime(item.updatedAt || item.createdAt))
           .fontSize(META.fontSize)
           .fontFeature(TABULAR_NUMS_FEATURE)
           .fontColor($r('app.color.orca_muted'))
@@ -500,17 +651,11 @@ export struct TasksPage {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            this.indicator(item)
+            this.indicator(item.task)
           }.width(18).height(20).flexShrink(0)
           Column({ space: 3 }) {
             this.taskRow(item.task)
-            Text(localizedArgs($r('app.string.tasks_repo_source'), item.source.label))
-              .fontSize(META.fontSize)
-              .fontColor($r('app.color.orca_secondary'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text([item.task.type === 'pr' ? 'PR' : 'Issue', taskStateLabel(item.task.state),
-              taskIndicatorLabel(this.indicatorOf(item)), taskAuthorLabel(item.task)].join(' · '))
+            Text(this.subtitle(item))
               .fontSize(ROW_SUBTITLE.fontSize)
               .lineHeight(lineHeightFp(ROW_SUBTITLE))
               .fontColor($r('app.color.orca_muted'))
@@ -523,14 +668,14 @@ export struct TasksPage {
         }.width('100%')
       }
       .width('100%')
-      .constraintSize({ minHeight: 62 })
-      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .constraintSize({ minHeight: 56 })
+      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
       .borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent)
       .focusBox(actionFocus())
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-      .accessibilityText(item.source.label + ' · #' + item.task.number.toString() + ' ' + item.task.title)
+      .accessibilityText((item.task.type === 'pr' ? 'PR' : 'Issue') + ' · ' + item.task.title + ' · ' + this.subtitle(item))
       .onClick(() => this.toggleItem(item))
       if (this.expandedId === item.id) {
         this.expanded(item.task)
@@ -541,39 +686,177 @@ export struct TasksPage {
 
   @Builder
   repoPicker() {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
-        UiIcon({ glyph: $r('app.media.ui_sliders_horizontal'), iconSize: 16, tint: $r('app.color.orca_accent') })
-        Text(this.repoLabel())
-          .layoutWeight(1)
-          .fontSize(ROW_SUBTITLE.fontSize)
-          .fontColor($r('app.color.orca_ink'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (!this.repo.trim()) {
-          UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 16, tint: $r('app.color.orca_muted') })
-        }
-      }.width('100%')
+    GroupedCard({ onSheet: true }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 10 }) {
+          Text($r('app.string.tasks_repo_all')).layoutWeight(1).fontSize(16).fontColor($r('app.color.orca_ink'))
+          if (!selectTasks(this.catalog, this.draft.keys).keys.length) {
+            UiIcon({ glyph: $r('app.media.ui_check'), tint: $r('app.color.orca_accent'), iconSize: 18 })
+          }
+        }.width('100%')
+      }
+      .width('100%').height(48).padding({ left: 14, right: 18 })
+      .borderRadius(RADIUS.control)
+      .backgroundColor(Color.Transparent).focusBox(actionFocus()).onClick(() => this.draft.keys = [])
+      ForEach(this.catalog, (source: TaskSource) => {
+        GroupedDivider()
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(source.label).fontSize(16).fontColor($r('app.color.orca_ink'))
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (!source.available) {
+              Text($r('app.string.tasks_repo_unavailable')).fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+            }
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1).onClick(() => this.toggleRepo(source.key))
+          Checkbox({ name: source.label })
+            .select(this.draft.keys.includes(source.key))
+            .accessibilityText(source.label)
+            .onChange((checked: boolean) => {
+              if (checked !== this.draft.keys.includes(source.key)) {
+                this.toggleRepo(source.key);
+              }
+            })
+        }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 10, top: 4, bottom: 4 })
+        .enabled(source.available).opacity(source.available ? 1 : 0.55)
+      }, (source: TaskSource) => source.key + ':' + source.label + ':' + source.available)
     }
-    .width('100%').constraintSize({ minHeight: 44 })
-    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-    .backgroundColor($r('app.color.orca_panel'))
-    .border({ width: 1, color: $r('app.color.orca_border_subtle') })
-    .borderRadius(RADIUS.control)
-    .enabled(this.online && !this.repo.trim() && this.catalog.length > 0)
-    .accessibilityText(localized($r('app.string.tasks_repo_filter')) + ' · ' + this.repoLabel())
-    .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-    .bindMenu(this.repoMenu())
+  }
+
+  @Builder
+  filterOverview() {
+    GroupedCard({ onSheet: true }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 10 }) {
+          Text($r('app.string.tasks_repo_filter')).fontSize(16).fontColor($r('app.color.orca_ink'))
+          Text(this.repoLabel(this.draft)).layoutWeight(1).fontSize(14).fontColor($r('app.color.orca_secondary'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.End)
+          if (!this.repo.trim()) {
+            UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 16, tint: $r('app.color.orca_muted') })
+          }
+        }.width('100%')
+      }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14 })
+      .borderRadius(RADIUS.control)
+      .enabled(!this.repo.trim() && this.catalog.length > 0).focusBox(actionFocus())
+      .backgroundColor(Color.Transparent).onClick(() => this.pickingRepos = true)
+      GroupedDivider()
+      Row({ space: 10 }) {
+        Text($r('app.string.tasks_filter_all_types')).fontSize(16).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.draft.allTypes })
+          .accessibilityText(localized($r('app.string.tasks_filter_all_types')))
+          .onChange((on: boolean) => this.setAllTypes(on))
+      }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14 })
+    }
+    if (!this.draft.allTypes && this.draft.tab !== 'forYou') {
+      Text($r('app.string.tasks_filter_status')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+      SegmentedControl({
+        options: this.statuses(), selected: this.draft.status, onSheet: true,
+        onChange: (value: string) => this.draft.status = value as TaskStatus
+      })
+    }
+    if (!personalTasks(this.draft)) {
+      Text($r('app.string.tasks_filter_sort')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+      SegmentedControl({
+        options: [
+          { value: 'newest', label: localized($r('app.string.tasks_filter_newest')) },
+          { value: 'repository', label: localized($r('app.string.tasks_filter_by_repo')) }
+        ],
+        selected: this.draft.sort, onSheet: true,
+        onChange: (value: string) => this.draft.sort = value as TaskSort
+      })
+    }
+  }
+
+  @Builder
+  filtersSheet() {
+    Column({ space: 12 }) {
+      Row({ space: 6 }) {
+        Button(localized(this.pickingRepos ? $r('app.string.action_back') : $r('app.string.tasks_filter_reset')))
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).fontSize(15)
+          .height(44).focusBox(actionFocus())
+          .onClick(() => {
+            if (this.pickingRepos) {
+              this.pickingRepos = false;
+            } else {
+              this.resetDraft();
+            }
+          })
+        Text(this.pickingRepos ? $r('app.string.tasks_repo_filter') : $r('app.string.tasks_filter_more'))
+          .fontWeight(FontWeight.Medium).fontSize(17).fontColor($r('app.color.orca_ink'))
+          .layoutWeight(1).textAlign(TextAlign.Center).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button(localized($r('app.string.tasks_filter_done')))
+          .height(44).fontSize(15).fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
+          .focusBox(actionFocus(true)).onClick(() => this.applyFilters())
+      }.width('100%')
+      Scroll() {
+        Column({ space: 14 }) {
+          if (this.pickingRepos) {
+            this.repoPicker()
+          } else {
+            this.filterOverview()
+          }
+        }.alignItems(HorizontalAlign.Start).width('100%').padding({ bottom: 24 })
+      }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 640 }).padding(16)
+  }
+
+  @Builder
+  searchBar() {
+    FloatingSearchBar({
+      query: this.input,
+      placeholder: localized($r('app.string.tasks_filter_search_placeholder')),
+      filterLabel: localized($r('app.string.tasks_filter_more')) + ' · ' + this.repoLabel(),
+      filterActive: taskBadge(this.filters) > 0,
+      filterBadgeCount: taskBadge(this.filters),
+      bottomInset: this.wide ? 0 : Math.max(0, this.bottomInset),
+      onQueryChange: (value: string) => this.editSearch(value),
+      onSubmit: () => this.submitSearch(),
+      onFilter: () => this.openFilters()
+    })
+  }
+
+  @Builder
+  navigation() {
+    Column({ space: 6 }) {
+      if (this.filters.allTypes) {
+        // Mixed browsing is an extension. Keep all three tabs reachable
+        // without falsely selecting the first segment.
+        Row() {
+          ForEach(this.tabs(), (tab: SegmentOption) => {
+            Button(tab.label, { type: ButtonType.Normal }).fontSize(14).height(34)
+              .layoutWeight(1).padding(4).borderRadius(RADIUS.control)
+              .fontColor($r('app.color.orca_secondary')).backgroundColor(Color.Transparent)
+              .focusBox(actionFocus()).onClick(() => this.switchTab(tab.value))
+          }, (tab: SegmentOption) => tab.value)
+        }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control)
+      } else {
+        SegmentedControl({
+          options: this.tabs(), selected: this.filters.tab, compact: true, showBorder: true,
+          onChange: (value: string) => this.switchTab(value)
+        })
+      }
+      if (this.filters.allTypes || this.repo.trim() || this.filters.keys.length) {
+        Text((this.filters.allTypes ? localized($r('app.string.tasks_filter_all_types')) + ' · ' : '') +
+          this.repoLabel()).fontSize(META.fontSize).fontColor($r('app.color.orca_secondary')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 16, right: 16, top: 2, bottom: 6 })
+      .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   taskList() {
     if (this.selectionReset) {
       Notice({ title: localized($r('app.string.tasks_repo_selection_reset')) })
-    }
-    if (this.unavailableCount() > 0) {
-      Text(localized($r('app.string.tasks_repo_unavailable')) + ' · ' + this.unavailableCount())
+    } else if (this.lostRepos || this.unavailableCount()) {
+      Text(localized($r('app.string.tasks_repo_unavailable')) + ' · ' + (this.lostRepos || this.unavailableCount()))
         .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+    }
+    if (this.result.personalUnsupported) {
+      Notice({ title: localized($r('app.string.tasks_filter_for_you_unsupported')),
+        action: localized($r('app.string.tasks_filter_issues')), onAction: () => this.switchTab('issue') })
+    }
+    if (this.result.loadedOnly) {
+      Notice({ title: localized($r('app.string.tasks_filter_loaded_only')) })
     }
     if (this.loading && this.result.total > 0) {
       Text(localizedArgs($r('app.string.tasks_repo_progress'), this.result.completed, this.result.total))
@@ -587,21 +870,25 @@ export struct TasksPage {
       Notice({ title: localized(this.result.successful ? $r('app.string.tasks_repo_partial_error') :
         $r('app.string.tasks_repo_all_failed')) })
     }
-    if (this.visibleRows().length) {
-      GroupedCard() {
-        ForEach(this.visibleRows(), (item: TaskRow, index: number) => {
-          if (index > 0) {
-            GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
-          }
-          this.taskCard(item)
-        }, (item: TaskRow) => item.id + ':' + item.task.updatedAt)
-      }
-      Notice({ title: '只读列表 · 点击条目查看检查摘要与只读操作' })
+    if (this.groups.length) {
+      ForEach(this.groups, (group: TaskGroup) => {
+        if (this.groupTitle(group)) {
+          Text(this.groupTitle(group)).fontSize(14).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_secondary')).padding({ left: 8, top: 4 })
+        }
+        GroupedCard() {
+          ForEach(this.groupRows(group.key), (item: TaskRow, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+            }
+            this.taskCard(item)
+          }, (item: TaskRow, index: number) =>
+            JSON.stringify([item.id, index === 0, item.task.updatedAt, item.task.headSha]))
+        }
+      }, (group: TaskGroup) =>
+        JSON.stringify([group.key, group.label, group.stream === 'review' ? group.rows.length : 0]))
     } else if (!this.loading && this.result.successful && !this.result.failures.length) {
-      Notice({ title: localized($r('app.string.tasks_repo_empty_page')) })
-    }
-    if (!this.loading && this.result.successful && this.result.firstPage) {
-      Text($r('app.string.tasks_repo_first_page')).fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+      Notice({ title: localized($r('app.string.tasks_filter_no_results')) })
     }
     if (!this.loading && this.result.hasMore) {
       Button(localized($r('app.string.tasks_repo_load_more')), { type: ButtonType.Normal })
@@ -612,11 +899,11 @@ export struct TasksPage {
     if (!this.loading) {
       ForEach(this.result.failures, (failure: TaskFailure) => {
         Notice({
-          title: failure.source.label, detail: this.failureLabel(failure),
-          action: localized($r('app.string.tasks_repo_retry')),
-          onAction: () => this.load('retry', failure.source.key)
+          title: failure.source.label + (failure.stream === 'list' ? '' : ' · ' + this.streamLabel(failure.stream)),
+          detail: this.failureLabel(failure), action: localized($r('app.string.tasks_repo_retry')),
+          onAction: () => this.load('retry', failure.key)
         })
-      }, (failure: TaskFailure) => failure.source.key + ':' + failure.status)
+      }, (failure: TaskFailure) => failure.key + ':' + failure.status)
     }
   }
 
@@ -625,52 +912,48 @@ export struct TasksPage {
       Row() {
         PageTitle({ title: '任务', showBack: !this.root, onBack: this.onBack }).layoutWeight(1)
         IconButton({
-          glyph: $r('app.media.ui_refresh_cw'),
-          label: '刷新任务',
-          available: this.online && !this.refreshing,
-          action: () => {
-            this.load('refresh');
-          }
+          glyph: $r('app.media.ui_refresh_cw'), label: '刷新任务',
+          available: this.online && !this.refreshing && !this.queryTooLong,
+          action: () => this.load('refresh')
         })
       }.width('100%').padding({ right: 4 })
-      Column({ space: 8 }) {
-        this.repoPicker()
-        SegmentedControl({
-          options: TASK_SEGMENTS,
-          selected: this.segment,
-          compact: true,
-          showBorder: true,
-          onChange: (value: string) => {
-            this.segment = value;
-          }
-        })
-      }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: 16, right: 16, top: 2, bottom: 6 })
-        .alignItems(HorizontalAlign.Start)
-      Scroll() {
-        Column({ space: 10 }) {
-          if (this.hint) {
-            Notice({ title: this.hint })
-          }
-          if (!this.online) {
-            Notice({ title: '电脑未连接，连接后可查看任务' })
-          } else if (this.problem) {
-            Notice({ title: this.problem, action: localized($r('app.string.tasks_repo_retry')),
-              onAction: () => this.load('refresh') })
-          } else {
-            this.taskList()
-          }
-        }
-        .width('100%')
-        .constraintSize({ maxWidth: 640 })
-        .padding({ left: 16, right: 16, top: 4, bottom: this.bottomPadding() })
-        .alignItems(HorizontalAlign.Start)
+      if (this.wide) {
+        this.searchBar()
       }
-      .width('100%')
-      .layoutWeight(1)
-      .align(Alignment.Top)
+      this.navigation()
+      Stack({ alignContent: Alignment.Bottom }) {
+        Scroll() {
+          Column({ space: 10 }) {
+            if (this.hint) {
+              Notice({ title: this.hint })
+            }
+            if (this.queryTooLong) {
+              Notice({ title: localized($r('app.string.tasks_filter_query_too_long')) })
+            } else if (!this.online) {
+              Notice({ title: '电脑未连接，连接后可查看任务' })
+            } else if (this.problem) {
+              Notice({ title: this.problem, action: localized($r('app.string.tasks_repo_retry')),
+                onAction: () => this.load('refresh') })
+            } else {
+              this.taskList()
+            }
+          }
+          .width('100%').constraintSize({ maxWidth: 640 })
+          .padding({ left: 16, right: 16, top: 4, bottom: this.bottomPadding() })
+          .alignItems(HorizontalAlign.Start)
+        }.width('100%').height('100%').align(Alignment.Top)
+        .onScrollStart(() => this.scrolled = !this.loading)
+        .onReachEnd(() => this.reachEnd())
+        if (!this.wide) {
+          this.searchBar()
+        }
+      }.width('100%').layoutWeight(1)
     }
-    .width('100%')
-    .height('100%')
+    .width('100%').height('100%')
+    .onAreaChange((_old: Area, area: Area) => this.narrow = Number(area.width) < 420)
     .backgroundColor($r('app.color.orca_grouped'))
+    .bindSheet($$this.filterOpen, this.filtersSheet(), {
+      height: SheetSize.LARGE, showClose: false, backgroundColor: $r('app.color.orca_sheet_surface')
+    })
   }
 }

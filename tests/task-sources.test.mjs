@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { TasksRpc } from '../entry/src/main/ets/rpc/TasksRpc.ets';
 import { parseWorkItemsReply, taskUiKey } from '../entry/src/main/ets/ui/models/Batch3Routes.ets';
 import * as model from '../entry/src/main/ets/ui/models/TaskSources.ets';
+import * as filters from '../entry/src/main/ets/ui/models/TaskFilters.ets';
 
 const { taskSources, taskLimit, selectTasks, TaskSources } = model;
 const repo = (id, extra = {}) => ({ id, displayName: id, path: '/users/private/' + id, kind: 'git', ...extra });
@@ -198,7 +199,8 @@ const pageCode = readFileSync(new URL('../entry/src/main/ets/ui/TasksPage.ets', 
 const controller = pageCode.slice(pageCode.indexOf('export struct TasksPage'), pageCode.indexOf('  @Builder'))
   .replace('export struct', 'class').replace(/@Watch\('[^']+'\) |@(Prop|Require|State) /g, '') + '\n}';
 const js = ts.transpileModule(controller, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const bindings = { ...model, ConnectionState: { Connected: 'online' }, $r: key => key, localized: key => key };
+const bindings = { ...model, ...filters, ConnectionState: { Connected: 'online' }, $r: key => key,
+  localized: key => key, localizedArgs: (key, ...args) => [key, ...args].join(' ') };
 const Page = Function(...Object.keys(bindings), js + '\nreturn TasksPage;')(...Object.values(bindings));
 
 function host(catalog, read) {
@@ -222,84 +224,100 @@ function mount(hosts, fixed = '') {
   return page;
 }
 
-test('default all, independent segment, same-number PR checks/cache, picker and fixed repository', async () => {
-  const a = host([repo('folder', { kind: 'folder' }), ...repos(2)], (method, { repo }) => {
+const visibleRows = page => page.groups.flatMap(group => group.rows);
+function selectRepo(page, index) {
+  page.openFilters();
+  page.toggleRepo(page.catalog[index].key);
+  page.applyFilters();
+}
+
+test('personal default, server-side tabs, same-number PR checks/cache, picker and fixed repository', async () => {
+  const a = host([repo('folder', { kind: 'folder' }), ...repos(2)], (method, { repo, query }) => {
     if (method === 'github.prChecks') return [{ name: 'ci-' + repo }];
-    const items = [work(7, { id: 'same' })];
-    if (repo === 'id:1') items.push(work(2, { type: 'issue' }));
-    return { items };
+    if (query.includes('is:issue')) return { items: repo === 'id:1' ? [work(2, { type: 'issue' })] : [] };
+    return { items: [work(7, { id: 'same' })] };
   });
   const page = mount({ a });
   await tick();
   assert.equal(page.repoLabel(), 'app.string.tasks_repo_all');
-  assert.equal(page.repoMenu().length, 3);
-  assert.equal(page.visibleRows().length, 3);
-  page.segment = 'issue';
-  assert.deepEqual(page.visibleRows().map(row => row.task.repo), ['id:1']);
-  page.segment = 'pr';
-  const [first, second] = page.visibleRows();
+  assert.equal(page.filters.tab, 'forYou');
+  assert.equal(page.catalog.length, 2);
+  assert.equal(visibleRows(page).length, 3);
+  assert.equal(a.calls.length, 6);
+  assert.equal(page.groupTitle(page.groups[0]), 'app.string.tasks_filter_review_requested · 2');
+  page.switchTab('issue');
+  await tick();
+  assert.deepEqual(visibleRows(page).map(row => row.task.repo), ['id:1']);
+  page.switchTab('pr');
+  await tick();
+  const [first, second] = visibleRows(page);
   assert.notEqual(first.id, second.id);
-  assert.equal(a.calls.length, 2);
-  assert.match(pageCode, /onChange: \(value: string\) => \{\s*this.segment = value;\s*\}/);
+  assert.equal(a.calls.length, 10);
+  assert.deepEqual(a.calls.slice(6).map(([, p]) => p.query),
+    ['is:issue is:open', 'is:issue is:open', 'is:pr is:open', 'is:pr is:open']);
   for (const row of [first, second, first]) {
     page.toggleItem(row);
     await tick();
     assert.equal(page.expandedId, row.id);
     assert.equal(page.checks[0].name, 'ci-' + row.task.repo);
   }
-  assert.deepEqual(a.calls.slice(2).map(([, params]) => params.repo), ['id:0', 'id:1']);
-  page.repoMenu()[2].action();
+  assert.deepEqual(a.calls.slice(10).map(([, params]) => params.repo), ['id:0', 'id:1']);
+  selectRepo(page, 1);
   await tick();
-  assert.equal(page.segment, 'pr');
-  assert.equal(page.result.rows.length, 2);
+  assert.equal(page.filters.tab, 'pr');
+  assert.equal(page.result.rows.length, 1);
   assert.ok(page.result.rows.every(row => row.task.repo === 'id:1'));
   assert.equal(page.checksCache.size, 0);
-  assert.equal(a.calls.length, 5);
+  assert.equal(a.calls.length, 13);
   a.rpc.listRepos = async () => ({ repos: repos(1) });
   await page.load('refresh');
   assert.equal(page.selectionReset, true);
-  assert.equal(page.selection, '');
+  assert.deepEqual(page.filters.keys, []);
   assert.equal(a.calls.at(-1)[1].noCache, true);
   page.aboutToDisappear();
   const fixed = mount({ a }, '/users/private/0');
   await tick();
-  fixed.chooseRepo('');
+  fixed.openFilters();
+  fixed.toggleRepo('foreign');
+  fixed.resetDraft();
+  fixed.applyFilters();
   assert.equal(fixed.repoLabel(), '0');
   assert.equal(fixed.result.rows.length, 1);
-  assert.equal(a.calls.length, 7);
+  assert.equal(a.calls.length, 17);
   fixed.aboutToDisappear();
 });
 
 test('selection during catalog refresh invalidates it, and stale checks cannot land on another host', async () => {
   const checks = Promise.withResolvers();
   const list = Promise.withResolvers();
-  const a = host(repos(2), method => method === 'github.prChecks' ? checks.promise : { items: [work(7)] });
-  const b = host(repos(1), method => method === 'github.prChecks' ? [{ name: 'new' }] : { items: [work(7)] });
+  const prs = p => ({ items: p.query.includes('is:issue') ? [] : [work(7)] });
+  const a = host(repos(2), (method, p) => method === 'github.prChecks' ? checks.promise : prs(p));
+  const b = host(repos(1), (method, p) => method === 'github.prChecks' ? [{ name: 'new' }] : prs(p));
   const page = mount({ a, b });
   await tick();
   a.rpc.listRepos = () => list.promise;
   const old = page.load('refresh');
   assert.equal(page.refreshing, true);
-  page.repoMenu()[1].action();
+  selectRepo(page, 0);
   await tick();
   list.resolve({ repos: [repo('wrong')] });
   await old;
   assert.equal(page.result.rows.length, 1);
   assert.equal(page.repoLabel(), '0');
   assert.equal(page.refreshing, false);
-  const oldRow = page.visibleRows()[0];
+  const oldRow = visibleRows(page)[0];
   page.toggleItem(oldRow);
   assert.equal(page.checksLoading, true);
   page.hostId = 'b';
   page.hostChanged();
-  assert.equal(page.selection, '');
+  assert.deepEqual(page.filters.keys, []);
   assert.equal(page.expandedId, '');
   assert.equal(page.checksLoading, false);
   await tick();
   page.toggleItem(oldRow);
-  assert.equal(b.calls.length, 1);
+  assert.equal(b.calls.length, 3);
   assert.equal(page.expandedId, '');
-  page.toggleItem(page.visibleRows()[0]);
+  page.toggleItem(visibleRows(page)[0]);
   await tick();
   checks.resolve([{ name: 'stale' }]);
   await tick();
@@ -317,14 +335,14 @@ test('reconnect, replaced RPC, offline and disappearing fence pending lists and 
   assert.equal(a.calls.length, 4);
   a.connectionEpoch++;
   page.syncHost();
-  const next = host([repo('next')], () => ({ items: [work(3)] }));
+  const next = host([repo('next')], (_, p) => ({ items: p.query.includes('is:issue') ? [] : [work(3)] }));
   a.rpc = next.rpc;
   page.syncHost();
   pending.resolve({ items: [work(99)] });
   await tick();
   assert.equal(a.calls.length, 4);
-  assert.equal(next.calls.length, 1);
-  assert.equal(page.visibleRows()[0].task.repo, 'id:next');
+  assert.equal(next.calls.length, 3);
+  assert.equal(visibleRows(page)[0].task.repo, 'id:next');
   const late = Promise.withResolvers();
   a.rpc.listRepos = () => late.promise;
   const refresh = page.load('refresh');
@@ -355,7 +373,12 @@ test('distinguishes catalog errors, no queryable repos, unsupported, unauthorize
   a.rpc.listRepos = async () => ({ repos: [repo('foreign', { executionHostId: 'runtime:x' })] });
   await page.load('refresh');
   assert.equal(page.unavailableCount(), 1);
-  assert.equal(page.repoMenu()[1].enabled, false);
+  assert.equal(page.catalog[0].available, false);
+  page.openFilters();
+  page.toggleRepo(page.catalog[0].key);
+  assert.deepEqual(page.draft.keys, []);
+  page.switchTab('issue');
+  await tick();
   assert.equal(page.result.total, 0);
   assert.equal(a.calls.length, 0);
   const failed = [repo('unauthorized'), repo('method_not_found'), repo('timeout')];
@@ -369,10 +392,150 @@ test('distinguishes catalog errors, no queryable repos, unsupported, unauthorize
   await page.load('refresh');
   assert.equal(page.result.successful, 1);
   assert.equal(page.result.failures.length, 3);
-  page.repoMenu().at(-1).action();
+  selectRepo(page, 3);
   await tick();
   assert.equal(page.result.successful, 1);
   assert.equal(page.result.failures.length, 0);
-  assert.deepEqual(page.visibleRows(), []);
+  assert.deepEqual(visibleRows(page), []);
+  page.aboutToDisappear();
+});
+
+test('changes stay in a draft until Done, multi-repo selections and reset each dispatch just one generation', async () => {
+  const a = host(repos(4), () => ({ items: [] }));
+  const page = mount({ a });
+  await tick();
+  page.switchTab('pr');
+  await tick();
+  a.calls.length = 0;
+  page.openFilters();
+  assert.deepEqual(page.statuses().map(s => s.value), ['open', 'merged', 'closed']);
+  page.toggleRepo(page.catalog[2].key);
+  assert.equal(page.repoLabel(page.draft), '2');
+  page.toggleRepo(page.catalog[0].key);
+  assert.equal(page.repoLabel(page.draft), 'app.string.tasks_filter_selected_count 2');
+  page.draft.sort = 'repository';
+  page.draft.status = 'closed';
+  assert.equal(page.repoLabel(), 'app.string.tasks_repo_all');
+  assert.equal(page.filters.status, 'open');
+  assert.equal(a.calls.length, 0);
+  page.applyFilters();
+  await tick();
+  assert.equal(filters.taskBadge(page.filters), 3);
+  assert.deepEqual(a.calls.map(([, p]) => [p.repo, p.limit, p.query]),
+    [['id:0', 36, 'is:pr is:closed'], ['id:2', 36, 'is:pr is:closed']]);
+  page.openFilters();
+  page.draft.sort = 'newest';
+  page.applyFilters();
+  assert.equal(a.calls.length, 2);
+  page.openFilters();
+  page.resetDraft();
+  page.openFilters(); // dismissed without applying
+  assert.equal(page.draft.keys.length, 2);
+  page.toggleRepo(page.catalog[1].key);
+  page.toggleRepo(page.catalog[3].key);
+  page.setAllTypes(true);
+  assert.equal(page.repoLabel(page.draft), 'app.string.tasks_repo_all');
+  assert.equal(a.calls.length, 2);
+  page.applyFilters();
+  await tick();
+  assert.deepEqual(page.filters.keys, []);
+  assert.equal(a.calls.length, 6);
+  assert.ok(a.calls.slice(2).every(([, p]) => p.query === undefined && p.limit === 25));
+  page.openFilters();
+  page.resetDraft();
+  assert.equal(a.calls.length, 6);
+  page.applyFilters();
+  await tick();
+  assert.equal(page.filters.tab, 'pr');
+  assert.equal(a.calls.length, 10);
+  assert.ok(a.calls.slice(6).every(([, p]) => p.query === 'is:pr is:open'));
+  page.switchTab('issue');
+  page.openFilters();
+  assert.deepEqual(page.statuses().map(s => s.value), ['open', 'closed']);
+  page.aboutToDisappear();
+});
+
+test('300 ms debounce, immediate submit and clear, local personal search, length warning and stale search guard', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const slow = Promise.withResolvers();
+  const a = host([repo('Web')], (_, { query }) => {
+    if (query.endsWith('slow')) return slow.promise;
+    if (query.includes('is:issue')) return { items: [work(9, { type: 'issue', title: 'Next',
+      state: query.includes('is:closed') ? 'closed' : 'open' })] };
+    return { items: [work(7, { title: 'Fix Bug' })] };
+  });
+  const page = mount({ a });
+  await tick();
+  assert.equal(a.calls.length, 3);
+  page.editSearch('web BUG #7');
+  t.mock.timers.tick(299);
+  assert.equal(visibleRows(page).length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(visibleRows(page).map(row => row.task.number), [7]);
+  page.editSearch('');
+  assert.equal(visibleRows(page).length, 2);
+  assert.equal(a.calls.length, 3);
+  page.switchTab('issue');
+  await tick();
+  page.editSearch('s');
+  t.mock.timers.tick(200);
+  page.editSearch('slow');
+  t.mock.timers.tick(299);
+  assert.equal(a.calls.length, 4);
+  t.mock.timers.tick(1);
+  assert.equal(a.calls.at(-1)[1].query, 'is:issue is:open slow');
+  page.editSearch('is:closed updated');
+  page.submitSearch();
+  assert.equal(a.calls.at(-1)[1].query, 'is:issue is:closed updated');
+  await tick();
+  slow.resolve({ items: [work(99, { type: 'issue' })] });
+  await tick();
+  t.mock.timers.tick(500);
+  assert.equal(a.calls.length, 6);
+  assert.equal(page.input, 'is:closed updated');
+  assert.deepEqual(visibleRows(page).map(row => row.task.number), [9]);
+  page.switchTab('pr');
+  assert.equal(page.input, 'updated');
+  assert.equal(a.calls.at(-1)[1].query, 'is:pr is:open updated');
+  await tick();
+  page.editSearch('y'.repeat(250));
+  page.submitSearch();
+  assert.equal(page.queryTooLong, true);
+  assert.equal(a.calls.length, 7);
+  page.editSearch('');
+  assert.equal(page.queryTooLong, false);
+  assert.equal(a.calls.at(-1)[1].query, 'is:pr is:open');
+  await tick();
+  assert.deepEqual(visibleRows(page).map(row => row.task.number), [7]);
+  page.editSearch('after exit');
+  page.aboutToDisappear();
+  t.mock.timers.tick(500);
+  assert.equal(a.calls.length, 8);
+});
+
+test('reach-end needs a user scroll and nonempty results, manual pagination remains available', async () => {
+  const a = host(repos(1), (_, { query, page, limit }) => {
+    if (!query.startsWith('review')) return { items: [] };
+    return { items: Array.from({ length: limit }, (_, i) => work((page - 1) * limit + i + 1)) };
+  });
+  const page = mount({ a });
+  await tick();
+  page.reachEnd();
+  assert.equal(a.calls.length, 3);
+  page.scrolled = true;
+  page.reachEnd();
+  page.reachEnd();
+  await tick();
+  assert.equal(a.calls.length, 4);
+  assert.equal(a.calls.at(-1)[1].page, 2);
+  page.editSearch('nothing here');
+  page.submitSearch();
+  page.scrolled = true;
+  page.reachEnd();
+  assert.equal(a.calls.length, 4);
+  assert.equal(page.result.hasMore, true);
+  await page.load('more');
+  assert.equal(a.calls.at(-1)[1].page, 3);
+  assert.equal(a.calls.length, 5);
   page.aboutToDisappear();
 });

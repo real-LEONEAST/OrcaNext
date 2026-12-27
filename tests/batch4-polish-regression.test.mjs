@@ -305,6 +305,14 @@ test('Batch 4 wires drawer transitions, rotating disclosure arrows, dark mode ca
   const tasks = read('entry/src/main/ets/ui/TasksPage.ets');
   assert.match(tasks, /DisclosureArrow\(\{ expanded: this\.expandedId === item\.id \}\)/);
   assert.doesNotMatch(tasks, /sys\.symbol\.chevron_down/);
+  const taskRow = tasks.slice(tasks.indexOf('  taskRow(item: TaskItem)'), tasks.indexOf('  repoPicker()'));
+  assert.match(taskRow, /Text\(item\.title\)[\s\S]*?\.maxLines\(this\.narrow \? 2 : 1\)/);
+  assert.match(taskRow, /Text\(formatRelativeTime\(/);
+  assert.match(taskRow, /this\.indicator\(item\.task\)[\s\S]*Text\(this\.subtitle\(item\)\)/);
+  assert.doesNotMatch(taskRow, /taskIndicatorLabel|\.border\(|\.labels/);
+  assert.match(tasks, /FloatingSearchBar\([\s\S]*?filterBadgeCount: taskBadge\(this\.filters\)/);
+  assert.match(tasks, /\.onReachEnd\(\(\) => this\.reachEnd\(\)\)/);
+  assert.match(tasks, /tasks_repo_load_more[\s\S]*?this\.load\('more'\)/);
 
   const usage = read('entry/src/main/ets/ui/AccountUsageSheet.ets');
   assert.match(usage, /DisclosureArrow\(\{ expanded: this\.expanded \}\)/);

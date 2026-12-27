@@ -1,6 +1,7 @@
 import type { Repo } from '../../rpc/RuntimeRpc';
 import type { TasksRpc } from '../../rpc/TasksRpc';
 import { TaskItem, TaskListPage, TaskOrigin, taskUiKey } from './Batch3Routes';
+import { TaskQuery, TaskStream } from './TaskFilters';
 
 export interface TaskSource extends TaskOrigin {
   key: string;
@@ -126,20 +127,28 @@ export function taskSources(hostId: string, repos: Repo[], fixed: string = ''): 
 
 export interface TaskSelection {
   key: string;
+  keys: string[];
   sources: TaskSource[];
   reset: boolean;
+  lost: number;
 }
 
-export function selectTasks(catalog: TaskSource[], key: string): TaskSelection {
+export function selectTasks(catalog: TaskSource[], key: string | string[]): TaskSelection {
   const available = catalog.filter(source => source.available);
-  const selected = available.find(source => source.key === key);
-  return { key: selected?.key ?? '', sources: selected ? [selected] : available, reset: !!key && !selected };
+  const wanted = new Set<string>(typeof key === 'string' ? (key ? [key] : []) : key);
+  const selected = available.filter(source => wanted.has(source.key));
+  const keys = selected.length === available.length ? [] : selected.map(source => source.key).sort();
+  return {
+    key: keys.length === 1 ? keys[0] : '', keys, sources: keys.length ? selected : available,
+    reset: wanted.size > 0 && !selected.length, lost: wanted.size - selected.length
+  };
 }
 
 export interface TaskRow {
   id: string;
   source: TaskSource;
   task: TaskItem;
+  stream: TaskStream;
 }
 
 export function sortTasks(rows: TaskRow[]): TaskRow[] {
@@ -189,6 +198,8 @@ export function taskLimit(count: number): number {
 
 export interface TaskFailure {
   source: TaskSource;
+  key: string;
+  stream: TaskStream;
   status: 'incomplete' | 'unauthorized' | 'unavailable' | 'error';
   page: number;
 }
@@ -201,105 +212,200 @@ export class TaskSnapshot {
   successful: number = 0;
   hasMore: boolean = false;
   firstPage: boolean = true;
+  loadedOnly: boolean = false;
+  personalUnsupported: boolean = false;
+  newestBoundary: number = 0;
 }
 
 class TaskCursor {
-  source: TaskSource;
+  readonly source: TaskSource;
+  readonly plan: TaskQuery;
+  readonly key: string;
+  readonly items = new Map<string, TaskItem>();
   page: number = 1;
   more: boolean = false;
   success: boolean = false;
+  loadedOnly: boolean = false;
+  boundary: number = 0;
   failure?: TaskFailure;
+  private added: boolean = false;
 
-  constructor(source: TaskSource) {
+  constructor(source: TaskSource, plan: TaskQuery) {
     this.source = source;
+    this.plan = plan;
+    this.key = plan.stream === 'list' ? source.key : JSON.stringify([source.key, plan.stream]);
+  }
+
+  restartUnfiltered(): void {
+    this.loadedOnly = true;
+    this.items.clear();
+    this.page = 1;
+    this.more = false;
+    this.success = false;
+    this.failure = undefined;
+    this.added = false;
+  }
+
+  accept(result: TaskListPage, limit: number): void {
+    this.more = false;
+    if (result.status === 'ok') {
+      this.success = true;
+      const remaining = 1000 - (this.page - 1) * limit;
+      const items = result.items.slice(0, Math.min(limit, remaining));
+      for (const item of items) {
+        const id = taskUiKey(this.source, item);
+        const previous = this.items.get(id);
+        if (!previous || item.updatedAt > previous.updatedAt) {
+          this.items.set(id, item);
+        }
+        this.added = this.added || !previous;
+      }
+      // Count raw keys per stream, even when hidden by local filtering or
+      // deduplicated into another group. A partial page may add them on retry.
+      if (!result.incomplete) {
+        this.failure = undefined;
+        this.more = this.added && items.length === limit && remaining > limit;
+        this.boundary = this.more ? Math.min(...items.map(item => item.createdAt)) : 0;
+        this.added = false;
+        this.page++;
+        return;
+      }
+    }
+    this.failure = {
+      source: this.source, key: this.key, stream: this.plan.stream,
+      status: result.status === 'ok' ? 'incomplete' : result.status, page: this.page
+    };
   }
 }
 
 export type TaskRequest = 'initial' | 'refresh' | 'retry' | 'more';
 
-// One instance per selection/generation. A retry revisits just the failed
-// source and page, without discarding other sources or a successful half.
+// One generation owns independent cursors for each repository and stream.
+// The no-filter constructor still issues the original empty query.
 export class TaskSources {
-  private readonly cursors: TaskCursor[];
-  private readonly rows = new Map<string, TaskRow>();
+  private readonly cursors: TaskCursor[] = [];
+  private readonly unsupported = new Set<string>();
   private readonly limit: number;
   private readonly rpc: TasksRpc;
-  private firstPage: boolean = true;
+  private readonly multiRepo: boolean;
 
-  constructor(sources: TaskSource[], rpc: TasksRpc) {
-    this.cursors = sources.filter(source => source.available).map(source => new TaskCursor(source));
-    this.limit = taskLimit(this.cursors.length);
+  constructor(sources: TaskSource[], rpc: TasksRpc, plans: TaskQuery[] = [new TaskQuery()]) {
+    const available = sources.filter(source => source.available);
+    for (const source of available) {
+      for (const plan of plans) {
+        this.cursors.push(new TaskCursor(source, plan));
+      }
+    }
+    this.limit = taskLimit(available.length);
+    this.multiRepo = available.length > 1;
     this.rpc = rpc;
   }
 
-  private accept(cursor: TaskCursor, result: TaskListPage): void {
-    const source = cursor.source;
-    cursor.more = false;
-    if (result.status === 'ok') {
-      cursor.success = true;
-      this.firstPage = this.firstPage && cursor.page === 1;
-      for (const task of result.items) {
-        const id = taskUiKey(source, task);
-        const previous = this.rows.get(id);
-        if (!previous || task.updatedAt > previous.task.updatedAt) {
-          this.rows.set(id, { id, source, task });
-        }
-      }
-      if (!result.incomplete) {
-        cursor.failure = undefined;
-        cursor.more = result.items.length >= this.limit && cursor.page * this.limit < 1000;
-        cursor.page++;
-        return;
-      }
-    }
-    cursor.failure = { source, status: result.status === 'ok' ? 'incomplete' : result.status, page: cursor.page };
-  }
-
-  private snapshot(completed: number, total: number): TaskSnapshot {
+  private snapshot(pending: Map<string, number>, initial: boolean): TaskSnapshot {
     const snapshot = new TaskSnapshot();
-    snapshot.completed = completed;
-    snapshot.total = total;
-    snapshot.firstPage = this.firstPage;
-    snapshot.rows = sortTasks(Array.from(this.rows.values()));
+    snapshot.total = pending.size;
+    pending.forEach((count: number) => {
+      if (!count) {
+        snapshot.completed++;
+      }
+    });
+    snapshot.personalUnsupported = this.unsupported.size > 0;
+    const rows = new Map<string, TaskRow>();
     for (const cursor of this.cursors) {
+      const source = cursor.source;
+      // Wait for sibling replies before publishing personal data: an ignored
+      // query may only become obvious when the Issue stream returns PRs.
+      if (this.unsupported.has(source.key) ||
+        (initial && cursor.plan.stream !== 'list' && pending.get(source.key))) {
+        continue;
+      }
       if (cursor.failure) {
         snapshot.failures.push(cursor.failure);
       }
       if (cursor.success) {
         snapshot.successful++;
       }
+      snapshot.loadedOnly = snapshot.loadedOnly || cursor.loadedOnly;
+      snapshot.firstPage = snapshot.firstPage && cursor.page <= 2;
       snapshot.hasMore = snapshot.hasMore || cursor.more;
+      if (this.multiRepo && cursor.more) {
+        snapshot.newestBoundary = Math.max(snapshot.newestBoundary, cursor.boundary);
+      }
+      // Cursor order fixes group priority. Content freshness is independent
+      // of both that priority and the order in which requests completed.
+      cursor.items.forEach((task: TaskItem, id: string) => {
+        if (cursor.loadedOnly && !cursor.plan.matchesLoaded(task, source.label)) {
+          return;
+        }
+        const existing = rows.get(id);
+        if (!existing || task.updatedAt > existing.task.updatedAt) {
+          rows.set(id, { id, task, source, stream: existing?.stream ?? cursor.plan.stream });
+        }
+      });
+    }
+    snapshot.rows = sortTasks(Array.from(rows.values()));
+    if (snapshot.loadedOnly || snapshot.rows.some(row => !row.task.createdAt)) {
+      snapshot.newestBoundary = 0;
     }
     return snapshot;
   }
 
+  private async read(cursor: TaskCursor, current: () => boolean, refresh: boolean): Promise<void> {
+    const source = cursor.source;
+    const active = (): boolean => current() && !this.unsupported.has(source.key);
+    const fetchPage = async (): Promise<TaskListPage | undefined> => {
+      try {
+        return await withTaskSlot(source.hostId, active, () => this.rpc.listWorkItems(source.selector,
+          this.limit, cursor.loadedOnly ? '' : cursor.plan.query, cursor.page, refresh));
+      } catch {
+        return { status: 'error', items: [], message: '' };
+      }
+    };
+    let result = await fetchPage();
+    if (!result || !active()) {
+      return;
+    }
+    if (!cursor.loadedOnly && cursor.plan.query && (result.queryUnsupported ||
+      (result.status === 'ok' && result.items.some(item => !cursor.plan.accepts(item))))) {
+      if (cursor.plan.stream !== 'list') {
+        this.unsupported.add(source.key);
+        return;
+      }
+      cursor.restartUnfiltered();
+      result = await fetchPage();
+    }
+    if (result && active()) {
+      cursor.accept(result, this.limit);
+    }
+  }
+
   async load(request: TaskRequest, current: () => boolean, publish: (value: TaskSnapshot) => void,
     retryKey: string = ''): Promise<void> {
-    const queue = this.cursors.filter(cursor => request === 'retry' ?
-      !!cursor.failure && cursor.source.key === retryKey : request === 'more' ? cursor.more : cursor.page === 1);
+    const queue = this.cursors.filter(cursor => !this.unsupported.has(cursor.source.key) &&
+      (request === 'retry' ? !!cursor.failure && cursor.key === retryKey :
+        request === 'more' ? cursor.more : cursor.page === 1));
+    const pending = new Map<string, number>();
+    for (const cursor of queue) {
+      pending.set(cursor.source.key, (pending.get(cursor.source.key) ?? 0) + 1);
+    }
     let next = 0;
     let completed = 0;
+    const initial = request === 'initial' || request === 'refresh';
     if (current() && queue.length) {
-      publish(this.snapshot(0, queue.length));
+      publish(this.snapshot(pending, initial));
     }
     const worker = async (): Promise<void> => {
       while (current() && next < queue.length) {
         const cursor = queue[next++];
-        const source = cursor.source;
-        let result: TaskListPage | undefined;
-        try {
-          result = await withTaskSlot(source.hostId, current, () =>
-            this.rpc.listWorkItems(source.selector, this.limit, '', cursor.page, request === 'refresh' || request === 'retry'));
-        } catch {
-          result = { status: 'error', items: [], message: '' };
-        }
-        if (!current() || !result) {
+        await this.read(cursor, current, request === 'refresh' || request === 'retry');
+        if (!current()) {
           return;
         }
-        this.accept(cursor, result);
+        const key = cursor.source.key;
+        pending.set(key, pending.get(key)! - 1);
         completed++;
         if (completed === 1 || completed % CONCURRENCY === 0 || completed === queue.length) {
-          publish(this.snapshot(completed, queue.length));
+          publish(this.snapshot(pending, initial));
         }
       }
     };
