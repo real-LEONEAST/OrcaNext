@@ -55,11 +55,10 @@ import { ActionIcon, DisclosureArrow, LoadingSkeleton, Notice, actionFocus } fro
 import { IconButton, UiIcon } from './IconControls';
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { COMPACT_STATUS_GAP, COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT } from './primitives/CompactStatusRow';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { RADIUS, SCREEN_INSET, SPACING } from './theme/Theme';
-import {
-  CHAT_META, CHAT_ROW, META, TABULAR_NUMS_FEATURE, lineHeightFp
-} from './theme/Typography';
+import { META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
@@ -2982,15 +2981,28 @@ export struct ChatPane {
     })
   }
 
+  private turnToolSummary(): string {
+    let count = 0;
+    for (let index = this.lastDisplayRows.length - 1; index >= 0; index--) {
+      const row = this.lastDisplayRows[index];
+      if (row.role === 'user') {
+        break;
+      }
+      // The transcript already pairs each call with its result, regardless of the group's display title.
+      count += row.activities?.filter(entry => entry.sections[0]?.kind === 'tool').length ?? 0;
+    }
+    return count ? ' · ' + localizedArgs($r('app.string.agent22_mcp_tools'), count) : '';
+  }
+
   @Builder
   turnElapsedBar() {
-    Column({ space: SPACING.sm }) {
+    Column({ space: SPACING.xxs }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: SPACING.sm }) {
+        Row({ space: COMPACT_STATUS_GAP }) {
           WorkingSpinnerRing({ ringSize: 14 })
           Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)))
-            .fontSize(CHAT_META.fontSize)
-            .lineHeight(lineHeightFp(CHAT_META))
+            .fontSize(META.fontSize)
+            .lineHeight(lineHeightFp(META))
             .fontFeature(TABULAR_NUMS_FEATURE)
             .fontColor($r('app.color.orca_secondary'))
             .maxLines(1)
@@ -2999,10 +3011,10 @@ export struct ChatPane {
           DisclosureArrow({ expanded: this.turnDetailsOpen })
         }.width('100%').alignItems(VerticalAlign.Center)
       }
-      .width('100%').constraintSize({ minHeight: 44 })
-      .padding({ left: SPACING.md, right: SPACING.md, top: SPACING.sm, bottom: SPACING.sm })
-      .borderRadius(RADIUS.control)
-      .backgroundColor($r('app.color.orca_code_block_surface'))
+      .width('100%').constraintSize({ minHeight: COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT })
+      .padding({ left: SPACING.xs, right: SPACING.xs, top: SPACING.xxs, bottom: SPACING.xxs })
+      .borderRadius(RADIUS.tile)
+      .backgroundColor(Color.Transparent)
       .focusBox(actionFocus())
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
@@ -3019,8 +3031,7 @@ export struct ChatPane {
               .width('100%')
           }
           Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
-            (this.lastDisplayRows.filter(row => row.activityTitle === '工具活动').length ?
-              ' · ' + this.lastDisplayRows.filter(row => row.activityTitle === '工具活动').length.toString() : ''))
+            this.turnToolSummary())
             .fontSize(META.fontSize)
             .lineHeight(lineHeightFp(META))
             .fontFeature(TABULAR_NUMS_FEATURE)
@@ -3028,12 +3039,10 @@ export struct ChatPane {
             .width('100%')
         }
         .width('100%')
-        .padding({ left: SPACING.md, right: SPACING.md, top: SPACING.sm, bottom: SPACING.sm })
-        .backgroundColor($r('app.color.orca_code_block_surface'))
-        .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
-        .borderRadius(RADIUS.control)
+        .padding({ left: SPACING.xs, right: SPACING.xs, top: SPACING.xxs, bottom: SPACING.xxs })
       }
-    }.width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start).padding({ top: 10, bottom: 4 })
+    }.width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
+      .padding({ top: SPACING.xxs, bottom: SPACING.xxs })
   }
 
   @Builder
@@ -3041,11 +3050,11 @@ export struct ChatPane {
     Column({ space: SPACING.sm }) {
       ForEach(this.runningSubtasks(), (task: AgentActivityRow) => {
         Button({ type: ButtonType.Capsule }) {
-          Row({ space: 10 }) {
-            HarnessIcon({ harness: task.agentType ?? '', model: task.model ?? '', iconSize: 18 })
+          Row({ space: SPACING.xs }) {
+            HarnessIcon({ harness: task.agentType ?? '', model: task.model ?? '', iconSize: 16 })
             Text(task.title)
-              .fontSize(CHAT_ROW.fontSize)
-              .lineHeight(lineHeightFp(CHAT_ROW))
+              .fontSize(META.fontSize)
+              .lineHeight(lineHeightFp(META))
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1)

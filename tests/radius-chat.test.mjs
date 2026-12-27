@@ -55,21 +55,26 @@ test('message actions and body copy have their own corners while code stays clip
   assert.match(markdown, surfaceClip);
 });
 
-test('elapsed title and details align across the transcript tail and the empty state', () => {
+test('elapsed title and details use the same compact transparent layout at the tail and in the empty state', () => {
   const elapsed = section(pane, '  turnElapsedBar() {', '  runningSubtasksBar() {');
   const title = button(elapsed, 'chat_working_elapsed');
-  const padding = /\.padding\(\{ left: SPACING\.md, right: SPACING\.md, top: SPACING\.sm, bottom: SPACING\.sm \}\)/;
-  assert.match(title, /\.width\('100%'\)\.constraintSize\(\{ minHeight: 4[0-4] \}\)/);
+  const padding = /\.padding\(\{ left: SPACING\.xs, right: SPACING\.xs, top: SPACING\.xxs, bottom: SPACING\.xxs \}\)/;
+  assert.match(title, /\.width\('100%'\)\.constraintSize\(\{ minHeight: COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT \}\)/);
+  assert.match(ui('primitives/CompactStatusRow'), /COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT = 32/);
   assert.match(title, padding);
-  assert.match(title, control);
-  assert.match(title, /backgroundColor\(\$r\('app\.color\.orca_code_block_surface'\)\)/);
+  assert.match(title, tile);
+  assert.match(title, /backgroundColor\(Color\.Transparent\)/);
+  assert.doesNotMatch(elapsed, /orca_code_block_surface|\.border\(|\.shadow\(/);
   assert.match(title, feedback);
+  assert.match(title, /focusBox\(actionFocus\(\)\)/);
+  assert.match(elapsed, /chat_turn_details[^]*?\.onClick\(\(\) => this\.turnDetailsOpen = !this\.turnDetailsOpen\)/);
+  assert.match(elapsed, /WorkingSpinnerRing\(\{ ringSize: 14 \}\)[^]*?fontSize\(META\.fontSize\)[^]*?TABULAR_NUMS_FEATURE[^]*?\.maxLines\(1\)/);
   assert.match(elapsed, /\.layoutWeight\(1\)\s+DisclosureArrow\(\{ expanded: this\.turnDetailsOpen \}\)\s+\}\.width\('100%'\)/);
   const detail = section(elapsed, 'if (this.turnDetailsOpen)', 'maxWidth: 780');
   assert.match(detail, /\}\s*\.width\('100%'\)/);
   assert.match(detail, padding);
-  assert.match(detail, control);
-  assert.match(elapsed, /maxWidth: 780/);
+  assert.match(detail, /Text\(this\.contextText\)[^]*?this\.turnToolSummary\(\)/);
+  assert.match(elapsed, /maxWidth: 780[^]*?\.padding\(\{ top: SPACING\.xxs, bottom: SPACING\.xxs \}\)/);
   assert.match(section(pane, '  transcript() {', '  turnElapsedBar() {'), /this\.turnElapsedBar\(\)/);
   assert.match(section(pane, 'LoadingSkeleton({', 'app.string.no_messages'), /this\.turnElapsedBar\(\)/);
 });
@@ -77,7 +82,9 @@ test('elapsed title and details align across the transcript tail and the empty s
 test('subtasks grow with content, keep elapsed time and navigation, and share transcript insets', () => {
   const tasks = section(pane, '  runningSubtasksBar() {', '  deliveryNotices() {');
   const pill = button(tasks, 'Text(task.title)');
-  assert.match(pill, /minHeight: 4[2-4]/);
+  assert.match(pill, /minHeight: 44/);
+  assert.match(tasks, /Row\(\{ space: SPACING\.xs \}\) \{\s+HarnessIcon\(\{ .*iconSize: 16 \}\)/);
+  assert.match(tasks, /Text\(task\.title\)\s+\.fontSize\(META\.fontSize\)\s+\.lineHeight\(lineHeightFp\(META\)\)/);
   assert.doesNotMatch(pill, /\.height\(/);
   assert.match(pill, /\.border\(surfaceBorder\('capsule'.*\s+\.borderRadius\(22\)\.clip\(true\)/);
   assert.doesNotMatch(pill, /RADIUS\.pill|999/);
