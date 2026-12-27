@@ -107,6 +107,7 @@ function recoveryFailure(error: Error): RecoveryFailure {
 // until the replacement completes authentication and Relay confirmation.
 class DialAttempt {
   connection?: RpcConnection;
+  relayWarning?: LocalStorageError;
   basis?: RelayDialCredential;
   basisVersion?: number;
   canceled = false;
@@ -195,6 +196,7 @@ export class HostSession {
   private version = 2;
   private current = ConnectionState.Idle;
   private connectionError?: Error;
+  private relayReadFailure?: LocalStorageError;
   private readonly streams = new Set<Stream>();
   private readonly listeners = new Set<ConnectionListener>();
 
@@ -231,13 +233,17 @@ export class HostSession {
 
   private diagnosticError(error: Error, candidate?: DialAttempt): void {
     const route = candidate?.route ?? this.diagnosticRoute;
-    const code = error instanceof LocalStorageError ? DiagnosticCode.Storage :
-      error instanceof HandshakeError ? DiagnosticCode.Authentication :
-        error instanceof RelayError && error.kind === 'invite_expired' ? DiagnosticCode.Expired :
-          route === DiagnosticChannel.Relay ? DiagnosticCode.Relay : DiagnosticCode.Network;
     if (!this.stopped) {
-      this.diagnostics.record(route, DiagnosticStage.Error, code, candidate?.started ?? this.attemptStarted);
+      this.diagnostics.recordFailure(route, error, candidate?.started ?? this.attemptStarted);
     }
+  }
+
+  connectedTo(publicKeyB64: string): boolean {
+    return this.target.publicKeyB64 === publicKeyB64 && this.activeTransport !== undefined;
+  }
+
+  get relayWarning(): LocalStorageError | undefined {
+    return this.activeTransport === TransportType.LAN ? this.relayReadFailure : undefined;
   }
 
   get state(): ConnectionState {
@@ -566,6 +572,10 @@ export class HostSession {
     this.attempt = undefined;
     this.relayBasis = attempt.basis;
     this.relayBasisVersion = attempt.basisVersion;
+    this.relayReadFailure = attempt.relayWarning;
+    if (attempt.relayWarning) {
+      this.diagnostics.recordFailure(DiagnosticChannel.Relay, attempt.relayWarning, attempt.started);
+    }
     this.version = connection.version;
     this.authenticatedEpoch = ++HostSession.lastConnectionEpoch;
     this.retryingRelay = connection.transportType === TransportType.RELAY;
@@ -656,6 +666,7 @@ export class HostSession {
     const resume = this.readCandidate(other, relay, !!this.connection);
     let result = await Promise.race([direct, resume]);
     let needsSelection = false;
+    let relayReadFailure: LocalStorageError | undefined;
     for (let index = 0; index < 2; index++) {
       lan.check();
       const candidate = result.attempt;
@@ -664,7 +675,7 @@ export class HostSession {
         if (result.error || !connection?.isOpen) {
           throw result.error ?? new RpcError('disconnected', 'Candidate closed');
         }
-        await this.preparePath(connection, true, undefined, candidate.basis, candidate.basisVersion);
+        candidate.relayWarning = await this.preparePath(connection, true, undefined, candidate.basis, candidate.basisVersion);
         lan.check();
         if (!connection.isOpen) {
           throw new RpcError('disconnected', 'Candidate closed during setup');
@@ -680,13 +691,18 @@ export class HostSession {
         candidate.close();
         const problem = error as Error;
         this.diagnosticError(problem, candidate);
-        if (this.isTerminal(problem, true)) {
+        // A speculative lease read may finish before LAN authentication. Let LAN finish its own checks.
+        if (candidate === other && problem instanceof LocalStorageError &&
+          problem.source === 'relay' && problem.stage === 'read') {
+          relayReadFailure = problem;
+        } else if (this.isTerminal(problem, true)) {
           throw problem;
         }
         if (candidate === other && problem instanceof RelayError && problem.kind === 'credential') {
           needsSelection = true;
         }
         if (index === 1) {
+          if (relayReadFailure) throw relayReadFailure;
           if (needsSelection && Date.now() >= this.retryNotBefore) {
             // LAN has failed. Ordinary selection can now try a rotated lease or an unfinished install.
             await this.openRelayPath(lan, relay, true, undefined, other.basis);
@@ -711,7 +727,7 @@ export class HostSession {
       this.attemptStarted = Date.now();
       try {
         const connection = await this.openLan(attempt);
-        await this.preparePath(connection, announce, verify);
+        attempt.relayWarning = await this.preparePath(connection, announce, verify);
         if (connection.isOpen) {
           return connection;
         }
@@ -720,9 +736,9 @@ export class HostSession {
         attempt.close();
         attempt.check();
         this.diagnosticError(error as Error);
-        if (this.stopped || !relay || preference === 'lan' || error instanceof LocalStorageError ||
-          (error instanceof HandshakeError && (error.kind === 'auth' || error.kind === 'storage' ||
-            error.kind === 'crypto'))) {
+        if (this.stopped || !relay || preference === 'lan' || this.isTerminal(error as Error, true) ||
+          (error instanceof HandshakeError && error.kind === 'decrypt') ||
+          (error instanceof RelayError && (error.kind === 'install' || error.kind === 'route'))) {
           throw error as Error;
         }
       }
@@ -789,7 +805,7 @@ export class HostSession {
             throw new RelayError('response_timeout');
           }
           if (error.code === 'disconnected') {
-            throw new RelayError('peer_dropped');
+            throw new RelayError('peer_dropped', 0, error.nativeCode);
           }
         }
         if (this.stopped || !(error instanceof RelayError) || error.kind !== 'credential') {
@@ -821,7 +837,8 @@ export class HostSession {
   }
 
   private async preparePath(connection: RpcConnection, announce: boolean, verify?: VerifyPairing,
-    candidate?: RelayDialCredential, outerVersion?: number): Promise<void> {
+    candidate?: RelayDialCredential, outerVersion?: number): Promise<LocalStorageError | undefined> {
+    let warning: LocalStorageError | undefined;
     if (verify) {
       await verify(connection);
     }
@@ -836,7 +853,9 @@ export class HostSession {
         }
         await this.announceOn(connection);
         if (connection.isOpen) {
-          await this.target.relay?.prepare(connection, candidate, outerVersion);
+          const savedLan = this.automatic && !verify && !this.target.invite && !candidate &&
+            this.target.preference !== 'relay' && connection.transportType === TransportType.LAN;
+          warning = await this.target.relay?.prepare(connection, candidate, outerVersion, false, savedLan);
         }
       })();
       this.preparing = work;
@@ -848,6 +867,7 @@ export class HostSession {
         }
       }
     }
+    return warning;
   }
 
   private async open(attempt: DialAttempt, transport: Transport, version: number): Promise<RpcConnection> {

@@ -11,7 +11,7 @@ import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, Rea
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { distinctWorktreeBranch, worktreeTitle } from './models/RecentWorktrees';
-import { connectionLabel, friendlyError, sendError } from './models/Presentation';
+import { connectionLabel, faultMessage, friendlyError, sendError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
 import { WorkspaceCreateDraft, WorkspaceCreateSheet, creatableRepo } from './WorkspaceCreateSheet';
 import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceConversationRows';
@@ -263,6 +263,7 @@ export struct WorkspaceListPage {
   onCreated: (worktree: Worktree, sessionId: string, agent: string) => void = () => {};
   onNewTab: (worktree: Worktree) => void = () => {};
   onChanged: (hostId: string) => void = () => {};
+  onPairAgain: (hostId: string) => void = () => {};
   private readonly pageId = nextReadPage();
   private readonly repoRead = new PageRead();
   private readonly treeRead = new PageRead();
@@ -287,6 +288,7 @@ export struct WorkspaceListPage {
   @State private truncated: boolean = false;
   @State private hasWorktrees: boolean = false;
   @State private connectionProblem: string = '';
+  @State private needsPairing: boolean = false;
   @State private organizeProblem: string = '';
   @State private organizeOpen: boolean = false;
   @State private organizeBusy: boolean = false;
@@ -353,13 +355,13 @@ export struct WorkspaceListPage {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.transport = host?.connectionTransport;
     this.state = host?.state ?? ConnectionState.Idle;
+    this.needsPairing = host?.fault?.action === 'pair';
+    this.connectionProblem = host?.fault ? faultMessage(host.fault, localized($r('app.string.ws_connect_failed'))) : '';
     if (this.state === ConnectionState.Connected) {
       this.epoch = host?.connectionEpoch ?? 0;
-      this.connectionProblem = '';
       this.ensureCatalog();
     } else {
       this.cancelReads();
-      this.connectionProblem = host?.lastError ? friendlyError(host.lastError, localized($r('app.string.ws_connect_failed'))) : '';
     }
   }
 
@@ -919,8 +921,14 @@ export struct WorkspaceListPage {
       if (this.state !== ConnectionState.Connected) {
         Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
           connectionLabel(this.state, this.transport) : localized($r('app.string.ws_wait_connection')),
-          detail: this.connectionProblem, action: this.hostId ? localized($r('app.string.ws_reconnect')) : '', onAction: () => this.refresh() })
+          detail: this.connectionProblem, action: this.needsPairing ? localized($r('app.string.pairing_again')) :
+            this.hostId ? localized($r('app.string.ws_reconnect')) : '',
+          onAction: () => this.needsPairing ? this.onPairAgain(this.hostId) : this.refresh() })
       } else {
+        if (this.connectionProblem) {
+          Notice({ title: this.connectionProblem, action: this.needsPairing ? localized($r('app.string.pairing_again')) : '',
+            onAction: () => this.onPairAgain(this.hostId) })
+        }
         ReadNotice({ read: this.treeStatus, subject: localized($r('app.string.ws_workspace')), retry: () => this.loadWorktrees(true) })
         ReadNotice({ read: this.repoStatus, subject: localized($r('app.string.ws_repo')), retry: () => this.loadRepos(true) })
         if (this.organizeProblem && !this.organizeOpen) {

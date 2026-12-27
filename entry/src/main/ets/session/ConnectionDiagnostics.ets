@@ -1,4 +1,8 @@
 import { RECOVERY_TRIGGERS, RecoveryMetrics, RecoverySummary, setRecoveryRecording } from './RecoveryMetrics';
+import { HandshakeError } from '../crypto/ClientHandshake';
+import { RpcError, SocketHandshakeError } from '../rpc/RpcConnection';
+import { LocalStorageError, assetCode } from '../storage/HostStores';
+import { RelayError, transportCode } from '../transport/relay/RelayProtocol';
 
 export const DIAGNOSTIC_LIMIT = 30;
 
@@ -70,7 +74,89 @@ export interface DiagnosticEvent {
   readonly channel: DiagnosticChannel;
   readonly stage: DiagnosticStage;
   readonly elapsedMs: number;
-  readonly code: DiagnosticCode;
+  readonly code: string;
+  readonly source?: string;
+  readonly phase?: string;
+  readonly reason?: string;
+  readonly nativeCode?: number;
+}
+
+export interface ConnectionFault {
+  code: string;
+  source: string;
+  phase: string;
+  reason?: string;
+  nativeCode?: number;
+  action: 'pair' | 'unlock' | 'retry' | 'check';
+  warning?: boolean;
+}
+
+const RELAY_FAILURES = ['connect', 'timeout', 'director_timeout', 'route', 'offline', 'invite_expired',
+  'director_connect', 'credential', 'rate_limit', 'wrong_cell', 'draining', 'attach_timeout', 'peer_dropped',
+  'handshake_timeout', 'response_timeout', 'install', 'confirmation', 'protocol'];
+
+function handshakeCode(kind: string): string {
+  switch (kind) {
+    case 'auth': return 'A01';
+    case 'auth_unconfirmed': return 'A02';
+    case 'desktop_storage': return 'A03';
+    case 'desktop_key': return 'H01';
+    case 'downgrade': return 'H02';
+    case 'decrypt': return 'H03';
+    case 'crypto': return 'H04';
+    case 'storage': return 'S02';
+    default: return 'H05';
+  }
+}
+
+function storageFault(error: LocalStorageError, warning: boolean): ConnectionFault {
+  const source = ['catalog', 'credential', 'relay', 'pairing'].includes(error.source) ? error.source : 'storage';
+  const phase = ['read', 'write', 'remove'].includes(error.stage) ? error.stage : 'storage';
+  const reason = ['missing', 'fragment', 'uncommitted', 'corrupt', 'locked', 'memory', 'conflict'].includes(error.reason)
+    ? error.reason : 'service';
+  let code = phase === 'read' ? 'S03' : 'S01';
+  if (source === 'catalog' && reason === 'corrupt') code = 'S04';
+  else if (reason === 'locked') code = 'S05';
+  else if (reason === 'memory') code = 'S06';
+  else if (error.needsPairing) code = source === 'relay' ? 'R08' : reason === 'corrupt' ? 'S08' : 'S07';
+  return { code, source, phase, reason, nativeCode: assetCode(error.code), warning,
+    action: reason === 'locked' ? 'unlock' : error.needsPairing ? 'pair' : code === 'S04' ? 'check' : 'retry' };
+}
+
+// No free-form exception fields, remote error codes or RPC data are part of a fault.
+export function connectionFault(error: Error, warning: boolean = false): ConnectionFault {
+  if (error instanceof LocalStorageError) return storageFault(error, warning);
+  if (error instanceof HandshakeError) {
+    const code = handshakeCode(error.kind);
+    return { code, source: code === 'S02' ? 'catalog' : 'handshake', phase: 'handshake',
+      nativeCode: error instanceof SocketHandshakeError ? transportCode(error.nativeCode) : undefined,
+      action: code === 'A01' ? 'pair' : code.startsWith('H') ? 'check' : 'retry' };
+  }
+  if (error instanceof RelayError) {
+    const index = RELAY_FAILURES.indexOf(error.kind);
+    const code = index < 0 ? 'R18' : 'R' + (index + 1).toString().padStart(2, '0');
+    const director = error.director || code === 'R03' || code === 'R07';
+    return { code, source: director ? 'director' : 'relay',
+      phase: director || code === 'R04' ? 'route' : code === 'R14' ? 'handshake' :
+        code === 'R16' || code === 'R17' ? 'lease' : 'dial',
+      nativeCode: transportCode(error.nativeCode), action: code === 'R06' || code === 'R08' ? 'pair' : 'retry' };
+  }
+  if (error instanceof RpcError && !error.remote) {
+    const nativeCode = transportCode(error.nativeCode);
+    let code = 'N01';
+    switch (error.code) {
+      case 'connect_timeout': code = 'N02'; break;
+      case 'handshake_timeout': code = 'N03'; break;
+      case 'disconnected': code = 'N04'; break;
+      case 'timeout': code = 'N05'; break;
+      case 'protocol': code = 'H05'; break;
+    }
+    if (nativeCode === 2300028) code = 'N02';
+    if (nativeCode === 2300060 || nativeCode === 2302002 || nativeCode === 1015) code = 'N06';
+    return { code, source: 'rpc', phase: code === 'N03' ? 'handshake' :
+      code === 'N04' || code === 'N05' ? 'stream' : 'dial', nativeCode, action: 'retry' };
+  }
+  return { code: 'C00', source: 'connection', phase: 'unknown', action: 'retry' };
 }
 
 export function diagnosticChannel(value: string): DiagnosticChannel {
@@ -121,6 +207,16 @@ export class ConnectionDiagnostics {
     this.publish();
   }
 
+  recordFailure(channel: DiagnosticChannel, error: Error, startedAt: number): void {
+    if (!recording || !CHANNELS.includes(channel)) return;
+    const fault = connectionFault(error);
+    const time = Date.now();
+    const elapsedMs = Number.isSafeInteger(startedAt) && startedAt >= 0 ? Math.max(0, time - startedAt) : 0;
+    this.append({ time, channel, elapsedMs, stage: DiagnosticStage.Error, code: fault.code,
+      source: fault.source, phase: fault.phase, reason: fault.reason, nativeCode: fault.nativeCode });
+    this.publish();
+  }
+
   private append(event: DiagnosticEvent): void {
     if (this.events.length === DIAGNOSTIC_LIMIT) {
       this.events.shift();
@@ -137,7 +233,8 @@ export class ConnectionDiagnostics {
 
   get entries(): DiagnosticEvent[] {
     return this.events.map((event: DiagnosticEvent): DiagnosticEvent => ({
-      time: event.time, channel: event.channel, stage: event.stage, elapsedMs: event.elapsedMs, code: event.code
+      time: event.time, channel: event.channel, stage: event.stage, elapsedMs: event.elapsedMs, code: event.code,
+      source: event.source, phase: event.phase, reason: event.reason, nativeCode: event.nativeCode
     }));
   }
 
@@ -146,7 +243,9 @@ export class ConnectionDiagnostics {
     const route = PREFERENCES.includes(preference) ? preference : DiagnosticPreference.Auto;
     const active = channel !== undefined && CHANNELS.includes(channel) ? channel : '无';
     const lines = this.events.slice().reverse().map(event => new Date(event.time).toISOString() + ' · ' +
-      event.channel + ' · ' + event.stage + ' · ' + event.elapsedMs + ' ms · ' + event.code);
+      event.channel + ' · ' + event.stage + ' · ' + event.elapsedMs + ' ms · ' + event.code +
+      (event.source ? ' · ' + event.source + '/' + event.phase : '') +
+      (event.reason ? ' · ' + event.reason : '') + (event.nativeCode ? ' · ' + event.nativeCode : ''));
     const metrics = this.recovery.summary();
     const last = metrics.latest;
     const recovery: string[] = [];

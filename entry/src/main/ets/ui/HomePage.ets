@@ -17,7 +17,7 @@ import {
 } from './models/Batch1Polish';
 import { homeBotStrip, StripItem } from './models/HomeBotStrip';
 import { localized } from './models/Localized';
-import { connectionLabel, friendlyError, transportLabel } from './models/Presentation';
+import { connectionLabel, faultMessage, friendlyError, transportLabel } from './models/Presentation';
 import { PairingSheet } from './PairingSheet';
 import {
   DIVIDER_INSET_ICON,
@@ -42,6 +42,7 @@ export struct HostRow {
   @Prop settings: boolean = false;
   @Prop activeCount: number = 0;
   onOpen: (profile: HostProfile) => void = () => {};
+  onPairAgain: (id: string) => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   @State private problem: string = '';
 
@@ -154,7 +155,19 @@ export struct HostRow {
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       }
-      if (this.problem) {
+      if (this.host.fault) {
+        Text(faultMessage(this.host.fault, localized($r('app.string.ws_connect_failed'))))
+          .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+          .fontColor(this.host.fault.warning ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
+          .padding({ left: 16, right: 16, bottom: 8 })
+        if (this.host.fault.action === 'pair') {
+          Button(localized($r('app.string.pairing_again')), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+            .onClick(() => this.onPairAgain(this.host.profile.hostId)).focusBox(actionFocus())
+        }
+      }
+      if (this.problem && !this.host.fault) {
         Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 16, bottom: 8 })
       }
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -180,6 +193,7 @@ export struct HomePage {
   @Prop activeRows: AgentActivityRow[] = [];
   @Link pairing: boolean;
   onAdd: () => void = () => {};
+  onPairAgain: (id: string) => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
   onPaired: (host: HostProfile) => void = () => {};
   onBotOpen: (row: HomeBotRow) => void = () => {};
@@ -394,6 +408,7 @@ export struct HomePage {
                       service: this.service,
                       activeCount: this.activeCountForHost(id),
                       onOpen: this.onOpen,
+                      onPairAgain: this.onPairAgain,
                       onDiagnostics: this.onDiagnostics
                     })
                   }, (id: string) => id)

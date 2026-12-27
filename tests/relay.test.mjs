@@ -557,6 +557,22 @@ test('an unknown Relay receipt preserves the pending request on a paired LAN and
   assert.equal(JSON.parse(await mock.credentials.getRelay(credentialSlot)).current.token, staged.pending.token);
 });
 
+test('a bad pending install receipt still blocks saved LAN and cannot publish a different route', async t => {
+  const options = { lan: true, unknownInstall: true };
+  const mock = await fixture(t, options);
+  const client = mock.client();
+  const host = await client.pair(mock.pairingCode);
+  const { credentialSlot } = mock.row();
+  const journal = await mock.credentials.getRelay(credentialSlot);
+  options.wrongInstallStatusId = true;
+  client.disconnectHost(host.hostId);
+  await assert.rejects(client.connect(host.hostId), { kind: 'install' });
+  assert.equal(client.activeTransport, undefined);
+  assert.equal(mock.state.dials.length, 0);
+  assert.equal(mock.state.installCalls.length, 1);
+  assert.equal(await mock.credentials.getRelay(credentialSlot), journal);
+});
+
 test('Relay-first pairing still requires install confirmation when the service refuses it', async t => {
   const mock = await fixture(t, { rejectProvision: 'relay_unavailable' });
   await assert.rejects(mock.client().pair(mock.pairingCode), { kind: 'install' });
@@ -779,12 +795,22 @@ test('Director distinguishes native failures, deadlines and invalid assignments 
     respond = () => { throw { code, message: inviteToken }; };
     await assert.rejects(resolveRelayResume(route, inviteToken), error => {
       assert.equal(error.kind, kind);
+      assert.equal(error.nativeCode, code);
+      assert.equal(error.director, true);
       assert.ok(!error.message.includes(inviteToken));
       const message = friendlyError(error, '');
       assert.match(message, new RegExp(diagnostic + '$'));
       assert.ok(!message.includes(inviteToken));
       return true;
     });
+  }
+  for (const [responseCode, kind, header = {}] of [
+    [401, 'credential'], [403, 'director_connect'], [429, 'rate_limit'],
+    [503, 'director_connect'], [503, 'rate_limit', { 'retry-after': '3' }],
+    [408, 'director_timeout'], [504, 'director_timeout']
+  ]) {
+    respond = () => ({ responseCode, header, result: 'secret' });
+    await assert.rejects(resolveRelayResume(route, inviteToken), { kind, director: true, nativeCode: responseCode });
   }
   respond = () => ({ responseCode: 200, header: {}, result: '<portal>' });
   await assert.rejects(resolveRelayResume(route, inviteToken), { kind: 'route' });
@@ -1592,7 +1618,7 @@ test('rejects older and unsafe routes, distinguishes close codes, and bounds jit
   for (const [code, kind] of [[4401, 'invite_expired'], [4404, 'offline'], [4429, 'rate_limit']]) {
     mock.state.refusal = code;
     const transport = new RelayWebSocketTransport(route, credential, async () => assert.fail('Unexpected move'));
-    await assert.rejects(transport.connect({ onFrame() {}, onClose() {} }, '{}'), { kind });
+    await assert.rejects(transport.connect({ onFrame() {}, onClose() {} }, '{}'), { kind, nativeCode: code });
     await transport.close();
   }
   assert.equal(relayRetryDelay(undefined, 99, 0.5), 15000);

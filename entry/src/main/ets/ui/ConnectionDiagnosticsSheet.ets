@@ -8,12 +8,13 @@ import {
 import { ConnectionState } from '../session/HostSession';
 import { RecoveryFailure, RecoverySample, RecoverySummary, RecoveryTrigger } from '../session/RecoveryMetrics';
 import { localized, localizedArgs } from './models/Localized';
-import { connectionLabel, friendlyError } from './models/Presentation';
+import { connectionLabel, faultMessage, friendlyError } from './models/Presentation';
 
 @Component
 export struct ConnectionDiagnosticsSheet {
   @Require service?: OrcaClientService = undefined;
   @Prop hostId: string = '';
+  @LocalStorageLink('diagnosticPairRequest') diagnosticPairRequest: string = '';
   @State private host?: HostSnapshot = undefined;
   @State private events: DiagnosticEvent[] = [];
   @State private recovery: RecoverySummary = { count: 0, canceled: 0, duplicates: 0 };
@@ -23,7 +24,10 @@ export struct ConnectionDiagnosticsSheet {
   private stopLog?: () => void;
 
   aboutToAppear(): void {
-    this.stopObserving = this.service!.observeHosts(() => this.host = this.service!.getHostSnapshot(this.hostId));
+    this.stopObserving = this.service!.observeHosts(() => {
+      this.host = this.service!.getHostSnapshot(this.hostId);
+      if (this.host?.state === ConnectionState.Connected) this.problem = '';
+    });
     if (this.host) {
       const log = this.service!.diagnosticsFor(this.hostId);
       this.stopLog = log.observe(() => {
@@ -160,7 +164,9 @@ export struct ConnectionDiagnosticsSheet {
     try {
       await this.service!.reconnectHost(this.hostId);
     } catch (error) {
-      this.problem = friendlyError(error as Error, localized($r('app.string.aux_connect_failed_retry')));
+      if (!this.host?.fault) {
+        this.problem = friendlyError(error as Error, localized($r('app.string.aux_connect_failed_retry')));
+      }
     } finally {
       this.reconnecting = false;
     }
@@ -176,6 +182,19 @@ export struct ConnectionDiagnosticsSheet {
             .fontSize(15).fontColor($r('app.color.orca_ink'))
           Text(localizedArgs($r('app.string.aux_channel_label'), this.channelText(this.channel()))).fontSize(14).fontColor($r('app.color.orca_muted'))
           Text(localizedArgs($r('app.string.aux_preference_label'), this.preferenceText(this.preference()))).fontSize(14).fontColor($r('app.color.orca_muted'))
+          if (this.host.fault) {
+            Text(faultMessage(this.host.fault, localized($r('app.string.ws_connect_failed'))))
+              .fontSize(14).fontColor(this.host.fault.warning ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
+            Text(this.host.fault.code + (this.host.fault.nativeCode ? ' · ' + this.host.fault.nativeCode : ''))
+              .fontSize(13).fontColor($r('app.color.orca_muted'))
+            if (this.host.fault.action === 'pair') {
+              Button(localized($r('app.string.pairing_again')), { type: ButtonType.Normal })
+                .width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+                .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_accent'))
+                .enabled(!this.reconnecting).onClick(() => this.diagnosticPairRequest = this.hostId)
+                .focusBox(actionFocus())
+            }
+          }
           Button(localized($r('app.string.aux_copy_diagnostics'))).width('100%').constraintSize({ minHeight: 48 })
             .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
             .onClick(() => this.copy())
@@ -197,7 +216,8 @@ export struct ConnectionDiagnosticsSheet {
           }
           ForEach(this.events, (event: DiagnosticEvent) => {
             Column({ space: 4 }) {
-              Text(this.channelText(event.channel) + ' · ' + this.stageText(event.stage) + ' · ' + event.code)
+              Text(this.channelText(event.channel) + ' · ' + this.stageText(event.stage) + ' · ' + event.code +
+                (event.nativeCode ? ' · ' + event.nativeCode : ''))
                 .fontSize(14).fontColor($r('app.color.orca_ink'))
               Text(localizedArgs($r('app.string.aux_event_ms'), new Date(event.time).toLocaleString(), event.elapsedMs))
                 .fontSize(13).fontColor($r('app.color.orca_muted'))

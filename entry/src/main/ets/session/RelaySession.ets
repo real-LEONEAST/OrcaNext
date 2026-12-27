@@ -3,7 +3,7 @@ import { sha256 } from '../crypto/vendor/noble/sha2';
 import { toBase64Url, utf8 } from '../protocol/Bytes';
 import { RelayRoute, validRelayRoute } from '../protocol/PairingOffer';
 import { RpcConnection, RpcError } from '../rpc/RpcConnection';
-import { CredentialStore, LocalStorageError } from '../storage/HostStores';
+import { CredentialStore, LocalStorageError, storageError } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
 import { RelayDialCredential, RelayError, epochMs, positiveVersion } from '../transport/relay/RelayProtocol';
 import { RelayWebSocketTransport, SaveRelayRoute } from '../transport/relay/RelayWebSocketTransport';
@@ -212,23 +212,35 @@ export class RelaySession {
   }
 
   async prepare(connection: RpcConnection, candidate?: RelayDialCredential, outerVersion?: number,
-    firstPairing: boolean = false): Promise<void> {
-    const bundle = await this.read();
+    firstPairing: boolean = false, savedLan: boolean = false): Promise<LocalStorageError | undefined> {
+    let bundle: Bundle;
+    try {
+      bundle = await this.read();
+    } catch (error) {
+      // No lease transaction has started. Only a separately authenticated saved LAN path can proceed.
+      if (savedLan && !candidate && !firstPairing && connection.isOpen &&
+        connection.transportType === TransportType.LAN && error instanceof LocalStorageError &&
+        error.source === 'relay' && error.stage === 'read') {
+        return error;
+      }
+      throw error as Error;
+    }
     this.checkOpen(connection);
     if (candidate?.kind === 'resume') {
       await this.confirmResume(connection, bundle, candidate, outerVersion);
-      return;
+      return undefined;
     }
     try {
       await this.install(connection, bundle, firstPairing);
     } catch (error) {
       const problem = error as Error;
-      if (connection.transportType !== TransportType.LAN || !connection.isOpen || problem instanceof LocalStorageError ||
-        (firstPairing && (!canDeferInstall(problem) || !bundle.invite || bundle.invite.expiresAt <= Date.now()))) {
+      if (connection.transportType !== TransportType.LAN || !connection.isOpen || !canDeferInstall(problem) ||
+        (firstPairing && (!bundle.invite || bundle.invite.expiresAt <= Date.now()))) {
         throw problem;
       }
       // The verified LAN connection can be saved while the secure record still holds the same install request.
     }
+    return undefined;
   }
 
   private async install(connection: RpcConnection, bundle: Bundle, firstPairing: boolean = false): Promise<void> {
@@ -391,18 +403,25 @@ export class RelaySession {
   }
 
   private async read(): Promise<Bundle> {
+    let record: string | undefined;
     try {
-      const record = await this.credentials.getRelay(this.slot);
-      const bundle: Bundle = record ? JSON.parse(record) as Bundle : { v: 1 };
-      if (!bundle || bundle.v !== 1 || (bundle.invite && !validInvite(bundle.invite)) ||
-        (bundle.current && !validResume(bundle.current)) || (bundle.grace && !validResume(bundle.grace)) ||
-        (bundle.pending && (!/^[A-Za-z0-9_-]{43}$/.test(bundle.pending.token) ||
+      record = await this.credentials.getRelay(this.slot);
+    } catch (error) {
+      throw storageError(error as Error, 'Could not read the Relay credentials', 'relay', 'read');
+    }
+    if (record === undefined || record === '') return { v: 1 };
+    try {
+      const bundle = JSON.parse(record) as Bundle;
+      if (!bundle || bundle.v !== 1 || (bundle.invite !== undefined && !validInvite(bundle.invite)) ||
+        (bundle.current !== undefined && !validResume(bundle.current)) ||
+        (bundle.grace !== undefined && !validResume(bundle.grace)) ||
+        (bundle.pending !== undefined && (!/^[A-Za-z0-9_-]{43}$/.test(bundle.pending.token) ||
         !/^[A-Za-z0-9_-]{22}$/.test(bundle.pending.reqId)))) {
         throw new Error('Invalid Relay credential record');
       }
       return bundle;
-    } catch {
-      throw new LocalStorageError('Could not read the Relay credentials');
+    } catch (error) {
+      throw storageError(error as Error, 'Could not read the Relay credentials', 'relay', 'read', 'corrupt');
     }
   }
 
@@ -416,8 +435,8 @@ export class RelaySession {
     this.checkOpen(connection);
     try {
       await this.credentials.putRelay(this.slot, JSON.stringify(bundle));
-    } catch {
-      throw new LocalStorageError('Could not save the Relay credentials');
+    } catch (error) {
+      throw storageError(error as Error, 'Could not save the Relay credentials', 'relay', 'write');
     }
   }
 }

@@ -2,7 +2,8 @@ import { ClientHandshake, FramingLatch, HandshakeError, allowLegacyRetry } from 
 import { FRAME_BINARY, FrameCipher } from '../crypto/FrameCipher';
 import { RandomSource } from '../crypto/Random';
 import { Transport, TransportFrame, TransportType } from '../transport/Transport';
-import { RelayError } from '../transport/relay/RelayProtocol';
+import { RelayError, networkCode, transportCode } from '../transport/relay/RelayProtocol';
+import { LocalStorageError } from '../storage/HostStores';
 
 const RELAY_HANDSHAKE_TIMEOUT_MS = 20000;
 
@@ -62,15 +63,31 @@ interface StreamResult {
 
 export class RpcError extends Error implements Error {
   readonly code: string;
+  readonly nativeCode?: number;
   readonly data?: Object;
   readonly remote: boolean;
 
-  constructor(code: string, message: string, data?: Object, remote: boolean = false) {
+  constructor(code: string, message: string, data?: Object, remote: boolean = false, nativeCode?: number) {
     super(message);
     this.code = code;
     this.data = data;
     this.remote = remote;
+    this.nativeCode = remote ? undefined : transportCode(nativeCode);
   }
+}
+
+export class SocketHandshakeError extends HandshakeError {
+  readonly nativeCode?: number;
+
+  constructor(kind: string, message: string, code: number) {
+    super(kind, message);
+    this.nativeCode = transportCode(code);
+  }
+}
+
+function sendFailure(error: Error): RpcError {
+  return new RpcError('disconnected', 'WebSocket send failed. Delivery is unknown.', undefined, false,
+    error instanceof RelayError ? error.nativeCode : networkCode(error));
 }
 
 export class RpcConnection {
@@ -131,8 +148,9 @@ export class RpcConnection {
       if (this.transportType !== TransportType.RELAY) {
         this.dialTimer = setTimeout(() => this.openTimedOut(), 10000);
       }
-      this.openTransport().catch((error: Error) => this.fail(error instanceof HandshakeError || error instanceof RelayError ? error :
-        new RpcError('connect', 'Could not open the WebSocket or send the hello')));
+      this.openTransport().catch((error: Error) => this.fail(error instanceof HandshakeError ||
+        error instanceof RelayError || error instanceof LocalStorageError ? error :
+        new RpcError('connect', 'Could not open the WebSocket or send the hello', undefined, false, networkCode(error))));
     });
   }
 
@@ -154,6 +172,7 @@ export class RpcConnection {
     }
     await this.transport.connect({
       onFrame: (frame: TransportFrame) => this.receive(frame),
+      onError: (error: Error) => this.socketClosed(1006, networkCode(error)),
       onClose: (code: number, _reason: string) => this.socketClosed(code)
     });
     if (this.phase === 'opening') {
@@ -281,7 +300,7 @@ export class RpcConnection {
         await sending;
       }
     });
-    this.outgoing = send.catch(() => this.fail(new RpcError('disconnected', 'WebSocket send failed. Delivery is unknown.')));
+    this.outgoing = send.catch((error: Error) => this.fail(sendFailure(error)));
     return id;
   }
 
@@ -302,7 +321,7 @@ export class RpcConnection {
       if (this.phase === 'ready' && typeof frame === 'string') {
         const auth = this.handshake.acceptReady(frame, this.token);
         this.phase = 'auth';
-        this.transport.send(auth).catch(() => this.fail(new RpcError('disconnected', 'Authentication send failed')));
+        this.transport.send(auth).catch((error: Error) => this.fail(sendFailure(error)));
       } else if (this.phase === 'auth' && typeof frame === 'string') {
         this.phase = 'confirming';
         this.handshake.authenticate(frame).then((channel: FrameCipher) => {
@@ -401,7 +420,7 @@ export class RpcConnection {
     }
   }
 
-  private socketClosed(code: number): void {
+  private socketClosed(code: number, nativeCode?: number): void {
     if (this.phase === 'closed') {
       return;
     }
@@ -409,19 +428,20 @@ export class RpcConnection {
       allowLegacyRetry(this.version, this.phase === 'ready', code, this.latch.version(this.key))) {
       this.fail(new HandshakeError('legacy_retry', 'Desktop declined the v2 hello'));
     } else if (this.phase === 'opening') {
-      this.fail(new RpcError('connect', 'WebSocket closed before opening'));
+      this.fail(new RpcError('connect', 'WebSocket closed before opening', undefined, false, nativeCode ?? code));
     } else if (code === 4001 && this.phase === 'ready') {
-      this.fail(new HandshakeError(this.version === 2 ? 'downgrade' : 'protocol', 'Desktop declined the E2EE hello'));
+      this.fail(new SocketHandshakeError(this.version === 2 ? 'downgrade' : 'protocol', 'Desktop declined the E2EE hello', code));
     } else if (code === 4001) {
       // Orca uses this code for both failed decryption and credential rejection.
-      this.fail(new HandshakeError('auth_unconfirmed', 'Desktop ended authentication without a verified reply'));
+      this.fail(new SocketHandshakeError('auth_unconfirmed', 'Desktop ended authentication without a verified reply', code));
     } else if (code === 4002 && !this.isOpen) {
-      this.fail(this.transportType === TransportType.RELAY ? new RelayError('handshake_timeout') :
-        new RpcError('handshake_timeout', 'Desktop timed out during the E2EE handshake'));
+      this.fail(this.transportType === TransportType.RELAY ? new RelayError('handshake_timeout', 0, code) :
+        new RpcError('handshake_timeout', 'Desktop timed out during the E2EE handshake', undefined, false, code));
     } else if (code === 4003) {
-      this.fail(new HandshakeError('decrypt', 'Desktop reported repeated decryption failures'));
+      this.fail(new SocketHandshakeError('decrypt', 'Desktop reported repeated decryption failures', code));
     } else {
-      this.fail(new RpcError('disconnected', 'WebSocket closed. In-flight delivery is unknown.'));
+      this.fail(new RpcError('disconnected', 'WebSocket closed. In-flight delivery is unknown.', undefined, false,
+        nativeCode ?? code));
     }
   }
 
@@ -443,7 +463,7 @@ export class RpcConnection {
     }
     // A logical subscription stays registered across a transient socket loss.
     const pendingError = error instanceof RelayError
-      ? new RpcError('disconnected', 'Relay closed. In-flight delivery is unknown.') : error;
+      ? new RpcError('disconnected', 'Relay closed. In-flight delivery is unknown.', undefined, false, error.nativeCode) : error;
     this.pending.forEach((pending) => {
       clearTimeout(pending.timer);
       if (!pending.stream || pending.notifyOnDisconnect) {

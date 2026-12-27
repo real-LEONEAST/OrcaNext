@@ -24,6 +24,28 @@ test('base and en_US string resources expose the same keys', () => {
   }
 });
 
+test('item labels are reserved once and every recovery string has a consumer and matching translations', () => {
+  const base = strings('base');
+  const english = strings('en_US');
+  for (const [key, zh, en] of [
+    ['bot_item_status_label', '状态', 'Status'], ['bot_item_done_means_label', '完成条件', 'Done means'],
+    ['bot_item_activity_heading', '活动记录', 'Activity'], ['bot_item_filter_label', '筛选', 'Filter']
+  ]) {
+    assert.deepEqual([base.get(key), english.get(key)], [zh, en]);
+  }
+  const source = ['ui/HomePage', 'ui/PairingSheet', 'ui/WorkspaceListPage', 'ui/ConnectionDiagnosticsSheet',
+    'ui/models/Presentation', 'pages/Index'].map(file =>
+    readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')).join('\n');
+  for (const key of ['pairing_again', 'pairing_other_host', 'pairing_old_code', 'pairing_again_hint',
+    'pres_catalog_recovery', 'pres_storage_read', 'pres_unlock_retry', 'pres_memory_retry', 'pres_pairing_missing',
+    'pres_pairing_corrupt', 'pres_relay_repair', 'pres_secure_connection', 'pres_storage_retry']) {
+    assert.match(base.get(key), /\p{Script=Han}/u);
+    assert.match(english.get(key), /[a-z]/i);
+    assert.doesNotMatch(english.get(key), /\p{Script=Han}/u);
+    assert.ok(source.includes("'" + key + "'") || source.includes("'app.string." + key + "'"), key);
+  }
+});
+
 test('week 4 shared strings have both translations and the agreed argument lists', () => {
   // Reserved before the four consumers land. A missing key in both locales must still fail.
   const names = [
