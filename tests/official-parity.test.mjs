@@ -6,6 +6,7 @@ import {
   PROMPT_SUGGESTION, promptSuggestion, publishedTabCount, uncertainCreateError
 } from '../entry/src/main/ets/ui/models/OfficialParity.ets';
 import { buildSessionMenu } from '../entry/src/main/ets/ui/models/SessionMenu.ets';
+import { tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 
 function agentTab(id, state) {
   return { id, type: 'agent-session', title: id, isActive: false, sessionId: 'session-' + id,
@@ -34,6 +35,16 @@ test('the published tab counter only reports tabs after the host publishes a sna
   const tabs = [agentTab('a', 'done'), agentTab('b', 'working')];
   assert.equal(publishedTabCount(tabs, false), 0);
   assert.equal(publishedTabCount(tabs, true), 2);
+  const split = [{ type: 'terminal', id: 'p1', parentTabId: 'parent' },
+    { type: 'terminal', id: 'p2', parentTabId: 'parent' }];
+  assert.equal(publishedTabCount([...tabs, ...split, ...tabs], true), 3);
+  assert.equal(publishedTabCount([...split, { ...tabs[0], parentTabId: 'parent' }], true), 2);
+  assert.equal(publishedTabCount([...split, { type: 'terminal', id: 'parent' }], true), 1);
+  const large = Array.from({ length: 104 }, (_, i) => agentTab(String(i), 'done'));
+  const count = publishedTabCount(large, true);
+  assert.equal(count, 104);
+  assert.equal(tabBadgeText(99), '99');
+  assert.equal(tabBadgeText(count), '99+');
 });
 
 test('the session menu filters actions by host capability and hides close-completed without the RPC', () => {

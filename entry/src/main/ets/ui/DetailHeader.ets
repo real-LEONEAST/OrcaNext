@@ -43,6 +43,8 @@ export struct DetailHeader {
   @Prop avatarHostId: string = '';
   avatarService?: OrcaClientService = undefined;
   @Prop quickActions: HeaderQuickAction[] = [];
+  // With a tab button, the preceding slot holds either the Bot action or the workspace menu.
+  @Prop tabAction?: HeaderQuickAction = undefined;
   onBack: () => void = () => {};
   onRefresh: () => void = () => {};
   @State private infoOpen: boolean = false;
@@ -139,7 +141,7 @@ export struct DetailHeader {
           }
         }
       }
-    }.width(40).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
+    }.width(44).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
       .enabled(item.enabled !== false).opacity(item.enabled === false ? DISABLED_OPACITY : 1)
       .accessibilityText(item.label).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({
@@ -190,7 +192,9 @@ export struct DetailHeader {
           .fontColor($r('app.color.orca_muted'))
           .margin({ right: 6 })
       }
-      if (this.quickActions.length) {
+      if (this.tabAction && this.quickActions.length) {
+        this.quickActionButton(this.quickActions[0])
+      } else if (this.quickActions.length) {
         Row({ space: 2 }) {
           ForEach(this.quickActions.slice(0, 2), (item: HeaderQuickAction, index: number) => {
             this.quickActionButton(item)
@@ -198,24 +202,29 @@ export struct DetailHeader {
             index.toString() + ':' + item.label + ':' + (item.badgeText ?? '') + ':' + (item.badgeCount ?? 0))
         }.flexShrink(0)
       }
-      if (this.actions.length) {
-        Button({ type: ButtonType.Normal }) {
-          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
-        }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
-          .accessibilityText(localized($r('app.string.detail_more_actions')))
-          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-          .bindMenu(this.moreActions())
-      } else if (this.infoTitle) {
-        Button({ type: ButtonType.Normal }) {
-          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
-        }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
-          .accessibilityText(localized($r('app.string.detail_workspace_info')))
-          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-          .onClick(() => this.infoOpen = !this.infoOpen)
-      } else if (!this.readOnly && !this.quickActions.length) {
-        Blank().width(44)
+      if (!this.tabAction || !this.quickActions.length) {
+        if (this.actions.length) {
+          Button({ type: ButtonType.Normal }) {
+            UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
+          }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
+            .accessibilityText(localized($r('app.string.detail_more_actions')))
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+            .bindMenu(this.moreActions())
+        } else if (this.infoTitle) {
+          Button({ type: ButtonType.Normal }) {
+            UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
+          }.width(44).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
+            .accessibilityText(localized($r('app.string.detail_workspace_info')))
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+            .onClick(() => this.infoOpen = !this.infoOpen)
+        } else if (!this.readOnly && !this.quickActions.length && !this.tabAction) {
+          Blank().width(44)
+        }
+      }
+      if (this.tabAction) {
+        this.quickActionButton(this.tabAction)
       }
     }
     .width('100%')
