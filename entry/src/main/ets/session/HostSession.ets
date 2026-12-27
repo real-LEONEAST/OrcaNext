@@ -106,6 +106,24 @@ function recoveryFailure(error: Error): RecoveryFailure {
   return RecoveryFailure.Other;
 }
 
+class SharedDialLatch implements FramingLatch {
+  private readonly source: FramingLatch;
+  private pin?: Promise<void>;
+
+  constructor(source: FramingLatch) {
+    this.source = source;
+  }
+
+  version(key: string): number {
+    return this.source.version(key);
+  }
+
+  latchV2(key: string): Promise<void> {
+    if (!this.pin) this.pin = this.source.latchV2(key);
+    return this.pin;
+  }
+}
+
 // Only the candidate belongs to a dial. The published socket stays usable
 // until the replacement completes authentication and Relay confirmation.
 class DialAttempt {
@@ -714,14 +732,7 @@ export class HostSession {
     owner.alternate = other;
     // Both sockets authenticate the same pinned desktop. Share the monotonic v2 latch, including a failed flush.
     // A fresh generation retries the flush even if the earlier failure left the in-memory version at v2.
-    let pin: Promise<void> | undefined;
-    const latch: FramingLatch = {
-      version: (key: string): number => this.latch.version(key),
-      latchV2: (key: string): Promise<void> => {
-        if (!pin) pin = this.latch.latchV2(key);
-        return pin;
-      }
-    };
+    const latch = new SharedDialLatch(this.latch);
     lan.latch = latch;
     other.latch = latch;
     const order: PathOrder = this.pathOrder(owner.mode);

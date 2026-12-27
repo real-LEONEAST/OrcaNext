@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
+import { fileIo } from '@kit.CoreFileKit';
 import { createCipheriv, createDecipheriv } from 'node:crypto';
 import { asset } from '@kit.AssetStoreKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { preferences } from '@kit.ArkData';
+import { openChatTailCache, saveSnapshotPreference } from '../entry/src/main/ets/storage/HarmonyStores.ets';
 import { EncryptedSnapshotCache, pairingScope, snapshotKind } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 
 // Run the real cache, including the disk lane, against a simulated private directory.
@@ -12,7 +14,7 @@ const files = new Map();
 const times = new Map();
 let failedRename = false;
 let beforeRead;
-globalThis.snapshotFiles = {
+Object.assign(fileIo, {
   OpenMode: { CREATE: 1, WRITE_ONLY: 2, READ_ONLY: 4, TRUNC: 8 },
   async mkdir() {},
   async listFile(dir) { return [...files.keys()].map(key => key.slice(dir.length + 1)); },
@@ -38,13 +40,6 @@ globalThis.snapshotFiles = {
   },
   async unlink(path) { files.delete(path); },
   utimes(path, time) { times.set(path, time); }
-};
-registerHooks({
-  resolve(name, context, next) {
-    return name === '@ohos.file.fs' ?
-      { url: 'data:text/javascript,export default globalThis.snapshotFiles', shortCircuit: true } :
-      next(name, context);
-  }
 });
 Object.assign(cryptoFramework, {
   CryptoMode: { ENCRYPT_MODE: 1, DECRYPT_MODE: 2 },
@@ -102,6 +97,53 @@ test('cold restore, random nonce, authenticated partition, tamper and atomic rep
   await device.write(host, kind, { home: 'blocked' });
   assert.equal(files.size, 0);
   assert.equal(await device.read(host, kind), undefined);
+});
+
+test('chat tails replace plaintext, restore from encrypted disk, expire separately and respect opt-out', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1700000000000 });
+  const context = { cacheDir: '/private/cache' };
+  const profile = { hostId: host, publicKeyB64: 'key' };
+  const scope = pairingScope(profile);
+  const hosts = { list: () => [{ profile }] };
+  const prefs = await preferences.getPreferences(context, 'orca-chat-tail');
+  await prefs.put('preview-v1', 'old-plaintext');
+  const tails = await openChatTailCache(context, hosts);
+  const item = { itemId: 'msg', sequence: 1, revision: 1, body: { kind: 'message',
+    role: 'assistant', text: 'private preview', toolOutput: 'tool-secret' } };
+  tails.write(host, 'old', 'epoch', [item], undefined, 'bot', scope);
+  await tails.flush();
+  assert.equal(await prefs.get('preview-v1'), '');
+  assert.equal(files.size, 1);
+  assert.ok(![...files.values()][0].includes('private preview'));
+  const kind = snapshotKind('tails', scope);
+  const saved = (await cache().read(host, kind)).payload.tails;
+  assert.ok(JSON.stringify(saved).includes('private preview'));
+  assert.ok(!JSON.stringify(saved).includes('tool-secret'));
+  t.mock.timers.tick(13 * 86400000);
+  tails.write(host, 'new', 'epoch', [item], undefined, 'bot', scope);
+  await tails.flush();
+  t.mock.timers.tick(86400000);
+  const restored = await openChatTailCache(context, hosts);
+  assert.equal(restored.read(host, 'old'), undefined);
+  assert.ok(restored.read(host, 'new'));
+  await saveSnapshotPreference(context, false);
+  const disabled = await openChatTailCache(context, hosts);
+  disabled.write(host, 'blocked', 'epoch', [item], undefined, 'bot', scope);
+  await disabled.flush();
+  assert.equal(disabled.read(host, 'blocked'), undefined);
+  assert.equal(files.size, 0);
+});
+
+test('missing system crypto capabilities keep previews in memory without starting a disk write', async t => {
+  for (const capability of ['Rand', 'Key.SymKey', 'Cipher']) {
+    const missing = t.mock.method(globalThis, 'canIUse', name =>
+      name !== 'SystemCapability.Security.CryptoFramework.' + capability);
+    const device = cache();
+    await device.write(host, kind, { home: 'memory-only' });
+    assert.equal((await device.read(host, kind)).payload.home, 'memory-only');
+    assert.equal(files.size, 0);
+    missing.mock.restore();
+  }
 });
 
 test('asset or cipher failure keeps only memory, lifespan is 14 days even after reads', async t => {

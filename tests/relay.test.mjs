@@ -1761,16 +1761,18 @@ test('AgentFeed keeps same-host rows read-only through reconnect until the new e
   assert.equal(calls('worktree.ps'), 2);
   await assert.rejects(feed.markRead(row, row.time), { code: 'disconnected' });
   assert.ok(snapshots.length > before);
+  const stale = { ...row, status: 'unverifiable', paneKey: '', parentPaneKey: undefined };
   for (const snapshot of snapshots.slice(before)) {
-    assert.deepEqual(snapshot.rows, [row]);
-    assert.deepEqual(snapshot.worktreeRows, [row]);
+    assert.deepEqual(snapshot.rows, [stale]);
+    assert.deepEqual(snapshot.worktreeRows, [stale]);
   }
+  await assert.rejects(feed.markRead(stale, row.time), { code: 'disconnected' });
   state.releaseRows({ snapshotId: 'fresh', worktrees: [] });
   await flush();
   assert.deepEqual(snapshots.at(-1).rows, []);
 });
 
-test('AgentFeed drops the reconnect snapshot on expiry and on manual disconnect', async t => {
+test('AgentFeed retains read-only rows after 30 seconds and manual disconnect, and erases on unpair', async t => {
   const { client, state, advance } = await foregroundFixture(t);
   let snapshot;
   const feed = new AgentFeed(client, value => snapshot = value);
@@ -1788,11 +1790,17 @@ test('AgentFeed drops the reconnect snapshot on expiry and on manual disconnect'
     } else {
       client.disconnect();
     }
-    assert.deepEqual(snapshot.rows, []);
-    assert.deepEqual(snapshot.worktreeRows, []);
+    assert.equal(snapshot.rows.length, 1);
+    assert.equal(snapshot.rows[0].status, 'unverifiable');
+    assert.equal(snapshot.rows[0].paneKey, '');
+    assert.deepEqual(snapshot.worktreeRows, snapshot.rows);
+    await assert.rejects(feed.markRead(snapshot.rows[0], snapshot.rows[0].time), { code: 'disconnected' });
     client.onForeground();
     await flush();
   }
+  await client.removeHost(snapshot.rows[0].hostId);
+  assert.deepEqual(snapshot.rows, []);
+  assert.deepEqual(snapshot.worktreeRows, []);
 });
 
 test('saved Relay session keeps reconnecting after the initial attempt reports the desktop offline', async t => {

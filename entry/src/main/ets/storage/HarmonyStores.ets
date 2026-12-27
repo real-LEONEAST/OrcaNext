@@ -7,7 +7,8 @@ import type { NotificationCursor } from '../rpc/AgentActivity';
 import { CredentialStore, HostStore, LocalStorageError, StorageSource, StoredHost, endpointVersion, storageError } from './HostStores';
 import { HostPathMemory, HostPathRecord } from '../transport/HostPathMemory';
 import { pairingAddress, validRelayRoute } from '../protocol/PairingOffer';
-import { ChatTailCache } from './ChatTailCache';
+import { CachedChatTail, ChatTailCache } from './ChatTailCache';
+import { pairingScope, snapshotKind, snapshots } from './EncryptedSnapshotCache';
 
 interface Catalog {
   hosts: StoredHost[];
@@ -56,14 +57,60 @@ function parseCatalog(raw: string): Catalog {
   throw new LocalStorageError('Invalid host catalog', 'catalog', 'read', 'corrupt');
 }
 
-export async function openChatTailCache(context: common.UIAbilityContext): Promise<ChatTailCache> {
-  const prefs = await preferences.getPreferences(context, 'orca-chat-tail');
-  const key = 'preview-v1';
-  const raw = await prefs.get(key, '');
-  return new ChatTailCache(typeof raw === 'string' ? raw : '', async (serialized: string) => {
-    await prefs.put(key, serialized);
+export async function saveSnapshotPreference(context: common.UIAbilityContext, enabled: boolean): Promise<void> {
+  try {
+    const prefs = await preferences.getPreferences(context, 'orca-chat-tail');
+    await prefs.put('snapshots-enabled', enabled);
     await prefs.flush();
+  } catch {
+    throw new Error('Unable to save the preview preference');
+  }
+}
+
+async function snapshotPreference(context: common.UIAbilityContext): Promise<boolean> {
+  try {
+    const prefs = await preferences.getPreferences(context, 'orca-chat-tail');
+    if ((await prefs.get('preview-v1', '')) !== '') {
+      // Legacy plaintext previews may predate pairing fingerprints. Never import them.
+      await prefs.put('preview-v1', '');
+      await prefs.flush();
+    }
+    return await prefs.get('snapshots-enabled', true) === true;
+  } catch {
+    throw new Error('Unable to read the preview preference');
+  }
+}
+
+export async function openChatTailCache(context: common.UIAbilityContext, hosts: HostStore): Promise<ChatTailCache> {
+  snapshots.bind(context.cacheDir);
+  const enabled = await snapshotPreference(context);
+  await snapshots.setEnabled(enabled);
+  const pages: CachedChatTail[] = [];
+  const persisted = new Set<string>();
+  for (const host of hosts.list()) {
+    const id = host.profile.hostId;
+    const identity = pairingScope(host.profile);
+    const saved = await snapshots.read(id, snapshotKind('tails', identity));
+    if (saved?.payload.tails?.length) {
+      persisted.add(id);
+      pages.push(...saved.payload.tails.filter(page => page.hostId === id && page.pairing === identity));
+    }
+  }
+  const cache = new ChatTailCache('', async (serialized: string) => {
+    const current = JSON.parse(serialized) as CachedChatTail[];
+    for (const host of hosts.list()) {
+      const id = host.profile.hostId;
+      const identity = pairingScope(host.profile);
+      const tails = current.filter(page => page.hostId === id && page.pairing === identity);
+      if (!tails.length && !persisted.has(id)) continue;
+      await snapshots.write(id, snapshotKind('tails', identity), { tails });
+      if (tails.length) persisted.add(id);
+      else persisted.delete(id);
+    }
   });
+  cache.setEnabled(enabled);
+  cache.restore(pages);
+  return cache;
 }
 
 export class PreferencesHostStore implements HostStore {

@@ -127,7 +127,8 @@ export class HomeBots {
     // rpcFor can fail synchronously. Publish only after all hosts have registered their reads.
     this.syncing = true;
     for (const host of hosts) {
-      if (host.fault?.action === 'pair' || (host.state !== ConnectionState.Connected && !pairingScope(host.profile))) {
+      if (host.state === ConnectionState.Failed || host.fault?.action === 'pair' ||
+        (host.state !== ConnectionState.Connected && !pairingScope(host.profile))) {
         this.catalogs.delete(host.profile.hostId);
         continue;
       }

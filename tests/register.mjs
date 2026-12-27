@@ -14,6 +14,7 @@ const shims = new Map([
   ['@kit.AssetStoreKit', 'storage'],
   ['@kit.NetworkKit', 'websocket'],
   ['@kit.CryptoArchitectureKit', 'crypto'],
+  ['@kit.CoreFileKit', 'file'],
   ['@kit.AbilityKit', 'ability'],
   ['@kit.NotificationKit', 'notification'],
   ['@kit.BasicServicesKit', 'basicservices'],

@@ -10,9 +10,9 @@ export class ClosedGroupThreadsStore {
   }
 
   read(hostId: string, groupId: string): string[] {
-    const raw = this.prefs.getSync(JSON.stringify([hostId, groupId]), '[]');
-    if (typeof raw !== 'string') return [];
     try {
+      const raw = this.prefs.getSync(JSON.stringify([hostId, groupId]), '[]');
+      if (typeof raw !== 'string') return [];
       const ids = JSON.parse(raw) as string[];
       return Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && !!id) : [];
     } catch {
@@ -24,8 +24,13 @@ export class ClosedGroupThreadsStore {
     if (!hostId || !groupId || !threadId) return this.read(hostId, groupId);
     const ids = this.read(hostId, groupId).filter(id => id !== threadId);
     if (closed) ids.push(threadId);
-    this.prefs.putSync(JSON.stringify([hostId, groupId]), JSON.stringify(ids));
-    this.prefs.flush().catch(failed);
-    return ids;
+    try {
+      this.prefs.putSync(JSON.stringify([hostId, groupId]), JSON.stringify(ids));
+      this.prefs.flush().catch(failed);
+      return ids;
+    } catch {
+      failed();
+      return this.read(hostId, groupId);
+    }
   }
 }

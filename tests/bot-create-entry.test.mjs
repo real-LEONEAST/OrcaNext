@@ -5,6 +5,8 @@ import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { HomeBots } from '../entry/src/main/ets/app/HomeBots.ets';
+import { pairingScope, snapshots, snapshotKind } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+import { previewBotDirectory } from '../entry/src/main/ets/app/BotConversations.ets';
 import { BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import {
@@ -108,6 +110,7 @@ function component(code, start, end) {
   const from = code.indexOf(start), to = code.indexOf(end, from);
   assert.ok(from >= 0 && to > from);
   const deps = { botEntry, createTargets, ConnectionState, botCreateInput, createUnconfirmed, RpcError,
+    pairingScope, snapshotKind, snapshots, previewBotDirectory,
     localized: x => x, $r: x => x };
   const js = ts.transpileModule('class Page {\n' + code.slice(from, to) + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
@@ -240,12 +243,60 @@ test('first Bot opens directly, busy blocks gestures and disconnect releases the
   assert.equal(root.createOpen, false);
   root.startCreate('bot');
   const sync = component(page, '  private syncHost()', '  private loadBots(');
-  Object.assign(root, { hostId: 'a', syncCatalog() {}, loadBots() {} });
+  Object.assign(root, { hostId: 'a', syncCatalog() {}, loadBots() {}, cancelReads() {}, resetAction() {} });
   root.service.getHostSnapshot = id => host(id, 2);
   sync.syncHost.call(root);
   assert.equal(root.createOpen, false);
   assert.equal(root.sheetTargets, undefined);
   assert.deepEqual(root.notices, ['app.string.agent_problem_target_changed']);
+});
+
+test('a disconnected directory is read-only, survives a new epoch and clears on identity change or revocation', async () => {
+  const device = host('a');
+  device.profile.publicKeyB64 = 'key';
+  const scope = pairingScope(device.profile);
+  await snapshots.write('a', snapshotKind('chats', scope, 'bot'), { chats: [{ id: 'chat', title: 'Old' }] });
+  const list = Object.assign(component(page, '  private syncHost()', '  private loadBots('), {
+    hostId: 'a', botId: 'bot', visible: true, active: true, epoch: 0, previewTicket: 0,
+    service: { getHostSnapshot: () => device }, syncCatalog() {}, acrossHosts: () => true,
+    loadBots() {}, cancelReads() { this.chatStatus = { phase: 'idle' }; }, resetAction() {}
+  });
+  device.state = ConnectionState.Reconnecting;
+  list.syncHost();
+  await settle();
+  assert.equal(list.chats[0].title, 'Old');
+  device.state = ConnectionState.Connected;
+  device.connectionEpoch++;
+  list.syncHost();
+  assert.equal(list.chats[0].title, 'Old');
+  assert.notEqual(list.chatStatus.phase, 'ready');
+  assert.deepEqual(list.capabilities, []);
+  device.profile.publicKeyB64 = 'new-key';
+  list.syncHost();
+  await settle();
+  assert.deepEqual(list.chats, []);
+  list.chats = [{ id: 'new' }];
+  device.fault = { action: 'pair' };
+  list.syncHost();
+  assert.deepEqual(list.chats, []);
+  await snapshots.clearAll();
+});
+
+test('a refused Bot allows correction, an unknown receipt requires checking the list', async () => {
+  let calls = 0;
+  const rpc = { async createBotResult() { return { status: ++calls === 1 ? 'refused' : 'unknown' }; } };
+  const sheet = Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private title'), {
+    service: { getHostSnapshot: id => host(id), rpcFor: () => rpc }, hosts: [computer('a', 0)],
+    request: 0, kind: 'bot', name: 'A', description: '', readAgents: async () => ({ agents: ['pi'], unavailable: [] })
+  });
+  sheet.aboutToAppear();
+  await settle();
+  await sheet.submit();
+  assert.equal(sheet.problem, 'app.string.remembered_write_refused');
+  await sheet.submit();
+  assert.equal(sheet.problem, 'app.string.remembered_write_unknown_roster');
+  await sheet.submit();
+  assert.equal(calls, 2);
 });
 
 test('the creation sheet reads host choices and passes seed text to the same computer for a confirmed Bot', async () => {
@@ -256,9 +307,9 @@ test('the creation sheet reads host choices and passes seed text to the same com
       calls.push(['read', ...args]);
       return { agents: ['codex', 'pi'], unavailable: ['codex'], defaultAgent: 'codex' };
     },
-    async createBot(input) {
+    async createBotResult(input) {
       calls.push(['create', input]);
-      return { bot };
+      return { status: 'confirmed', value: { bot } };
     }
   };
   const service = { getHostSnapshot: id => host(id), rpcFor(id) { assert.equal(id, 'b'); return rpc; } };
@@ -385,7 +436,7 @@ test('a rejected Bot can be corrected, while a missing receipt blocks another wr
     sheet.name = 'B';
     await sheet.submit();
     assert.equal(sheet.unconfirmed, true);
-    assert.equal(sheet.problem, 'app.string.bot_create_check');
+    assert.equal(sheet.problem, 'app.string.remembered_write_unknown_roster');
     await sheet.choose(hosts[1].creation);
     await sheet.submit();
     assert.equal(sheet.selected.hostId, 'a');

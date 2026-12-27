@@ -194,7 +194,7 @@ export struct BotGroupEditor {
               }).focusBox(actionFocus())
           }
           if (this.createUnknown) {
-            Notice({ title: localized($r('app.string.parity_bot_group_unknown')) })
+            Notice({ title: this.problem || localized($r('app.string.parity_bot_group_unknown')) })
           } else if (!this.online) {
             Notice({ title: localized($r('app.string.bg_wait_connection')) })
           } else if (this.problem) {

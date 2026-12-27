@@ -82,8 +82,6 @@ export class LaunchPlaceStore {
 
   removeHost(id: string): void {
     this.removed.add(id);
-    // EntryAbility already reports removed profiles here, including removal from outside HomePage.
-    snapshots.removeHost(id).catch(() => {});
     if (this.last?.hostId === id) {
       clearTimeout(this.stableTimer);
       this.last = undefined;

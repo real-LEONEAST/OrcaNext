@@ -3,6 +3,7 @@ import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { PreferencesHostStore } from '../entry/src/main/ets/storage/HarmonyStores.ets';
+import { snapshots } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { endpointVersion } from '../entry/src/main/ets/storage/HostStores.ets';
 import { preferences, resetPreferences } from './platform/storage.mjs';
 
@@ -101,10 +102,14 @@ test('removal clears the pause and both path hints, emitting cleanup only after 
   const scope = { hostId: 'a', endpointVersion: endpointVersion(row('a')), networkClass: 'wifi' };
   paths.remember(scope, 'direct', true);
   paths.remember(scope, 'direct', false);
+  await snapshots.write('a', 'home', { home: 'one' });
+  await snapshots.write('b', 'home', { home: 'two' });
   await client.disconnectHost('a');
   await client.removeHost('a');
   await client.removeHost('a');
   assert.deepEqual(events, [['a', undefined]]);
+  assert.equal(await snapshots.read('a', 'home'), undefined);
+  assert.equal((await snapshots.read('b', 'home')).payload.home, 'two');
   assert.deepEqual(paths.snapshot(), []);
   assert.equal(paths.order(scope).first, 'direct');
   await client.hosts.put(row('a'));

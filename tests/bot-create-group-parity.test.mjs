@@ -127,7 +127,7 @@ test('post time is host supplied, local to the reader and invalidates a reused r
   assert.match(posts, /author.kind === 'owner'[\s\S]*this.post\(\)[\s\S]*groupPostTime/);
 });
 
-// Integration imports this array into both catalogs. This track deliberately leaves the catalogs untouched.
+// Keep the integrated catalogs aligned with the agreed copy.
 const parityResources = [
   {"key":"parity_bot_runs_on","zh":"运行在 %s","en":"Runs on %s","placeholders":["%s"]},
   {"key":"parity_bot_shuffle","zh":"随机更换 Bot 头像","en":"Shuffle Bot avatar","placeholders":[]},
@@ -145,10 +145,13 @@ const parityResources = [
 ];
 
 test('parity resource handoff covers the UI exactly and preserves placeholder order', () => {
+  const catalogs = ['base', 'en_US'].map(locale => new Map(JSON.parse(readFileSync(
+    new URL('resources/' + locale + '/element/string.json', main), 'utf8')).string.map(row => [row.name, row.value])));
   const refs = new Set([...(page + posts + editor + faces + sheet).matchAll(/app\.string\.(parity_bot_\w+)/g)]
     .map(match => match[1]));
   for (const { key, zh, en, placeholders } of parityResources) {
     assert.ok(refs.delete(key), key);
+    assert.deepEqual(catalogs.map(catalog => catalog.get(key)), [zh, en], key);
     for (const value of [zh, en]) assert.deepEqual(value.match(/%[sd]/g) ?? [], placeholders, key);
   }
   assert.equal(refs.size, 0, [...refs].join(', '));

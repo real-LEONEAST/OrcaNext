@@ -1,4 +1,5 @@
 import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
+import { RecoveryStage } from '../session/RecoveryMetrics';
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -39,7 +40,7 @@ import {
   chatPermissions, mergeChatContext
 } from '../rpc/ChatComposerOptions';
 import { workspaceReference } from '../rpc/WorkspaceRpc';
-import { SessionSubscription } from '../session/HostSession';
+import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import {
   packClipboardImage, pickChatAttachments, readClipboardImages, uploadPickedChatAttachment
 } from './ChatAttachmentPicker';
@@ -266,12 +267,14 @@ export struct ChatPane {
       this.imageReads = this.createImageReads();
     }
     const host = this.service!.getHostSnapshot(this.hostId);
-    this.previewIdentity = host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+    this.previewIdentity = host?.state === ConnectionState.Failed || host?.fault?.action === 'pair' ?
+      '' : pairingScope(host?.profile);
     const cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
       this.cacheTabId ? this.worktreeId : '', this.cacheTabId, this.botHome ? this.botId : '');
     if (cached && !this.timeline.journalEpoch) {
       this.timeline.restorePreview(cached.epoch, cached.items);
       this.renderTimeline(false, true);
+      if (this.messageCount) this.service!.diagnosticsFor(this.hostId).markRecovery(RecoveryStage.OldContentVisible);
     }
     this.syncConnection();
   }
@@ -864,6 +867,11 @@ export struct ChatPane {
     this.streamingKey = streamingAssistantKey(display, this.working);
     this.hasOlder = this.timeline.olderCursor !== undefined;
     this.canWrite = !this.readOnly && this.timeline.fence > 0;
+    if (this.visible && this.online && this.previewIdentity && this.activeEpoch === this.connectionEpoch) {
+      const diagnostics = this.service!.diagnosticsFor(this.hostId);
+      diagnostics.markRecovery(RecoveryStage.FreshData);
+      if (this.canChangeOption()) diagnostics.markRecovery(RecoveryStage.SafeToSend);
+    }
     this.settlePublishedSend();
     const location: ChatCacheLocation | undefined = this.cacheTabId && this.worktreeId ?
       { tabId: this.cacheTabId, worktreeId: this.worktreeId } : undefined;

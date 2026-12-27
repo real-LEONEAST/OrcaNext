@@ -5,6 +5,7 @@ import { Automation, AutomationChanges, AutomationCreate, AutomationProject, Aut
   filterAutomationsByBot, nextAutomationSchedule, preferredBotIndex } from '../rpc/AutomationRpc';
 import { formatRelativeTime } from '../rpc/BotRpc';
 import { DesktopBot, Worktree } from '../rpc/RuntimeRpc';
+import { createUnconfirmed } from './models/BotCreateTargets';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, HostSwitcher, Notice, actionFocus } from './Chrome';
@@ -400,9 +401,15 @@ export struct AutomationsPage {
     this.problem = '';
     try {
       if (action === 'run') {
-        const run = await this.rpc().run(row.id);
-        if (this.visible && this.selected?.id === row.id) {
-          this.runRows = [run, ...this.runRows.filter(previous => previous.id !== run.id)];
+        const result = await this.rpc().runResult(row.id);
+        if (this.visible && this.selected === row) {
+          if (result.status === 'confirmed' && result.value) {
+            const run = result.value;
+            this.runRows = [run, ...this.runRows.filter(previous => previous.id !== run.id)];
+          } else {
+            this.problem = localized(result.status === 'refused' ? $r('app.string.remembered_write_refused') :
+              $r('app.string.remembered_write_unknown_run'));
+          }
         }
       } else if (action === 'enable') {
         const updated = await this.rpc().update(row.id, { enabled: !row.enabled });
@@ -416,12 +423,14 @@ export struct AutomationsPage {
         }
       }
     } catch (error) {
-      if (this.visible) {
-        this.problem = friendlyError(error as Error, localized($r('app.string.auto_op_pending')));
+      if (this.visible && this.selected === row) {
+        this.problem = action === 'run' && createUnconfirmed(error as Error) ?
+          localized($r('app.string.remembered_write_unknown_run')) :
+          friendlyError(error as Error, localized($r('app.string.auto_op_pending')));
       }
     } finally {
       this.busy = false;
-      if (this.visible && action !== 'remove') {
+      if (this.visible && action !== 'remove' && !this.problem) {
         this.refresh();
       }
     }

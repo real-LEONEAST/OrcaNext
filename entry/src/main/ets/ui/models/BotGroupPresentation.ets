@@ -47,7 +47,6 @@ export function removesDefaultReplier(group: BotGroup | undefined, ids: string[]
 }
 
 export interface GroupRosterBot extends DesktopBot {
-  // WIRE(T1): merge optional bots.roster purpose by host and Bot id after validating the roster generation.
   purpose?: string;
 }
 

@@ -4,7 +4,7 @@ import { BotGroupEditor } from './BotGroupEditor';
 import { BotGroupFaces } from './BotGroupFaces';
 import { BotGroupTranscript } from './BotGroupTranscript';
 import { DIVIDER_INSET_AVATAR, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
-import { GroupEntryMode, groupEditIssue, groupPortrait, mergeGroupWindow,
+import { GroupEntryMode, groupEditIssue, groupPortrait, GroupRosterBot, mergeGroupWindow,
   sameGroupMessage, topicChoices, TopicChoice } from './models/BotGroupPresentation';
 import { IconButton, IconListRow, UiIcon } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -264,12 +264,16 @@ export struct BotGroupsPage {
     const scope = this.roomScope();
     const request = ++this.rosterRequest;
     try {
-      const reply = await this.service!.rpcFor(this.hostId).listBots();
+      const rpc = this.service!.rpcFor(this.hostId);
+      const reply = await rpc.listBots();
       if (this.alive && scope === this.roomScope() && request === this.rosterRequest) {
         this.bots = reply.bots ?? [];
         this.botsReady = reply.botsEnabled !== false && Array.isArray(reply.bots);
         if (!this.botsReady) {
           this.editProblem = localized($r('app.string.bg_bots_read_failed'));
+        } else if (this.editorOpen) {
+          // Optional metadata must not block the editor on older hosts.
+          this.loadPurposes(rpc, request, scope);
         }
       }
     } catch (_) {
@@ -277,6 +281,21 @@ export struct BotGroupsPage {
         this.botsReady = false;
         this.editProblem = localized($r('app.string.bg_bots_read_failed'));
       }
+    }
+  }
+
+  private async loadPurposes(rpc: RuntimeRpc, request: number, scope: string): Promise<void> {
+    try {
+      const roster = await rpc.readBotRoster();
+      if (!this.alive || !this.editorOpen || scope !== this.roomScope() || request !== this.rosterRequest) return;
+      this.bots = this.bots.map((bot): GroupRosterBot => {
+        const specialty = roster.bots.find(item => item.id === bot.id)?.specialty;
+        return { id: bot.id, name: bot.name, agent: bot.agent, paused: bot.paused,
+          folderWorkspaceId: bot.folderWorkspaceId, avatar: bot.avatar, avatarColor: bot.avatarColor,
+          avatarOutfit: bot.avatarOutfit, purpose: typeof specialty === 'string' ? specialty.trim() : undefined };
+      });
+    } catch {
+      // bots.list remains authoritative when bots.roster is unavailable.
     }
   }
 
@@ -676,7 +695,20 @@ export struct BotGroupsPage {
     this.busy = true;
     this.editProblem = '';
     try {
-      const group = await this.rpc().save(this.editName.trim(), this.members, this.editing);
+      let group: BotGroup;
+      if (this.editing) {
+        group = await this.rpc().save(this.editName.trim(), this.members, this.editing);
+      } else {
+        const result = await this.rpc().createResult(this.editName.trim(), this.members);
+        if (!this.alive || scope !== this.roomScope()) return;
+        if (result.status !== 'confirmed' || !result.value) {
+          this.createUnknown = result.status !== 'refused';
+          this.editProblem = localized(this.createUnknown ? $r('app.string.remembered_write_unknown_roster') :
+            $r('app.string.remembered_write_refused'));
+          return;
+        }
+        group = result.value;
+      }
       if (this.alive && scope === this.roomScope()) {
         this.createPending = false;
         if (this.entryMode === 'create') this.entryMode = 'room';
@@ -688,7 +720,6 @@ export struct BotGroupsPage {
     } catch (error) {
       if (this.alive && scope === this.roomScope()) {
         if (!this.editing && createUnconfirmed(error as Error)) {
-          // WIRE(T1): resolve bots.groups.create with clientWrite.answer for the original host/write ID.
           this.createUnknown = true;
           return;
         }

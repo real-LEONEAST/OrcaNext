@@ -8,6 +8,7 @@ import {
   CHAT_CACHE_BYTES, CHAT_CACHE_SESSIONS, CHAT_TAIL_LIMIT, ChatTailCache,
 } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { openChatTailCache } from '../entry/src/main/ets/storage/HarmonyStores.ets';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import {
   botMentionToken, editBotMentions, visibleBotMentions,
 } from '../entry/src/main/ets/ui/models/ChatMentions.ets';
@@ -75,12 +76,15 @@ test('the Harmony cache reopens with the last page, strictly scoped by host, ses
   const workspace = { worktreeId: 'tree', tabId: 'tab' };
   const host = 'fixture-primary';
   const secondHost = 'fixture-secondary';
-  const cache = await openChatTailCache({});
-  cache.write(host, 'chat', 'journal', Array.from({ length: 70 }, (_, index) => message(index + 1, 'primary')), workspace);
-  cache.write(secondHost, 'chat', 'journal', [message(1, 'secondary')], workspace, 'bot');
+  const profiles = [host, secondHost].map(hostId => ({ hostId, publicKeyB64: hostId + '-key' }));
+  const hosts = { list: () => profiles.map(profile => ({ profile })) };
+  const cache = await openChatTailCache({}, hosts);
+  cache.write(host, 'chat', 'journal', Array.from({ length: 70 }, (_, index) => message(index + 1, 'primary')),
+    workspace, undefined, pairingScope(profiles[0]));
+  cache.write(secondHost, 'chat', 'journal', [message(1, 'secondary')], workspace, 'bot', pairingScope(profiles[1]));
   await cache.flush();
 
-  const reopened = await openChatTailCache({});
+  const reopened = await openChatTailCache({}, hosts);
   assert.equal(reopened.read(host, 'chat').items.length, CHAT_TAIL_LIMIT);
   assert.equal(reopened.read(host, 'chat').items[0].sequence, 21);
   assert.equal(words(reopened.read(secondHost, 'chat').items[0]), 'secondary');
@@ -94,12 +98,12 @@ test('the Harmony cache reopens with the last page, strictly scoped by host, ses
   assert.equal(cachedBotHome(reopened, host, bot), undefined);
   assert.equal(cachedBotHome(reopened, secondHost, bot, { home: true, closed: true, liveSessionId: 'chat' }), undefined);
 
-  reopened.write(secondHost, 'new-home', 'journal', [message(1, 'new Bot home')], undefined, 'bot');
+  reopened.write(secondHost, 'new-home', 'journal', [message(1, 'new Bot home')], undefined, 'bot', pairingScope(profiles[1]));
   assert.ok(reopened.read(secondHost, 'chat'));
   assert.equal(cachedBotHome(reopened, secondHost, bot).liveSessionId, 'new-home');
   reopened.keepHosts([secondHost]);
   await reopened.flush();
-  const pruned = await openChatTailCache({});
+  const pruned = await openChatTailCache({}, hosts);
   assert.equal(pruned.read(host, 'chat'), undefined);
   assert.equal(words(pruned.read(secondHost, 'chat').items[0]), 'secondary');
 });

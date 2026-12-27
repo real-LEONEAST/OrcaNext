@@ -1,13 +1,17 @@
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { asset } from '@kit.AssetStoreKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
+import { SuppressWarnings, SuppressWarningsType } from '@kit.BasicServicesKit';
 import { sha256 } from '../crypto/vendor/noble/sha2';
+import { SystemRandom } from '../crypto/Random';
 import { concatBytes, readUtf8, toHex, utf8 } from '../protocol/Bytes';
 import type { BotGroup, GroupMember } from '../rpc/BotGroupsRpc';
 import type { BotItem } from '../rpc/BotRpc';
 import type { BotConversation, BotSidebarFolder, DesktopBot, DesktopBotList, Repo, Worktree } from '../rpc/RuntimeRpc';
 import type { TaskRow } from '../ui/models/TaskSources';
 import type { HostProfile } from './HostStores';
+import { CachedChatTail, ChatTailCache } from './ChatTailCache';
 
 const VERSION = 1;
 const MAX_AGE = 14 * 86400000;
@@ -25,7 +29,7 @@ export function pairingScope(profile?: HostProfile): string {
     profile.publicKeyB64, profile.pairedDeviceId, profile.hostDescriptor?.installationId])) : '';
 }
 
-export type SnapshotType = 'bots' | 'groups' | 'repos' | 'worktrees' | 'activity' | 'tasks' | 'items' | 'chats' | 'home';
+export type SnapshotType = 'bots' | 'groups' | 'repos' | 'worktrees' | 'activity' | 'tasks' | 'items' | 'chats' | 'home' | 'tails';
 
 export function snapshotKind(type: SnapshotType, identity: string, query: string = ''): string {
   return identity ? type + ':' + digest(JSON.stringify([identity, query])) : '';
@@ -39,6 +43,7 @@ export interface SessionSummary {
 }
 
 export interface SnapshotPayload {
+  tails?: CachedChatTail[];
   listing?: DesktopBotList;
   groups?: BotGroup[];
   repos?: Repo[];
@@ -92,6 +97,9 @@ function taskSummary(row: TaskRow): TaskRow {
 
 function project(kind: string, data: SnapshotPayload): SnapshotPayload | undefined {
   switch (kind.split(':')[0]) {
+    case 'tails':
+      // Reapply the chat projection, including per-session byte and age limits.
+      return { tails: new ChatTailCache(JSON.stringify(data.tails ?? [])).pages() };
     case 'bots':
       if (!data.listing) return undefined;
       return { listing: { botsEnabled: data.listing.botsEnabled !== false,
@@ -129,47 +137,69 @@ function project(kind: string, data: SnapshotPayload): SnapshotPayload | undefin
   }
 }
 
+function randomBytes(size: number): Uint8Array {
+  if (canIUse('SystemCapability.Security.CryptoFramework.Rand')) {
+    return new SystemRandom().bytes(size);
+  }
+  throw new Error('Snapshot randomness unsupported');
+}
+
+// SDK 26 lists two versioned @syscap tags on these APIs. Its checker does not
+// match the API 12+ names below, even inside canIUse. Keep the guards and
+// memory-only fallback, and scope the annotation to the two platform calls.
+@SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
 async function snapshotKey(): Promise<cryptoFramework.SymKey> {
   const alias = utf8('orca-snapshot-aes-v1');
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.ALIAS, alias);
   query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
-  let secret: Uint8Array;
+  let secret: Uint8Array | undefined;
   try {
-    const rows = await asset.query(query);
-    const stored = rows.length === 1 ? rows[0].get(asset.Tag.SECRET) : undefined;
-    if (!(stored instanceof Uint8Array) || stored.length !== 32) throw new Error('Invalid cache key');
-    secret = stored;
-  } catch (error) {
-    if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
-    secret = cryptoFramework.createRandom().generateRandomSync(32).data;
-    const attributes: asset.AssetMap = new Map();
-    attributes.set(asset.Tag.ALIAS, alias);
-    attributes.set(asset.Tag.SECRET, secret);
-    await asset.add(attributes);
-  }
-  try {
-    return await cryptoFramework.createSymKeyGenerator('AES256').convertKey({ data: secret });
+    try {
+      const rows = await asset.query(query);
+      const stored = rows.length === 1 ? rows[0].get(asset.Tag.SECRET) : undefined;
+      if (!(stored instanceof Uint8Array) || stored.length !== 32) throw new Error('Invalid cache key');
+      secret = stored;
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+      secret = randomBytes(32);
+      const attributes: asset.AssetMap = new Map();
+      attributes.set(asset.Tag.ALIAS, alias);
+      attributes.set(asset.Tag.SECRET, secret);
+      await asset.add(attributes);
+    }
+    if (canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) {
+      return await cryptoFramework.createSymKeyGenerator('AES256').convertKey({ data: secret });
+    }
+    throw new Error('Snapshot key unsupported');
+  } catch {
+    throw new Error('Snapshot key unavailable');
   } finally {
-    secret.fill(0);
+    secret?.fill(0);
   }
 }
 
+@SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
 async function crypt(name: string, input: Uint8Array, encrypt: boolean): Promise<Uint8Array> {
-  const nonce = encrypt ? cryptoFramework.createRandom().generateRandomSync(IV_BYTES).data : input.slice(0, IV_BYTES);
+  const nonce = encrypt ? randomBytes(IV_BYTES) : input.slice(0, IV_BYTES);
   const params: cryptoFramework.GcmParamsSpec = { algName: 'GcmParamsSpec', iv: { data: nonce },
     aad: { data: utf8(name) }, authTag: { data: encrypt ? new Uint8Array(TAG_BYTES) : input.slice(-TAG_BYTES) } };
-  const cipher = cryptoFramework.createCipher('AES256|GCM|NoPadding');
-  const key = await snapshotKey();
-  try {
-    await cipher.init(encrypt ? cryptoFramework.CryptoMode.ENCRYPT_MODE : cryptoFramework.CryptoMode.DECRYPT_MODE,
-      key, params);
-    const output = await cipher.doFinal({ data: encrypt ? input : input.slice(IV_BYTES, -TAG_BYTES) });
-    if (encrypt && output.data.length !== input.length + TAG_BYTES) throw new Error('Missing cache tag');
-    return encrypt ? concatBytes([nonce, output.data]) : output.data;
-  } finally {
-    key.clearMem();
+  if (canIUse('SystemCapability.Security.CryptoFramework.Cipher')) {
+    const key = await snapshotKey();
+    try {
+      const cipher = cryptoFramework.createCipher('AES256|GCM|NoPadding');
+      await cipher.init(encrypt ? cryptoFramework.CryptoMode.ENCRYPT_MODE : cryptoFramework.CryptoMode.DECRYPT_MODE,
+        key, params);
+      const output = await cipher.doFinal({ data: encrypt ? input : input.slice(IV_BYTES, -TAG_BYTES) });
+      if (encrypt && output.data.length !== input.length + TAG_BYTES) throw new Error('Missing cache tag');
+      return encrypt ? concatBytes([nonce, output.data]) : output.data;
+    } catch {
+      throw new Error('Snapshot encryption or authentication failed');
+    } finally {
+      if (canIUse('SystemCapability.Security.CryptoFramework.Key.SymKey')) key.clearMem();
+    }
   }
+  throw new Error('Snapshot cipher unsupported');
 }
 
 interface DiskEntry {
@@ -243,7 +273,6 @@ export class EncryptedSnapshotCache {
     try {
       await this.queue(async () => {
         if (this.reading.get(name) !== readers) return;
-        const fs = (await import('@ohos.file.fs')).default;
         const path = this.directory + '/' + name;
         const size = (await fs.stat(path)).size;
         if (size <= IV_BYTES + TAG_BYTES || size > ENTRY_BYTES) return;
@@ -278,7 +307,6 @@ export class EncryptedSnapshotCache {
   private touch(name: string): void {
     if (!this.directory) return;
     this.queue(async () => {
-      const fs = (await import('@ohos.file.fs')).default;
       fs.utimes(this.directory + '/' + name, Date.now());
     }).catch(() => {});
   }
@@ -310,7 +338,6 @@ export class EncryptedSnapshotCache {
       await this.queue(async () => {
         if (this.memory.get(name) !== entry) return;
         const sealed = await crypt(name, utf8(entry.text), true);
-        const fs = (await import('@ohos.file.fs')).default;
         const path = this.directory + '/' + name;
         const temp = path + '.tmp';
         await fs.mkdir(this.directory, true).catch(() => {});
@@ -334,23 +361,27 @@ export class EncryptedSnapshotCache {
   }
 
   private async prune(replacing: string, total: number): Promise<void> {
-    const fs = (await import('@ohos.file.fs')).default;
-    const entries: DiskEntry[] = [];
-    for (const name of await fs.listFile(this.directory)) {
-      if (name === replacing) continue;
-      const path = this.directory + '/' + name;
-      const stat = await fs.stat(path);
-      if (name.endsWith('.tmp') || stat.size > ENTRY_BYTES || Date.now() - stat.mtime * 1000 >= MAX_AGE) {
-        await fs.unlink(path);
-        continue;
+    try {
+      const entries: DiskEntry[] = [];
+      for (const name of await fs.listFile(this.directory)) {
+        if (name === replacing) continue;
+        const path = this.directory + '/' + name;
+        const stat = await fs.stat(path);
+        if (name.endsWith('.tmp') || stat.size > ENTRY_BYTES || Date.now() - stat.mtime * 1000 >= MAX_AGE) {
+          await fs.unlink(path);
+          continue;
+        }
+        entries.push({ name, used: stat.mtime, size: stat.size });
+        total += stat.size;
       }
-      entries.push({ name, used: stat.mtime, size: stat.size });
-      total += stat.size;
-    }
-    for (const entry of entries.sort((a, b) => a.used - b.used)) {
-      if (total <= TOTAL_BYTES) break;
-      await fs.unlink(this.directory + '/' + entry.name);
-      total -= entry.size;
+      for (const entry of entries.sort((a, b) => a.used - b.used)) {
+        if (total <= TOTAL_BYTES) break;
+        await fs.unlink(this.directory + '/' + entry.name);
+        total -= entry.size;
+      }
+    } catch {
+      // Never write if the size limit cannot be checked or enforced.
+      throw new Error('Could not prune snapshots');
     }
   }
 
@@ -363,12 +394,13 @@ export class EncryptedSnapshotCache {
     });
     if (!this.directory) return Promise.resolve();
     return this.queue(async () => {
-      const fs = (await import('@ohos.file.fs')).default;
-      for (const name of await fs.listFile(this.directory)) {
-        if (name.startsWith(prefix)) await fs.unlink(this.directory + '/' + name);
+      try {
+        for (const name of await fs.listFile(this.directory)) {
+          if (name.startsWith(prefix)) await fs.unlink(this.directory + '/' + name);
+        }
+      } catch (error) {
+        if ((error as BusinessError).code !== 13900002) throw error as Error;
       }
-    }).catch(error => {
-      if ((error as BusinessError).code !== 13900002) throw error as Error;
     });
   }
 
@@ -383,6 +415,10 @@ export class EncryptedSnapshotCache {
   setEnabled(enabled: boolean): Promise<void> {
     this.enabled = enabled;
     return enabled ? Promise.resolve() : this.clearAll();
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
   }
 }
 

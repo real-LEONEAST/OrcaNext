@@ -74,11 +74,17 @@ export struct BotCreateSheet {
     return this.service!.rpcFor(target.hostId).readBotAgentChoices();
   }
 
-  private async onSubmit(target: BotCreateTarget, input: BotCreateInput): Promise<DesktopBot> {
-    const result = await this.service!.rpcFor(target.hostId).createBot({
+  private async onSubmit(target: BotCreateTarget, input: BotCreateInput): Promise<DesktopBot | undefined> {
+    const result = await this.service!.rpcFor(target.hostId).createBotResult({
       name: input.name, agent: input.agent, avatar: input.avatar, seed: input.seed?.purpose
     });
-    return result.bot;
+    if (result.status === 'confirmed' && result.value) return result.value.bot;
+    if (this.visible) {
+      this.unconfirmed = result.status !== 'refused';
+      this.problem = localized(this.unconfirmed ? $r('app.string.remembered_write_unknown_roster') :
+        $r('app.string.remembered_write_refused'));
+    }
+    return undefined;
   }
 
   private async choose(target: BotCreateTarget): Promise<void> {
@@ -132,6 +138,7 @@ export struct BotCreateSheet {
     this.problem = '';
     try {
       const bot = await this.onSubmit(target, input);
+      if (!bot) return;
       if (!bot?.id || !bot.name?.trim()) throw new RpcError('protocol', 'Invalid Bot receipt');
       this.completed = true;
       if (this.current(target)) {
@@ -139,13 +146,12 @@ export struct BotCreateSheet {
           hostName: target.hostName, bot, needsYou: false, needsYouCount: 0, workingCount: 0 });
       } else if (this.visible) {
         this.unconfirmed = true;
-        this.problem = localized($r('app.string.bot_create_check'));
+        this.problem = localized($r('app.string.remembered_write_unknown_roster'));
       }
     } catch (error) {
       if (this.visible) {
-        // WIRE(T1): resolve the original host/write ID via clientWrite.answer, never replay bots.create.
         this.unconfirmed = this.completed || createUnconfirmed(error as Error);
-        this.problem = localized(this.unconfirmed ? $r('app.string.bot_create_check') :
+        this.problem = localized(this.unconfirmed ? $r('app.string.remembered_write_unknown_roster') :
           $r('app.string.parity_bot_refused'));
       }
     } finally {

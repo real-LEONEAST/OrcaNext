@@ -202,7 +202,7 @@ test('revision conflict keeps draft, fetches authoritative roster and requires e
 test('creating once enters the returned room and notifies only the selected host', async () => {
   const events = [];
   const c = controller({ entryMode: 'create', group: undefined, editorOpen: true, members: ['a', 'b'], editName: 'New',
-    rpc: () => ({ save: async () => group('created') }), load() {},
+    rpc: () => ({ createResult: async () => ({ status: 'confirmed', value: group('created') }) }), load() {},
     onGroupChanged: (...args) => events.push(args), onBack: () => events.push('back') });
   await Promise.all([c.save(), c.save()]);
   assert.equal(c.group.id, 'created');
@@ -1097,10 +1097,34 @@ test('local thread close parks its draft and reopens it through the existing gua
   assert.deepEqual(c.closedIds, ['b']);
 });
 
+test('optional group purposes match by id, and a previous roster cannot replace a newer one', async () => {
+  const pending = Promise.withResolvers();
+  const c = controller({ editorOpen: true });
+  const slow = c.loadPurposes({ readBotRoster: () => pending.promise }, 0, c.roomScope());
+  c.rosterRequest++;
+  await c.loadPurposes({ readBotRoster: async () => ({ bots: [{ id: 'b', specialty: ' Review ' }] }) },
+    1, c.roomScope());
+  pending.resolve({ bots: [{ id: 'b', specialty: 'stale' }] });
+  await slow;
+  assert.deepEqual(c.bots.map(bot => bot.purpose), [undefined, 'Review', undefined]);
+});
+
+test('group creation respects explicit refusal and never replays after an unknown answer', async () => {
+  let calls = 0;
+  const c = controller({ group: undefined, editorOpen: true, members: ['a', 'b'], editName: 'A',
+    rpc: () => ({ createResult: async () => ({ status: ++calls === 1 ? 'refused' : 'unknown' }) }) });
+  await c.save();
+  assert.equal(c.editProblem, 'app.string.remembered_write_refused');
+  await c.save();
+  assert.equal(c.editProblem, 'app.string.remembered_write_unknown_roster');
+  await c.save();
+  assert.equal(calls, 2);
+});
+
 test('group creation keeps rejected drafts editable and blocks replay after a missing receipt', async () => {
   let calls = 0;
   const c = controller({ group: undefined, editorOpen: true, members: ['a', 'b'], editName: 'A',
-    rpc: () => ({ save: async () => {
+    rpc: () => ({ createResult: async () => {
       if (++calls === 1) throw new RpcError('invalid_argument', 'refused', undefined, true);
       throw new RpcError('timeout', 'lost');
     } }) });

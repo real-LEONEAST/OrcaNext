@@ -20,6 +20,7 @@ import {
 } from '../session/PairingRecovery';
 import { AssetCredentialStore, PreferencesHostStore, openChatTailCache } from '../storage/HarmonyStores';
 import { ChatTailCache } from '../storage/ChatTailCache';
+import { snapshots } from '../storage/EncryptedSnapshotCache';
 import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost, endpointVersion, storageError } from '../storage/HostStores';
 import { HostPathMemory, PathScope } from '../transport/HostPathMemory';
 import { LanWebSocketTransport } from '../transport/LanWebSocketTransport';
@@ -176,13 +177,18 @@ export class OrcaClientService {
 
   static async open(context: common.UIAbilityContext): Promise<OrcaClientService> {
     OrcaClientService.openFailure = undefined;
-    const openingCache = openChatTailCache(context).catch(() => new ChatTailCache());
     await initializeRecoveryClock();
     const hosts = await PreferencesHostStore.open(context).catch((error: Error) => {
       OrcaClientService.openFailure = storageError(error, 'Could not open host catalog', 'catalog', 'read');
       throw OrcaClientService.openFailure;
     });
-    const chatTails = await openingCache;
+    const chatTails = await openChatTailCache(context, hosts).catch(async (): Promise<ChatTailCache> => {
+      // Do not opt a user back in if the preference cannot be read.
+      await snapshots.setEnabled(false).catch(() => {});
+      const cache = new ChatTailCache();
+      cache.setEnabled(false);
+      return cache;
+    });
     chatTails.keepHosts(hosts.list().map(host => host.profile.hostId));
     return new OrcaClientService(hosts, new AssetCredentialStore(), new SystemRandom(),
       (endpoint: string) => new LanWebSocketTransport(endpoint), chatTails);
@@ -872,6 +878,7 @@ export class OrcaClientService {
       }
       this.chatTails.keepHosts(this.hosts.list().map(host => host.profile.hostId));
       await this.chatTails.flush().catch(() => {});
+      await snapshots.removeHost(hostId).catch(() => {});
       this.diagnostics.delete(hostId);
       if (this.selectedId === hostId) {
         this.selectedId = undefined;
