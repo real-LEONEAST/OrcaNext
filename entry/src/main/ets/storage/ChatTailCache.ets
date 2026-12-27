@@ -10,6 +10,7 @@ export const CHAT_CACHE_BYTES = 1024 * 1024;
 const SESSION_BYTES = 128 * 1024;
 const TEXT_LIMIT = 12000;
 const WRITE_DELAY_MS = 600;
+const DEDUP_RENEW_MS = 3600000;
 
 export interface ChatCacheLocation {
   worktreeId: string;
@@ -343,6 +344,13 @@ export class ChatTailCache {
       return this.delete(key);
     }
     page.items.reverse();
+    if (prior && key === this.newestKey() && this.current(prior.page) && this.sameScope(page, prior.page)) {
+      const elapsed = savedAt - (prior.page.savedAt ?? 0);
+      const stable = JSON.stringify({ ...page, savedAt: prior.page.savedAt });
+      if (elapsed >= 0 && elapsed < DEDUP_RENEW_MS && prior.encoded === stable) {
+        return false;
+      }
+    }
     const encoded = JSON.stringify(page);
     if (prior?.encoded === encoded && key === this.newestKey()) {
       return false;
@@ -355,6 +363,11 @@ export class ChatTailCache {
       this.delete(Array.from(this.entries.keys())[0]);
     }
     return true;
+  }
+
+  private sameScope(page: CachedChatTail, prior: CachedChatTail): boolean {
+    return page.location?.worktreeId === prior.location?.worktreeId &&
+      page.location?.tabId === prior.location?.tabId && page.homeBotId === prior.homeBotId;
   }
 
   private key(hostId: string, sessionId: string): string {

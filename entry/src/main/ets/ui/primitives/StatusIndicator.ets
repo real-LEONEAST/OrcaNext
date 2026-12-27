@@ -26,6 +26,8 @@ export struct WorkingSpinnerRing {
 
   @State private angle: number = 0;
   private mounted: boolean = false;
+  private running: boolean = false;
+  private startFailures: number = 0;
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -33,6 +35,7 @@ export struct WorkingSpinnerRing {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.running = false;
   }
 
   private isStatic(): boolean {
@@ -48,6 +51,7 @@ export struct WorkingSpinnerRing {
       return;
     }
     if (this.isStatic()) {
+      this.running = false;
       try {
         this.getUIContext().animateTo({ duration: 0 }, () => {
           this.angle = 0;
@@ -57,6 +61,10 @@ export struct WorkingSpinnerRing {
       }
       return;
     }
+    if (this.running) {
+      return;
+    }
+    this.running = true;
     this.angle = 0;
     try {
       this.getUIContext().animateTo({
@@ -67,6 +75,8 @@ export struct WorkingSpinnerRing {
         this.angle = 360;
       });
     } catch {
+      this.running = false;
+      this.startFailures++;
       this.angle = 0;
     }
   }
@@ -89,6 +99,11 @@ export struct WorkingSpinnerRing {
       .borderRadius(this.ringSize / 2)
       .rotate({ angle: this.isStatic() ? 0 : this.angle })
       .onAppear(() => this.syncAnimation())
+      .onVisibleAreaChange([0], (visible: boolean) => {
+        if (visible) {
+          this.syncAnimation();
+        }
+      })
       .accessibilityLevel(this.label ? 'auto' : 'no')
       .accessibilityText(this.label)
   }

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
 import { chatSections, parseMarkdown } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
+import { SPACING } from '../entry/src/main/ets/ui/theme/Theme.ets';
 
 const read = path => readFileSync(new URL('../entry/src/main/ets/' + path, import.meta.url), 'utf8')
   .replaceAll('\r\n', '\n');
@@ -77,6 +79,43 @@ test('hidden chat scrollbars preserve the three horizontal viewports, history po
   assert.equal(markdown.match(/\.scrollable\(ScrollDirection\.Horizontal\)\s*\.scrollBar\(BarState\.Off\)/g)?.length, 3);
   assert.equal(message.match(/\.nestedScroll\(/g)?.length, 2);
   assert.match(pane, /\.scrollBar\(BarState\.Off\)\.maintainVisibleContentPosition\(true\)/);
+});
+
+test('sync notice sits in a fixed-height slot so the transcript does not resize when it disappears', () => {
+  const pane = read('ui/ChatPane.ets');
+  assert.match(pane, /const SYNC_NOTICE_HEIGHT: number = 20;/);
+  const build = pane.slice(pane.indexOf('  build() {'));
+  const slot = build.slice(build.indexOf('if (this.messageCount) {'), build.indexOf('if (this.problem && this.online)'));
+  assert.match(slot, /if \(!this\.canWrite && !this\.readOnly && !this\.problem\) \{\s*Text\(this\.online \? \$r\('app\.string\.cache_sync_updating'\) : \$r\('app\.string\.cache_sync_read_only'\)\)/);
+  assert.match(slot, /\.height\(SYNC_NOTICE_HEIGHT\)/);
+  assert.doesNotMatch(build, /if \(this\.messageCount && !this\.canWrite && !this\.readOnly && !this\.problem\)/);
+});
+
+test('composer dock starts from the minimum composer estimate and still corrects to measured height', () => {
+  const pane = read('ui/ChatPane.ets');
+  assert.match(pane, /const COMPOSER_MIN_HEIGHT: number = 56;/);
+  assert.match(pane, /@State private dockHeight: number = COMPOSER_MIN_HEIGHT \+ SPACING\.sm;/);
+  const methods = pane.slice(pane.indexOf('  private resizeDock('), pane.indexOf('  private async transferAttachment('));
+  const js = ts.transpileModule('class Pane {\n' + methods + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const page = Function('SPACING', js + '\nreturn new Pane();')(SPACING);
+  Object.assign(page, {
+    dockHeight: 56 + SPACING.sm, dockContentHeight: 0, readOnly: false, sendProblem: '', visible: true,
+    messageCount: 1, scroller: { scrollToIndex() {} }, dockScroller: { scrollTo() {} },
+    tail: { schedule() {} }
+  });
+  assert.equal(page.transcriptEndInset(), 72);
+  assert.equal(page.transcriptEndInset(), 56 + SPACING.sm + SPACING.sm);
+});
+
+test('preview rendering returns before cache writes, tail following or write gates', () => {
+  const pane = read('ui/ChatPane.ets');
+  const render = pane.slice(pane.indexOf('  private renderTimeline('), pane.indexOf('  private updateContext('));
+  assert.ok(render.indexOf('if (preview) {') < render.indexOf('this.service!.chatTails.write'));
+  assert.match(render.slice(render.indexOf('if (preview) {')), /this\.streamingKey = '';\s*return;/);
+  assert.match(render, /this\.canWrite = !this\.readOnly && this\.timeline\.fence > 0;/);
+  assert.match(pane, /if \(scroll\) \{\s*this\.scheduleBottom\(\);\s*\}/);
 });
 
 test('prose wraps at the bubble width without clipping while only code and tables scroll horizontally', () => {

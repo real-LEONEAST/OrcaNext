@@ -10,6 +10,35 @@ import { HostSnapshot, OrcaClientService } from './OrcaClientService';
 import type { ReadChanges } from './ViewedActivity';
 
 const POLL_INTERVAL = 12000;
+function sameRows(left: AgentActivityRow[], right: AgentActivityRow[]): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index++) {
+    if (left[index] !== right[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameNotices(left: AgentNotice[], right: AgentNotice[]): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index++) {
+    if (left[index] !== right[index]) {
+      return false;
+    }
+  }
+  return true;
+}
 function unverified(row: AgentActivityRow): AgentActivityRow {
   const copy = copyAgentRow(row, row.status === 'done' ? 'done' : 'unverifiable', row.unread);
   copy.paneKey = '';
@@ -88,6 +117,7 @@ export class AgentFeed {
   private readonly publish: (snapshot: FeedSnapshot) => void;
   private readonly onNotice?: (notice: AgentNotice) => void;
   private readonly changes?: ReadChanges;
+  private published?: FeedSnapshot;
 
   constructor(service: OrcaClientService, publish: (snapshot: FeedSnapshot) => void,
     onNotice?: (notice: AgentNotice) => void, changes?: ReadChanges) {
@@ -110,6 +140,7 @@ export class AgentFeed {
     this.previews.clear();
     this.online.clear();
     this.reconnecting.clear();
+    this.published = undefined;
   }
 
   refresh(): void {
@@ -460,17 +491,27 @@ export class AgentFeed {
     const hosts = Array.from(this.online.values());
     const now = Date.now();
     const cached = Array.from(this.reconnecting.values());
-    const rows = hosts.flatMap(host => host.error ? host.rows.map(unverified) : currentAgentRows(host.rows, now, false))
+    const nextRows = hosts.flatMap(host => host.error ? host.rows.map(unverified) : currentAgentRows(host.rows, now, false))
       .concat(cached.flatMap(host => currentAgentRows(host.rows, now, false)))
       .sort((left, right) => right.time - left.time);
-    this.publish({
-      rows,
-      activeRows: activeConversationRows(rows).concat(cached.flatMap(host => host.active)).slice(0, 3),
-      worktreeRows: hosts.flatMap(host => host.error ? host.worktreeRows.map(unverified) : currentAgentRows(host.worktreeRows, now, false))
-        .concat(cached.flatMap(host => currentAgentRows(host.worktreeRows, now, false))),
-      notices: this.notices.filter(notice => this.online.has(notice.hostId)),
-      errors: hosts.filter(host => host.error).length,
-      truncated: hosts.some(host => host.truncated)
-    });
+    const nextActiveRows = activeConversationRows(nextRows).concat(cached.flatMap(host => host.active)).slice(0, 3);
+    const nextWorktreeRows = hosts.flatMap(host =>
+      host.error ? host.worktreeRows.map(unverified) : currentAgentRows(host.worktreeRows, now, false))
+      .concat(cached.flatMap(host => currentAgentRows(host.worktreeRows, now, false)));
+    const nextNotices = this.notices.filter(notice => this.online.has(notice.hostId));
+    const errors = hosts.filter(host => host.error).length;
+    const truncated = hosts.some(host => host.truncated);
+    const prior = this.published;
+    const rows = prior && sameRows(prior.rows, nextRows) ? prior.rows : nextRows;
+    const activeRows = prior && sameRows(prior.activeRows, nextActiveRows) ? prior.activeRows : nextActiveRows;
+    const worktreeRows = prior && sameRows(prior.worktreeRows, nextWorktreeRows) ? prior.worktreeRows : nextWorktreeRows;
+    const notices = prior && sameNotices(prior.notices, nextNotices) ? prior.notices : nextNotices;
+    if (prior && rows === prior.rows && activeRows === prior.activeRows && worktreeRows === prior.worktreeRows &&
+      notices === prior.notices && errors === prior.errors && truncated === prior.truncated) {
+      return;
+    }
+    const snapshot: FeedSnapshot = { rows, activeRows, worktreeRows, notices, errors, truncated };
+    this.published = snapshot;
+    this.publish(snapshot);
   }
 }

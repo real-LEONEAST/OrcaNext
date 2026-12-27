@@ -247,7 +247,24 @@ export class HomeBots {
       snapshots.write(id, snapshotKind('bots', catalog.identity), { listing });
       catalog.listing = listing;
       catalog.listingPending = false;
-      catalog.live.clear();
+      const listedBots: DesktopBot[] = Array.isArray(listing.bots) ? listing.bots : [];
+      const canVerifyLive = includeLive && !!statusRead && listing.botsEnabled !== false &&
+        listedBots.length > 0;
+      if (canVerifyLive) {
+        const scope = new Set<string>();
+        listedBots.slice(0, 8).forEach(bot => {
+          if (typeof bot?.id === 'string' && bot.id) {
+            scope.add(bot.id);
+          }
+        });
+        Array.from(catalog.live.keys()).forEach(botId => {
+          if (!scope.has(botId)) {
+            catalog.live.delete(botId);
+          }
+        });
+      } else {
+        catalog.live.clear();
+      }
       this.update();
       if (statusRead) {
         const capabilities = await statusRead;
@@ -256,9 +273,12 @@ export class HomeBots {
         }
         catalog.statusPending = false;
         catalog.capabilities = capabilities;
+        const supportsLive = canVerifyLive && catalog.capabilities?.includes(BOTS_MOBILE) === true;
+        if (!supportsLive) {
+          catalog.live.clear();
+        }
         this.update();
-        if (includeLive && listing.botsEnabled !== false && Array.isArray(listing.bots) &&
-          listing.bots.length && catalog.capabilities?.includes(BOTS_MOBILE)) {
+        if (supportsLive) {
           this.loadLiveSummaries(id, catalog, current);
         }
         return { bots: listing.bots, botsEnabled: listing.botsEnabled, needsYou: listing.needsYou,
@@ -269,6 +289,7 @@ export class HomeBots {
     } catch (error) {
       if (current()) {
         catalog.stale = true;
+        catalog.live.clear();
         catalog.statusPending = false;
         catalog.listingPending = false;
         this.update();
@@ -291,15 +312,26 @@ export class HomeBots {
           return;
         }
         const summary = summarizeBotLive(tree.chats ?? [], catalog.listing?.needsYou?.[bot.id] ?? 0);
-        catalog.live.set(bot.id, {
+        const next: BotLiveCache = {
           workingCount: summary.workingCount,
           liveState: summary.state,
           preview: summary.preview,
           lastActiveAt: summary.lastActiveAt
-        });
-        changed = true;
+        };
+        const prior = catalog.live.get(bot.id);
+        if (!prior || prior.workingCount !== next.workingCount || prior.liveState !== next.liveState ||
+          prior.preview !== next.preview || prior.lastActiveAt !== next.lastActiveAt) {
+          catalog.live.set(bot.id, next);
+          changed = true;
+        }
       } catch {
-        // Older or busy hosts keep the basic list row.
+        // Older or busy hosts keep the basic list row; a failed refresh invalidates its old live summary.
+        if (current()) {
+          if (catalog.live.delete(bot.id)) {
+            changed = true;
+            this.update();
+          }
+        }
       }
     }
     if (changed && current()) {

@@ -134,6 +134,34 @@ test('chat tails replace plaintext, restore from encrypted disk, expire separate
   assert.equal(files.size, 0);
 });
 
+test('identical sanitized tails skip the encrypted snapshot write until renewal or an explicit flush', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1700000000000 });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const context = { cacheDir: '/private/cache-t2' };
+  const profile = { hostId: 'desktop-t2', publicKeyB64: 'key-t2' };
+  const scope = pairingScope(profile);
+  const hosts = { list: () => [{ profile }] };
+  await saveSnapshotPreference(context, true);
+  const tails = await openChatTailCache(context, hosts);
+  const item = { itemId: 'msg', sequence: 1, revision: 1, body: { kind: 'message',
+    role: 'assistant', text: 'same preview' } };
+  tails.write(profile.hostId, 'chat', 'epoch', [item], undefined, 'bot', scope);
+  await tails.flush();
+  assert.equal(files.size, 1);
+  const path = [...files.keys()][0];
+  const beforeTime = times.get(path);
+  const beforeBytes = files.get(path);
+  t.mock.timers.tick(10);
+  tails.write(profile.hostId, 'chat', 'epoch', [item], undefined, 'bot', scope);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(files.size, 1);
+  assert.equal(times.get(path), beforeTime);
+  assert.equal(files.get(path), beforeBytes);
+  await tails.flush();
+  assert.equal(files.size, 1);
+});
+
 test('missing system crypto capabilities keep previews in memory without starting a disk write', async t => {
   for (const capability of ['Rand', 'Key.SymKey', 'Cipher']) {
     const missing = t.mock.method(globalThis, 'canIUse', name =>

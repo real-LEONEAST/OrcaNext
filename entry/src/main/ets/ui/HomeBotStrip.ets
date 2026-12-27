@@ -148,7 +148,11 @@ struct StripButton {
     .accessibilityText(this.label())
     .focusBox(actionFocus())
     .stateStyles({ pressed: { .opacity(0.6) }, normal: { .opacity(1) } })
-    .onVisibleAreaChange([0], (visible: boolean) => this.visible = visible)
+    .onVisibleAreaChange([0], (visible: boolean) => {
+      if (this.visible !== visible) {
+        this.visible = visible;
+      }
+    })
     .onClick(() => this.onOpen(this.item.key))
   }
 }

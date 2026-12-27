@@ -132,6 +132,49 @@ test('the tail cache evicts least recently used entries and enforces its total e
   assert.equal(new ChatTailCache('bad storage').read('host', 'new'), undefined);
 });
 
+test('identical sanitized chat tails skip repeated savedAt writes until renewal and still flush on demand', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1700000000000 });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const saved = [];
+  const cache = new ChatTailCache('', async value => { saved.push(JSON.parse(value)); });
+  const item = message(1, 'stable preview');
+  const location = { worktreeId: 'tree', tabId: 'tab' };
+  const pairing = 'a'.repeat(64);
+  cache.write('host', 'chat', 'journal', [item], location, 'bot', pairing);
+  cache.write('host', 'chat', 'journal', [item], location, 'bot', pairing);
+  t.mock.timers.tick(10);
+  cache.write('host', 'chat', 'journal', [item], location, 'bot', pairing);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0][0].savedAt, 1700000000000);
+  assert.equal(cache.read('host', 'chat').savedAt, 1700000000000);
+
+  cache.write('host', 'chat', 'journal', [item], location, 'bot', pairing);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(saved.length, 1);
+
+  t.mock.timers.tick(10);
+  const changedAt = Date.now();
+  cache.write('host', 'chat', 'journal', [message(1, 'changed preview')], location, 'bot', pairing);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(saved.length, 2);
+  assert.equal(saved[1][0].savedAt, changedAt);
+
+  t.mock.timers.tick(3600000);
+  const renewedAt = Date.now();
+  cache.write('host', 'chat', 'journal', [message(1, 'changed preview')], location, 'bot', pairing);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(saved.length, 3);
+  assert.equal(saved[2][0].savedAt, renewedAt);
+
+  await cache.flush();
+  assert.equal(saved.length, 4);
+});
+
 test('cached previews omit RPC credentials, tool payloads, attachment paths and credential-shaped message text', async () => {
   let saved = '';
   const cache = new ChatTailCache('', async value => { saved = value; });
