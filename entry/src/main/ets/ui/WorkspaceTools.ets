@@ -655,7 +655,7 @@ export struct WorkspaceTools {
               this.gitList()
             }
           }.width('100%').constraintSize({ maxWidth: 850 }).alignItems(HorizontalAlign.Start).padding(14)
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
   }

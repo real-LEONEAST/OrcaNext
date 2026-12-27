@@ -270,7 +270,7 @@ export struct WorkspaceCreateSheet {
             })
         }
       }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
-    }.width('100%').align(Alignment.Top)
+    }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 }
 

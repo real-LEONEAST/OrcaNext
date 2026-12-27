@@ -124,7 +124,7 @@ export struct BotTurnEffects {
         }
       }, (item: BotTurnItem) => JSON.stringify(item))
     }.width('100%').height('100%').divider({ strokeWidth: 0.5, color: $r('app.color.orca_border_subtle'),
-      startMargin: 46, endMargin: 16 })
+      startMargin: 46, endMargin: 16 }).scrollBar(BarState.Off)
   }
 
   build() {

@@ -78,7 +78,7 @@ export struct AutomationRunRow {
           Text(this.content()).fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
             .width('100%').fontColor($r('app.color.orca_chat_ink')).wordBreak(WordBreak.BREAK_ALL)
             .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-        }.width('100%').constraintSize({ maxHeight: 248 }).align(Alignment.TopStart)
+        }.width('100%').constraintSize({ maxHeight: 248 }).align(Alignment.TopStart).scrollBar(BarState.Off)
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
         Row() {
           CopyTextButton({ text: this.content(), label: this.full || !this.row.value.automation!.instructions ?

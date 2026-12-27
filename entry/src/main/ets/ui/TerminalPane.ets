@@ -701,7 +701,7 @@ export struct TerminalPane {
             TerminalOutput({ line: line, fontSize: this.fontSize })
           }
         }, (line: DataRow<OutputLine>) => line.key)
-        }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 6 })
+        }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8, bottom: 6 }).scrollBar(BarState.Off)
         .backgroundColor($r('app.color.orca_console')).maintainVisibleContentPosition(true)
         .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
           if (offset !== 0 && isUserScroll(source)) {

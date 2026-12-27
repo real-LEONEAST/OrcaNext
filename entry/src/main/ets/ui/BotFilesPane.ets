@@ -307,7 +307,7 @@ export struct BotFilesPane {
                   }
                 }.width('100%').padding({ left: 16, right: 16, top: 16, bottom: this.listBottomPadding() })
                   .alignItems(HorizontalAlign.Start)
-              }.width('100%').layoutWeight(1).align(Alignment.Top)
+              }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
             } else {
               Scroll() {
                 Column({ space: 10 }) {
@@ -349,7 +349,7 @@ export struct BotFilesPane {
                 .width('100%')
                 .padding({ left: 12, right: 12, top: 4, bottom: this.listBottomPadding() })
                 .alignItems(HorizontalAlign.Start)
-              }.width('100%').layoutWeight(1).align(Alignment.Top)
+              }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
             }
           }.width('100%').height('100%')
           if (!this.wide) {

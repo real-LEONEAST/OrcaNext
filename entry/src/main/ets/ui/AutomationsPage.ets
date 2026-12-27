@@ -593,7 +593,7 @@ export struct AutomationsPage {
             }.width('100%').padding(12).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
           }
         }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.busy)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding(16)
   }
 
@@ -611,7 +611,7 @@ export struct AutomationsPage {
           Text($r('app.string.auto_output_partial')).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   build() {
@@ -864,7 +864,7 @@ export struct AutomationsPage {
           }.width('100%').constraintSize({ maxWidth: 640 })
             .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 4, bottom: 84 + this.bottomInset })
             .alignItems(HorizontalAlign.Start)
-        }.width('100%').height('100%').align(Alignment.Top)
+        }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
         if (!this.selected) {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.orca_on_primary')])

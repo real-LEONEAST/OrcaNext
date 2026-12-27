@@ -734,6 +734,7 @@ export struct BotMemoryFactsPane {
         .width('100%').padding({ left: 12, right: 12, top: 4, bottom: 24 })
         .alignItems(HorizontalAlign.Start)
       }
+      .scrollBar(BarState.Off)
       .width('100%').layoutWeight(1).align(Alignment.Top)
     }
     .width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))

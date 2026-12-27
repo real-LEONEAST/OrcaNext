@@ -186,7 +186,7 @@ export struct ChatMediaSheet {
           BotItemAttachments({ file: this.attachment, service: this.service, mediaRpc: this.fileRpc,
             hostId: this.hostId, runtimeId: this.runtimeId, online: this.online,
             connectionEpoch: this.connectionEpoch, supported: true })
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
       } else if (this.page) {
         Text($r('app.string.agent22_media_static')).width('100%').fontSize(12)
           .fontColor($r('app.color.orca_muted')).padding({ top: 6, bottom: 6 })

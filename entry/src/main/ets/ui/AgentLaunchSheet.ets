@@ -146,6 +146,6 @@ export struct AgentLaunchSheet {
           .fontColor($r('app.color.orca_on_primary')).enabled(!this.draft.busy && (!!this.selected || !!this.draft.pending))
           .onClick(() => this.submit()).focusBox(actionFocus(true))
       }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
-    }.width('100%').align(Alignment.Top)
+    }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 }

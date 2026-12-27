@@ -795,7 +795,7 @@ export struct TasksPage {
             this.filterOverview()
           }
         }.alignItems(HorizontalAlign.Start).width('100%').padding({ bottom: 24 })
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }.width('100%').height('100%').constraintSize({ maxWidth: 640 }).padding(16)
   }
 
@@ -941,7 +941,7 @@ export struct TasksPage {
           .width('100%').constraintSize({ maxWidth: 640 })
           .padding({ left: 16, right: 16, top: 4, bottom: this.bottomPadding() })
           .alignItems(HorizontalAlign.Start)
-        }.width('100%').height('100%').align(Alignment.Top)
+        }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
         .onScrollStart(() => this.scrolled = !this.loading)
         .onReachEnd(() => this.reachEnd())
         if (!this.wide) {

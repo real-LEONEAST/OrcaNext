@@ -770,7 +770,7 @@ export struct WorkspaceListPage {
             this.openCreate();
           })
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   private matchesProject(repo: Repo): boolean {
@@ -834,7 +834,7 @@ export struct WorkspaceListPage {
             Text($r('app.string.ws_no_matching_projects')).fontColor($r('app.color.orca_muted'))
           }
         }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
-      }
+      }.scrollBar(BarState.Off)
     } else {
       this.filterOverview()
     }
@@ -888,7 +888,7 @@ export struct WorkspaceListPage {
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
-    }
+    }.scrollBar(BarState.Off)
   }
 
 
@@ -960,6 +960,7 @@ export struct WorkspaceListPage {
               end: () => this.swipeButton(item.value.worktree!, 'pin'), edgeEffect: SwipeEdgeEffect.None } : {})
           }, (row: DataRow<WorkspaceRow>) => row.key)
         }
+        .scrollBar(BarState.Off)
         .width('100%').layoutWeight(1).cachedCount(3).padding({ bottom: 8 })
         Row({ space: 8 }) {
           Button({ type: ButtonType.Circle }) {
@@ -997,6 +998,7 @@ export struct WorkspaceListPage {
                 end: () => this.swipeButton(item.value.worktree!, 'pin'), edgeEffect: SwipeEdgeEffect.None } : {})
             }, (row: DataRow<WorkspaceRow>) => row.key)
           }
+          .scrollBar(BarState.Off)
           .width('100%').height('100%').cachedCount(3).padding({ bottom: 68 + this.bottomInset })
           FloatingSearchBar({
             query: this.filters.query,

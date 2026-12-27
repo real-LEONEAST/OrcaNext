@@ -444,6 +444,7 @@ export struct ArtifactsPage {
       .width('100%')
       .layoutWeight(1)
       .align(Alignment.Top)
+      .scrollBar(BarState.Off)
     }
     .width('100%')
     .height('100%')
@@ -518,6 +519,7 @@ export struct ArtifactsPage {
             .width('100%')
             .layoutWeight(1)
             .align(Alignment.Top)
+            .scrollBar(BarState.Off)
           }
         }.width('100%').layoutWeight(1)
         if (!this.wide) {

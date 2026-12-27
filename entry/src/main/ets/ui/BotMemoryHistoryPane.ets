@@ -173,7 +173,7 @@ export struct BotMemoryHistoryPane {
           }
         }
       }.width('100%').padding({ top: 8, bottom: 24 }).alignItems(HorizontalAlign.Start)
-    }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   build() {

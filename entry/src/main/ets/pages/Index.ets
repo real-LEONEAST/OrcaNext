@@ -505,6 +505,7 @@ struct BotDetailPage {
         }
       }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 8, bottom: 16 })
     }.width('100%').layoutWeight(1).align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
+    .scrollBar(BarState.Off)
   }
 
   build() {
@@ -1346,7 +1347,7 @@ struct BotDetail {
               }.width('100%').alignItems(HorizontalAlign.Start)
             }
             }.width('100%').padding({ left: 10, right: 10, bottom: 84 }).alignItems(HorizontalAlign.Start)
-          }.width('100%').height('100%').align(Alignment.Top)
+          }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
           BotDrawerTabsFab({
             visible: this.webTabsSupported && this.webCreateSupported &&
               this.state === ConnectionState.Connected,
@@ -2782,7 +2783,7 @@ struct Index {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 20 }).alignItems(HorizontalAlign.Start)
-    }.width('100%').align(Alignment.Top)
+    }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   @Builder
@@ -2847,7 +2848,7 @@ struct Index {
       }
       .width('100%').constraintSize({ maxWidth: 640 })
       .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 4, bottom: this.compact() ? 74 + bottomInset : 16 + bottomInset })
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   @Builder
@@ -3235,6 +3236,7 @@ struct Index {
           }
         }.width('100%').padding({ bottom: 20 }).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top).enableScrollInteraction(!this.moreDragging)
+      .scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 16 })
   }
 
