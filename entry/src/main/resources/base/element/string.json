@@ -1579,6 +1579,8 @@
     { "name": "read_state_unread_chats", "value": "查看未读对话" },
     { "name": "read_state_other_unread", "value": "还有其他未读对话" },
     { "name": "workflow_title", "value": "工作流" },
+    { "name": "workflow_runs", "value": "%d 个工作流" },
+    { "name": "workflow_previous", "value": "此前已结束" },
     { "name": "workflow_stage_progress", "value": "第 %d/%d 阶段" },
     { "name": "workflow_completed_summary", "value": "已完成 %d/%d" },
     { "name": "workflow_succeeded_count", "value": "成功 %d" },

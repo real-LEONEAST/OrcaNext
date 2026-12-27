@@ -44,6 +44,8 @@ import { AccountUsageSheet } from './AccountUsageSheet';
 import { ChatDictation } from './ChatDictation';
 import { localized, localizedArgs } from './models/Localized';
 import { ChatMessage } from './ChatMessage';
+import { WorkflowRun, workflowSummary } from './models/WorkflowSummary';
+import { WorkflowSummaryCard } from './WorkflowSummaryCard';
 import { ChatPromptCard } from './ChatPromptCard';
 import type { OpenChatItem } from './BotItemChatCard';
 import { activeTurnStartedAt, formatElapsedClock, formatQuoteDraft, interruptedTurnToContinue, latestChatTurn,
@@ -89,8 +91,8 @@ export interface ChatVisibleTailInfo {
 @Component
 export struct ChatPane {
   @Require service?: OrcaClientService = undefined;
-  @Prop hostId: string = '';
-  sessionId: string = '';
+  @Prop @Watch('resetWorkflow') hostId: string = '';
+  @Prop @Watch('resetWorkflow') sessionId: string = '';
   @Prop agent: string = '';
   @Prop worktreeId: string = '';
   @Prop botId: string = '';
@@ -173,6 +175,8 @@ export struct ChatPane {
   @State private streamingKey: string = '';
   @State private turnStartedAt: number = 0;
   @State private turnDetailsOpen: boolean = false;
+  @State private workflows: WorkflowRun[] = [];
+  @State private workflowOpen: boolean = false;
   @State private nowTick: number = 0;
   private elapsedTimer = -1;
   private lastDisplayRows: TranscriptMessage[] = [];
@@ -304,6 +308,7 @@ export struct ChatPane {
   }
 
   private stopStream(): void {
+    this.resetWorkflow();
     this.invalidateTail();
     this.stopChatStatus?.();
     this.stopChatStatus = undefined;
@@ -381,6 +386,9 @@ export struct ChatPane {
   }
 
   private syncConnection(): void {
+    if (this.activeEpoch !== this.connectionEpoch) {
+      this.resetWorkflow();
+    }
     if (this.tailEpoch && this.tailEpoch !== this.connectionEpoch) {
       this.invalidateTail();
     }
@@ -405,6 +413,11 @@ export struct ChatPane {
     this.stopStream();
     this.suggestionCleared = true;
     const generation = this.generation;
+    const host = this.hostId;
+    const session = this.sessionId;
+    const connection = this.connectionEpoch;
+    const current = (): boolean => this.visible && this.online && connection === this.connectionEpoch &&
+      host === this.hostId && session === this.sessionId && generation === this.generation;
     this.loading = !this.timeline.journalEpoch;
     if (this.loading) {
       this.slowTimer = setTimeout(() => {
@@ -429,7 +442,7 @@ export struct ChatPane {
     try {
       const rpc = this.service!.rpcFor(this.hostId);
       const result = await rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: CHAT_TAIL_LIMIT });
-      if (generation !== this.generation) {
+      if (!current()) {
         return;
       }
       if (!result.ok || !result.page?.epoch || (result.page.sessionId && result.page.sessionId !== this.sessionId)) {
@@ -437,7 +450,7 @@ export struct ChatPane {
       }
       this.windowVersion++;
       this.rememberPromptEpoch(result.page.epoch);
-      this.work = result.page;
+      this.replaceWorkState(result.page);
       this.submissions = result.page.submissions ?? [];
       this.updateQueue(result.page, true);
       if (this.follow) {
@@ -445,19 +458,22 @@ export struct ChatPane {
       } else {
         this.timeline.refreshTail(result.page, result.fence);
       }
+      this.replaceWorkflow(result.page.backgroundTasks);
       this.renderTimeline(true);
       this.remoteTailChanged(result.page);
       this.onReady();
       if (!this.readOnly) {
         this.loadChatOptions(generation).catch(() => {});
       }
+      let ended = false;
       this.stream = rpc.subscribeChat(this.sessionId, (event, error) => {
-        if (generation === this.generation) {
+        if (current() && !ended) {
+          ended = !!error || event?.type === 'end';
           this.receive(event, error);
         }
       }, this.timeline.liveCursor);
     } catch (error) {
-      if (generation === this.generation) {
+      if (current()) {
         this.receive(undefined, error as Error);
       }
     } finally {
@@ -469,8 +485,32 @@ export struct ChatPane {
     }
   }
 
+  private resetWorkflow(): void {
+    this.workflowOpen = false;
+    if (this.workflows.length) this.workflows = [];
+  }
+
+  private replaceWorkflow(raw?: Object | null): void {
+    const next = workflowSummary(raw);
+    if (!next.length) {
+      this.resetWorkflow();
+    } else if (JSON.stringify(this.workflows) !== JSON.stringify(next)) {
+      this.workflows = next;
+    }
+  }
+
+  private replaceWorkState(source: ChatWorkState): void {
+    // Keep only turn fields, not the full page or a possibly large, untrusted roster.
+    this.work = { working: source.working, latestTurn: source.latestTurn, actionablePromptIds: source.actionablePromptIds };
+  }
+
   private receive(event?: ChatEvent, error?: Error): void {
+    if ((event?.sessionId && event.sessionId !== this.sessionId) ||
+      (event?.page?.sessionId && event.page.sessionId !== this.sessionId)) {
+      return;
+    }
     if (error || event?.type === 'end') {
+      this.resetWorkflow();
       this.invalidateTail();
       this.problem = error ? friendlyError(error, localized($r('app.string.chat_sync_failed'))) : localized($r('app.string.chat_sync_ended'));
       this.canWrite = false;
@@ -479,10 +519,19 @@ export struct ChatPane {
       this.closeQueueEdit();
       return;
     }
-    const session = event?.sessionId ?? event?.page?.sessionId;
-    if (session && session !== this.sessionId) {
-      return;
+    if (event?.type === 'snapshot' || event?.type === 'reset') {
+      this.resetWorkflow();
+      if (!event.page?.epoch || !Array.isArray(event.page.items)) return;
     }
+    if (event?.batch) {
+      if (event.page || !Array.isArray(event.batch.items) || !Array.isArray(event.batch.removedItemIds) ||
+        !Number.isSafeInteger(event.batch.cursor?.sequence) || event.batch.cursor.sequence < 0 ||
+        (event.fence !== undefined && (!Number.isSafeInteger(event.fence) || event.fence < 0)) ||
+        !this.timeline.apply(event.batch, event.fence)) {
+        return;
+      }
+    }
+    let rosterOnly = false;
     if (event?.commands !== undefined) {
       this.commands = event.commands ?? [];
     }
@@ -493,7 +542,7 @@ export struct ChatPane {
       this.windowVersion++;
       this.rememberPromptEpoch(event.page.epoch);
       this.loadingOlder = false;
-      this.work = event.page;
+      this.replaceWorkState(event.page);
       this.submissions = event.page.submissions ?? [];
       this.updateQueue(event.queuedMessages === undefined ? event.page : event, true);
       if (!event.currentRequests) {
@@ -505,12 +554,18 @@ export struct ChatPane {
       } else {
         this.timeline.refreshTail(event.page, event.fence);
       }
+      if (event.type === 'snapshot' || event.type === 'reset') {
+        this.replaceWorkflow(event.backgroundTasks === undefined ? event.page.backgroundTasks : event.backgroundTasks);
+      } else {
+        this.resetWorkflow();
+      }
     } else if (event?.batch) {
-      if (!this.timeline.apply(event.batch, event.fence)) {
-        return;
+      if (event.backgroundTasks !== undefined && this.journalEpoch && this.journalEpoch === this.timeline.journalEpoch) {
+        this.replaceWorkflow(event.backgroundTasks);
+        rosterOnly = !event.batch.items.length && !event.batch.removedItemIds.length;
       }
       if (event.batch.items.length || event.batch.removedItemIds.length || event.batch.submissions?.length) {
-        this.work = event;
+        this.replaceWorkState(event);
       } else {
         this.work = { working: event.working ?? this.work.working,
           latestTurn: event.latestTurn === undefined ? this.work.latestTurn : event.latestTurn,
@@ -523,6 +578,15 @@ export struct ChatPane {
     }
     if (!this.readOnly && event?.currentRequests) {
       this.observeRequests(event.currentRequests);
+    }
+    // A roster publication is independent of the transcript, including on an empty cursor revision.
+    if (rosterOnly) {
+      this.canWrite = !this.readOnly && this.timeline.fence > 0;
+      if (event?.working !== undefined || event?.latestTurn !== undefined || event?.actionablePromptIds !== undefined ||
+        event?.contextUsage !== undefined || event?.batch?.submissions?.length) {
+        this.renderTimeline(false);
+      }
+      return;
     }
     this.renderTimeline(true);
     if (event?.page || event?.batch) {
@@ -2838,16 +2902,17 @@ export struct ChatPane {
         }
       }, (message: DataRow<TranscriptMessage>) => message.key)
       ListItem() {
-        if (this.working && this.turnStartedAt > 0) {
-          Row() {
+        Column() {
+          if (this.working && this.turnStartedAt > 0) {
             this.turnElapsedBar()
-          }.width('100%').justifyContent(FlexAlign.Center)
-        } else {
-          Column().height(0)
-        }
+          }
+          if (this.workflows.length > 0 && this.online) {
+            WorkflowSummaryCard({ runs: this.workflows, open: $workflowOpen })
+          }
+        }.width('100%').alignItems(HorizontalAlign.Center)
       }
-      .height(this.working && this.turnStartedAt > 0 ? undefined : 0)
-      .accessibilityLevel(this.working && this.turnStartedAt > 0 ? 'auto' : 'no')
+      .height(this.workflows.length || (this.working && this.turnStartedAt > 0) ? undefined : 0)
+      .accessibilityLevel(this.workflows.length || (this.working && this.turnStartedAt > 0) ? 'auto' : 'no')
     }
     .width('100%').height('100%')
     .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md })
@@ -3091,7 +3156,7 @@ export struct ChatPane {
         Notice({ title: localized($r('app.string.read_slow')), action: localized($r('app.string.retry_chat')), onAction: () => this.load() })
       }
       Stack({ alignContent: Alignment.BottomEnd }) {
-        if (this.messageCount > 0 || (this.hasOlder && this.online) || this.historyProblem) {
+        if (this.messageCount > 0 || this.workflows.length > 0 || (this.hasOlder && this.online) || this.historyProblem) {
           this.transcript()
           if (!this.follow) {
             Stack() {

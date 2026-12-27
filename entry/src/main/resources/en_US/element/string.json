@@ -1579,6 +1579,8 @@
     { "name": "read_state_unread_chats", "value": "View unread chats" },
     { "name": "read_state_other_unread", "value": "Other chats are still unread" },
     { "name": "workflow_title", "value": "Workflow" },
+    { "name": "workflow_runs", "value": "%d workflows" },
+    { "name": "workflow_previous", "value": "Finished earlier" },
     { "name": "workflow_stage_progress", "value": "Stage %d of %d" },
     { "name": "workflow_completed_summary", "value": "Completed %d of %d" },
     { "name": "workflow_succeeded_count", "value": "Succeeded · %d" },
