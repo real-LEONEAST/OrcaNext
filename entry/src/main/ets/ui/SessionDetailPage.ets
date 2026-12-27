@@ -41,6 +41,7 @@ import { workspacePath, workspaceReference } from '../rpc/WorkspaceRpc';
 import { localized, localizedArgs } from './models/Localized';
 import { AGENT_VIEW_PREFERENCE_KEY, parseAgentViewPreference } from './models/Batch3aModels';
 import { PRESS_OPACITY } from './theme/Motion';
+import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { RADIUS } from './theme/Theme';
 
 interface SessionView {
@@ -1158,22 +1159,40 @@ export struct SessionDetailPage {
     Scroll() {
       Column({ space: 12 }) {
         if (this.tabActionTarget) {
-          Text(tabTitle(this.tabActionTarget)).width('100%').fontSize(16).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.tabAction === 'rename') {
-            TextInput({ text: this.tabName, placeholder: localized($r('app.string.session_tab_name_placeholder')) }).width('100%')
-              .accessibilityText(localized($r('app.string.session_tab_name_label')))
-              .maxLength(this.tabActionTarget.type === 'terminal' ? TERMINAL_NAME_LIMIT : SESSION_NAME_LIMIT)
-              .enabled(this.canSubmitTabAction() && !this.tabActionCheck)
-              .onChange(value => {
-                this.tabName = value;
-                this.tabActionProblem = '';
-              })
-          } else {
-            Text(this.tabActionTarget.type === 'terminal' ? localized($r('app.string.session_close_terminal_hint')) :
-              this.tabActionTarget.type === 'agent-session' ? localized($r('app.string.session_close_agent_hint')) :
-                localized($r('app.string.session_close_tab_hint')))
-              .fontSize(14).fontColor($r('app.color.orca_muted')).width('100%')
+          GroupedCard() {
+            Column() {
+              Row() {
+                Text(tabTitle(this.tabActionTarget)).fontSize(16).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.orca_ink')).maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              GroupedDivider({ insetStart: 14 })
+              if (this.tabAction === 'rename') {
+                Row() {
+                  TextInput({ text: this.tabName, placeholder: localized($r('app.string.session_tab_name_placeholder')) })
+                    .layoutWeight(1).height(44).fontSize(16)
+                    .fontColor($r('app.color.orca_ink')).placeholderColor($r('app.color.orca_muted'))
+                    .padding({ left: 12, right: 12 })
+                    .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+                    .borderRadius(RADIUS.control)
+                    .backgroundColor($r('app.color.orca_raised'))
+                    .accessibilityText(localized($r('app.string.session_tab_name_label')))
+                    .maxLength(this.tabActionTarget.type === 'terminal' ? TERMINAL_NAME_LIMIT : SESSION_NAME_LIMIT)
+                    .enabled(this.canSubmitTabAction() && !this.tabActionCheck)
+                    .focusBox(actionFocus())
+                    .onChange(value => {
+                      this.tabName = value;
+                      this.tabActionProblem = '';
+                    })
+                }.width('100%').padding({ left: 14, right: 14, top: 4, bottom: 12 })
+              } else {
+                Text(this.tabActionTarget.type === 'terminal' ? localized($r('app.string.session_close_terminal_hint')) :
+                  this.tabActionTarget.type === 'agent-session' ? localized($r('app.string.session_close_agent_hint')) :
+                    localized($r('app.string.session_close_tab_hint')))
+                  .fontSize(14).lineHeight('20fp').fontColor($r('app.color.orca_muted')).width('100%')
+                  .padding({ left: 14, right: 14, top: 10, bottom: 12 })
+              }
+            }.width('100%')
           }
         }
         if (this.tabActionProblem) {
@@ -1186,20 +1205,41 @@ export struct SessionDetailPage {
         Button(this.tabActionBusy ? localized($r('app.string.session_confirming')) :
           this.tabActionCheck ? localized($r('app.string.session_check_result')) :
             this.tabAction === 'close' ? localized($r('app.string.session_confirm_close_tab')) :
-              localized($r('app.string.session_save_name')))
-          .width('100%').constraintSize({ minHeight: 44 })
-          .backgroundColor(this.tabAction === 'close' && !this.tabActionCheck ?
-            $r('app.color.orca_danger') : $r('app.color.orca_primary'))
-          .fontColor($r('app.color.orca_on_primary')).enabled(this.canSubmitTabAction())
-          .focusBox(actionFocus(true)).onClick(() => this.submitTabAction())
-        if (this.tabAction === 'rename' && this.tabActionTarget?.type === 'terminal' && !this.tabActionCheck) {
-          Button(localized($r('app.string.session_restore_terminal_name')), { type: ButtonType.Normal }).width('100%').height(44)
-            .borderRadius(RADIUS.control)
-            .enabled(this.canSubmitTabAction()).focusBox(actionFocus()).onClick(() => this.submitTabAction(true))
-        }
-        Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal }).width('100%').height(44)
+              localized($r('app.string.session_save_name')), { type: ButtonType.Normal })
+          .width('100%').constraintSize({ minHeight: 48 })
           .borderRadius(RADIUS.control)
-          .enabled(!this.tabActionBusy).focusBox(actionFocus()).onClick(() => this.detailSheetOpen = false)
+          .backgroundColor(this.tabAction === 'close' && !this.tabActionCheck ?
+            $r('app.color.orca_danger_surface') : $r('app.color.orca_primary'))
+          .fontColor(this.tabAction === 'close' && !this.tabActionCheck ?
+            $r('app.color.orca_danger') : $r('app.color.orca_on_primary'))
+          .fontSize(16).fontWeight(FontWeight.Medium)
+          .enabled(this.canSubmitTabAction())
+          .focusBox(actionFocus(!(this.tabAction === 'close' && !this.tabActionCheck)))
+          .onClick(() => this.submitTabAction())
+        if (this.tabAction === 'rename' && this.tabActionTarget?.type === 'terminal' && !this.tabActionCheck) {
+          Row({ space: 8 }) {
+            Button(localized($r('app.string.session_restore_terminal_name')), { type: ButtonType.Normal })
+              .layoutWeight(1).height(44).padding({ left: 8, right: 8 })
+              .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+              .fontSize(14).fontColor($r('app.color.orca_accent'))
+              .enabled(this.canSubmitTabAction()).focusBox(actionFocus())
+              .onClick(() => this.submitTabAction(true))
+            Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
+              .layoutWeight(1).height(44).padding({ left: 8, right: 8 })
+              .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+              .fontSize(14).fontColor($r('app.color.orca_secondary'))
+              .enabled(!this.tabActionBusy).focusBox(actionFocus())
+              .onClick(() => this.detailSheetOpen = false)
+          }.width('100%')
+        } else {
+          Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
+            .height(44).padding({ left: 8, right: 8 })
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .fontSize(14).fontColor($r('app.color.orca_secondary'))
+            .enabled(!this.tabActionBusy).focusBox(actionFocus())
+            .alignSelf(ItemAlign.Start)
+            .onClick(() => this.detailSheetOpen = false)
+        }
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
@@ -1515,6 +1555,7 @@ export struct SessionDetailPage {
           Text($r('app.string.session_empty')).fontSize(15).fontColor($r('app.color.orca_muted'))
           if (this.canLaunch()) {
             Button(localized($r('app.string.ws_new_tab'))).height(48).padding({ left: 20, right: 20 })
+              .borderRadius(RADIUS.control)
               .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
               .enabled(!this.creationBusy()).focusBox(actionFocus(true)).onClick(() => this.openNewTab())
           }

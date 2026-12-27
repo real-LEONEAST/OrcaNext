@@ -3,7 +3,9 @@ import { AgentChoice, AgentCreateParams, agentTitle } from '../rpc/AgentControl'
 import { RpcError } from '../rpc/RpcConnection';
 import { hasAuthoritativeTabRead } from './models/SessionManagement';
 import { ConnectionState } from '../session/HostSession';
-import { actionFocus } from './Chrome';
+import { Notice, actionFocus } from './Chrome';
+import { GroupedCard } from './primitives/GroupedCard';
+import { RADIUS } from './theme/Theme';
 import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 
@@ -167,33 +169,60 @@ export struct AgentLaunchSheet {
 
   build() {
     Scroll() {
-      Column({ space: 14 }) {
-        if (this.draft.pending) {
-          Text(agentTitle(this.draft.pending.agent)).fontSize(16).fontColor($r('app.color.orca_ink'))
-        } else if (this.loading) {
-          Text($r('app.string.aux_reading_agents')).fontSize(14).fontColor($r('app.color.orca_muted'))
-        } else if (this.catalogProblem) {
-          Text(this.catalogProblem).fontSize(14).fontColor($r('app.color.orca_danger'))
-          Button(localized($r('app.string.aux_retry_read'))).onClick(() => this.load()).focusBox(actionFocus())
-        } else if (this.choices.length) {
-          Select(this.choices.map((choice): SelectOption => ({ value: agentTitle(choice.agent) })))
-            .selected(this.choices.findIndex(choice => choice.agent === this.selected))
-            .value(agentTitle(this.selected)).width('100%').accessibilityText(localized($r('app.string.aux_select_agent')))
-            .enabled(!this.draft.busy).focusBox(actionFocus())
-            .onSelect(index => this.selected = this.choices[index].agent)
-        } else {
-          Text($r('app.string.aux_no_agents')).fontSize(14).fontColor($r('app.color.orca_muted'))
+      Column({ space: 12 }) {
+        GroupedCard() {
+          Column() {
+            if (this.draft.pending) {
+              Row() {
+                Text(agentTitle(this.draft.pending.agent)).fontSize(16).fontColor($r('app.color.orca_ink'))
+                  .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14 })
+            } else if (this.loading) {
+              Row() {
+                Text($r('app.string.aux_reading_agents')).fontSize(14).fontColor($r('app.color.orca_muted'))
+                  .layoutWeight(1)
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14 })
+            } else if (this.catalogProblem) {
+              Column({ space: 8 }) {
+                Text(this.catalogProblem).fontSize(14).fontColor($r('app.color.orca_danger')).width('100%')
+                Button(localized($r('app.string.aux_retry_read')), { type: ButtonType.Normal })
+                  .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+                  .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+                  .enabled(!this.draft.busy).focusBox(actionFocus())
+                  .onClick(() => this.load())
+              }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+            } else if (this.choices.length) {
+              Column({ space: 6 }) {
+                Text(localized($r('app.string.aux_select_agent'))).fontSize(13)
+                  .fontColor($r('app.color.orca_muted')).width('100%')
+                Select(this.choices.map((choice): SelectOption => ({ value: agentTitle(choice.agent) })))
+                  .selected(this.choices.findIndex(choice => choice.agent === this.selected))
+                  .value(agentTitle(this.selected)).width('100%').accessibilityText(localized($r('app.string.aux_select_agent')))
+                  .enabled(!this.draft.busy).focusBox(actionFocus())
+                  .onSelect(index => this.selected = this.choices[index].agent)
+              }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+            } else {
+              Row() {
+                Text($r('app.string.aux_no_agents')).fontSize(14).fontColor($r('app.color.orca_muted'))
+                  .layoutWeight(1)
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14 })
+            }
+          }.width('100%')
         }
         if (this.draft.problem) {
-          Text(this.draft.problem).fontSize(14).fontColor($r('app.color.orca_danger'))
+          Notice({ title: this.draft.problem })
         }
-        Button(this.draft.busy ? localized($r('app.string.aux_working')) :
-      this.draft.pending ? localized($r('app.string.aux_check_create')) :
-        localized($r('app.string.aux_create_session')))
-          .constraintSize({ minHeight: 48 }).width('100%').backgroundColor($r('app.color.orca_primary'))
-          .fontColor($r('app.color.orca_on_primary')).enabled(!this.draft.busy && (!!this.selected || !!this.draft.pending))
-          .onClick(() => this.submit()).focusBox(actionFocus(true))
-      }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
+        if (this.draft.pending || (!this.loading && !this.catalogProblem && this.choices.length > 0)) {
+          Button(this.draft.busy ? localized($r('app.string.aux_working')) :
+          this.draft.pending ? localized($r('app.string.aux_check_create')) :
+            localized($r('app.string.aux_create_session')), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: 48 }).width('100%').borderRadius(RADIUS.control)
+            .backgroundColor($r('app.color.orca_primary'))
+            .fontColor($r('app.color.orca_on_primary')).fontSize(16).fontWeight(FontWeight.Medium)
+            .enabled(!this.draft.busy && (!!this.selected || !!this.draft.pending))
+            .onClick(() => this.submit()).focusBox(actionFocus(true))
+        }
+      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
     }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 }

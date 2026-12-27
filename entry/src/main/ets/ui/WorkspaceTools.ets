@@ -8,8 +8,13 @@ import { RpcError } from '../rpc/RpcConnection';
 import { editablePreview, fileCapability, safeFilePath, validEntry } from '../rpc/FileOperations';
 import { WorkspaceFileAction } from './WorkspaceFileAction';
 import { DiffText } from './ChatMarkdown';
-import { Notice } from './Chrome';
+import { Notice, actionFocus } from './Chrome';
+import { IconButton, UiIcon } from './IconControls';
+import { t } from './models/Localizer';
+import { DIVIDER_INSET_TEXT, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { SegmentOption, SegmentedControl } from './primitives/SegmentedControl';
 import { RADIUS } from './theme/Theme';
+import { TABULAR_NUMS_FEATURE } from './theme/Typography';
 import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { workspaceDiff } from './models/WorkspaceDiff';
@@ -416,54 +421,205 @@ export struct WorkspaceTools {
     }
   }
 
+  private modeOptions(): SegmentOption[] {
+    return [
+      { value: 'files', label: localized($r('app.string.tool_tab_files')) },
+      { value: 'git', label: localized($r('app.string.tool_tab_changes')) },
+      { value: 'history', label: localized($r('app.string.tool_tab_commits')) },
+      { value: 'pr', label: localized($r('app.string.tool_tab_pr')) }
+    ];
+  }
+
+  private crumbs(): string[] {
+    return this.folder ? this.folder.split('/').filter((part: string) => !!part) : [];
+  }
+
+  private crumbTarget(index: number): string {
+    return this.crumbs().slice(0, index + 1).join('/');
+  }
+
+  private fileName(): string {
+    const parts = this.path.split('/');
+    return parts[parts.length - 1] || this.path;
+  }
+
+  private folderSummary(): string {
+    const cut = this.path.lastIndexOf('/');
+    return cut > 0 ? this.path.slice(0, cut) : localized($r('app.string.tool_root'));
+  }
+
+  private canCreate(): boolean {
+    return this.online && !this.loading && !this.operation && this.directoryEpoch === this.epoch &&
+      (!this.folder || safeFilePath(this.folder));
+  }
+
+  private canRowActions(entry: DirectoryEntry): boolean {
+    return !entry.isSymlink && safeFilePath(entry.name) && (!this.folder || safeFilePath(this.folder)) &&
+      (!entry.isDirectory || fileCapability(this.caps, 'rename'));
+  }
+
+  private createMenu(): MenuElement[] {
+    const items: MenuElement[] = [];
+    if (fileCapability(this.caps, 'file')) {
+      items.push({ value: localized($r('app.string.fm_file')), action: () => this.startAction('file') });
+      items.push({ value: localized($r('app.string.fm_folder')), action: () => this.startAction('folder') });
+    }
+    if (fileCapability(this.caps, 'upload')) {
+      items.push({ value: localized($r('app.string.fm_upload')), action: () => this.startAction('upload') });
+    }
+    if (!items.length) {
+      items.push({ value: localized($r('app.string.fm_upgrade')), enabled: false, action: () => {} });
+    }
+    return items;
+  }
+
+  private fileMenu(): MenuElement[] {
+    const items: MenuElement[] = [];
+    const name = this.fileName();
+    if (this.file && editablePreview(this.file) && fileCapability(this.caps, 'edit')) {
+      items.push({ value: localized($r('app.string.fm_edit')), action: () => this.startAction('edit', name) });
+    }
+    items.push({ value: localized($r('app.string.fm_share')), action: () => this.startAction('share', name) });
+    return items;
+  }
+
+  @Builder
+  backButton(open: () => void, label: string) {
+    Button({ type: ButtonType.Normal }) {
+      SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(22).fontColor([$r('app.color.orca_ink')])
+    }
+    .width(44).height(44).padding(0).borderRadius(RADIUS.control)
+    .backgroundColor(Color.Transparent).focusBox(actionFocus())
+    .accessibilityText(label).onClick(open)
+  }
+
+  @Builder
+  crumbRow() {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+      Button(localized($r('app.string.tool_root')), { type: ButtonType.Normal })
+        .constraintSize({ minHeight: 44 }).padding({ left: 6, right: 8 })
+        .borderRadius(RADIUS.control).fontSize(14)
+        .fontColor(this.folder ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+        .backgroundColor(Color.Transparent).focusBox(actionFocus())
+        .enabled(this.online && !this.loading)
+        .onClick(() => this.goFolder(''))
+      ForEach(this.crumbs(), (part: string, index: number) => {
+        Text('/').fontSize(13).fontColor($r('app.color.orca_muted')).accessibilityLevel('no')
+        Button(part, { type: ButtonType.Normal })
+          .constraintSize({ minHeight: 44 }).padding({ left: 6, right: 6 })
+          .borderRadius(RADIUS.control).fontSize(14)
+          .fontColor(index === this.crumbs().length - 1 ? $r('app.color.orca_ink') : $r('app.color.orca_accent'))
+          .backgroundColor(Color.Transparent).focusBox(actionFocus())
+          .enabled(this.online && !this.loading)
+          .onClick(() => this.goFolder(this.crumbTarget(index)))
+      }, (part: string, index: number) => index.toString() + part)
+    }.width('100%')
+  }
+
+  @Builder
+  searchRow() {
+    Row({ space: 8 }) {
+      TextInput({ text: this.query, placeholder: localized($r('app.string.tool_search_placeholder')) })
+        .layoutWeight(1).height(44).fontSize(15)
+        .fontColor($r('app.color.orca_ink')).placeholderColor($r('app.color.orca_muted'))
+        .padding({ left: 12, right: 12 })
+        .backgroundColor($r('app.color.orca_panel'))
+        .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+        .borderRadius(RADIUS.control).focusBox(actionFocus())
+        .onChange(value => this.query = value).onSubmit(() => this.search())
+      Button(localized($r('app.string.tool_search')), { type: ButtonType.Normal })
+        .height(44).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control)
+        .fontSize(14).fontColor($r('app.color.orca_accent'))
+        .backgroundColor($r('app.color.orca_raised'))
+        .enabled(this.online && !!this.query.trim()).focusBox(actionFocus())
+        .onClick(() => this.search())
+    }.width('100%')
+  }
+
   @Builder
   fileList() {
-    Row({ space: 8 }) {
-      TextInput({ text: this.query, placeholder: localized($r('app.string.tool_search_placeholder')) }).layoutWeight(1)
-        .onChange(value => this.query = value).onSubmit(() => this.search())
-      Button(localized($r('app.string.tool_search'))).enabled(this.online && !!this.query.trim()).onClick(() => this.search())
-    }.width('100%')
+    this.searchRow()
     if (this.searching) {
-      Button(localized($r('app.string.tool_back_dir'))).onClick(() => this.goFolder(this.folder))
-      ForEach(this.matches, (path: string) => {
-        this.row(path, localized($r('app.string.tool_open_file')), () => this.preview(path))
-      }, (path: string) => path)
-      if (!this.loading && !this.matches.length && !this.problem) {
+      Button(localized($r('app.string.tool_back_dir')), { type: ButtonType.Normal })
+        .constraintSize({ minHeight: 44 }).padding({ left: 8, right: 8 })
+        .borderRadius(RADIUS.control).fontSize(14).fontColor($r('app.color.orca_accent'))
+        .backgroundColor(Color.Transparent).focusBox(actionFocus())
+        .onClick(() => this.goFolder(this.folder))
+      if (this.matches.length) {
+        GroupedCard() {
+          ForEach(this.matches, (path: string, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            this.row(path, localized($r('app.string.tool_open_file')), () => this.preview(path))
+          }, (path: string) => path)
+        }
+      } else if (!this.loading && !this.problem) {
         Text($r('app.string.tool_no_files')).fontColor($r('app.color.orca_muted'))
+          .padding({ left: 4, top: 4, bottom: 4 })
       }
     } else {
-      Text(this.folder || localized($r('app.string.tool_root'))).fontColor($r('app.color.orca_muted'))
-      if (this.folder) {
-        Button(localized($r('app.string.tool_up'))).onClick(() => this.goFolder(this.folder.split('/').slice(0, -1).join('/')))
-      }
-      Flex({ wrap: FlexWrap.Wrap }) {
-        if (fileCapability(this.caps, 'file')) {
-          Button(localized($r('app.string.fm_file'))).margin(3).onClick(() => this.startAction('file'))
-          Button(localized($r('app.string.fm_folder'))).margin(3).onClick(() => this.startAction('folder'))
+      this.crumbRow()
+      Row({ space: 8 }) {
+        if (!fileCapability(this.caps, 'file')) {
+          Text($r('app.string.fm_upgrade')).fontSize(13).fontColor($r('app.color.orca_muted'))
+            .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        } else {
+          Blank()
         }
-        if (fileCapability(this.caps, 'upload')) {
-          Button(localized($r('app.string.fm_upload'))).margin(3).onClick(() => this.startAction('upload'))
-        }
-      }.enabled(this.online && !this.loading && this.directoryEpoch === this.epoch && (!this.folder || safeFilePath(this.folder)))
-      if (!fileCapability(this.caps, 'file')) {
-        Text($r('app.string.fm_upgrade')).fontSize(13).fontColor($r('app.color.orca_muted'))
-      }
-      ForEach(this.entries, (entry: DirectoryEntry) => {
-        Row({ space: 5 }) {
-          Column() {
-            this.row(entry.name, entry.isDirectory ? localized($r('app.string.tool_dir')) : localized($r('app.string.tool_file')), () => this.openRow(entry))
-          }.layoutWeight(1)
-          if (!entry.isSymlink && safeFilePath(entry.name) && (!this.folder || safeFilePath(this.folder)) &&
-            (!entry.isDirectory || fileCapability(this.caps, 'rename'))) {
-            Button('…').accessibilityText(localized($r('app.string.fm_actions')) + ' ' + entry.name)
-              .enabled(this.online && !this.loading).onClick(() => this.startAction('menu', entry.name, entry.isDirectory))
+        if (this.folder) {
+          Button({ type: ButtonType.Normal }) {
+            UiIcon({ glyph: $r('app.media.ui_arrow_up'), iconSize: 19, tint: $r('app.color.orca_ink') })
           }
-        }.width('100%')
-      }, (entry: DirectoryEntry) => this.folder + '/' + entry.name + ':' + entry.isDirectory + ':' + entry.isSymlink)
+          .width(44).height(44).padding(0).borderRadius(RADIUS.control)
+          .backgroundColor($r('app.color.orca_panel'))
+          .enabled(this.online && !this.loading).focusBox(actionFocus())
+          .accessibilityText(localized($r('app.string.tool_up')))
+          .onClick(() => this.goFolder(this.folder.split('/').slice(0, -1).join('/')))
+        }
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 20, tint: $r('app.color.orca_ink') })
+        }
+        .width(44).height(44).padding(0).borderRadius(RADIUS.control)
+        .backgroundColor($r('app.color.orca_raised'))
+        .enabled(this.canCreate()).focusBox(actionFocus())
+        .accessibilityText(localized($r('app.string.fm_actions')))
+        .bindMenu(this.createMenu())
+      }.width('100%').alignItems(VerticalAlign.Center)
+      if (this.entries.length) {
+        GroupedCard() {
+          ForEach(this.entries, (entry: DirectoryEntry, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            Row({ space: 0 }) {
+              Column() {
+                this.row(entry.name, entry.isDirectory ? localized($r('app.string.tool_dir')) : localized($r('app.string.tool_file')),
+                  () => this.openRow(entry))
+              }.layoutWeight(1)
+              if (this.canRowActions(entry)) {
+                Button({ type: ButtonType.Normal }) {
+                  UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 19, tint: $r('app.color.orca_muted') })
+                }
+                .width(44).height(44).padding(0).borderRadius(RADIUS.control)
+                .backgroundColor(Color.Transparent)
+                .enabled(this.online && !this.loading).focusBox(actionFocus())
+                .accessibilityText(localized($r('app.string.fm_actions')) + ' ' + entry.name)
+                .onClick(() => this.startAction('menu', entry.name, entry.isDirectory))
+              }
+            }.width('100%').alignItems(VerticalAlign.Center)
+          }, (entry: DirectoryEntry) => this.folder + '/' + entry.name + ':' + entry.isDirectory + ':' + entry.isSymlink)
+        }
+      }
       if (this.moreEntries) {
-        Button(localized($r('app.string.tool_more'))).enabled(this.online && !this.loading).onClick(() => this.load(true))
+        Button(localized($r('app.string.tool_more')), { type: ButtonType.Normal })
+          .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+          .fontSize(14).fontColor($r('app.color.orca_accent'))
+          .backgroundColor(Color.Transparent).focusBox(actionFocus())
+          .enabled(this.online && !this.loading).onClick(() => this.load(true))
       } else if (!this.entries.length && !this.loading && !this.problem) {
         Text($r('app.string.tool_empty_dir')).fontColor($r('app.color.orca_muted'))
+          .padding({ left: 4, top: 4, bottom: 4 })
       }
     }
   }
@@ -472,39 +628,53 @@ export struct WorkspaceTools {
   row(title: string, subtitle: string, open: () => void) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 10 }) {
-        Text(title).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1).maxLines(3)
+        Text(title).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1).maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(subtitle).fontSize(12).fontColor($r('app.color.orca_muted'))
+        Text(subtitle).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(0)
       }.width('100%')
-    }.width('100%').constraintSize({ minHeight: 44 }).padding(9).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_panel'))
-      .enabled(this.online && !this.loading).onClick(open)
+    }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8, top: 6, bottom: 6 })
+      .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_panel'))
+      .focusBox(actionFocus()).enabled(this.online && !this.loading).onClick(open)
   }
 
   @Builder
   filePreview() {
-    Row({ space: 8 }) {
-      Button(localized($r('app.string.tool_back'))).onClick(() => this.backFromFile())
-      Text(this.path).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+    Row({ space: 4 }) {
+      this.backButton(() => this.backFromFile(), localized($r('app.string.tool_back')))
+      Column({ space: 2 }) {
+        Text(this.fileName()).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        Text(this.folderSummary()).fontSize(12).fontColor($r('app.color.orca_muted'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (this.canReference && this.file) {
-        Button(localized($r('app.string.tool_reference'))).enabled(this.online && !this.loading).onClick(() => this.reference())
+        Button(localized($r('app.string.tool_reference')), { type: ButtonType.Normal })
+          .height(44).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control)
+          .fontSize(14).fontColor($r('app.color.orca_accent'))
+          .backgroundColor($r('app.color.orca_raised'))
+          .enabled(this.online && !this.loading).focusBox(actionFocus())
+          .onClick(() => this.reference())
       }
-    }.width('100%')
-    if (this.file && !this.searching && !this.linked && safeFilePath(this.path)) {
-      Row({ space: 8 }) {
-        if (editablePreview(this.file) && fileCapability(this.caps, 'edit')) {
-          Button(localized($r('app.string.fm_edit'))).onClick(() => this.startAction('edit', this.path.split('/').pop()!))
+      if (this.file && !this.searching && !this.linked && safeFilePath(this.path)) {
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
         }
-        Button(localized($r('app.string.fm_share'))).onClick(() => this.startAction('share', this.path.split('/').pop()!))
-      }.enabled(this.online && !this.loading)
-    }
+        .width(44).height(44).padding(0).borderRadius(RADIUS.control)
+        .backgroundColor(Color.Transparent)
+        .enabled(this.online && !this.loading).focusBox(actionFocus())
+        .accessibilityText(localized($r('app.string.fm_actions')))
+        .bindMenu(this.fileMenu())
+      }
+    }.width('100%').alignItems(VerticalAlign.Center)
     if (this.file?.truncated) {
-      Text($r('app.string.tool_preview_partial')).fontColor($r('app.color.orca_muted'))
+      Text($r('app.string.tool_preview_partial')).fontSize(13).fontColor($r('app.color.orca_muted'))
     }
     if (this.file?.isImage && this.file.mimeType && /^image\/(png|jpeg|gif|webp|bmp)$/.test(this.file.mimeType) &&
       this.file.content && this.file.content.length < 700000) {
       Image('data:' + this.file.mimeType + ';base64,' + this.file.content).width('100%')
         .constraintSize({ maxHeight: 400 }).objectFit(ImageFit.Contain)
+        .borderRadius(RADIUS.control)
     } else if (this.file?.isBinary || this.file?.isImage) {
       Text($r('app.string.tool_no_preview')).fontColor($r('app.color.orca_muted'))
     } else if (this.file?.content !== undefined) {
@@ -524,11 +694,15 @@ export struct WorkspaceTools {
 
   @Builder
   diffPreview() {
-    Row({ space: 8 }) {
-      Button(localized($r('app.string.tool_back'))).onClick(() => this.backFromFile())
-      Text(this.path).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-    }.width('100%')
+    Row({ space: 4 }) {
+      this.backButton(() => this.backFromFile(), localized($r('app.string.tool_back')))
+      Column({ space: 2 }) {
+        Text(this.fileName()).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        Text(this.folderSummary()).fontSize(12).fontColor($r('app.color.orca_muted'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(VerticalAlign.Center)
     if (this.diff?.kind === 'too-large' || this.diff?.tooLarge) {
       Text($r('app.string.tool_diff_too_large')).fontColor($r('app.color.orca_muted'))
     } else if (this.diff?.kind === 'binary') {
@@ -538,12 +712,34 @@ export struct WorkspaceTools {
     } else if (this.patch === '') {
       Text($r('app.string.tool_no_diff')).fontColor($r('app.color.orca_muted'))
     } else if (this.diff?.kind === 'text') {
-      Row({ space: 8 }) {
-        Button(localized($r('app.string.tool_before'))).enabled(!this.oldSide).onClick(() => this.oldSide = true)
-        Button(localized($r('app.string.tool_after'))).enabled(this.oldSide).onClick(() => this.oldSide = false)
-      }
-      this.source((this.oldSide ? this.diff.originalContent : this.diff.modifiedContent) || localized($r('app.string.tool_empty_file')))
+      SegmentedControl({
+        options: [
+          { value: 'before', label: localized($r('app.string.tool_before')) },
+          { value: 'after', label: localized($r('app.string.tool_after')) }
+        ],
+        selected: this.oldSide ? 'before' : 'after',
+        compact: true,
+        onChange: (value: string) => this.oldSide = value === 'before'
+      })
+      this.source((this.oldSide ? this.diff.originalContent : this.diff.modifiedContent) ||
+        localized($r('app.string.tool_empty_file')))
     }
+  }
+
+  @Builder
+  commitRow(commit: GitCommit) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 3 }) {
+        Text(commit.subject || localized($r('app.string.tool_untitled_commit')))
+          .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        Text(commit.displayId || commit.id.slice(0, 10))
+          .fontSize(12).fontFamily('monospace').fontFeature(TABULAR_NUMS_FEATURE)
+          .fontColor($r('app.color.orca_muted')).width('100%')
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+      .focusBox(actionFocus()).onClick(() => this.loadCommit(commit))
   }
 
   @Builder
@@ -551,27 +747,68 @@ export struct WorkspaceTools {
     if (this.path) {
       this.diffPreview()
     } else if (this.mode === 'history' && this.commit) {
-      Button(localized($r('app.string.tool_back_commits'))).onClick(() => this.commit = undefined)
-      Text(this.commit.subject || this.commit.id.slice(0, 12)).fontColor($r('app.color.orca_ink'))
-      ForEach(this.changes, (change: GitChange) => {
-        this.row(change.path, changeLabel(change), () => this.openDiff(change.path, change))
-      }, (change: GitChange) => change.path)
+      Button(localized($r('app.string.tool_back_commits')), { type: ButtonType.Normal })
+        .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+        .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+        .focusBox(actionFocus()).onClick(() => this.commit = undefined)
+      GroupedCard({ contentPadding: 14 }) {
+        Column({ space: 6 }) {
+          Text(this.commit.subject || localized($r('app.string.tool_untitled_commit')))
+            .fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).width('100%')
+          Text(this.commit.displayId || this.commit.id.slice(0, 12))
+            .fontSize(13).fontFamily('monospace').fontFeature(TABULAR_NUMS_FEATURE)
+            .fontColor($r('app.color.orca_muted')).width('100%').copyOption(CopyOptions.LocalDevice)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+      if (this.changes.length) {
+        GroupedCard() {
+          ForEach(this.changes, (change: GitChange, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            this.row(change.path, changeLabel(change), () => this.openDiff(change.path, change))
+          }, (change: GitChange) => change.path)
+        }
+      } else if (!this.loading) {
+        Text($r('app.string.tool_no_diff')).fontSize(13).fontColor($r('app.color.orca_muted'))
+          .padding({ left: 4 })
+      }
     } else if (this.mode === 'history') {
-      ForEach(this.commits, (commit: GitCommit) => {
-        this.row(commit.subject || localized($r('app.string.tool_untitled_commit')), commit.displayId || commit.id.slice(0, 10), () => this.loadCommit(commit))
-      }, (commit: GitCommit) => commit.id)
+      if (this.commits.length) {
+        GroupedCard() {
+          ForEach(this.commits, (commit: GitCommit, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            this.commitRow(commit)
+          }, (commit: GitCommit) => commit.id)
+        }
+      }
       if (this.historyMore) {
-        Button(localized($r('app.string.tool_earlier_commits'))).enabled(!this.loading && this.online).onClick(() => this.load(true))
+        Button(localized($r('app.string.tool_earlier_commits')), { type: ButtonType.Normal })
+          .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+          .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).enabled(!this.loading && this.online).onClick(() => this.load(true))
+      } else if (!this.commits.length && !this.loading) {
+        Text($r('app.string.tool_no_changes')).fontSize(13).fontColor($r('app.color.orca_muted'))
+          .padding({ left: 4 })
       }
     } else {
       if (this.status?.branch) {
-        Text(this.status.branch.replace(/^refs\/heads\//, '')).fontColor($r('app.color.orca_muted'))
+        Text(this.status.branch.replace(/^refs\/heads\//, '')).fontSize(13).fontColor($r('app.color.orca_secondary'))
+          .padding({ left: 4 })
       }
-      ForEach(this.status?.entries ?? [], (change: GitChange) => {
-        this.row(change.path, changeLabel(change), () => this.openDiff(change.path, change))
-      }, (change: GitChange) => change.path + '/' + (change.area ?? ''))
-      if (this.status && !this.status.entries.length && !this.status.readError) {
-        Text($r('app.string.tool_no_changes')).fontColor($r('app.color.orca_muted'))
+      if ((this.status?.entries ?? []).length) {
+        GroupedCard() {
+          ForEach(this.status?.entries ?? [], (change: GitChange, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            this.row(change.path, changeLabel(change), () => this.openDiff(change.path, change))
+          }, (change: GitChange) => change.path + '/' + (change.area ?? ''))
+        }
+      } else if (this.status && !this.status.entries.length && !this.status.readError) {
+        Text($r('app.string.tool_no_changes')).fontColor($r('app.color.orca_muted')).padding({ left: 4 })
       }
     }
   }
@@ -579,25 +816,84 @@ export struct WorkspaceTools {
   @Builder
   prView() {
     if (this.detail) {
-      Button(localized($r('app.string.tool_back_checks'))).onClick(() => this.detail = undefined)
-      Text(this.detail.title || this.detail.name).fontColor($r('app.color.orca_ink')).fontSize(17)
-      this.source(this.detail.summary ?? this.detail.text ?? '')
-      ForEach(this.detail.jobs ?? [], (job: CheckJob) => {
-        Text(job.name + (job.conclusion || job.status ? ' · ' + (job.conclusion || job.status) : ''))
-          .fontColor($r('app.color.orca_ink'))
-      })
-      ForEach(this.detail.annotations ?? [], (annotation: CheckAnnotation) => {
-        Text([annotation.path, annotation.startLine?.toString(), annotation.message].filter(value => value).join(' · '))
-          .fontColor($r('app.color.orca_muted')).fontSize(13)
-      })
+      Button(localized($r('app.string.tool_back_checks')), { type: ButtonType.Normal })
+        .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+        .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+        .focusBox(actionFocus()).onClick(() => this.detail = undefined)
+      GroupedCard({ contentPadding: 14 }) {
+        Column({ space: 6 }) {
+          Text(this.detail.title || this.detail.name).fontSize(17).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).width('100%')
+          if (this.detail.summary || this.detail.text) {
+            Text(this.detail.summary ?? this.detail.text ?? '').fontSize(14).lineHeight('21fp')
+              .fontColor($r('app.color.orca_ink')).width('100%').copyOption(CopyOptions.LocalDevice)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+      if ((this.detail.jobs ?? []).length) {
+        Text(t('page_ui_jobs', '作业')).fontSize(13).fontColor($r('app.color.orca_secondary'))
+          .padding({ left: 4, top: 4 })
+        GroupedCard() {
+          ForEach(this.detail.jobs ?? [], (job: CheckJob, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            Row({ space: 8 }) {
+              Text(job.name).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (job.conclusion || job.status) {
+                Text(job.conclusion || job.status).fontSize(12).fontFamily('monospace')
+                  .fontColor($r('app.color.orca_muted')).flexShrink(0)
+              }
+            }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+          }, (job: CheckJob, index: number) => job.name + '/' + index.toString())
+        }
+      }
+      if ((this.detail.annotations ?? []).length) {
+        Text(t('page_ui_annotations', '注释')).fontSize(13).fontColor($r('app.color.orca_secondary'))
+          .padding({ left: 4, top: 4 })
+        GroupedCard() {
+          ForEach(this.detail.annotations ?? [], (annotation: CheckAnnotation, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            Column({ space: 4 }) {
+              Text([annotation.path, annotation.startLine?.toString()].filter(value => value).join(': '))
+                .fontSize(12).fontFamily('monospace').fontColor($r('app.color.orca_muted'))
+                .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(annotation.message).fontSize(13).lineHeight('19fp').fontColor($r('app.color.orca_ink'))
+                .width('100%').copyOption(CopyOptions.LocalDevice)
+            }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          }, (annotation: CheckAnnotation, index: number) =>
+            (annotation.path ?? '') + ':' + (annotation.startLine?.toString() ?? '') + '/' + index.toString())
+        }
+      }
     } else if (this.pr) {
-      Text('#' + this.pr.number.toString() + ' ' + (this.pr.title || 'PR'))
-        .fontSize(18).fontColor($r('app.color.orca_ink'))
-      Text([this.pr.state, this.pr.reviewDecision, this.pr.headSha?.slice(0, 12)].filter(value => value).join(' · '))
-        .fontColor($r('app.color.orca_muted')).fontSize(13)
-      ForEach(this.checks, (check: PrCheck) => {
-        this.row(check.name, checkLabel(check), () => this.openCheck(check))
-      }, (check: PrCheck, index: number) => check.name + '/' + index.toString())
+      GroupedCard({ contentPadding: 14 }) {
+        Column({ space: 6 }) {
+          Text('#' + this.pr.number.toString() + ' ' + (this.pr.title || 'PR'))
+            .fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).width('100%')
+          Text([this.pr.state, this.pr.reviewDecision].filter(value => value).join(' · '))
+            .fontSize(13).fontColor($r('app.color.orca_secondary')).width('100%')
+          if (this.pr.headSha) {
+            Text('SHA ' + this.pr.headSha.slice(0, 12))
+              .fontSize(12).fontFamily('monospace').fontFeature(TABULAR_NUMS_FEATURE)
+              .fontColor($r('app.color.orca_muted')).width('100%')
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+      if (this.checks.length) {
+        Text($r('app.string.session_pr_checks')).fontSize(13).fontColor($r('app.color.orca_secondary'))
+          .padding({ left: 4, top: 4 })
+        GroupedCard() {
+          ForEach(this.checks, (check: PrCheck, index: number) => {
+            if (index > 0) {
+              GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+            }
+            this.row(check.name, checkLabel(check), () => this.openCheck(check))
+          }, (check: PrCheck, index: number) => check.name + '/' + index.toString())
+        }
+      }
     }
   }
 
@@ -616,13 +912,25 @@ export struct WorkspaceTools {
   build() {
     Column({ space: 8 }) {
       if (this.operation !== 'edit') {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          Button(localized($r('app.string.tool_tab_files'))).margin(3).enabled(this.mode !== 'files').onClick(() => this.switchMode('files'))
-          Button(localized($r('app.string.tool_tab_changes'))).margin(3).enabled(this.mode !== 'git').onClick(() => this.switchMode('git'))
-          Button(localized($r('app.string.tool_tab_commits'))).margin(3).enabled(this.mode !== 'history').onClick(() => this.switchMode('history'))
-          Button(localized($r('app.string.tool_tab_pr'))).margin(3).enabled(this.mode !== 'pr').onClick(() => this.switchMode('pr'))
-          Button(localized($r('app.string.tool_refresh'))).margin(3).enabled(this.online && !this.loading).onClick(() => this.switchModeRefresh())
-        }.width('100%').padding({ left: 12, right: 12 }).enabled(!this.operation)
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          Row({ space: 6 }) {
+            Column() {
+              SegmentedControl({
+                options: this.modeOptions(),
+                selected: this.mode,
+                compact: true,
+                disabled: !!this.operation,
+                onChange: (value: string) => this.switchMode(value)
+              })
+            }.layoutWeight(1)
+            IconButton({
+              glyph: $r('app.media.ui_refresh_cw'),
+              label: localized($r('app.string.tool_refresh')),
+              available: this.online && !this.loading && !this.operation,
+              action: () => this.switchModeRefresh()
+            })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').padding({ left: 12, right: 8 }).enabled(!this.operation)
       }
       if (!this.online) {
         Notice({ title: localized($r('app.string.tool_wait_connection')) })
@@ -640,7 +948,7 @@ export struct WorkspaceTools {
           .alignItems(HorizontalAlign.Start)
       } else {
         Scroll() {
-          Column({ space: 9 }) {
+          Column({ space: 10 }) {
             if (this.mode === 'files') {
               if (this.operation) {
                 this.fileAction()
