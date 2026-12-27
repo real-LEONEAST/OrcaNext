@@ -1,7 +1,7 @@
 import { AgentTarget, sessionIdForPane } from '../rpc/AgentActivity';
-import { BOTS_MOBILE, BotChatTreeRow, botFolderWorktreeTarget } from '../rpc/BotRpc';
+import { BOTS_MOBILE, botFolderWorktreeTarget } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
-import { BotConversation, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
+import { BotConversation, DesktopBot, RuntimeBotChatTreeRow, RuntimeRpc } from '../rpc/RuntimeRpc';
 import { ChatTailCache } from '../storage/ChatTailCache';
 
 export function cachedBotHome(cache: ChatTailCache, hostId: string, bot: DesktopBot,
@@ -21,13 +21,14 @@ export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mob
   const tree = await rpc.readBotChatTree(bot.id);
   // "run" addresses a terminal. Only the desktop can certify a successful,
   // run-only conversation via foldableRunOf.
-  return tree.chats.filter(row => !row.run).map((row: BotChatTreeRow): BotConversation => {
+  return tree.chats.filter(row => !row.run).map((row: RuntimeBotChatTreeRow): BotConversation => {
     const workers = row.running ?? [];
     return {
       id: row.chatId, title: row.title, home: row.origin === 'home', closed: row.closed,
       liveSessionId: row.liveSessionId ?? row.chatId, agent: bot.agent, worktreeId: bot.folderWorkspaceId,
       origin: row.origin, originLabel: row.originLabel, foldableRunOf: row.foldableRunOf,
       lastActiveAt: row.lastActiveAt, unread: !!row.unread || !!row.unseen,
+      activityUnread: row.activityUnread ?? row.unread, unseen: row.unseen, turnDone: row.turnDone,
       needsYou: row.live === 'needs-you' || workers.some(worker => worker.state === 'needs-you'),
       working: row.live === 'replying' || (row.runningTotal ?? 0) > workers.length ||
         workers.some(worker => worker.state === 'running')

@@ -5,9 +5,19 @@ import { AgentActivityRow, agentRunning, chatPaneKey, sessionIdForPane } from '.
 export function sessionTabForPane(tabs: SessionTab[], paneKey: string): SessionTab | undefined {
   const sessionId = sessionIdForPane(paneKey);
   if (sessionId) {
-    return tabs.find(tab => tab.sessionId === sessionId || tab.replacesSessionId === sessionId);
+    const exact = tabs.filter(tab => tab.sessionId === sessionId);
+    const matches = exact.length ? exact : tabs.filter(tab => tab.sessionId && tab.replacesSessionId === sessionId);
+    return matches.length === 1 ? matches[0] : undefined;
   }
-  return tabs.find(tab => tab.parentTabId && tab.leafId && tab.parentTabId + ':' + tab.leafId === paneKey);
+  const leaves = tabs.filter(tab => tab.parentTabId && tab.leafId && tab.parentTabId + ':' + tab.leafId === paneKey);
+  return leaves.length === 1 ? leaves[0] : undefined;
+}
+
+export function viewedTabPane(tabs: SessionTab[], selected: SessionTab, mode: string): string {
+  const key = mode === 'chat' && selected.sessionId ? chatPaneKey(selected.sessionId) :
+    mode === 'terminal' && selected.terminal && selected.parentTabId && selected.leafId ?
+      selected.parentTabId + ':' + selected.leafId : '';
+  return key && sessionTabForPane(tabs, key)?.id === selected.id ? key : '';
 }
 
 export function latestChatTurn(items: ChatItem[], state: ChatWorkState): LatestTurn | null {

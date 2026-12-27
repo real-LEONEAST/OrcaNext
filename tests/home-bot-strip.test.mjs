@@ -7,7 +7,7 @@ import { HomeBots } from '../entry/src/main/ets/app/HomeBots.ets';
 import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { homePinKey, PINNED_SECTION } from '../entry/src/main/ets/storage/HomeBotPins.ets';
-import { groupFaces, homeBotStrip, stripPlaceholders } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
+import { groupFaces, homeBotStrip, otherUnreadChats, stripPlaceholders } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
 
 const readUI = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '.ets', import.meta.url), 'utf8');
 const host = (hostId, connectionEpoch = 1) => ({
@@ -195,6 +195,24 @@ test('exactly one status wins and folder activity stays scoped to a real workspa
   for (const id of [undefined, '', '  ']) {
     assert.equal(status({ bot: { ...bot('x'), folderWorkspaceId: id } }, [agent(String(id), 'waiting', 1)]), 'idle');
   }
+});
+
+test('a home avatar summarizes remaining folder activity without counting unseen-only chats or another host', () => {
+  const home = { id: 'main', liveSessionId: 'live' };
+  const side = { id: 'side', liveSessionId: 'side', unseen: true, activityUnread: false };
+  const a = agent('x', 'done', 1, { paneKey: chatPaneKey('live'), paneUnread: true, unread: true });
+  const b = { ...a, paneKey: chatPaneKey('side') };
+  const foreign = { ...b, hostId: 'b' };
+  const view = agents => homeBotStrip([row('x')], [], agents, pins())[0];
+  const others = agents => otherUnreadChats('a', bot('x'), home, [home, side], agents);
+  assert.equal(view([a, b, foreign]).unreadPanes, 2);
+  assert.equal(view([b, foreign]).status, 'unread');
+  assert.equal(others([b, foreign]), true);
+  assert.equal(others([a, foreign]), false);
+  assert.equal(view([foreign]).status, 'idle');
+  assert.equal(others([{ ...b, worktreeId: 'folder:other' }]), false);
+  side.activityUnread = true;
+  assert.equal(others([]), true);
 });
 
 test('rooms use only their own local session and thread panes, never personal needs, unread, or names from another host', () => {

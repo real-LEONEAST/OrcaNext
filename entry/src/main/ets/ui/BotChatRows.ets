@@ -18,10 +18,23 @@ export function botChatGlyph(chat: BotConversation): Resource {
   return chat.home ? $r('app.media.ui_message_circle') : $r('app.media.ui_message_square');
 }
 
+function chatMembers(flags: BotChatFlags): BotConversation[] {
+  return (flags as BotChatGroup).chats ?? [flags as BotConversation];
+}
+
+function activityUnread(flags: BotChatFlags): boolean {
+  return chatMembers(flags).some(chat => chat.activityUnread ?? (!!chat.unread && !chat.unseen));
+}
+
+function unseenChat(flags: BotChatFlags): boolean {
+  return chatMembers(flags).some(chat => chat.unseen === true);
+}
+
 export function chatStatusLabel(flags: BotChatFlags): string {
   return (flags.needsYou ? ' · ' + localized($r('app.string.bot_items_group_needs_you')) : '') +
     (flags.working ? ' · ' + localized($r('app.string.agent_status_working')) : '') +
-    (flags.unread ? ' · ' + localized($r('app.string.ws_unread')) : '');
+    (activityUnread(flags) ? ' · ' + localized($r('app.string.read_state_unread')) : '') +
+    (unseenChat(flags) ? ' · ' + localized($r('app.string.read_state_unseen')) : '');
 }
 
 @Builder
@@ -37,8 +50,12 @@ export function chatBadges(flags: BotChatFlags, runAt?: number) {
   if (flags.working) {
     WorkingSpinnerRing({ ringSize: 12, label: localized($r('app.string.agent_status_working')) })
   }
-  if (flags.unread) {
-    UnreadDotBadge({ count: 1, showCount: false, tone: 'accent', label: localized($r('app.string.ws_unread')) })
+  if (unseenChat(flags)) {
+    Text($r('app.string.read_state_unseen')).fontSize(META.fontSize).fontColor($r('app.color.orca_brand_accent'))
+      .constraintSize({ maxWidth: 102 }).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+  }
+  if (activityUnread(flags)) {
+    UnreadDotBadge({ count: 1, showCount: false, tone: 'accent', label: localized($r('app.string.read_state_unread')) })
   }
 }
 
@@ -109,7 +126,7 @@ export struct BotChatRows {
             Column() {
               ForEach(group.chats, (chat: BotConversation) => {
                 this.chatContent(this.bot, chat)
-              }, (chat: BotConversation) => chat.id)
+              }, (chat: BotConversation) => JSON.stringify(chat))
             }.width('100%').padding({ left: 12 })
           }
         }

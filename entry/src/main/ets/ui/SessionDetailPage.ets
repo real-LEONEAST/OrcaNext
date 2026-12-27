@@ -1,4 +1,5 @@
 import { OrcaClientService } from '../app/OrcaClientService';
+import { ViewedPane, VisibleTail } from '../app/ViewedActivity';
 import { AgentLaunchDraft, AgentLaunchSheet } from './AgentLaunchSheet';
 import { AgentHistorySheet } from './AgentHistorySheet';
 import { AGENT_HISTORY, REVEAL_AGENT_SESSION } from '../rpc/AgentHistory';
@@ -18,7 +19,7 @@ import { BrowserPane } from './BrowserPane';
 import { Notice, actionFocus } from './Chrome';
 import { DetailHeader } from './DetailHeader';
 import { ChatDraft, detailKey, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
-import { sessionTabForPane } from './models/ChatActions';
+import { sessionTabForPane, viewedTabPane } from './models/ChatActions';
 import { historyWorkspacePath } from './models/AgentHistoryRows';
 import { publishedSession } from './models/LaunchPlace';
 import { worktreeTitle } from './models/RecentWorktrees';
@@ -101,15 +102,17 @@ export struct SessionDetailPage {
   onSelection: (id: string) => void = () => {};
   onRestoreMissing: () => void = () => {};
   onBack: () => void = () => {};
-  onTargetReady: (tab: SessionTab) => void = () => {};
-  onChatVisibility: (sessionId: string, visible: boolean) => void = () => {};
+  onView?: (view?: ViewedPane) => void;
+  private pane?: ViewedPane;
+  private visibleView?: SessionView;
+  private paneView?: SessionView;
   onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string,
     questionId?: string) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private hostName: string = '';
   @State private transport?: TransportType = undefined;
-  @State private tabsOpen: boolean = false;
-  @State private launchOpen: boolean = false;
+  @State @Watch('publishView') private tabsOpen: boolean = false;
+  @State @Watch('publishView') private launchOpen: boolean = false;
   @State private launchDraft: AgentLaunchDraft = new AgentLaunchDraft();
   private launchAfterTabs: boolean = false;
   @State private missingTarget: boolean = false;
@@ -146,7 +149,7 @@ export struct SessionDetailPage {
   @State private completedProblem: string = '';
   @State private tabName: string = '';
   @State private commandMenuRequest: number = 0;
-  @State private detailSheetOpen: boolean = false;
+  @State @Watch('publishView') private detailSheetOpen: boolean = false;
   @State private detailSheet: string = 'workspace';
   @State private toolsMode: string = 'files';
   private canCloseFiles: () => boolean = () => true;
@@ -235,7 +238,9 @@ export struct SessionDetailPage {
       this.startedEpoch = 0;
       this.stopTabs();
       this.cancelBrowserFocus();
+      this.pane = undefined;
       this.tabsReady = false;
+      this.publishView();
       this.loading = false;
     }
   }
@@ -265,6 +270,7 @@ export struct SessionDetailPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.publishView();
     this.stopObserving?.();
     this.stopTabs();
     this.cancelBrowserFocus();
@@ -299,6 +305,7 @@ export struct SessionDetailPage {
     this.epoch = '';
     this.version = -1;
     this.tabsReady = false;
+    this.publishView();
     this.loading = this.views.length === 0;
     if (this.loading) {
       this.slowTimer = setTimeout(() => {
@@ -317,6 +324,8 @@ export struct SessionDetailPage {
             return;
           }
           if (error || event?.type === 'end') {
+            this.tabsReady = false;
+            this.publishView();
             this.problem = error ? friendlyError(error, localized($r('app.string.session_sync_tabs_failed'))) :
               localized($r('app.string.session_sync_ended'));
           } else if (event && isPublishedTabSnapshot(event)) {
@@ -365,6 +374,7 @@ export struct SessionDetailPage {
   private missingSession(): void {
     this.missingTarget = true;
     this.views = [];
+    this.onView?.();
     this.onRestoreMissing();
   }
 
@@ -405,10 +415,9 @@ export struct SessionDetailPage {
       const target = sessionTabForPane(this.tabs, this.seekingPane);
       this.missingTarget = !target;
       if (target) {
-        this.select(target, target.sessionId ? 'chat' : 'terminal');
-        if (!target.sessionId && target.terminal) {
-          this.targetReady();
-        }
+        this.select(target, sessionIdForPane(this.seekingPane) ? 'chat' : 'terminal');
+      } else {
+        this.onView?.();
       }
       return;
     }
@@ -442,7 +451,6 @@ export struct SessionDetailPage {
 
   private targetReady(): void {
     if (this.seekingPane && this.selected && sessionTabForPane(this.tabs, this.seekingPane)?.id === this.selected.id) {
-      this.onTargetReady(this.selected);
       this.seekingPane = '';
     }
   }
@@ -940,6 +948,7 @@ export struct SessionDetailPage {
       kind === 'chat' ? this.selected?.sessionId : kind === 'terminal' ? this.selected?.terminal : undefined;
     if (!target && kind !== 'browser') {
       this.views = [];
+      this.onView?.();
       return;
     }
     if (kind === 'terminal' && target === this.secondaryTerminal) {
@@ -953,6 +962,55 @@ export struct SessionDetailPage {
       }
       this.views = [{ kind, target: target ?? '', key }];
     }
+    this.publishView();
+  }
+
+  private publishView(): void {
+    if (!this.onView) {
+      return;
+    }
+    const current = this.views[0];
+    const tab = this.selected;
+    if (!this.visible || !this.tabsReady || !tab || !current || this.missingTarget ||
+      this.state !== ConnectionState.Connected || !publishedTab(this.tabs, tab) ||
+      (current.kind === 'chat' && (!this.publishedChats || tab.sessionId !== current.target))) {
+      this.onView();
+      return;
+    }
+    const key = viewedTabPane(this.tabs, tab, current.kind);
+    if (!key) {
+      this.onView();
+      return;
+    }
+    if (!this.pane || this.paneView !== current || this.pane.epoch !== this.connectionEpoch ||
+      this.pane.paneKey !== key) {
+      this.paneView = current;
+      this.pane = new ViewedPane(this.hostId, this.connectionEpoch, this.worktree!.id, current.target,
+        current.kind === 'terminal' ? key : '');
+    }
+    this.pane.tab = tab;
+    this.pane.visible = current === this.visibleView;
+    this.pane.covered = this.tabsOpen || this.launchOpen || this.detailSheetOpen;
+    this.onView(this.pane);
+  }
+
+  private viewVisibility(view: SessionView, visible: boolean): void {
+    if (this.views[0] === view) {
+      this.visibleView = visible ? view : undefined;
+      this.publishView();
+    }
+  }
+
+  private visibleTail(view: SessionView, info: VisibleTail): void {
+    if (view !== this.views[0] || view !== this.paneView || info.connectionEpoch !== this.connectionEpoch ||
+      info.sessionId !== view.target) {
+      return;
+    }
+    this.pane?.tail(info);
+    if (this.pane?.atTail) {
+      this.targetReady();
+    }
+    this.publishView();
   }
 
   @Builder
@@ -1178,7 +1236,7 @@ export struct SessionDetailPage {
   }
 
   @Builder
-  terminalColumn(terminal: string, title: string, labeled: boolean) {
+  terminalColumn(terminal: string, title: string, labeled: boolean, view?: SessionView) {
     Column() {
       if (labeled) {
         Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
@@ -1186,17 +1244,26 @@ export struct SessionDetailPage {
           .backgroundColor($r('app.color.orca_panel'))
       }
       TerminalPane({ service: this.service, hostId: this.hostId, terminal, drafts: this.drafts,
+        onVisibleTail: (info: VisibleTail) => {
+          if (view) this.visibleTail(view, info);
+        },
         online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
         .layoutWeight(1)
+        .onVisibleAreaChange([0], (visible: boolean) => {
+          if (view) this.viewVisibility(view, visible);
+        })
+        .onDisAppear(() => {
+          if (view) this.viewVisibility(view, false);
+        })
     }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: 0 }).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
-  terminalLayout(primary: string) {
+  terminalLayout(view: SessionView) {
     Flex({ direction: this.wideTerminalArea ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
-      this.terminalColumn(primary, this.selected ? tabTitle(this.selected) : localized($r('app.string.session_tab_terminal')),
-        this.secondaryTerminal.length > 0)
-      ForEach(this.secondaryWindow(primary), (tab: SessionTab) => {
+      this.terminalColumn(view.target, this.selected ? tabTitle(this.selected) : localized($r('app.string.session_tab_terminal')),
+        this.secondaryTerminal.length > 0, view)
+      ForEach(this.secondaryWindow(view.target), (tab: SessionTab) => {
         Divider().vertical(this.wideTerminalArea).color($r('app.color.orca_outline'))
         this.terminalColumn(tab.terminal!, tabTitle(tab), true)
       }, (tab: SessionTab) => JSON.stringify([tab.terminal, tabTitle(tab)]))
@@ -1397,13 +1464,13 @@ export struct SessionDetailPage {
                 hostWorking: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.state === 'working',
                 hostInterrupted: (this.selected?.chatStatus ?? this.selected?.agentStatus)?.interrupted === true,
                 commandMenuRequest: this.commandMenuRequest,
-                onReady: () => this.targetReady(),
+                onVisibleTail: (info: VisibleTail) => this.visibleTail(view, info),
                 canOpenBotItem: this.capabilities?.includes(BOTS_ITEMS) === true,
                 onOpenItem: this.onOpenItem,
                 online: this.state === ConnectionState.Connected && this.selected?.sessionId === view.target,
                 connectionEpoch: this.connectionEpoch })
-                .onVisibleAreaChange([0], (visible: boolean) => this.onChatVisibility(view.target, visible))
-                .onDisAppear(() => this.onChatVisibility(view.target, false))
+                .onVisibleAreaChange([0], (visible: boolean) => this.viewVisibility(view, visible))
+                .onDisAppear(() => this.viewVisibility(view, false))
             } else if (view.kind === 'browser') {
               BrowserPane({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
                 pageId: view.target, tab: this.selected, unavailable: this.browserViewReason(),
@@ -1412,7 +1479,7 @@ export struct SessionDetailPage {
                 historyState: this.capabilities?.includes(BROWSER_HISTORY) === true,
                 canStop: this.capabilities?.includes(BROWSER_STOP) === true })
             } else {
-              this.terminalLayout(view.target)
+              this.terminalLayout(view)
             }
           }, (view: SessionView) => view.key)
         }.width('100%').layoutWeight(1)

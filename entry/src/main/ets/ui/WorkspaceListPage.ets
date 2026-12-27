@@ -1,4 +1,5 @@
 import { OrcaClientService } from '../app/OrcaClientService';
+import { ReadChanges } from '../app/ViewedActivity';
 import { AgentActivityRow } from '../rpc/AgentActivity';
 import { agentTitle } from '../rpc/AgentControl';
 import { Repo, RepoList, Worktree, WorktreeList } from '../rpc/RuntimeRpc';
@@ -250,6 +251,8 @@ export struct WorkspaceListPage {
   @Prop bottomInset: number = 0;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Prop @Watch('syncHost') shown: number = 0;
+  readChanges?: ReadChanges;
+  private stopReads?: () => void;
   @Prop selectedWorktree: string = '';
   @Prop selectedHost: string = '';
   @Prop @Watch('updateRows') agents: AgentActivityRow[] = [];
@@ -301,11 +304,17 @@ export struct WorkspaceListPage {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.stopReads = this.readChanges?.observe(change => {
+      if (change.hostId === this.hostId && change.epoch === this.epoch) {
+        this.loadWorktrees(true, change.worktrees);
+      }
+    });
     this.stopObserving = this.service!.observeHosts(() => this.syncHost());
   }
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.stopReads?.();
     this.stopObserving?.();
     this.cancelReads();
   }
@@ -359,7 +368,7 @@ export struct WorkspaceListPage {
     this.loadRepos(false);
   }
 
-  private loadWorktrees(force: boolean): void {
+  private loadWorktrees(force: boolean, refreshed?: Promise<WorktreeList>): void {
     if (this.state !== ConnectionState.Connected) {
       return;
     }
@@ -384,7 +393,7 @@ export struct WorkspaceListPage {
             this.updateRows();
           }
         }).catch(() => {});
-        return rpc.readWorktrees(scope, force);
+        return !scope && refreshed ? refreshed : rpc.readWorktrees(scope, force);
       }, listing => {
         this.applyWorktrees(listing);
         if (!scope && listing.truncated && onlyRepo) {
@@ -472,6 +481,7 @@ export struct WorkspaceListPage {
   }
 
   private listedWorktrees(): Worktree[] {
+    const conversations = workspaceAgentsByTree(this.hostId, this.agents);
     const repos = new Map(this.repos.map((repo: Repo): [string, Repo] => [repo.id, repo]));
     const visibility = this.hostId && this.state === ConnectionState.Connected ?
       this.service?.rpcFor(this.hostId).visibility : undefined;
@@ -480,7 +490,8 @@ export struct WorkspaceListPage {
         return false;
       }
       return (this.filters.repoIds.length === 0 || this.filters.repoIds.includes(tree.repoId)) &&
-        workspaceVisible(this.filters.status, tree.isArchived, tree.isUnread, repos.get(tree.repoId)?.hiddenAt);
+        workspaceVisible(this.filters.status, tree.isArchived,
+          tree.isUnread || conversations.get(tree.id)?.some(row => row.unread), repos.get(tree.repoId)?.hiddenAt);
     }).sort((left, right) => this.compareWorktrees(left, right));
   }
 
@@ -495,11 +506,12 @@ export struct WorkspaceListPage {
     const visibility = this.hostId && this.state === ConnectionState.Connected ?
       this.service?.rpcFor(this.hostId).visibility : undefined;
     for (const tree of this.worktrees) {
+      const unread = tree.isUnread || conversations.get(tree.id)?.some(row => row.unread);
       if (this.filters.status !== 'archived' && visibility && !visibility.visible(this.epoch, tree)) {
         continue;
       }
       if ((this.filters.repoIds.length && !this.filters.repoIds.includes(tree.repoId)) ||
-        !workspaceVisible(this.filters.status, tree.isArchived, tree.isUnread,
+        !workspaceVisible(this.filters.status, tree.isArchived, unread,
           repos.get(tree.repoId)?.hiddenAt)) {
         continue;
       }
@@ -514,7 +526,7 @@ export struct WorkspaceListPage {
       if (this.filters.grouping === WorkspaceGrouping.Repository && repos.has(tree.repoId)) {
         group = tree.repoId;
       } else if (this.filters.grouping === WorkspaceGrouping.Unread) {
-        group = tree.isArchived ? localized($r('app.string.ws_archived')) : tree.isUnread ?
+        group = tree.isArchived ? localized($r('app.string.ws_archived')) : unread ?
           localized($r('app.string.ws_has_unread')) : localized($r('app.string.ws_other'));
       }
       const items = groups.get(group) ?? [];
