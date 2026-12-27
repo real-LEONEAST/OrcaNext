@@ -383,3 +383,81 @@ test('group history refuses out-of-bound earlier pages and partial stop failures
   await assert.rejects(rpc.read('g'), { code: 'protocol' });
   await assert.rejects(rpc.stop('g', 't'), { code: 'rejected' });
 });
+
+test('group and projected topic each require a one-to-one bot/session mapping', async () => {
+  const a = { botId: 'a', sessionId: 's1' }, b = { botId: 'b', sessionId: 's2' };
+  const valid = [a, b];
+  const read = (members, threads, topic = 't') => new BotGroupsRpc({ async call() {
+    return { group: { id: 'g', members, threads }, messages: [] };
+  } }).read('g', topic);
+  for (const invalid of [[b, b], [a, { ...b, sessionId: 's1' }], [a, { ...b, botId: 'a' }],
+    [{ botId: 'a', sessionId: 's2' }, { botId: 'b', sessionId: 's1' }], [a, { ...b, sessionId: '' }]]) {
+    await assert.rejects(read(valid, [{ id: 't', members: invalid }]), { code: 'protocol' });
+    await assert.rejects(read(invalid, [{ id: 't', members: valid }]), { code: 'protocol' });
+  }
+  await assert.rejects(read([a, a], [], ''), { code: 'protocol' });
+  await assert.rejects(read(valid, [{ id: 't' }]), { code: 'protocol' });
+  await assert.rejects(read(valid, [{ id: 't', members: valid }, { id: 't', members: valid }]), { code: 'protocol' });
+  assert.deepEqual((await read(valid, [{ id: 't', members: [b, a] }])).group.members, valid);
+});
+
+test('a same-id group receipt still checks text, ordered images and owner, including legacy partial replies', async () => {
+  const post = { groupId: 'g', messageId: 'm1', text: 'hello', images: ['p1', 'p2'] };
+  const echo = { id: 'm1', groupId: 'g', text: 'hello', author: { kind: 'owner' }, images: [{ path: 'p1' }, { path: 'p2' }] };
+  const send = patch => new BotGroupsRpc({ async call() { return { message: { ...echo, ...patch } }; } }).send(post);
+  for (const patch of [{ text: 'wrong' }, { author: { kind: 'bot' } }, { images: [] },
+    { images: [{ path: 'p2' }, { path: 'p1' }] }]) {
+    await assert.rejects(send(patch), { code: 'protocol' });
+  }
+  assert.equal(await send({ text: undefined }), false);
+  assert.equal(await send({}), true);
+});
+
+test('a replacement Bot cannot inherit the prior approval key or accept its old card', async () => {
+  const item = { itemId: 'approval', sequence: 1, revision: 1, body: {
+    kind: 'approval', options: [{ id: 'ok', label: 'OK' }], resolution: { state: 'pending' }
+  } };
+  const calls = [];
+  const rpc = {
+    async readChat({ sessionId }) {
+      return { ok: true, page: { sessionId, fence: 5, epoch: 'e', items: [item], liveCursor: { epoch: 'e', sequence: 1 } } };
+    },
+    subscribeChat() { return { async unsubscribe() {} }; },
+    async respondToPrompt(...args) {
+      calls.push(args);
+      return { ok: true, value: { itemId: item.itemId, revision: 2, resolution: { state: 'resolved' } } };
+    }
+  };
+  let prompts = [];
+  const feed = new BotGroupPrompts(rpc, [], 'host/group', rows => { prompts = rows; });
+  const a = { botId: 'a', sessionId: 's' }, b = { botId: 'b', sessionId: 's' };
+  feed.sync([a]);
+  await Promise.resolve();
+  const old = prompts[0];
+  assert.equal(old.botId, 'a');
+  feed.sync([b]);
+  assert.deepEqual(prompts, []);
+  await Promise.resolve();
+  const current = prompts[0];
+  assert.equal(current.botId, 'b');
+  assert.notEqual(current.key, old.key);
+  await assert.rejects(feed.respond(old, 'ok'), { code: 'group_prompt_changed' });
+  await assert.rejects(feed.respond({ ...current, botId: 'a' }, 'ok'), { code: 'group_prompt_changed' });
+  assert.deepEqual(calls, []);
+  await feed.respond(current, 'ok');
+  assert.equal(calls.length, 1);
+  feed.sync([a]);
+  await Promise.resolve();
+  assert.equal(prompts.length, 1);
+  assert.notEqual(prompts[0].key, old.key);
+  await assert.rejects(feed.respond(old, 'ok'), { code: 'group_prompt_changed' });
+  feed.sync([a, b]);
+  await Promise.resolve();
+  assert.deepEqual(prompts, []);
+  item.body.owner = { botId: 'a' };
+  feed.sync([b]);
+  await Promise.resolve();
+  assert.deepEqual(prompts, []);
+  assert.equal(calls.length, 1);
+  feed.close();
+});

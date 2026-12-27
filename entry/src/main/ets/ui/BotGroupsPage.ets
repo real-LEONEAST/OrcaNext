@@ -9,7 +9,7 @@ import { GroupEntryMode, groupEditIssue, groupPortrait, mergeGroupWindow,
 import { IconButton, IconListRow, UiIcon } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { QuestionAnswer } from '../rpc/AgentControl';
-import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPage, GroupPost } from '../rpc/BotGroupsRpc';
+import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPage, GroupPost, matchesGroupPost } from '../rpc/BotGroupsRpc';
 import { ChatItem, DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../rpc/RuntimeRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState } from '../session/HostSession';
@@ -33,7 +33,11 @@ interface GroupDraft {
   attachments: ChatDraftAttachment[];
   contact?: GroupContact;
   post?: GroupPost;
+  deferred?: GroupPost[];
 }
+
+// Shared only by pages belonging to the same in-memory client session.
+const sessionDrafts = new WeakMap<OrcaClientService, Map<string, GroupDraft>>();
 
 @Component
 export struct BotGroupsPage {
@@ -90,7 +94,11 @@ export struct BotGroupsPage {
   @State private imageTitle: string = '';
   @State private imageSource: string = '';
   @State private imageProblem: string = '';
-  private readonly drafts = new Map<string, GroupDraft>();
+  private drafts = new Map<string, GroupDraft>();
+  @State private deferred: GroupPost[] = [];
+  private exiting = false;
+  private statusRequest = 0;
+  @State private sheetBatch: number = 0;
   private promptFeed?: BotGroupPrompts;
   @State private editing?: BotGroup = undefined;
   private stopWatching?: () => void;
@@ -104,6 +112,9 @@ export struct BotGroupsPage {
 
   aboutToAppear(): void {
     this.alive = true;
+    this.exiting = false;
+    this.drafts = sessionDrafts.get(this.service!) ?? new Map<string, GroupDraft>();
+    sessionDrafts.set(this.service!, this.drafts);
     this.boundHost = this.hostId;
     this.bindBack?.(() => {
       this.back();
@@ -112,6 +123,7 @@ export struct BotGroupsPage {
     const page = this.entryMode === 'create' ? undefined : this.restoredGroup;
     if (page && this.initialGroup.take([page.group], this.initialGroupId)) {
       this.group = page.group;
+      this.restoreDraft();
       this.messages = page.messages;
       this.hasEarlier = page.hasEarlier;
       this.roomLoaded = true;
@@ -121,33 +133,30 @@ export struct BotGroupsPage {
     } else if (this.entryMode === 'room') {
       this.directId = this.initialGroupId;
     }
-    this.stopPins = watchHomePins(this.getUIContext(), state => this.pins = state);
+    this.stopPins = watchHomePins(this.getUIContext(), state => { if (this.alive) { this.pins = state; } });
     this.stopWatching = this.service!.observeHosts(() => this.syncHost());
     this.timer = setInterval(() => {
-      if (this.group && !this.editorOpen && !this.busy && !this.picking) {
+      if (this.alive && this.group && !this.editorOpen && !this.busy && !this.picking) {
         this.load(false, true);
       }
     }, 4500);
   }
 
   aboutToDisappear(): void {
-    this.alive = false;
+    this.deactivate();
     this.bindBack?.(undefined);
-    this.connection++;
-    this.preview++;
     this.stopPins?.();
     this.epoch = 0;
-    this.request++;
     clearInterval(this.timer);
     this.stopWatching?.();
-    this.closePrompts();
   }
 
   private hostChanged(): void {
-    if (this.group) {
-      const key = JSON.stringify([this.boundHost, this.group.id, this.thread]);
-      this.drafts.set(key, { text: this.draft, attachments: this.attachments, contact: this.contact, post: this.held });
+    if (!this.alive) {
+      return;
     }
+    this.saveDraft(this.boundHost);
+    this.deferred = [];
     this.boundHost = this.hostId;
     this.routeInvalidated = true;
     this.directId = '';
@@ -212,11 +221,11 @@ export struct BotGroupsPage {
   }
 
   private async loadBots(): Promise<void> {
-    const connection = this.connection;
+    const scope = this.roomScope();
     const request = ++this.rosterRequest;
     try {
       const reply = await this.service!.rpcFor(this.hostId).listBots();
-      if (this.alive && connection === this.connection && request === this.rosterRequest) {
+      if (this.alive && scope === this.roomScope() && request === this.rosterRequest) {
         this.bots = reply.bots ?? [];
         this.botsReady = reply.botsEnabled !== false && Array.isArray(reply.bots);
         if (!this.botsReady) {
@@ -224,7 +233,7 @@ export struct BotGroupsPage {
         }
       }
     } catch (_) {
-      if (this.alive && connection === this.connection && request === this.rosterRequest) {
+      if (this.alive && scope === this.roomScope() && request === this.rosterRequest) {
         this.botsReady = false;
         this.editProblem = localized($r('app.string.bg_bots_read_failed'));
       }
@@ -232,10 +241,11 @@ export struct BotGroupsPage {
   }
 
   private async loadCapabilities(): Promise<void> {
-    const connection = this.connection;
+    const scope = this.roomScope();
+    const request = ++this.statusRequest;
     try {
       const status = await this.service!.rpcFor(this.hostId).status();
-      if (this.alive && connection === this.connection) {
+      if (this.alive && scope === this.roomScope() && request === this.statusRequest) {
         const capabilities = status.capabilities ?? [];
         if (capabilities.length !== this.capabilities.length ||
           capabilities.some(capability => !this.capabilities.includes(capability))) {
@@ -276,16 +286,63 @@ export struct BotGroupsPage {
   }
 
   private roomKey(): string {
-    return JSON.stringify([this.hostId, this.group?.id ?? '', this.thread]);
+    return JSON.stringify([this.hostId, this.group?.id ?? this.directId ?? '', this.thread]);
   }
 
   private roomScope(): string {
     return JSON.stringify([this.roomKey(), this.connection, this.roomGeneration]);
   }
 
+  private saveDraft(hostId: string): void {
+    if (!this.group) {
+      return;
+    }
+    const key = JSON.stringify([hostId, this.group.id, this.thread]);
+    if (!this.draft && !this.attachments?.length && !this.contact && !this.held && !this.deferred?.length) {
+      this.drafts.delete(key);
+      return;
+    }
+    this.drafts.set(key, { text: this.draft, attachments: this.attachments, contact: this.contact,
+      post: this.held, deferred: this.deferred });
+  }
+
+  private restoreDraft(): void {
+    const draft = this.drafts.get(this.roomKey());
+    this.draft = draft?.text ?? '';
+    this.attachments = draft?.attachments ?? [];
+    this.contact = draft?.contact;
+    this.mentionCaret = -1;
+    this.held = draft?.post;
+    this.deferred = draft?.deferred ?? [];
+  }
+
+  private deactivate(): void {
+    if (this.exiting) {
+      return;
+    }
+    this.exiting = true;
+    this.alive = false;
+    this.request++;
+    this.roomGeneration++;
+    this.connection++;
+    this.preview++;
+    this.sheetBatch++;
+    this.saveDraft(this.hostId);
+    this.closePrompts();
+  }
+
+  private exitPage(): void {
+    if (!this.exiting) {
+      this.deactivate();
+      this.onBack();
+    }
+  }
+
   private pick(group?: BotGroup, thread: string = ''): void {
-    this.drafts.set(this.roomKey(), { text: this.draft, attachments: this.attachments, contact: this.contact,
-      post: this.held });
+    if (this.exiting) {
+      return;
+    }
+    this.saveDraft(this.hostId);
     this.request++;
     this.directId = '';
     this.busy = false;
@@ -302,22 +359,24 @@ export struct BotGroupsPage {
     this.thread = thread;
     this.messages = [];
     this.hasEarlier = false;
-    const draft = this.drafts.get(this.roomKey());
-    this.draft = draft?.text ?? '';
-    this.attachments = draft?.attachments ?? [];
-    this.contact = draft?.contact;
-    this.mentionCaret = -1;
-    this.held = draft?.post;
+    this.restoreDraft();
     this.loading = false;
     this.problem = '';
     this.load();
+    if (this.online && this.service) {
+      this.loadBots();
+      this.loadCapabilities();
+    }
   }
 
-  private async load(older: boolean = false, quiet: boolean = false): Promise<void> {
-    if (!this.online || this.loading || this.editorOpen || this.busy) {
+  private async load(older: boolean = false, quiet: boolean = false, reset: boolean = false): Promise<void> {
+    if (!this.alive || !this.online || this.loading || this.editorOpen || this.busy ||
+      (older && (!this.roomReady || !this.messages.length))) {
       return;
     }
     const request = ++this.request;
+    const scope = this.roomScope();
+    const current = (): boolean => this.alive && request === this.request && scope === this.roomScope();
     const group = this.group?.id || this.directId;
     const thread = this.thread || undefined;
     this.loading = true;
@@ -327,7 +386,7 @@ export struct BotGroupsPage {
     try {
       if (!group) {
         const listed = await this.rpc().list();
-        if (this.alive && request === this.request) {
+        if (current()) {
           this.groups = listed;
           this.listed = true;
           this.syncProblem = '';
@@ -342,46 +401,55 @@ export struct BotGroupsPage {
       } else {
         const before = older ? this.messages[0]?.sequence : undefined;
         const page = await this.rpc().read(group, thread, before);
-        if (!this.alive || request !== this.request || (older && this.messages[0]?.sequence !== before)) {
+        if (!current() || (older && this.messages[0]?.sequence !== before)) {
           return;
         }
         if (this.directId) {
           if (!this.initialGroup.take([page.group], this.directId)) {
             return;
           }
-          this.directId = '';
-          this.onSelection(page.group.id);
-        }
-        const window = mergeGroupWindow(this.group ?? page.group, this.messages, this.hasEarlier, page, before);
-        if (window.reload) {
           this.group = page.group;
-          this.messages = [];
-          this.hasEarlier = false;
-          this.roomLoaded = false;
+          this.directId = '';
+          this.restoreDraft();
+          this.onSelection(page.group.id);
+          if (!current()) {
+            return;
+          }
+        }
+        const window = mergeGroupWindow(this.group ?? page.group, reset ? [] : this.messages,
+          this.hasEarlier, page, before);
+        if (window.reload) {
           this.loading = false;
-          this.roomReady = false;
-          this.closePrompts();
-          this.load();
+          await this.load(false, true, true);
           return;
         }
-        this.group = page.group;
-        this.roomReady = true;
-        this.roomLoaded = true;
-        this.syncProblem = '';
-        this.syncPrompts();
+        // Only a fresh tail read owns the revision, approval sessions and write gate.
+        if (!older) {
+          if (this.group && page.group.revision < this.group.revision) {
+            throw new RpcError('protocol', 'Stale group revision');
+          }
+          this.group = page.group;
+          this.roomReady = true;
+          this.roomLoaded = true;
+          this.syncProblem = '';
+          this.syncPrompts();
+        }
         if (this.messages.length !== window.messages.length ||
           this.messages.some((message, index) => !sameGroupMessage(message, window.messages[index]))) {
           this.messages = window.messages;
         }
         this.hasEarlier = window.hasEarlier;
-        if (this.held && this.messages.some(message => message.id === this.held?.messageId &&
-          message.author.kind === 'owner')) {
+        const pending = this.held;
+        if (this.deferred.length) {
+          this.deferred = this.deferred.filter(post => !page.messages.some(message => matchesGroupPost(post, message)));
+        }
+        if (pending && page.messages.some(message => matchesGroupPost(pending, message))) {
           this.clearDraft();
           this.problem = '';
         }
       }
     } catch (error) {
-      if (this.alive && request === this.request) {
+      if (current()) {
         if (group && !older && error instanceof RpcError && error.code === 'not_found') {
           if (!thread) {
             this.routeInvalidated = true;
@@ -396,7 +464,7 @@ export struct BotGroupsPage {
         this.syncProblem = friendlyError(error as Error, localized($r('app.string.bg_read_failed')));
       }
     } finally {
-      if (this.alive && request === this.request) {
+      if (current()) {
         this.loading = false;
       }
     }
@@ -459,14 +527,14 @@ export struct BotGroupsPage {
       this.focusDraft();
     }
     if (!this.group && !this.routeInvalidated && this.entryMode === 'create') {
-      this.onBack();
+      this.exitPage();
     } else if (this.online) {
       this.refresh();
     }
   }
 
   private async save(): Promise<void> {
-    if (!this.online || this.busy || !this.editorOpen || !this.botsReady || this.review ||
+    if (!this.alive || !this.online || this.busy || !this.editorOpen || !this.botsReady || this.review ||
       groupEditIssue(this.editName, this.members, this.bots, this.editing)) {
       return;
     }
@@ -505,13 +573,46 @@ export struct BotGroupsPage {
   }
 
   private composerReady(): boolean {
-    return this.online && this.roomReady && !this.busy && !this.picking && !this.held;
+    return this.alive && this.online && this.roomReady && !this.busy && !this.picking && !this.held;
   }
 
   private canSend(): boolean {
-    return this.online && this.roomReady && !this.busy && !this.picking &&
+    return this.alive && this.online && this.roomReady && !this.busy && !this.picking &&
       (this.attachments.length === 0 || groupAcceptsAttachments(this.capabilities, this.group)) &&
       (!!this.held || !!this.draft.trim() || this.attachments.length > 0);
+  }
+
+  private removable(): boolean {
+    return !this.busy && !this.picking && (!this.held || !groupAcceptsAttachments(this.capabilities, this.group));
+  }
+
+  private removeAttachment(uri: string): void {
+    if (!this.removable() || !this.attachments.some(item => item.uri === uri)) {
+      return;
+    }
+    if (this.held) {
+      // Detach the immutable, already uploaded request from the composer. Never
+      // submit a different body under its id or copy pending text into a new send.
+      this.deferred = [...this.deferred, this.held];
+      this.clearDraft();
+      this.problem = '';
+    } else {
+      this.attachments = this.attachments.filter(item => item.uri !== uri);
+    }
+  }
+
+  private async retryDeferred(post: GroupPost): Promise<void> {
+    if (!groupAcceptsAttachments(this.capabilities, this.group) ||
+      !this.deferred.some(item => item.messageId === post.messageId)) {
+      return;
+    }
+    const current = this.roomCurrent();
+    await this.perform(localized($r('app.string.bg_send_unconfirmed')), async () => {
+      const confirmed = await this.rpc().send(post);
+      if (confirmed && current()) {
+        this.deferred = this.deferred.filter(item => item.messageId !== post.messageId);
+      }
+    });
   }
 
   private clearDraft(): void {
@@ -569,14 +670,20 @@ export struct BotGroupsPage {
     let fallback = localized($r('app.string.bg_prepare_failed'));
     await this.perform(() => fallback, async () => {
       const rpc = this.service!.rpcFor(hostId);
+      const retry = !!this.held;
       if (!this.held) {
         try {
           if (this.contact) {
+            const request = ++this.rosterRequest;
             const roster = await rpc.listBots();
-            if (!current()) {
+            if (!current() || request !== this.rosterRequest) {
               return;
             }
             this.bots = roster.bots ?? [];
+            this.botsReady = roster.botsEnabled !== false && Array.isArray(roster.bots);
+            if (!this.botsReady) {
+              throw new RpcError('group_contact_changed', 'Unavailable group roster');
+            }
           }
           const text = groupPostText(group, this.bots, this.draft, this.contact);
           if (text.length > 100000) {
@@ -607,9 +714,12 @@ export struct BotGroupsPage {
       }
       fallback = localized($r('app.string.bg_send_unconfirmed'));
       try {
-        await rpc.groups.send(this.held!);
+        const confirmed = await rpc.groups.send(this.held!);
+        if (!confirmed) {
+          return;
+        }
       } catch (error) {
-        if (current() && groupPostRefused(error as Error)) {
+        if (!retry && current() && groupPostRefused(error as Error)) {
           this.held = undefined;
           fallback = localized($r('app.string.bg_send_rejected'));
         }
@@ -622,7 +732,7 @@ export struct BotGroupsPage {
   }
 
   private async perform(fallback: string | (() => string), action: () => Promise<void>): Promise<void> {
-    if (!this.online || !this.roomReady || this.busy || this.editorOpen) {
+    if (!this.alive || !this.online || !this.roomReady || this.busy || this.editorOpen) {
       return;
     }
     const scope = this.roomScope();
@@ -645,12 +755,35 @@ export struct BotGroupsPage {
   }
 
   private showSheet(sheet: string): void {
+    this.sheetBatch++;
     this.sheet = sheet;
     this.sheetOpen = true;
   }
 
+  private sheetOptions(batch: number): SheetOptions {
+    return {
+      title: { title: this.sheetTitle() },
+      height: this.sheet === 'attachments' ? 190 : SheetSize.LARGE,
+      onWillDismiss: (action: DismissSheetAction) => {
+        if (!this.busy && batch === this.sheetBatch) {
+          action.dismiss();
+        }
+      },
+      onDisappear: () => {
+        if (!this.alive || batch !== this.sheetBatch) {
+          return;
+        }
+        this.imageSource = '';
+        this.preview++;
+        if (this.sheet === 'contacts') {
+          this.focusDraft();
+        }
+      }
+    };
+  }
+
   private async previewImage(image: GroupImage): Promise<void> {
-    if (!this.online || !this.roomReady || !this.capabilities.includes('agent-session.attachments.phone.v1')) {
+    if (!this.alive || !this.online || !this.roomReady || !this.capabilities.includes('agent-session.attachments.phone.v1')) {
       return;
     }
     const current = this.roomCurrent();
@@ -716,10 +849,8 @@ export struct BotGroupsPage {
             if (this.alive && scope === this.roomScope()) {
               this.onGroupChanged?.(this.hostId, group.id);
               if (!this.routeInvalidated && (this.entryMode === 'room' || this.entryMode === 'create')) {
-                this.request++;
-                this.roomGeneration++;
                 this.onSelection('');
-                this.onBack();
+                this.exitPage();
               } else {
                 this.groups = this.groups.filter(row => row.id !== group.id);
                 this.pick();
@@ -786,7 +917,7 @@ export struct BotGroupsPage {
   }
 
   private back(): void {
-    if (this.busy) {
+    if (this.exiting || this.busy) {
       return;
     }
     if (this.editorOpen) {
@@ -796,7 +927,7 @@ export struct BotGroupsPage {
     } else if (this.group && (this.routeInvalidated || (this.entryMode !== 'room' && this.entryMode !== 'create'))) {
       this.pick();
     } else {
-      this.onBack();
+      this.exitPage();
     }
   }
 
@@ -1054,8 +1185,8 @@ export struct BotGroupsPage {
               }
             }.height(48).padding(6).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
               .accessibilityText(localizedArgs($r('app.string.bg_remove_attachment'), item.name))
-              .enabled(!this.busy && !this.held && !this.picking)
-              .onClick(() => this.attachments = this.attachments.filter(row => row.uri !== item.uri))
+              .enabled(this.removable())
+              .onClick(() => this.removeAttachment(item.uri))
               .focusBox(actionFocus())
           }, (item: ChatDraftAttachment) => item.uri)
         }
@@ -1067,11 +1198,24 @@ export struct BotGroupsPage {
     if (this.problem && !this.held) {
       Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
     }
+    ForEach(this.deferred, (post: GroupPost) => {
+      Row({ space: 8 }) {
+        Text(localized($r('app.string.one_pending')) + ' · ' + (post.text || localized($r('app.string.bg_attachment'))))
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          .fontSize(13).fontColor($r('app.color.orca_secondary'))
+        Button(localized($r('app.string.bg_check'))).constraintSize({ minHeight: 44 })
+          .enabled(this.online && !this.loading && !this.busy).onClick(() => this.refresh()).focusBox(actionFocus())
+        Button(localized($r('app.string.retry_with_original'))).constraintSize({ minHeight: 44, maxWidth: '42%' })
+          .enabled(this.online && this.roomReady && !this.loading && !this.busy &&
+            groupAcceptsAttachments(this.capabilities, this.group))
+          .onClick(() => this.retryDeferred(post)).focusBox(actionFocus())
+      }.width('100%')
+    }, (post: GroupPost) => post.messageId)
     if (this.held && !this.busy) {
       Text($r('app.string.bg_send_unconfirmed')).fontSize(13).fontColor($r('app.color.orca_secondary')).width('100%')
       Row({ space: 8 }) {
         Button(localized($r('app.string.bg_check'))).constraintSize({ minHeight: 44 })
-          .enabled(this.online && !this.loading).onClick(() => this.load()).focusBox(actionFocus())
+          .enabled(this.online && !this.loading).onClick(() => this.refresh()).focusBox(actionFocus())
         Button(localized($r('app.string.bg_retry_send'))).constraintSize({ minHeight: 44 })
           .enabled(this.canSend() && !this.loading).onClick(() => this.send()).focusBox(actionFocus())
       }
@@ -1130,7 +1274,7 @@ export struct BotGroupsPage {
     } else if (this.group) {
       BotGroupTranscript({ service: this.service, hostId: this.hostId, hostName: this.hostName, group: this.group,
         bots: this.bots, messages: this.messages, ready: this.roomReady, hasEarlier: this.hasEarlier,
-        canRead: this.online && !this.loading && !this.busy, earlier: () => this.load(true),
+        canRead: this.online && this.roomReady && !this.loading && !this.busy, earlier: () => this.load(true),
         previewEnabled: this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'),
         preview: (image: GroupImage) => this.previewImage(image) }).layoutWeight(1).width('100%')
     }
@@ -1212,15 +1356,6 @@ export struct BotGroupsPage {
           event.stopPropagation();
         }
       })
-      .bindSheet($$this.sheetOpen, this.sheetContent(), { title: { title: this.sheetTitle() },
-        height: this.sheet === 'attachments' ? 190 : SheetSize.LARGE,
-        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } },
-        onDisappear: () => {
-          this.imageSource = '';
-          this.preview++;
-          if (this.sheet === 'contacts') {
-            this.focusDraft();
-          }
-        } })
+      .bindSheet($$this.sheetOpen, this.sheetContent(), this.sheetOptions(this.sheetBatch))
   }
 }

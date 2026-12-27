@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { matchesGroupPost } from '../entry/src/main/ets/rpc/BotGroupsRpc.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { InitialGroup } from '../entry/src/main/ets/ui/models/HomeBotList.ets';
@@ -22,21 +23,25 @@ const message = sequence => ({ id: 'm' + sequence, groupId: 'g', sequence, autho
   text: 'row ' + sequence, turns: [] });
 const page = (seq, roster = group(), hasEarlier = true) => ({ messages: seq.map(message), group: roster, hasEarlier });
 
+const sessionDrafts = new WeakMap();
+
 // Execute the actual async component methods against controllable host replies.
 function controller(overrides = {}) {
-  const methods = source.slice(source.indexOf('  private hostChanged()'), source.indexOf('  @Builder')) +
+  const methods = source.slice(source.indexOf('  aboutToAppear()'), source.indexOf('  @Builder')) +
     source.slice(source.indexOf('  private contacts()'), source.indexOf('  @Builder', source.indexOf('  private back()')));
   const js = ts.transpileModule('class Page { ' + methods + ' }', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
-  const deps = { ...presentation, ...room, InitialGroup, ConnectionState, RpcError,
+  const deps = { ...presentation, ...room, InitialGroup, ConnectionState, RpcError, matchesGroupPost,
+    sessionDrafts, watchHomePins: () => () => {}, setInterval: () => -1, clearInterval() {}, SheetSize: { LARGE: 1 },
     $r: id => id, localized: id => id, friendlyError: (_error, fallback) => fallback };
   const Page = Function(...Object.keys(deps), js + ';return Page')(...Object.values(deps));
   return Object.assign(new Page(), {
     hostId: 'host', boundHost: 'host', connection: 1, request: 0, editRequest: 0, rosterRequest: 0, preview: 0,
     roomGeneration: 1, alive: true, online: true, initialGroup: new InitialGroup(), group: group(),
     messages: [], bots, botsReady: true, roomReady: true, thread: '', busy: false, drafts: new Map(),
-    draft: '', attachments: [], capabilities: [], onSelection() {}, ...overrides
+    draft: '', attachments: [], capabilities: [], deferred: [], statusRequest: 0, sheetBatch: 0,
+    getUIContext: () => ({}), sheetTitle: () => '', onSelection() {}, ...overrides
   });
 }
 
@@ -50,11 +55,9 @@ test('direct read bypasses list, consumes the exact target once and returns dire
   assert.equal(c.group.id, 'g');
   c.back();
   assert.deepEqual(calls, [['g', undefined], 'g', 'back']);
-  c.group = undefined;
-  c.entryMode = 'create';
-  c.editorOpen = true;
-  c.back();
-  assert.equal(c.editorOpen, false);
+  const create = controller({ group: undefined, entryMode: 'create', editorOpen: true, onBack: c.onBack });
+  create.back();
+  assert.equal(create.editorOpen, false);
   assert.equal(calls.at(-1), 'back');
   assert.equal(calls.length, 4);
 });
@@ -173,7 +176,7 @@ test('a superseded catalog read cannot unlock a new editor before group review',
 test('checks only release an unconfirmed post when an owner row carries the original id', async () => {
   const result = page([1]);
   result.messages[0].author.kind = 'bot';
-  const c = controller({ draft: 'original', held: { messageId: 'm1' }, rpc: () => ({ read: async () => result }) });
+  const c = controller({ draft: 'original', held: { messageId: 'm1', groupId: 'g', text: 'row 1' }, rpc: () => ({ read: async () => result }) });
   await c.load();
   assert.equal(c.draft, 'original');
   result.messages = [message(1)];
@@ -235,6 +238,8 @@ test('lost receipts lock the exact post until confirmed, with no second prepare 
     send: async post => {
       attempts.push(post);
       if (attempts.length === 1) throw new RpcError('disconnected', 'lost');
+      if (attempts.length === 2) throw new RpcError('permission_denied', 'retry refused');
+      return true;
     }
   };
   const c = controller({ draft: 'original', service: { rpcFor: () => ({ groups }) }, load() {} });
@@ -243,8 +248,12 @@ test('lost receipts lock the exact post until confirmed, with no second prepare 
   assert.equal(c.draft, 'original');
   assert.equal(c.held, attempts[0]);
   await c.send();
-  assert.equal(attempts.length, 2);
+  assert.equal(c.held, attempts[0]);
+  assert.equal(c.draft, 'original');
+  await c.send();
+  assert.deepEqual(attempts.map(post => post.messageId), ['id-1', 'id-1', 'id-1']);
   assert.equal(attempts[0], attempts[1]);
+  assert.equal(attempts[0], attempts[2]);
   assert.equal(prepared, 1);
   assert.equal(c.held, undefined);
   assert.equal(c.draft, '');
@@ -392,4 +401,187 @@ test('C-track resource contract covers every new key with the same ordered place
     }
   }
   for (const key of refs) assert.ok(catalogs.every(map => map.has(key)), key);
+});
+
+test('same-id owner echo with a different file reference or image never clears the draft', async () => {
+  const post = { messageId: 'm1', groupId: 'g', text: 'body\n@file', images: ['photo'] };
+  let row = { ...message(1), text: post.text, images: [{ path: 'other' }] };
+  const c = controller({ held: post, draft: 'body', attachments: [{ uri: 'attachment' }],
+    rpc: () => ({ read: async () => ({ ...page([]), messages: [row] }) }) });
+  await c.load();
+  assert.equal(c.held, post);
+  row = { ...row, text: 'body', images: [{ path: 'photo' }] };
+  await c.load();
+  assert.equal(c.held, post);
+  assert.equal(c.attachments.length, 1);
+  row = { ...row, text: post.text };
+  await c.load();
+  assert.equal(c.held, undefined);
+  assert.deepEqual(c.attachments, []);
+});
+
+test('earlier pages cannot downgrade the revision, renew a failed write gate or splice across holes', async () => {
+  const latest = group('g', 5);
+  let reads = 0;
+  const c = controller({ group: latest, messages: [message(4), message(5)], hasEarlier: true, rpc: () => ({
+    async read(_id, _thread, before) {
+      reads++;
+      if (before) return page([before - 1], group('g', 3));
+      throw new Error('tail unavailable');
+    }
+  }) });
+  await c.load(true);
+  assert.equal(c.group, latest);
+  assert.deepEqual(c.messages.map(row => row.sequence), [3, 4, 5]);
+  await c.load();
+  assert.equal(c.roomReady, false);
+  await c.load(true);
+  assert.equal(reads, 2);
+  assert.equal(c.group.revision, 5);
+  assert.equal(c.roomReady, false);
+  assert.ok(c.syncProblem);
+  c.rpc = () => ({ read: async () => page([5], group('g', 4)) });
+  await c.load();
+  assert.equal(c.group.revision, 5);
+  assert.equal(c.roomReady, false);
+  const merge = (current, incoming, before) =>
+    presentation.mergeGroupWindow(latest, current.map(message), true, page(incoming, latest), before);
+  assert.equal(merge([4, 5], [1, 3], 4).reload, true);
+  assert.deepEqual(merge([1, 3, 4], [4, 5]).messages.map(row => row.sequence), [4, 5]);
+  assert.deepEqual(merge([1], [2, 4, 5]).messages.map(row => row.sequence), [4, 5]);
+});
+
+test('client session restores drafts on direct and restored entry, without another host or client seeing them', async () => {
+  const service = { observeHosts: () => () => {} };
+  const enter = async (options = {}) => {
+    const c = controller({ service, group: undefined, initialGroupId: 'g', entryMode: 'room',
+      rpc: () => ({ read: async () => page([2]) }), onBack() {}, ...options });
+    c.aboutToAppear();
+    await c.load();
+    return c;
+  };
+  const original = await enter();
+  original.draft = 'original';
+  original.attachments = [{ uri: 'photo' }];
+  original.contact = { key: 'member' };
+  original.held = { groupId: 'g', messageId: 'id-1', text: 'original' };
+  original.back();
+  original.aboutToDisappear();
+  const restored = await enter({ restoredGroup: page([2]) });
+  assert.equal(restored.draft, 'original');
+  assert.equal(restored.contact.key, 'member');
+  assert.equal(restored.attachments[0].uri, 'photo');
+  assert.equal(restored.held.messageId, 'id-1');
+  restored.pick(group(), 'side');
+  restored.draft = 'side';
+  restored.aboutToDisappear();
+  const direct = await enter();
+  assert.equal(direct.held.messageId, 'id-1');
+  direct.pick(group(), 'side');
+  assert.equal(direct.draft, 'side');
+  assert.equal(direct.held, undefined);
+  assert.equal((await enter({ hostId: 'other' })).draft, '');
+  assert.equal((await enter({ service: { ...service } })).draft, '');
+});
+
+test('exit is single-shot and immediately invalidates pending room, listing, catalog and status callbacks', async () => {
+  for (const direct of [true, false]) {
+    const wait = Promise.withResolvers();
+    const events = [];
+    const c = controller({ group: undefined, entryMode: direct ? 'room' : 'list', initialGroupId: 'g',
+      directId: direct ? 'g' : '', bots: [], service: { rpcFor: () => ({
+        listBots: async () => { await wait.promise; return { bots }; },
+        status: async () => { await wait.promise; return { capabilities: ['late'] }; }
+      }) }, rpc: () => ({ read: async () => { await wait.promise; return page([2]); },
+        list: async () => { await wait.promise; return [group()]; } }),
+      onSelection: id => events.push(id), onBack: () => events.push('exit') });
+    const pending = [c.load(), c.loadBots(), c.loadCapabilities()];
+    c.back();
+    c.back();
+    wait.resolve();
+    await Promise.all(pending);
+    assert.deepEqual(events, ['exit']);
+    assert.deepEqual(c.bots, []);
+    assert.deepEqual(c.capabilities, []);
+    assert.equal(c.group, undefined);
+    c.draft = 'late';
+    assert.equal(c.canSend(), false);
+  }
+});
+
+test('send-time catalog wins over a late listBots, status is fenced by both generation and room scope', async () => {
+  const old = Promise.withResolvers();
+  const oldStatus = Promise.withResolvers();
+  let lists = 0;
+  const fresh = [...bots, { id: 'new', name: 'New' }];
+  const c = controller({ draft: 'hello', contact: room.groupContacts(group(), bots)[0], load() {},
+    service: { rpcFor: () => ({ listBots: () => ++lists === 1 ? old.promise : Promise.resolve({ bots: fresh }),
+      status: () => oldStatus.promise, groups: { preparePost: () => ({ text: 'hello' }), send: async () => true } }) } });
+  const listing = c.loadBots();
+  await c.send();
+  old.resolve({ bots });
+  await listing;
+  assert.deepEqual(c.bots, fresh);
+  const status = c.loadCapabilities();
+  c.thread = 'other';
+  oldStatus.resolve({ capabilities: ['stale'] });
+  await status;
+  assert.deepEqual(c.capabilities, []);
+  const previous = Promise.withResolvers();
+  let reads = 0;
+  c.service = { rpcFor: () => ({ status: () => ++reads === 1 ? previous.promise : Promise.resolve({ capabilities: ['new'] }) }) };
+  const late = c.loadCapabilities();
+  await c.loadCapabilities();
+  previous.resolve({ capabilities: ['stale'] });
+  await late;
+  assert.deepEqual(c.capabilities, ['new']);
+});
+
+test('unsupported attachments can be removed and pending uploads keep their original request apart from new text', async () => {
+  const post = { messageId: 'held', groupId: 'g', text: 'original', images: ['uploaded'] };
+  const calls = [];
+  const c = controller({ draft: 'hello', attachments: [{ uri: 'file' }], load() {},
+    rpc: () => ({ send: async request => { calls.push(request); return true; } }) });
+  assert.equal(c.canSend(), false);
+  c.removeAttachment('file');
+  assert.equal(c.canSend(), true);
+  c.held = post;
+  c.attachments = [{ uri: 'photo' }];
+  c.removeAttachment('photo');
+  assert.equal(c.composerReady(), true);
+  assert.equal(c.draft, '');
+  assert.deepEqual(c.deferred, [post]);
+  c.draft = 'new text';
+  assert.equal(c.canSend(), true);
+  await c.retryDeferred(post);
+  assert.deepEqual(calls, []);
+  c.capabilities = ['bots.group-attachments.v1', 'agent-session.attachments.phone.v1'];
+  await c.retryDeferred(post);
+  assert.deepEqual(calls, [post]);
+  assert.deepEqual(c.deferred, []);
+  assert.equal(c.draft, 'new text');
+});
+
+test('an old sheet dismissal cannot blank the next photo or invalidate its preview request', async () => {
+  const c = controller({ capabilities: ['agent-session.attachments.phone.v1'],
+    rpc: () => ({ readImage: async image => image.name }) });
+  await c.previewImage({ name: 'first' });
+  const old = c.sheetOptions(c.sheetBatch);
+  await c.previewImage({ name: 'second' });
+  const current = c.sheetOptions(c.sheetBatch);
+  const preview = c.preview;
+  old.onDisappear();
+  assert.equal(c.imageSource, 'second');
+  assert.equal(c.preview, preview);
+  current.onDisappear();
+  assert.equal(c.imageSource, '');
+});
+
+test('two to three members changes the keys for both existing face slots', () => {
+  const expr = ui('BotGroupFaces').match(/\(face: StripFace, index: number\) => (JSON\.stringify\(\[[\s\S]*?\]\))/)[1];
+  const key = Function('face', 'index', 'return ' + expr);
+  const keys = members => groupFaces(members).map((face, index) => key.call({ members, size: 40, hostId: 'host' }, face, index));
+  const two = keys(bots.slice(0, 2));
+  const three = keys(bots);
+  for (let i = 0; i < 2; i++) assert.notEqual(two[i], three[i]);
 });

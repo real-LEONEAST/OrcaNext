@@ -277,7 +277,8 @@ test('late group, Bot and live responses cannot repopulate a refreshed or discon
 
 test('the group route picks its exact initial id once, even across refresh and back to the list', async () => {
   const source = readUI('BotGroupsPage');
-  const method = source.slice(source.indexOf('  private async load('), source.indexOf('  private beginEdit('));
+  const method = source.slice(source.indexOf('  private roomKey()'), source.indexOf('  private saveDraft(')) +
+    source.slice(source.indexOf('  private async load('), source.indexOf('  private beginEdit('));
   const chosen = [];
   let groups = [group('similar')];
   const page = Object.assign(pageMethods(method), { online: true, alive: true, request: 0, initialGroupId: 'target',

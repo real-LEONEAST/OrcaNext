@@ -36,7 +36,7 @@ export struct BotGroupFaces {
         }.width(this.scaled(face.size + 2 * face.outline)).height(this.scaled(face.size + 2 * face.outline))
           .borderRadius(this.scaled(face.size / 2 + face.outline)).backgroundColor($r('app.color.orca_grouped'))
           .position({ x: this.scaled(face.x - face.outline), y: this.scaled(face.y - face.outline) })
-      }, (face: StripFace, index: number) => JSON.stringify([this.hostId, index, this.size, face.extra,
+      }, (face: StripFace, index: number) => JSON.stringify([this.hostId, this.members.length, index, this.size, face.extra,
         face.bot?.id, face.bot?.name, face.bot?.avatar, face.bot?.avatarColor, face.bot?.avatarOutfit]))
     }.width(this.size).height(this.size).accessibilityLevel('no-hide-descendants')
   }

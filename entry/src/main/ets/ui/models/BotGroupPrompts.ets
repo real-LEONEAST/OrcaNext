@@ -2,7 +2,7 @@ import {
   canAnswerQuestions, ChatWorkState, CURRENT_REQUESTS, CurrentRequestsMarker, legacyQuestionAnswer,
   questionFields, QUESTION_ANSWERS, QuestionAnswer
 } from '../../rpc/AgentControl';
-import type { GroupMember } from '../../rpc/BotGroupsRpc';
+import { GroupMember, uniqueGroupMembers } from '../../rpc/BotGroupsRpc';
 import { RpcError } from '../../rpc/RpcConnection';
 import type { ChatEvent, ChatHistory, ChatItem, RuntimeRpc } from '../../rpc/RuntimeRpc';
 import type { SessionSubscription } from '../../session/HostSession';
@@ -18,6 +18,7 @@ export interface GroupPrompt {
 
 class GroupPromptReader {
   readonly member: GroupMember;
+  readonly generation: number;
   readonly timeline = new ChatTimeline();
   readonly settled = new Map<string, number>();
   epoch = '';
@@ -28,8 +29,9 @@ class GroupPromptReader {
   retryAt = 0;
   subscription?: SessionSubscription;
 
-  constructor(member: GroupMember) {
-    this.member = member;
+  constructor(member: GroupMember, generation: number) {
+    this.generation = generation;
+    this.member = { botId: member.botId, sessionId: member.sessionId };
   }
 }
 
@@ -40,6 +42,7 @@ export class BotGroupPrompts {
   private readonly scope: string;
   private readonly changed: (prompts: GroupPrompt[]) => void;
   private readonly readers = new Map<string, GroupPromptReader>();
+  private generation = 0;
 
   constructor(rpc: RuntimeRpc, capabilities: string[], scope: string, changed: (prompts: GroupPrompt[]) => void) {
     this.rpc = rpc;
@@ -49,12 +52,12 @@ export class BotGroupPrompts {
   }
 
   sync(members: GroupMember[]): void {
+    if (!uniqueGroupMembers(members)) {
+      this.close();
+      return;
+    }
     const known = new Map<string, GroupMember>();
-    members.forEach(member => {
-      if (member.botId && member.sessionId) {
-        known.set(member.sessionId, member);
-      }
-    });
+    members.forEach(member => known.set(member.sessionId, member));
     let removed = false;
     this.readers.forEach((reader, sessionId) => {
       if (known.get(sessionId)?.botId !== reader.member.botId) {
@@ -71,7 +74,7 @@ export class BotGroupPrompts {
         if (reader) {
           this.remove(reader);
         }
-        const next = new GroupPromptReader(member);
+        const next = new GroupPromptReader(member, ++this.generation);
         this.readers.set(sessionId, next);
         this.open(next);
       } else if (reader.marker && !reader.requestItems && !reader.loadingMarker) {
@@ -185,7 +188,8 @@ export class BotGroupPrompts {
     reader.loadingMarker = marker;
     try {
       const snapshot = await this.rpc.readCurrentRequests(marker, current);
-      if (snapshot && current() && snapshot.marker.epoch === reader.epoch) {
+      if (snapshot && current() && snapshot.marker.epoch === reader.epoch &&
+        snapshot.marker.sessionId === reader.member.sessionId) {
         reader.marker = snapshot.marker;
         reader.requestItems = snapshot.items;
         this.publish();
@@ -200,17 +204,20 @@ export class BotGroupPrompts {
   }
 
   private pending(reader: GroupPromptReader): ChatItem[] {
-    if (reader.retryAt > 0 || !Number.isSafeInteger(reader.timeline.fence) || reader.timeline.fence <= 0) {
+    if (!this.current(reader) || reader.retryAt > 0 || !Number.isSafeInteger(reader.timeline.fence) || reader.timeline.fence <= 0) {
       return [];
     }
     const items = reader.marker || this.capabilities.includes(CURRENT_REQUESTS) ? reader.requestItems ?? [] :
       legacyPendingPrompts(reader.timeline.ordered(), reader.work);
-    return items.filter(item => item.revision > (reader.settled.get(item.itemId) ?? 0) &&
+    // Older journals omit owner. If present it must agree with the authoritative session mapping.
+    return items.filter(item => (item.body.owner?.botId === undefined || item.body.owner.botId === reader.member.botId) &&
+      item.revision > (reader.settled.get(item.itemId) ?? 0) &&
       (reader.work.actionablePromptIds?.includes(item.itemId) ?? true));
   }
 
   private key(reader: GroupPromptReader, item: ChatItem): string {
-    return JSON.stringify([this.scope, reader.member.sessionId, reader.epoch, item.itemId, item.revision]);
+    return JSON.stringify([this.scope, reader.member.botId, reader.member.sessionId, reader.generation,
+      reader.epoch, item.itemId, item.revision]);
   }
 
   private publish(): void {
@@ -224,8 +231,11 @@ export class BotGroupPrompts {
 
   async respond(prompt: GroupPrompt, option?: string, answers?: QuestionAnswer[]): Promise<void> {
     const reader = this.readers.get(prompt.sessionId);
-    const item = reader && this.pending(reader).find(row => this.key(reader, row) === prompt.key);
-    if (!reader || !item) {
+    if (!reader || reader.member.botId !== prompt.botId || reader.member.sessionId !== prompt.sessionId) {
+      throw new RpcError('group_prompt_changed', 'Group request owner changed');
+    }
+    const item = this.pending(reader).find(row => this.key(reader, row) === prompt.key);
+    if (!item) {
       throw new RpcError('group_prompt_changed', 'Group request changed');
     }
     const kind = item.body.kind;
@@ -254,7 +264,7 @@ export class BotGroupPrompts {
     } catch (error) {
       if (this.current(reader)) {
         this.remove(reader);
-        const next = new GroupPromptReader(reader.member);
+        const next = new GroupPromptReader(reader.member, ++this.generation);
         this.readers.set(reader.member.sessionId, next);
         this.publish();
         this.open(next);
