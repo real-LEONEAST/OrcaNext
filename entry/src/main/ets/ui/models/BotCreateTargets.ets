@@ -1,3 +1,4 @@
+import { RpcError } from '../../rpc/RpcConnection';
 import type { HomeBotHost } from '../../app/HomeBots';
 import { BOT_CREATE_CAP, BOT_GROUPS_CAP, BOTS_MOBILE } from '../../rpc/BotRpc';
 import type { DesktopBotList } from '../../rpc/RuntimeRpc';
@@ -71,6 +72,23 @@ export interface BotCreateInput {
 
 export const BOT_AVATARS: string[] = ['🤖', '🐳', '🐙', '🦊', '🌿', '🚀'];
 
+// Same local presets as BotAvatar. Only an identifier, never image data, travels with bots.create.
+export const BOT_MASCOTS: string[] = [
+  'A1', 'B1', 'D1', 'E1', 'F1', 'G1', 'H1', 'H2', 'I1', 'J1',
+  'K2', 'L2', 'M1', 'N1', 'O1', 'P3', 'Q1', 'R3', 'S2', 'T1'
+].map(id => 'mascot:' + id);
+
+export function randomBotAvatar(previous: string = ''): string {
+  const choices = BOT_MASCOTS.filter(id => id !== previous);
+  return choices[Math.floor(Math.random() * choices.length)] ?? BOT_AVATARS[0];
+}
+
+export function createUnconfirmed(error: Error): boolean {
+  // A server fault is an answer. A missing or malformed receipt cannot safely be retried.
+  return error instanceof RpcError && !error.remote &&
+    ['timeout', 'disconnected', 'protocol'].includes(error.code);
+}
+
 export function validBotName(raw: string): boolean {
   const name = raw.trim();
   return name.length > 0 && name.length <= 64 && !/[\x00-\x1f\x7f-\x9f]/.test(raw);
@@ -80,7 +98,7 @@ export function botCreateInput(raw: string, agent: string, agents: string[], ava
   description: string): BotCreateInput | undefined {
   const purpose = description.trim();
   if (!validBotName(raw) || !agent.trim() || !agents.includes(agent) || purpose.length > 1000 ||
-    (avatar && !BOT_AVATARS.includes(avatar))) {
+    (avatar && !BOT_AVATARS.includes(avatar) && !BOT_MASCOTS.includes(avatar))) {
     return undefined;
   }
   const params: BotCreateInput = { name: raw.trim(), agent };

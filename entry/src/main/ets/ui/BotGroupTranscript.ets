@@ -5,7 +5,7 @@ import type { DesktopBot } from '../rpc/RuntimeRpc';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupFaces } from './BotGroupFaces';
 import { actionFocus } from './Chrome';
-import { groupPortrait, memberBot, sameGroupMessage } from './models/BotGroupPresentation';
+import { groupPortrait, groupPostTime, memberBot, sameGroupMessage } from './models/BotGroupPresentation';
 import { groupRemoteReplyText, groupTranscriptText } from './models/BotGroupRoom';
 import { FollowTail, isUserScroll } from './models/FollowTail';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
@@ -68,9 +68,15 @@ struct GroupPostView {
   build() {
     Column({ space: 10 }) {
       if (this.row.value.author.kind === 'owner') {
-        Row() {
-          this.post()
-        }.width('100%').justifyContent(FlexAlign.End).accessibilityDescription(localized($r('app.string.bg_me')))
+        Column({ space: 4 }) {
+          Row() {
+            this.post()
+          }.width('100%').justifyContent(FlexAlign.End)
+          if (groupPostTime(this.row.value)) {
+            Text(groupPostTime(this.row.value)).fontSize(12).fontColor($r('app.color.orca_secondary'))
+              .margin({ right: 4 })
+          }
+        }.width('100%').alignItems(HorizontalAlign.End).accessibilityDescription(localized($r('app.string.bg_me')))
       } else {
         this.identity(this.row.value.author.name || localized($r('app.string.bg_unnamed')),
           localized($r('app.string.bg_request')), this.row.value.author.kind === 'bot' ? this.row.value.author.id ?? '' : '')
@@ -105,6 +111,7 @@ struct GroupPostView {
 @Component
 export struct BotGroupTranscript {
   @Require @Prop group: BotGroup;
+  @Prop threadTitle: string = '';
   @Prop hostId: string = '';
   @Prop hostName: string = '';
   @Prop bots: DesktopBot[] = [];
@@ -177,8 +184,8 @@ export struct BotGroupTranscript {
   private emptyRoom() {
     Column({ space: 12 }) {
       BotGroupFaces({ hostId: this.hostId, members: groupPortrait(this.hostId, this.group, this.bots).members,
-        faceSize: 72, service: this.service })
-      Text(this.group.name).fontWeight(FontWeight.Medium).fontSize(20).fontColor($r('app.color.orca_ink'))
+        faceSize: 34, service: this.service })
+      Text(this.threadTitle || this.group.name).fontWeight(FontWeight.Medium).fontSize(20).fontColor($r('app.color.orca_ink'))
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(groupPortrait(this.hostId, this.group, this.bots).members.map(bot => bot.name).join(' · '))
         .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_secondary')).fontSize(14)

@@ -13,6 +13,8 @@ import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPage, GroupPost,
 import { ChatItem, DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../rpc/RuntimeRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState } from '../session/HostSession';
+import { ClosedGroupThreadsStore } from '../storage/ClosedGroupThreadsStore';
+import { createUnconfirmed } from './models/BotCreateTargets';
 import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatPromptCard } from './ChatPromptCard';
@@ -24,7 +26,7 @@ import { localized, localizedArgs } from './models/Localized';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
 import { botMentionRank, chatMentionAt, editBotMentions } from './models/ChatMentions';
-import { GroupContact, groupAcceptsAttachments, groupContacts, groupPostHasAttachments, groupPostRefused,
+import { GroupWorkFeed, GroupContact, groupAcceptsAttachments, groupContacts, groupPostHasAttachments, groupPostRefused,
   groupPostText, groupTranscriptText,
   MAX_GROUP_DRAFT_ATTACHMENTS, uploadGroupAttachments } from './models/BotGroupRoom';
 import { friendlyError } from './models/Presentation';
@@ -88,6 +90,11 @@ export struct BotGroupsPage {
   @State private messages: GroupMessage[] = [];
   @State private hasEarlier: boolean = false;
   @State private thread: string = '';
+  @State private closedIds: string[] = [];
+  @State private workingCount?: number = undefined;
+  @State private createUnknown: boolean = false;
+  private readonly workFeed = new GroupWorkFeed();
+  private closedStore?: ClosedGroupThreadsStore;
   @State private draft: string = '';
   @State private attachments: ChatDraftAttachment[] = [];
   @State private contact?: GroupContact = undefined;
@@ -144,9 +151,15 @@ export struct BotGroupsPage {
     });
     if (this.entryMode === 'create' && this.initialGroupId) this.entryMode = 'room';
     this.createPending = this.entryMode === 'create' && !this.routeInvalidated && !this.group;
+    try {
+      this.closedStore = new ClosedGroupThreadsStore(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    } catch {
+      // A missing Preferences store must never block opening a room or the group editor.
+    }
     const page = this.createPending ? undefined : this.restoredGroup;
     if (page && this.initialGroup.take([page.group], this.initialGroupId)) {
       this.group = page.group;
+      this.readClosed();
       this.restoreDraft();
       this.messages = page.messages;
       this.hasEarlier = page.hasEarlier;
@@ -216,6 +229,7 @@ export struct BotGroupsPage {
     this.online = snapshot?.state === ConnectionState.Connected;
     const epoch = this.online ? snapshot?.connectionEpoch ?? 0 : 0;
     if (!this.online || !wasOnline || epoch !== this.epoch) {
+      if (this.editorOpen && !this.editing && this.busy) this.createUnknown = true;
       this.epoch = epoch;
       this.connection++;
       this.preview++;
@@ -293,6 +307,12 @@ export struct BotGroupsPage {
   }
 
   private syncPrompts(): void {
+    if (this.online && this.roomReady && this.ownsRoom() && this.group && this.service) {
+      const scope = this.roomScope();
+      this.workFeed.sync(this.service.rpcFor(this.hostId), this.group, this.capabilities, scope, count => {
+        if (this.alive && this.roomReady && scope === this.roomScope()) this.workingCount = count;
+      });
+    }
     if (!this.roomReady || !this.online || !this.ownsRoom() || !this.group ||
       !this.capabilities.includes('agent-session.structured.v1')) {
       return;
@@ -309,6 +329,8 @@ export struct BotGroupsPage {
   }
 
   private closePrompts(): void {
+    this.workFeed.close();
+    this.workingCount = undefined;
     this.promptFeed?.close();
     this.promptFeed = undefined;
     this.prompts = [];
@@ -394,6 +416,14 @@ export struct BotGroupsPage {
     }
   }
 
+  private readClosed(): void {
+    try {
+      this.closedIds = this.group ? this.closedStore?.read(this.hostId, this.group.id) ?? [] : [];
+    } catch {
+      this.closedIds = [];
+    }
+  }
+
   private pick(group?: BotGroup, thread: string = ''): void {
     if (this.exiting) {
       return;
@@ -413,6 +443,7 @@ export struct BotGroupsPage {
     this.group = group;
     this.onSelection(group?.id ?? '');
     this.thread = thread;
+    this.readClosed();
     this.messages = [];
     this.hasEarlier = false;
     this.restoreDraft();
@@ -481,6 +512,7 @@ export struct BotGroupsPage {
           }
           this.group = page.group;
           this.directId = '';
+          this.readClosed();
           this.restoreDraft();
           this.onSelection(page.group.id);
           if (!current()) {
@@ -562,6 +594,7 @@ export struct BotGroupsPage {
     }
     this.request++;
     this.loading = false;
+    this.createUnknown = false;
     this.editing = group;
     this.editName = group?.name ?? '';
     this.members = group?.members.map(member => member.botId) ?? [];
@@ -635,7 +668,7 @@ export struct BotGroupsPage {
 
   private async save(): Promise<void> {
     if (!this.alive || !this.online || !this.ownsRoom() || this.busy || this.cancellingEdit ||
-      !this.editorOpen || !this.botsReady || this.review ||
+      !this.editorOpen || !this.botsReady || this.review || this.createUnknown ||
       groupEditIssue(this.editName, this.members, this.bots, this.editing)) {
       return;
     }
@@ -654,6 +687,11 @@ export struct BotGroupsPage {
       }
     } catch (error) {
       if (this.alive && scope === this.roomScope()) {
+        if (!this.editing && createUnconfirmed(error as Error)) {
+          // WIRE(T1): resolve bots.groups.create with clientWrite.answer for the original host/write ID.
+          this.createUnknown = true;
+          return;
+        }
         if (this.editing) {
           // Older hosts report stale revisions as generic write failures.
           this.review = error instanceof RpcError && error.code === 'conflict';
@@ -971,9 +1009,33 @@ export struct BotGroupsPage {
     }
   }
 
+  private setThreadClosed(id: string, closed: boolean): void {
+    if (!this.alive || !this.online || !this.ownsRoom() || this.busy || this.picking || !id ||
+      !this.sheetOpen || this.sheet !== 'topics' || !this.group?.threads?.some(topic => topic.id === id)) return;
+    const host = this.hostId;
+    const group = this.group;
+    const failed = (): void => {
+      if (this.alive && this.hostId === host && this.group?.id === group.id) {
+        this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.parity_bot_thread_error')) });
+      }
+    };
+    try {
+      if (!this.closedStore) {
+        failed();
+        return;
+      }
+      this.closedIds = this.closedStore.setClosed(host, group.id, id, closed, failed);
+    } catch {
+      failed();
+      return;
+    }
+    if (closed && this.thread === id) this.pick(group);
+    if (!closed) this.pick(group, id);
+  }
+
   private newThread(): void {
     const groupId = this.group?.id ?? '';
-    if (groupId) {
+    if (groupId && !this.picking) {
       const scope = this.roomScope();
       this.perform(localized($r('app.string.bg_new_topic_failed')), async () => {
         const created = await this.rpc().newThread(groupId);
@@ -986,6 +1048,7 @@ export struct BotGroupsPage {
   }
 
   private stop(): void {
+    if (this.workingCount === 0 || this.picking) return;
     const groupId = this.group?.id ?? '';
     if (groupId) {
       this.perform(localized($r('app.string.bg_stop_partial')), async () => this.rpc().stop(groupId, this.thread || undefined));
@@ -1096,6 +1159,7 @@ export struct BotGroupsPage {
     BotGroupEditor({ hostId: this.hostId, hostName: this.hostName, service: this.service,
       group: this.editing, bots: this.bots, name: $editName, members: $members, busy: this.busy,
       online: this.online, ready: this.botsReady, problem: this.editProblem, review: this.review,
+      createUnknown: this.createUnknown,
       cancel: () => this.cancelEdit(), submit: () => this.save(), retry: () => this.refreshEdit(),
       reviewed: () => this.review = false })
   }
@@ -1211,6 +1275,11 @@ export struct BotGroupsPage {
       localized($r('app.string.bg_new_topic'))) : [];
   }
 
+  private visibleTopics(closed: boolean = false): TopicChoice[] {
+    return this.topics().filter(topic => (topic.id !== '' && topic.id !== this.thread &&
+      this.closedIds.includes(topic.id)) === closed);
+  }
+
   private currentTopic(): string {
     const choice = this.topics().find(topic => topic.id === this.thread);
     return choice ? choice.name + (choice.suffix ? ' · ' + choice.suffix : '') : this.thread;
@@ -1220,32 +1289,56 @@ export struct BotGroupsPage {
   private topicSheet() {
     Scroll() {
       Column({ space: 6 }) {
-        ForEach(this.topics(), (topic: TopicChoice) => {
+        ForEach(this.visibleTopics(), (topic: TopicChoice) => {
+          Row({ space: 4 }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 8 }) {
+                Text(topic.name).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .fontColor($r('app.color.orca_ink'))
+                if (topic.suffix) {
+                  Text(topic.suffix).fontSize(13).fontColor($r('app.color.orca_secondary'))
+                }
+                Stack() {
+                  if (topic.id === this.thread) {
+                    SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
+                  }
+                }.width(24).height(24)
+              }.width('100%')
+            }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding(10)
+              .backgroundColor(topic.id === this.thread ? $r('app.color.orca_list_selected') : Color.Transparent)
+              .border({ width: 1, color: topic.id === this.thread ? $r('app.color.orca_accent') : Color.Transparent })
+              .borderRadius(RADIUS.control).accessibilityText(topic.name + ' ' + topic.suffix + ' · ' + (topic.id === this.thread ?
+                localized($r('app.string.bg_selected')) : localized($r('app.string.bg_not_selected'))))
+              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).enabled(this.online && !this.busy && !this.picking)
+              .onClick(() => {
+                this.sheetOpen = false;
+                if (topic.id !== this.thread) {
+                  this.pick(this.group, topic.id);
+                }
+              })
+            if (topic.id) {
+              Button($r('app.string.parity_bot_close'), { type: ButtonType.Normal })
+                .height(44).borderRadius(RADIUS.control).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
+                .accessibilityText(localized($r('app.string.parity_bot_close')) + ' ' + topic.name + ' ' + topic.suffix)
+                .enabled(this.online && !this.busy && !this.picking).focusBox(actionFocus())
+                .onClick(() => this.setThreadClosed(topic.id, true))
+            }
+          }.width('100%')
+        }, (topic: TopicChoice) => JSON.stringify([topic.id, topic.name, topic.suffix]))
+        if (this.visibleTopics(true).length) {
+          Text($r('app.string.parity_bot_closed')).width('100%').padding(10)
+            .fontSize(14).fontColor($r('app.color.orca_secondary'))
+        }
+        ForEach(this.visibleTopics(true), (topic: TopicChoice) => {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 8 }) {
-              Text(topic.name).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .fontColor($r('app.color.orca_ink'))
-              if (topic.suffix) {
-                Text(topic.suffix).fontSize(13).fontColor($r('app.color.orca_secondary'))
-              }
-              Stack() {
-                if (topic.id === this.thread) {
-                  SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
-                }
-              }.width(24).height(24)
+              Text(topic.name + ' ' + topic.suffix).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontColor($r('app.color.orca_secondary'))
+              Text($r('app.string.parity_bot_reopen')).fontColor($r('app.color.orca_accent'))
             }.width('100%')
-          }.width('100%').constraintSize({ minHeight: 48 }).padding(10)
-            .backgroundColor(topic.id === this.thread ? $r('app.color.orca_list_selected') : Color.Transparent)
-            .border({ width: 1, color: topic.id === this.thread ? $r('app.color.orca_accent') : Color.Transparent })
-            .borderRadius(RADIUS.control).accessibilityText(topic.name + ' ' + topic.suffix + ' · ' + (topic.id === this.thread ?
-              localized($r('app.string.bg_selected')) : localized($r('app.string.bg_not_selected'))))
-            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).enabled(this.online && !this.busy && !this.picking)
-            .onClick(() => {
-              this.sheetOpen = false;
-              if (topic.id !== this.thread) {
-                this.pick(this.group, topic.id);
-              }
-            })
+          }.width('100%').constraintSize({ minHeight: 48 }).padding(10).borderRadius(RADIUS.control)
+            .backgroundColor(Color.Transparent).focusBox(actionFocus()).enabled(this.online && !this.busy && !this.picking)
+            .onClick(() => this.setThreadClosed(topic.id, false))
         }, (topic: TopicChoice) => JSON.stringify([topic.id, topic.name, topic.suffix]))
       }.width('100%').padding(14)
     }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
@@ -1255,6 +1348,12 @@ export struct BotGroupsPage {
   private groupMenu() {
     Menu() {
       MenuItemGroup() {
+        MenuItem({ content: localized($r('app.string.parity_bot_new_thread')) })
+          .enabled(this.online && this.roomReady && !this.busy && !this.picking).onClick(() => this.newThread())
+        if (this.visibleTopics(true).length) {
+          MenuItem({ content: localized($r('app.string.parity_bot_closed')) })
+            .enabled(this.online && !this.busy && !this.picking).onClick(() => this.showSheet('topics'))
+        }
         MenuItem({ content: localized($r('app.string.bg_manage')) })
           .enabled(this.online && this.roomReady && !this.busy && !this.picking)
           .onClick(() => this.beginEdit(this.group))
@@ -1280,11 +1379,12 @@ export struct BotGroupsPage {
         action: () => this.back() })
       if (this.group) {
         BotGroupFaces({ hostId: this.hostId, members: groupPortrait(this.hostId, this.group, this.bots).members,
-          faceSize: 32, service: this.service })
+          faceSize: 24, service: this.service })
         Column({ space: 2 }) {
           Text(this.group.name).fontSize(17).fontWeight(FontWeight.Medium).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_ink'))
-          Text(this.memberCount(this.group)).fontSize(12).fontColor($r('app.color.orca_secondary')).maxLines(1)
+          Text(this.workingCount ? localizedArgs($r('app.string.bot_working_count'), this.workingCount) :
+            this.memberCount(this.group)).fontSize(12).fontColor($r('app.color.orca_secondary')).maxLines(1)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         Button({ type: ButtonType.Normal }) {
           UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 21, tint: $r('app.color.orca_ink') })
@@ -1297,7 +1397,7 @@ export struct BotGroupsPage {
         IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.bg_refresh')),
           available: this.online && !this.busy && !this.loading, action: () => this.refresh() })
         if (!this.directId) {
-          IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_new_group')), solid: true,
+          IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bot_create_group')), solid: true,
             available: this.online && !this.busy, action: () => this.beginEdit() })
         }
       }
@@ -1309,16 +1409,23 @@ export struct BotGroupsPage {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 6 }) {
+          UiIcon({ glyph: this.thread ? $r('app.media.ui_message_square') : $r('app.media.ui_users_round'),
+            iconSize: 18, tint: $r('app.color.orca_secondary') })
           Text(this.currentTopic()).layoutWeight(1).fontSize(15).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.topics().length.toString()).fontSize(13).fontColor($r('app.color.orca_secondary'))
           UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 14, tint: $r('app.color.orca_secondary') })
         }.width('100%')
       }.layoutWeight(1).constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).padding(8)
-        .accessibilityText(this.currentTopic() + ' · ' + localizedArgs($r('app.string.bg_open_count'), this.topics().length))
+        .accessibilityText(this.currentTopic())
         .enabled(this.online && !this.busy && !this.picking).onClick(() => this.showSheet('topics'))
         .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-      IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_new_thread')), showLabel: true,
+      Button(this.visibleTopics().length.toString(), { type: ButtonType.Normal })
+        .height(44).constraintSize({ minWidth: 44 }).borderRadius(RADIUS.control).fontSize(14)
+        .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
+        .accessibilityText(localizedArgs($r('app.string.bg_open_count'), this.visibleTopics().length))
+        .enabled(this.online && !this.busy && !this.picking).onClick(() => this.showSheet('topics'))
+        .focusBox(actionFocus())
+      IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_new_thread')),
         available: this.online && this.roomReady && !this.busy && !this.picking, action: () => this.newThread() })
     }.width('100%').padding({ left: 8, right: 8 })
   }
@@ -1420,10 +1527,13 @@ export struct BotGroupsPage {
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).fontSize(13)
             .enabled(this.composerReady() && this.botsReady).focusBox(actionFocus()).onClick(() => this.showSheet('contacts'))
           Blank()
-          Button(localized($r('app.string.bg_stop_room')), { type: ButtonType.Normal })
-            .constraintSize({ maxWidth: '52%', minHeight: 44 }).borderRadius(RADIUS.control).padding(6)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary')).fontSize(13)
-            .enabled(this.online && this.roomReady && !this.busy && !this.picking).focusBox(actionFocus()).onClick(() => this.stop())
+          if (this.workingCount !== 0) {
+            Button(localized($r('app.string.bg_stop_room')), { type: ButtonType.Normal })
+              .constraintSize({ maxWidth: '52%', minHeight: 44 }).borderRadius(RADIUS.control).padding(6)
+              .backgroundColor(Color.Transparent).fontColor(this.workingCount ?
+                  $r('app.color.orca_danger') : $r('app.color.orca_secondary')).fontSize(13)
+              .enabled(this.online && this.roomReady && !this.busy && !this.picking).focusBox(actionFocus()).onClick(() => this.stop())
+          }
         }.width('100%')
       }.width('100%').padding({ left: 10, right: 10, top: 10, bottom: 4 })
     }.width('100%').constraintSize({ maxHeight: '50%' }).scrollBar(BarState.Off)
@@ -1434,13 +1544,16 @@ export struct BotGroupsPage {
 
   @Builder
   private groupChat() {
-    this.topicBar()
+    if (this.visibleTopics().length > 1) {
+      this.topicBar()
+    }
     if (!this.roomLoaded && this.loading) {
       Column() {
         LoadingSkeleton({ chat: true, label: localized($r('app.string.bg_loading')) })
       }.layoutWeight(1).width('100%')
     } else if (this.group) {
       BotGroupTranscript({ service: this.service, hostId: this.hostId, hostName: this.hostName, group: this.group,
+        threadTitle: this.thread ? this.currentTopic() : '',
         bots: this.bots, messages: this.messages, ready: this.roomReady, hasEarlier: this.hasEarlier,
         canRead: this.online && this.roomReady && !this.loading && !this.busy, earlier: () => this.load(true),
         previewEnabled: this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'),
@@ -1487,7 +1600,7 @@ export struct BotGroupsPage {
         } else if (!this.listed && (this.loading || this.createPending)) {
           LoadingSkeleton({ label: localized($r('app.string.bg_loading')) })
         } else if (this.listed && this.online && !this.syncProblem) {
-          Notice({ title: localized($r('app.string.bg_empty')), action: localized($r('app.string.bg_new_group')),
+          Notice({ title: localized($r('app.string.bg_empty')), action: localized($r('app.string.bot_create_group')),
             onAction: () => this.beginEdit() })
         }
       }.width('100%').padding(8)
@@ -1511,6 +1624,7 @@ export struct BotGroupsPage {
       }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding({ left: 6, right: 6 })
         .onAppear(() => this.editorHostReady())
         .bindSheet($$this.editorOpen, this.editor(), { height: SheetSize.LARGE, showClose: false,
+          backgroundColor: $r('app.color.orca_sheet_surface'),
           onWillDismiss: (action: DismissSheetAction) => this.cancelEdit(action),
           onDisappear: () => this.editorDismissed() })
     }.width('100%').height('100%').alignItems(HorizontalAlign.Center)

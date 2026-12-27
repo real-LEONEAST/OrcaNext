@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
+import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { HomeBots } from '../entry/src/main/ets/app/HomeBots.ets';
 import { BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import {
-  botCreateInput, botCreateTarget, botEntry, createTargets, validBotName
+  botCreateInput, botCreateTarget, createUnconfirmed, botEntry, createTargets, validBotName
 } from '../entry/src/main/ets/ui/models/BotCreateTargets.ets';
 
 const source = path => readFileSync(new URL('../entry/src/main/ets/ui/' + path + '.ets', import.meta.url), 'utf8')
@@ -106,7 +107,7 @@ test('name uses UTF-16 units, controls are rejected, and purpose is confined to 
 function component(code, start, end) {
   const from = code.indexOf(start), to = code.indexOf(end, from);
   assert.ok(from >= 0 && to > from);
-  const deps = { botEntry, createTargets, ConnectionState, botCreateInput, sendError: e => e.message,
+  const deps = { botEntry, createTargets, ConnectionState, botCreateInput, createUnconfirmed, RpcError,
     localized: x => x, $r: x => x };
   const js = ts.transpileModule('class Page {\n' + code.slice(from, to) + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
@@ -261,7 +262,7 @@ test('the creation sheet reads host choices and passes seed text to the same com
     }
   };
   const service = { getHostSnapshot: id => host(id), rpcFor(id) { assert.equal(id, 'b'); return rpc; } };
-  const sheet = Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private form'), {
+  const sheet = Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private title'), {
     service, hosts: [computer('b', 0)], request: 0, kind: 'bot', avatar: '🐳', name: ' Whale ',
     description: ' Review ', onCreated: row => created.push(row)
   });
@@ -272,6 +273,8 @@ test('the creation sheet reads host choices and passes seed text to the same com
   assert.deepEqual(calls, [['read'], ['create', { name: 'Whale', agent: 'pi', avatar: '🐳', seed: 'Review' }]]);
   assert.equal(created[0].hostId, 'b');
   assert.equal(created[0].bot, bot);
+  await sheet.submit();
+  assert.equal(calls.length, 2);
 });
 
 test('opening, choosing a computer and cancelling never write; only a valid submission writes once to that computer', async () => {
@@ -297,7 +300,7 @@ test('opening, choosing a computer and cancelling never write; only a valid subm
   root.menuClosed();
   assert.equal(root.createKind, 'bot');
   const receipt = Promise.withResolvers(), slow = Promise.withResolvers();
-  const make = () => Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private form'), {
+  const make = () => Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private title'), {
     service, hosts, request: 0, kind: 'bot', avatar: '', name: '', description: '',
     readAgents: async target => target.hostId === 'a' ? slow.promise :
       { agents: ['bad', 'other'], unavailable: ['bad'], defaultAgent: 'bad' },
@@ -306,7 +309,7 @@ test('opening, choosing a computer and cancelling never write; only a valid subm
   });
   const cancelled = make();
   cancelled.aboutToAppear();
-  assert.equal(cancelled.selected, undefined);
+  assert.equal(cancelled.selected.hostId, 'a');
   await cancelled.choose(hosts[1].creation);
   cancelled.name = 'Cancelled';
   cancelled.aboutToDisappear();
@@ -336,4 +339,56 @@ test('opening, choosing a computer and cancelling never write; only a valid subm
   assert.deepEqual(busy, [true, false]);
   assert.equal(calls[0].hostId, 'b');
   assert.equal(calls[0].bot.id, 'new');
+});
+
+test('first eligible host opens immediately, retains manual Agent across switches and shows refusal details', async () => {
+  const hosts = [computer('disabled', 2, all, false), computer('a', 2), computer('b', 2)];
+  const sheet = Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private title'), {
+    service: { getHostSnapshot: id => host(id) }, hosts, request: 0, kind: 'bot',
+    readAgents: async target => ({ agents: ['codex', 'pi', 'claude'], defaultAgent: 'codex',
+      unavailable: target.hostId === 'b' ? ['claude'] : [], unavailableReasons: { claude: 'Not installed' } })
+  });
+  sheet.aboutToAppear();
+  await settle();
+  assert.equal(sheet.selected.hostId, 'a');
+  assert.equal(sheet.reason(sheet.computers()[0]), 'app.string.bot_mgmt_disabled');
+  sheet.preferredAgent = 'pi';
+  await sheet.choose(hosts[2].creation);
+  assert.equal(sheet.agent, 'pi');
+  assert.equal(sheet.agentReason('claude'), 'Not installed');
+  sheet.preferredAgent = 'claude';
+  await sheet.choose(hosts[2].creation);
+  assert.equal(sheet.agent, 'codex');
+  await sheet.choose(hosts[1].creation);
+  assert.equal(sheet.agent, 'claude');
+});
+
+test('a rejected Bot can be corrected, while a missing receipt blocks another write or host change', async () => {
+  for (const code of ['timeout', 'disconnected', 'protocol']) {
+    const writes = [];
+    const hosts = [computer('a', 2), computer('b', 2)];
+    const sheet = Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private title'), {
+      service: { getHostSnapshot: id => host(id) }, hosts, request: 0, kind: 'bot', name: 'A', description: '',
+      readAgents: async () => ({ agents: ['pi'], unavailable: [] }),
+      onSubmit: async (target, input) => {
+        writes.push([target.hostId, input.name]);
+        if (writes.length === 1) throw new RpcError('permission_denied', 'rejected', undefined, true);
+        if (code === 'protocol') return {};
+        throw new RpcError(code, 'lost');
+      }
+    });
+    sheet.aboutToAppear();
+    await settle();
+    await sheet.submit();
+    assert.equal(sheet.unconfirmed, false);
+    assert.equal(sheet.problem, 'app.string.parity_bot_refused');
+    sheet.name = 'B';
+    await sheet.submit();
+    assert.equal(sheet.unconfirmed, true);
+    assert.equal(sheet.problem, 'app.string.bot_create_check');
+    await sheet.choose(hosts[1].creation);
+    await sheet.submit();
+    assert.equal(sheet.selected.hostId, 'a');
+    assert.deepEqual(writes, [['a', 'A'], ['a', 'B']]);
+  }
 });
