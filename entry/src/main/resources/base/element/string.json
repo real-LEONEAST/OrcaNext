@@ -1686,6 +1686,7 @@
     { "name": "bot_create_new", "value": "新建 Bot" },
     { "name": "bot_create_group", "value": "新建群组" },
     { "name": "bot_create_options", "value": "新建 Bot 或群组" },
+    { "name": "bot_create_no_target", "value": "当前没有符合创建条件的电脑，请刷新后重试。" },
     { "name": "bot_create_name", "value": "Bot 名称" },
     { "name": "bot_create_name_hint", "value": "输入名称，最多 64 个字符" },
     { "name": "bot_create_invalid", "value": "请输入非空名称，最多 64 个 UTF-16 码元，不能包含控制字符。" },

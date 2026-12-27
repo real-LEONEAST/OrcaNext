@@ -114,6 +114,139 @@ function component(code, start, end) {
   return Function(...Object.keys(deps), js + '\nreturn new Page()')(...Object.values(deps));
 }
 
+function createRoot(hosts = [computer('a', 2), computer('b', 2)]) {
+  const root = component(page, '  private entry()', '  @Builder\n  private createSheet');
+  const opened = [], notices = [];
+  return Object.assign(root, {
+    active: true, visible: true, acrossHosts: () => true, hasHomeRows: () => true, homeHosts: hosts,
+    createOpen: false, opened, notices, refreshes: 0, blurCount: 0,
+    service: { getHostSnapshot: id => host(id), rpcFor() { assert.fail('opening never writes'); } },
+    getUIContext: () => ({
+      getFocusController: () => ({ clearFocus() { root.blurCount++; } }),
+      getPromptAction: () => ({ showToast({ message }) { notices.push(message); } })
+    }),
+    refresh() { this.refreshes++; }, onCreateGroup: id => opened.push(id)
+  });
+}
+
+test('creation and filters have distinct permanent hosts and dismissal callbacks', () => {
+  const build = page.slice(page.indexOf('  build() {'));
+  assert.match(build, /build\(\) \{\s*Column\(\) \{\s*Row\(\) \{[^]*?this\.createAction\(\)\s*\}\.height\(56\)[^{}]*?\{ right: 6 \}[^{}]*?\.bindSheet\(\$\$this\.createOpen,/);
+  assert.match(build, /\}\.width\('100%'\)\.height\('100%'\)\.alignItems\(HorizontalAlign.Start\)\.backgroundColor\([^\n]+\n\s*\.bindSheet\(\$\$this\.filterOpen,/);
+  assert.equal(build.match(/\.bindSheet\(/g).length, 2);
+  assert.doesNotMatch(build, /\.bindSheet\([^]*?\}\)\s*\.bindSheet\(/);
+  assert.match(build, /onWillDismiss: .*this\.dismissCreation\(action\),\s*onDisappear: .*this\.createDismissed\(\)/);
+  assert.match(page, /\.bindMenu\(this\.creationMenu\(\), \{\s*onWillAppear: .*this\.menuOpening\(\),\s*onDisappear: .*this\.menuClosed\(\)/);
+  assert.match(page, /onBusy: .*this\.createBusy = busy/);
+  assert.match(page, /FloatingSearchBar\(\{[^]*?onSubmit: .*this\.clearSearchFocus\(\)/);
+});
+
+test('menu actions only commit once after exit and are discarded on cancel, navigation or destruction', () => {
+  const root = createRoot();
+  const menu = root.creationMenu();
+  root.menuOpening();
+  root.menuClosed();
+  assert.equal(root.createOpen, false);
+  root.menuOpening();
+  menu[0].action();
+  menu[1].action();
+  assert.equal(root.createOpen, false);
+  assert.equal(root.blurCount, 0);
+  root.menuClosed();
+  root.menuClosed();
+  assert.equal(root.createOpen, true);
+  assert.equal(root.createKind, 'bot');
+  root.startCreate('bot');
+  assert.equal(root.blurCount, 1);
+  root.createDismissed();
+  for (const flag of ['visible', 'active']) {
+    root.menuOpening();
+    menu[0].action();
+    root[flag] = false;
+    root.menuClosed();
+    root[flag] = true;
+    assert.equal(root.createOpen, false);
+    assert.equal(root.menuKind, undefined);
+  }
+  root.menuOpening();
+  menu[1].action();
+  root.resetCreation();
+  root.menuClosed();
+  assert.deepEqual(root.opened, []);
+  assert.equal(root.createOpen, false);
+  assert.match(page, /aboutToDisappear\(\): void \{\s*this\.visible = false;\s*this\.resetCreation\(\)/);
+  assert.match(page, /private syncHost\(\): void \{\s*if \(!this\.visible \|\| !this\.active\) \{\s*this\.resetCreation\(\)/);
+  assert.match(page, /private hostChanged\(\): void \{\s*this\.epoch = 0;\s*this\.resetCreation\(\)/);
+});
+
+test('menu rechecks the offered computers and reports loading, missing and reconnected targets', () => {
+  const a = computer('a', 2);
+  const root = createRoot([a]);
+  const reconnect = computer('a', 2), loading = computer('a', 2);
+  reconnect.creation.epoch++;
+  loading.creation.bot = loading.creation.group = 'loading';
+  for (const next of [[], [computer('b', 2)], [reconnect], [loading]]) {
+    root.homeHosts = [a];
+    root.menuOpening();
+    root.creationMenu()[1].action();
+    root.homeHosts = next;
+    root.menuClosed();
+    assert.equal(root.createOpen, false);
+  }
+  assert.deepEqual(root.opened, []);
+  assert.deepEqual(root.notices, ['app.string.bot_create_no_target', 'app.string.agent_problem_target_changed',
+    'app.string.agent_problem_target_changed', 'app.string.bot_loading']);
+});
+
+test('group target waits for the picker to disappear, then checks both epoch and eligibility exactly once', () => {
+  for (const change of ['none', 'epoch', 'missing', 'inactive', 'destroyed']) {
+    const root = createRoot();
+    root.startCreate('group');
+    assert.equal(root.createOpen, true);
+    root.chooseGroup(root.homeHosts[1].creation);
+    root.chooseGroup(root.homeHosts[0].creation);
+    assert.equal(root.createOpen, false);
+    assert.deepEqual(root.opened, []);
+    root.startCreate('bot');
+    assert.equal(root.createOpen, false);
+    if (change === 'epoch') root.service.getHostSnapshot = id => host(id, 2);
+    if (change === 'missing') root.homeHosts.pop();
+    if (change === 'inactive') root.active = false;
+    if (change === 'destroyed') root.resetCreation();
+    root.createDismissed();
+    root.createDismissed();
+    assert.deepEqual(root.opened, change === 'none' ? ['b'] : []);
+    assert.equal(root.refreshes, ['epoch', 'missing'].includes(change) ? 1 : 0);
+    assert.equal(root.notices.length, root.refreshes);
+  }
+});
+
+test('first Bot opens directly, busy blocks gestures and disconnect releases the selected computer', () => {
+  const root = createRoot([computer('a', 0)]);
+  root.hasHomeRows = () => false;
+  assert.equal(root.entry(), 'first');
+  root.startCreate('bot');
+  assert.equal(root.createOpen, true);
+  let dismissed = 0;
+  const action = { dismiss() { dismissed++; } };
+  root.createBusy = true;
+  root.dismissCreation(action);
+  assert.equal(dismissed, 0);
+  root.createBusy = false;
+  root.dismissCreation(action);
+  assert.equal(dismissed, 1);
+  root.createDismissed();
+  assert.equal(root.createOpen, false);
+  root.startCreate('bot');
+  const sync = component(page, '  private syncHost()', '  private loadBots(');
+  Object.assign(root, { hostId: 'a', syncCatalog() {}, loadBots() {} });
+  root.service.getHostSnapshot = id => host(id, 2);
+  sync.syncHost.call(root);
+  assert.equal(root.createOpen, false);
+  assert.equal(root.sheetTargets, undefined);
+  assert.deepEqual(root.notices, ['app.string.agent_problem_target_changed']);
+});
+
 test('the creation sheet reads host choices and passes seed text to the same computer for a confirmed Bot', async () => {
   const calls = [], created = [];
   const bot = { id: 'new', name: 'Whale', agent: 'pi' };
@@ -144,21 +277,24 @@ test('the creation sheet reads host choices and passes seed text to the same com
 test('opening, choosing a computer and cancelling never write; only a valid submission writes once to that computer', async () => {
   const hosts = [computer('a', 2), computer('b', 2)], writes = [], opened = [], calls = [];
   const service = { getHostSnapshot: id => host(id) };
-  const root = Object.assign(component(page, '  private entry()', '  @Builder\n  private createSheet'), {
-    service, active: true, acrossHosts: () => true, hasHomeRows: () => true, homeHosts: hosts,
-    searchInput: { stopEditing() {} }, onCreateGroup: id => opened.push(id)
-  });
+  const root = createRoot(hosts);
+  root.onCreateGroup = id => opened.push(id);
   const menu = root.creationMenu();
   assert.deepEqual(menu.map(i => i.value), ['app.string.bot_create_new', 'app.string.bot_create_group']);
+  root.menuOpening();
   menu[1].action();
+  assert.equal(root.createOpen, false);
+  root.menuClosed();
   assert.equal(root.createKind, 'group');
   assert.deepEqual(opened, []);
-  root.createOpen = false;
+  root.createDismissed();
   root.homeHosts = [hosts[1]];
   root.startCreate('group');
   assert.deepEqual(opened, ['b']);
   root.homeHosts = hosts;
+  root.menuOpening();
   menu[0].action();
+  root.menuClosed();
   assert.equal(root.createKind, 'bot');
   const receipt = Promise.withResolvers(), slow = Promise.withResolvers();
   const make = () => Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private form'), {
@@ -177,6 +313,8 @@ test('opening, choosing a computer and cancelling never write; only a valid subm
   await cancelled.submit();
   assert.deepEqual(writes, []);
   const sheet = make();
+  const busy = [];
+  sheet.onBusy = value => busy.push(value);
   sheet.aboutToAppear();
   const late = sheet.choose(hosts[0].creation);
   await sheet.choose(hosts[1].creation);
@@ -192,8 +330,10 @@ test('opening, choosing a computer and cancelling never write; only a valid subm
   const pending = sheet.submit();
   await sheet.submit();
   assert.deepEqual(writes, [['b', { name: 'B', agent: 'other' }]]);
+  assert.deepEqual(busy, [true]);
   receipt.resolve({ id: 'new', name: 'B' });
   await pending;
+  assert.deepEqual(busy, [true, false]);
   assert.equal(calls[0].hostId, 'b');
   assert.equal(calls[0].bot.id, 'new');
 });

@@ -218,7 +218,7 @@ class HostToolsRoute {
   groupId: string;
   restoredGroup?: GroupPage;
   groupBack?: () => boolean;
-  readonly entryMode: 'list' | 'room' | 'create';
+  entryMode: 'list' | 'room' | 'create';
 
   constructor(hostId: string, initialBotId: string = '', initialBotName: string = '', initialGroupId: string = '',
     entryMode: 'list' | 'room' | 'create' = 'list') {
@@ -1844,6 +1844,7 @@ struct Index {
   }
 
   private groupSelected(route: HostToolsRoute, id: string): void {
+    if (id && route.entryMode === 'create') route.entryMode = 'room';
     route.groupId = id;
     route.restoredGroup = undefined;
     this.rememberPlace();
@@ -2728,6 +2729,10 @@ struct Index {
   }
 
   private openDetail(name: string, param?: Object, fromNotice: boolean = false): void {
+    if (name === 'bot-groups' && param instanceof HostToolsRoute && param.entryMode === 'create' &&
+      (this.paths.getParamByName(name) as Object[]).some(route => route instanceof HostToolsRoute && route.entryMode === 'create')) {
+      return;
+    }
     this.launch?.cancel();
     this.navigationRequest++;
     const top = this.paths.getAllPathName().pop() ?? '';
@@ -3835,9 +3840,8 @@ struct Index {
           onGroupChanged: (hostId: string, groupId: string) => this.refreshGroups(hostId, groupId),
           onSelection: (id: string) => this.groupSelected(param as HostToolsRoute, id),
           onBack: () => {
-            const route = param as HostToolsRoute;
-            this.popPage();
-            this.refreshGroups(route.hostId, route.groupId);
+            // The revealed destination (or navbar) already refreshes through pageReturned.
+            if (this.paths.getParamByIndex(this.paths.size() - 1) === param) this.popPage();
           } })
       } else if (name === 'automations') {
         AutomationsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,

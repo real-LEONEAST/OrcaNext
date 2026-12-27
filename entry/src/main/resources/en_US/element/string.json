@@ -1686,6 +1686,7 @@
     { "name": "bot_create_new", "value": "New Bot" },
     { "name": "bot_create_group", "value": "New group" },
     { "name": "bot_create_options", "value": "Create a Bot or group" },
+    { "name": "bot_create_no_target", "value": "No computer is available for creation. Refresh and try again." },
     { "name": "bot_create_name", "value": "Bot name" },
     { "name": "bot_create_name_hint", "value": "Enter a name (up to 64 characters)" },
     { "name": "bot_create_invalid", "value": "Enter a nonblank name of up to 64 UTF-16 units without control characters." },

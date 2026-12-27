@@ -464,7 +464,11 @@ test('group route preserves explicit creation, direct room and legacy list origi
   assert.match(index, /onBackPressed\(\(\) => \{\s*if \(name === 'bot-groups'[^]*?return param\.groupBack\?\.\(\) \?\? false/);
   assert.match(index, /onGroupChanged: \(hostId: string, groupId: string\) => this\.refreshGroups\(hostId, groupId\)/);
   assert.match(bots, /HomeBotList\(\{ service: this\.service/);
-  assert.match(index, /BotGroupsPage\(\{[^]*?restoredGroup:[^]*?onSelection:[^]*?onBack: \(\) => \{[^]*?this.popPage\(\);[^]*?this.refreshGroups\(route.hostId, route.groupId\)/);
+  const route = part(index, 'BotGroupsPage({', "} else if (name === 'automations')");
+  assert.match(route, /restoredGroup:[^]*?onSelection:[^]*?onBack: \(\) => \{[^]*?if \(this\.paths\.getParamByIndex\(this\.paths\.size\(\) - 1\) === param\) this\.popPage\(\);/);
+  assert.doesNotMatch(route.slice(route.indexOf('onBack:')), /refreshGroups|syncHomeBots|pageReturned\(/);
+  assert.match(index, /\.onShown\(\(\) => \{\s*this\.destinationVisibility\(param, true\);\s*this\.pageReturned\(\);/);
+  assert.match(index, /\.onNavBarStateChange\(visible => \{\s*if \(visible\) \{\s*this\.pageReturned\(\);/);
 });
 
 test('opening a room or cancelling group creation preserves the underlying wide detail', () => {
@@ -475,6 +479,7 @@ test('opening a room or cancelling group creation preserves the underlying wide 
   const previous = { name: 'bot-chat' }, stack = [previous];
   Object.assign(page, { compact: () => false, syncRoute() {}, navigationRequest: 0, paths: {
     getAllPathName: () => stack.map(path => path.name), pushPath: path => stack.push(path),
+    getParamByName: name => stack.filter(path => path.name === name).map(path => path.param),
     replacePath: path => stack.splice(-1, 1, path), pop: () => stack.pop()
   } });
   const direct = page.make('a', '', '', 'room-id');
@@ -484,4 +489,28 @@ test('opening a room or cancelling group creation preserves the underlying wide 
   assert.equal(stack.at(-1).param, direct);
   page.popPage();
   assert.deepEqual(stack, [previous]);
+});
+
+test('both compact and wide navigation allow one create route at a time and promote a saved room', () => {
+  for (const compact of [true, false]) {
+    const stack = [];
+    const page = methods(part(index, '  private openDetail(', '  private changeSection(') +
+      part(index, '  private groupSelected(', '  private pairFromDiagnostics(') +
+      'make(id) { return new HostToolsRoute(id, "", "", "", "create"); }', { replaceTopDetail },
+      part(index, 'class HostToolsRoute', 'class BotCatalogRoute'));
+    Object.assign(page, { compact: () => compact, syncRoute() {}, rememberPlace() {}, navigationRequest: 0,
+      paths: { getAllPathName: () => stack.map(p => p.name), pushPath: p => stack.push(p),
+        getParamByName: name => stack.filter(p => p.name === name).map(p => p.param) } });
+    const first = page.make('a');
+    for (const route of [first, page.make('a'), page.make('b')]) page.openDetail('bot-groups', route);
+    assert.equal(stack.length, 1);
+    assert.equal(stack[0].param, first);
+    assert.equal(page.navigationRequest, 1);
+    page.groupSelected(first, 'saved');
+    assert.equal(first.entryMode, 'room');
+    assert.equal(first.groupId, 'saved');
+    page.openDetail('bot-groups', page.make('b'));
+    assert.equal(stack.length, 2);
+    assert.equal(stack[1].param.hostId, 'b');
+  }
 });

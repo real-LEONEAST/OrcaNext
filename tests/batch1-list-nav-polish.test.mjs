@@ -187,7 +187,7 @@ test('HomePage, BotConversationsPage, DetailHeader, AutomationsPage, SettingsPag
   assert.match(bots, /minHeight: 64/);
   assert.match(bots, /this\.openChat\(bot, undefined, true\)/);
   const header = bots.slice(bots.indexOf('  private createAction()'), bots.indexOf('  private emptyMessage()'));
-  assert.match(header, /ui_plus[^]*?\.width\(44\)\.height\(44\)[^]*?\.borderRadius\(RADIUS.control\)[^]*?\.bindMenu\(this.creationMenu\(\)\)/);
+  assert.match(header, /ui_plus[^]*?\.width\(44\)\.height\(44\)[^]*?\.borderRadius\(RADIUS.control\)[^]*?\.bindMenu\(this\.creationMenu\(\),\s*\{[^}]*onDisappear: \(\) => this\.menuClosed\(\)/);
   assert.doesNotMatch(bots, /ui_ellipsis|quickStartChat|startBotConversation/);
   assert.match(bots, /Refresh\(\{ refreshing:[^]*?\.onRefreshing\([^]*?this\.refresh\(\)/);
 

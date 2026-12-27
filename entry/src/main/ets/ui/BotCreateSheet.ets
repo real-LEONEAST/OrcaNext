@@ -21,6 +21,8 @@ export struct BotCreateSheet {
   onCreated: (row: HomeBotRow) => void = () => {};
   onGroup: (target: BotCreateTarget) => void = () => {};
   onCancel: () => void = () => {};
+  onTarget?: (target: BotCreateTarget) => void;
+  onBusy?: (busy: boolean) => void;
   @State private selected?: BotCreateTarget = undefined;
   @State private name: string = '';
   @State private description: string = '';
@@ -73,13 +75,18 @@ export struct BotCreateSheet {
   }
 
   private async choose(target: BotCreateTarget): Promise<void> {
-    if (this.busy || this.unconfirmed || !this.current(target)) return;
+    if (this.busy || this.unconfirmed || !this.visible) return;
+    if (!this.current(target)) {
+      this.problem = localized($r('app.string.agent_problem_target_changed'));
+      return;
+    }
     if (this.kind === 'group') {
       this.onGroup(target);
       return;
     }
     const request = ++this.request;
     this.selected = target;
+    this.onTarget?.(target);
     this.agent = '';
     this.agents = [];
     this.problem = '';
@@ -109,6 +116,7 @@ export struct BotCreateSheet {
     if (this.kind !== 'bot' || this.loading || this.busy ||
       this.unconfirmed || !target || !this.current(target) || !input) return;
     this.busy = true;
+    this.onBusy?.(true);
     this.problem = '';
     try {
       const bot = await this.onSubmit(target, input);
@@ -124,6 +132,7 @@ export struct BotCreateSheet {
       }
     } finally {
       this.busy = false;
+      if (this.visible) this.onBusy?.(false);
     }
   }
 

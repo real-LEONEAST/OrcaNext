@@ -60,8 +60,90 @@ test('direct read bypasses list, consumes the exact target once and returns dire
   const create = controller({ group: undefined, entryMode: 'create', editorOpen: true, onBack: c.onBack });
   create.back();
   assert.equal(create.editorOpen, false);
+  create.back();
+  assert.equal(calls.length, 3);
+  create.editorDismissed();
+  create.editorDismissed();
+  create.back();
   assert.equal(calls.at(-1), 'back');
   assert.equal(calls.length, 4);
+});
+
+test('create waits for the sheet host and reads the roster once in either connection order', async () => {
+  const appear = source.slice(source.indexOf('  aboutToAppear()'), source.indexOf('  aboutToDisappear()'));
+  assert.doesNotMatch(appear, /beginEdit\(|editorOpen\s*=\s*true/);
+  assert.match(source, /\.onAppear\(\(\) => this\.editorHostReady\(\)\)\s*\.bindSheet\(\$\$this\.editorOpen,[^]*?onWillDismiss: .*this\.cancelEdit\(action\),\s*onDisappear: .*this\.editorDismissed\(\)/);
+  assert.match(source, /this\.createPending = false;\s*this\.beginEdit\(\);/);
+  for (const connectedFirst of [false, true]) {
+    const reads = [], exits = [];
+    let connected = connectedFirst, sync;
+    const service = {
+      observeHosts(cb) { sync = cb; sync(); return () => {}; },
+      getHostSnapshot: () => ({ profile: { name: 'Host' }, connectionEpoch: 3,
+        state: connected ? ConnectionState.Connected : ConnectionState.Idle }),
+      rpcFor: () => ({
+        listBots: async () => { reads.push('bots'); return { bots }; },
+        status: async () => { reads.push('status'); return { capabilities: [] }; },
+        groups: { list: async () => { reads.push('groups'); return []; }, save: async () => reads.push('write') }
+      })
+    };
+    const c = controller({ service, group: undefined, online: false, entryMode: 'create', editorOpen: false,
+      botsReady: false, initialGroupId: '', restoredGroup: page([1]), onBack: () => exits.push('back') });
+    c.aboutToAppear();
+    c.refresh();
+    await c.load();
+    assert.equal(c.createPending, true);
+    assert.equal(c.editorOpen, false);
+    assert.deepEqual(reads, connectedFirst ? ['status'] : []);
+    c.editorHostReady();
+    assert.equal(c.editorOpen, true);
+    assert.equal(c.createPending, false);
+    assert.equal(c.online, connectedFirst);
+    c.editName = 'preserve';
+    c.editorHostReady();
+    c.beginEdit();
+    connected = true;
+    sync();
+    sync();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(c.editName, 'preserve');
+    assert.equal(c.botsReady, true);
+    assert.deepEqual([...reads].sort(), ['bots', 'status']);
+    const action = { dismiss() { exits.push('dismiss'); } };
+    c.busy = true;
+    c.cancelEdit(action);
+    assert.deepEqual(exits, []);
+    c.busy = false;
+    c.cancelEdit(action);
+    c.cancelEdit(action);
+    c.back();
+    assert.deepEqual(exits, ['dismiss']);
+    c.editorDismissed();
+    c.editorDismissed();
+    c.editorHostReady();
+    c.back();
+    assert.deepEqual(exits, ['dismiss', 'back']);
+    assert.equal(c.editorOpen, false);
+    assert.deepEqual([...reads].sort(), ['bots', 'status']);
+    c.aboutToDisappear();
+  }
+});
+
+test('late editor mounts cannot consume a stale host, room or torn down create route', () => {
+  for (const invalid of [{ hostId: 'other' }, { group: group() }, { directId: 'other' }, { exiting: true },
+    { alive: false }, { routeInvalidated: true }]) {
+    const c = controller({ group: undefined, createPending: true, editorOpen: false, ...invalid });
+    c.editorHostReady();
+    assert.equal(c.editorOpen, false);
+  }
+  const restored = controller({ entryMode: 'create', group: undefined, initialGroupId: 'saved',
+    editorOpen: false, service: { observeHosts() { return () => {}; } } });
+  restored.aboutToAppear();
+  restored.editorHostReady();
+  assert.equal(restored.directId, 'saved');
+  assert.equal(restored.entryMode, 'room');
+  assert.equal(restored.editorOpen, false);
+  restored.aboutToDisappear();
 });
 
 test('an invalid direct route falls back to the list without looping into a namesake', async () => {
@@ -122,6 +204,10 @@ test('creating once enters the returned room and notifies only the selected host
     onGroupChanged: (...args) => events.push(args), onBack: () => events.push('back') });
   await Promise.all([c.save(), c.save()]);
   assert.equal(c.group.id, 'created');
+  assert.equal(c.entryMode, 'room');
+  c.editorDismissed();
+  c.editorHostReady();
+  assert.equal(c.editorOpen, false);
   c.back();
   assert.deepEqual(events, [['host', 'created'], 'back']);
 });
@@ -937,6 +1023,7 @@ for (const staleFirst of [false, true]) {
     assert.equal(closed, 1);
     assert.deepEqual(c.prompts, []);
     c.cancelEdit();
+    c.editorDismissed();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(reads, staleFirst ? 2 : 1);
     assert.equal(c.roomReady, false);
