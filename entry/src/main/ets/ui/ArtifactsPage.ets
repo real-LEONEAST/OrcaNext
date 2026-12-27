@@ -4,6 +4,7 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { ArtifactsRpc } from '../rpc/ArtifactsRpc';
 import { formatRelativeTime } from '../rpc/BotRpc';
 import { ConnectionState } from '../session/HostSession';
+import { t } from './models/Localizer';
 import { MarkdownText } from './ChatMarkdown';
 import { LoadingSkeleton, Notice, PageTitle, actionFocus } from './Chrome';
 import { FloatingSearchBar } from './FloatingSearchBar';
@@ -19,9 +20,10 @@ import {
   safeHttpUrl
 } from './models/Batch3Routes';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { localized } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
-import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
+import { DETAIL_TITLE, META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 @Component
 export struct ArtifactsPage {
@@ -43,6 +45,7 @@ export struct ArtifactsPage {
   @State private selected?: ArtifactEntry = undefined;
   @State private detailLink: string = '';
   @State private detailLoading: boolean = false;
+  @State private linkExpanded: boolean = false;
   private visible = false;
   private revision = 0;
   private epoch = 0;
@@ -67,6 +70,7 @@ export struct ArtifactsPage {
     this.artifacts = [];
     this.selected = undefined;
     this.detailLink = '';
+    this.linkExpanded = false;
     this.problem = '';
     this.notice = '';
     this.hint = '';
@@ -171,6 +175,7 @@ export struct ArtifactsPage {
   private openDetail(row: ArtifactEntry): void {
     this.selected = row;
     this.detailLink = row.shareUrl;
+    this.linkExpanded = false;
     this.hint = '';
     this.loadDetailLink(row);
   }
@@ -203,6 +208,7 @@ export struct ArtifactsPage {
     this.selected = undefined;
     this.detailLink = '';
     this.detailLoading = false;
+    this.linkExpanded = false;
     this.hint = '';
   }
 
@@ -240,6 +246,26 @@ export struct ArtifactsPage {
 
   private filtered(): ArtifactEntry[] {
     return filterArtifacts(this.artifacts, this.query);
+  }
+
+  private primaryLink(row: ArtifactEntry): string {
+    const detail = safeHttpUrl(this.detailLink);
+    return detail ? detail : safeHttpUrl(row.shareUrl);
+  }
+
+  private secondaryLink(row: ArtifactEntry): string {
+    const primary = this.primaryLink(row);
+    const shared = safeHttpUrl(row.shareUrl);
+    return primary && shared && shared !== primary ? shared : '';
+  }
+
+  private linkHost(url: string): string {
+    const match = /^https?:\/\/([^\/?#]+)/i.exec(url);
+    return match ? match[1] : '';
+  }
+
+  private fillUrlLabel(key: string, fallback: string, value: string): string {
+    return t(key, fallback).replace('%s', value);
   }
 
   private selectedKind(): string {
@@ -332,24 +358,40 @@ export struct ArtifactsPage {
 
   @Builder
   actions(link: string) {
-    Row({ space: 8 }) {
-      Button('复制链接', { type: ButtonType.Normal })
-        .height(40)
-        .borderRadius(RADIUS.control)
-        .fontSize(14)
-        .fontColor($r('app.color.orca_accent'))
-        .backgroundColor($r('app.color.orca_raised'))
-        .focusBox(actionFocus())
-        .onClick(() => this.copyLink(link))
-      Button('在浏览器打开', { type: ButtonType.Normal })
-        .height(40)
-        .borderRadius(RADIUS.control)
-        .fontSize(14)
-        .fontColor($r('app.color.orca_on_primary'))
-        .backgroundColor($r('app.color.orca_primary'))
-        .focusBox(actionFocus(true))
-        .onClick(() => this.openExternal(link))
-    }.width('100%')
+    GroupedCard({ contentPadding: 0 }) {
+      Column() {
+        Row({ space: 8 }) {
+          Text(t('page_ui_original_link', '原始链接'))
+            .fontSize(ROW_SUBTITLE.fontSize)
+            .fontColor($r('app.color.orca_secondary'))
+            .maxLines(1)
+          Text(this.linkHost(link))
+            .fontSize(META.fontSize)
+            .fontColor($r('app.color.orca_muted'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 4 })
+        Row({ space: 8 }) {
+          Button(t('page_ui_copy_link', '复制链接'), { type: ButtonType.Normal })
+            .height(44)
+            .borderRadius(RADIUS.control)
+            .fontSize(14)
+            .fontColor($r('app.color.orca_accent'))
+            .backgroundColor(Color.Transparent)
+            .focusBox(actionFocus())
+            .onClick(() => this.copyLink(link))
+          Button(t('page_ui_open_original_link', '在浏览器打开原始链接'), { type: ButtonType.Normal })
+            .height(44)
+            .borderRadius(RADIUS.control)
+            .fontSize(14)
+            .fontColor($r('app.color.orca_accent'))
+            .backgroundColor(Color.Transparent)
+            .focusBox(actionFocus())
+            .onClick(() => this.openExternal(link))
+        }.width('100%').padding({ left: 6, right: 6, bottom: 4 })
+      }.width('100%')
+    }
   }
 
   @Builder
@@ -357,7 +399,19 @@ export struct ArtifactsPage {
     Column() {
       Row() {
         PageTitle({ title: row.title, onBack: () => this.closeDetail() }).layoutWeight(1)
-      }.width('100%')
+        if (this.primaryLink(row)) {
+          IconButton({
+            glyph: $r('app.media.ui_link'),
+            label: t('page_ui_copy_link', '复制链接'),
+            action: () => this.copyLink(this.primaryLink(row))
+          })
+          IconButton({
+            glyph: $r('app.media.ui_external_link'),
+            label: t('page_ui_open_in_browser', '在浏览器打开'),
+            action: () => this.openExternal(this.primaryLink(row))
+          })
+        }
+      }.width('100%').padding({ right: 4 })
       Scroll() {
         Column({ space: 12 }) {
           if (this.hint) {
@@ -366,29 +420,38 @@ export struct ArtifactsPage {
           if (this.problem) {
             Notice({
               title: this.problem,
-              action: '重试',
+              action: localized($r('app.string.action_retry')),
               onAction: () => this.load(false)
             })
           }
           GroupedCard({ contentPadding: 14 }) {
             Column({ space: 8 }) {
               Text(row.title)
-                .fontSize(18)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(DETAIL_TITLE.fontSize)
+                .lineHeight(lineHeightFp(DETAIL_TITLE))
+                .fontWeight(DETAIL_TITLE.fontWeight)
                 .fontColor($r('app.color.orca_ink'))
                 .width('100%')
               Text([this.selectedKind(), row.originalFileName].filter((part: string) => !!part).join(' · '))
                 .fontSize(ROW_SUBTITLE.fontSize)
                 .fontColor($r('app.color.orca_muted'))
                 .width('100%')
+              if (this.linkHost(this.primaryLink(row))) {
+                Text(this.linkHost(this.primaryLink(row)))
+                  .fontSize(ROW_SUBTITLE.fontSize)
+                  .fontColor($r('app.color.orca_secondary'))
+                  .width('100%')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
               if (row.updatedAt > 0) {
-                Text('更新于 ' + formatRelativeTime(row.updatedAt))
+                Text(this.fillUrlLabel('page_ui_updated_at', '更新于 %s', formatRelativeTime(row.updatedAt)))
                   .fontSize(META.fontSize)
                   .fontColor($r('app.color.orca_muted'))
                   .width('100%')
               }
               if (row.expiresAt > 0) {
-                Text('有效期至 ' + new Date(row.expiresAt).toLocaleDateString())
+                Text(this.fillUrlLabel('page_ui_expires_at', '有效期至 %s', new Date(row.expiresAt).toLocaleDateString()))
                   .fontSize(META.fontSize)
                   .fontColor($r('app.color.orca_muted'))
                   .width('100%')
@@ -405,35 +468,48 @@ export struct ArtifactsPage {
             GroupedCard({ contentPadding: 14 }) {
               Column({ space: 8 }) {
                 if (artifactKind(row.sourceContentType, row.originalFileName) === 'html') {
-                  Text('HTML 产物仅以只读链接展示，不在应用内执行脚本。')
+                  Text(t('page_ui_html_readonly', 'HTML 产物仅以只读链接展示，不在应用内执行脚本。'))
                     .fontSize(ROW_SUBTITLE.fontSize)
                     .fontColor($r('app.color.orca_muted'))
                     .width('100%')
                 }
-                Text(this.detailLoading ? '正在读取分享链接…' : (this.detailLink ? this.detailLink : '暂无公开分享链接'))
-                  .fontSize(13)
-                  .fontColor(this.detailLink ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
-                  .copyOption(CopyOptions.LocalDevice)
-                  .width('100%')
+                if (this.detailLoading) {
+                  Text(t('page_ui_reading_share_link', '正在读取分享链接…'))
+                    .fontSize(ROW_SUBTITLE.fontSize)
+                    .fontColor($r('app.color.orca_muted'))
+                    .width('100%')
+                } else if (this.primaryLink(row)) {
+                  Text(this.primaryLink(row))
+                    .fontSize(13)
+                    .fontColor($r('app.color.orca_accent'))
+                    .copyOption(CopyOptions.LocalDevice)
+                    .maxLines(this.linkExpanded ? 12 : 2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                  Button(this.linkExpanded ? t('page_ui_collapse_url', '收起链接') :
+                    t('page_ui_expand_url', '展开完整链接'), { type: ButtonType.Normal })
+                    .height(44)
+                    .padding({ left: 0, right: 8 })
+                    .borderRadius(RADIUS.control)
+                    .fontSize(14)
+                    .fontColor($r('app.color.orca_accent'))
+                    .backgroundColor(Color.Transparent)
+                    .focusBox(actionFocus())
+                    .onClick(() => this.linkExpanded = !this.linkExpanded)
+                } else {
+                  Text(t('page_ui_no_share_link', '暂无公开分享链接'))
+                    .fontSize(13)
+                    .fontColor($r('app.color.orca_muted'))
+                    .width('100%')
+                }
               }.width('100%').alignItems(HorizontalAlign.Start)
             }
           } else if (!row.content) {
-            Notice({ title: '该产物未包含可预览的 Markdown 正文，可通过分享链接查看。' })
+            Notice({ title: t('page_ui_no_markdown_preview',
+              '该产物未包含可预览的 Markdown 正文，可通过分享链接查看。') })
           }
-          if (safeHttpUrl(this.detailLink)) {
-            this.actions(this.detailLink)
-          } else if (safeHttpUrl(row.shareUrl)) {
-            this.actions(row.shareUrl)
-          }
-          if (safeHttpUrl(this.detailLink)) {
-            Button('在浏览器打开原始链接', { type: ButtonType.Normal })
-              .height(44)
-              .borderRadius(RADIUS.control)
-              .fontSize(14)
-              .fontColor($r('app.color.orca_accent'))
-              .backgroundColor(Color.Transparent)
-              .focusBox(actionFocus())
-              .onClick(() => this.openExternal(this.detailLink))
+          if (this.secondaryLink(row)) {
+            this.actions(this.secondaryLink(row))
           }
         }
         .width('100%')
@@ -455,7 +531,7 @@ export struct ArtifactsPage {
   listView() {
     Column() {
       Row() {
-        PageTitle({ title: '产物', showBack: !this.root, onBack: this.onBack }).layoutWeight(1)
+        PageTitle({ title: localized($r('app.string.nav_artifacts')), showBack: !this.root, onBack: this.onBack }).layoutWeight(1)
         IconButton({
           glyph: $r('app.media.ui_refresh_cw'),
           label: '刷新产物',
@@ -473,7 +549,7 @@ export struct ArtifactsPage {
           if (this.problem) {
             Notice({
               title: this.problem,
-              action: '重试',
+              action: localized($r('app.string.action_retry')),
               onAction: () => this.load(false)
             })
           } else if (!this.online) {
@@ -498,7 +574,7 @@ export struct ArtifactsPage {
                     }, (row: ArtifactEntry) => row.slug)
                   }
                   if (this.nextCursor && !this.query.trim()) {
-                    Button(this.loading ? '正在加载…' : '加载更多', { type: ButtonType.Normal })
+                    Button(localized($r('app.string.tasks_repo_load_more')), { type: ButtonType.Normal })
                       .height(40)
                       .borderRadius(RADIUS.control)
                       .fontColor($r('app.color.orca_accent'))

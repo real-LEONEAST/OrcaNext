@@ -3,7 +3,8 @@ import { AgentCatalog, AgentCreateParams, agentTitle, WORKTREE_REPLAY, WorktreeC
 import { Repo, Worktree } from '../rpc/RuntimeRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState } from '../session/HostSession';
-import { actionFocus } from './Chrome';
+import { Notice, actionFocus } from './Chrome';
+import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { RADIUS } from './theme/Theme';
 import { localized, localizedArgs } from './models/Localized';
 import { friendlyError } from './models/Presentation';
@@ -228,63 +229,101 @@ export struct WorkspaceCreateSheet {
   @Builder
   infoRow(label: string, value: string) {
     Row({ space: 12 }) {
-      Text(label).fontSize(13).fontColor($r('app.color.orca_muted')).flexShrink(0)
-      Text(value).fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+      Text(label).fontSize(14).fontColor($r('app.color.orca_secondary')).flexShrink(0)
+      Text(value).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
         .textAlign(TextAlign.End).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-    }.width('100%').constraintSize({ minHeight: 36 })
+    }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 14, right: 14 })
   }
 
   build() {
     Scroll() {
       Column({ space: 12 }) {
-        Text(this.service!.getHostSnapshot(this.hostId)?.profile.name ?? '')
-          .fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-        if (this.repos.length) {
-          Text($r('app.string.create_project_label')).fontSize(13).fontColor($r('app.color.orca_muted'))
-          Select(this.repos.map((repo): SelectOption => ({ value: repo.displayName })))
-            .selected(this.repos.findIndex(repo => repo.id === this.draft.repoId))
-            .value(this.repos.find(repo => repo.id === this.draft.repoId)?.displayName ?? localized($r('app.string.create_choose_repo')))
-            .width('100%').accessibilityText(localized($r('app.string.create_choose_existing'))).focusBox(actionFocus())
-            .enabled(!this.draft.busy && !this.draft.pending && this.draft.created === undefined)
-            .onSelect(index => this.draft.repoId = this.repos[index].id)
-          TextInput({ text: this.nameSeed, placeholder: localized($r('app.string.ws_name_placeholder')) }).height(48).width('100%')
-            .accessibilityText(localized($r('app.string.ws_name_placeholder'))).fontColor($r('app.color.orca_ink'))
-            .placeholderColor($r('app.color.orca_muted')).padding({ left: 14, right: 14 })
-            .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(RADIUS.control)
-            .backgroundColor($r('app.color.orca_raised')).focusBox(actionFocus())
-            .enabled(!this.draft.busy && !this.draft.pending && this.draft.created === undefined).onChange((value, preview) => {
-              if (!preview?.value) {
-                this.draft.name = value;
-              }
-            })
-          Text($r('app.string.create_default_baseline'))
-            .fontSize(13).fontColor($r('app.color.orca_muted'))
+        GroupedCard() {
+          Column() {
+            Row() {
+              Text(this.service!.getHostSnapshot(this.hostId)?.profile.name ?? '')
+                .fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14 })
+            if (this.repos.length) {
+              GroupedDivider({ insetStart: 14 })
+              Column({ space: 6 }) {
+                Text($r('app.string.create_project_label')).fontSize(13).fontColor($r('app.color.orca_muted'))
+                  .width('100%')
+                Select(this.repos.map((repo): SelectOption => ({ value: repo.displayName })))
+                  .selected(this.repos.findIndex(repo => repo.id === this.draft.repoId))
+                  .value(this.repos.find(repo => repo.id === this.draft.repoId)?.displayName ?? localized($r('app.string.create_choose_repo')))
+                  .width('100%').accessibilityText(localized($r('app.string.create_choose_existing'))).focusBox(actionFocus())
+                  .enabled(!this.draft.busy && !this.draft.pending && this.draft.created === undefined)
+                  .onSelect(index => this.draft.repoId = this.repos[index].id)
+              }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+            }
+          }.width('100%')
         }
-        this.infoRow(localized($r('app.string.create_location_label')), localized($r('app.string.create_location_value')))
-        this.infoRow(localized($r('app.string.create_start_label')), localized($r('app.string.create_start_value')))
-        this.infoRow(localized($r('app.string.create_options_label')), localized($r('app.string.create_options_value')))
-        if (this.agentSection) {
-          Text($r('app.string.create_agent_label')).fontSize(13).fontColor($r('app.color.orca_muted'))
-          Select(this.agentOptions())
-            .selected(this.draft.agent ? this.agentChoices.indexOf(this.draft.agent) + 1 : 0)
-            .value(this.agentLabel()).width('100%')
-            .accessibilityText(localized($r('app.string.create_agent_label'))).focusBox(actionFocus())
-            .enabled(!this.draft.busy && !this.draft.pendingAgent)
-            .onSelect(index => this.draft.agent = index === 0 ? '' : this.agentChoices[index - 1])
-        } else if (this.agentLoading) {
-          Text($r('app.string.aux_reading_agents')).fontSize(13).fontColor($r('app.color.orca_muted'))
+        GroupedCard() {
+          Column() {
+            if (this.repos.length) {
+              Column({ space: 6 }) {
+                TextInput({ text: this.nameSeed, placeholder: localized($r('app.string.ws_name_placeholder')) }).height(48).width('100%')
+                  .accessibilityText(localized($r('app.string.ws_name_placeholder'))).fontColor($r('app.color.orca_ink'))
+                  .placeholderColor($r('app.color.orca_muted')).padding({ left: 14, right: 14 })
+                  .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(RADIUS.control)
+                  .backgroundColor($r('app.color.orca_raised')).focusBox(actionFocus())
+                  .enabled(!this.draft.busy && !this.draft.pending && this.draft.created === undefined).onChange((value, preview) => {
+                    if (!preview?.value) {
+                      this.draft.name = value;
+                    }
+                  })
+              }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+              GroupedDivider({ insetStart: 12 })
+            }
+            Row() {
+              Text($r('app.string.create_default_baseline'))
+                .fontSize(13).fontColor($r('app.color.orca_muted')).layoutWeight(1)
+            }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          }.width('100%')
+        }
+        GroupedCard() {
+          Column() {
+            this.infoRow(localized($r('app.string.create_location_label')), localized($r('app.string.create_location_value')))
+            GroupedDivider({ insetStart: 14 })
+            this.infoRow(localized($r('app.string.create_start_label')), localized($r('app.string.create_start_value')))
+            GroupedDivider({ insetStart: 14 })
+            this.infoRow(localized($r('app.string.create_options_label')), localized($r('app.string.create_options_value')))
+          }.width('100%')
+        }
+        if (this.agentSection || this.agentLoading) {
+          GroupedCard() {
+            Column() {
+              if (this.agentSection) {
+                Column({ space: 6 }) {
+                  Text($r('app.string.create_agent_label')).fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
+                  Select(this.agentOptions())
+                    .selected(this.draft.agent ? this.agentChoices.indexOf(this.draft.agent) + 1 : 0)
+                    .value(this.agentLabel()).width('100%')
+                    .accessibilityText(localized($r('app.string.create_agent_label'))).focusBox(actionFocus())
+                    .enabled(!this.draft.busy && !this.draft.pendingAgent)
+                    .onSelect(index => this.draft.agent = index === 0 ? '' : this.agentChoices[index - 1])
+                }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+              } else {
+                Row() {
+                  Text($r('app.string.aux_reading_agents')).fontSize(13).fontColor($r('app.color.orca_muted')).layoutWeight(1)
+                }.width('100%').padding(12)
+              }
+            }.width('100%')
+          }
         }
         if (this.draft.created !== undefined) {
-          Text(localizedArgs($r('app.string.create_workspace_created'), worktreeName(this.draft.created)))
-            .fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
+          Notice({ title: localizedArgs($r('app.string.create_workspace_created'), worktreeName(this.draft.created)) })
         }
         if (this.draft.problem) {
-          Text(this.draft.problem).fontSize(14).fontColor($r('app.color.orca_danger'))
+          Notice({ title: this.draft.problem })
         }
         Button(this.draft.busy ? localized($r('app.string.create_creating')) :
         this.draft.pending !== undefined || this.draft.pendingAgent !== undefined ? localized($r('app.string.create_check')) :
-          localized($r('app.string.create_open')))
-          .constraintSize({ minHeight: 48 }).width('100%').backgroundColor($r('app.color.orca_primary'))
+          localized($r('app.string.create_open')), { type: ButtonType.Normal })
+          .constraintSize({ minHeight: 48 }).width('100%').borderRadius(RADIUS.control)
+          .backgroundColor($r('app.color.orca_primary')).fontSize(16).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.orca_on_primary')).enabled(!this.draft.busy && !this.agentLoading &&
             (this.draft.created !== undefined || !!this.draft.pending || !!this.draft.pendingAgent ||
               (!!this.draft.repoId && !!this.draft.name.trim())))
@@ -292,7 +331,7 @@ export struct WorkspaceCreateSheet {
         if (this.draft.created !== undefined && this.draft.pendingAgent === undefined && !this.draft.busy) {
           Button(localized($r('app.string.create_open_workspace')), { type: ButtonType.Normal }).width('100%').height(44)
             .borderRadius(RADIUS.control)
-            .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
+            .fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
             .focusBox(actionFocus()).onClick(() => {
               const tree = this.draft.created;
               if (tree) {
@@ -303,8 +342,4 @@ export struct WorkspaceCreateSheet {
       }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
     }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
-}
-
-function worktreeName(tree: Worktree): string {
-  return tree.displayName || tree.name || tree.path;
 }

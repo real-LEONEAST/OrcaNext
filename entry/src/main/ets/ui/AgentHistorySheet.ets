@@ -3,6 +3,8 @@ import { RpcError } from '../rpc/RpcConnection';
 import { SessionTabs } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { Notice, actionFocus } from './Chrome';
+import { UiIcon } from './IconControls';
+import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { AgentHistoryRow, agentHistoryRows } from './models/AgentHistoryRows';
 import { offeredRestartIds, workspaceRestartOffers, WorkspaceRestartOffers } from './models/AgentRestart';
 import { chatDeleteRefusal, RestartOffer } from '../rpc/AgentSessionExtras';
@@ -328,41 +330,63 @@ export struct AgentHistorySheet {
 
   @Builder
   historyRow(row: AgentHistoryRow) {
-    Button({ type: ButtonType.Normal }) {
-      Column({ space: 4 }) {
-        Text(row.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-          .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text([row.agent, row.updatedAt ? new Date(row.updatedAt).toLocaleString() : ''].filter(part => part).join(' · '))
-          .fontSize(12).fontColor($r('app.color.orca_muted')).width('100%')
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (row.preview) {
-          Text(row.preview).fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+    Row({ space: 4 }) {
+      Button({ type: ButtonType.Normal }) {
+        Column({ space: 4 }) {
+          Text(row.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text([row.agent, row.updatedAt ? new Date(row.updatedAt).toLocaleString() : ''].filter(part => part).join(' · '))
+            .fontSize(12).fontColor($r('app.color.orca_muted')).width('100%')
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (row.preview) {
+            Text(row.preview).fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          if (this.opening === row.id || !row.chat || !this.canReveal) {
+            Text(this.opening === row.id ? localized($r('app.string.aux_opening')) : localized($r('app.string.aux_resumable')))
+              .fontSize(12).fontColor($r('app.color.orca_muted'))
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).constraintSize({ minHeight: 56 }).padding({ left: 12, right: 6, top: 10, bottom: 10 })
+        .borderRadius(RADIUS.control)
+        .backgroundColor(Color.Transparent)
+        .enabled(!!row.chat && this.canReveal && this.online && !this.unavailable && !this.loading && !this.opening)
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).onClick(() => this.open(row))
+      if (row.chat && this.canDelete && this.online) {
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 19, tint: $r('app.color.orca_muted') })
         }
-        if (this.opening === row.id || !row.chat || !this.canReveal) {
-          Text(this.opening === row.id ? localized($r('app.string.aux_opening')) : localized($r('app.string.aux_resumable')))
-            .fontSize(12).fontColor($r('app.color.orca_muted'))
-        }
-      }.width('100%').alignItems(HorizontalAlign.Start)
-    }.width('100%').padding({ left: 12, right: 12, top: 10, bottom: 10 }).borderRadius(RADIUS.control)
-      .backgroundColor($r('app.color.orca_panel'))
-      .enabled(!!row.chat && this.canReveal && this.online && !this.unavailable && !this.loading && !this.opening)
-      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).onClick(() => this.open(row))
+        .width(44).height(44).padding(0).borderRadius(RADIUS.tile)
+          .backgroundColor(Color.Transparent)
+          .enabled(!this.loading && !this.opening)
+          .accessibilityText(localized($r('app.string.agent22_delete_action')))
+          .focusBox(actionFocus())
+          .bindMenu([{ value: localized($r('app.string.agent22_delete_action')), action: () => this.confirmDelete(row) }])
+      }
+    }.width('100%').alignItems(VerticalAlign.Center)
   }
 
   build() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
         TextInput({ text: this.query, placeholder: localized($r('app.string.aux_search_history')) })
-          .layoutWeight(1).maxLength(160).onChange(value => {
+          .layoutWeight(1).height(44).fontSize(15)
+          .fontColor($r('app.color.orca_ink')).placeholderColor($r('app.color.orca_muted'))
+          .padding({ left: 12, right: 12 })
+          .backgroundColor($r('app.color.orca_panel'))
+          .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+          .borderRadius(RADIUS.control).focusBox(actionFocus())
+          .maxLength(160).onChange(value => {
             this.query = value;
             this.shown = HISTORY_PAGE_SIZE;
           })
         Button(this.loading ? localized($r('app.string.aux_reading')) : localized($r('app.string.action_refresh')), { type: ButtonType.Normal })
-          .height(44).borderRadius(RADIUS.tile).enabled(this.online && !this.unavailable && !this.loading && !this.opening)
+          .height(44).padding({ left: 10, right: 10 }).borderRadius(RADIUS.tile)
+          .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_panel'))
+          .enabled(this.online && !this.unavailable && !this.loading && !this.opening)
           .focusBox(actionFocus()).onClick(() => this.load(true))
-      }.width('100%')
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (!this.online) {
         Notice({ title: localized($r('app.string.session_disconnected')) })
       } else if (this.unavailable) {
@@ -387,45 +411,58 @@ export struct AgentHistorySheet {
           onAction: () => this.confirmResumeAll() })
       }
       if (this.matches().length > 0 || this.restartOffers.length > 0) {
-        List({ space: 6 }) {
-          ForEach(this.restartOffers.slice(0, this.restartShown), (offer: RestartOffer) => {
-            ListItem() {
-              Row({ space: 8 }) {
-                Text(this.restartTitle(offer)).layoutWeight(1).maxLines(2)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_ink'))
-                Button($r('app.string.agent22_restart_one'), { type: ButtonType.Normal }).height(44)
-                  .borderRadius(RADIUS.tile)
-                  .enabled(this.restartAvailable()).focusBox(actionFocus()).onClick(() => this.resume([offer.sessionId]))
-              }.width('100%').padding(8).backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control)
+        Scroll() {
+          Column({ space: 12 }) {
+            if (this.restartOffers.length > 0) {
+              GroupedCard() {
+                Column() {
+                  ForEach(this.restartOffers.slice(0, this.restartShown), (offer: RestartOffer, index: number) => {
+                    if (index > 0) {
+                      GroupedDivider({ insetStart: 14 })
+                    }
+                    Row({ space: 8 }) {
+                      Text(this.restartTitle(offer)).layoutWeight(1).maxLines(2).fontSize(15)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_ink'))
+                      Button($r('app.string.agent22_restart_one'), { type: ButtonType.Normal })
+                        .constraintSize({ minHeight: 44 }).padding({ left: 8, right: 8 }).borderRadius(RADIUS.tile)
+                        .fontSize(13).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+                        .enabled(this.restartAvailable()).focusBox(actionFocus())
+                        .onClick(() => this.resume([offer.sessionId]))
+                    }.width('100%').constraintSize({ minHeight: 56 }).padding(8).backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control)
+                  }, (offer: RestartOffer) => offer.sessionId)
+                  if (this.restartShown < this.restartOffers.length) {
+                    GroupedDivider({ insetStart: 14 })
+                    Button($r('app.string.aux_show_more'), { type: ButtonType.Normal })
+                      .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+                      .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+                      .focusBox(actionFocus())
+                      .onClick(() => this.restartShown += HISTORY_PAGE_SIZE)
+                  }
+                }.width('100%')
+              }
             }
-          }, (offer: RestartOffer) => offer.sessionId)
-          if (this.restartShown < this.restartOffers.length) {
-            ListItem() {
-              Button($r('app.string.aux_show_more'), { type: ButtonType.Normal }).width('100%')
-                .borderRadius(RADIUS.control)
-                .onClick(() => this.restartShown += HISTORY_PAGE_SIZE)
+            if (this.matches().length > 0) {
+              GroupedCard() {
+                Column() {
+                  ForEach(this.matches().slice(0, this.shown), (row: AgentHistoryRow, index: number) => {
+                    if (index > 0) {
+                      GroupedDivider({ insetStart: 14 })
+                    }
+                    this.historyRow(row)
+                  }, (row: AgentHistoryRow) => JSON.stringify(row))
+                  if (this.shown < this.matches().length) {
+                    GroupedDivider({ insetStart: 14 })
+                    Button(localized($r('app.string.aux_show_more')), { type: ButtonType.Normal })
+                      .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+                      .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+                      .focusBox(actionFocus())
+                      .onClick(() => this.shown += HISTORY_PAGE_SIZE)
+                  }
+                }.width('100%')
+              }
             }
-          }
-          ForEach(this.matches().slice(0, this.shown), (row: AgentHistoryRow) => {
-            ListItem() {
-              Column({ space: 2 }) {
-                this.historyRow(row)
-                if (row.chat && this.canDelete && this.online) {
-                  Button(localized($r('app.string.agent22_delete_action')), { type: ButtonType.Normal }).height(40).fontColor($r('app.color.orca_danger'))
-                    .borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).enabled(!this.loading && !this.opening)
-                    .onClick(() => this.confirmDelete(row))
-                }
-              }.width('100%').alignItems(HorizontalAlign.End)
-            }
-          }, (row: AgentHistoryRow) => JSON.stringify(row))
-          if (this.shown < this.matches().length) {
-            ListItem() {
-              Button(localized($r('app.string.aux_show_more')), { type: ButtonType.Normal }).width('100%')
-                .borderRadius(RADIUS.control)
-                .onClick(() => this.shown += HISTORY_PAGE_SIZE)
-            }
-          }
-        }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+          }.width('100%').padding({ bottom: 8 })
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
       } else if (this.online && !this.unavailable && !this.problem && !this.warning) {
         Notice({ title: this.loading ? localized($r('app.string.aux_loading_history')) :
           this.query.trim() ? localized($r('app.string.aux_no_matching_history')) :

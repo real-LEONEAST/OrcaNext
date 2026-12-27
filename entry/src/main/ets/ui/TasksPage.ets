@@ -20,6 +20,7 @@ import {
   taskStateLabel
 } from './models/Batch3Routes';
 import { localized, localizedArgs } from './models/Localized';
+import { t } from './models/Localizer';
 import {
   TaskFilters, TaskGroup, TaskSort, TaskStatus, TaskStream, TaskTab, personalTasks, taskBadge, taskGroups,
   taskLoadKey, taskQueries, taskQueryTooLong, withoutTaskPreset
@@ -32,7 +33,7 @@ import { SegmentOption, SegmentedControl } from './primitives/SegmentedControl';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
-import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
+import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, SECTION_HEADER, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 @Component
 export struct TasksPage {
@@ -619,77 +620,130 @@ export struct TasksPage {
         .fontColor($r('app.color.orca_muted'))
       if (safeHttpUrl(check.url)) {
         Button({ type: ButtonType.Normal }) {
-          UiIcon({ glyph: $r('app.media.ui_external_link'), iconSize: 15, tint: $r('app.color.orca_muted') })
+          UiIcon({ glyph: $r('app.media.ui_external_link'), iconSize: 18, tint: $r('app.color.orca_muted') })
         }
-        .width(32)
-        .height(32)
+        .width(44)
+        .height(44)
         .padding(0)
-        .borderRadius(RADIUS.tile)
+        .borderRadius(RADIUS.control)
         .backgroundColor(Color.Transparent)
         .focusBox(actionFocus())
-        .accessibilityText('打开检查详情')
+        .accessibilityText(t('page_ui_open_check_details', '打开检查详情'))
         .onClick(() => this.openExternal(check.url))
       }
-    }.width('100%').padding({ top: 4, bottom: 4 })
+    }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 4, top: 2, bottom: 2 })
   }
 
   @Builder
   expanded(item: TaskItem) {
-    Column({ space: 8 }) {
+    Column({ space: 10 }) {
       if (item.type === 'pr') {
-        if (this.checksLoading) {
+        Column({ space: 6 }) {
           Row({ space: 8 }) {
-            WorkingSpinnerRing({ ringSize: 14, label: '正在读取检查' })
-            Text('正在读取检查状态…').fontSize(13).fontColor($r('app.color.orca_muted'))
+            Text(t('page_ui_checks_summary', '检查'))
+              .fontSize(SECTION_HEADER.fontSize)
+              .lineHeight(lineHeightFp(SECTION_HEADER))
+              .fontWeight(SECTION_HEADER.fontWeight)
+              .fontColor($r('app.color.orca_secondary'))
+            if (this.checks.length) {
+              Text(taskIndicatorLabel(aggregateChecksState(this.checks)) + ' · ' + this.checks.length.toString())
+                .fontSize(META.fontSize)
+                .fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor($r('app.color.orca_muted'))
+            }
           }.width('100%')
-        } else if (this.checksProblem) {
-          Text(this.checksProblem).fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
-        } else if (this.checks.length) {
-          Text('检查摘要 · ' + taskIndicatorLabel(aggregateChecksState(this.checks)))
-            .fontSize(12)
-            .fontColor($r('app.color.orca_muted'))
-            .width('100%')
-          ForEach(this.checks, (check: TaskCheckRow) => {
-            this.checkRow(check)
-          }, (check: TaskCheckRow) => check.name + ':' + check.status + ':' + check.conclusion)
-        } else {
-          Text('该 PR 暂无检查记录').fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
-        }
+          if (this.checksLoading) {
+            Row({ space: 8 }) {
+              WorkingSpinnerRing({ ringSize: 14, label: t('page_ui_reading_checks', '正在读取检查') })
+              Text(t('page_ui_reading_checks_state', '正在读取检查状态…'))
+                .fontSize(13).fontColor($r('app.color.orca_muted'))
+            }.width('100%').constraintSize({ minHeight: 44 })
+          } else if (this.checksProblem) {
+            Text(this.checksProblem)
+              .fontSize(13)
+              .fontColor($r('app.color.orca_muted'))
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          } else if (this.checks.length) {
+            Column() {
+              ForEach(this.checks, (check: TaskCheckRow, index: number) => {
+                if (index > 0) {
+                  Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle'))
+                    .margin({ left: 12, right: 12 }).accessibilityLevel('no')
+                }
+                this.checkRow(check)
+              }, (check: TaskCheckRow) => check.name + ':' + check.status + ':' + check.conclusion)
+            }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control).clip(true)
+          } else {
+            Text(t('page_ui_no_checks', '该 PR 暂无检查记录'))
+              .fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
+              .padding({ left: 2, top: 2, bottom: 2 })
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+      if (item.branchName || item.headSha) {
+        Column({ space: 4 }) {
+          if (item.branchName) {
+            Row({ space: 8 }) {
+              Text(t('page_ui_branch', '分支'))
+                .fontSize(12).fontColor($r('app.color.orca_muted')).width(44)
+              Text(item.branchName)
+                .fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.width('100%')
+          }
+          if (item.headSha) {
+            Row({ space: 8 }) {
+              Text('SHA')
+                .fontSize(12).fontColor($r('app.color.orca_muted')).width(44)
+              Text(item.headSha.slice(0, 12))
+                .fontSize(13).fontFamily('monospace').fontColor($r('app.color.orca_secondary'))
+                .layoutWeight(1).maxLines(1).copyOption(CopyOptions.LocalDevice)
+            }.width('100%')
+          }
+        }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.orca_raised')).borderRadius(RADIUS.control)
       }
       if (item.labels.length) {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(item.labels, (label: string) => {
-            Text(label)
-              .fontSize(12)
-              .fontColor($r('app.color.orca_secondary'))
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(10)
-              .backgroundColor($r('app.color.orca_raised'))
-              .margin({ right: 6, bottom: 4 })
-          }, (label: string) => label)
+        Column({ space: 4 }) {
+          Text(t('page_ui_labels', '标签'))
+            .fontSize(12).fontColor($r('app.color.orca_muted')).width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(item.labels, (label: string) => {
+              Text(label)
+                .fontSize(12)
+                .fontColor($r('app.color.orca_secondary'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(10)
+                .backgroundColor($r('app.color.orca_raised'))
+                .margin({ right: 6, bottom: 4 })
+            }, (label: string) => label)
+          }.width('100%')
         }.width('100%')
       }
-      Row({ space: 8 }) {
+      Row({ space: 4 }) {
         Button('复制链接', { type: ButtonType.Normal })
-          .height(38)
+          .height(44)
+          .padding({ left: 8, right: 8 })
           .borderRadius(RADIUS.control)
-          .fontSize(13)
+          .fontSize(14)
           .fontColor($r('app.color.orca_accent'))
-          .backgroundColor($r('app.color.orca_raised'))
+          .backgroundColor(Color.Transparent)
           .focusBox(actionFocus())
           .onClick(() => this.copyLink(item.url))
         Button('在浏览器打开', { type: ButtonType.Normal })
-          .height(38)
+          .height(44)
+          .padding({ left: 8, right: 8 })
           .borderRadius(RADIUS.control)
-          .fontSize(13)
-          .fontColor($r('app.color.orca_on_primary'))
-          .backgroundColor($r('app.color.orca_primary'))
-          .focusBox(actionFocus(true))
+          .fontSize(14)
+          .fontColor($r('app.color.orca_accent'))
+          .backgroundColor(Color.Transparent)
+          .focusBox(actionFocus())
           .onClick(() => this.openExternal(item.url))
       }.width('100%')
     }
     .width('100%')
-    .padding({ left: 38, right: 14, top: 0, bottom: 12 })
+    .padding({ left: 14, right: 10, top: 0, bottom: 12 })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -840,9 +894,9 @@ export struct TasksPage {
   filtersSheet() {
     Column({ space: 12 }) {
       Row({ space: 6 }) {
-        Button(localized(this.pickingRepos ? $r('app.string.action_back') : $r('app.string.tasks_filter_reset')))
+        Button(localized(this.pickingRepos ? $r('app.string.action_back') : $r('app.string.tasks_filter_reset')), { type: ButtonType.Normal })
           .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).fontSize(15)
-          .height(44).focusBox(actionFocus())
+          .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control).focusBox(actionFocus())
           .onClick(() => {
             if (this.pickingRepos) {
               this.pickingRepos = false;
@@ -853,9 +907,11 @@ export struct TasksPage {
         Text(this.pickingRepos ? $r('app.string.tasks_repo_filter') : $r('app.string.tasks_filter_more'))
           .fontWeight(FontWeight.Medium).fontSize(17).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).textAlign(TextAlign.Center).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button(localized($r('app.string.tasks_filter_done')))
-          .height(44).fontSize(15).fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
-          .focusBox(actionFocus(true)).onClick(() => this.applyFilters())
+        Button(localized($r('app.string.tasks_filter_done')), { type: ButtonType.Normal })
+          .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+          .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_accent'))
+          .backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).onClick(() => this.applyFilters())
       }.width('100%')
       Scroll() {
         Column({ space: 14 }) {
