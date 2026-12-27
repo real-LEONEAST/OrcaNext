@@ -186,12 +186,13 @@ export default class EntryAbility extends UIAbility {
     });
   }
 
-  onDestroy(): void {
+  async onDestroy(): Promise<void> {
     this.disposed = true;
     this.launch?.dispose();
     this.stopHosts?.();
     this.stopHosts = undefined;
-    this.client?.disconnectAll();
+    // Drain already queued manual choices. System teardown never sets a manual pause.
+    await this.client?.disconnectAll();
   }
 
   private receiveAgent(want: Want): void {

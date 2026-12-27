@@ -4,12 +4,14 @@ import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { concatBytes, readUtf8, utf8 } from '../protocol/Bytes';
 import type { NotificationCursor } from '../rpc/AgentActivity';
-import { CredentialStore, HostStore, LocalStorageError, StorageSource, StoredHost, storageError } from './HostStores';
+import { CredentialStore, HostStore, LocalStorageError, StorageSource, StoredHost, endpointVersion, storageError } from './HostStores';
+import { HostPathMemory, HostPathRecord } from '../transport/HostPathMemory';
 import { pairingAddress, validRelayRoute } from '../protocol/PairingOffer';
 import { ChatTailCache } from './ChatTailCache';
 
 interface Catalog {
   hosts: StoredHost[];
+  paths?: HostPathRecord[];
   v2Keys: string[];
   notificationCursors?: SavedNotificationCursor[];
 }
@@ -31,6 +33,7 @@ function validHost(host: StoredHost): boolean {
     (profile.relay === undefined || validRelayRoute(profile.relay)) &&
     (profile.transportPreference === undefined || ['lan', 'auto', 'relay'].includes(profile.transportPreference)) &&
     nonempty(host.credentialSlot) && (host.pairingAttemptId === undefined || nonempty(host.pairingAttemptId)) &&
+    (host.manualDisconnect === undefined || typeof host.manualDisconnect === 'boolean') &&
     (host.retiredCredentialSlots === undefined ||
       (Array.isArray(host.retiredCredentialSlots) && host.retiredCredentialSlots.every(nonempty)));
 }
@@ -65,6 +68,7 @@ export async function openChatTailCache(context: common.UIAbilityContext): Promi
 
 export class PreferencesHostStore implements HostStore {
   private pending: Promise<void> = Promise.resolve();
+  readonly pathMemory: HostPathMemory;
 
   private readonly prefs: preferences.Preferences;
   private readonly catalog: Catalog;
@@ -72,6 +76,13 @@ export class PreferencesHostStore implements HostStore {
   private constructor(prefs: preferences.Preferences, catalog: Catalog) {
     this.prefs = prefs;
     this.catalog = catalog;
+    const saved = Array.isArray(catalog.paths) ? catalog.paths.filter(item => catalog.hosts.some(host =>
+      host.profile.hostId === item?.hostId && endpointVersion(host) === item.endpointVersion)) : [];
+    this.pathMemory = new HostPathMemory(saved, () => {
+      // Hints are expendable. Serialize with catalog writes, but never block activation on their flush.
+      this.enqueue(() => this.persist()).catch(() => {});
+    });
+    this.catalog.paths = this.pathMemory.snapshot();
   }
 
   static async open(context: common.UIAbilityContext): Promise<PreferencesHostStore> {
@@ -133,17 +144,21 @@ export class PreferencesHostStore implements HostStore {
     return this.enqueue(async () => {
       const hosts = this.catalog.hosts.slice();
       const index = hosts.findIndex(existing => existing.profile.hostId === host.profile.hostId);
+      const changed = index >= 0 && endpointVersion(hosts[index]) !== endpointVersion(host);
       if (index < 0) {
         hosts.push(host);
       } else {
         hosts[index] = host;
       }
       try {
-        const next: Catalog = { hosts, v2Keys: this.catalog.v2Keys,
+        const paths = this.pathMemory.snapshot().filter(item => !changed || item.hostId !== host.profile.hostId);
+        const next: Catalog = { hosts, paths, v2Keys: this.catalog.v2Keys,
           notificationCursors: this.catalog.notificationCursors };
         await this.prefs.put(CATALOG_KEY, JSON.stringify(next));
         await this.prefs.flush();
         this.catalog.hosts = hosts;
+        this.catalog.paths = paths;
+        if (changed) this.pathMemory.clear(host.profile.hostId);
       } catch (error) {
         // Preferences.put mutates its cache before flush. Restore it before the next write.
         await this.prefs.put(CATALOG_KEY, JSON.stringify(this.catalog));
@@ -163,6 +178,7 @@ export class PreferencesHostStore implements HostStore {
       const cursors = this.catalog.notificationCursors;
       // Retain the v2 latch even for removed profiles so re-pairing cannot downgrade the same key.
       hosts.splice(index, 1);
+      this.pathMemory.clear(hostId);
       this.catalog.notificationCursors = cursors?.filter(entry => entry.hostId !== hostId);
       try {
         await this.persist();
@@ -184,6 +200,7 @@ export class PreferencesHostStore implements HostStore {
   }
 
   private async persist(): Promise<void> {
+    this.catalog.paths = this.pathMemory.snapshot();
     await this.prefs.put(CATALOG_KEY, JSON.stringify(this.catalog));
     await this.prefs.flush();
   }

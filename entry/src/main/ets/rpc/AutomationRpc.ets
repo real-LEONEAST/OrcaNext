@@ -1,5 +1,6 @@
 import type { HostSession } from '../session/HostSession';
 import { RpcError } from './RpcConnection';
+import { rememberedWrite, RememberedWriteResult, requireConfirmed } from './RememberedWrite';
 
 export interface Automation {
   id: string;
@@ -181,12 +182,18 @@ export class AutomationRpc {
   }
 
   async run(id: string): Promise<AutomationRun> {
+    return requireConfirmed(await this.runResult(id));
+  }
+
+  async runResult(id: string): Promise<RememberedWriteResult<AutomationRun>> {
     const params: AutomationTarget = { id, expectedOwner: SELF_OWNER };
-    const reply = await this.session.call('automation.runNow', params, 50000, false) as RunReply;
-    if (reply.run?.automationId !== id) {
-      throw new RpcError('protocol', 'Automation run was not confirmed');
-    }
-    return reply.run;
+    return rememberedWrite(this.session, 'automation.runNow', params, (raw): AutomationRun => {
+      const reply = raw as RunReply;
+      if (reply?.run?.automationId !== id || typeof reply.run.id !== 'string' || !reply.run.id.trim()) {
+        throw new RpcError('protocol', 'Automation run was not confirmed');
+      }
+      return reply.run;
+    }, 50000);
   }
 
   async runs(automationId: string, cursor?: string): Promise<AutomationRuns> {
