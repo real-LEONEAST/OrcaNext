@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
 import { BOT_CREATE_CAP, BOT_GROUPS_CAP, decodeBotAgentChoices } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
-import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
+import { CHAT_ATTACHMENT_MAX_BYTES, RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import {
   botSideChatAgents, launchBotTab, sameBotTabRequest
@@ -271,4 +271,33 @@ test('workspace preflight rejection writes nothing, uncertainty checks only the 
   await sheet.submit();
   assert.deepEqual(calls, ['support', 'support', 'create', 'list', 'list', ['expected', 'pi']]);
   assert.equal(sheet.draft.pending, undefined);
+});
+
+test('failed, invalid or stale file stat closes the file without starting a chat upload', async () => {
+  const source = readFileSync(new URL('../entry/src/main/ets/ui/ChatAttachmentPicker.ets', import.meta.url), 'utf8');
+  const js = ts.transpileModule(source.slice(source.indexOf('export async function uploadPickedChatAttachment(')), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const calls = [];
+  const rpc = new RuntimeRpc({ async call(method) { calls.push(method); } }, {});
+  const fileIo = { OpenMode: { READ_ONLY: 0 }, open: async () => ({ fd: 7 }),
+    close: async file => calls.push(['close', file.fd]) };
+  const upload = Function('exports', 'fileIo', 'CHAT_ATTACHMENT_MAX_BYTES',
+    js + '\nreturn exports.uploadPickedChatAttachment')({}, fileIo, CHAT_ATTACHMENT_MAX_BYTES);
+  let active = true;
+  const send = () => upload(rpc, 'session', { uri: 'file://fixture', name: 'test.txt' }, () => active, () => {});
+  fileIo.stat = async () => { throw new Error('stat failed'); };
+  await assert.rejects(send(), /stat failed/);
+  assert.deepEqual(calls.splice(0), [['close', 7]]);
+  for (const size of [undefined, NaN, -1, 1.5, '10']) {
+    fileIo.stat = async () => ({ size });
+    await assert.rejects(send(), /Invalid chat attachment file size/);
+    assert.deepEqual(calls.splice(0), [['close', 7]]);
+  }
+  fileIo.stat = async () => {
+    active = false; // The user switched rooms while the picker was awaiting stat.
+    return { size: 10 };
+  };
+  await assert.rejects(send(), { code: 'disconnected', message: 'Attachment upload canceled' });
+  assert.deepEqual(calls, [['close', 7]]);
 });

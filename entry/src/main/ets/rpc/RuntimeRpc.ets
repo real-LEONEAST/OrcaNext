@@ -1690,8 +1690,15 @@ export class RuntimeRpc {
   async uploadChatAttachment(sessionId: string, name: string, byteLength: number,
     read: (length: number) => Promise<Uint8Array>, active: () => boolean,
     onProgress?: (received: number, total: number) => void): Promise<UploadedChatAttachment> {
-    if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > CHAT_ATTACHMENT_MAX_BYTES) {
+    if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
+      throw new Error('Invalid chat attachment file size');
+    }
+    if (byteLength > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('Chat attachment is too large');
+    }
+    // The attachment or its target can disappear while the picker awaits fileIo.stat.
+    if (!active()) {
+      throw new RpcError('disconnected', 'Attachment upload canceled');
     }
     const start: ChatAttachmentStartParams = { sessionId, name, byteLength };
     const upload = await this.session.call('agentSessionAttachment.uploadStart', start) as ChatAttachmentUpload;
