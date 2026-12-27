@@ -2,6 +2,7 @@ import { utf8 } from '../protocol/Bytes';
 import { AgentMail, agentMail, chatMessageText, mailHarness, mailItems } from '../rpc/AgentMail';
 import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
+import { AutomationSnapshot, readAutomationMessage } from '../ui/models/AutomationMessage';
 
 export const CHAT_TAIL_LIMIT = 50;
 export const CHAT_CACHE_SESSIONS = 12;
@@ -48,7 +49,7 @@ function previewText(text: string): string {
       '[密钥或证书已省略]')
     .replace(/^\[Payload:[^\r\n]*\]/gmi, '[协作载荷已省略]')
     .replace(/\b(?:Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi, '[凭证已省略]')
-    .replace(/(\b(?:[\w-]*(?:token|secret|password|authorization)|api[-_ ]?key|private[-_ ]?key|pairing[-_ ]?(?:code|credential))\b["']?[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]\x60]+)/gi,
+    .replace(/(\b(?:[\w-]*(?:token|secret|password|authorization)|api[-_ ]?key|private[-_ ]?key|pairing[-_ ]?(?:code|credential))\b["']?[ \t]*[:=][ \t]*)(?:\[凭证已省略\]|"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]\x60]+)/gi,
       '$1[凭证已省略]')
     .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{16,}|github_pat_[\w]{16,}|xox[baprs]-[\w-]{12,}|AKIA[A-Z0-9]{16}|AIza[\w-]{30,})\b/g,
       '[凭证已省略]')
@@ -94,12 +95,41 @@ function previewSummaries(mail: AgentMail): BotItemSummary[] {
   return items;
 }
 
+function previewAutomation(item: ChatItem): AutomationSnapshot | undefined {
+  const message = readAutomationMessage(item);
+  if (!message) {
+    return undefined;
+  }
+  const runId = previewId(message.runId);
+  const id = previewId(message.automationId);
+  const name = previewField(message.name, 200);
+  if (!runId || !id || !name) {
+    return undefined;
+  }
+  // A header is sufficient offline. Never re-use a redacted prefix as the original instructions.
+  return { runId, automation: { id, name }, trigger: 'scheduled', instructionsLength: message.instructionsLength };
+}
+
+function previewMessageText(body: ChatItemBody): string {
+  const text = chatMessageText(body);
+  if (body.origin !== 'automation-run' || body.automationRun === undefined) {
+    // Includes older hosts and already-sanitized text-only previews.
+    return previewText(text);
+  }
+  const length = (body.automationRun as AutomationSnapshot | null)?.instructionsLength;
+  // Unsupported runs may have event context appended. With no boundary, keep only attachment labels.
+  return typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 ?
+    previewText(text.slice(0, length)) : '';
+}
+
 function previewItem(item: ChatItem): ChatItem | undefined {
   if (!item?.body || !validId(item.itemId) || !Number.isSafeInteger(item.sequence) ||
     !Number.isSafeInteger(item.revision)) {
     return undefined;
   }
-  const mail = agentMail(item);
+  const automatic = item.body.origin === 'automation-run';
+  const automationRun = automatic ? previewAutomation(item) : undefined;
+  const mail = automatic ? undefined : agentMail(item);
   let previewMail: AgentMail | undefined;
   if (mail && typeof mail.sender === 'string' && typeof mail.subject === 'string' && typeof mail.detail === 'string') {
     previewMail = {
@@ -116,25 +146,28 @@ function previewItem(item: ChatItem): ChatItem | undefined {
     return undefined;
   }
   const note = item.body.kind === 'bot-item-note';
-  const text = note ? '' : previewText(chatMessageText(item.body));
+  const text = note || automationRun ? '' : previewMessageText(item.body);
   const blocks: ChatTextBlock[] = [];
   if (text.trim()) {
     blocks.push({ type: 'text', text });
   }
   const original = note ? undefined : item.body.blocks;
   for (const block of Array.isArray(original) ? original : []) {
-    if (block && /^(?:attachment|file(?:-ref)?|image(?:-ref)?)$/.test(block.type)) {
+    if (block && /^(?:attachment|file(?:[-_]ref)?|image(?:[-_]ref)?)$/.test(block.type)) {
       const label = [block.name, block.filename, block.alt].find(value => typeof value === 'string' && value);
       blocks.push({ type: block.type, name: label ? previewText(label).slice(0, 180) : undefined });
     }
   }
-  if (!previewMail && !blocks.length) {
+  if (!previewMail && !automationRun && !blocks.length) {
     return undefined;
   }
   // Copy display fields only. Tool data, attachment payloads and RPC authorization stay out of storage.
   const origin = item.body.origin ?? '';
   const body: ChatItemBody = { kind: item.body.kind, role: item.body.role, blocks,
     origin: ['card-answer', 'bot-created', 'automation-run'].includes(origin) ? origin : undefined };
+  if (automationRun) {
+    body.automationRun = automationRun;
+  }
   if (item.body.typedBy !== undefined) {
     body.typedBy = { kind: 'user' };
   }

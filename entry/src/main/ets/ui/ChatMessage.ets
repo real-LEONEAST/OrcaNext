@@ -8,7 +8,9 @@ import { HarnessIcon } from './primitives/HarnessIcon';
 import { DisclosureState } from './models/DetailState';
 import { DataRow } from './models/KeyedDataSource';
 import { ChatSection } from './models/ChatMarkdown';
-import { ActivityEntry, TranscriptMessage, activityHeader } from './models/ChatTranscript';
+import { ActivityEntry, TranscriptMessage, activityHeader, automationRowKey } from './models/ChatTranscript';
+import { AutomationRunRow } from './AutomationRunRow';
+import { automationDisclosureKey } from './models/AutomationMessage';
 import { DisclosureArrow, actionFocus } from './Chrome';
 import { localized } from './models/Localized';
 import { DISCLOSURE_GAP } from './models/UiPolish';
@@ -522,8 +524,29 @@ export struct ChatMessage {
       this.row.value.sections[index].media?.title ?? '']))
   }
 
+  @Builder
+  automationRow() {
+    Column() {
+      ForEach([automationRowKey(this.conversation, this.row.value.itemId!, this.row.value.automation!.runId)],
+        (_key: string) => {
+          AutomationRunRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures }) {
+            ForEach((this.row.value.activities ?? []).map((_activity, index) => index), (index: number) => {
+              ChatDisclosure({ section: activityHeader(this.row.value.activities![index]),
+                details: this.row.value.activities![index].sections, disclosures: this.disclosures,
+                disclosureKey: JSON.stringify([automationDisclosureKey(this.conversation,
+                  this.row.value.automation!.runId), this.row.value.activities![index].key]) })
+            }, (index: number) => JSON.stringify([index, this.row.value.activities![index].key]))
+          }
+        }, (key: string) => key)
+      // Attachments and file previews remain accessible even when the instructions are collapsed.
+      this.messageSections()
+    }.width('100%').constraintSize({ maxWidth: 780 }).margin({ top: this.row.value.gap })
+  }
+
   build() {
-    if (this.row.value.mail) {
+    if (this.row.value.automation) {
+      this.automationRow()
+    } else if (this.row.value.mail) {
       ChatMailRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
         canOpenItem: this.canOpenItem, botChat: this.botChat, onOpenItem: this.onOpenItem,

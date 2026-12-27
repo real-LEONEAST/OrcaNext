@@ -23,6 +23,34 @@ const note = (entries, noteId = 'w203', by = 'bot') => ({
 const rows = (items, botChat = false) =>
   transcriptRows(items.map(item => ({ item, sections: chatSections(item.body) })), botChat);
 
+test('scheduled triggers keep files, images, approvals and pending Bot questions outside collapsed instructions', () => {
+  const turnScope = { kind: 'turn', turnItemId: 't' };
+  const trigger = { itemId: 'trigger', turnScope, body: {
+    kind: 'message', role: 'user', origin: 'automation-run',
+    automationRun: { runId: 'r1', trigger: 'scheduled', automation: { id: 'a1', name: '检查构建' }, instructionsLength: 2 },
+    blocks: [{ type: 'text', text: '检查' }, { type: 'image-ref', path: 'image.jpg' }, { type: 'file', path: 'log.txt' }],
+  } };
+  const permission = { itemId: 'approval', turnScope, body: { kind: 'approval', title: '需要批准' } };
+  const question = { ...note([move, ask]), turnScope };
+  const reply = { itemId: 'reply', turnScope, body: { kind: 'message', role: 'assistant', text: '**等你决定**' } };
+  const result = rows([trigger, permission, question, reply], true);
+  assert.equal(result.length, 4);
+  assert.equal(result[0].automation.instructions, '检查');
+  assert.deepEqual(result[0].sections.map(section => section.kind), ['attachment', 'attachment']);
+  assert.equal(result[0].sections[0].media.source, 'image.jpg');
+  assert.equal(result[0].sections[1].detail, 'log.txt');
+  assert.equal(result[1].sections[0].kind, 'permission');
+  assert.equal(result[2].mail.items[0].questionId, 'e907');
+  assert.equal(result[3].copyText, '**等你决定**');
+  const mixed = { ...trigger, body: { ...trigger.body, blocks: [
+    ...trigger.body.blocks, { type: 'approval-request', text: '需要批准' },
+  ] } };
+  const [fallback] = rows([mixed], true);
+  assert.equal(fallback.automation, undefined);
+  assert.equal(fallback.itemId, undefined);
+  assert.deepEqual(fallback.sections.map(s => s.kind), ['markdown', 'attachment', 'attachment', 'permission']);
+});
+
 test('ordinary sessions project real item notes without enabling Bot-only mail or silent-turn rules', () => {
   const record = note([made, move, ask]);
   const literal = { itemId: 'user', body: { kind: 'message', role: 'user', text: 'bot-item-note' } };
