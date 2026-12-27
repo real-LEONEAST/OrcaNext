@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import {
-  CHAT_ATTACHMENT_MAX_BYTES, ChatBatch, ChatEvent, ChatHistory, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc
+  CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatHistory, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc
 } from '../rpc/RuntimeRpc';
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { ChatMediaRef } from '../rpc/ChatMedia';
@@ -55,11 +55,10 @@ import { ActionIcon, DisclosureArrow, LoadingSkeleton, Notice, actionFocus } fro
 import { IconButton, UiIcon } from './IconControls';
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { COMPACT_STATUS_GAP, COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT } from './primitives/CompactStatusRow';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { RADIUS, SCREEN_INSET, SPACING } from './theme/Theme';
-import {
-  CHAT_META, CHAT_ROW, META, TABULAR_NUMS_FEATURE, lineHeightFp
-} from './theme/Typography';
+import { META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
@@ -82,10 +81,12 @@ const MAX_DRAFT_ATTACHMENTS = 20;
 type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'mcp' | 'goal';
 
 export interface ChatVisibleTailInfo {
+  hostId?: string;
   sessionId: string;
   connectionEpoch: number;
   contentVersion: number;
   atTail: boolean;
+  verifiedCompletedAt?: number;
 }
 
 @Component
@@ -240,6 +241,7 @@ export struct ChatPane {
   private readonly tail = new FollowTail();
   private tailEpoch = 0;
   private contentVersion = 0;
+  private verifiedCompletedAt?: number;
   private atTail = false;
   private visible = false;
   private activeEpoch = 0;
@@ -521,7 +523,10 @@ export struct ChatPane {
     }
     if (event?.type === 'snapshot' || event?.type === 'reset') {
       this.resetWorkflow();
-      if (!event.page?.epoch || !Array.isArray(event.page.items)) return;
+      if (!event.page?.epoch || !Array.isArray(event.page.items)) {
+        this.invalidateTail();
+        return;
+      }
     }
     if (event?.batch) {
       if (event.page || !Array.isArray(event.batch.items) || !Array.isArray(event.batch.removedItemIds) ||
@@ -586,11 +591,15 @@ export struct ChatPane {
         event?.contextUsage !== undefined || event?.batch?.submissions?.length) {
         this.renderTimeline(false);
       }
+      if (this.verifiedCompletedAt !== undefined) {
+        this.remoteTailChanged(undefined, event);
+      }
       return;
     }
     this.renderTimeline(true);
-    if (event?.page || event?.batch) {
-      this.remoteTailChanged(event.page, event.batch);
+    if (event?.page || event?.batch || (this.verifiedCompletedAt !== undefined &&
+      (event?.working || event?.latestTurn !== undefined))) {
+      this.remoteTailChanged(event.page, event);
     }
   }
 
@@ -1866,6 +1875,7 @@ export struct ChatPane {
     this.loadingOlder = true;
     this.tail.pause();
     this.follow = false;
+    this.verifiedCompletedAt = undefined;
     this.reportTail(false);
     try {
       const result = await this.service!.rpcFor(this.hostId).readChat(
@@ -1890,8 +1900,39 @@ export struct ChatPane {
     }
   }
 
+  // Use the raw page: a cached or prepended turn in the merged timeline cannot corroborate latestTurn.
+  private verifiedTailCompletion(page: ChatHistory, event?: ChatEvent): number | undefined {
+    const latest = page.latestTurn;
+    const turn = latest?.turn;
+    const completedAt = turn?.completedAt;
+    if (page.sessionId !== this.sessionId || typeof page.epoch !== 'string' || !page.epoch.trim() ||
+      page.epoch !== this.timeline.journalEpoch || (page.liveCursor && page.liveCursor.epoch !== page.epoch) ||
+      (page.window?.nextCursor && page.window.nextCursor.epoch !== page.epoch) ||
+      page.hasNewer !== false || page.working || this.working || event?.working || turn?.state !== 'completed' ||
+      typeof latest?.itemId !== 'string' || !latest.itemId.trim() || typeof turn.turnId !== 'string' ||
+      !turn.turnId.trim() || typeof completedAt !== 'number' || !Number.isSafeInteger(completedAt) || completedAt <= 0) {
+      return undefined;
+    }
+    const announced = event?.latestTurn;
+    if (announced !== undefined && (announced?.itemId !== latest.itemId || announced.turn?.turnId !== turn.turnId ||
+      announced.turn.state !== 'completed' || announced.turn.completedAt !== completedAt)) {
+      return undefined;
+    }
+    const markers = page.items.filter(item => item.itemId === latest.itemId);
+    const marker = markers[0];
+    if (markers.length !== 1 || marker.body.kind !== 'turn' || marker.body.turnId !== turn.turnId ||
+      marker.body.state !== 'completed' || marker.body.completedAt !== completedAt) {
+      return undefined;
+    }
+    // Reject a stale latestTurn paired with a newer turn or context reset in the same window.
+    const superseded = page.items.some(item => (item.body.kind === 'turn' || item.body.contextClear ||
+      item.body.turnLifecycle) && (item.sequence > marker.sequence ||
+        (item.sequence === marker.sequence && (item.sequenceIndex ?? 0) > (marker.sequenceIndex ?? 0))));
+    return superseded ? undefined : completedAt;
+  }
+
   // Only a remote tail window can start a version. Previews and older pages never qualify.
-  private remoteTailChanged(page?: ChatHistory, batch?: ChatBatch): void {
+  private remoteTailChanged(page?: ChatHistory, event?: ChatEvent): void {
     if (!this.onVisibleTail || !this.visible || !this.online || this.activeEpoch !== this.connectionEpoch) {
       return;
     }
@@ -1905,7 +1946,10 @@ export struct ChatPane {
     if (!this.tailEpoch) {
       return;
     }
+    // Even an empty batch can announce another turn. Only a new full page can restore this proof.
+    this.verifiedCompletedAt = page ? this.verifiedTailCompletion(page, event) : undefined;
     // A status-only batch does not establish that a new reply was displayed.
+    const batch = event?.batch;
     if (page || batch?.items.length || batch?.removedItemIds.length) {
       this.contentVersion++;
       this.reportTail(false, true);
@@ -1922,12 +1966,14 @@ export struct ChatPane {
       this.tailEpoch === this.connectionEpoch && this.timelineReady() && this.messageCount > 0;
     if (force || confirmed !== this.atTail) {
       this.atTail = confirmed;
-      this.onVisibleTail({ sessionId: this.sessionId, connectionEpoch: this.tailEpoch,
-        contentVersion: this.contentVersion, atTail: confirmed });
+      this.onVisibleTail({ hostId: this.hostId, sessionId: this.sessionId, connectionEpoch: this.tailEpoch,
+        contentVersion: this.contentVersion, atTail: confirmed,
+        verifiedCompletedAt: confirmed ? this.verifiedCompletedAt : undefined });
     }
   }
 
   private invalidateTail(): void {
+    this.verifiedCompletedAt = undefined;
     this.reportTail(false, true);
     this.tailEpoch = 0;
   }
@@ -2935,15 +2981,28 @@ export struct ChatPane {
     })
   }
 
+  private turnToolSummary(): string {
+    let count = 0;
+    for (let index = this.lastDisplayRows.length - 1; index >= 0; index--) {
+      const row = this.lastDisplayRows[index];
+      if (row.role === 'user') {
+        break;
+      }
+      // The transcript already pairs each call with its result, regardless of the group's display title.
+      count += row.activities?.filter(entry => entry.sections[0]?.kind === 'tool').length ?? 0;
+    }
+    return count ? ' · ' + localizedArgs($r('app.string.agent22_mcp_tools'), count) : '';
+  }
+
   @Builder
   turnElapsedBar() {
-    Column({ space: SPACING.sm }) {
+    Column({ space: SPACING.xxs }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: SPACING.sm }) {
+        Row({ space: COMPACT_STATUS_GAP }) {
           WorkingSpinnerRing({ ringSize: 14 })
           Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)))
-            .fontSize(CHAT_META.fontSize)
-            .lineHeight(lineHeightFp(CHAT_META))
+            .fontSize(META.fontSize)
+            .lineHeight(lineHeightFp(META))
             .fontFeature(TABULAR_NUMS_FEATURE)
             .fontColor($r('app.color.orca_secondary'))
             .maxLines(1)
@@ -2952,10 +3011,10 @@ export struct ChatPane {
           DisclosureArrow({ expanded: this.turnDetailsOpen })
         }.width('100%').alignItems(VerticalAlign.Center)
       }
-      .width('100%').constraintSize({ minHeight: 44 })
-      .padding({ left: SPACING.md, right: SPACING.md, top: SPACING.sm, bottom: SPACING.sm })
-      .borderRadius(RADIUS.control)
-      .backgroundColor($r('app.color.orca_code_block_surface'))
+      .width('100%').constraintSize({ minHeight: COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT })
+      .padding({ left: SPACING.xs, right: SPACING.xs, top: SPACING.xxs, bottom: SPACING.xxs })
+      .borderRadius(RADIUS.tile)
+      .backgroundColor(Color.Transparent)
       .focusBox(actionFocus())
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
@@ -2972,8 +3031,7 @@ export struct ChatPane {
               .width('100%')
           }
           Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)) +
-            (this.lastDisplayRows.filter(row => row.activityTitle === '工具活动').length ?
-              ' · ' + this.lastDisplayRows.filter(row => row.activityTitle === '工具活动').length.toString() : ''))
+            this.turnToolSummary())
             .fontSize(META.fontSize)
             .lineHeight(lineHeightFp(META))
             .fontFeature(TABULAR_NUMS_FEATURE)
@@ -2981,12 +3039,10 @@ export struct ChatPane {
             .width('100%')
         }
         .width('100%')
-        .padding({ left: SPACING.md, right: SPACING.md, top: SPACING.sm, bottom: SPACING.sm })
-        .backgroundColor($r('app.color.orca_code_block_surface'))
-        .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
-        .borderRadius(RADIUS.control)
+        .padding({ left: SPACING.xs, right: SPACING.xs, top: SPACING.xxs, bottom: SPACING.xxs })
       }
-    }.width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start).padding({ top: 10, bottom: 4 })
+    }.width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
+      .padding({ top: SPACING.xxs, bottom: SPACING.xxs })
   }
 
   @Builder
@@ -2994,11 +3050,11 @@ export struct ChatPane {
     Column({ space: SPACING.sm }) {
       ForEach(this.runningSubtasks(), (task: AgentActivityRow) => {
         Button({ type: ButtonType.Capsule }) {
-          Row({ space: 10 }) {
-            HarnessIcon({ harness: task.agentType ?? '', model: task.model ?? '', iconSize: 18 })
+          Row({ space: SPACING.xs }) {
+            HarnessIcon({ harness: task.agentType ?? '', model: task.model ?? '', iconSize: 16 })
             Text(task.title)
-              .fontSize(CHAT_ROW.fontSize)
-              .lineHeight(lineHeightFp(CHAT_ROW))
+              .fontSize(META.fontSize)
+              .lineHeight(lineHeightFp(META))
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1)

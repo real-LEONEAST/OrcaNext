@@ -125,6 +125,30 @@ export function formatElapsedClock(elapsedMs: number): string {
   return minutes.toString() + ':' + seconds.toString().padStart(2, '0');
 }
 
+// Historical display only. A duration or start time is never a read receipt timestamp.
+export function settledTurnSeconds(item: ChatItem): number | undefined {
+  const body = item.body;
+  const turn = body.kind === 'turn' ? body : body.kind === 'status' ? body.turnLifecycle : undefined;
+  if (!turn || (turn.state !== 'completed' && turn.state !== 'interrupted') || turn.outcome === 'rejected') {
+    return undefined;
+  }
+  const start = turn.startedAt;
+  if (typeof start !== 'number' || !Number.isFinite(start) || start <= 0) {
+    return undefined;
+  }
+  const end = turn.completedAt;
+  const elapsed = typeof end === 'number' && Number.isFinite(end) && end >= start ? end - start : undefined;
+  const requested = turn.requestedAt;
+  if (elapsed !== undefined && typeof requested === 'number' && Number.isFinite(requested) && requested > 0) {
+    return Math.floor(elapsed / 1000);
+  }
+  const duration = turn.durationMs;
+  if (typeof duration === 'number' && Number.isFinite(duration) && duration >= 0) {
+    return Math.floor(duration / 1000);
+  }
+  return elapsed === undefined ? undefined : Math.floor(elapsed / 1000);
+}
+
 export function activeTurnStartedAt(items: ChatItem[], latest: LatestTurn | null, fallbackAt: number = 0): number {
   if (!latest || latest.turn.state !== 'running') {
     return fallbackAt > 0 ? fallbackAt : 0;

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
+import { settledTurnSeconds } from '../entry/src/main/ets/ui/models/ChatActions.ets';
 import {
   CODE_HIGHLIGHT_MAX_CHARS,
   CODE_HIGHLIGHT_MAX_LINES,
@@ -12,6 +14,54 @@ import {
 } from '../entry/src/main/ets/ui/models/CodeHighlight.ets';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+
+test('settled turn clocks use only valid host timing, including legacy lifecycle records and zero seconds', () => {
+  const turn = { turnId: 't', state: 'completed', startedAt: 1000, requestedAt: 500, completedAt: 4799, durationMs: 8999 };
+  for (const state of ['completed', 'interrupted']) {
+    for (const legacy of [false, true]) {
+      const seconds = (extra = {}) => {
+        const record = { ...turn, state, ...extra };
+        const body = legacy ? { kind: 'status', turnLifecycle: record } : { kind: 'turn', ...record };
+        return settledTurnSeconds({ itemId: 'marker', body, observedAt: 999999 });
+      };
+      assert.equal(seconds(), 3);
+      assert.equal(seconds({ completedAt: 1000 }), 0);
+      assert.equal(seconds({ requestedAt: undefined, durationMs: 0 }), 0);
+      assert.equal(seconds({ requestedAt: undefined, durationMs: undefined }), 3);
+      for (const invalid of [undefined, null, -1, 0, NaN, Infinity, '1000']) {
+        assert.equal(seconds({ startedAt: invalid }), undefined);
+        assert.equal(seconds({ requestedAt: invalid }), 8);
+        assert.equal(seconds({ completedAt: invalid }), 8);
+      }
+      for (const durationMs of [undefined, null, -1, NaN, Infinity, '1000']) {
+        assert.equal(seconds({ requestedAt: undefined, durationMs }), 3);
+        assert.equal(seconds({ completedAt: 999, durationMs }), undefined);
+      }
+      assert.equal(seconds({ completedAt: 999, durationMs: 599 }), 0);
+      assert.equal(seconds({ completedAt: undefined, durationMs: undefined }), undefined);
+    }
+  }
+  for (const state of ['running', 'pending', 'rejected', 'unverifiable', undefined]) {
+    assert.equal(settledTurnSeconds({ body: { kind: 'turn', ...turn, state } }), undefined);
+  }
+  assert.equal(settledTurnSeconds({ body: { kind: 'turn', ...turn, outcome: 'rejected' } }), undefined);
+  assert.equal(settledTurnSeconds({ body: { kind: 'message', role: 'user', ...turn, turnLifecycle: turn } }), undefined);
+  assert.equal(settledTurnSeconds({ body: { kind: 'status', ...turn } }), undefined);
+});
+
+test('expanded working details count paired tools once since the latest user row, independent of group titles', () => {
+  const pane = read('entry/src/main/ets/ui/ChatPane.ets');
+  const method = pane.match(/^  private turnToolSummary\([^]*?^  }/m)[0];
+  const js = ts.transpileModule('class Pane {\n' + method + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const ui = Function('localizedArgs', '$r', js + '\nreturn new Pane();')((key, n) => key + n, key => key);
+  const tool = { sections: [{ kind: 'tool', toolType: 'tool-call' }, { kind: 'tool', toolType: 'tool-result' }] };
+  ui.lastDisplayRows = [{ activities: [tool] }, { role: 'user' }, { role: 'assistant' }];
+  assert.equal(ui.turnToolSummary(), '');
+  ui.lastDisplayRows.push({ activities: [tool, tool, { sections: [{ kind: 'reasoning' }] }] });
+  assert.equal(ui.turnToolSummary(), ' · app.string.agent22_mcp_tools2');
+});
 
 function kindsOf(result) {
   return new Set(result.tokens.map(token => token.kind));

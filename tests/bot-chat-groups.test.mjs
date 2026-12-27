@@ -127,7 +127,8 @@ test('a summary bubbles up all status flags and toggles locally, scoped to the h
 
 test('calendar clock and shared run headers cover detail, switcher, Bots and flat search chat rows', () => {
   assert.match(rows, /origin === 'automation'[^]*?app\.media\.ui_calendar_clock/);
-  assert.match(rows, /botChatGlyph\(group.latest\)[^]*?chatBadges\(group\)/);
+  assert.match(rows, /botChatGlyph\(group.latest\)[^]*?if \(!this\.isOpen\(group\)\) \{\s+chatBadges\(group\)\s+}/);
+  assert.match(rows, /this\.isOpen\(group\) \? '' : chatStatusLabel\(group\)/);
   assert.equal(index.match(/glyph: botChatGlyph\(item\)/g).length, 2);
   assert.match(bots, /glyph: botChatGlyph\(chat\)/);
   assert.match(index, /chatContent: this\.detailChatRow/);
