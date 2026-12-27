@@ -101,7 +101,7 @@ test('reads run at most two at a time and merge in-flight requests for the same 
   const releases = [];
   let pixelId = 0;
   const reads = new ChatImageReads({
-    read: (source, active) => {
+    read: ({ source }, active) => {
       const deferred = Promise.withResolvers();
       pending.push({ source, active, deferred });
       return deferred.promise;
@@ -157,7 +157,7 @@ test('immutable attachments cache by identity with entry and byte limits while w
   const reads = [];
   const loaded = [];
   const cache = new ChatImageReads({
-    read: async source => {
+    read: async ({ source }) => {
       reads.push(source);
       return PNG_DATA;
     },
@@ -217,7 +217,7 @@ test('cache entry limits and eviction keep displayed pixels alive until their la
   const calls = [];
   const loaded = [];
   const entries = new ChatImageReads({
-    read: async source => {
+    read: async ({ source }) => {
       calls.push(source);
       return PNG_DATA;
     },
@@ -410,19 +410,22 @@ test('errors and rejected payloads are not cached and online retries issue fresh
   assert.equal(offlineFailed.length, 1);
 });
 
-test('user bubble images route before the generic media button and list keys reload a replaced same-slot image', () => {
+test('images of every role route before the generic button and list keys reload a replaced same-slot image', () => {
   const messageAt = message.indexOf('message() {');
   assert.ok(messageAt > -1);
   const body = message.slice(messageAt, message.indexOf('build() {', messageAt));
   const markdownAt = body.indexOf("sections[index].kind === 'markdown'");
-  const userImageAt = body.indexOf("this.row.value.role === 'user' && this.row.value.sections[index].media?.kind === 'image'");
+  const imageAt = body.indexOf("else if (this.row.value.sections[index].media?.kind === 'image')");
   const mediaAt = body.indexOf('this.row.value.sections[index].media && this.canOpenMedia');
   const disclosureAt = body.indexOf('ChatDisclosure({ section: this.row.value.sections[index]', mediaAt);
-  assert.ok(markdownAt > -1 && userImageAt > markdownAt && mediaAt > userImageAt && disclosureAt > mediaAt);
+  assert.ok(markdownAt > -1 && imageAt > markdownAt && mediaAt > imageAt && disclosureAt > mediaAt);
   assert.match(body, /ChatImageThumbnail\(\{ media: this\.imageMedia\(index\), imageReads: this\.imageReads,\s*hostId: this\.hostId, sessionId: this\.sessionId, worktreeId: this\.worktreeId,\s*connectionEpoch: this\.connectionEpoch, online: this\.online,\s*canOpenMedia: this\.canOpenMedia, onMedia: this\.onMedia \}\)/);
   assert.match(body, /Button\(this\.row\.value\.sections\[index\]\.title \+ ' · ' \+ this\.row\.value\.sections\[index\]\.media!\.title[\s\S]*?this\.onMedia\(this\.row\.value\.sections\[index\]\.media!\)/);
   assert.match(body, /\}, \(index: number\) => JSON\.stringify\(\[index, this\.row\.value\.sections\[index\]\.kind,\s*this\.row\.value\.sections\[index\]\.media\?\.kind \?\? '', this\.row\.value\.sections\[index\]\.media\?\.source \?\? '',\s*this\.row\.value\.sections\[index\]\.media\?\.title \?\? ''\]\)\)/);
-  assert.match(message, /section\.media && this\.canOpenMedia[\s\S]*?section\.media\.kind === 'image' \? localized\(\$r\('app\.string\.agent22_media_open_image'\)\) : localized\(\$r\('app\.string\.agent22_media_open_visual'\)\)/);
+  assert.match(message, /section\.media\.kind !== 'image' && this\.canOpenMedia[\s\S]*?agent22_media_open_visual/);
+  assert.doesNotMatch(message, /agent22_media_open_image/);
+  const mail = message.slice(message.indexOf('struct ChatMailRow'), message.indexOf('export struct ChatMessage'));
+  assert.match(mail, /media\?\.kind === 'image'\) \{\s*ChatImageThumbnail\(\{[\s\S]*?imageReads: this\.imageReads,[\s\S]*?onMedia: this\.onMedia/);
   assert.match(message, /private imageMedia\(index: number\): ChatMediaRef \{\s*const media = this\.row\.value\.sections\[index\]\.media;\s*return media \?\? \{ kind: 'image', source: '', title: '' \};\s*\}/);
 });
 
@@ -431,7 +434,7 @@ test('thumbnail view bounds size, keeps safe names, releases on leave and opens 
   assert.match(view, /constraintSize\(\{ maxWidth: 200 \}\)/);
   assert.match(view, /\.aspectRatio\(4 \/ 3\)/);
   assert.match(view, /\.objectFit\(ImageFit\.Contain\)/);
-  assert.match(view, /\.borderRadius\(RADIUS\.surface\)/);
+  assert.equal(view.match(/\.borderRadius\(RADIUS\.control\)\.clip\(true\)/g)?.length, 2);
   assert.match(view, /\.backgroundColor\(\$r\('app\.color\.orca_panel'\)\)/);
   assert.match(view, /\.border\(\{ width: 0\.5, color: \$r\('app\.color\.orca_border_subtle'\) \}\)/);
   assert.match(view, /\.clip\(true\)/);
@@ -440,7 +443,7 @@ test('thumbnail view bounds size, keeps safe names, releases on leave and opens 
   assert.doesNotMatch(view, /Text\(this\.media\./);
   assert.doesNotMatch(view, /accessibilityText\(this\.media\./);
   assert.match(view, /localized\(\$r\('app\.string\.agent22_media_open_image'\)\) \+ '，' \+ this\.displayName\(\)/);
-  assert.match(view, /onClick\(\(\) => \{\s*if \(this\.picture && this\.canOpenMedia && this\.online\) \{\s*this\.onMedia\(this\.media\);\s*\}\s*\}\)/);
+  assert.match(view, /onClick\(\(\) => this\.openImage\(\)\)/);
   assert.match(view, /@Watch\('onMediaChanged'\)/);
   assert.match(view, /@Watch\('onConnectionChanged'\)/);
   assert.match(view, /if \(!this\.visibleFlag \|\| !this\.online\) \{\s*return;\s*\}/);
@@ -462,12 +465,13 @@ test('shared decode keeps the 512 px thumbnail bound while the viewer keeps its 
   assert.match(mediaSheet, /const decoded = await decodeChatImage\(data, this\.imageLimit, active\);/);
   assert.match(mediaSheet, /ChatMediaSheet\(\{ media: this\.media, rpc: this\.rpc, online: true, connectionEpoch: this\.connectionEpoch,\s*imageLimit: 512 \}\)/);
   assert.match(pane, /decodeChatThumbnail\(data, active\)/);
-  assert.match(pane, /private readChatImageSource\(source: string, active: \(\) => boolean\): Promise<string> \{\s*try \{\s*return this\.service!\.rpcFor\(this\.hostId\)\.readChatImage\(this\.worktreeId, source, active\);/);
+  assert.match(pane, /readScopedChatImage\(rpc, identity\.worktreeId, identity\.source,/);
   assert.doesNotMatch(pane.slice(pane.indexOf('private createImageReads()'), pane.indexOf('private timelineReady()')), /mediaRpc/);
   assert.match(pane, /aboutToDisappear\(\): void \{[\s\S]*?this\.imageReads\?\.clear\(\);/);
   assert.match(pane, /this\.activeEpoch = this\.connectionEpoch;\s*this\.imageReads\?\.clear\(\);\s*this\.load\(\);/);
   assert.match(pane, /this\.activeEpoch = 0;\s*this\.imageReads\?\.clear\(\);/);
-  assert.match(pane, /private openMedia\(media: ChatMediaRef\): void \{[\s\S]*?this\.mediaRpc = this\.service!\.rpcFor\(this\.hostId\);[\s\S]*?this\.mediaOpen = true;/);
+  assert.match(pane, /private openMedia\(media: ChatMediaRef\): void \{[\s\S]*?this\.mediaRpc = rpc;[\s\S]*?this\.mediaOpen = true;/);
+  assert.match(pane, /ChatMediaSheet\(\{ rpc: this\.mediaRpc, media: this\.media, sessionId: this\.sessionId,\s*worktreeId: this\.imageWorktreeId\(\), imageCurrent: this\.mediaImageCurrent/);
 });
 
 test('inline ask inputs reach BotItemChatCard and canAnswer waits for the real timeline', () => {
@@ -508,7 +512,7 @@ test('inline ask inputs reach BotItemChatCard and canAnswer waits for the real t
     'online: this.online',
     'hostId: this.hostId',
     'sessionId: this.sessionId',
-    'worktreeId: this.worktreeId',
+    'worktreeId: this.imageWorktreeId()',
     'connectionEpoch: this.connectionEpoch',
     'imageReads: this.imageReads',
     'service: this.service',

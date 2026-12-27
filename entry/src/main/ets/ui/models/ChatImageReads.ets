@@ -1,5 +1,7 @@
 import { imageDataSource } from '../../rpc/ChatMedia';
 import { botAttachmentFile } from '../../rpc/BotItemAttachments';
+import { botFolderWorktreeTarget } from '../../rpc/BotRpc';
+import type { RuntimeRpc } from '../../rpc/RuntimeRpc';
 
 export const CHAT_IMAGE_CACHE_ENTRIES = 12;
 export const CHAT_IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
@@ -25,7 +27,8 @@ export interface ChatImageSubscriber<P> {
 }
 
 export interface ChatImageReadAdapter<P> {
-  read: (source: string, active: () => boolean) => Promise<string>;
+  current?: (identity: ChatImageIdentity) => boolean;
+  read: (identity: ChatImageIdentity, active: () => boolean) => Promise<string>;
   decode: (data: string, active: () => boolean) => Promise<ChatImageDecoded<P> | undefined>;
   release: (pixel: P) => void;
   maxConcurrent?: number;
@@ -66,13 +69,13 @@ class ChatImageSubscription<P> {
 
 class ChatImagePending<P> {
   readonly key: string;
-  readonly source: string;
+  readonly identity: ChatImageIdentity;
   readonly subscribers: Map<number, ChatImageSubscription<P>> = new Map<number, ChatImageSubscription<P>>();
   canceled: boolean = false;
 
-  constructor(key: string, source: string) {
+  constructor(key: string, identity: ChatImageIdentity) {
     this.key = key;
-    this.source = source;
+    this.identity = identity;
   }
 }
 
@@ -96,6 +99,21 @@ export function chatImageKey(identity: ChatImageIdentity): string {
     identity.source]);
 }
 
+// Bot chat rows carry the raw folder id. RuntimeRpc adds the outer "id:" itself.
+export function chatImageWorktreeId(worktreeId: string, botFolderWorkspaceId: string): string {
+  const tree = worktreeId.startsWith('id:') ? worktreeId.slice(3) : worktreeId;
+  const folder = botFolderWorktreeTarget(botFolderWorkspaceId).slice(3);
+  return folder && (!tree || tree === folder.slice('folder:'.length)) ? folder : tree;
+}
+
+function browserScreenshot(path: string): boolean {
+  const name = /\/orca-browser-screenshots\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-screenshot\.png$/i.exec(path);
+  if (!name) return false;
+  const temp = path.slice(0, name.index);
+  return /^[a-z]:\/(?:[^/]+\/)*(?:temp|tmp)$/i.test(temp) ||
+    /^\/(?:private\/)?(?:tmp|var\/folders\/[^/]+\/[^/]+\/T)$/.test(temp);
+}
+
 export function allowedChatImageSource(source: string): boolean {
   if (typeof source !== 'string' || !source.length) {
     return false;
@@ -103,10 +121,47 @@ export function allowedChatImageSource(source: string): boolean {
   if (source.startsWith('data:')) {
     return imageDataSource(source) !== '';
   }
-  if (source.length > CHAT_IMAGE_SOURCE_MAX_CHARS || /[\x00-\x1f\x7f]/.test(source) || source.includes('://')) {
+  if (source.length > CHAT_IMAGE_SOURCE_MAX_CHARS || /[\x00-\x1f\x7f-\x9f]/.test(source) || source.includes('://')) {
     return false;
   }
-  return !(/^[a-z][a-z0-9+.-]*:/i.test(source) && !/^[a-z]:[\\/]/i.test(source));
+  const path = source.replace(/\\/g, '/');
+  if (/(?:^|\/)agent-session-attachments(?:\/|$)/i.test(path)) {
+    return path.split('/').includes('agent-session-attachments') && immutableChatAttachment(source);
+  }
+  const local = path.replace(/^[a-z]:\//i, '/');
+  if (local.includes(':') || local.includes('//') || local.startsWith('~') || source.startsWith('\\') ||
+    /%(?:2e|2f|5c|00)/i.test(local) || local.endsWith('/') || local.endsWith('.') ||
+    local.split('/').some(part => part !== '.' && /[. ]$/.test(part))) {
+    return false;
+  }
+  if (/(?:^|\/)orca-browser-screenshots(?:\/|$)/i.test(path)) {
+    return browserScreenshot(path);
+  }
+  return !local.startsWith('/') || /\.(png|jpe?g|gif|webp|avif|bmp|tiff?|heic|heif|ico)$/i.test(local);
+}
+
+// The host image API can read outside a checkout. For automatic previews, verify the workspace
+// boundary first, except for Orca browser screenshots and opaque attachment-store references.
+export async function readScopedChatImage(rpc: RuntimeRpc, worktreeId: string, source: string,
+  active: () => boolean): Promise<string> {
+  if (!active() || !allowedChatImageSource(source)) {
+    return '';
+  }
+  if (!source.startsWith('data:') && !immutableChatAttachment(source)) {
+    if (!worktreeId) {
+      return '';
+    }
+    const path = source.replace(/\\/g, '/');
+    if (/^(?:[a-z]:)?\//i.test(path) && !browserScreenshot(path)) {
+      const tree = await rpc.readWorktree(worktreeId);
+      const root = tree.path.replace(/\\/g, '/').replace(/\/$/, '');
+      if (!active() || tree.id !== worktreeId || !root || !path.startsWith(root + '/')) {
+        return '';
+      }
+    }
+  }
+  const data = await rpc.readChatImage(worktreeId, source, active);
+  return active() ? data : '';
 }
 
 export function allowedChatImageData(data: string): boolean {
@@ -177,7 +232,8 @@ export class ChatImageReads<P> {
 
   request(identity: ChatImageIdentity, online: boolean, visible: boolean,
     listener: ChatImageSubscriber<P>): ChatImageTicket {
-    if (!online || !visible || !allowedChatImageSource(identity.source)) {
+    if (!online || !visible || !allowedChatImageSource(identity.source) ||
+      (this.adapter.current && !this.adapter.current(identity))) {
       listener.onFailed();
       return new ChatImageTicket(() => {});
     }
@@ -195,7 +251,7 @@ export class ChatImageReads<P> {
     }
     let load = this.pending.get(key);
     if (!load) {
-      load = new ChatImagePending<P>(key, identity.source);
+      load = new ChatImagePending<P>(key, identity);
       this.pending.set(key, load);
       this.queue.push(load);
     }
@@ -272,9 +328,13 @@ export class ChatImageReads<P> {
 
   private async run(load: ChatImagePending<P>): Promise<void> {
     const generation = this.generation;
-    const active = (): boolean => !load.canceled && load.subscribers.size > 0 && generation === this.generation;
+    const active = (): boolean => !load.canceled && load.subscribers.size > 0 && generation === this.generation &&
+      (!this.adapter.current || this.adapter.current(load.identity));
     try {
-      const data = await this.adapter.read(load.source, active);
+      if (!active()) {
+        return;
+      }
+      const data = await this.adapter.read(load.identity, active);
       if (!active()) {
         return;
       }
@@ -310,7 +370,7 @@ export class ChatImageReads<P> {
   private deliver(load: ChatImagePending<P>, decoded: ChatImageDecoded<P>): void {
     const claim = new ChatImageClaim<P>(decoded.pixel, decoded.bytes);
     this.liveClaims.add(claim);
-    if (immutableChatAttachment(load.source)) {
+    if (immutableChatAttachment(load.identity.source)) {
       this.placeCache(load.key, claim);
     }
     const subscribers = Array.from(load.subscribers.values());

@@ -113,8 +113,9 @@ struct ChatDisclosure {
 
   @Builder
   content(section: ChatSection) {
-    if (section.media && this.canOpenMedia) {
-      Button(section.media.kind === 'image' ? localized($r('app.string.agent22_media_open_image')) : localized($r('app.string.agent22_media_open_visual')), { type: ButtonType.Normal })
+    if (section.media && section.media.kind !== 'image' && this.canOpenMedia) {
+      Button(section.media.kind === 'visual' ? localized($r('app.string.agent22_media_open_visual')) :
+        section.media.title, { type: ButtonType.Normal })
         .borderRadius(RADIUS.control).margin({ left: 10, bottom: 8 }).onClick(() => this.onMedia(section.media!))
     }
     if (section.kind === 'diff') {
@@ -304,7 +305,10 @@ struct ChatMailRow {
   @Prop hostId: string = '';
   @Prop botId: string = '';
   @Prop sessionId: string = '';
+  @Prop worktreeId: string = '';
   @Prop connectionEpoch: number = 0;
+  @Prop online: boolean = false;
+  imageReads?: ChatImageReads<image.PixelMap> = undefined;
   @Prop caps: string[] = [];
   @Prop canAnswer: boolean = false;
   onItemsChanged: () => void = () => {};
@@ -445,10 +449,17 @@ struct ChatMailRow {
               .wordBreak(WordBreak.BREAK_ALL).fontColor($r('app.color.orca_chat_ink')).width('100%')
               .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
             ForEach(this.row.value.sections.map((_section, index) => index), (index: number) => {
-              ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
-                canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
-                disclosureKey: JSON.stringify([this.disclosureKey(), 'attachment', index]) })
-            }, (index: number) => index.toString())
+              if (this.row.value.sections[index].media?.kind === 'image') {
+                ChatImageThumbnail({ media: this.row.value.sections[index].media!, imageReads: this.imageReads,
+                  hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
+                  connectionEpoch: this.connectionEpoch, online: this.online,
+                  canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
+              } else {
+                ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
+                  canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
+                  disclosureKey: JSON.stringify([this.disclosureKey(), 'attachment', index]) })
+              }
+            }, (index: number) => JSON.stringify([index, this.row.value.sections[index].media]))
             this.mailActivity()
           }.width('100%').padding({ left: 10, right: 10, top: 6, bottom: 8 })
         }.width('100%').align(Alignment.Top).constraintSize({ maxHeight: 248 })
@@ -649,7 +660,7 @@ export struct ChatMessage {
           canOpenMedia: this.canOpenMedia,
           onMedia: this.onMedia
         })
-      } else if (this.row.value.role === 'user' && this.row.value.sections[index].media?.kind === 'image') {
+      } else if (this.row.value.sections[index].media?.kind === 'image') {
         ChatImageThumbnail({ media: this.imageMedia(index), imageReads: this.imageReads,
           hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
           connectionEpoch: this.connectionEpoch, online: this.online,
@@ -713,6 +724,7 @@ export struct ChatMessage {
     } else if (this.row.value.mail) {
       ChatMailRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
+        imageReads: this.imageReads, online: this.online, worktreeId: this.worktreeId,
         canOpenItem: this.canOpenItem, botChat: this.botChat, onOpenItem: this.onOpenItem,
         service: this.service, hostId: this.hostId, botId: this.botId, sessionId: this.sessionId,
         connectionEpoch: this.connectionEpoch, caps: this.caps, canAnswer: this.canAnswer,
