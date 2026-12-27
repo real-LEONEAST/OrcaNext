@@ -187,38 +187,65 @@ export struct BotItemAttachments {
   private status(): string {
     if (!this.online) return localized($r('app.string.session_disconnected'));
     if (!this.supported) return attachmentUpgrade();
-    const size = this.totalBytes ? (this.busy ? fileSize(this.received) + ' / ' : '') + fileSize(this.totalBytes) : '';
+    const size = this.totalBytes > 0 ? (this.busy ? fileSize(this.received) + ' / ' : '') + fileSize(this.totalBytes) : '';
     return [this.message, size].filter(value => value).join(' · ');
   }
 
+  private fileMenu(): MenuElement[] {
+    const source = this.source();
+    const run = (share: boolean): void => {
+      if (this.visible && this.online && this.supported && !this.busy && this.delivery?.matches(source) &&
+        this.delivery.matches(this.source())) this.start(share);
+    };
+    return [
+      { value: localized($r('app.string.fm_save')), action: () => run(false) },
+      { value: localized($r('app.string.fm_share')), action: () => run(true) }
+    ];
+  }
+
   build() {
-    Column({ space: 6 }) {
-      Row({ space: 8 }) {
-        UiIcon({ glyph: fileGlyph(this.file.name), tint: $r('app.color.orca_accent'), iconSize: 20 })
-        Text(this.file.name).fontSize(ROW_TITLE_MEDIUM.fontSize).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.orca_ink')).wordBreak(WordBreak.BREAK_ALL).layoutWeight(1)
-      }.width('100%')
-      if (this.status()) {
-        Text(this.status()).fontSize(CHAT_META.fontSize).fontFeature(TABULAR_NUMS_FEATURE)
-          .fontColor(this.retry ? $r('app.color.orca_answer_destructive') : $r('app.color.orca_secondary'))
-          .width('100%')
-      }
-      if (this.busy) {
-        if (this.totalBytes > 0) {
-          Progress({ value: this.received, total: this.totalBytes, type: ProgressType.Linear }).width('100%')
-        }
-        Button(localized($r('app.string.action_cancel'))).enabled(!this.canceled)
-          .onClick(() => this.cancel())
-      } else if (this.online && this.supported) {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          Button(localized($r('app.string.fm_save'))).margin(3).onClick(() => this.start(false))
-          Button(localized($r('app.string.fm_share'))).margin(3).onClick(() => this.start(true))
-          if (this.retry) {
-            Button(localized($r('app.string.action_retry'))).margin(3).onClick(() => this.start(this.share))
-          }
+    Row({ space: 6 }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          UiIcon({ glyph: fileGlyph(this.file.name), tint: $r('app.color.orca_secondary'), iconSize: 20 })
+          Column({ space: 3 }) {
+            Text(this.file.name).fontSize(ROW_TITLE_MEDIUM.fontSize).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink')).textAlign(TextAlign.Start).width('100%')
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.CENTER)
+            if (this.status()) {
+              Text(this.status()).fontSize(CHAT_META.fontSize).fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor(this.retry ? $r('app.color.orca_answer_destructive') : $r('app.color.orca_secondary'))
+                .textAlign(TextAlign.Start).wordBreak(WordBreak.BREAK_WORD).width('100%')
+            }
+            if (this.busy && this.totalBytes > 0) {
+              Progress({ value: this.received, total: this.totalBytes, type: ProgressType.Linear }).width('100%')
+            }
+          }.layoutWeight(1).constraintSize({ minWidth: 0 }).alignItems(HorizontalAlign.Start)
         }.width('100%')
+      }.layoutWeight(1).constraintSize({ minHeight: this.status() ? 60 : 48, minWidth: 0 })
+        .padding({ top: 6, bottom: 6 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+        .accessibilityText(this.file.name).accessibilityDescription(this.status()).focusBox(actionFocus())
+        .enabled(!this.busy && this.online && this.supported).bindMenu(this.fileMenu())
+      if (this.busy) {
+        Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
+          .constraintSize({ minHeight: 44, minWidth: 44 }).padding(0).borderRadius(RADIUS.control)
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary')).fontSize(CHAT_META.fontSize)
+          .focusBox(actionFocus()).enabled(!this.canceled).onClick(() => this.cancel())
+      } else if (this.online && this.supported) {
+        if (this.retry) {
+          Button(localized($r('app.string.action_retry')), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: 44, minWidth: 44 }).padding(0).borderRadius(RADIUS.control)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).fontSize(CHAT_META.fontSize)
+            .focusBox(actionFocus()).onClick(() => this.start(this.share))
+        } else {
+          Button({ type: ButtonType.Normal }) {
+            UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 18, tint: $r('app.color.orca_secondary') })
+          }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .accessibilityText(localized($r('app.string.chat_more_actions')) + '，' + this.file.name)
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).bindMenu(this.fileMenu())
+        }
       }
-    }.width('100%').padding(10).alignItems(HorizontalAlign.Start)
-      .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+    }.width('100%').padding({ left: 16, right: 16 }).alignItems(VerticalAlign.Center)
+      .constraintSize({ minHeight: this.status() ? 60 : 48 })
   }
 }

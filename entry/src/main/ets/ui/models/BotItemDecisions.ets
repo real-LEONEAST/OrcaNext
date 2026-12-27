@@ -87,7 +87,7 @@ export function decisionSnapshot(ask?: BotDecisionSet): BotDecisionSet | undefin
   return { uid: ask.uid, eventId: ask.eventId, context: ask.context, decisions, open: ask.open.slice(), files, images };
 }
 
-function fromAsk(ask: BotItemAsk): BotItemDecision[] {
+export function fromAsk(ask: BotItemAsk): BotItemDecision[] {
   if ((ask.context !== undefined && typeof ask.context !== 'string') || !Array.isArray(ask.questions) ||
     !ask.questions.length || ask.questions.length > 5) {
     return [];
@@ -113,6 +113,23 @@ function startAsk(uid: string, eventId: string, context: string, decisions: BotI
   return { uid, eventId, context, decisions, open: decisions.map((decision, index) => index) };
 }
 
+// owner.show retains the complete plain-text fallback. Remove only the exact
+// suffix that the host would serialize, never a substring of the author's prose.
+export function summaryContext(text: string, gist: string, decisions: BotItemDecision[]): string {
+  const suffix = decisions.map((decision, index) => {
+    const head = (decisions.length > 1 ? (index + 1).toString() + '. ' : '') + decision.question;
+    return [head].concat(decision.replies.map(reply => '   - ' + reply.label +
+      (reply.recommended ? ' (recommended)' : '') + (reply.detail ? ': ' + reply.detail : ''))).join('\n');
+  }).join('\n\n');
+  if (text === suffix) return '';
+  if (text.endsWith('\n\n' + suffix)) return text.slice(0, -suffix.length - 2);
+  // Some older summaries carry just a body. Keep that body, but never print
+  // a partially matched rendering of the prompts above the real controls.
+  const containsPrompt = (value: string): boolean => decisions.some(decision => value.includes(decision.question));
+  if (text && !containsPrompt(text)) return text;
+  return containsPrompt(gist) ? '' : gist;
+}
+
 function summaryAsk(item: BotItem, covered: boolean): BotDecisionSet | undefined {
   const question = item.question;
   if (!question || !validAskId(question.eventId) ||
@@ -125,7 +142,8 @@ function summaryAsk(item: BotItem, covered: boolean): BotDecisionSet | undefined
   }
   if (question.decisions?.length) {
     return !covered && item.status === 'needs_you' ?
-      startAsk(item.uid, question.eventId, question.text || '', question.decisions) : undefined;
+      startAsk(item.uid, question.eventId,
+        summaryContext(question.text ?? '', question.gist ?? '', question.decisions), question.decisions) : undefined;
   }
   // Free text is deliberately never parsed into options.
   const prompt = question.text?.trim() || question.gist?.trim();
@@ -192,8 +210,12 @@ export function botItemDecisions(item: BotItem, events: BotItemEvent[] = []): Bo
       if (decisions.length) {
         decisions.forEach(decision => knownHeads.add(decisionHeading(decision.question) + ' →'));
         if (!older) {
-          active = startAsk(item.uid, event.id, data.ask.context ?? '', decisions);
+          active = startAsk(item.uid, event.id, data.ask.context ??
+            summaryContext(typeof data.text === 'string' ? data.text : '', '', decisions), decisions);
         }
+      } else if (!older) {
+        // A malformed replacement is never evidence that the prior ask is still open.
+        active = undefined;
       }
     } else if (active && !older) {
       if (event.kind === 'status' && data.to !== 'needs_you' &&
@@ -227,13 +249,37 @@ export function botItemDecisions(item: BotItem, events: BotItemEvent[] = []): Bo
     decisions: active.decisions, open: active.open });
 }
 
+// A covered summary is evidence for display only. Keep it out of the live
+// session, draft state and sender, even if the next read returns the same data.
+export function decisionPreview(item: BotItem, events: BotItemEvent[]): BotDecisionSet | undefined {
+  const question = item.question;
+  if (!question?.decisions?.length || question.partiallyAnswered || !summaryAsk(item, false)) return undefined;
+  const index = events.findIndex(event => event.id === question.eventId);
+  const event = events[index];
+  if (event && (event.kind !== 'commented' || event.actor.kind === 'owner' ||
+    (event.data.ask && fromAsk(event.data.ask).length))) return undefined;
+  for (let i = index + 1; i < events.length; i++) {
+    const next = events[i];
+    if (index < 0 && itemEventNumber(next.id) > 0 && itemEventNumber(next.id) < itemEventNumber(question.eventId)) continue;
+    if (next.data.ask || next.data.answers || next.data.cause === 'answer' ||
+      (next.kind === 'status' && next.data.to !== 'needs_you') ||
+      (next.kind === 'commented' && next.actor.kind === 'owner' && !next.data.plain)) return undefined;
+  }
+  const summary = botItemDecisions(item);
+  if (!summary) return undefined;
+  const context = event?.data.ask?.context;
+  const body = extractBotItemAttachments(typeof context === 'string' ? context : summary.context);
+  return decisionSnapshot({ uid: summary.uid, eventId: summary.eventId, context: body.cleanText,
+    decisions: summary.decisions, open: summary.open, images: event?.data.images ?? summary.images,
+    files: uniqueBotFiles([body, { cleanText: '', files: summary.files?.slice() ?? [] }]) });
+}
+
 export function needsDecisionHistory(item: BotItem): boolean {
   if (item.status === 'done' || item.status === 'canceled') {
     return false;
   }
-  return (!!item.question && !summaryAsk(item, false)) || !!item.question?.partiallyAnswered || (!!item.waitingAsk &&
-    (item.status !== 'needs_you' || item.waitingAsk !== item.question?.eventId || !item.question?.decisions?.length)) ||
-    (item.status === 'needs_you' && !!item.question && !item.question.text && !item.question.decisions?.length);
+  if (!item.question) return !!item.waitingAsk;
+  return !!item.question.partiallyAnswered || !item.question.decisions?.length || !summaryAsk(item, false);
 }
 
 function uniqueEvents(events: BotItemEvent[], seen: Set<string>): BotItemEvent[] {
@@ -249,6 +295,17 @@ export function mergeBotItemPage(current: BotItemPage, earlier: BotItemPage): Bo
   const latest = uniqueEvents(current.events, seen);
   const older = uniqueEvents(earlier.events, seen);
   return { item: current.item, events: older.concat(latest), earlierCursor: earlier.earlierCursor };
+}
+
+// A bounded retry after "earlier" fetches the head again. Keep the loaded
+// prefix only when both pages share a boundary. Never fill a gap by guessing.
+export function retainEarlierEvents(head: BotItemPage, loaded?: BotItemPage): BotItemPage {
+  if (!loaded || !head.earlierCursor || !head.events.length || loaded.item.uid !== head.item.uid ||
+    loaded.item.owner.botId !== head.item.owner.botId) return head;
+  const boundary = loaded.events.findIndex(event => event.id === head.events[0].id);
+  if (boundary <= 0) return head;
+  return mergeBotItemPage(head, { item: loaded.item, events: loaded.events.slice(0, boundary),
+    earlierCursor: loaded.earlierCursor });
 }
 
 // De-duplicate the first page too. Replaying a bare legacy answer twice can close the wrong slot.
