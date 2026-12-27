@@ -163,7 +163,8 @@ class DialAttempt {
 export const CLIENT_CAPABILITIES: string[] = [
   'agent-session.structured.v1', 'agent-session.structured.claude.v1',
   REGISTERED_AGENTS, PI_DIALOGS, CURRENT_REQUESTS, TURN_ITEMS, CHAT_LAUNCH_CHOICE, ITEM_WAITING, PERSISTENT_NEEDS_YOU,
-  QUEUE_IMAGE_CARDS, COMMANDS_ON_REQUEST, MODEL_CATALOG, MODEL_PROGRESS, MODEL_EFFORTS
+  QUEUE_IMAGE_CARDS, COMMANDS_ON_REQUEST, MODEL_CATALOG, MODEL_PROGRESS, MODEL_EFFORTS,
+  'agent-session.background-task-child-views.v1', 'agent-session.background-task-finished-runs.v1'
 ];
 
 export function reconnectDelay(failures: number): number {

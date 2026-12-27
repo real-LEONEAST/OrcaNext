@@ -35,7 +35,7 @@ test('week 4 shared strings have both translations and the agreed argument lists
     'chat_auto_today', 'chat_auto_yesterday',
     'read_state_unconfirmed', 'read_state_mark_read', 'read_state_unread_only', 'read_state_unread',
     'read_state_unseen', 'read_state_unread_chats', 'read_state_other_unread',
-    'workflow_title', 'workflow_stage_progress', 'workflow_completed_summary', 'workflow_succeeded_count',
+    'workflow_title', 'workflow_runs', 'workflow_previous', 'workflow_stage_progress', 'workflow_completed_summary', 'workflow_succeeded_count',
     'workflow_failed_count', 'workflow_queued_count', 'workflow_running', 'workflow_queued', 'workflow_finished',
     'workflow_succeeded', 'workflow_failed', 'workflow_cancelled', 'workflow_unknown_state', 'workflow_stage',
     'workflow_unphased', 'workflow_agents', 'workflow_expand', 'workflow_collapse', 'workflow_incomplete',
@@ -44,6 +44,7 @@ test('week 4 shared strings have both translations and the agreed argument lists
   const args = {
     tasks_repo_source: ['%s'],
     tasks_repo_progress: ['%d', '%d'],
+    workflow_runs: ['%d'],
     workflow_stage_progress: ['%d', '%d'],
     workflow_completed_summary: ['%d', '%d'],
     workflow_succeeded_count: ['%d'],
@@ -63,6 +64,19 @@ test('week 4 shared strings have both translations and the agreed argument lists
       assert.deepEqual(value.match(/%[dsf]/g) ?? [], args[key] ?? [], key);
       assert.doesNotMatch(value.replace(/%[dsf]/g, ''), /%/, key);
     }
+  }
+});
+
+test('workflow card resolves all reserved strings and uses theme colors available in both modes', () => {
+  const card = readFileSync(new URL('../entry/src/main/ets/ui/WorkflowSummaryCard.ets', import.meta.url), 'utf8');
+  const names = new Set([...card.matchAll(/app\.string\.(workflow_\w+)/g)].map(m => m[1]));
+  for (const locale of ['base', 'en_US']) {
+    assert.deepEqual(names, new Set([...strings(locale).keys()].filter(key => key.startsWith('workflow_'))));
+  }
+  for (const mode of ['base', 'dark']) {
+    const file = new URL('../entry/src/main/resources/' + mode + '/element/color.json', import.meta.url);
+    const colors = new Set(JSON.parse(readFileSync(file, 'utf8')).color.map(item => item.name));
+    for (const [, name] of card.matchAll(/app\.color\.(\w+)/g)) assert.ok(colors.has(name), mode + '/' + name);
   }
 });
 

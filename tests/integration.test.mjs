@@ -12,6 +12,7 @@ import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { interruptedTurnToContinue, latestChatTurn, sessionTabForPane } from '../entry/src/main/ets/ui/models/ChatActions.ets';
 import { canAnswerQuestions, legacyQuestionAnswer, questionFields } from '../entry/src/main/ets/rpc/AgentControl.ets';
 import { BotGroupPrompts } from '../entry/src/main/ets/ui/models/BotGroupPrompts.ets';
+import { workflowSummary } from '../entry/src/main/ets/ui/models/WorkflowSummary.ets';
 import {
   groupAcceptsAttachments, groupContacts, groupPostText, groupTranscriptText, uploadGroupAttachments
 } from '../entry/src/main/ets/ui/models/BotGroupRoom.ets';
@@ -466,7 +467,8 @@ async function mock(t, options = {}) {
               'bots.item-waiting.v1', 'bots.persistent-needs-you.v1',
               'agent-session.queued-image-cards.v1', 'agent-session.commands-on-request.v1',
               'agent-session.coherent-model-catalog.v1', 'agent-session.model-catalog.progress.v1',
-              'agent-session.model-catalog.model-efforts.v1'
+              'agent-session.model-catalog.model-efforts.v1',
+              'agent-session.background-task-child-views.v1', 'agent-session.background-task-finished-runs.v1'
             ]);
             return ok(params);
           case 'repo.list':
@@ -960,6 +962,9 @@ test('actual loopback WebSocket pairs, exchanges the ticket, restores a stream a
   await until(() => received.length === 4);
   assert.deepEqual(desktop.versions, [2, 2]);
   assert.deepEqual(desktop.authenticating, [firstTicket, rotated]);
+  const announcements = desktop.requests.filter(req => req.method === 'runtime.clientCapabilities.update');
+  assert.equal(announcements.length, 2);
+  assert.deepEqual(announcements[0].params.clientCapabilities, announcements[1].params.clientCapabilities);
   assert.deepEqual(received, ['snapshot', 'updated', 'snapshot', 'updated']);
   assert.equal(desktop.requests.filter(request => request.params?.envelope?.clientOperationId ===
     pending.envelope.clientOperationId).length, 1);
@@ -1435,6 +1440,46 @@ test('removing an inactive host leaves the active session usable and a failed re
   assert.equal(store.secrets.has('fixture-spare-slot'), false);
   assert.equal(client.activeHostId, active.hostId);
   assert.equal((await client.rpc.status()).runtimeId, 'mock');
+});
+
+test('phone reads live and finished workflow views over only the existing history and subscription', async t => {
+  const sessionId = 'fixture-chat';
+  const cursor = { epoch: 'fixture-journal', sequence: 7 };
+  const view = { kind: 'workflow', id: 'run', invocation: { invocationId: 'call', generation: 1 },
+    state: 'working', membership: 'live', name: 'Check', stoppable: false, observedAt: 1, firstObservedAt: 1 };
+  const desktop = await mock(t, {
+    handle({ method }, ok) {
+      if (method === 'agentSession.history') {
+        ok({ ok: true, page: { sessionId, items: [], epoch: cursor.epoch, liveCursor: cursor,
+          backgroundTasks: { state: 'monitoring', children: [view] } } });
+        return true;
+      }
+      if (method === 'agentSession.subscribe') {
+        const ended = { ...view, state: 'done', membership: 'settled', outcome: 'failed', settledAt: 2 };
+        ok({ type: 'batch', sessionId, batch: { items: [], removedItemIds: [], cursor },
+          backgroundTasks: { state: 'monitoring', finishedRuns: [ended] } }, true);
+        return true;
+      }
+    }
+  });
+  const store = stores();
+  const client = new OrcaClientService(store.profiles, store.credentials, new SystemRandom(),
+    endpoint => new LanWebSocketTransport(endpoint));
+  t.after(() => client.disconnect());
+  await client.pair(desktop.url);
+  const capabilities = desktop.requests.find(req => req.method === 'runtime.clientCapabilities.update').params.clientCapabilities;
+  assert.deepEqual(capabilities.filter(c => c.includes('background-task-')), [
+    'agent-session.background-task-child-views.v1', 'agent-session.background-task-finished-runs.v1'
+  ]);
+  const start = desktop.requests.length;
+  const { page } = await client.rpc.readChat({ sessionId, direction: 'tail' });
+  assert.equal(workflowSummary(page.backgroundTasks)[0].state, 'running');
+  const events = [];
+  client.rpc.subscribeChat(sessionId, event => events.push(event), page.liveCursor);
+  await until(() => events.length === 1);
+  assert.deepEqual(events[0].batch.items, []);
+  assert.equal(workflowSummary(events[0].backgroundTasks)[0].state, 'failed');
+  assert.deepEqual(desktop.requests.slice(start).map(r => r.method), ['agentSession.history', 'agentSession.subscribe']);
 });
 
 test('session detail RPCs resume at the chat cursor and explicitly release chat and terminal streams', async t => {

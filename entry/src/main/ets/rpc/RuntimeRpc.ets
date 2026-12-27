@@ -1729,6 +1729,12 @@ export class RuntimeRpc {
   async writeQueue(sessionId: string, fence: number, method: string,
     messageId?: string, beforeMessageId?: string | null, edit?: QueueEdit,
     text?: string): Promise<AgentMutationResult<QueueMutationReceipt>> {
+    // 1.4.322 rejects extra keys. Never reuse an edit's fingerprint for a send on 1.4.323 either.
+    if (method === 'agentSession.queuedMessageSend') {
+      const send: QueuedMessageFields = { messageId };
+      const params: QueuedMessageParams = { envelope: this.chatEnvelope(sessionId, fence, method, send), messageId };
+      return await this.session.call(method, params) as AgentMutationResult<QueueMutationReceipt>;
+    }
     const fields: QueuedMessageFields = { beforeMessageId, expectedBodyFingerprint: edit?.expectedBodyFingerprint,
       messageId, text };
     const envelope = this.chatEnvelope(sessionId, fence, method, fields);
