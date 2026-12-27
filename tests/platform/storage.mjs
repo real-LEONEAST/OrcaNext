@@ -9,7 +9,8 @@ export const preferences = {
     const values = stores.get(name) ?? new Map();
     stores.set(name, values);
     return {
-      async get(key, fallback) { return values.get(key) ?? fallback; },
+      async has(key) { return values.has(key); },
+      async get(key, fallback) { return values.has(key) ? values.get(key) : fallback; },
       async put(key, value) { values.set(key, value); },
       async flush() {}
     };

@@ -11,7 +11,7 @@ import type { NotificationCursor } from '../rpc/AgentActivity';
 import { RuntimeRpc, RuntimeStatus } from '../rpc/RuntimeRpc';
 import { ConnectionListener, ConnectionState, HostSession, SessionTarget } from '../session/HostSession';
 import {
-  ConnectionDiagnostics, DiagnosticCode, DiagnosticStage, diagnosticChannel
+  ConnectionDiagnostics, ConnectionFault, DiagnosticCode, DiagnosticStage, connectionFault, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { RelaySession, initialRelayRecord } from '../session/RelaySession';
 import { initializeRecoveryClock } from '../session/RecoveryMetrics';
@@ -20,7 +20,7 @@ import {
 } from '../session/PairingRecovery';
 import { AssetCredentialStore, PreferencesHostStore, openChatTailCache } from '../storage/HarmonyStores';
 import { ChatTailCache } from '../storage/ChatTailCache';
-import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost } from '../storage/HostStores';
+import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost, storageError } from '../storage/HostStores';
 import { LanWebSocketTransport } from '../transport/LanWebSocketTransport';
 import { DefaultNetworkMonitor } from '../transport/DefaultNetworkMonitor';
 import { TransportPreference, TransportType } from '../transport/Transport';
@@ -41,6 +41,7 @@ export interface HostSnapshot {
   activeTransport?: TransportType;
   connectionTransport?: TransportType;
   lastError?: Error;
+  fault?: ConnectionFault;
   transportPreference: TransportPreference;
 }
 
@@ -113,6 +114,7 @@ function withTransport(stored: StoredHost, preference?: TransportPreference, rou
 }
 
 export class OrcaClientService {
+  static openFailure?: LocalStorageError;
   readonly chatTails: ChatTailCache;
   private selectedId?: string;
   private selection = 0;
@@ -152,9 +154,13 @@ export class OrcaClientService {
   }
 
   static async open(context: common.UIAbilityContext): Promise<OrcaClientService> {
+    OrcaClientService.openFailure = undefined;
     const openingCache = openChatTailCache(context).catch(() => new ChatTailCache());
     await initializeRecoveryClock();
-    const hosts = await PreferencesHostStore.open(context);
+    const hosts = await PreferencesHostStore.open(context).catch((error: Error) => {
+      OrcaClientService.openFailure = storageError(error, 'Could not open host catalog', 'catalog', 'read');
+      throw OrcaClientService.openFailure;
+    });
     const chatTails = await openingCache;
     chatTails.keepHosts(hosts.list().map(host => host.profile.hostId));
     return new OrcaClientService(hosts, new AssetCredentialStore(), new SystemRandom(),
@@ -217,10 +223,13 @@ export class OrcaClientService {
     const entry = this.connections.get(profile.hostId);
     const state = entry?.session?.state ?? entry?.state ?? ConnectionState.Idle;
     const connecting = state === ConnectionState.Connecting || state === ConnectionState.Reconnecting;
+    const lastError = entry?.session?.error ?? entry?.lastError;
+    const warning = entry?.session?.relayWarning;
     return {
       profile, state,
       connectionEpoch: entry?.session?.connectionEpoch ?? 0,
-      activeTransport: entry?.session?.activeTransport, lastError: entry?.session?.error ?? entry?.lastError,
+      activeTransport: entry?.session?.activeTransport, lastError,
+      fault: warning ? connectionFault(warning, true) : lastError ? connectionFault(lastError) : undefined,
       connectionTransport: entry?.session?.connectionTransport ?? (connecting ?
         (profile.transportPreference === 'relay' ? TransportType.RELAY : TransportType.LAN) : undefined),
       transportPreference: profile.transportPreference ?? 'auto'
@@ -336,7 +345,11 @@ export class OrcaClientService {
     });
   }
 
-  async pair(input: string, name?: string, listener?: ConnectionListener): Promise<HostProfile> {
+  isConnected(host: HostProfile): boolean {
+    return !!this.connections.get(host.hostId)?.session?.connectedTo(host.publicKeyB64);
+  }
+
+  async pair(input: string, name?: string, listener?: ConnectionListener, replaceHostId?: string): Promise<HostProfile> {
     const inspected = inspectPairingOffer(input, Date.now(), true);
     const offer = inspected.offer;
     if (!offer) {
@@ -347,6 +360,9 @@ export class OrcaClientService {
     }
     const id = pairingAttemptId(offer);
     const key = offer.publicKeyB64;
+    if (replaceHostId && this.findHost(replaceHostId).profile.publicKeyB64 !== key) {
+      throw new PairingAttemptError('different_host');
+    }
     const active = this.pairingRuns.get(key);
     if (active) {
       if (active.cancellation) {
@@ -359,7 +375,7 @@ export class OrcaClientService {
     }
     const run: PairingRun = { id, operation: { canceled: false }, publishing: false };
     this.pairingRuns.set(key, run);
-    run.result = this.runPairing(run, offer, !!inspected.expired, name, listener).finally(() => {
+    run.result = this.runPairing(run, offer, !!inspected.expired, name, listener, replaceHostId).finally(() => {
       if (!run.cancellation) {
         this.pairingRuns.delete(key);
       }
@@ -367,9 +383,9 @@ export class OrcaClientService {
     return await run.result;
   }
 
-  async cancelPairing(input: string): Promise<boolean> {
+  async cancelPairing(input: string, replaceHostId?: string): Promise<boolean> {
     const offer = inspectPairingOffer(input, Date.now(), true).offer;
-    if (!offer) {
+    if (!offer || (replaceHostId && this.getHostSnapshot(replaceHostId)?.profile.publicKeyB64 !== offer.publicKeyB64)) {
       return true;
     }
     const id = pairingAttemptId(offer);
@@ -392,29 +408,73 @@ export class OrcaClientService {
 
   private async discardAfterPairing(run: PairingRun): Promise<void> {
     await run.result?.catch(() => {});
-    const attempt = await readPairingAttempt(this.credentials, run.id);
+    if (this.hosts.list().some(host => host.pairingAttemptId === run.id)) return;
+    const attempt = await readPairingAttempt(this.credentials, run.id).catch((error: Error) => {
+      // A damaged journal cannot identify a slot safely. Leave it intact and allow entry of a fresh code.
+      if (error instanceof LocalStorageError && error.source === 'pairing' && error.reason === 'corrupt') {
+        return undefined;
+      }
+      throw error;
+    });
     if (attempt) {
       await this.discardPairing(run.id, attempt);
     }
   }
 
+  private async verifySavedPairing(run: PairingRun, stored: StoredHost): Promise<HostProfile> {
+    const profile = stored.profile;
+    if (!this.isConnected(profile)) {
+      // An existing reconnecting RPC is not proof of authentication. Never replay a consumed invitation.
+      this.begin(profile.hostId, run.operation);
+      try {
+        await this.ensureConnection(stored);
+      } catch (error) {
+        if ((error instanceof LocalStorageError && error.needsPairing) ||
+          (error instanceof HandshakeError && error.kind === 'auth')) {
+          throw new PairingAttemptError('used');
+        }
+        throw error as Error;
+      } finally {
+        this.operations.delete(profile.hostId);
+      }
+    }
+    this.checkOperation(run.operation);
+    const current = this.findHost(profile.hostId);
+    if (current.credentialSlot !== stored.credentialSlot || !this.isConnected(profile)) {
+      throw this.getHostSnapshot(profile.hostId)?.lastError ??
+        new RpcError('disconnected', 'Saved connection is not ready');
+    }
+    return current.profile;
+  }
+
   private async runPairing(run: PairingRun, offer: PairingOffer, expired: boolean, name?: string,
-    listener?: ConnectionListener): Promise<HostProfile> {
+    listener?: ConnectionListener, replaceHostId?: string): Promise<HostProfile> {
     const operation = run.operation;
-    const previous = this.hosts.list().find(host => host.profile.publicKeyB64 === offer.publicKeyB64);
     const resumed = await readPairingAttempt(this.credentials, run.id);
     this.checkOperation(operation);
+    const previous = this.hosts.list().find(host => host.profile.publicKeyB64 === offer.publicKeyB64);
+    if ((replaceHostId && previous?.profile.hostId !== replaceHostId) ||
+      (resumed && this.hosts.list().some(host => (host.profile.hostId === resumed.hostId ||
+        host.credentialSlot === resumed.slot) && host.profile.publicKeyB64 !== offer.publicKeyB64))) {
+      throw new PairingAttemptError('different_host');
+    }
     if (resumed?.state === 'canceled') {
       await this.discardPairing(run.id, resumed);
       throw new PairingAttemptError('canceled');
     }
     if (previous && (previous.pairingAttemptId === run.id || previous.credentialSlot === resumed?.slot)) {
+      if ((resumed && (resumed.hostId !== previous.profile.hostId || resumed.slot !== previous.credentialSlot)) ||
+        (offer.hostDescriptor && previous.profile.hostDescriptor &&
+          offer.hostDescriptor.installationId !== previous.profile.hostDescriptor.installationId)) {
+        throw new PairingAttemptError('different_host');
+      }
       if (resumed?.state === 'pending') {
         await this.closePairingRecord(run.id, resumed, 'paired').catch(() => {});
       }
-      return previous.profile;
+      return this.verifySavedPairing(run, previous);
     }
-    if (resumed && (resumed.state === 'paired' || resumed.previousSlot !== previous?.credentialSlot)) {
+    if (resumed && (resumed.state === 'paired' || resumed.previousSlot !== previous?.credentialSlot ||
+      (previous && previous.profile.hostId !== resumed.hostId))) {
       await this.discardPairing(run.id, resumed);
       throw new PairingAttemptError('used');
     }
@@ -427,11 +487,14 @@ export class OrcaClientService {
     };
     const hostId = attempt.hostId;
     const route = relayRoute(offer.relay);
+    if (!route && previous?.profile.transportPreference === 'relay') throw new RelayError('credential');
     const relay = this.createRelay(hostId, attempt.slot, route);
     const preference = route ? previous?.profile.transportPreference ?? 'auto' : 'lan';
     const invite: RelayDialCredential | undefined = offer.relay
       ? { kind: 'invite', token: offer.relay.inviteToken, expiresAt: offer.relay.inviteExpiresAt } : undefined;
-    const hasRelayRecord = !!relay && !!resumed && !!(await this.credentials.getRelay(attempt.slot));
+    const hasRelayRecord = !!relay && !!resumed && !!(await this.credentials.getRelay(attempt.slot).catch((error: Error) => {
+      throw storageError(error, 'Could not read the Relay credentials', 'relay', 'read');
+    }));
     const canRecoverRelay = hasRelayRecord && !!(await relay?.canRecoverInstall());
     if (expired && !canRecoverRelay) {
       await this.discardPairing(run.id, attempt);
@@ -442,7 +505,9 @@ export class OrcaClientService {
     const selection = ++this.selection;
     let verified: VerifiedPairing | undefined;
     try {
-      const savedToken = resumed ? await this.credentials.get(attempt.slot) : undefined;
+      const savedToken = resumed ? await this.credentials.get(attempt.slot).catch((error: Error) => {
+        throw storageError(error, 'Could not read the staged credential', 'credential', 'read');
+      }) : undefined;
       let token = savedToken ?? attempt.ticket ?? offer.deviceToken;
       const target: SessionTarget = {
         endpoint: offer.endpoint, publicKeyB64: offer.publicKeyB64, deviceToken: token,
@@ -506,8 +571,8 @@ export class OrcaClientService {
       if (!savedToken) {
         try {
           await this.credentials.put(attempt.slot, token);
-        } catch {
-          throw new LocalStorageError('Could not save the pairing credential');
+        } catch (error) {
+          throw storageError(error as Error, 'Could not save the pairing credential', 'credential', 'write');
         }
       }
       this.checkOperation(operation);
@@ -522,21 +587,20 @@ export class OrcaClientService {
       const retired = previous ? [previous.credentialSlot, ...(previous.retiredCredentialSlots ?? [])] : [];
       const saved: StoredHost = { profile: host, credentialSlot: attempt.slot,
         retiredCredentialSlots: retired, pairingAttemptId: run.id };
+      if (!session.connectedTo(host.publicKeyB64)) {
+        throw new RpcError('disconnected', 'Incoming connection closed before publication');
+      }
       run.publishing = true;
       try {
         await this.hosts.put(saved);
-      } catch {
-        throw new LocalStorageError('Could not save the paired host');
-      }
-      this.release(hostId);
-      session.adoptDiagnostics(this.diagnosticsFor(hostId));
-      this.publish();
-      await this.retiring.get(hostId);
-      await this.closePairingRecord(run.id, attempt, 'paired').catch(() => {});
-      if (retired.length > 0) {
-        await this.retirePairingCredentials(saved, retired).catch(() => {});
+      } catch (error) {
+        throw storageError(error as Error, 'Could not save the paired host', 'catalog', 'write');
       }
       this.checkOperation(operation);
+      // Publish the replacement before any asynchronous cleanup, without exposing an idle host in between.
+      this.release(hostId);
+      const retiring = this.retiring.get(hostId);
+      session.adoptDiagnostics(this.diagnosticsFor(hostId));
       if (this.selection === selection) {
         this.selectedId = hostId;
       }
@@ -550,6 +614,15 @@ export class OrcaClientService {
       const entry: HostConnection = { state: session.state };
       this.connections.set(hostId, entry);
       this.attach(hostId, entry, session);
+      await retiring;
+      await this.closePairingRecord(run.id, attempt, 'paired').catch(() => {});
+      if (retired.length > 0) {
+        await this.retirePairingCredentials(saved, retired).catch(() => {});
+      }
+      this.checkOperation(operation);
+      if (!this.isConnected(host)) {
+        throw new RpcError('disconnected', 'Paired connection is no longer open');
+      }
       return host;
     } catch (error) {
       if (!operation.canceled && (error instanceof HandshakeError && error.kind === 'auth' ||
@@ -575,8 +648,8 @@ export class OrcaClientService {
   private async saveInitialRelay(slot: string, invite: RelayDialCredential): Promise<void> {
     try {
       await this.credentials.putRelay(slot, initialRelayRecord(invite.token, invite.expiresAt));
-    } catch {
-      throw new LocalStorageError('Could not save the Relay pairing record');
+    } catch (error) {
+      throw storageError(error as Error, 'Could not save the Relay pairing record', 'relay', 'write');
     }
   }
 
@@ -624,8 +697,8 @@ export class OrcaClientService {
     }
     try {
       await this.removeCredentials(attempt.slot);
-    } catch {
-      throw new LocalStorageError('Could not clear the pairing attempt');
+    } catch (error) {
+      throw storageError(error as Error, 'Could not clear the pairing attempt', 'pairing', 'remove');
     }
   }
 
@@ -882,7 +955,7 @@ export class OrcaClientService {
     entry.ready = this.connectStored(hostId, entry, settling).catch((error: Error) => {
       if (this.connections.get(hostId) === entry && !entry.session) {
         const channel = diagnosticChannel(stored.profile.transportPreference ?? 'lan');
-        this.diagnosticsFor(hostId).record(channel, DiagnosticStage.Error, DiagnosticCode.Storage, Date.now());
+        this.diagnosticsFor(hostId).recordFailure(channel, error, Date.now());
         entry.state = ConnectionState.Failed;
         entry.lastError = error;
         this.publish();
@@ -900,12 +973,14 @@ export class OrcaClientService {
     this.checkConnection(hostId, entry);
     const stored = this.findHost(hostId);
     const host = stored.profile;
-    const token = await this.credentials.get(stored.credentialSlot);
+    const token = await this.credentials.get(stored.credentialSlot, true).catch((error: Error) => {
+      throw storageError(error, 'Could not read the pairing credential', 'credential', 'read');
+    });
+    if (!token) {
+      throw new LocalStorageError('Saved pairing credential is unavailable', 'credential', 'read', 'missing');
+    }
     await this.network.reading;
     this.checkConnection(hostId, entry);
-    if (!token) {
-      throw new Error('Saved pairing credential is unavailable');
-    }
     const target: SessionTarget = {
       endpoint: host.endpoint, publicKeyB64: host.publicKeyB64, deviceToken: token,
       relay: this.createRelay(host.hostId, stored.credentialSlot, host.relay), preference: host.transportPreference
@@ -938,8 +1013,8 @@ export class OrcaClientService {
         const updated = withTransport(stored, stored.profile.transportPreference, next);
         try {
           await this.hosts.put(updated);
-        } catch {
-          throw new LocalStorageError('Could not save the Relay route');
+        } catch (error) {
+          throw storageError(error as Error, 'Could not save the Relay route', 'catalog', 'write');
         }
         this.publish();
       }

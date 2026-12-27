@@ -5,7 +5,7 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { PAIRING_CODE_MAX } from '../protocol/PairingUri';
 import { inspectPairingOffer, pairingAddress } from '../protocol/PairingOffer';
-import { HostProfile } from '../storage/HostStores';
+import { HostProfile, LocalStorageError } from '../storage/HostStores';
 import { localized } from './models/Localized';
 import { HandshakeError } from '../crypto/ClientHandshake';
 import { RelayError } from '../transport/relay/RelayProtocol';
@@ -28,6 +28,7 @@ export struct PairingSheet {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('receiveSeed') seed: string = '';
   @Prop inline: boolean = false;
+  @Prop replaceHostId: string = '';
   @Prop @Watch('focusManualCode') showInput: boolean = false;
   @Link pairing: boolean;
   @State private pairingLabel: string = '';
@@ -91,7 +92,10 @@ export struct PairingSheet {
     const offer = result.offer;
     this.endpoint = offer ? pairingAddress(offer.endpoint) : '';
     this.hasRelay = !!offer?.relay;
-    if (result.expired) {
+    if (offer && this.replaceHostId &&
+      this.service?.getHostSnapshot(this.replaceHostId)?.profile.publicKeyB64 !== offer.publicKeyB64) {
+      this.showProblem(localized($r('app.string.pairing_other_host')), 'danger', 'confirm', 'replace');
+    } else if (result.expired) {
       this.showProblem(localized($r('app.string.pairing_expired')), 'danger',
         this.endpoint ? 'confirm' : 'input', 'replace');
     } else if (!this.endpoint && code.trim()) {
@@ -156,7 +160,7 @@ export struct PairingSheet {
     this.cancelRead();
     this.canceling = true;
     try {
-      if (await this.service?.cancelPairing(this.code) === false) {
+      if (await this.service?.cancelPairing(this.code, this.replaceHostId) === false) {
         return;
       }
       this.setCode('');
@@ -281,7 +285,11 @@ export struct PairingSheet {
           this.pairingLabel = state === ConnectionState.Connecting && transport === TransportType.RELAY ?
             connectionLabel(state, transport) : localized($r('app.string.pairing_in_progress'));
         }
-      });
+      }, this.replaceHostId);
+      if (!this.service?.isConnected(host)) {
+        this.showProblem(localized($r('app.string.pairing_incomplete')), 'danger', 'confirm', 'retry');
+        return;
+      }
       if (this.visible) {
         this.code = '';
         this.clearProblem();
@@ -291,6 +299,7 @@ export struct PairingSheet {
       if (!this.canceling) {
         this.showProblem(friendlyError(error as Error, localized($r('app.string.pairing_incomplete'))), 'danger',
           'confirm', error instanceof PairingAttemptError ||
+            (error instanceof LocalStorageError && error.needsPairing) ||
             (error instanceof RelayError && error.kind === 'invite_expired') ||
             (error instanceof HandshakeError && error.kind === 'auth') ? 'replace' : 'retry');
       }
@@ -336,6 +345,10 @@ export struct PairingSheet {
   build() {
     Scroll() {
       Column({ space: 12 }) {
+        if (this.replaceHostId) {
+          Text($r('app.string.pairing_again_hint')).fontSize(FOOTNOTE.fontSize)
+            .lineHeight(lineHeightFp(FOOTNOTE)).fontColor($r('app.color.orca_secondary')).width('100%')
+        }
         if (this.inline) {
           Column({ space: 8 }) {
             Image($r('app.media.app_icon')).width(48).height(48).borderRadius(RADIUS.control)
