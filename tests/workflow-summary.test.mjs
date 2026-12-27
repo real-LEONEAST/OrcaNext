@@ -16,7 +16,8 @@ const roster = (extra = {}) => ({ state: 'monitoring', ...extra });
 const decode = (workflow, extra = {}) => workflowSummary(roster({ finishedRuns: [finished({ workflow })], ...extra }))[0];
 const card = readFileSync(new URL('../entry/src/main/ets/ui/WorkflowSummaryCard.ets', import.meta.url), 'utf8');
 const helpers = card.slice(card.indexOf('function stateText'), card.indexOf('@Component'));
-const summary = Function('localized', 'localizedArgs', '$r', ts.transpileModule(helpers, {}).outputText + '\nreturn summaryText;')(
+const { summary, compact, tone } = Function('localized', 'localizedArgs', '$r', ts.transpileModule(helpers, {}).outputText +
+  '\nreturn { summary: summaryText, compact: compactProgress, tone: workflowTone };')(
   key => key, (key, ...args) => key + '(' + args.join(',') + ')', key => key);
 
 test('Workflow groups by phase id, keeps unphased counts separate, never uses an index as an offset', () => {
@@ -47,9 +48,28 @@ test('Duplicate views, provider task aliases and old invocations count once, act
   assert.deepEqual(rows, before);
   assert.deepEqual(runs.map(row => row.state), ['running', 'running', 'failed']);
   assert.equal(runs[2].previous, true);
-  assert.doesNotMatch(summary(runs[2], true), /failed/);
-  assert.match(summary(runs[2], false), /failed/);
+  assert.match(compact(runs[2]), /workflow_failed/);
+  assert.equal(tone(runs[2]), 'danger');
+  assert.match(summary(runs[2]), /workflow_previous.*workflow_failed/);
   assert.equal(workflowSummary(roster({ finishedRuns: [finished()], lastSendAt: 3 }))[0].previous, false);
+});
+
+test('compact workflow entrance reserves success for explicit complete outcomes and surfaces exceptions', () => {
+  const success = decode(tree());
+  assert.equal(tone(success), 'done');
+  assert.match(compact(success), /workflow_stage_progress\(1,1\)/);
+  for (const patch of [{ settled: false }, { truncated: true }, { incomplete: true }, { done: 0 },
+    { state: 'cancelled' }, { state: 'unknown' }]) {
+    assert.notEqual(tone({ ...success, ...patch }), 'done');
+  }
+  assert.match(compact({ ...success, incomplete: true }), /workflow_incomplete/);
+  assert.match(compact({ ...success, previous: true }), /workflow_previous/);
+  assert.match(compact({ ...success, truncated: true }), /workflow_truncated_hint/);
+  assert.match(compact({ ...success, failed: 2, previous: true, truncated: true }), /workflow_failed_count\(2\)/);
+  const header = card.slice(card.indexOf('  entrance('), card.indexOf('.bindSheet'));
+  assert.match(header, /CompactStatusRow[\s\S]+Color\.Transparent/);
+  assert.doesNotMatch(header, /maxLines\(2\)|minHeight: 44|orca_code_block_surface|\.border\(|\.shadow\(/);
+  assert.match(card, /case 'done': return \$r\('app.media.ui_check_circle'\)/);
 });
 
 test('Only verified settled outcomes can succeed, an ended run never leaves live or queued agents', () => {

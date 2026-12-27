@@ -237,9 +237,12 @@ test('item card uses separate disclosure and route actions and high-contrast Bat
   const card = read('ets/ui/BotItemChatCard.ets');
   assert.match(card, /iconSize: 20/);
   assert.match(card, /ui_chevron_right'\), iconSize: 16/);
-  assert.match(card, /minHeight: this\.prominent\(\) \? 48 : 36/);
+  assert.match(card, /minHeight: this\.prominent\(\) \? 48 : 32/);
   assert.match(card, /maxLines\(2\)/);
-  assert.match(card, /Text\(this\.updateLabel\(\)\)\.fontSize\(META\.fontSize\)[^]*?\.maxLines\(1\)/);
+  assert.match(card, /CompactStatusRow\(\{[^]*?title: this.summary.title[^]*?suffix: this.compactAction/);
+  assert.match(card, /this\.prominent\(\) && this\.canNavigate\(\)[^]*?\.width\(44\)\.height\(48\)/);
+  assert.match(card, /if \(this\.expanded\) \{[^]*?!this\.prominent\(\) && this\.canNavigate\(\)[^]*?this\.openDetails\(\)/);
+  assert.match(card, /ui_plus/);
   assert.match(card, /this\.disclosures\.setExpanded/);
   assert.match(card, /if \(this\.canNavigate\(\)\) \{\s*this\.onOpenItem/);
   assert.doesNotMatch(card, /commentBotItem|respondToPrompt|#[\da-f]{6}/i);

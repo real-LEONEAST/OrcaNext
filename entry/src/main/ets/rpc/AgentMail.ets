@@ -22,6 +22,9 @@ interface MailRanges {
 }
 
 interface MailNoticeItem {
+  type?: string;
+  kind?: string;
+  outcome?: string;
   from?: string;
   messageId?: string;
   content?: MailRanges;
@@ -65,6 +68,10 @@ export interface AgentMail {
   sender: string;
   subject: string;
   detail: string;
+  title?: string;
+  summary?: string;
+  action?: string;
+  byBot?: boolean;
   time?: number;
   icon?: AgentMailIcon;
   itemEventId?: string;
@@ -149,6 +156,8 @@ function preferredMailIcon(model: string | undefined, ...names: (string | undefi
   return mailHarness(fallback, model);
 }
 
+const MAIL_ENVELOPE = /^[ \t]*[─━]{4,}[ \t]*From:[ \t]*([^\r\n]{1,320}?)[ \t]*[─━]{4,}[ \t]*\r?\n[ \t]*Subject:[ \t]*([^\r\n]+)/i;
+
 export function agentMail(item: ChatItem): AgentMail | undefined {
   const preview = item.previewMail;
   if (preview && typeof preview.sender === 'string' && typeof preview.subject === 'string' &&
@@ -160,7 +169,7 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
   const time = typeof observedAt === 'number' && Number.isFinite(observedAt) && observedAt > 0 ? observedAt : undefined;
   if (body.kind === 'bot-item-note') {
     const update = botItemNoteUpdate(body.entries, body.by, body.noteId, body.owner?.name, body.owner?.botId);
-    return update ? { sender: '任务项', subject: update.subject, detail: update.detail, time, icon: 'items',
+    return update ? { sender: '任务项', subject: update.subject, detail: update.detail, time, icon: 'items', byBot: body.by === 'bot',
       itemEventId: update.itemEventId, answered: update.answered, items: update.items } : undefined;
   }
   if (body.kind === 'agent-start' || body.kind === 'agent-handoff') {
@@ -177,8 +186,7 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
     return undefined;
   }
   const text = chatMessageText(body);
-  const envelope = /^[ \t]*[─━]{4,}[ \t]*From:[ \t]*([^\r\n]{1,320}?)[ \t]*[─━]{4,}[ \t]*\r?\n[ \t]*Subject:[ \t]*([^\r\n]+)/i
-    .exec(text.trimStart());
+  const envelope = MAIL_ENVELOPE.exec(text.trimStart());
   const header = envelope?.[1] ?? '';
   const source = body.from?.kind === 'agent' ? body.from : undefined;
   const notice = Array.isArray(source?.orchestration?.messages) ? source?.orchestration?.messages?.[0] : undefined;
@@ -219,6 +227,62 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
     subject: subject.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180), detail: text, time };
   if (icon) {
     result.icon = icon;
+  }
+  return result;
+}
+
+// A compact preview is public-facing. Keep untrusted commands and routing metadata in the
+// selectable detail only. Never infer a successful outcome from a worker_done notification.
+function mailLine(text: string): string {
+  const line = text.replace(/[\x00-\x20\x7f-\x9f\u2028-\u202e\u2066-\u2069\s]+/g, ' ').trim();
+  const protocol = /^(?:[─━]{3,}|[>$#%]\s|[\[{]|(?:from|subject|payload|reply|command|metadata|outcome|worker_done)\s*[:：])/i;
+  const address = /orca[_ -]?session[_ -]?id|(?:session|dispatch|task|message|run)[_ -]?id\s*[:=]|(?:dispatch|bot-chat|session):\S+|(?:ctx|msg|task|run)_[\w-]+/i;
+  const identifier = /\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b[\da-f]{24,}\b/i;
+  const command = /(?:^|[\s:：;&|])(?:orca(?:-dev|-ide)?(?:\.exe)?\s+orchestration|git|gh|node|npx|npm|pnpm|curl|bash|sh|powershell|pwsh|cmd|hdc|hvigorw|python\d*|echo|rm|sudo|exec_command)\s+\S/i;
+  const syntax = /[\x60]|--[\w-]+|\$\(|\s(?:\|\||&&)\s|(?:^|\s)(?:\.?[\\/]|[a-z]:[\\/])\S/i;
+  if (protocol.test(line) || address.test(line) || identifier.test(line) || command.test(line) || syntax.test(line)) {
+    return '';
+  }
+  return line.slice(0, 180).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+function firstSentence(body: string): string {
+  const prose = body.slice(0, 1024).split(/^\s*(?:[─━]{3,}|\[(?:Reply|Payload|Agent mail|From|Metadata)\b|(?:Subject|From|Payload|Reply|Command):)/mi)[0];
+  const first = /^.*?(?:[。！？]|[.!?](?=\s|$)|$)/.exec(prose.trim().replace(/\s+/g, ' '));
+  return mailLine(first?.[0] ?? '');
+}
+
+// Add display-only fields at projection time. A cached preview must not gain new persisted data.
+export function transcriptMail(item: ChatItem): AgentMail | undefined {
+  const mail = agentMail(item);
+  if (!mail || mail.icon === 'items') return mail;
+  const body = item.body;
+  const sender = mailLine(mail.sender) || '协作代理';
+  const result: AgentMail = { sender, icon: mail.icon, subject: mail.subject, detail: mail.detail, time: mail.time };
+  if (body.kind === 'agent-start' || body.kind === 'agent-handoff') {
+    const task = typeof body.task === 'string' ? body.task : item.previewMail ? mail.detail : '';
+    const title = mailLine(task.trim().split(/\r?\n/)[0].replace(/^#{1,6}\s+/, ''));
+    result.title = title && title !== mail.subject ? title : sender;
+    result.action = body.kind;
+    return result;
+  }
+
+  const envelope = MAIL_ENVELOPE.exec(mail.detail.trimStart());
+  const notice = body.from?.orchestration?.messages?.[0];
+  const kind = notice?.type || notice?.kind || /\(([\w-]+)\)\s*$/.exec(envelope?.[1] ?? '')?.[1] || '';
+  const ranges = notice?.content;
+  const content = ranges?.body !== undefined ? textFromRange(mail.detail, ranges.body) :
+    envelope ? mail.detail.trimStart().slice(envelope[0].length) : '';
+  result.title = mailLine(textFromRange(mail.detail, ranges?.subject) || envelope?.[2] || mail.subject) || sender;
+  const summary = firstSentence(content);
+  if (summary && summary !== result.title) result.summary = summary;
+  if (kind === 'question') {
+    result.action = 'question';
+  } else if (kind === 'escalation' || kind === 'blocked' || notice?.outcome === 'failed' ||
+    /^(?:blocked|阻塞|受阻)\s*[:：]/i.test(result.title)) {
+    result.action = 'blocked';
+  } else if (kind === 'handoff') {
+    result.action = 'agent-handoff';
   }
   return result;
 }

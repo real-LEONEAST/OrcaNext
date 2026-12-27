@@ -1,6 +1,7 @@
-import { DisclosureArrow, actionFocus } from './Chrome';
+import { actionFocus } from './Chrome';
 import { localized, localizedArgs } from './models/Localized';
 import { Counts, WorkflowAgent, WorkflowRun, WorkflowStage } from './models/WorkflowSummary';
+import { CompactStatusRow, CompactStatusTone } from './primitives/CompactStatusRow';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS, SCREEN_INSET, SPACING } from './theme/Theme';
 import { CHAT_META, CHAT_ROW, TABULAR_NUMS_FEATURE } from './theme/Typography';
@@ -32,11 +33,32 @@ function countsText(run: WorkflowRun, counts: Counts): string {
   return parts.join(' · ');
 }
 
-function summaryText(run: WorkflowRun, compact: boolean): string {
+function workflowTone(run: WorkflowRun): CompactStatusTone {
+  if (run.state === 'failed' || (run.failed && run.state !== 'cancelled')) return 'danger';
+  if (run.incomplete || run.truncated) return 'neutral';
+  if (run.state === 'running') return 'working';
+  return run.settled && run.state === 'succeeded' && run.total === run.done ? 'done' : 'neutral';
+}
+
+function compactProgress(run: WorkflowRun): string {
+  if (run.state === 'cancelled') return stateText(run.state);
+  if (run.failed) return localizedArgs($r('app.string.workflow_failed_count'), run.failed);
+  if (run.state === 'failed') return stateText(run.state);
+  if (run.truncated) return localized($r('app.string.workflow_truncated_hint'));
+  if (run.incomplete) return localized($r('app.string.workflow_incomplete'));
+  if (run.previous) return localized($r('app.string.workflow_previous'));
+  if (run.current) return localizedArgs($r('app.string.workflow_stage_progress'), run.current, run.phaseCount);
+  if (workflowTone(run) === 'done' && run.phaseCount) {
+    return localizedArgs($r('app.string.workflow_stage_progress'), run.phaseCount, run.phaseCount);
+  }
+  if (run.queued && run.state === 'running') return localizedArgs($r('app.string.workflow_queued_count'), run.queued);
+  return stateText(run.state);
+}
+
+function summaryText(run: WorkflowRun): string {
   const parts: string[] = [];
   if (run.settled) {
     parts.push(localized(run.previous ? $r('app.string.workflow_previous') : $r('app.string.workflow_finished')));
-    if (compact && run.previous) return parts[0];
   }
   parts.push(stateText(run.state));
   if (run.current) {
@@ -54,12 +76,29 @@ export struct WorkflowSummaryCard {
   @Prop runs: WorkflowRun[] = [];
   @Link open: boolean;
 
-  private headline(): string {
+  private primary(): WorkflowRun {
     const first = this.runs[0];
-    if (!first) return '';
-    const title = this.runs.length > 1 ? localizedArgs($r('app.string.workflow_runs'), this.runs.length) :
-      localized($r('app.string.workflow_title'));
-    return title + ' · ' + summaryText(first, true) + (first.title ? ' · ' + first.title : '');
+    // Keep history behind current work. Never show a success badge over a failed sibling.
+    const current = this.runs.filter(run => run.previous === first?.previous);
+    return current.find(run => workflowTone(run) === 'danger') ??
+      current.find(run => workflowTone(run) !== 'done') ?? first ?? new WorkflowRun();
+  }
+
+  private title(run: WorkflowRun): string {
+    const name = run.title || localized($r('app.string.workflow_title'));
+    const prefix = this.runs.length > 1 ? localizedArgs($r('app.string.workflow_runs'), this.runs.length) : '';
+    const history = run.previous && (run.failed || run.state === 'failed' || run.state === 'cancelled' ||
+      run.truncated || run.incomplete) ? localized($r('app.string.workflow_previous')) : '';
+    return [history, prefix, name].filter(value => value).join(' · ');
+  }
+
+  private glyph(run: WorkflowRun): Resource {
+    switch (workflowTone(run)) {
+      case 'danger': return $r('app.media.ui_x_circle');
+      case 'working': return $r('app.media.ui_progress_ring');
+      case 'done': return $r('app.media.ui_check_circle');
+      default: return run.state === 'cancelled' ? $r('app.media.ui_x_circle') : $r('app.media.ui_layers');
+    }
   }
 
   @Builder
@@ -100,7 +139,7 @@ export struct WorkflowSummaryCard {
           Column({ space: SPACING.sm }) {
             Text(run.title || localized($r('app.string.workflow_title'))).fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
-            Text(summaryText(run, false)).fontSize(CHAT_META.fontSize).fontFeature(TABULAR_NUMS_FEATURE)
+            Text(summaryText(run)).fontSize(CHAT_META.fontSize).fontFeature(TABULAR_NUMS_FEATURE)
               .fontColor(run.state === 'failed' ? $r('app.color.orca_danger') : $r('app.color.orca_secondary'))
             if (run.message) {
               Text(run.message).fontSize(CHAT_ROW.fontSize).fontColor($r('app.color.orca_ink'))
@@ -122,26 +161,32 @@ export struct WorkflowSummaryCard {
     }.width('100%').height('100%').scrollBar(BarState.Auto).focusable(true)
   }
 
-  build() {
+  @Builder
+  entrance(run: WorkflowRun) {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: SPACING.sm }) {
-        Text(this.headline()).fontSize(CHAT_META.fontSize).fontFeature(TABULAR_NUMS_FEATURE)
-          .fontColor($r('app.color.orca_ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        DisclosureArrow({ expanded: this.open })
-      }.width('100%')
+      CompactStatusRow({
+        iconGlyph: this.glyph(run), tone: workflowTone(run), title: this.title(run),
+        suffix: compactProgress(run).length <= 18 ? '· ' + compactProgress(run) : '',
+        summary: compactProgress(run).length > 18 ? compactProgress(run) : '',
+        showChevron: true, expanded: this.open, interactive: true
+      })
     }
-    .width('100%').constraintSize({ minHeight: 44, maxWidth: 780 })
-    .margin({ top: SPACING.sm, bottom: SPACING.xs })
-    .padding({ left: SPACING.md, right: SPACING.md, top: SPACING.sm, bottom: SPACING.sm })
-    .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_code_block_surface'))
+    .width('100%').constraintSize({ maxWidth: 780 })
+    .margin({ top: SPACING.xxs, bottom: SPACING.xxs })
+    .padding({ left: SPACING.sm, right: SPACING.sm, top: 0, bottom: 0 })
+    .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
     .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
     .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-    .accessibilityText(this.headline() + ' · ' + localized($r('app.string.workflow_expand')))
+    .accessibilityText(this.title(run) + ' · ' + summaryText(run) + ' · ' +
+      localized(this.open ? $r('app.string.workflow_collapse') : $r('app.string.workflow_expand')))
     .onClick(() => { this.open = !this.open; })
     .bindSheet($$this.open, this.details(), {
       title: { title: localized($r('app.string.workflow_title')) }, height: SheetSize.LARGE,
       showClose: true, backgroundColor: $r('app.color.orca_sheet_surface')
     })
+  }
+
+  build() {
+    this.entrance(this.primary())
   }
 }

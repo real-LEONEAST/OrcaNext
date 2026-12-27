@@ -124,12 +124,16 @@ test('wide selection requires the visible detail to match both its computer and 
   assert.equal(isDetailSelected(true, 'host-a', 'host-a', '', ''), false);
 });
 
-test('adjacent disclosures have a five vp gap and the arrow switches to a down chevron', () => {
+test('compact rows use a smaller gap while regular disclosures and the down chevron stay unchanged', () => {
   assert.equal(DISCLOSURE_GAP, 5);
-  assert.equal(transcriptGap('tool', 'reasoning'), DISCLOSURE_GAP);
+  assert.equal(transcriptGap('tool', 'reasoning'), 3);
+  assert.equal(transcriptGap('mail', 'elapsed'), 3);
+  assert.equal(transcriptGap('elapsed', 'automation-run'), 3);
+  assert.equal(transcriptGap('markdown', 'item-card'), 16);
+  assert.equal(transcriptGap('markdown', 'markdown'), 16);
   assert.equal(transcriptGap('diff', 'attachment'), DISCLOSURE_GAP);
-  assert.equal(transcriptGap('markdown', 'tool'), 16);
-  assert.equal(transcriptGap('reasoning', 'markdown'), 16);
+  assert.equal(transcriptGap('markdown', 'tool'), 8);
+  assert.equal(transcriptGap('reasoning', 'markdown'), 8);
   assert.equal(disclosureDirection(false), 'right');
   assert.equal(disclosureDirection(true), 'down');
   const chrome = readFileSync(new URL('../entry/src/main/ets/ui/Chrome.ets', import.meta.url), 'utf8');

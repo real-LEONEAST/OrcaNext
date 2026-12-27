@@ -99,7 +99,7 @@ test('missing, contradictory, queued, delegated and interactive messages keep th
   assert.ok(conflict.copyText.includes(suffix));
 });
 
-test('time separators use the observed local minute only for adjacent runs, including a calendar rollover', () => {
+test('time is available to details and accessibility, never a separate row even across minutes or days', () => {
   const label = (time, now = new Date(at)) => automationTime(time, '今天', '昨天', now);
   assert.equal(label(at), '今天 6:03');
   assert.equal(label(at, new Date(2026, 11, 28, 0, 1)), '昨天 6:03');
@@ -109,14 +109,16 @@ test('time separators use the observed local minute only for adjacent runs, incl
   const second = message({ automationRun: { ...run, runId: 'run:2' } }, { itemId: 'v', observedAt: at + 59000 });
   const third = message({ automationRun: { ...run, runId: 'run:3' } }, { itemId: 'w', observedAt: at + 3600000 });
   const rows = project([message(), second, third]);
-  assert.deepEqual(rows.map(row => row.showTime), [true, false, true]);
+  assert.ok(rows.every(row => !('showTime' in row)));
+  assert.deepEqual(rows.map(row => row.automation.observedAt), [at, at + 59000, at + 3600000]);
+  assert.deepEqual(rows.slice(1).map(row => row.gap), [3, 3]);
   assert.equal(new Set(rows.map(row => row.key)).size, 3);
   assert.equal(label(rows.at(-1).automation.observedAt), '今天 7:03');
   const reply = message({ role: 'assistant', origin: undefined, automationRun: undefined }, { itemId: 'reply' });
-  assert.equal(project([message(), reply, second]).at(-1).showTime, true);
+  assert.equal(project([message(), reply, second]).at(-1).automation.observedAt, at + 59000);
   for (const observedAt of [undefined, 0, -1, Infinity, NaN, 9e15, 'bad']) {
     const [row] = project([message({}, { observedAt })]);
-    assert.equal(row.showTime, false);
+    assert.ok(!('showTime' in row));
     assert.equal(row.automation.observedAt, undefined);
     assert.equal(label(row.automation.observedAt), '');
   }
@@ -159,7 +161,7 @@ test('a redacted header-only preview is replaced in place by live history, edits
   assert.ok(timeline.prepend(page([older])));
   render();
   assert.equal(list.getData(1), first);
-  assert.equal(first.value.showTime, false);
+  assert.equal(first.value.gap, 3);
   assert.equal(sameTranscriptMessage(before, first.value), false);
   const edit = message({ automationRun: { ...run, automation: { ...run.automation, name: '修订' } } }, { revision: 2 });
   const apply = (sequence, items, removedItemIds = []) => timeline.apply({ items, cursor: cursor(sequence), removedItemIds });
@@ -168,7 +170,7 @@ test('a redacted header-only preview is replaced in place by live history, edits
   render();
   assert.equal(list.getData(0), first);
   assert.equal(first.value.automation.name, '修订');
-  assert.equal(first.value.showTime, true);
+  assert.equal(first.value.gap, before.gap);
   assert.ok(apply(4, [], ['u']));
   render();
   assert.equal(list.totalCount(), 0);
@@ -232,12 +234,16 @@ test('the actual disclosure toggles and copy source stay isolated by conversatio
     automationRowKey(s, i, 'run1'))).size, 3);
 });
 
-test('large fonts and narrow rows can wrap the bilingual status independently of the title and use a native button', () => {
+test('a compact native button keeps the bilingual suffix on one line and grows with font size', () => {
   const header = ui.slice(ui.indexOf('  header() {'), ui.indexOf('  details() {'));
-  assert.match(header, /FlexWrap\.Wrap/);
-  assert.match(header, /flexBasis\('\d+fp'\)\.flexGrow\(1\)/);
-  assert.match(header, /maxLines\(1\).*Ellipsis[\s\S]*chat_auto_ran_scheduled/);
-  assert.doesNotMatch(header.slice(header.indexOf('chat_auto_ran_scheduled')), /maxLines|textOverflow|\.height\(/);
+  assert.match(header, /CompactStatusRow\(\{[\s\S]*chat_auto_ran_scheduled[\s\S]*chat_compact_scheduled_short/);
+  assert.doesNotMatch(ui, /FlexWrap|flexBasis|\.height\(|showTime|TextAlign.Center|ui_check_circle/);
+  assert.match(ui, /onSizeChange[\s\S]*px2fp/);
+  assert.match(ui, /private label\(\)[\s\S]*this.timeLabel\(\)[\s\S]*chat_auto_collapse/);
+  assert.match(ui, /details\(\) \{[\s\S]*Text\(this.timeLabel\(\)\)[\s\S]*if \(this.content\(\)\)/);
+  const shared = read('ets/ui/primitives/CompactStatusRow.ets');
+  assert.match(shared, /Text\(this.title\)[\s\S]*\.layoutWeight\(1\)[\s\S]*\.maxLines\(this.allowTwoLines \? 2 : 1\)/);
+  assert.match(shared, /Text\(this.suffix\)[\s\S]*\.flexShrink\(0\)[\s\S]*\.maxLines\(1\)/);
   assert.match(ui, /Button\(\{ type: ButtonType.Normal \}\) \{\s*this.header\(\)[\s\S]*focusable\(true\)[\s\S]*accessibilityText[\s\S]*onClick\(\(\) => this.toggle\(\)\)/);
   assert.match(ui, /CopyTextButton\(\{ text: this.content\(\)/);
   assert.match(ui, /chat_auto_view_full/);

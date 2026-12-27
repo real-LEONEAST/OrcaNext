@@ -4,7 +4,15 @@ export function disclosureDirection(expanded: boolean): string {
   return expanded ? 'down' : 'right';
 }
 
+function compactKind(kind: string): boolean {
+  return kind === 'tool' || kind === 'reasoning' || kind === 'diff' || kind === 'automation-run' ||
+    kind === 'mail' || kind === 'elapsed';
+}
+
 export function transcriptGap(previousKind: string, nextKind: string): number {
+  if (compactKind(previousKind) && compactKind(nextKind)) return 3;
+  if ((compactKind(previousKind) && nextKind === 'markdown') ||
+    (previousKind === 'markdown' && compactKind(nextKind))) return 8;
   return previousKind && nextKind && previousKind !== 'markdown' && nextKind !== 'markdown' ? DISCLOSURE_GAP : 16;
 }
 

@@ -42,6 +42,22 @@ export struct BotTurnEffects {
   private selected?: BotTurnItem;
 
   private label(): string {
+    const items = this.items();
+    return items.length === 1 ? items[0].title || localized($r('app.string.bot_items')) :
+      localizedArgs($r('app.string.bot_turn_updated'), items.length);
+  }
+
+  private action(): string {
+    if (this.effects.length !== 1 || this.effects[0].items.length !== 1) return '';
+    const item = this.effects[0].items[0];
+    if (item.added) return localized($r('app.string.chat_compact_item_added'));
+    if (item.event === 'commented') return localized($r('app.string.chat_compact_item_commented'));
+    if (item.event === 'linked') return localized($r('app.string.mail_linked'));
+    if (item.event === 'edited') return localized($r('app.string.mail_updated'));
+    return statusLabel(item.status);
+  }
+
+  private sheetTitle(): string {
     return this.effects.map(effectLabel).join(', ');
   }
 
@@ -117,15 +133,19 @@ export struct BotTurnEffects {
         Text(this.label()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
           .fontColor($r('app.color.orca_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1).constraintSize({ minWidth: 0 })
-        UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 14, tint: $r('app.color.orca_muted') })
+        if (this.action()) {
+          Text(' · ' + this.action()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+            .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+        }
+        UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 12, tint: $r('app.color.orca_muted') })
       }.constraintSize({ maxWidth: '100%' })
-    }.constraintSize({ maxWidth: '100%', minHeight: 44 }).padding({ left: 0, right: 0, top: 12, bottom: 12 })
+    }.constraintSize({ maxWidth: '100%', minHeight: 30 }).padding(0)
       .borderRadius(RADIUS.tile)
-      .backgroundColor(Color.Transparent).focusBox(actionFocus()).accessibilityText(this.label())
+      .backgroundColor(Color.Transparent).focusBox(actionFocus()).accessibilityText(this.label() + '，' + this.sheetTitle())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .onClick(() => { this.sheetOpen = true; })
       .bindSheet($$this.sheetOpen, this.changes(), {
-        title: { title: this.effects.length === 1 ? this.label() : localized($r('app.string.bot_turn_changes')) },
+        title: { title: this.effects.length === 1 ? this.sheetTitle() : localized($r('app.string.bot_turn_changes')) },
         preferType: SheetType.BOTTOM, height: SheetSize.MEDIUM, showClose: true,
         onDisappear: () => this.sheetClosed()
       })

@@ -1,5 +1,5 @@
 import { AgentMail, mailItems, silentBotReply } from '../../rpc/AgentMail';
-import type { BotItemNoteEntry, BotItemSummary } from '../../rpc/BotItemMail';
+import { BotItemNoteEntry, BotItemSummary, itemUpdateKind } from '../../rpc/BotItemMail';
 import type { ChatItem, ChatItemBody } from '../../rpc/RuntimeRpc';
 import type { ChatSection } from './ChatMarkdown';
 import type { MailProjection, TranscriptItem } from './ChatTranscript';
@@ -52,6 +52,11 @@ interface PendingNote {
 interface EffectGroup {
   reply: string;
   items: Map<string, BotTurnItem>;
+}
+
+// A new item can already carry a status (usually planned). Report the event first.
+export function compactItemKind(item: BotItemSummary): string {
+  return item.event === 'made' && !item.answered ? 'added' : itemUpdateKind(item);
 }
 
 export function canRouteBotItem(enabled: boolean, botChat: boolean, ownerBotId?: string): boolean {

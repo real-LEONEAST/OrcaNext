@@ -8,13 +8,15 @@ import { BotAttachmentLink } from './BotItemAttachments';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
+import { CompactStatusRow, CompactStatusTone } from './primitives/CompactStatusRow';
+import { compactItemKind } from './models/BotTurnEffects';
 import { BotAskState, botAskSession, canReadInlineAsk, inlineAskMatches, openAskSource } from './models/BotAskSession';
 import { BotDecisionSet } from './models/BotItemDecisions';
 import { DisclosureState } from './models/DetailState';
 import { localized } from './models/Localized';
 import { friendlyError, sendError } from './models/Presentation';
 import { RADIUS } from './theme/Theme';
-import { CHAT_META, CHAT_ROW, META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
+import { CHAT_META, CHAT_ROW, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 export type OpenChatItem = (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string,
   questionId?: string) => void;
@@ -23,6 +25,7 @@ export type OpenChatItem = (itemNumber?: number, itemEventId?: string, uid?: str
 export struct BotItemChatCard {
   @Require @Prop @Watch('summaryChanged') summary: BotItemSummary = { title: '', action: '' };
   @Prop fallbackDetail: string = '';
+  @Prop byBot: boolean = false;
   @Prop itemEventId?: string = undefined;
   @Prop @Watch('syncAsk') canOpenItem: boolean = false;
   @Prop canOpenMedia?: boolean = false;
@@ -182,9 +185,30 @@ export struct BotItemChatCard {
     return botItemTint(itemUpdateKind(this.summary));
   }
 
-  private updateLabel(): string {
-    return [this.summary.number !== undefined ? '#' + this.summary.number.toString() : '',
-      this.summary.action, this.summary.title].filter(value => value).join(' · ');
+  private compactAction(): string {
+    switch (compactItemKind(this.summary)) {
+      case 'done': return localized($r('app.string.chat_compact_item_completed'));
+      case 'added': return localized($r('app.string.chat_compact_item_added'));
+      case 'commented':
+        return this.byBot ? localized($r('app.string.chat_compact_item_commented')) : localized($r('app.string.mail_commented'));
+      case 'answered': return localized($r('app.string.mail_answered'));
+      case 'edited': return localized($r('app.string.mail_updated'));
+      case 'linked': return localized($r('app.string.mail_linked'));
+      case 'working':
+      case 'canceled':
+      case 'waiting':
+      case 'planned': return botItemStatusLabel(this.summary.status ?? '');
+      default: return this.summary.action;
+    }
+  }
+
+  private tone(): CompactStatusTone {
+    switch (compactItemKind(this.summary)) {
+      case 'done': return 'done';
+      case 'needs_you': return 'question';
+      case 'working': return 'working';
+      default: return 'neutral';
+    }
   }
 
   private label(): string {
@@ -230,24 +254,27 @@ export struct BotItemChatCard {
     Column() {
       Row() {
         Button({ type: ButtonType.Normal }) {
-          Row({ space: 8 }) {
-            if (this.prominent()) {
+          if (this.prominent()) {
+            Row({ space: 8 }) {
               UiIcon({ glyph: this.statusGlyph(), iconSize: 20, tint: this.statusTint() })
               this.content()
-            } else {
-              UiIcon({ glyph: this.statusGlyph(), iconSize: 15, tint: this.statusTint() })
-              Text(this.updateLabel()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
-                .fontColor($r('app.color.orca_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                .flexShrink(1).constraintSize({ minWidth: 0 })
-            }
-            if (!this.prominent() || !this.canNavigate()) {
-              this.disclosure()
-            }
-          }.width('100%').alignItems(this.prominent() ? VerticalAlign.Top : VerticalAlign.Center)
-        }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: this.prominent() ? 48 : 36 })
+              if (!this.canNavigate()) {
+                this.disclosure()
+              }
+            }.width('100%').alignItems(VerticalAlign.Top)
+          } else {
+            CompactStatusRow({
+              iconGlyph: compactItemKind(this.summary) === 'added' ? $r('app.media.ui_plus') : this.statusGlyph(),
+              iconSize: this.tone() === 'done' ? 14 : 16, tone: this.tone(),
+              title: this.summary.title || localized($r('app.string.bot_items')),
+              suffix: this.compactAction() ? '· ' + this.compactAction() : '',
+              interactive: true, expanded: this.expanded, showChevron: true
+            })
+          }
+        }.layoutWeight(1).constraintSize({ minWidth: 0, minHeight: this.prominent() ? 48 : 32 })
           .borderRadius(RADIUS.control)
           .padding(this.prominent() ? { left: 12, right: this.canNavigate() ? 0 : 12, top: 10, bottom: 10 } :
-            { left: 6, right: 4, top: 4, bottom: 4 })
+            { left: 8, right: 8, top: 0, bottom: 0 })
           .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .accessibilityText(this.label() + '，' + (this.expanded ? localized($r('app.string.chat_collapse')) :
             localized($r('app.string.chat_expand'))))
@@ -256,10 +283,10 @@ export struct BotItemChatCard {
             this.disclosures.setExpanded(this.disclosureKey, this.expanded);
             if (this.expanded) this.loadAsk();
           })
-        if (this.canNavigate()) {
+        if (this.prominent() && this.canNavigate()) {
           Button({ type: ButtonType.Normal }) {
             UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 16, tint: $r('app.color.orca_secondary') })
-          }.width(44).height(this.prominent() ? 48 : 36).padding({ left: 16, right: 12 }).borderRadius(RADIUS.control)
+          }.width(44).height(48).padding({ left: 16, right: 12 }).borderRadius(RADIUS.control)
             .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
             .accessibilityText(localized($r('app.string.bot_items')) + '，' + this.label())
             .onClick(() => this.openDetails())
@@ -314,6 +341,13 @@ export struct BotItemChatCard {
       if (this.expanded) {
         Scroll() {
           Column({ space: 6 }) {
+            if (!this.prominent() && this.canNavigate()) {
+              Button([this.summary.number !== undefined ? '#' + this.summary.number.toString() : '',
+                localized($r('app.string.bot_ask_details'))].filter(part => part).join(' · '), { type: ButtonType.Normal })
+                .constraintSize({ minHeight: 40 }).borderRadius(RADIUS.control)
+                .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).onClick(() => this.openDetails())
+            }
             Text(this.summary.detail || this.fallbackDetail || this.label())
               .fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META)).fontColor($r('app.color.orca_chat_ink'))
               .wordBreak(WordBreak.BREAK_ALL).textAlign(TextAlign.Start).width('100%')
