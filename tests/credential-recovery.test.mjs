@@ -231,6 +231,29 @@ test('offline duplicate only succeeds after saved-token authentication, online d
   assert.deepEqual(state.auth, ['replacement-ticket']);
 });
 
+test('a background primary keychain miss cannot publish over a successful foreground read', async t => {
+  const { client, store, credentials, slot, saved, state } = await fixture(t);
+  await store.put(saved);
+  await credentials.put(slot, 'primary');
+  const late = Promise.withResolvers();
+  const get = credentials.get.bind(credentials);
+  const reads = t.mock.method(credentials, 'get', get);
+  reads.mock.mockImplementationOnce(() => late.promise);
+  const first = client.connectSavedHosts();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.mock.callCount(), 1);
+  client.onBackground();
+  client.onForeground();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(client.getHostSnapshot(hostId).state, 'connected');
+  late.reject(native(24000002));
+  await first;
+  assert.equal(client.getHostSnapshot(hostId).state, 'connected');
+  assert.equal(client.getHostSnapshot(hostId).fault, undefined);
+  assert.deepEqual(state.auth, ['primary']);
+  assert.equal(await get(slot), 'primary');
+});
+
 test('encrypted revocation and unconfirmed interruption have separate actions and diagnostic codes', async t => {
   const { client, store, credentials, slot, saved, state, offer } = await fixture(t);
   await store.put(saved);

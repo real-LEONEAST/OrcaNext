@@ -1,4 +1,4 @@
-import { RECOVERY_TRIGGERS, RecoveryMetrics, RecoverySummary, setRecoveryRecording } from './RecoveryMetrics';
+import { RECOVERY_TRIGGERS, RecoveryMetrics, RecoveryStage, RecoverySummary, setRecoveryRecording } from './RecoveryMetrics';
 import { HandshakeError } from '../crypto/ClientHandshake';
 import { RpcError, SocketHandshakeError } from '../rpc/RpcConnection';
 import { LocalStorageError, assetCode } from '../storage/HostStores';
@@ -172,6 +172,10 @@ function recoveryStats(summary: RecoverySummary): string {
 
 export class ConnectionDiagnostics {
   readonly recovery = new RecoveryMetrics(() => this.publish());
+
+  markRecovery(stage: RecoveryStage): void {
+    this.recovery.mark(stage);
+  }
   private readonly events: DiagnosticEvent[] = [];
   private readonly listeners = new Set<() => void>();
 
@@ -252,6 +256,7 @@ export class ConnectionDiagnostics {
     if (last) {
       recovery.push('最近恢复　' + last.trigger + ' · ' + last.elapsedMs + ' ms · ' +
         (last.channel ?? last.failure ?? '已取消') + ' · 首次业务响应 (ms) ' + (last.businessMs ?? '—'));
+      last.timings.forEach(item => recovery.push(item.stage + '　' + item.elapsedMs + ' ms'));
       recovery.push('最近 100 轮（观察 30 秒）　' + recoveryStats(metrics));
       RECOVERY_TRIGGERS.forEach(trigger => {
         const group = this.recovery.summary(trigger);

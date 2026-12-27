@@ -1,4 +1,5 @@
 import { connection } from '@kit.NetworkKit';
+import type { NetworkClass } from './Transport';
 import { RecoveryTrigger, recoveryClock } from '../session/RecoveryMetrics';
 
 const SETTLE_MS = 150;
@@ -99,6 +100,15 @@ export class DefaultNetworkMonitor {
 
   get available(): boolean {
     return this.baseline?.id !== 0;
+  }
+
+  get networkClass(): NetworkClass {
+    const types = this.baseline?.bearers;
+    if (!this.available || !types) return 'unknown';
+    if (types.includes(connection.NetBearType.BEARER_WIFI)) return 'wifi';
+    if (types.includes(connection.NetBearType.BEARER_CELLULAR)) return 'cellular';
+    if (types.includes(connection.NetBearType.BEARER_ETHERNET)) return 'ethernet';
+    return 'unknown';
   }
 
   get reading(): Promise<void> | undefined {

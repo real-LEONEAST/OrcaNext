@@ -14,13 +14,14 @@ import {
   ConnectionDiagnostics, ConnectionFault, DiagnosticCode, DiagnosticStage, connectionFault, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { RelaySession, initialRelayRecord } from '../session/RelaySession';
-import { initializeRecoveryClock } from '../session/RecoveryMetrics';
+import { initializeRecoveryClock, RecoveryFailure, RecoveryTrigger } from '../session/RecoveryMetrics';
 import {
   PairingAttempt, PairingAttemptError, pairingAttemptId, readPairingAttempt, savePairingAttempt
 } from '../session/PairingRecovery';
 import { AssetCredentialStore, PreferencesHostStore, openChatTailCache } from '../storage/HarmonyStores';
 import { ChatTailCache } from '../storage/ChatTailCache';
-import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost, storageError } from '../storage/HostStores';
+import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost, endpointVersion, storageError } from '../storage/HostStores';
+import { HostPathMemory, PathScope } from '../transport/HostPathMemory';
 import { LanWebSocketTransport } from '../transport/LanWebSocketTransport';
 import { DefaultNetworkMonitor } from '../transport/DefaultNetworkMonitor';
 import { TransportPreference, TransportType } from '../transport/Transport';
@@ -49,6 +50,7 @@ export type HostsListener = () => void;
 
 interface HostConnection {
   state: ConnectionState;
+  resumeRead?: boolean;
   lastError?: Error;
   session?: HostSession;
   rpc?: RuntimeRpc;
@@ -110,12 +112,15 @@ function withTransport(stored: StoredHost, preference?: TransportPreference, rou
     transportPreference: preference, relay: route
   };
   return { profile, credentialSlot: stored.credentialSlot, retiredCredentialSlots: stored.retiredCredentialSlots,
-    pairingAttemptId: stored.pairingAttemptId };
+    pairingAttemptId: stored.pairingAttemptId, manualDisconnect: stored.manualDisconnect };
 }
 
 export class OrcaClientService {
   static openFailure?: LocalStorageError;
+  onHostRemoved?: (hostId: string) => void;
   readonly chatTails: ChatTailCache;
+  private readonly paths: HostPathMemory;
+  private readonly manual = new Set<string>();
   private selectedId?: string;
   private selection = 0;
   private backgrounded = false;
@@ -138,6 +143,7 @@ export class OrcaClientService {
     random: RandomSource, makeTransport: TransportFactory, chatTails: ChatTailCache = new ChatTailCache(),
     pairingPolicy: PairingPathPolicy = PairingPathPolicy.LanFirst, network: DefaultNetworkMonitor = new DefaultNetworkMonitor()) {
     this.hosts = hosts;
+    this.paths = hosts.pathMemory ?? new HostPathMemory();
     this.credentials = credentials;
     this.random = random;
     this.makeTransport = makeTransport;
@@ -145,11 +151,26 @@ export class OrcaClientService {
     this.pairingPolicy = pairingPolicy;
     this.network = network;
     this.network.start((available, trigger, started) => {
+      this.clearPathMemory();
       this.connections.forEach((entry, hostId) => {
         if (!this.operations.get(hostId)?.incoming && this.connections.get(hostId) === entry) {
           entry.session?.onNetworkChanged(available, trigger, started);
         }
       });
+    });
+  }
+
+  clearPathMemory(): void {
+    this.paths.clear();
+  }
+
+  private bindPaths(session: HostSession, stored: StoredHost): void {
+    const id = stored.profile.hostId;
+    session.bindPaths(this.paths, (): PathScope => {
+      const current = this.hosts.list().find(item => item.profile.hostId === id &&
+        item.credentialSlot === stored.credentialSlot);
+      return { hostId: id, endpointVersion: endpointVersion(current ?? stored),
+        networkClass: this.network.networkClass ?? 'unknown' };
     });
   }
 
@@ -600,6 +621,9 @@ export class OrcaClientService {
       // Publish the replacement before any asynchronous cleanup, without exposing an idle host in between.
       this.release(hostId);
       const retiring = this.retiring.get(hostId);
+      this.manual.delete(hostId);
+      this.paths.clear(hostId);
+      this.bindPaths(session, saved);
       session.adoptDiagnostics(this.diagnosticsFor(hostId));
       if (this.selection === selection) {
         this.selectedId = hostId;
@@ -706,8 +730,11 @@ export class OrcaClientService {
     for (const slot of retired) {
       await this.removeCredentials(slot);
     }
-    await this.hosts.put({ profile: saved.profile, credentialSlot: saved.credentialSlot,
-      pairingAttemptId: saved.pairingAttemptId });
+    const latest = this.findHost(saved.profile.hostId);
+    if (latest.credentialSlot === saved.credentialSlot) {
+      await this.hosts.put({ profile: latest.profile, credentialSlot: latest.credentialSlot,
+        pairingAttemptId: latest.pairingAttemptId, manualDisconnect: latest.manualDisconnect });
+    }
   }
 
   private async verifyPairing(target: SessionTarget, operation: HostOperation, listener: ConnectionListener | undefined,
@@ -800,7 +827,16 @@ export class OrcaClientService {
 
   async connectSavedHosts(): Promise<void> {
     await Promise.all(this.hosts.list().map(async stored => {
-      if (!this.operations.has(stored.profile.hostId)) {
+      const id = stored.profile.hostId;
+      if (!stored.manualDisconnect && !this.manual.has(id) && !this.operations.has(id)) {
+        // EntryAbility may finish opening the store after it has already entered the background.
+        if (this.backgrounded) {
+          if (!this.connections.has(id)) {
+            this.connections.set(id, { state: ConnectionState.Reconnecting, resumeRead: true });
+          }
+          return;
+        }
+        if (!this.connections.has(id)) this.diagnosticsFor(id).recovery.begin(RecoveryTrigger.ColdStart);
         await this.ensureConnection(stored).catch(() => {});
       }
     }));
@@ -827,6 +863,13 @@ export class OrcaClientService {
         await this.removeCredentials(slot);
       }
       await this.hosts.remove(hostId);
+      this.manual.delete(hostId);
+      this.paths.clear(hostId);
+      try {
+        this.onHostRemoved?.(hostId);
+      } catch {
+        // A cache cleanup callback cannot undo a completed removal.
+      }
       this.chatTails.keepHosts(this.hosts.list().map(host => host.profile.hostId));
       await this.chatTails.flush().catch(() => {});
       this.diagnostics.delete(hostId);
@@ -842,7 +885,17 @@ export class OrcaClientService {
   onBackground(): void {
     this.lifecycle++;
     this.backgrounded = true;
-    this.connections.forEach(entry => entry.session?.onBackground());
+    this.connections.forEach((entry, id) => {
+      if (!entry.session && entry.ready) {
+        // A keychain lookup has no cancellation API. Retire its owner, not the saved credential.
+        this.diagnostics.get(id)?.recovery.cancel();
+        this.connections.set(id, { state: ConnectionState.Reconnecting, resumeRead: true });
+      } else {
+        entry.session?.onBackground();
+        // A stalled initial Relay read must not remain the promise returned by the next connect().
+        if (entry.session?.state === ConnectionState.Reconnecting) entry.ready = undefined;
+      }
+    });
   }
 
   onForeground(): void {
@@ -860,12 +913,43 @@ export class OrcaClientService {
       this.network.flush();
     }
     this.backgrounded = false;
-    this.connections.forEach(entry => entry.session?.onForeground());
+    this.connections.forEach((entry, id) => {
+      if (entry.resumeRead) {
+        const saved = this.findHost(id);
+        this.diagnosticsFor(id).recovery.begin(RecoveryTrigger.Foreground);
+        this.ensureConnection(saved, true).catch(() => {});
+      } else {
+        entry.session?.onForeground();
+      }
+    });
   }
 
-  disconnectHost(hostId: string): void {
+  disconnectHost(hostId: string): Promise<void> {
+    const stored = this.hosts.list().find(item => item.profile.hostId === hostId);
+    if (stored) this.manual.add(hostId);
     this.cancelOperation(hostId);
     this.dropConnection(hostId);
+    if (!stored) return Promise.resolve();
+    const write = this.saveManual(stored, true);
+    // The menu action is fire-and-forget. Keep the local pause if persistence fails.
+    write.catch((error: Error) => {
+      this.diagnostics.get(hostId)?.recordFailure(diagnosticChannel(stored.profile.transportPreference ?? 'lan'),
+        error, Date.now());
+    });
+    return write;
+  }
+
+  private saveManual(stored: StoredHost, value: boolean): Promise<void> {
+    const id = stored.profile.hostId;
+    const write = (this.retiring.get(id) ?? Promise.resolve()).then(async () => {
+      const latest = this.hosts.list().find(item => item.profile.hostId === id);
+      if (!latest || latest.credentialSlot !== stored.credentialSlot) return;
+      const next = withTransport(latest, latest.profile.transportPreference, latest.profile.relay);
+      next.manualDisconnect = value;
+      await this.hosts.put(next);
+    });
+    this.trackRetiring(id, write.catch(() => {}));
+    return write;
   }
 
   private dropConnection(hostId: string): void {
@@ -877,7 +961,7 @@ export class OrcaClientService {
     this.publish();
   }
 
-  disconnectAll(): void {
+  disconnectAll(): Promise<void> {
     this.lifecycle++;
     this.network.stop();
     this.selection++;
@@ -886,6 +970,7 @@ export class OrcaClientService {
     this.pairingRuns.forEach(run => this.stopOperation(run.operation));
     this.connections.forEach((_entry, hostId) => this.release(hostId));
     this.publish();
+    return Promise.all(Array.from(this.retiring.values())).then(() => {});
   }
 
   disconnect(): void {
@@ -956,6 +1041,7 @@ export class OrcaClientService {
       if (this.connections.get(hostId) === entry && !entry.session) {
         const channel = diagnosticChannel(stored.profile.transportPreference ?? 'lan');
         this.diagnosticsFor(hostId).recordFailure(channel, error, Date.now());
+        this.diagnosticsFor(hostId).recovery.fail(RecoveryFailure.Storage);
         entry.state = ConnectionState.Failed;
         entry.lastError = error;
         this.publish();
@@ -973,6 +1059,11 @@ export class OrcaClientService {
     this.checkConnection(hostId, entry);
     const stored = this.findHost(hostId);
     const host = stored.profile;
+    if (stored.manualDisconnect || this.manual.has(hostId)) {
+      await this.saveManual(stored, false);
+      this.checkConnection(hostId, entry);
+      this.manual.delete(hostId);
+    }
     const token = await this.credentials.get(stored.credentialSlot, true).catch((error: Error) => {
       throw storageError(error, 'Could not read the pairing credential', 'credential', 'read');
     });
@@ -986,6 +1077,7 @@ export class OrcaClientService {
       relay: this.createRelay(host.hostId, stored.credentialSlot, host.relay), preference: host.transportPreference
     };
     const session = new HostSession(target, this.makeTransport, this.hosts, this.random, this.diagnosticsFor(hostId));
+    this.bindPaths(session, stored);
     if (this.backgrounded) {
       session.onBackground();
     }
@@ -1031,7 +1123,10 @@ export class OrcaClientService {
     entry.session?.disconnect();
     const settled = entry.session?.settled();
     const previous = this.retiring.get(hostId);
-    const retiring = Promise.all([previous, settled, entry.ready?.catch(() => {})]).then(() => {});
+    this.trackRetiring(hostId, Promise.all([previous, settled]).then(() => {}));
+  }
+
+  private trackRetiring(hostId: string, retiring: Promise<void>): void {
     this.retiring.set(hostId, retiring);
     retiring.then(() => {
       if (this.retiring.get(hostId) === retiring) {

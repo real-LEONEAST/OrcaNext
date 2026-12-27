@@ -2,6 +2,7 @@ import { BotFactsToolsRpc } from './BotFactsToolsRpc';
 import { BotGroupsRpc } from './BotGroupsRpc';
 import { SidebarOptions, WorkspaceVisibility } from './WorkspaceVisibility';
 import { AutomationRpc } from './AutomationRpc';
+import { rememberedWrite, RememberedWriteResult, requireConfirmed } from './RememberedWrite';
 import { ArtifactsRpc } from './ArtifactsRpc';
 import { BrowserRpc } from './BrowserRpc';
 import { TasksRpc } from './TasksRpc';
@@ -45,7 +46,7 @@ import {
   QueuedMessage, QueuedMessageFields, QueuedMessageParams, RecordedSend, RecordedSendParams
 } from './ChatDelivery';
 import {
-  BotAgentChoicesResult, BotConversation, BotCreateParams, BotCreateResult, BotResetHomeResult,
+  BotAgentChoicesResult, BotConversation, BotCreateParams, BotCreateResult, BotResetHomeResult, BotRoster,
   BotChatTree, BotChatTreeRow, BotItemComment, BotItemCommentReceipt, BotItemPage, BotItemsList, BotItemSnoozeTarget,
   BotItemStatusWrite, BotMemoryHistoryReply, BotMemoryUndoReply, botMethodUnavailable, BotSession,
   BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotUpdatePatch, decodeBotAgentChoices, isBotAgent
@@ -53,6 +54,8 @@ import {
 import { readUsageSummary, UsageSummary } from './UsageStatsRpc';
 
 export type { BotConversation, BotChatFlags } from './BotRpc';
+export type { BotRoster, BotRosterEntry } from './BotRpc';
+export type { RememberedMethod, RememberedWriteResult, WriteStatus } from './RememberedWrite';
 
 export interface RuntimeStatus {
   runtimeId: string;
@@ -675,6 +678,7 @@ interface BotParams { botId: string }
 interface BotStartParams extends BotParams { agent?: string }
 interface BotSeed { purpose: string }
 interface BotCreateRequest { name: string; agent: string; avatar?: string; seed?: BotSeed }
+interface RosterParams { withoutChats: boolean }
 interface MemoryUndoParams extends BotParams { id: string }
 interface TidyUpUndoParams extends BotParams { rowId: string }
 interface BotUpdateParams { botId: string; updates: BotUpdatePatch }
@@ -891,7 +895,24 @@ export class RuntimeRpc {
     }
   }
 
+  async readBotRoster(): Promise<BotRoster> {
+    const epoch = this.session.connectionEpoch;
+    const params: RosterParams = { withoutChats: true };
+    const result = await this.session.call('bots.roster', params, this.readTimeout, false) as BotRoster;
+    if (epoch !== this.session.connectionEpoch || !Array.isArray(result?.bots) ||
+      result.bots.some(item => typeof item?.id !== 'string' || !item.id.trim() ||
+        typeof item.name !== 'string' || !item.name.trim()) ||
+      new Set(result.bots.map(item => item.id)).size !== result.bots.length) {
+      throw new RpcError('protocol', 'Unexpected Bot roster');
+    }
+    return result;
+  }
+
   async createBot(params: BotCreateParams): Promise<BotCreateResult> {
+    return requireConfirmed(await this.createBotResult(params));
+  }
+
+  async createBotResult(params: BotCreateParams): Promise<RememberedWriteResult<BotCreateResult>> {
     const name = params.name.trim();
     const seed = params.seed?.trim();
     if (!name || name.length > 64 || /\p{Cc}/u.test(name) || !isBotAgent(params.agent) || (seed?.length ?? 0) > 1000) {
@@ -904,12 +925,14 @@ export class RuntimeRpc {
     if (seed) {
       request.seed = { purpose: seed };
     }
-    const epoch = this.session.connectionEpoch;
-    const result = await this.session.call('bots.create', request, 45000, false) as BotCreateResult;
-    if (!result?.bot?.id) {
-      throw new RpcError('protocol', 'Bot creation was not confirmed');
-    }
-    this.rememberBot(result.bot, epoch);
+    const result = await rememberedWrite(this.session, 'bots.create', request, (raw): BotCreateResult => {
+      const receipt = raw as BotCreateResult;
+      if (typeof receipt?.bot?.id !== 'string' || !receipt.bot.id.trim()) {
+        throw new RpcError('protocol', 'Bot creation was not confirmed');
+      }
+      return receipt;
+    });
+    this.rememberBot(result.value?.bot, result.connectionEpoch);
     return result;
   }
 

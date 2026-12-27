@@ -1,5 +1,7 @@
 import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
 import { RandomSource } from '../crypto/Random';
+import type { RelayRoute } from '../protocol/PairingOffer';
+import type { HostPathMemory, PathOrder, PathScope } from '../transport/HostPathMemory';
 import { BinaryListener, RpcConnection, RpcError, StreamListener, TransportFactory } from '../rpc/RpcConnection';
 import { CHAT_LAUNCH_CHOICE, CURRENT_REQUESTS, PI_DIALOGS, REGISTERED_AGENTS, TURN_ITEMS } from '../rpc/AgentControl';
 import { MODEL_CATALOG, MODEL_EFFORTS, MODEL_PROGRESS } from '../rpc/AgentSessionExtras';
@@ -7,6 +9,7 @@ import { ITEM_WAITING, PERSISTENT_NEEDS_YOU } from '../rpc/BotRpc';
 import { QUEUE_IMAGE_CARDS } from '../rpc/ChatDelivery';
 import { COMMANDS_ON_REQUEST } from '../rpc/ChatCommands';
 import type { TerminalClient } from '../rpc/TerminalStream';
+import type { ClientWrite } from '../rpc/RememberedWrite';
 import { LocalStorageError } from '../storage/HostStores';
 import { Transport, TransportPreference, TransportType } from '../transport/Transport';
 import { RelayDialCredential, RelayError, relayRetryDelay } from '../transport/relay/RelayProtocol';
@@ -107,11 +110,14 @@ function recoveryFailure(error: Error): RecoveryFailure {
 // until the replacement completes authentication and Relay confirmation.
 class DialAttempt {
   connection?: RpcConnection;
+  redirect?: RelayRoute;
+  latch?: FramingLatch;
   relayWarning?: LocalStorageError;
   basis?: RelayDialCredential;
   basisVersion?: number;
   canceled = false;
   readonly mode: DialMode;
+  direct?: DialAttempt;
   alternate?: DialAttempt;
   route = DiagnosticChannel.Lan;
   started = 0;
@@ -133,6 +139,34 @@ class DialAttempt {
     }
   }
 
+  async stageRedirect(route: RelayRoute): Promise<void> {
+    this.check();
+    this.redirect = route;
+  }
+
+  async commitRedirect(relay: RelaySession, connection: RpcConnection): Promise<void> {
+    this.check();
+    if (this.redirect && this.redirect.assignmentEpoch > relay.endpoint.assignmentEpoch) {
+      await relay.commitRedirect(this.redirect, connection);
+      this.check();
+    }
+  }
+
+  async wait(delay: number): Promise<void> {
+    // Negative delay reserves the second socket for a live incumbent until it closes.
+    if (delay !== 0) {
+      await new Promise<void>(resolve => {
+        const timer = delay < 0 ? -1 : setTimeout(resolve, delay);
+        this.release = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      this.release = undefined;
+    }
+    this.check();
+  }
+
   async backoff(error: Error, retry: number): Promise<void> {
     this.check();
     await new Promise<void>(resolve => {
@@ -149,6 +183,7 @@ class DialAttempt {
   cancel(): void {
     this.canceled = true;
     this.release?.();
+    this.direct?.cancel();
     this.alternate?.cancel();
     this.stopBackoff?.();
     this.close();
@@ -192,7 +227,8 @@ export class HostSession {
   private retryingRelay = false;
   private retryNotBefore = 0;
   private dialWork?: Promise<void>;
-  private preparing?: Promise<void>;
+  private paths?: HostPathMemory;
+  private pathScope?: () => PathScope;
   private version = 2;
   private current = ConnectionState.Idle;
   private connectionError?: Error;
@@ -223,6 +259,17 @@ export class HostSession {
   adoptDiagnostics(log: ConnectionDiagnostics): void {
     log.merge(this.diagnostics);
     this.diagnostics = log;
+  }
+
+  bindPaths(memory: HostPathMemory, scope: () => PathScope): void {
+    this.paths = memory;
+    this.pathScope = scope;
+  }
+
+  private rememberPath(transport: string, success: boolean): void {
+    if (this.paths && this.pathScope && this.online && !this.stopped && !this.backgrounded) {
+      this.paths.remember(this.pathScope(), transport === TransportType.RELAY ? 'relay' : 'direct', success);
+    }
   }
 
   private diagnostic(stage: DiagnosticStage, code: DiagnosticCode, since: number = this.attemptStarted): void {
@@ -306,8 +353,6 @@ export class HostSession {
   }
 
   async settled(): Promise<void> {
-    await this.dialWork?.catch(() => {});
-    await this.preparing?.catch(() => {});
     await this.target.relay?.settled();
   }
 
@@ -316,6 +361,7 @@ export class HostSession {
     this.target.invite = undefined;
     this.automatic = true;
     if (this.connection?.isOpen) {
+      this.rememberPath(this.connection.transportType, true);
       this.armProbe(this.connection);
     } else if (!this.stopped) {
       this.scheduleRetry();
@@ -414,11 +460,12 @@ export class HostSession {
   }
 
   call(method: string, params?: Object, timeout: number = 15000,
-    extendOnKeepalive: boolean = true): Promise<Object | undefined> {
+    extendOnKeepalive: boolean = true, write?: ClientWrite): Promise<Object | undefined> {
     if (!this.connection?.isOpen) {
       return Promise.reject(new RpcError('disconnected', 'RPC connection is unavailable'));
     }
-    return this.connection.call(method, params, timeout, extendOnKeepalive);
+    const request = write ? write.requestFor(this, method, params) : params;
+    return this.connection.call(method, request, timeout, extendOnKeepalive);
   }
 
   async announceCapabilities(): Promise<void> {
@@ -523,7 +570,11 @@ export class HostSession {
     try {
       attempt.check();
       let winner = attempt;
-      if ((attempt.mode === DialMode.Staggered || attempt.mode === DialMode.AlternateLan) && this.target.relay) {
+      const automaticRace = this.automatic && !verify && !this.target.invite && !this.connection &&
+        (this.target.preference ?? 'auto') === 'auto' &&
+        (attempt.mode === DialMode.Normal || attempt.mode === DialMode.ForegroundRelay);
+      if (this.target.relay && (automaticRace || attempt.mode === DialMode.Staggered ||
+        attempt.mode === DialMode.AlternateLan)) {
         winner = await this.staggered(attempt, this.target.relay);
       } else {
         await this.selectPath(attempt, announce, verify);
@@ -538,12 +589,16 @@ export class HostSession {
     } catch (error) {
       const problem = error instanceof Error ? error : new Error('Connection failed');
       attempt.close();
+      attempt.direct?.cancel();
       attempt.alternate?.cancel();
       if (!this.stopped && !attempt.canceled) {
         if (this.connection) {
           // A speculative refusal never tears down the still-live original.
           this.rememberRateLimit(problem);
         } else if (!this.automatic || this.isTerminal(problem, attempt.fast)) {
+          if (this.pathScope && problem instanceof HandshakeError && problem.kind === 'auth') {
+            this.paths?.clear(this.pathScope().hostId);
+          }
           this.diagnostics.recovery.fail(recoveryFailure(problem));
           this.setState(ConnectionState.Failed, problem);
         } else {
@@ -579,6 +634,7 @@ export class HostSession {
     this.version = connection.version;
     this.authenticatedEpoch = ++HostSession.lastConnectionEpoch;
     this.retryingRelay = connection.transportType === TransportType.RELAY;
+    this.rememberPath(connection.transportType, true);
     this.diagnosticRoute = attempt.route;
     this.attemptStarted = attempt.started;
     this.diagnostics.recovery.success(connection.transportType, true);
@@ -620,30 +676,22 @@ export class HostSession {
 
   // With no incumbent, keep both candidates private until one is fully prepared.
   // Resolve failures as values so the other path can finish without an unhandled rejection.
-  private async readCandidate(attempt: DialAttempt, relay?: RelaySession,
-    waitForLoss: boolean = false): Promise<CandidateResult> {
+  private async readCandidate(attempt: DialAttempt, delay: number, relay?: RelaySession): Promise<CandidateResult> {
     try {
+      if (delay !== 0) await attempt.wait(delay);
+      attempt.check();
       if (!relay) {
         await this.openLan(attempt);
       } else {
-        await new Promise<void>(resolve => {
-          // A live Relay is already one of the two paths. Do not dial a third socket.
-          const timer = waitForLoss ? -1 : setTimeout(resolve, RELAY_SILENCE_MS);
-          attempt.release = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-        });
-        attempt.check();
         attempt.started = Date.now();
         attempt.route = DiagnosticChannel.Relay;
         this.diagnostics.record(attempt.route, DiagnosticStage.Route, DiagnosticCode.Started, attempt.started);
         this.retryingRelay = true;
         this.diagnosticRoute = DiagnosticChannel.Relay;
         this.publish();
-        const lease = await relay.resumeCandidate(undefined);
+        const lease = await relay.resumeCandidate(attempt.mode === DialMode.ForegroundRelay ? this.relayBasis : undefined);
         attempt.check();
-        const transport = relay.transport(lease, () => !attempt.canceled && !!attempt.connection);
+        const transport = relay.speculativeTransport(lease, next => attempt.stageRedirect(next));
         attempt.basis = lease;
         await this.open(attempt, transport, 2);
         attempt.basisVersion = transport.hello?.acceptedCredentialVersion;
@@ -658,65 +706,107 @@ export class HostSession {
     }
   }
 
-  private async staggered(lan: DialAttempt, relay: RelaySession): Promise<DialAttempt> {
-    const other = new DialAttempt(DialMode.AlternateRelay);
-    lan.alternate = other;
-    this.retryingRelay = false;
-    const direct = this.readCandidate(lan);
-    const resume = this.readCandidate(other, relay, !!this.connection);
+  private async staggered(owner: DialAttempt, relay: RelaySession): Promise<DialAttempt> {
+    const lan = new DialAttempt(owner.mode);
+    const foreground = owner.mode === DialMode.ForegroundRelay;
+    const other = new DialAttempt(foreground ? DialMode.ForegroundRelay : DialMode.AlternateRelay);
+    owner.direct = lan;
+    owner.alternate = other;
+    // Both sockets authenticate the same pinned desktop. Share the monotonic v2 latch, including a failed flush.
+    // A fresh generation retries the flush even if the earlier failure left the in-memory version at v2.
+    let pin: Promise<void> | undefined;
+    const latch: FramingLatch = {
+      version: (key: string): number => this.latch.version(key),
+      latchV2: (key: string): Promise<void> => {
+        if (!pin) pin = this.latch.latchV2(key);
+        return pin;
+      }
+    };
+    lan.latch = latch;
+    other.latch = latch;
+    const order: PathOrder = this.pathOrder(owner.mode);
+    const relayFirst = order.first === 'relay';
+    this.retryingRelay = relayFirst;
+    const direct = this.readCandidate(lan, relayFirst ? order.delayMs : 0);
+    const resume = this.readCandidate(other, relayFirst ? 0 : this.connection ? -1 : order.delayMs, relay);
     let result = await Promise.race([direct, resume]);
-    let needsSelection = false;
-    let relayReadFailure: LocalStorageError | undefined;
+    let relayFailure: Error | undefined;
     for (let index = 0; index < 2; index++) {
-      lan.check();
+      owner.check();
       const candidate = result.attempt;
       const connection = candidate.connection;
       try {
         if (result.error || !connection?.isOpen) {
           throw result.error ?? new RpcError('disconnected', 'Candidate closed');
         }
+        // The race has one consumer. No candidate may announce, commit a redirect or change a lease on its own.
         candidate.relayWarning = await this.preparePath(connection, true, undefined, candidate.basis, candidate.basisVersion);
-        lan.check();
+        await candidate.commitRedirect(relay, connection);
+        owner.check();
         if (!connection.isOpen) {
           throw new RpcError('disconnected', 'Candidate closed during setup');
         }
         if (candidate === lan) {
           other.cancel();
         } else {
-          lan.close();
+          lan.cancel();
         }
         return candidate;
       } catch (error) {
-        lan.check();
+        owner.check();
         candidate.close();
         const problem = error as Error;
         this.diagnosticError(problem, candidate);
+        if (candidate === other) relayFailure = problem;
         // A speculative lease read may finish before LAN authentication. Let LAN finish its own checks.
-        if (candidate === other && problem instanceof LocalStorageError &&
-          problem.source === 'relay' && problem.stage === 'read') {
-          relayReadFailure = problem;
-        } else if (this.isTerminal(problem, true)) {
+        const isolated = candidate === other && problem instanceof LocalStorageError &&
+          problem.source === 'relay' && problem.stage === 'read';
+        if (foreground && problem instanceof RelayError && problem.kind === 'rate_limit' && !lan.connection) {
           throw problem;
         }
-        if (candidate === other && problem instanceof RelayError && problem.kind === 'credential') {
-          needsSelection = true;
+        if (!isolated && (this.isTerminal(problem, true) ||
+          (candidate === lan && this.blocksLanFallback(problem)))) {
+          throw problem;
+        }
+        if (!isolated && (candidate === lan || candidate.basis)) {
+          this.rememberPath(candidate === lan ? TransportType.LAN : TransportType.RELAY, false);
         }
         if (index === 1) {
-          if (relayReadFailure) throw relayReadFailure;
-          if (needsSelection && Date.now() >= this.retryNotBefore) {
+          const failure = relayFailure ?? problem;
+          this.retryingRelay = true;
+          if (!foreground && failure instanceof RelayError && failure.kind === 'credential' &&
+            Date.now() >= this.retryNotBefore) {
             // LAN has failed. Ordinary selection can now try a rotated lease or an unfinished install.
             await this.openRelayPath(lan, relay, true, undefined, other.basis);
             return lan;
           }
-          throw problem;
+          if (lan.mode === DialMode.Normal && this.failures === 0 && this.canRetryRelaySetup(failure) &&
+            Date.now() >= this.retryNotBefore) {
+            await lan.backoff(failure, 0);
+            await this.openRelayPath(lan, relay, true);
+            return lan;
+          }
+          throw failure;
         }
         if (!this.connection) {
-          other.release?.();
+          (candidate === lan ? other : lan).release?.();
         }
         result = await (candidate === lan ? resume : direct);
       }
     }
     throw new RelayError('connect');
+  }
+
+  private pathOrder(mode: DialMode): PathOrder {
+    if (mode === DialMode.ForegroundRelay) return { first: 'relay', delayMs: 200 };
+    if (mode !== DialMode.Normal) return { first: 'direct', delayMs: RELAY_SILENCE_MS };
+    if (this.paths && this.pathScope) return this.paths.order(this.pathScope());
+    return { first: 'direct', delayMs: 200 };
+  }
+
+  private blocksLanFallback(error: Error): boolean {
+    return (error instanceof HandshakeError && error.kind === 'decrypt') ||
+      (error instanceof RelayError && (error.kind === 'install' || error.kind === 'route'));
   }
 
   private async selectPath(attempt: DialAttempt, announce: boolean, verify?: VerifyPairing): Promise<RpcConnection> {
@@ -737,8 +827,7 @@ export class HostSession {
         attempt.check();
         this.diagnosticError(error as Error);
         if (this.stopped || !relay || preference === 'lan' || this.isTerminal(error as Error, true) ||
-          (error instanceof HandshakeError && error.kind === 'decrypt') ||
-          (error instanceof RelayError && (error.kind === 'install' || error.kind === 'route'))) {
+          this.blocksLanFallback(error as Error)) {
           throw error as Error;
         }
       }
@@ -787,10 +876,12 @@ export class HostSession {
       if (candidate.token === refused?.token) {
         continue;
       }
-      const transport = relay.transport(candidate, () => !attempt.canceled && attempt.connection !== undefined);
+      const transport = resumeOnly ? relay.speculativeTransport(candidate, next => attempt.stageRedirect(next)) :
+        relay.transport(candidate, () => !attempt.canceled && attempt.connection !== undefined);
       try {
         const connection = await this.open(attempt, transport, 2);
         await this.preparePath(connection, announce, verify, candidate, transport.hello?.acceptedCredentialVersion);
+        if (resumeOnly) await attempt.commitRedirect(relay, connection);
         if (connection.isOpen) {
           attempt.basis = candidate;
           attempt.basisVersion = transport.hello?.acceptedCredentialVersion;
@@ -843,28 +934,16 @@ export class HostSession {
       await verify(connection);
     }
     if (announce) {
-      // Once issued, a credential write must finish before the next generation takes ownership.
-      const previous = this.preparing;
-      const work = (async (): Promise<void> => {
-        await previous?.catch(() => {});
-        await this.target.relay?.settled();
-        if (!connection.isOpen) {
-          throw new RpcError('disconnected', 'Candidate retired');
-        }
-        await this.announceOn(connection);
-        if (connection.isOpen) {
-          const savedLan = this.automatic && !verify && !this.target.invite && !candidate &&
-            this.target.preference !== 'relay' && connection.transportType === TransportType.LAN;
-          warning = await this.target.relay?.prepare(connection, candidate, outerVersion, false, savedLan);
-        }
-      })();
-      this.preparing = work;
-      try {
-        await work;
-      } finally {
-        if (this.preparing === work) {
-          this.preparing = undefined;
-        }
+      // A canceled socket cannot start a write. Only already issued saves block the new generation.
+      await this.target.relay?.settled();
+      if (!connection.isOpen) {
+        throw new RpcError('disconnected', 'Candidate retired');
+      }
+      await this.announceOn(connection);
+      if (connection.isOpen) {
+        const savedLan = this.automatic && !verify && !this.target.invite && !candidate &&
+          this.target.preference !== 'relay' && connection.transportType === TransportType.LAN;
+        warning = await this.target.relay?.prepare(connection, candidate, outerVersion, false, savedLan);
       }
     }
     return warning;
@@ -879,7 +958,7 @@ export class HostSession {
     this.diagnostics.record(attempt.route, DiagnosticStage.Dial, DiagnosticCode.Started, attempt.started);
     attempt.check();
     const connection: RpcConnection = new RpcConnection(transport, this.target.publicKeyB64, this.target.deviceToken,
-      version, this.latch, this.random, (error: Error) => {
+      version, attempt.latch ?? this.latch, this.random, (error: Error) => {
         if (this.connection === connection) {
           this.lost(error);
         } else if (attempt.connection === connection) {
@@ -921,6 +1000,9 @@ export class HostSession {
     }
     this.diagnosticError(error);
     if (!this.automatic || this.isTerminal(error, true)) {
+      if (this.pathScope && error instanceof HandshakeError && error.kind === 'auth') {
+        this.paths?.clear(this.pathScope().hostId);
+      }
       this.cancelDial();
       this.diagnostics.recovery.fail(recoveryFailure(error));
       this.setState(ConnectionState.Failed, error);
@@ -935,6 +1017,7 @@ export class HostSession {
       this.attempt?.alternate?.release?.();
       this.resume(switching, fastPending ? previous : undefined);
     } else {
+      if (previous) this.rememberPath(previous, false);
       this.scheduleRetry(error);
     }
   }
@@ -1036,6 +1119,7 @@ export class HostSession {
         this.cancelDial();
       }
       this.diagnostics.recovery.success(connection.transportType, false);
+      this.rememberPath(connection.transportType, true);
       this.failures = 0;
       this.armProbe(connection);
     });

@@ -136,6 +136,7 @@ export function initialRelayRecord(token: string, expiresAt: number): string {
 export class RelaySession {
   private route: RelayRoute;
   private savingRoute?: Promise<void>;
+  private savingLease?: Promise<void>;
   private readonly credentials: CredentialStore;
   private readonly slot: string;
   private readonly random: RandomSource;
@@ -157,12 +158,22 @@ export class RelaySession {
     return this.route;
   }
 
-  settled(): Promise<void> {
-    return this.savingRoute?.catch(() => {}) ?? Promise.resolve();
+  async settled(): Promise<void> {
+    // Only an issued write owns the slot. A canceled read can finish after the next foreground dial.
+    await Promise.all([this.savingRoute?.catch(() => {}), this.savingLease?.catch(() => {})]);
   }
 
   transport(candidate: RelayDialCredential, current: () => boolean = () => true): RelayWebSocketTransport {
     return new RelayWebSocketTransport(this.route, candidate, (route: RelayRoute) => this.move(route, current));
+  }
+
+  // A racing redirect is private until this path wins authentication.
+  speculativeTransport(candidate: RelayDialCredential, stage: SaveRelayRoute): RelayWebSocketTransport {
+    return new RelayWebSocketTransport(this.route, candidate, stage);
+  }
+
+  async commitRedirect(route: RelayRoute, connection: RpcConnection): Promise<void> {
+    await this.move(route, () => connection.isOpen);
   }
 
   async canRecoverInstall(): Promise<boolean> {
@@ -433,10 +444,14 @@ export class RelaySession {
 
   private async write(bundle: Bundle, connection: RpcConnection): Promise<void> {
     this.checkOpen(connection);
+    const saving = this.credentials.putRelay(this.slot, JSON.stringify(bundle));
+    this.savingLease = saving;
     try {
-      await this.credentials.putRelay(this.slot, JSON.stringify(bundle));
+      await saving;
     } catch (error) {
       throw storageError(error as Error, 'Could not save the Relay credentials', 'relay', 'write');
+    } finally {
+      if (this.savingLease === saving) this.savingLease = undefined;
     }
   }
 }

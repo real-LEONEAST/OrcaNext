@@ -4,6 +4,7 @@ export enum TransportType {
 }
 
 export type TransportPreference = 'auto' | 'lan' | 'relay';
+export type NetworkClass = 'wifi' | 'cellular' | 'ethernet' | 'unknown';
 
 export type TransportFrame = string | ArrayBuffer;
 

@@ -6,11 +6,27 @@ const SEND_TTL_MS = 60000;
 const SEND_LIMIT = 256;
 
 export enum RecoveryTrigger {
+  ColdStart = '冷启动',
   Foreground = '回到前台',
   Network = '默认网络变化',
   WifiToCell = '无线局域网转蜂窝',
   CellToWifi = '蜂窝转无线局域网',
   Available = '网络恢复'
+}
+
+export enum RecoveryStage {
+  OldContentVisible = '首条旧内容可见',
+  Authenticated = '认证通路可用',
+  FreshData = '首份最新数据',
+  SafeToSend = '可安全发送'
+}
+
+const STAGES = [RecoveryStage.OldContentVisible, RecoveryStage.Authenticated, RecoveryStage.FreshData,
+  RecoveryStage.SafeToSend];
+
+export interface RecoveryTiming {
+  stage: RecoveryStage;
+  elapsedMs: number;
 }
 
 export enum RecoveryFailure {
@@ -23,7 +39,7 @@ export enum RecoveryFailure {
   Other = '其他'
 }
 
-export const RECOVERY_TRIGGERS = [RecoveryTrigger.Foreground, RecoveryTrigger.Network, RecoveryTrigger.WifiToCell,
+export const RECOVERY_TRIGGERS = [RecoveryTrigger.ColdStart, RecoveryTrigger.Foreground, RecoveryTrigger.Network, RecoveryTrigger.WifiToCell,
   RecoveryTrigger.CellToWifi, RecoveryTrigger.Available];
 const FAILURES = [RecoveryFailure.Network, RecoveryFailure.Timeout, RecoveryFailure.RateLimit,
   RecoveryFailure.Authentication, RecoveryFailure.Lease, RecoveryFailure.Storage, RecoveryFailure.Other];
@@ -47,12 +63,14 @@ export function recoveryClock(): number {
 }
 
 interface Observation {
+  timings: RecoveryTiming[];
   trigger: RecoveryTrigger;
   started: number;
   reason?: RecoveryFailure;
 }
 
 export interface RecoverySample {
+  timings: RecoveryTiming[];
   trigger: RecoveryTrigger;
   elapsedMs: number;
   channel?: TransportType;
@@ -112,7 +130,7 @@ export class RecoveryMetrics {
       return;
     }
     this.cancel();
-    this.pending = { trigger, started };
+    this.pending = { trigger, started, timings: [] };
     active.add(this);
     this.deadline = setTimeout(() => this.fail(this.pending?.reason ?? RecoveryFailure.Timeout),
       Math.max(0, WINDOW_MS - Math.max(0, this.now() - started)));
@@ -120,8 +138,21 @@ export class RecoveryMetrics {
 
   success(channel: string, replaced: boolean): void {
     if (channel === TransportType.LAN || channel === TransportType.RELAY) {
+      this.mark(RecoveryStage.Authenticated);
       this.finish(channel, replaced === true);
     }
+  }
+
+  // The page knows when data is visible and its send target is verified. A generic RPC reply proves neither.
+  mark(stage: RecoveryStage): void {
+    const started = this.pending?.started ?? this.businessStart;
+    if (!recording || started === undefined || !STAGES.includes(stage)) return;
+    const elapsedMs = this.now() - started;
+    const timings = this.pending?.timings ?? this.samples[this.samples.length - 1]?.timings;
+    if (!timings || !Number.isSafeInteger(elapsedMs) || elapsedMs < 0 || elapsedMs >= WINDOW_MS ||
+      timings.some(item => item.stage === stage)) return;
+    timings.push({ stage, elapsedMs });
+    if (!this.pending) this.changed();
   }
 
   fail(reason: RecoveryFailure): void {
@@ -157,7 +188,7 @@ export class RecoveryMetrics {
     }
     const sample: RecoverySample = {
       trigger: pending.trigger, elapsedMs: Math.min(WINDOW_MS, elapsed),
-      channel, replaced, failure
+      channel, replaced, failure, timings: pending.timings
     };
     if (this.samples.length === HISTORY) {
       this.samples.shift();
@@ -175,11 +206,8 @@ export class RecoveryMetrics {
   }
 
   businessReply(): void {
-    if (recording && this.businessStart !== undefined) {
+    if (recording && this.businessStart !== undefined && this.samples[this.samples.length - 1].businessMs === undefined) {
       const elapsed = this.now() - this.businessStart;
-      this.businessStart = undefined;
-      clearTimeout(this.deadline);
-      this.release();
       if (elapsed >= 0 && elapsed <= WINDOW_MS) {
         this.samples[this.samples.length - 1].businessMs = elapsed;
         this.changed();
@@ -235,7 +263,8 @@ export class RecoveryMetrics {
     const last = group[group.length - 1];
     const latest: RecoverySample | undefined = last ? {
       trigger: last.trigger, elapsedMs: last.elapsedMs, channel: last.channel, replaced: last.replaced,
-      failure: last.failure, businessMs: last.businessMs
+      failure: last.failure, businessMs: last.businessMs,
+      timings: last.timings.map((item): RecoveryTiming => ({ stage: item.stage, elapsedMs: item.elapsedMs }))
     } : undefined;
     return {
       count: group.length, canceled: group.length - completed, duplicates: this.duplicates, latest,
