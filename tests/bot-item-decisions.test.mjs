@@ -7,7 +7,7 @@ import {
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import {
   answeredCount, BotDecisionSender, botItemDecisions, canSendDecision, decisionDraft, decisionDraftKey, decisionSnapshot, decisionSubmission,
-  isRiskyReply, needsDecisionHistory, pickDecision, readDecisionPage, typeDecision
+  decisionPreview, isRiskyReply, needsDecisionHistory, pickDecision, readDecisionPage, typeDecision
 } from '../entry/src/main/ets/ui/models/BotItemDecisions.ets';
 
 const caps = [ITEM_QUESTION_ID, ITEM_COMMENT_ID, ITEM_COMMENT_SKIPPED];
@@ -332,4 +332,40 @@ test('page checks linked question, reads UID before list and notifies the parent
   assert.match(page, /this\.detailAsk\?\.eventId !== this\.targetQuestion/);
   assert.match(page, /await this\.readItem\(this\.uid, token\)[\s\S]*?await rpc\.readBotItems/);
   assert.match(page, /await this\.refresh\(\);\s*if \(current\(\)\) this\.onItemsChanged\?\.\(\)/);
+});
+
+test('summary strips only the exact host suffix and preserves authored recommendation markers', () => {
+  const body = '正文提到 recommended 和 (recommended)。\n   - A (recommended): demo';
+  const suffix = '哪个版本？\n   - A\n   - B (recommended)';
+  const summary = text => item({ question: { ...item().question, text, gist: '简述' } });
+  assert.equal(botItemDecisions(summary(body + '\n\n' + suffix)).context, body);
+  assert.equal(botItemDecisions(summary(suffix)).context, '');
+  assert.equal(botItemDecisions(summary(body)).context, body);
+  assert.equal(botItemDecisions(summary(body + '\n\n' + suffix + ' edited')).context, '简述');
+  const multi = item({ question: { eventId: 'e10',
+    decisions: [decision, { question: '环境', replies: [{ label: 'A', detail: '仅演示', recommended: true }], multi: true }],
+    text: body + '\n\n1. ' + suffix + '\n\n2. 环境\n   - A (recommended): 仅演示' } });
+  assert.equal(botItemDecisions(multi).context, body);
+  assert.equal(botItemDecisions(multi, [ask()]).context, '发布前确认');
+});
+
+test('a covered summary is a separate, read-only preview and never beats a reply, skip, closure or replacement', () => {
+  const damaged = event('e10', { text: 'backup' }, 'bot');
+  const broken = event('e10', { ask: { context: 'context', questions: [] } }, 'bot');
+  assert.equal(botItemDecisions(item(), [damaged]), undefined);
+  assert.equal(decisionPreview(item(), [damaged]).decisions[0].replies[1].recommended, true);
+  assert.equal(decisionPreview(item(), [broken]).context, 'context');
+  assert.equal(decisionPreview(item(), [ask()]), undefined);
+  assert.equal(decisionPreview(item(), [event('e10', {}, 'owner')]), undefined);
+  assert.equal(decisionPreview(item(), [event('e10', {}, 'bot', 'status')]), undefined);
+  assert.ok(decisionPreview(item(), [broken, event('e11', { plain: true, text: 'note' }), status('needs_you')]));
+  for (const later of [answer({ text: 'x' }), answer({ skipped: [0] }), answer({ decisions: [{}] }),
+    event('e11', { text: 'legacy' }), ask('e20'), ask('e20', []), status('working', 'answer'), status('done')]) {
+    assert.equal(decisionPreview(item(), [damaged, later]), undefined);
+  }
+  for (const bad of [item({ status: 'done' }), item({ status: 'canceled' }), item({ waitingAsk: 'e99' }),
+    item({ question: { ...item().question, partiallyAnswered: true } }),
+    item({ question: { ...item().question, decisions: [{ question: 'bad', replies: [null] }] } })]) {
+    assert.equal(decisionPreview(bad, [damaged]), undefined);
+  }
 });

@@ -2,7 +2,7 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { BotItemSummary, itemUpdateKind, pendingItemQuestion } from '../rpc/BotItemMail';
 import { botItemGlyph, botItemTint } from './BotItemIcon';
 import { botAttachmentImages, extractBotItemAttachments } from '../rpc/BotItemAttachments';
-import { botItemStatusLabel } from '../rpc/BotRpc';
+import { chatItemBody, itemStatusText } from './models/BotItemActivity';
 import type { ChatMediaRef } from '../rpc/ChatMedia';
 import { BotAttachmentLink } from './BotItemAttachments';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
@@ -44,6 +44,7 @@ export struct BotItemChatCard {
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop disclosureKey: string = '';
   @State private expanded: boolean = false;
+  @State private originalOpen: boolean = false;
   @State private answers?: BotAskState = undefined;
   @State private resolved: boolean = false;
   @State private loading: boolean = false;
@@ -72,6 +73,7 @@ export struct BotItemChatCard {
   }
 
   private summaryChanged(): void {
+    this.originalOpen = false;
     this.hasMedia = this.attachments().length > 0;
     this.syncAsk();
   }
@@ -105,7 +107,7 @@ export struct BotItemChatCard {
     try {
       const result = await session.read(uid, this.service!.rpcFor(this.hostId), current);
       if (!current()) return;
-      this.resolved = !!result;
+      this.resolved = result?.kind === 'ready' || result?.kind === 'closed';
       this.answers = inlineAskMatches(this.summary, result?.ask) ? session.state(uid) : undefined;
       if (source) {
         openAskSource(result?.item, this.onSourceChat, () => this.openDetails());
@@ -198,7 +200,7 @@ export struct BotItemChatCard {
       case 'working':
       case 'canceled':
       case 'waiting':
-      case 'planned': return botItemStatusLabel(this.summary.status ?? '');
+      case 'planned': return itemStatusText(this.summary.status ?? '');
       default: return this.summary.action;
     }
   }
@@ -214,8 +216,13 @@ export struct BotItemChatCard {
 
   private label(): string {
     return [this.summary.number !== undefined ? '#' + this.summary.number.toString() : '', this.summary.title,
-      this.summary.action, this.summary.status ? botItemStatusLabel(this.summary.status) : '',
-      this.summary.questionText].filter(value => value).join('，');
+      this.summary.action, this.summary.status ? itemStatusText(this.summary.status) : ''].filter(value => value).join('，');
+  }
+
+  private original(): string {
+    const entry = this.summary.entries?.find(note => note.uid === this.summary.uid && note.event === 'commented' &&
+      !!this.summary.questionId && note.question?.id === this.summary.questionId);
+    return extractBotItemAttachments(entry?.text || this.summary.questionText || '').cleanText;
   }
 
   @Builder
@@ -243,11 +250,6 @@ export struct BotItemChatCard {
           this.disclosure()
         }
       }.constraintSize({ maxWidth: '100%' })
-      if (this.summary.questionText && !this.showAnswer()) {
-        Text(this.summary.questionText).fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
-          .fontColor($r('app.color.orca_chat_ink')).width('100%').textAlign(TextAlign.Start)
-          .wordBreak(WordBreak.BREAK_ALL)
-      }
     }.layoutWeight(1).constraintSize({ minWidth: 0 }).alignItems(HorizontalAlign.Start)
   }
 
@@ -353,10 +355,25 @@ export struct BotItemChatCard {
                 .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
                 .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).onClick(() => this.openDetails())
             }
-            Text(this.summary.detail || this.fallbackDetail || this.label())
-              .fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META)).fontColor($r('app.color.orca_chat_ink'))
-              .wordBreak(WordBreak.BREAK_ALL).textAlign(TextAlign.Start).width('100%')
-              .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+            if (this.summary.questionText && !this.showAnswer()) {
+              Button(this.originalOpen ? $r('app.string.chat_collapse') : $r('app.string.item_ui_original'),
+                { type: ButtonType.Normal })
+                .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+                .fontColor($r('app.color.orca_accent')).focusBox(actionFocus()).onClick(() => {
+                  this.originalOpen = !this.originalOpen;
+                })
+              if (this.originalOpen) {
+                Text(this.original()).fontSize(CHAT_ROW.fontSize).lineHeight(lineHeightFp(CHAT_ROW))
+                  .fontColor($r('app.color.orca_chat_ink')).width('100%').textAlign(TextAlign.Start)
+                  .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+              }
+            }
+            if (chatItemBody(this.summary, this.fallbackDetail)) {
+              Text(chatItemBody(this.summary, this.fallbackDetail))
+                .fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META)).fontColor($r('app.color.orca_chat_ink'))
+                .wordBreak(WordBreak.BREAK_ALL).textAlign(TextAlign.Start).width('100%')
+                .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+            }
             this.foldedActivity()
           }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 248 }).padding({ left: 40, right: 12, bottom: 10 })

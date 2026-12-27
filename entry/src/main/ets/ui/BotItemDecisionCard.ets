@@ -340,3 +340,35 @@ export struct BotItemDecisionCard {
       })
   }
 }
+
+// Historical questions and incomplete owner.show replies have no answer state,
+// draft callbacks or submit path. Reuse the same labels and recommendation text.
+@Component
+export struct BotQuestionPreview {
+  @Require @Prop context: string = '';
+  @Require @Prop decisions: BotQuestionSnapshot[] = [];
+
+  build() {
+    Column({ space: 8 }) {
+      if (this.context) {
+        Text(this.context).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+      }
+      ForEach(this.decisions, (decision: BotQuestionSnapshot) => {
+        Text(extractBotItemAttachments(decision.question).cleanText).fontSize(ROW_TITLE_MEDIUM.fontSize)
+          .fontWeight(ROW_TITLE_MEDIUM.fontWeight).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+        ForEach(decision.replies.slice(), (reply: BotItemDecisionReply) => {
+          Column({ space: 2 }) {
+            Text(reply.label).fontSize(BUTTON_COMPACT.fontSize).fontColor($r('app.color.orca_secondary'))
+              .copyOption(CopyOptions.LocalDevice)
+            if (reply.recommended) {
+              Text($r('app.string.bot_reply_recommended')).fontSize(COUNT_BADGE.fontSize).fontColor($r('app.color.orca_accent'))
+            }
+            if (reply.detail) {
+              Text(reply.detail).fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+            }
+          }.padding({ left: 12 }).alignItems(HorizontalAlign.Start)
+        }, (reply: BotItemDecisionReply, index: number) => index.toString())
+      }, (decision: BotQuestionSnapshot, index: number) => index.toString())
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+}

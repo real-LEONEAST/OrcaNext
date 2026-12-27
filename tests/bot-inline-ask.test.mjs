@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 import * as decisions from '../entry/src/main/ets/ui/models/BotItemDecisions.ets';
+import { projectItemActivity } from '../entry/src/main/ets/ui/models/BotItemActivity.ets';
 import { extractBotItemAttachments } from '../entry/src/main/ets/rpc/BotItemAttachments.ets';
 import { botItemNoteUpdate } from '../entry/src/main/ets/rpc/BotItemMail.ets';
 import { BOTS_ITEMS, ITEM_COMMENT_ID, ITEM_COMMENT_SKIPPED, ITEM_QUESTION_ID } from '../entry/src/main/ets/rpc/BotRpc.ets';
@@ -271,7 +272,7 @@ const code = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '
 function component(name, methods, deps, fields) {
   const text = code(name);
   const body = methods.map(method => {
-    const match = text.match(new RegExp('^  (?:private )?(?:async )?' + method + '\\([^]*?^  }', 'm'));
+    const match = text.match(new RegExp('^  (?:private )?(?:async |get )?' + method + '\\([^]*?^  }', 'm'));
     assert.ok(match, method);
     return match[0];
   });
@@ -496,4 +497,206 @@ test('the complete bot_ask string set is referenced and translated with matching
     assert.deepEqual(english.get(key).match(/%[ds]/g), value.match(/%[ds]/g), key);
     assert.doesNotMatch(english.get(key), /\p{Script=Han}/u, key);
   }
+});
+
+function detailView(session, fetchItem, overrides = {}) {
+  return component('BotItemsPage', ['readItem', 'publishItem', 'detailAsk'], {
+    beginAskRead, projectItemActivity, retainEarlierEvents: decisions.retainEarlierEvents,
+    $r: key => key, localized: key => key
+  }, { uid: item.uid, bot: { id: 'bot' }, hostId: 'host', epoch: 2, token: 7, visible: true,
+    askSession: () => session, fetchItem, ...overrides });
+}
+
+test('detail reads begun before a newer chat read or draft edit reuse exactly the matching live snapshot', async () => {
+  for (const byNumber of [true, false]) {
+    for (const editAfter of [true, false]) {
+      const session = fresh();
+      const pending = Promise.withResolvers();
+      const reads = [];
+      const view = detailView(session, id => { reads.push(id); return pending.promise; }, byNumber ?
+        { uid: '', initialItemNumber: item.number, pendingInitialItem: true } : {});
+      if (editAfter) read(session);
+      const request = view.readItem(byNumber ? String(item.number) : item.uid, 7);
+      if (editAfter) edit(session.state(item.uid), 1, '保留我的草稿');
+      else await session.read(item.uid, fixture().rpc, current);
+      const original = session.state(item.uid).ask;
+      pending.resolve(page);
+      await request;
+      assert.equal(view.uid, item.uid);
+      assert.equal(view.detailKind, 'ready');
+      assert.equal(view.detailAsk, original);
+      assert.equal(view.detailAnswers, session.state(item.uid));
+      assert.equal(reads.length, 1);
+      if (editAfter) assert.equal(draft(view.detailAnswers, 1).other, '保留我的草稿');
+      read(session, { item: { ...item, waitingAsk: 'e20', lastEventId: 'e20' }, events: [event('e20')] });
+      assert.equal(view.detailAsk, undefined, 'a live shared replacement cannot silently change this detail target');
+    }
+  }
+});
+
+test('conflicting closures, replacements and open slots trigger at most one reread, pinned to resolved UID', async () => {
+  for (const newer of [
+    { item: { ...item, question: null, waitingAsk: undefined, status: 'done', lastEventId: 'e11' }, events: [] },
+    { item: { ...item, waitingAsk: 'e20', lastEventId: 'e20' }, events: [event('e20')] },
+    { item: { ...item, lastEventId: 'e11' }, events: [event(), { id: 'e11', kind: 'commented',
+      actor: { kind: 'owner' }, data: { answers: 'e10', decisions: [{}] } }] }
+  ]) {
+    const session = fresh();
+    const pending = Promise.withResolvers(), ids = [];
+    const view = detailView(session, id => { ids.push(id); return pending.promise; },
+      { uid: '', initialItemNumber: 7, pendingInitialItem: true });
+    const request = view.readItem('7', 7);
+    read(session, newer);
+    pending.resolve(page);
+    await request;
+    assert.deepEqual(ids, ['7', item.uid]);
+    assert.equal(view.detailKind, 'stale');
+    assert.equal(view.detailAsk, undefined);
+    assert.equal(view.detailPreview, undefined);
+    view.fetchItem = async () => newer;
+    await view.readItem(item.uid, 7);
+    assert.equal(view.detailKind, newer.item.status === 'done' ? 'closed' : 'ready');
+    assert.deepEqual(view.detailAsk?.open, session.state(item.uid).ask?.open);
+  }
+});
+
+test('same event with different prompts, context, choices or open slots is not a safe reuse', () => {
+  for (const changed of [
+    event('e10', [{ ...questions[0], prompt: '新题' }, ...questions.slice(1)]),
+    event('e10', [{ ...questions[0], recommended: 1 }, ...questions.slice(1)]),
+    event('e10', [{ ...questions[0], options: [{ label: 'C' }] }, ...questions.slice(1)]),
+    { ...event(), data: { ask: { context: '不同的上下文', questions } } }
+  ]) {
+    const session = fresh();
+    const stamp = beginAskRead();
+    const latest = read(session, { item, events: [changed] });
+    assert.equal(session.resolve(stamp, item, page.events).kind, 'stale');
+    assert.equal(session.state(item.uid).ask, latest);
+  }
+});
+
+test('host, epoch, Bot, uid, token and disappearance fence an in-flight read before publishing anything', async () => {
+  for (const overrides of [{ hostId: 'other' }, { epoch: 3 }, { bot: { id: 'other' } }, { uid: 'other' },
+    { token: 8 }, { visible: false }]) {
+    const session = fresh();
+    const view = detailView(session, async () => page);
+    const read = view.readItem(item.uid, 7);
+    Object.assign(view, overrides);
+    await read;
+    assert.equal(view.page, undefined);
+    assert.equal(session.state(item.uid).ask, undefined);
+  }
+});
+
+test('covered preview is not a send authority, cannot resurrect a receipt and incomplete pages stay recoverable', async () => {
+  const session = fresh();
+  const question = { eventId: 'e10', text: '版本', decisions: [{ question: '版本',
+    replies: [{ label: 'A' }, { label: 'B' }] }] };
+  const summary = { ...item, question };
+  const damaged = { item: summary, events: [{ ...event(), data: { text: 'backup' } }] };
+  assert.equal(session.resolve(beginAskRead(), { ...item, owner: { botId: 'other' } }).kind, 'invalid');
+  assert.equal(session.resolve(beginAskRead(), item).kind, 'pending');
+  let calls = 0;
+  const view = detailView(session, async () => { calls++; return damaged; });
+  await view.readItem(item.uid, 7);
+  assert.equal(calls, 2);
+  assert.equal(view.detailKind, 'pending');
+  assert.equal(view.detailPreview.decisions[0].replies.length, 2);
+  assert.equal(view.detailAsk, undefined);
+  assert.equal(session.state(item.uid).ask, undefined);
+  const live = session.accept(beginAskRead(), summary);
+  edit(session.state(item.uid), 0, 'B');
+  for (const incomplete of [damaged, { item: summary, events: [] }, { item: summary, events: [event('e10', [])] }]) {
+    const { rpc, writes } = fixture(() => incomplete);
+    assert.equal(await session.send(live, caps, rpc, current), 'changed');
+    assert.equal(writes.length, 0);
+    assert.deepEqual(draft(session.state(item.uid), 0).labels, ['B']);
+  }
+  const { rpc, writes } = fixture(() => ({ item: summary, events: [event('e10', [questions[0]])] }));
+  assert.equal(await session.send(live, caps, rpc, current), 'sent');
+  assert.equal(writes.length, 1);
+  const after = session.resolve(beginAskRead(), summary, damaged.events);
+  assert.equal(after.kind, 'stale');
+  assert.equal(after.preview, undefined);
+});
+
+test('loading earlier history rechecks the old head stamp and retains overlapping earlier events after retry', async () => {
+  const session = fresh();
+  const initial = { ...page, earlierCursor: 'e10' };
+  const older = { id: 'e7', actor: { kind: 'bot' }, kind: 'commented', data: { text: 'older' } };
+  const loaded = { item, events: [older, event()], earlierCursor: 'e7' };
+  const replacement = { item: { ...item, waitingAsk: 'e20', lastEventId: 'e20' },
+    events: [event(), event('e20')], earlierCursor: 'e10' };
+  const pending = [initial, loaded, replacement];
+  const view = detailView(session, async () => pending.shift());
+  await view.readItem(item.uid, 7);
+  read(session, replacement);
+  await view.readItem(item.uid, 7, 'e10');
+  assert.equal(view.detailAsk.eventId, 'e20');
+  assert.equal(view.earlierOpen, true);
+  assert.deepEqual(view.page.events.map(e => e.id), ['e7', 'e10', 'e20']);
+  assert.equal(view.page.earlierCursor, 'e7');
+  assert.equal(decisions.retainEarlierEvents({ ...replacement, events: [event('e20')] }, loaded).events.length, 1);
+});
+
+test('malformed targets and partial summaries stay read-only, while an explicit free-form ask remains editable', () => {
+  const s = fresh();
+  const question = { eventId: 'e10', text: 'plain' };
+  const legacy = { ...item, question, waitingAsk: undefined };
+  const textOnly = [{ ...event(), data: { text: 'plain' } }];
+  assert.equal(s.resolve(beginAskRead(), legacy, textOnly).kind, 'invalid');
+  assert.equal(s.resolve(beginAskRead(), legacy).kind, 'pending');
+  assert.equal(s.resolve(beginAskRead(), { ...item, question: { ...question, eventId: 'e20' } }, page.events).kind,
+    'invalid');
+  assert.equal(s.resolve(beginAskRead(), { ...item, question: { ...question, partiallyAnswered: true } },
+    page.events).kind, 'pending');
+  assert.equal(s.resolve(beginAskRead(), { ...item, question: { ...question,
+    decisions: [{ question: 'other', replies: [] }] } }, page.events).kind, 'invalid');
+  assert.equal(s.resolve(beginAskRead(), item, [event('e10', [questions[1]])]).kind, 'ready');
+});
+
+test('a late preflight cannot use the safe display shortcut to authorize a write', async () => {
+  const s = fresh(), ask = read(s);
+  fill(s.state(item.uid));
+  const delayed = Promise.withResolvers();
+  const { rpc, writes } = fixture(() => delayed.promise);
+  const sending = s.send(ask, caps, rpc, current);
+  read(s);
+  delayed.resolve(page);
+  assert.equal(await sending, 'changed');
+  assert.deepEqual(writes, []);
+  assert.equal(s.state(item.uid).drafts.length, 3);
+});
+
+test('read reports five distinct outcomes, with no authority for invalid or expired reads', async () => {
+  const s = fresh();
+  const { rpc, reads } = fixture();
+  assert.deepEqual(await s.read(item.uid, rpc, () => false), { kind: 'stale' });
+  assert.equal(reads.length, 0);
+  const wrong = fixture(() => ({ item: { ...item, owner: { botId: 'other' } }, events: page.events }));
+  assert.deepEqual(await s.read(item.uid, wrong.rpc, current), { kind: 'invalid' });
+  const absent = fixture(() => ({ item, events: [] }));
+  assert.equal((await s.read(item.uid, absent.rpc, current)).kind, 'pending');
+  assert.equal((await s.read(item.uid, rpc, current)).kind, 'ready');
+  const end = fixture(() => ({ item: { ...item, status: 'done' }, events: page.events }));
+  assert.equal((await s.read(item.uid, end.rpc, current)).kind, 'closed');
+  assert.equal((await s.read(item.uid, rpc, current)).kind, 'stale');
+  assert.equal(s.state(item.uid).ask, undefined);
+});
+
+test('an unchanged list summary cannot replace live context or authorize a detached preview', async () => {
+  const s = fresh();
+  const question = { eventId: 'e10', text: '版本', decisions: [{ question: '版本',
+    replies: [{ label: 'A' }, { label: 'B' }] }] };
+  const info = { ...item, question };
+  const full = { ...event(), data: { ask: { context: 'live context', questions: [questions[0]] } } };
+  const live = s.accept(beginAskRead(), info, [full]);
+  assert.equal(s.accept(beginAskRead(), info), live);
+  edit(s.state(item.uid), 0, 'B');
+  const preview = s.resolve(beginAskRead(), info, [{ ...full, data: { text: 'backup' } }]).preview;
+  assert.equal(preview.context, '');
+  const { rpc, reads } = fixture();
+  assert.equal(await s.send(preview, caps, rpc, current), 'ignored');
+  assert.deepEqual(reads, []);
+  assert.equal(s.state(item.uid).ask, live);
 });

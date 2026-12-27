@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { BOTS_ITEMS, ITEM_WAITING, ITEM_CANCEL_NO_REASON, botItemStatusLabel } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { isRiskyReply, readDecisionPage, botItemDecisions } from '../entry/src/main/ets/ui/models/BotItemDecisions.ets';
 import { botItemGlyph, botItemTint } from '../entry/src/main/ets/ui/BotItemIcon.ets';
+import { itemStatusText } from '../entry/src/main/ets/ui/models/BotItemActivity.ets';
 import { BODY, BUTTON_COMPACT, COUNT_BADGE, DETAIL_TITLE, FOOTNOTE, META, ROW_SUBTITLE, lineHeightFp }
   from '../entry/src/main/ets/ui/theme/Typography.ets';
 
@@ -29,7 +30,7 @@ function view(source, methods, fields) {
   });
   const deps = { BUTTON_COMPACT, COUNT_BADGE, ROW_SUBTITLE, lineHeightFp, WordBreak: { BREAK_WORD: 2 },
     isRiskyReply, $r: key => key, localized: key => key, ConnectionState: { Connected: 'connected' },
-    BOTS_ITEMS, ITEM_WAITING, ITEM_CANCEL_NO_REASON, botItemStatusLabel };
+    BOTS_ITEMS, ITEM_WAITING, ITEM_CANCEL_NO_REASON, botItemStatusLabel, itemStatusText };
   return Object.assign(Function(...Object.keys(deps), outputText + ';return new View()')(...Object.values(deps)), fields);
 }
 
@@ -138,38 +139,53 @@ test('detail has one navigation row, a merged status menu, grouped content and n
   assert.match(back, /chevron_left[^]*?bot_items[^]*?Blank\(\)[^]*?Text\(this\.detailNumber\(\)\)/);
   assert.doesNotMatch(back, /sliders_horizontal|filterMenu|ws_projects/);
   assert.equal((page.match(/\.bindMenu\(this\.filterMenu\(\)\)/g) ?? []).length, 1);
-  assert.match(header, /if \(!this\.uid\) \{[^]*?ws_projects[^]*?bot_item_filter_label[^]*?\.bindMenu\(this\.filterMenu\(\)\)/);
+  assert.match(header, /if \(!this\.uid\) \{[^]*?ws_all[^]*?bot_item_filter_label[^]*?\.bindMenu\(this\.filterMenu\(\)\)/);
+  assert.doesNotMatch(header, /ws_projects/);
   const detail = section(page, '  statusRow(item:', '  build() {');
-  assert.doesNotMatch(detail, /this\.page!|this\.statusControls\(\)|IconButton\(|FlexWrap|orca_create_action/);
+  assert.doesNotMatch(detail, /this\.page!|this\.statusControls\(\)|IconButton\(|FlexWrap|orca_create_action|pairActions/);
   assert.match(detail, /bot_item_status_label[^]*?botItemGlyph\(item\.status\)[^]*?botItemTint\(item\.status\)[^]*?ui_chevron_down[^]*?bindMenu\(this\.statusMenu\(item\.uid\)\)/);
-  assert.match(detail, /summaryCard\(item: BotItem\)[^]*?GroupedCard\(\)[^]*?Text\(item\.title\)[^]*?DETAIL_TITLE[^]*?this\.description\(item\.description\)[^]*?this\.statusRow\(item\)[^]*?this\.detailActions\(item\)/);
-  assert.match(detail, /detailAction\(uid:[^]*?ButtonType\.Normal[^]*?minHeight: 44[^]*?borderRadius\(RADIUS\.control\)\.backgroundColor\(\$r\('app\.color\.orca_raised'\)/);
-  assert.match(detail, /item\.status === 'done' \|\| item\.status === 'canceled'[^]*?else if \(this\.pairActions\)[^]*?Row\(\{ space: 8 \}\)[^]*?Column\(\{ space: 8 \}\)/);
+  const summary = section(page, '  summaryCard(item:', '  doneCard(');
+  assert.equal(summary.match(/GroupedCard\(/g).length, 2);
+  assert.match(summary, /Text\(item\.title\)[^]*?DETAIL_TITLE[^]*?this\.description\(item\.description\)[^]*?GroupedCard\([^]*?this\.statusRow\(item\)[^]*?item\.chat\.title/);
+  assert.match(summary, /item\.status !== 'done' && item\.status !== 'canceled' && this\.snoozeLabel[^]*?bot_snooze_cancel/);
+  assert.doesNotMatch(summary, /bot_snooze_hour/);
+  for (const block of [section(page, '  statusRow(item:', '  detailAction('), section(page, '  detailAction(', '  summaryCard(')]) {
+    assert.match(block, /minHeight: 48[^]*?left: 16, right: 16[^]*?backgroundColor\(Color\.Transparent\)/);
+  }
+  assert.match(page, /Column\(\{ space: this\.uid \? 8 : 12 \}\)/);
   assert.match(page, /maxWidth: 780 \}\)\.padding\(16\)/);
   assert.match(page, /this\.statusControls\(\)/, 'batch status remains in the list');
   assert.deepEqual([DETAIL_TITLE.fontSize, DETAIL_TITLE.lineHeight, DETAIL_TITLE.fontWeight], [19, 25, 600]);
   assert.match(page, /this\.descriptionLong && !this\.descriptionExpanded[^]*?\.maxLines\(3\)[^]*?chat_expand/);
   const done = section(page, '  doneCard(text:', '  private questionText');
-  assert.match(done, /GroupedCard\(\)[^]*?bot_item_done_means_label[^]*?FOOTNOTE[^]*?orca_secondary[^]*?Text\(text\)[^]*?BODY[^]*?orca_ink[^]*?copyOption\(CopyOptions\.LocalDevice\)/);
+  assert.match(done, /GroupedCard\([^]*?space: 2[^]*?bot_item_done_means_label[^]*?FOOTNOTE[^]*?orca_muted[^]*?Text\(text\)[^]*?BODY[^]*?orca_ink[^]*?copyOption\(CopyOptions\.LocalDevice\)/);
   assert.doesNotMatch(done, /\.trim\(|\.split\(|\.replace\(|maxLines|Ellipsis/);
   assert.deepEqual([FOOTNOTE.fontSize, FOOTNOTE.lineHeight, BODY.fontSize, BODY.lineHeight], [14, 19, 16, 23]);
-  assert.match(detail, /fileGroup\(uid:[^]*?GroupedCard\(\)[^]*?GroupedDivider[^]*?this\.attachments/);
-  assert.match(detail, /activityGroup\(uid:[^]*?GroupedCard\(\)[^]*?bot_item_activity_heading[^]*?bot_earlier_activity[^]*?GroupedDivider[^]*?event\.id/);
+  assert.match(detail, /fileGroup\(uid:[^]*?GroupedCard\([^]*?height\(48\)[^]*?GroupedDivider[^]*?this\.attachments/);
+  const group = section(page, '  activityGroup(uid:', '  questionRecovery(');
+  assert.doesNotMatch(group, /GroupedCard|\.page\?\.events/);
+  assert.match(group, /bot_item_activity_heading[^]*?bot_earlier_activity[^]*?item_ui_earlier[^]*?row\.event\.id, row\.kind/);
+  assert.match(detail, /row\.kind === 'comment'[^]*?GroupedCard\(\{ onSheet: true, cardRadius: RADIUS\.surface/);
+  const editor = section(page, '  noteEditor(item:', '  needsYouCard(');
+  assert.match(editor, /TextArea\([^]*?maxLength\(8000\)[^]*?maxHeight: 150[^]*?backgroundColor\(Color\.Transparent\)/);
+  assert.match(editor, /ui_arrow_up[^]*?width\(38\)\.height\(38\)[^]*?width\(44\)\.height\(44\)[^]*?bot_post_note/);
+  assert.match(editor, /bot_retry_note[^]*?bot_end_confirm[^]*?orca_composer_border[^]*?borderRadius\(RADIUS\.floating\)/);
+  assert.match(page, /Scroll\(\)[^]*?\.scrollBar\(BarState\.Off\)[^]*?this\.detailComposer\(item\)/);
+  assert.doesNotMatch(section(page, '  itemDetail() {', '  detailComposer('), /noteEditor|commentBody|card\.ask\.files/);
+  assert.match(detail, /item_ui_checking[^]*?action_retry[^]*?BotQuestionPreview[^]*?item_ui_original[^]*?if \(this\.rawOpen\)[^]*?Text\(this\.questionText/);
 });
 
-test('status and action layout respond to real dimensions, with neutral pause and cancel icons', () => {
+test('descriptions respond to real dimensions, with neutral pause and cancel icons', () => {
   const item = { uid: 'one', number: 42, description: '说明' };
-  const ui = view(page, ['measureDetail', 'snoozeAction', 'detailNumber'], { page: { item } });
+  const ui = view(page, ['measureDetail', 'detailNumber'], { page: { item } });
   assert.equal(ui.detailNumber(), '#42');
-  for (const [width, scale, paired, lines] of [[250, 1, false, 2], [360, 1, true, 4], [600, 2, false, 7]]) {
-    ui.getUIContext = () => metrics({ 'app.string.bot_snooze_hour': 90 }, scale, 3, lines);
+  for (const [width, scale, lines] of [[250, 1, 2], [360, 1, 4], [600, 2, 7]]) {
+    ui.getUIContext = () => metrics({}, scale, 3, lines);
     ui.measureDetail(item, width);
-    assert.equal(ui.pairActions, paired);
     assert.equal(ui.descriptionLong, lines > 3);
   }
   ui.getUIContext = () => { throw Error('unavailable'); };
   ui.measureDetail(item, 780);
-  assert.equal(ui.pairActions, false);
   assert.equal(ui.descriptionLong, true);
   const before = globalThis.$r;
   globalThis.$r = key => key;
@@ -273,4 +289,34 @@ test('activity deduplicates both first-page and overlapping older events before 
   assert.deepEqual(botItemDecisions(item, result.events).open, [1]);
   const first = await readDecisionPage('one', 'bot', async () => ({ item, events: [ask, ask, reply, reply] }), () => true);
   assert.deepEqual(first.events, [ask, reply]);
+});
+
+test('filter menus mark exactly the active choice including the externally scoped Needs you filter', () => {
+  const ui = view(page, ['filterMenu', 'changeFilter'], { filterMode: 'all', onNeedsOnly() {} });
+  for (const [index, name] of ['all', 'needs', 'unread', 'closed'].entries()) {
+    ui.filterMenu()[index].action();
+    assert.equal(ui.filterMode, name);
+    assert.deepEqual(ui.filterMenu().map(entry => entry.value.startsWith('✓ ')), [0,1,2,3].map(i => i === index));
+  }
+  ui.needsOnly = true;
+  assert.match(ui.filterMenu()[1].value, /^✓ /);
+});
+
+test('snooze is scoped to live unsnoozed details and stale menu actions never cancel a fresh snooze', () => {
+  const { ui, item, writes } = fixture();
+  const find = id => ui.statusMenu(id).find(entry => entry.value === 'app.string.bot_snooze_hour');
+  const action = find('one');
+  assert.ok(action);
+  assert.equal(find(''), undefined);
+  assert.equal(find('two'), undefined);
+  action.action();
+  assert.equal(writes.length, 1);
+  item.snoozedUntil = Date.now() + 60000;
+  assert.equal(find('one'), undefined);
+  action.action();
+  item.snoozedUntil = null;
+  item.status = 'done';
+  assert.equal(find('one'), undefined);
+  action.action();
+  assert.equal(writes.length, 1);
 });
