@@ -6,7 +6,7 @@ import {
 } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import {
-  answeredCount, BotDecisionSender, botItemDecisions, canSendDecision, decisionDraft, decisionDraftKey, decisionSubmission,
+  answeredCount, BotDecisionSender, botItemDecisions, canSendDecision, decisionDraft, decisionDraftKey, decisionSnapshot, decisionSubmission,
   isRiskyReply, needsDecisionHistory, pickDecision, readDecisionPage, typeDecision
 } from '../entry/src/main/ets/ui/models/BotItemDecisions.ets';
 
@@ -45,6 +45,56 @@ test('empty text still yields choices, an event takes precedence and a covered s
   assert.equal(botItemDecisions(item({ status: 'working' })), undefined);
   assert.equal(botItemDecisions(item({ waitingAsk: 'e20' }), [ask()]), undefined);
   assert.equal(botItemDecisions(item(), [ask('e10', [])]), undefined);
+});
+
+test('a malformed summary requests history, never becomes a free text form, and can recover from an event', () => {
+  for (const changes of [
+    { decisions: [null] }, { decisions: [{ question: 'no replies' }] }, { decisions: [] }, { decisions: 'oops' },
+    { decisions: [decision, decision] }, { decisions: [{ ...decision, question: ' ' }] },
+    { decisions: [{ ...decision, replies: [null] }] }, { decisions: [{ ...decision, multi: 1 }] },
+    { decisions: [{ ...decision, replies: [{ label: 'A' }, { label: ' A ' }] }] },
+    { decisions: [{ ...decision, replies: [{ label: 2 }] }] },
+    { decisions: [{ ...decision, replies: [{ label: 'A', recommended: 0 }] }] },
+    { decisions: [{ ...decision, replies: [{ label: 'A', detail: false }] }] },
+    { decisions: [{ ...decision, replies: Array.from({ length: 9 }, (_, i) => ({ label: String(i) })) }] },
+    { text: {} }, { gist: [] }, { partiallyAnswered: 'false' }
+  ]) {
+    const bad = item({ question: { ...item().question, text: 'read only', ...changes } });
+    assert.equal(needsDecisionHistory(bad), true);
+    assert.equal(botItemDecisions(bad), undefined);
+    assert.equal(botItemDecisions(bad, [ask()]).eventId, 'e10');
+  }
+  for (const changes of [{ multi: 1 }, { recommended: '0' }, { recommended: -1 }, { recommended: 2 },
+    { recommended: 0.1 }, { options: [null] }, { options: [{ label: 'A', detail: 0 }] }]) {
+    assert.equal(botItemDecisions(working, [ask('e10', [{ ...questions[0], ...changes }])]), undefined);
+  }
+});
+
+test('snapshots own every nested field, and invalid identity, questions or open slots cannot submit', () => {
+  const original = structuredClone(botItemDecisions(item(), [ask()]));
+  original.images = [{ path: '/picture', name: 'photo' }];
+  original.files = [{ path: '/file', name: 'doc', isPasteText: false }];
+  const snapshot = decisionSnapshot(original);
+  assert.deepEqual(snapshot, original);
+  for (const get of [x => x.open, x => x.decisions, x => x.decisions[0], x => x.decisions[0].replies,
+    x => x.decisions[0].replies[0], x => x.files[0], x => x.images[0]]) {
+    assert.notEqual(get(snapshot), get(original));
+  }
+  original.open.pop();
+  original.decisions[0].replies[0].label = 'replaced';
+  original.files[0].path = 'wrong';
+  original.images[0].name = 'new';
+  assert.deepEqual(snapshot.open, [0, 1, 2]);
+  assert.equal(snapshot.decisions[0].replies[0].label, 'A');
+  assert.equal(snapshot.files[0].path, '/file');
+  assert.equal(snapshot.images[0].name, 'photo');
+  for (const invalid of [undefined, null, { ...snapshot, context: 123 }, { ...snapshot, decisions: [null] },
+    ...['', ' ', ' uid', 'e1\n', 2, null].flatMap(value => [{ ...snapshot, uid: value }, { ...snapshot, eventId: value }]),
+    ...[null, [], [0, 0], [0, 3], [-1], [0.5], ['0'], new Array(1)].map(open => ({ ...snapshot, open }))]) {
+    assert.equal(decisionSnapshot(invalid), undefined);
+    assert.deepEqual(decisionSubmission(host, invalid, []), { text: '', skipped: [], answered: 0 });
+    assert.equal(canSendDecision(invalid, { text: 'x', answered: 1, skipped: [] }, caps), false);
+  }
 });
 
 test('plain text only offers a text field and single custom answers have no heading', () => {
@@ -281,5 +331,5 @@ test('page checks linked question, reads UID before list and notifies the parent
   assert.match(page, /this\.targetQuestion = this\.initialQuestionId\?\.trim\(\)/);
   assert.match(page, /this\.detailAsk\?\.eventId !== this\.targetQuestion/);
   assert.match(page, /await this\.readItem\(this\.uid, token\)[\s\S]*?await rpc\.readBotItems/);
-  assert.match(page, /await this\.refresh\(\);\s*this\.onItemsChanged\?\.\(\)/);
+  assert.match(page, /await this\.refresh\(\);\s*if \(current\(\)\) this\.onItemsChanged\?\.\(\)/);
 });

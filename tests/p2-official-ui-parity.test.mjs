@@ -83,6 +83,17 @@ test('P2 UI components wire decisions, read-only Bot files, segmented shell, exp
     assert.match(builder, /onSubmit: .*this\.submitDecisionReply\(/);
   }
   const card = read('entry/src/main/ets/ui/BotItemDecisionCard.ets');
+  const chat = read('entry/src/main/ets/ui/BotItemChatCard.ets');
+  for (const builder of [listCard, detail, chat]) {
+    assert.match(builder, /ask: card\.ask,[^]*?answers: card\.answers/);
+    assert.match(builder, /isCurrent: \(\) =>/);
+    assert.doesNotMatch(builder, /\.ask!|ask: (?:this\.detailAsk|this\.answers\.ask)/);
+  }
+  assert.match(itemsPage, /struct BotListAsk[^]*?@ObjectLink answers: BotAskState[^]*?ForEach\(askCards\([^]*?=> card\.key/);
+  assert.match(detail, /ForEach\(askCards\([^]*?=> card\.key/);
+  assert.match(chat, /ForEach\(this\.showAnswer\(\) \? askCards\([^]*?=> card\.key/);
+  assert.doesNotMatch(card, /@Prop ask:|this\.ask[.!]|\.maxLines\(/);
+  assert.match(card, /ForEach\(this\.questions\(\)/);
   assert.match(card, /Text\(decision\.question\)/);
   assert.match(card, /bot_reply_other/);
   assert.match(card, /bot_reply_recommended/);
