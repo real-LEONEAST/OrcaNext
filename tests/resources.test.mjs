@@ -180,3 +180,87 @@ test('Agent session release strings have English translations, matching format a
     assert.ok(code.includes("'" + key + "'") || code.includes("'app.string." + key + "'"), key);
   }
 });
+
+test('v0.4.1 D0 five-track bilingual keys match both locales and format arguments', () => {
+  const base = strings('base');
+  const english = strings('en_US');
+  const expected = {
+    tasks_filter_for_you: ['为你', 'For you'],
+    tasks_filter_issues: ['Issues', 'Issues'],
+    tasks_filter_prs: ['Pull requests', 'Pull requests'],
+    tasks_filter_all_types: ['全部类型', 'All types'],
+    tasks_filter_review_requested: ['等我审查', 'Review requested'],
+    tasks_filter_my_prs: ['我的 PR', 'My PRs'],
+    tasks_filter_assigned: ['指派给我', 'Assigned to me'],
+    tasks_filter_status: ['状态', 'State'],
+    tasks_filter_open: ['开放中', 'Open'],
+    tasks_filter_closed: ['已关闭', 'Closed'],
+    tasks_filter_merged: ['已合并', 'Merged'],
+    tasks_filter_sort: ['排序', 'Sort'],
+    tasks_filter_newest: ['最新', 'Newest'],
+    tasks_filter_by_repo: ['按仓库', 'Repository'],
+    tasks_filter_search_placeholder: ['搜索任务、仓库或编号', 'Search tasks, repos or #number'],
+    tasks_filter_reset: ['重置', 'Reset'],
+    tasks_filter_done: ['完成', 'Done'],
+    tasks_filter_loaded_only: ['仅筛选已加载内容', 'Filtering loaded items only'],
+    tasks_filter_for_you_unsupported: ['此主机暂不支持「为你」视图', 'This computer doesn’t support For you yet'],
+    tasks_filter_selected_count: ['已选 %d 个仓库', '%d repositories selected'],
+    tasks_filter_more: ['筛选', 'Filters'],
+    tasks_filter_query_too_long: ['搜索条件过长，请缩短后再试', 'Search query is too long. Shorten it and try again.'],
+    tasks_filter_no_results: ['没有符合条件的任务', 'No matching tasks'],
+    pairing_step_get_code: ['获取配对码', 'Get pairing code'],
+    pairing_step_confirm: ['确认电脑', 'Confirm computer'],
+    pairing_manual_entry: ['输入配对码或链接', 'Enter pairing code or link'],
+    pairing_hint_desktop: ['电脑端 Orca 设置 → 移动端配对', 'Orca on desktop → Settings → Mobile Pairing'],
+    pairing_capability_lan: ['局域网直连', 'Local network'],
+    pairing_replace_code: ['换新配对码', 'Use a new code'],
+    pairing_connected_toast: ['已连接到 %s', 'Connected to %s'],
+    pairing_back_hosts: ['返回电脑列表', 'Back to computers'],
+    chat_working_remaining_unread: ['还有 %d 条未读', '%d more unread'],
+    chat_working_verified_done: ['已完成', 'Done'],
+    chat_compact_worked_seconds: ['工作了 %s', 'Worked for %s'],
+    chat_compact_interrupted: ['已中断', 'Interrupted'],
+    chat_compact_scheduled_short: ['定时', 'Scheduled'],
+    chat_compact_tool_result: ['工具结果', 'Tool result'],
+    chat_compact_item_completed: ['已完成', 'Completed'],
+    chat_compact_item_added: ['已添加', 'Added'],
+    chat_compact_item_commented: ['Bot 评论了', 'Bot commented'],
+    chat_compact_started: ['已启动协作', 'Started'],
+    chat_compact_handoff: ['已交接', 'Handoff'],
+    chat_compact_done: ['已完成', 'Done'],
+    chat_compact_blocked: ['阻塞', 'Blocked'],
+    chat_compact_question: ['待回复', 'Needs reply'],
+    about_upstream_repo: ['上游 Orca 仓库', 'Upstream Orca repository'],
+    about_qingqi_store: ['轻启商店', 'Qingqi Store'],
+    about_qingqi_fallback_hint: ['未安装时打开网页版', 'Opens web page if not installed'],
+    about_store_web: ['HAP Store（网页版）', 'HAP Store (Web)'],
+    about_store_web_hint: ['直接打开网页', 'Opens in browser'],
+    about_author_github_hint: ['打开 GitHub 主页', 'Open GitHub profile']
+  };
+  for (const [key, [zh, en]] of Object.entries(expected)) {
+    assert.equal(base.get(key), zh, `base:${key}`);
+    assert.equal(english.get(key), en, `en_US:${key}`);
+    assert.match(english.get(key), /[A-Za-z]/, key);
+    assert.doesNotMatch(english.get(key), /\p{Script=Han}/u, key);
+    assert.deepEqual(english.get(key).match(/%(?:\d+\$)?[dsf]/g) ?? [], zh.match(/%(?:\d+\$)?[dsf]/g) ?? [], key);
+  }
+  for (const prefix of ['tasks_filter_', 'chat_compact_']) {
+    for (const [, map] of [['base', base], ['en_US', english]]) {
+      assert.deepEqual([...map.keys()].filter(key => key.startsWith(prefix)).sort(),
+        Object.keys(expected).filter(key => key.startsWith(prefix)).sort(), prefix);
+    }
+  }
+  for (const prefix of ['pairing_', 'chat_working_', 'about_']) {
+    for (const key of [...base.keys()].filter(k => k.startsWith(prefix))) {
+      assert.ok(english.has(key), key);
+      assert.deepEqual(english.get(key).match(/%(?:\d+\$)?[dsf]/g) ?? [],
+        base.get(key).match(/%(?:\d+\$)?[dsf]/g) ?? [], key);
+      assert.doesNotMatch(english.get(key), /\p{Script=Han}/u, key);
+    }
+  }
+  for (const reused of ['pairing_scan_cancelled', 'pairing_relay_supported', 'chat_working_elapsed']) {
+    assert.ok(base.has(reused) && english.has(reused), reused);
+  }
+  assert.deepEqual([...base.keys()].filter(key => key.startsWith('chat_working_')).sort(),
+    ['chat_working_elapsed', 'chat_working_remaining_unread', 'chat_working_verified_done']);
+});
