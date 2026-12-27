@@ -1,5 +1,15 @@
 import { webSocket } from '@kit.NetworkKit';
 import { Transport, TransportFrame, TransportListener, TransportType } from './Transport';
+import { networkCode } from './relay/RelayProtocol';
+
+class LanSocketError extends Error implements Error {
+  readonly code?: number;
+
+  constructor(error?: Object) {
+    super('LAN WebSocket failed');
+    this.code = networkCode(error);
+  }
+}
 
 export class LanWebSocketTransport implements Transport {
   readonly type: string = TransportType.LAN;
@@ -20,27 +30,28 @@ export class LanWebSocketTransport implements Transport {
     const socket = webSocket.createWebSocket();
     this.socket = socket;
     return new Promise<void>((resolve, reject) => {
-      const fail = (code: number, reason: string): void => {
+      const fail = (code: number, error?: Object): void => {
         if (this.socket !== socket) {
           return;
         }
         this.detach(socket);
-        reject(new Error('WebSocket connection closed'));
-        listener.onClose(code, reason);
+        const failure = new LanSocketError(error);
+        reject(failure);
         if (code === 1006) {
-          listener.onError?.(new Error(reason));
+          listener.onError?.(failure);
         }
+        listener.onClose(code, 'Closed');
       };
-      const abort = (reason: string): void => {
+      const abort = (error?: Object): void => {
         if (this.socket === socket) {
-          fail(1006, reason);
+          fail(1006, error);
           socket.close().catch(() => false);
         }
       };
-      this.stop = () => fail(1000, 'Closed');
+      this.stop = () => fail(1000);
       socket.on('open', (error) => {
         if (error?.code) {
-          abort('WebSocket open failed');
+          abort(error);
         } else if (this.socket === socket) {
           this.opened = true;
           resolve();
@@ -48,26 +59,29 @@ export class LanWebSocketTransport implements Transport {
       });
       socket.on('message', (error, frame) => {
         if (error?.code) {
-          abort('WebSocket receive failed');
+          abort(error);
         } else if (this.socket === socket && this.opened) {
           listener.onFrame(frame);
         }
       });
-      socket.on('close', (_error, result) => fail(result?.code ?? 1006, result?.reason ?? 'Closed'));
-      socket.on('error', () => abort('WebSocket network error'));
+      socket.on('close', (error, result) => fail(result?.code ?? 1006, error));
+      socket.on('error', error => abort(error));
       // LAN endpoints are reachable directly and should not use the system HTTP proxy.
       socket.connect(this.endpoint, { proxy: 'no-proxy' }).then((started: boolean) => {
         if (!started) {
-          abort('WebSocket connection failed');
+          abort();
         }
-      }).catch(() => abort('WebSocket connection failed'));
+      }).catch((error: Error) => abort(error));
     });
   }
 
   async send(frame: TransportFrame): Promise<void> {
-    if (!this.opened || !this.socket || !await this.socket.send(frame)) {
-      throw new Error('WebSocket send failed');
+    try {
+      if (this.opened && this.socket && await this.socket.send(frame)) return;
+    } catch (error) {
+      throw new LanSocketError(error as Error);
     }
+    throw new LanSocketError();
   }
 
   async close(): Promise<void> {

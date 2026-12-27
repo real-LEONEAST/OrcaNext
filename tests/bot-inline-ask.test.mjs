@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
+import * as decisions from '../entry/src/main/ets/ui/models/BotItemDecisions.ets';
+import { extractBotItemAttachments } from '../entry/src/main/ets/rpc/BotItemAttachments.ets';
 import { botItemNoteUpdate } from '../entry/src/main/ets/rpc/BotItemMail.ets';
 import { BOTS_ITEMS, ITEM_COMMENT_ID, ITEM_COMMENT_SKIPPED, ITEM_QUESTION_ID } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import {
-  beginAskRead, BotAskSession, botAskSession, canReadInlineAsk, openAskSource
+  askCards, beginAskRead, BotAskSession, botAskSession, canReadInlineAsk, openAskSource
 } from '../entry/src/main/ets/ui/models/BotAskSession.ets';
 import {
   answeredCount, canSendDecision, decisionDraft, decisionSubmission, pickDecision, typeDecision
@@ -264,6 +267,200 @@ test('a source click uses the latest owned item chat id, falling back to details
 
 const code = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '.ets', import.meta.url), 'utf8');
 
+// Execute the card's real non-DSL methods, including the progress call from the device stack.
+function component(name, methods, deps, fields) {
+  const text = code(name);
+  const body = methods.map(method => {
+    const match = text.match(new RegExp('^  (?:private )?(?:async )?' + method + '\\([^]*?^  }', 'm'));
+    assert.ok(match, method);
+    return match[0];
+  });
+  const { outputText } = ts.transpileModule('class View {\n' + body.join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  });
+  return Object.assign(Function(...Object.keys(deps), outputText + ';return new View()')(...Object.values(deps)), fields);
+}
+
+function cardFor(state, onSubmit = () => assert.fail('stale submit')) {
+  return component('BotItemDecisionCard', ['aboutToDisappear', 'currentAsk', 'step', 'questions', 'displayQuestion',
+    'editable', 'draft', 'update', 'move', 'skip', 'progress', 'tooLong', 'canSubmit', 'submit'],
+  { ...decisions, extractBotItemAttachments, localizedArgs: (_, ...values) => values.join('/'), $r: name => name },
+  { ...askCards(state, state.hostId, state.botId, state.uid)[0], hostId: state.hostId, caps, mounted: true,
+    available: true, isCurrent: current, stepKey: '', onSubmit });
+}
+
+function checkRetired(card, staleDraft) {
+  assert.deepEqual(card.questions(), []);
+  assert.equal(card.progress(), '');
+  assert.equal(card.tooLong(), false);
+  assert.equal(card.canSubmit(0), false);
+  assert.deepEqual(card.draft(0).labels, []);
+  card.move(0, 1);
+  card.update(0, staleDraft);
+  card.skip(0);
+  card.submit(0);
+}
+
+test('the last dirty card redraw after a recommended 0 or ordinary choice, receipt or preflight close is inert', async () => {
+  for (const label of ['A', 'B']) {
+    for (const closed of [false, true]) {
+      const session = fresh();
+      const data = { item, events: [event('e10', [{ ...questions[0], recommended: 0 }])] };
+      read(session, data);
+      const state = session.state(item.uid);
+      const { rpc, reads, writes } = fixture(() => closed ? { item: { ...item, status: 'done' }, events: [] } : data);
+      const calls = [];
+      const card = cardFor(state, ask => calls.push(session.send(ask, caps, rpc, current)));
+      assert.equal(card.progress(), '0/1');
+      assert.equal(card.questions()[0].decision.replies[0].recommended, true);
+      assert.equal(card.canSubmit(0), false);
+      const draft = pickDecision(card.draft(0), card.questions()[0].decision, label);
+      card.update(0, draft);
+      assert.equal(card.progress(), '1/1');
+      assert.equal(card.canSubmit(0), true);
+      card.submit(0);
+      card.submit(0);
+      assert.deepEqual(await Promise.all(calls), [closed ? 'changed' : 'sent']);
+      assert.equal(reads.length, 1);
+      assert.deepEqual(writes.map(request => request.text), closed ? [] : [label]);
+      assert.equal(state.ask, undefined);
+      assert.deepEqual(askCards(state, 'host', 'bot', item.uid), []);
+      checkRetired(card, draft);
+      card.ask = undefined;
+      checkRetired(card, draft);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(state.drafts, []);
+    }
+  }
+});
+
+test('step changes reject old callbacks, drafts do not rekey a card, and replacement invalidates its entire tree', () => {
+  const session = fresh();
+  const ask = read(session);
+  const state = session.state(item.uid);
+  const card = cardFor(state);
+  const key = () => askCards(state, 'host', 'bot', item.uid)[0].key;
+  const old = key();
+  for (const args of [['other', 'bot', item.uid], ['host', 'other', item.uid], ['host', 'bot', 'other']]) {
+    assert.deepEqual(askCards(state, ...args), []);
+  }
+  const first = pickDecision(card.draft(0), ask.decisions[0], 'A');
+  card.update(0, first);
+  card.move(0, 1);
+  card.skip(0);
+  card.update(0, { ...first, labels: ['B'] });
+  assert.deepEqual(draft(state, 0), first);
+  card.skip(1);
+  assert.equal(card.questions()[0].index, 2);
+  for (const label of ['生产', '预览']) card.update(2, pickDecision(card.draft(2), ask.decisions[2], label));
+  card.update(2, typeDecision(card.draft(2), ask.decisions[2], '本地'));
+  assert.match(decisionSubmission('host', ask, state.drafts).text, /生产, 预览, 本地/);
+  assert.equal(card.canSubmit(2), true);
+  assert.equal(card.canSubmit(1), false);
+  state.busy = true;
+  assert.equal(key(), old);
+  assert.equal(card.canSubmit(2), false);
+  state.busy = false;
+  card.isCurrent = () => false;
+  card.skip(2);
+  assert.equal(card.canSubmit(2), false);
+  assert.equal(card.draft(2).other, '本地');
+  card.isCurrent = current;
+  assert.equal(read(session), ask);
+  for (const decisions of [[null], [{ question: 'missing' }]]) {
+    assert.equal(session.accept(beginAskRead(), { ...item, question: { eventId: 'e10', decisions } }), undefined);
+    assert.equal(key(), old);
+    assert.equal(state.drafts.length, 3);
+  }
+  const replacement = event();
+  replacement.data.images = [{ path: '/other', name: 'new' }];
+  read(session, { item, events: [replacement] });
+  assert.notEqual(key(), old);
+  checkRetired(card, first);
+  const other = cardFor(state);
+  const previous = key();
+  read(session, { item, events: [replacement, { id: 'e11', kind: 'commented', actor: { kind: 'owner' },
+    data: { answers: 'e10', decisions: [{}] } }] });
+  assert.notEqual(key(), previous);
+  checkRetired(other, first);
+  const last = cardFor(state);
+  last.aboutToDisappear();
+  checkRetired(last, first);
+  assert.deepEqual(state.ask.open, [1, 2]);
+  assert.equal(draft(state, 2).other, '本地');
+});
+
+test('rapid A to B to A changes retire the first card without putting prompt bodies or attachment paths in keys', () => {
+  const session = fresh();
+  const first = read(session);
+  const state = session.state(item.uid);
+  const get = () => askCards(state, 'host', 'bot', item.uid)[0];
+  const original = get();
+  assert.deepEqual(JSON.parse(original.key), ['host', 'bot', item.uid, first.eventId, state.questionVersion, first.open]);
+  const card = cardFor(state);
+  const updated = event();
+  updated.data.images = [{ path: '/private/photo.png', name: 'photo.png' }];
+  read(session, { item, events: [updated] });
+  const changed = get();
+  assert.notEqual(changed.key, original.key);
+  assert.doesNotMatch(changed.key, /private|photo|部署位置/);
+  read(session);
+  assert.deepEqual(get().ask, original.ask);
+  assert.notEqual(get().key, original.key);
+  checkRetired(card, decisionDraft('host', first, 0, []));
+  assert.deepEqual(state.drafts, []);
+});
+
+test('a receipt after chat retirement closes the shared ask without calling the detached parent', async () => {
+  const session = fresh();
+  const ask = read(session);
+  const answers = session.state(item.uid);
+  fill(answers);
+  const waiting = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  const { rpc, writes } = fixture(undefined, () => { sent.resolve(); return waiting.promise; });
+  const callbacks = [];
+  const view = component('BotItemChatCard', ['submit', 'aboutToDisappear'], {
+    botAskSession: () => session, inlineAskMatches: () => true
+  }, { hostId: 'host', botId: 'bot', canRead: current, answers, caps, generation: 5,
+    service: { rpcFor: () => rpc }, onItemsChanged: () => callbacks.push('changed'), loadAsk: () => callbacks.push('load') });
+  const sending = view.submit(ask);
+  await sent.promise;
+  view.aboutToDisappear();
+  waiting.resolve({ eventId: 'e12' });
+  await sending;
+  assert.deepEqual(callbacks, []);
+  assert.equal(answers.ask, undefined);
+  assert.equal(answers.busy, false);
+  assert.equal(writes.length, 1);
+});
+
+test('a synchronous disconnect, a retired refresh and a throwing parent callback release page busy', async () => {
+  for (const action of ['disconnect', 'retire', 'hide', 'throw', 'refresh']) {
+    const session = fresh();
+    read(session);
+    const card = askCards(session.state(item.uid), 'host', 'bot', item.uid)[0];
+    let notified = 0;
+    const view = component('BotItemsPage', ['submitDecisionReply', 'write', 'online'], {
+      ConnectionState: { Connected: 'connected' }, $r: x => x, localized: x => x,
+      sendError: e => e.message, friendlyError: e => e.message
+    }, { visible: true, hostId: 'host', bot: { id: 'bot' }, state: 'connected', epoch: 2, token: 1, caps,
+      currentCard: current, askSession: () => session, service: { getHostSnapshot: () => ({ connectionEpoch: 2 }),
+        rpcFor: () => { throw Error('disconnect'); } },
+      refresh: async () => {
+        if (action === 'retire') view.hostId = 'elsewhere';
+        if (action === 'hide') view.visible = false;
+        if (action === 'refresh') throw Error('refresh');
+      },
+      onItemsChanged: () => { notified++; if (action === 'throw') throw Error('callback'); } });
+    view.submitDecisionReply(card, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(view.busy, false);
+    assert.equal(notified, ['disconnect', 'throw'].includes(action) ? 1 : 0);
+    assert.equal(view.problem, action === 'throw' ? 'callback' : action === 'refresh' ? 'refresh' : 'disconnect');
+  }
+});
+
 test('chat and task cards share the same draft model, lazy reads, refresh hook and separate route buttons', () => {
   const chat = code('BotItemChatCard');
   const tasks = code('BotItemsPage');
@@ -276,7 +473,7 @@ test('chat and task cards share the same draft model, lazy reads, refresh hook a
   assert.match(chat, /\.onVisibleAreaChange\(\[0\][\s\S]*?this\.loadAsk\(\)/);
   assert.match(chat, /if \(this\.expanded\) this\.loadAsk\(\)/);
   assert.match(chat, /inlineAskMatches\(this\.summary, result\?\.ask\)/);
-  assert.match(chat, /if \(result === 'sent'\) \{\s*changed\?\.\(\);\s*if \(current\(\)\) await this\.loadAsk\(\)/);
+  assert.match(chat, /await session\.send\([^]*?if \(!current\(\)\) return;\s*if \(result === 'sent'\) \{\s*changed\?\.\(\);\s*if \(current\(\)\) await this\.loadAsk\(\)/);
   assert.match(chat, /openAskSource\(result\?\.item, this\.onSourceChat,/);
   assert.ok(chat.indexOf('BotItemDecisionCard({') > chat.indexOf('ForEach(this.attachments()'));
   assert.match(code('BotItemDecisionCard'), /@ObjectLink answers: BotAskState/);

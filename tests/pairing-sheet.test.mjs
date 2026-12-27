@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const index = read('entry/src/main/ets/pages/Index.ets');
@@ -103,6 +104,36 @@ test('bottom actions are full-width normal buttons with loading progress while c
   assert.match(actions, /\.enabled\(!this\.pairing && !this\.canceling\)\.onClick\(\(\) => this\.pair\(\)\)/);
   assert.match(actions, /\.enabled\(!this\.canceling\)\.onClick\(\(\) => this\.useNewCode\(\)\)/);
   assert.match(pairing, /private async pair\(\): Promise<void> \{\s+if \(!this\.endpoint \|\| this\.pairing \|\| this\.canceling\) \{\s+return;/);
+});
+
+test('only an authenticated live result clears the code, closes pairing, shows a toast and opens the workspace', async () => {
+  const methods = block(pairing, '  private async pair():', '  @Builder') +
+    block(index, '  private pairedHost(host: HostProfile)', '  private pairingLargePreferred');
+  const js = ts.transpileModule('class Page {\n' + methods + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const Page = Function('localized', 'localizedArgs', '$r', js + '\nreturn Page;')(key => key, (_, name) => name, key => key);
+  const actions = [];
+  const host = { hostId: 'target', name: 'desktop' };
+  let live = false;
+  const service = { isConnected: value => value === host && live,
+    async pair(_input, _name, _listener, replaceId) { assert.equal(replaceId, host.hostId); return host; } };
+  const page = Object.assign(new Page(), {
+    code: 'offer', endpoint: 'desktop', visible: true, sheetOpen: true, replaceHostId: host.hostId,
+    service, client: service, cancelRead() {}, clearProblem() {}, showProblem() { actions.push('problem'); },
+    onPaired(value) { this.pairedHost(value); }, openHost(value) { actions.push(value.hostId); },
+    getUIContext: () => ({ getPromptAction: () => ({ showToast: toast => actions.push(toast.message) }) })
+  });
+  await page.pair();
+  page.pairedHost(host);
+  assert.equal(page.code, 'offer');
+  assert.equal(page.sheetOpen, true);
+  assert.deepEqual(actions, ['problem']);
+  live = true;
+  await page.pair();
+  assert.equal(page.code, '');
+  assert.equal(page.sheetOpen, false);
+  assert.deepEqual(actions, ['problem', 'desktop', 'target']);
 });
 
 test('successful pairing closes once, toasts the target host, and inline keeps a single bottom inset', () => {

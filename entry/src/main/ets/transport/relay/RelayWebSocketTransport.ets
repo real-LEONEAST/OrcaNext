@@ -4,7 +4,8 @@ import { RelayRoute, validRelayRoute } from '../../protocol/PairingOffer';
 import { Transport, TransportFrame, TransportListener, TransportType } from '../Transport';
 import { DIRECTOR_TIMEOUT_MS, resolveRelayResume } from './RelayDirector';
 import {
-  BAD_CREDENTIAL, RelayAssignment, RelayDialCredential, RelayError, RelayHello, relayCloseError, updatedRoute, validateHello
+  BAD_CREDENTIAL, RelayAssignment, RelayDialCredential, RelayError, RelayHello, networkCode, relayCloseError,
+  updatedRoute, validateHello
 } from './RelayProtocol';
 
 interface RelayAuthFrame {
@@ -103,8 +104,8 @@ export class RelayWebSocketTransport implements Transport {
       if (await socket.send(frame)) {
         return;
       }
-    } catch {
-      // Native socket errors can include the request URL.
+    } catch (error) {
+      throw new RelayError('connect', 0, networkCode(error as Error));
     }
     throw new RelayError('connect');
   }
@@ -132,7 +133,9 @@ export class RelayWebSocketTransport implements Transport {
     if (this.credential.expiresAt <= Date.now()) {
       return Promise.reject(relayCloseError(BAD_CREDENTIAL, this.credential.kind));
     }
-    const networkFailure = new RelayError(e2eeHello ? 'connect' : 'director_connect');
+    let nativeCode: number | undefined;
+    const networkFailure = (closeCode?: number): RelayError =>
+      new RelayError(e2eeHello ? 'connect' : 'director_connect', 0, nativeCode ?? closeCode, !e2eeHello);
     const socket = webSocket.createWebSocket();
     this.socket = socket;
     return new Promise<RelayAssignment | undefined>((resolve, reject) => {
@@ -164,25 +167,26 @@ export class RelayWebSocketTransport implements Transport {
           listener.onClose(code, error.kind);
         }
       };
-      const waitForClose = (): void => {
+      const waitForClose = (error?: Object): void => {
+        nativeCode = networkCode(error) ?? nativeCode;
         if (grace === -1) {
           grace = setTimeout(() => fail(rejectedCode === undefined
-            ? networkFailure : relayCloseError(rejectedCode, this.credential.kind)), 250);
+            ? networkFailure() : relayCloseError(rejectedCode, this.credential.kind, '', !e2eeHello)), 250);
         }
       };
       const deadline = setTimeout(() => fail(new RelayError(e2eeHello ? 'timeout' : 'director_timeout')),
         e2eeHello ? CELL_TIMEOUT_MS : DIRECTOR_TIMEOUT_MS);
-      this.stop = (): void => fail(networkFailure);
+      this.stop = (): void => fail(networkFailure());
       const sendControl = (text: string): void => {
         socket.send(text).then(sent => {
           if (!sent) {
             waitForClose();
           }
-        }).catch(() => waitForClose());
+        }).catch((error: Error) => waitForClose(error));
       };
       socket.on('open', error => {
         if (error?.code) {
-          waitForClose();
+          waitForClose(error);
         } else if (!ready && this.socket === socket) {
           const auth: RelayAuthFrame = { type: 'relay-auth', v: 1, mode: 'connect', credential: this.credential.token };
           sendControl(JSON.stringify(auth));
@@ -193,7 +197,7 @@ export class RelayWebSocketTransport implements Transport {
           return;
         }
         if (error?.code) {
-          waitForClose();
+          waitForClose(error);
         } else if (ready) {
           listener.onFrame(frame);
         } else if (rejectedCode === undefined) {
@@ -230,11 +234,12 @@ export class RelayWebSocketTransport implements Transport {
           }
         }
       });
-      socket.on('error', () => waitForClose());
-      socket.on('close', (_error, result) => {
+      socket.on('error', error => waitForClose(error));
+      socket.on('close', (failure, result) => {
+        nativeCode = networkCode(failure) ?? nativeCode;
         const code = rejectedCode ?? result?.code ?? 1006;
-        const error = relayCloseError(code, this.credential.kind, result?.reason);
-        fail(error.kind === 'connect' ? networkFailure : error, code);
+        const error = relayCloseError(code, this.credential.kind, result?.reason, !e2eeHello);
+        fail(error.kind === 'connect' ? networkFailure(code) : error, code);
       });
       const headers: Record<string, string> = {};
       if (e2eeHello) {
@@ -246,7 +251,7 @@ export class RelayWebSocketTransport implements Transport {
         if (!started) {
           waitForClose();
         }
-      }).catch(() => waitForClose());
+      }).catch((error: Error) => waitForClose(error));
     });
   }
 }

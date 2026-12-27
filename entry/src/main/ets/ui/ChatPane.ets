@@ -7,7 +7,10 @@ import {
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { ChatMediaRef } from '../rpc/ChatMedia';
 import { ChatMediaSheet, decodeChatThumbnail } from './ChatMediaSheet';
-import { ChatImageDecoded, ChatImageReads } from './models/ChatImageReads';
+import {
+  ChatImageDecoded, ChatImageIdentity, ChatImageReads, chatImageWorktreeId, readScopedChatImage
+} from './models/ChatImageReads';
+import { attachmentRpc } from './models/AttachmentDelivery';
 import { PendingRewindNotice, RewindConfirmation } from './ChatRewindPanel';
 import { canReleaseRewind, restoreRewindDraft } from './models/ChatRewind';
 import {
@@ -217,6 +220,7 @@ export struct ChatPane {
   @State private mediaOpen: boolean = false;
   @State private media?: ChatMediaRef = undefined;
   private mediaRpc?: RuntimeRpc;
+  private mediaImageCurrent: () => boolean = () => false;
   private imageReads?: ChatImageReads<image.PixelMap> = undefined;
   private commandTimer = -1;
   private fileTimer = -1;
@@ -348,15 +352,34 @@ export struct ChatPane {
 
   private openMedia(media: ChatMediaRef): void {
     if (this.online && this.visible) {
-      this.mediaRpc = this.service!.rpcFor(this.hostId);
+      const rpc = attachmentRpc(this.service!, this.hostId, this.connectionEpoch);
+      if (!rpc) return;
+      this.mediaRpc = rpc;
+      const identity: ChatImageIdentity = { hostId: this.hostId, sessionId: this.sessionId,
+        connectionEpoch: this.connectionEpoch, worktreeId: this.imageWorktreeId(), source: media.source };
+      this.mediaImageCurrent = (): boolean => this.imageRpc(identity) === rpc;
       this.media = media;
       this.mediaOpen = true;
     }
   }
 
+  private imageWorktreeId(): string {
+    return chatImageWorktreeId(this.worktreeId, this.botFolderWorkspaceId);
+  }
+
+  private imageRpc(identity: ChatImageIdentity): RuntimeRpc | undefined {
+    if (!this.visible || !this.online || this.hostId !== identity.hostId || this.sessionId !== identity.sessionId ||
+      this.connectionEpoch !== identity.connectionEpoch || this.imageWorktreeId() !== identity.worktreeId) {
+      return undefined;
+    }
+    return attachmentRpc(this.service!, identity.hostId, identity.connectionEpoch);
+  }
+
   private createImageReads(): ChatImageReads<image.PixelMap> {
     return new ChatImageReads<image.PixelMap>({
-      read: (source: string, active: () => boolean): Promise<string> => this.readChatImageSource(source, active),
+      current: (identity: ChatImageIdentity): boolean => !!this.imageRpc(identity),
+      read: (identity: ChatImageIdentity, active: () => boolean): Promise<string> =>
+        this.readChatImageSource(identity, active),
       decode: (data: string, active: () => boolean): Promise<ChatImageDecoded<image.PixelMap> | undefined> =>
         this.decodeChatThumbnailSource(data, active),
       release: (picture: image.PixelMap): void => {
@@ -365,12 +388,10 @@ export struct ChatPane {
     });
   }
 
-  private readChatImageSource(source: string, active: () => boolean): Promise<string> {
-    try {
-      return this.service!.rpcFor(this.hostId).readChatImage(this.worktreeId, source, active);
-    } catch (_) {
-      return Promise.resolve('');
-    }
+  private async readChatImageSource(identity: ChatImageIdentity, active: () => boolean): Promise<string> {
+    const rpc = this.imageRpc(identity);
+    if (!rpc) return '';
+    return readScopedChatImage(rpc, identity.worktreeId, identity.source, () => active() && this.imageRpc(identity) === rpc);
   }
 
   private async decodeChatThumbnailSource(data: string,
@@ -2999,7 +3020,7 @@ export struct ChatPane {
               canOpenItem: this.online && this.canOpenBotItem, botChat: !!this.botId,
               onOpenItem: this.onOpenItem,
               canOpenMedia: this.online, onMedia: (media: ChatMediaRef) => this.openMedia(media),
-              online: this.online, hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
+              online: this.online, hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.imageWorktreeId(),
               connectionEpoch: this.connectionEpoch, imageReads: this.imageReads,
               service: this.service, botId: this.botId, caps: this.caps,
               canAnswer: this.canAnswerItems(),
@@ -3320,13 +3341,18 @@ export struct ChatPane {
     .bindSheet($$this.mediaOpen, this.mediaSheet(), {
       title: { title: this.media?.title ?? localized($r('app.string.agent22_media_title')) }, height: SheetSize.LARGE, showClose: true,
       backgroundColor: $r('app.color.orca_sheet_surface'),
-      onDisappear: () => { this.media = undefined; }
+      onDisappear: () => {
+        this.media = undefined;
+        this.mediaRpc = undefined;
+        this.mediaImageCurrent = () => false;
+      }
     })
   }
 
   @Builder
   mediaSheet() {
     ChatMediaSheet({ rpc: this.mediaRpc, media: this.media, sessionId: this.sessionId,
-      worktreeId: this.worktreeId, online: this.online, connectionEpoch: this.connectionEpoch })
+      worktreeId: this.imageWorktreeId(), imageCurrent: this.mediaImageCurrent,
+      online: this.online, connectionEpoch: this.connectionEpoch })
   }
 }

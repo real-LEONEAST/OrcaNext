@@ -11,7 +11,7 @@ import { attachmentProblem } from './AttachmentSave';
 import { BotItemAttachments } from './BotItemAttachments';
 import { Notice, actionFocus } from './Chrome';
 import { attachmentRpc, attachmentStatus } from './models/AttachmentDelivery';
-import { ChatImageReads, ChatImageTicket, safeImageFileName } from './models/ChatImageReads';
+import { ChatImageReads, ChatImageTicket, readScopedChatImage, safeImageFileName } from './models/ChatImageReads';
 import { RADIUS } from './theme/Theme';
 import { CHAT_META, lineHeightFp } from './theme/Typography';
 
@@ -62,6 +62,7 @@ export struct ChatMediaSheet {
   @Prop online: boolean = false;
   @Prop connectionEpoch: number = 0;
   imageLimit: number = 2048;
+  imageCurrent: () => boolean = () => true;
   private service?: OrcaClientService;
   private fileRpc?: RuntimeRpc;
   private hostId = '';
@@ -98,7 +99,7 @@ export struct ChatMediaSheet {
     const request = ++this.request;
     const epoch = this.connectionEpoch;
     const active = (): boolean => this.visible && request === this.request && this.online &&
-      this.connectionEpoch === epoch;
+      this.connectionEpoch === epoch && (media.kind !== 'image' || this.imageCurrent());
     this.loading = true;
     this.problem = '';
     try {
@@ -135,7 +136,7 @@ export struct ChatMediaSheet {
           this.problem = localized($r('app.string.agent22_media_empty_visual'));
         }
       } else {
-        const data = await rpc.readChatImage(this.worktreeId, media.source, active);
+        const data = await readScopedChatImage(rpc, this.worktreeId, media.source, active);
         if (active() && data) {
           await this.decode(data, active);
         } else if (active()) {
@@ -243,14 +244,14 @@ export struct BotItemPicture {
   }
 }
 
-// User bubble image preview: loads only while visible and online, shares the bounded queue with ChatPane.
+// Message and table images share the visible-only, bounded queue owned by ChatPane.
 @Component
 export struct ChatImageThumbnail {
   @Require @Prop @Watch('onMediaChanged') media: ChatMediaRef;
   imageReads?: ChatImageReads<image.PixelMap> = undefined;
-  @Prop hostId: string = '';
-  @Prop sessionId: string = '';
-  @Prop worktreeId: string = '';
+  @Prop @Watch('onConnectionChanged') hostId: string = '';
+  @Prop @Watch('onConnectionChanged') sessionId: string = '';
+  @Prop @Watch('onConnectionChanged') worktreeId: string = '';
   @Prop @Watch('onConnectionChanged') connectionEpoch: number = 0;
   @Prop @Watch('onConnectionChanged') online: boolean = false;
   @Prop canOpenMedia: boolean = false;
@@ -346,19 +347,21 @@ export struct ChatImageThumbnail {
     return localized($r('app.string.agent22_media_read_error'));
   }
 
+  private openImage(): void {
+    if (this.picture && this.canOpenMedia && this.online) {
+      this.onMedia(this.media);
+    }
+  }
+
   @Builder
   pictureFrame() {
     Image(this.picture)
       .width('100%').aspectRatio(4 / 3).objectFit(ImageFit.Contain)
       .backgroundColor($r('app.color.orca_panel'))
       .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
-      .borderRadius(RADIUS.surface).clip(true)
+      .borderRadius(RADIUS.control).clip(true)
       .accessibilityText(localized($r('app.string.agent22_media_open_image')) + '，' + this.displayName())
-      .onClick(() => {
-        if (this.picture && this.canOpenMedia && this.online) {
-          this.onMedia(this.media);
-        }
-      })
+      .onClick(() => this.openImage())
   }
 
   @Builder
@@ -375,7 +378,7 @@ export struct ChatImageThumbnail {
     }.width('100%').aspectRatio(4 / 3).justifyContent(FlexAlign.Center)
       .backgroundColor($r('app.color.orca_panel'))
       .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
-      .borderRadius(RADIUS.surface).clip(true)
+      .borderRadius(RADIUS.control).clip(true)
       .accessibilityText(this.displayName() + '，' + this.statusText())
   }
 

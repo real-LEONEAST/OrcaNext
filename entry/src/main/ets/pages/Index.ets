@@ -1505,6 +1505,9 @@ struct Index {
   @State private diagnosticHost: string = '';
   @State private pairing: boolean = false;
   @State private pairingSeed: string = '';
+  @State private replaceHostId: string = '';
+  @LocalStorageLink('diagnosticPairRequest') @Watch('pairFromDiagnostics') diagnosticPairRequest: string = '';
+  private pairAfterDiagnostics: string = '';
   @State private shown: number = 0;
   @State private agentRows: AgentActivityRow[] = [];
   @State private activeAgentRows: AgentActivityRow[] = [];
@@ -1732,9 +1735,23 @@ struct Index {
     this.rememberPlace();
   }
 
-  private openPairing(): void {
+  private pairFromDiagnostics(): void {
+    const hostId = this.diagnosticPairRequest;
+    if (!hostId) return;
+    this.diagnosticPairRequest = '';
+    if (this.diagnosticsOpen) {
+      this.pairAfterDiagnostics = hostId;
+      this.diagnosticsOpen = false;
+    } else {
+      this.openPairing(hostId);
+    }
+  }
+
+  private openPairing(hostId: string = ''): void {
+    if (hostId && !this.client?.getHostSnapshot(hostId)) return;
     this.navigationRequest++;
     this.launch?.cancel();
+    this.replaceHostId = hostId;
     this.sheetOpen = true;
   }
 
@@ -2248,6 +2265,7 @@ struct Index {
   }
 
   private pairedHost(host: HostProfile): void {
+    if (!this.client?.isConnected(host)) return;
     this.sheetOpen = false;
     try {
       this.getUIContext().getPromptAction().showToast({
@@ -2503,6 +2521,7 @@ struct Index {
   pairingContent() {
     if (this.client) {
       PairingSheet({ service: this.client, seed: this.pairingSeed, pairing: this.$pairing,
+        replaceHostId: this.replaceHostId,
         onPaired: (host: HostProfile) => {
           this.pairedHost(host);
         }
@@ -2529,6 +2548,7 @@ struct Index {
       onDiagnostics: (id: string) => this.openDiagnostics(id),
       onNeedsYouCount: (count: number) => this.botsBadgeCount = count,
       onAdd: () => this.openPairing(),
+      onPairAgain: (id: string) => this.openPairing(id),
       onOpen: (host: HostProfile) => this.openHost(host),
       onPaired: (host: HostProfile) => this.pairedHost(host)
     })
@@ -2950,6 +2970,7 @@ struct Index {
   @Builder
   workspace(back: boolean, embedded: boolean = false) {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
+      onPairAgain: (id: string) => this.openPairing(id),
       readChanges: this.readChanges,
       showBack: back, embedded, bottomInset: back ? 0 : this.bottomInset(),
       selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
@@ -3522,6 +3543,7 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (name === 'settings') {
         SettingsPage({ service: this.client, wide: !this.compact(), active: this.topRoute === 'settings',
+          onPairAgain: (id: string) => this.openPairing(id),
           expandedDesktop: this.expandedDesktop(), titleInset: this.rootTitleInset(),
           listWidth: this.listWidth(), listDivider: this.listDivider, mediumNavigation: this.mediumNavigation,
           onBack: () => this.popPage(), onDiagnostics: (id: string) => this.openDiagnostics(id) })
@@ -3603,7 +3625,9 @@ struct Index {
         }.height('100%').layoutWeight(1)
       } else {
         Notice({ title: this.clientFailed ? localized($r('app.string.home_hosts_failed')) : localized($r('app.string.home_hosts_loading')),
-          detail: this.clientFailed ? localized($r('app.string.home_hosts_failed_hint')) : '' })
+          detail: this.clientFailed ? (OrcaClientService.openFailure ?
+            friendlyError(OrcaClientService.openFailure, localized($r('app.string.home_hosts_failed_hint'))) :
+            localized($r('app.string.home_hosts_failed_hint'))) : '' })
       }
     }.width('100%').layoutWeight(1)
   }
@@ -3641,6 +3665,11 @@ struct Index {
     })
     .bindSheet($$this.diagnosticsOpen, this.diagnosticsContent(), {
       height: SheetSize.LARGE, showClose: true,
+      onDisappear: () => {
+        const hostId = this.pairAfterDiagnostics;
+        this.pairAfterDiagnostics = '';
+        if (hostId && !this.diagnosticsOpen) this.openPairing(hostId);
+      },
       blurStyle: surfaceSheetBlurStyle(),
       backgroundColor: surfaceSheetBackground(this.theme === 'dark')
     })
@@ -3712,6 +3741,7 @@ struct Index {
       },
       onDisappear: () => {
         this.pairingSeed = '';
+        this.replaceHostId = '';
         this.receivePairing();
         this.pageReturned();
       }

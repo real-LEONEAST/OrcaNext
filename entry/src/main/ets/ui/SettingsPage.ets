@@ -46,6 +46,7 @@ export struct SettingsPage {
   @Prop showBack: boolean = true;
   onBack: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
+  onPairAgain: (id: string) => void = () => {};
   @StorageProp('orcaThemeMode') private themeMode: ThemeMode = 'system';
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
@@ -62,6 +63,7 @@ export struct SettingsPage {
   @State private diagnosticsEnabled: boolean = false;
   @State private agentDefaultView: AgentViewMode = 'chat';
   private openDiagnosticAfterClose: string = '';
+  private pairAfterClose: string = '';
   private stopObserving?: () => void;
   private versionRead: number = 0;
 
@@ -85,10 +87,12 @@ export struct SettingsPage {
     this.versionRead++;
     this.stopObserving?.();
     this.openDiagnosticAfterClose = '';
+    this.pairAfterClose = '';
   }
 
   private resetDetail(): void {
     this.openDiagnosticAfterClose = '';
+    this.pairAfterClose = '';
     this.sheetOpen = false;
     this.detailHostId = '';
     this.detailKind = 'appearance';
@@ -350,6 +354,14 @@ export struct SettingsPage {
               }
               HostRow({ host: this.hosts.find(host => host.profile.hostId === id)!,
                 service: this.service, settings: true,
+                onPairAgain: (id: string) => {
+                  if (this.sheetOpen) {
+                    this.pairAfterClose = id;
+                    this.sheetOpen = false;
+                  } else {
+                    this.onPairAgain(id);
+                  }
+                },
                 onDiagnostics: (hostId: string) => this.showConnection(hostId) })
             }, (id: string) => id)
           }
@@ -388,10 +400,14 @@ export struct SettingsPage {
 
   private sheetClosed(): void {
     const hostId = this.openDiagnosticAfterClose;
+    const pairId = this.pairAfterClose;
+    this.pairAfterClose = '';
     this.openDiagnosticAfterClose = '';
     if (!this.wide && this.active && !this.sheetOpen) {
       this.detailHostId = '';
-      if (hostId && this.hosts.some(host => host.profile.hostId === hostId)) {
+      if (pairId && this.hosts.some(host => host.profile.hostId === pairId && host.fault?.action === 'pair')) {
+        this.onPairAgain(pairId);
+      } else if (hostId && this.hosts.some(host => host.profile.hostId === hostId)) {
         this.onDiagnostics(hostId);
       }
     }

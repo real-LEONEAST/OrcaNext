@@ -10,7 +10,7 @@ import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { CompactStatusRow, CompactStatusTone } from './primitives/CompactStatusRow';
 import { compactItemKind } from './models/BotTurnEffects';
-import { BotAskState, botAskSession, canReadInlineAsk, inlineAskMatches, openAskSource } from './models/BotAskSession';
+import { askCards, BotAskCard, BotAskState, botAskSession, canReadInlineAsk, inlineAskMatches, openAskSource } from './models/BotAskSession';
 import { BotDecisionSet } from './models/BotItemDecisions';
 import { DisclosureState } from './models/DetailState';
 import { localized } from './models/Localized';
@@ -121,7 +121,7 @@ export struct BotItemChatCard {
   }
 
   private async submit(ask: BotDecisionSet): Promise<void> {
-    if (this.loading || !this.canRead() || !inlineAskMatches(this.summary, ask)) {
+    if (this.loading || this.answers?.ask !== ask || !this.canRead() || !inlineAskMatches(this.summary, ask)) {
       return;
     }
     const token = this.generation;
@@ -131,12 +131,13 @@ export struct BotItemChatCard {
     this.problem = '';
     try {
       const result = await session.send(ask, this.caps, this.service!.rpcFor(this.hostId), current);
+      if (!current()) return;
       if (result === 'sent') {
         changed?.();
         if (current()) await this.loadAsk();
-      } else if (current() && result === 'changed') {
+      } else if (result === 'changed') {
         await this.loadAsk(false, localized($r('app.string.bot_ask_changed')));
-      } else if (current() && result === 'unconfirmed') {
+      } else if (result === 'unconfirmed') {
         this.problem = localized($r('app.string.bot_ask_unconfirmed'));
       }
     } catch (error) {
@@ -301,12 +302,16 @@ export struct BotItemChatCard {
       }, (media: ChatMediaRef) => media.kind + '/' + media.source)
       if (this.showAnswer() || (this.expanded && this.resolved && this.canRead())) {
         Column({ space: 6 }) {
-          if (this.answers?.ask && this.showAnswer()) {
-            BotItemDecisionCard({
-              ask: this.answers.ask, hostId: this.hostId, caps: this.caps, answers: this.answers,
-              available: !this.loading, onSubmit: (ask: BotDecisionSet) => this.submit(ask)
-            })
-          } else if (this.expanded && !this.loading) {
+          ForEach(this.showAnswer() ? askCards(this.answers, this.hostId, this.botId, this.summary.uid) : [],
+            (card: BotAskCard) => {
+              BotItemDecisionCard({
+                ask: card.ask, hostId: this.hostId, caps: this.caps, answers: card.answers,
+                available: !this.loading, isCurrent: () => this.visible && !this.loading &&
+                  this.answers === card.answers && this.showAnswer(),
+                onSubmit: (ask: BotDecisionSet) => this.submit(ask)
+              })
+            }, (card: BotAskCard) => card.key)
+          if (!this.showAnswer() && this.expanded && !this.loading) {
             Text($r('app.string.bot_ask_expired')).fontSize(CHAT_META.fontSize).fontColor($r('app.color.orca_secondary'))
           }
           Button(localized($r('app.string.bot_ask_source')), { type: ButtonType.Normal })
