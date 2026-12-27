@@ -1,9 +1,12 @@
 import { ChatBatch, ChatHistory, ChatItem, JournalCursor } from '../../rpc/RuntimeRpc';
+import type { ChatSubmissionState } from '../../rpc/AgentControl';
 
 export class ChatTimeline {
   private readonly items = new Map<string, ChatItem>();
   private readonly removed = new Set<string>();
   private readonly previews = new Set<string>();
+  private readonly pageStarts = new Set<string>();
+  private readonly submissions = new Map<string, ChatSubmissionState>();
   private epoch = '';
   private remoteWindow = false;
   private live?: JournalCursor;
@@ -26,7 +29,33 @@ export class ChatTimeline {
     return this.epoch;
   }
 
+  isPreview(id: string): boolean {
+    return this.previews.has(id);
+  }
+
+  startsPage(id: string): boolean {
+    return this.pageStarts.has(id);
+  }
+
+  submissionHistory(): ChatSubmissionState[] {
+    return Array.from(this.submissions.values());
+  }
+
+  private mergeSubmissions(states?: ChatSubmissionState[], older: boolean = false): void {
+    if (!Array.isArray(states)) return;
+    for (const state of states) {
+      const id = state?.clientMessageId || state?.userItemId || state?.queuedMessageId;
+      if (id && (!older || !this.submissions.has(id))) this.submissions.set(id, state);
+    }
+  }
+
+  private markPage(page: ChatHistory): void {
+    if (page.hasOlder && page.items.length) this.pageStarts.add(page.items[0].itemId);
+  }
+
   restorePreview(epoch: string, items: ChatItem[]): void {
+    this.submissions.clear();
+    this.pageStarts.clear();
     this.items.clear();
     this.removed.clear();
     this.previews.clear();
@@ -42,6 +71,10 @@ export class ChatTimeline {
   }
 
   reset(page: ChatHistory, fence?: number): void {
+    this.submissions.clear();
+    this.pageStarts.clear();
+    this.mergeSubmissions(page.submissions);
+    this.markPage(page);
     this.items.clear();
     this.removed.clear();
     this.previews.clear();
@@ -58,6 +91,8 @@ export class ChatTimeline {
       this.reset(page, fence);
       return;
     }
+    this.mergeSubmissions(page.submissions);
+    this.markPage(page);
     const oldest = page.window?.oldest?.sequence ?? page.items[0]?.sequence;
     if (oldest !== undefined || page.hasOlder === false) {
       const incoming = new Set(page.items.map(item => item.itemId));
@@ -84,6 +119,8 @@ export class ChatTimeline {
     if (page.epoch !== this.epoch) {
       return false;
     }
+    this.mergeSubmissions(page.submissions, true);
+    this.markPage(page);
     page.items.forEach(item => this.merge(item));
     this.setOlderCursor(page);
     return true;
@@ -97,6 +134,7 @@ export class ChatTimeline {
     }
     this.trackFence(fence);
     this.live = batch.cursor;
+    this.mergeSubmissions(batch.submissions);
     batch.items.forEach((item) => {
       // A live batch can restore an item that was removed earlier.
       this.removed.delete(item.itemId);

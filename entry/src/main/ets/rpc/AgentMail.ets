@@ -1,9 +1,12 @@
 import type { ChatItem, ChatItemBody } from './RuntimeRpc';
 import { HarnessKind, resolveHarnessKind } from './AgentHarness';
 import { BotItemMailRef, BotItemSummary, botItemMailUpdate, botItemNoteUpdate } from './BotItemMail';
+import { t } from '../ui/models/Localizer';
 
 export interface AgentMailSender {
   botId?: string;
+  bot?: boolean;
+  relation?: string;
   name?: string | null;
   party?: MailParty;
   agent?: string;
@@ -22,6 +25,7 @@ interface MailRanges {
 }
 
 interface MailNoticeItem {
+  senderIndex?: number;
   type?: string;
   kind?: string;
   outcome?: string;
@@ -66,6 +70,7 @@ export type AgentMailIcon = HarnessKind | 'items';
 
 export interface AgentMail {
   sender: string;
+  category?: string;
   subject: string;
   detail: string;
   title?: string;
@@ -91,9 +96,60 @@ export function mailItems(mail?: AgentMail): BotItemSummary[] {
 export function chatMessageText(body: ChatItemBody): string {
   if (Array.isArray(body.blocks)) {
     return body.blocks.filter(block => block?.type === 'text' && typeof block.text === 'string')
-      .map(block => block.text).join('\n');
+      .map(block => block.text).join('\n') || (typeof body.text === 'string' ? body.text : '');
   }
   return typeof body.text === 'string' ? body.text : '';
+}
+
+// Only persist these display categories. Never copy addresses, device IDs or connector claims.
+export function inputSource(item: ChatItem): string {
+  const body = item.body;
+  if (body.kind !== 'message' || body.role !== 'user') return '';
+  if (body.origin === 'automation-run' || body.automationRun !== undefined) return 'automation';
+  if (body.from != null || item.previewMail || body.botItems || body.typedBy?.by === 'agent') return 'agent';
+  if (body.origin === 'connector' || body.asker != null || body.connectorDelivery != null) return 'connector';
+  if (body.command !== undefined) return 'command';
+  if (body.sentAs !== undefined || body.tookOver != null || body.typedBy?.own === false ||
+    (body.typedBy?.by && !['host', 'device'].includes(body.typedBy.by))) return 'delegated';
+  return item.previewSource && ['automation', 'agent', 'connector', 'command', 'delegated'].includes(item.previewSource) ?
+    item.previewSource : '';
+}
+
+function noticeSender(senders: AgentMailSender[], notice?: MailNoticeItem): AgentMailSender | undefined {
+  const index = notice?.senderIndex;
+  const address = notice?.from;
+  if (index !== undefined) {
+    if (!Number.isSafeInteger(index) || index < 0) return undefined;
+    const sender = senders[index];
+    return !address || sender?.party?.address === address ? sender : undefined;
+  }
+  if (!address) return senders.length === 1 ? senders[0] : undefined;
+  const matches = senders.filter(sender => sender?.party?.address === address);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function mailCategory(item: ChatItem): string | undefined {
+  const saved = item.previewMail?.category;
+  if (saved && ['task', 'worker', 'coordinator', 'collaboration'].includes(saved)) return saved;
+  const source = item.body.from;
+  if (source?.kind !== 'agent') return undefined;
+  if (source.orchestration?.message === 'task') return 'task';
+  if (source.orchestration?.message !== 'mail-notice') return 'collaboration';
+  const senders = Array.isArray(source.senders) ? source.senders : [];
+  const messages = source.orchestration.messages;
+  const notices: MailNoticeItem[] = Array.isArray(messages) ? messages : [];
+  const relation = noticeSender(senders, notices[0])?.relation;
+  return (relation === 'coordinator' || relation === 'worker') &&
+    notices.every(notice => noticeSender(senders, notice)?.relation === relation) ? relation : 'collaboration';
+}
+
+function categoryTitle(category: string): string {
+  switch (category) {
+    case 'task': return t('chat_dispatch_task', '协调者 · 派发任务');
+    case 'coordinator': return t('chat_coordinator_message', '协调者消息');
+    case 'worker': return t('chat_worker_report', 'Worker 汇报');
+    default: return t('chat_collaboration_message', '协作消息');
+  }
 }
 
 function readableSender(value?: string | null): string {
@@ -190,31 +246,31 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
   const header = envelope?.[1] ?? '';
   const source = body.from?.kind === 'agent' ? body.from : undefined;
   const notice = Array.isArray(source?.orchestration?.messages) ? source?.orchestration?.messages?.[0] : undefined;
-  const payload = source || (envelope && body.typedBy === undefined) ? readPayload(text, notice?.content?.payload) :
+  const task = source?.orchestration?.message === 'task';
+  const payload = !task && (source || (envelope && body.typedBy === undefined)) ? readPayload(text, notice?.content?.payload) :
     undefined;
   const request = payload?.botRequest?.from;
   const botSender = typeof request === 'string' ? readableSender(request) :
     readableSender(request?.name) || readableSender(request?.botName) || readableSender(request?.displayName);
   const displayHeader = header.replace(/\s*\([^()]*\)\s*$/g, '').split(/\s+\(/)[0];
   const refs = payload?.botItems ?? body.botItems;
-  const legacy = envelope && body.typedBy === undefined && (botSender || isItemsSender(displayHeader) ||
+  const legacy = envelope && body.typedBy === undefined && (!inputSource(item) || Array.isArray(body.botItems)) &&
+    (botSender || isItemsSender(displayHeader) ||
     Array.isArray(refs) || /^\[Agent mail\b/mi.test(text) ||
     /(?:orca_session_id|dispatch):[\w-]+.*\((?:status|question|answer|reply|handoff|worker_done|escalation|decision)\)\s*$/i
       .test(header));
   const title = typeof body.title === 'string' ? body.title.trim() : '';
-  if ((!source && !legacy) || (!text.trim() && !title && !Array.isArray(refs))) {
+  if (!source && !legacy) {
     return undefined;
   }
   const candidates = source?.senders;
   const senders = Array.isArray(candidates) ? candidates : [];
-  const matched = senders.find(sender => notice?.from && sender?.party?.address === notice.from);
-  const named = readableSender(matched?.name) ||
-    senders.map(sender => readableSender(sender?.name)).find(name => name) || '';
+  const sender = noticeSender(senders, notice);
+  const named = readableSender(sender?.name);
   const subject = textFromRange(text, notice?.content?.subject) || envelope?.[2] || title ||
     text.trim().split(/\r?\n/)[0] || '协作消息';
-  const sender = matched ?? senders[0];
-  if (isItemsSender(notice?.from) || isItemsSender(sender?.party?.address) || isItemsSender(displayHeader) ||
-    isItemsSender(named) || Array.isArray(refs)) {
+  if (!task && (isItemsSender(notice?.from) || isItemsSender(sender?.party?.address) || isItemsSender(displayHeader) ||
+    isItemsSender(named) || Array.isArray(refs))) {
     const update = botItemMailUpdate(subject, textFromRange(text, notice?.content?.body) || text, refs, notice?.messageId);
     return { sender: '任务项', subject: update.subject, detail: update.detail, time, icon: 'items',
       itemEventId: update.itemEventId, answered: update.answered, items: update.items };
@@ -224,7 +280,7 @@ export function agentMail(item: ChatItem): AgentMail | undefined {
   const icon = preferredMailIcon(sender?.model ?? source?.model ?? body.model ?? bot?.model,
     sender?.agent, sender?.harness, fallbackAgent, source?.agent, body.harness, source?.harness, bot?.agent, bot?.harness);
   const result: AgentMail = { sender: botSender || named || readableSender(displayHeader) || '协作代理',
-    subject: subject.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180), detail: text, time };
+    subject: task ? categoryTitle('task') : subject.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180), detail: text, time };
   if (icon) {
     result.icon = icon;
   }
@@ -240,7 +296,8 @@ function mailLine(text: string): string {
   const identifier = /\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b[\da-f]{24,}\b/i;
   const command = /(?:^|[\s:：;&|])(?:orca(?:-dev|-ide)?(?:\.exe)?\s+orchestration|git|gh|node|npx|npm|pnpm|curl|bash|sh|powershell|pwsh|cmd|hdc|hvigorw|python\d*|echo|rm|sudo|exec_command)\s+\S/i;
   const syntax = /[\x60]|--[\w-]+|\$\(|\s(?:\|\||&&)\s|(?:^|\s)(?:\.?[\\/]|[a-z]:[\\/])\S/i;
-  if (protocol.test(line) || address.test(line) || identifier.test(line) || command.test(line) || syntax.test(line)) {
+  if (/^You are working inside Orca\b/i.test(line) || protocol.test(line) || address.test(line) ||
+    identifier.test(line) || command.test(line) || syntax.test(line)) {
     return '';
   }
   return line.slice(0, 180).replace(/[\uD800-\uDBFF]$/, '');
@@ -268,12 +325,17 @@ export function transcriptMail(item: ChatItem): AgentMail | undefined {
   }
 
   const envelope = MAIL_ENVELOPE.exec(mail.detail.trimStart());
+  const category = mailCategory(item) ?? (item.previewMail && !envelope ? 'collaboration' : undefined);
+  if (category) {
+    result.title = categoryTitle(category);
+    if (category === 'task') return result;
+  }
   const notice = body.from?.orchestration?.messages?.[0];
   const kind = notice?.type || notice?.kind || /\(([\w-]+)\)\s*$/.exec(envelope?.[1] ?? '')?.[1] || '';
   const ranges = notice?.content;
   const content = ranges?.body !== undefined ? textFromRange(mail.detail, ranges.body) :
     envelope ? mail.detail.trimStart().slice(envelope[0].length) : '';
-  result.title = mailLine(textFromRange(mail.detail, ranges?.subject) || envelope?.[2] || mail.subject) || sender;
+  result.title = result.title || mailLine(textFromRange(mail.detail, ranges?.subject) || envelope?.[2] || mail.subject) || sender;
   const summary = firstSentence(content);
   if (summary && summary !== result.title) result.summary = summary;
   if (kind === 'question') {

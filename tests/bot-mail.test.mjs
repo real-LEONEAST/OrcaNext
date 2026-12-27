@@ -51,6 +51,96 @@ test('structured journal source resolves the matched sender and the stored subje
   assert.equal(agentMail(value).subject, '请求主题');
 });
 
+test('dispatches stay on the left through cache, partial worker refresh and same-revision history', async () => {
+  const preamble = 'You are working inside Orca, a multi-agent IDE.\nYour task ID is: task_123\n=== TASK ===\n修复';
+  const dispatch = item('dispatch', 'user', [{ type: 'text', text: preamble }, { type: 'image-ref', path: 'a.png' }]);
+  dispatch.body.from = { kind: 'agent', senders: [{ relation: 'coordinator', party: { address }, bot: true }],
+    orchestration: { message: 'task', dispatchId: 'private-dispatch', taskId: 'private-id' } };
+  let saved;
+  const cache = new ChatTailCache('', async value => { saved = value; });
+  cache.write('host', 'worker', 'e', [dispatch]);
+  await cache.flush();
+  assert.doesNotMatch(saved, /private-dispatch|private-id|orca_session_id|senders|party/);
+  const [preview] = new ChatTailCache(saved).read('host', 'worker').items;
+  const timeline = new ChatTimeline();
+  const check = () => {
+    for (const bot of [true, false]) {
+      const [row] = transcript(timeline.ordered(), bot);
+      assert.equal(row.role, '');
+      assert.equal(row.itemId, undefined);
+      assert.equal(row.mail.title, '协调者 · 派发任务');
+      assert.equal(row.mail.summary, undefined);
+      assert.equal(row.mail.detail, preamble);
+      assert.equal(row.sections[0].kind, 'attachment');
+    }
+  };
+  timeline.restorePreview('e', [preview]);
+  check();
+  const page = items => ({ sessionId: 'worker', epoch: 'e', items, hasOlder: true,
+    window: { oldest: { epoch: 'e', sequence: items[0].sequence } } });
+  timeline.refreshTail(page([{ ...item('later', 'assistant', '回复'), sequence: 5 }]));
+  assert.equal(timeline.isPreview('dispatch'), true);
+  check();
+  timeline.prepend(page([dispatch]));
+  assert.equal(timeline.isPreview('dispatch'), false);
+  check();
+  assert.equal(transcript(timeline.ordered(), false)[0].sections[0].media.source, 'a.png');
+  const old = structuredClone(preview);
+  delete old.previewMail.category;
+  old.previewMail.subject = preamble;
+  assert.equal(transcript([old], false)[0].mail.title, '协作消息');
+  const pasted = item('me', 'user', preamble);
+  for (const typedBy of [undefined, { by: 'host' }, { by: 'device', own: true }]) {
+    pasted.body.typedBy = typedBy;
+    assert.equal(transcript([pasted], false)[0].role, 'user');
+  }
+});
+
+test('mail-notice validates sender index and party together, without trusting a protocol title', () => {
+  const msg = item('m', 'user', 'task_critical');
+  const senders = [
+    { relation: 'coordinator', name: '调度', party: { address: 'a' } },
+    { relation: 'worker', name: '执行', party: { address: 'b' } },
+  ];
+  for (const [messages, title] of [
+    [[{ from: 'a' }], '协调者消息'], [[{ from: 'b', senderIndex: 1 }], 'Worker 汇报'],
+    [[{ from: 'a', senderIndex: 1 }], '协作消息'], [[{ senderIndex: 4 }], '协作消息'],
+    [[{ from: 'a' }, { from: 'b' }], '协作消息'], [[], '协作消息'],
+  ]) {
+    msg.body.from = { kind: 'agent', senders, orchestration: { message: 'mail-notice', messages } };
+    assert.equal(transcript([msg], false)[0].mail.title, title);
+  }
+  msg.body.from = { kind: 'agent', orchestration: { message: 'task' } };
+  msg.body.blocks = [{ type: 'approval', text: '确认' }, { type: 'image-ref', path: 'photo.png' }];
+  const [row] = transcript([msg], false);
+  assert.equal(row.mail.title, '协调者 · 派发任务');
+  assert.deepEqual(row.sections.map(section => section.kind), ['permission', 'attachment']);
+});
+
+test('delegated input stays labeled through redacted previews, without inheriting the user role', async () => {
+  const cases = [
+    [{ typedBy: { by: 'agent', deviceId: 'private-device' } }, 'agent'],
+    [{ origin: 'connector', asker: { address: 'private-connector' } }, 'connector'],
+    [{ sentAs: 'private-sender' }, 'delegated'], [{ command: { name: 'private-command' } }, 'command'],
+    [{ typedBy: { by: 'device', own: false } }, 'delegated'], [{ origin: 'automation-run' }, 'automation'],
+  ];
+  const inputs = cases.map(([extra], i) => {
+    const value = item('i' + i, 'user', '示例正文');
+    Object.assign(value.body, extra);
+    return value;
+  });
+  let saved;
+  const cache = new ChatTailCache('', async value => { saved = value; });
+  cache.write('host', 'chat', 'e', inputs);
+  await cache.flush();
+  assert.doesNotMatch(saved, /private-/);
+  for (const items of [inputs, new ChatTailCache(saved).read('host', 'chat').items]) {
+    const rows = transcript(items, false);
+    assert.deepEqual(rows.map(row => row.inputSource), cases.map(([, source]) => source));
+    assert.ok(rows.every(row => row.role !== 'user' && !row.rewindItemId && row.copyText === '示例正文'));
+  }
+});
+
 test('Bot chat folds only activity belonging to a quiet mail turn and preserves human messages and normal replies', () => {
   const quiet = scope('quiet');
   const user = scope('user');

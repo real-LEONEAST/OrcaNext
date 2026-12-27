@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { activityHeader, transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
+import { activityHeader, sameTranscriptMessage, transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
 import { chatSections, parseInline, parseMarkdown } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { parseThemeMode, themeLabel } from '../entry/src/main/ets/ui/theme/Theme.ets';
 import { widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
@@ -85,6 +85,90 @@ test('chat collapses consecutive tool work into one row and retains both output 
   assert.equal(display[1].activities[0].sections[2].summary, 'demo.txt');
   assert.equal(display[2].sections[0].detail, '正文仍然可读');
   assert.equal(transcriptRows(rows.slice(0, -3))[1].key, display[1].key);
+});
+
+const patchText = '@@ -1 +1 @@\n-old\n+new';
+const completed = { kind: 'tool-call', state: 'completed', name: 'Read', output: 'done' };
+const change = { kind: 'diff', path: 'src/change.ets', patch: patchText };
+function projectWork(bodies) {
+  return bodies.map((body, sequence) => ({
+    item: { itemId: 'work-' + sequence, revision: 1, sequence, body, turnScope: { kind: 'turn', turnItemId: 'turn' } },
+    sections: chatSections(body),
+  }));
+}
+
+test('seven alternating activity groups become one ordered row, retaining paired calls and their own patches', () => {
+  const bodies = [
+    ...Array(6).fill(completed), { kind: 'message', role: 'assistant', text: '修改前' },
+    { kind: 'tool-call', state: 'running', name: 'Edit', callId: 'edit', input: 'input' },
+    { kind: 'tool-result', callId: 'edit', state: 'completed', path: 'src/tool.ets', patch: patchText, output: 'saved' },
+    completed, change, ...Array(4).fill(completed), change, change, completed, change, change, change, completed,
+  ];
+  const entries = projectWork(bodies);
+  const [prior, speech, group, ...extra] = transcriptRows(entries);
+  assert.equal(extra.length, 0);
+  assert.equal(prior.toolCount, 6);
+  assert.equal(speech.copyText, '修改前');
+  assert.deepEqual([group.toolCount, group.fileCount, group.activityCount], [8, 6, 14]);
+  assert.equal(group.activitySummary, '8 项 · 文件变更 6 项');
+  assert.deepEqual(group.activities.map(member => member.sections[0].kind[0]).join(''), 'ttdttttddtdddt');
+  assert.deepEqual(group.activities[0].sections.map(section => section.kind), ['tool', 'tool', 'diff']);
+  assert.match(group.activities[0].sections[1].detail, /saved/);
+  assert.equal(group.activities[0].sections[2].summary, 'src/tool.ets');
+  assert.deepEqual(group.activities.flatMap(row => row.sections.filter(s => s.kind === 'diff').map(s => s.detail)),
+    Array(7).fill(patchText));
+  assert.equal(group.key, transcriptRows(entries.slice(0, -3)).at(-1).key);
+  assert.equal(sameTranscriptMessage(group, transcriptRows(entries).at(-1)), true);
+  for (const name of ['activityCount', 'toolCount', 'fileCount', 'failedCount', 'runningCount', 'defaultExpanded']) {
+    assert.equal(sameTranscriptMessage(group, { ...group, [name]: 32 }), false);
+  }
+  const [firstFile] = transcriptRows(projectWork([change, completed]));
+  assert.equal(firstFile.activities[0].sections[0].detail, patchText);
+  const [edited] = transcriptRows(projectWork([{ ...completed, editPatch: { filePath: 'demo.ets',
+    hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-x', '+y'] }] } }, change]));
+  assert.equal(edited.fileCount, 1);
+  assert.equal(edited.activities[0].sections[1].toolDiff, true);
+  assert.match(edited.activities[0].sections[1].detail, /-x\n\+y$/);
+});
+
+test('neither hidden boundaries nor uncertain work can join file and tool groups', () => {
+  const separate = entries => assert.ok(!transcriptRows(entries).some(row => row.toolCount && row.fileCount));
+  for (const body of [
+    { kind: 'approval' }, { kind: 'question' }, { kind: 'turn' }, { kind: 'status', turnLifecycle: {} },
+    { kind: 'bot-item-note' }, { kind: 'agent-start', worker: {} }, { kind: 'message', role: 'user', text: patchText },
+    { kind: 'message', role: 'user', from: { kind: 'agent' }, text: '接手' },
+    { kind: 'message', role: 'user', origin: 'automation-run', text: '检查' },
+    { kind: 'message', blocks: [{ type: 'image-ref', path: '/tmp/a.png' }] },
+    { kind: 'message', blocks: [{ type: 'mcp-app' }] },
+  ]) separate(projectWork([completed, body, change]));
+  for (const scope of [undefined, { kind: 'thread' }, { kind: 'unknown', turnItemId: 'turn' },
+    { kind: 'turn', turnItemId: '' }, { kind: 'turn', turnItemId: 'other' }]) {
+    const entries = projectWork([completed, change]);
+    entries[1].item.turnScope = scope;
+    separate(entries);
+  }
+  for (const flag of ['pageStart', 'preview']) {
+    const entries = projectWork([completed, change]);
+    entries[1][flag] = true;
+    separate(entries);
+  }
+  for (const extra of [{ state: 'running' }, { state: 'failed' }, { state: undefined }, { state: 'new' },
+    { endedAs: 'interrupted' }, { exitCode: 2 }, { error: {} }, { mcpApp: {} }, { approval: {} }, { question: '确认' }]) {
+    separate(projectWork([{ ...completed, ...extra }, change]));
+  }
+  for (const patch of ['deleted file mode 100644\n' + patchText, 'rename from a\nrename to b\n' + patchText,
+    '--- a/a\n+++ b/b\n' + patchText, '@@ -1 +1 @@\n-old', { head: patchText, truncated: true }]) {
+    separate(projectWork([completed, { ...change, patch }]));
+    const [single] = transcriptRows(projectWork([{ ...completed, patch }]));
+    assert.equal(single.reviewPatch, true);
+  }
+  const [before, after] = transcriptRows(projectWork([completed, change, { kind: 'status' }, change, completed]));
+  assert.deepEqual([before.fileCount, before.toolCount, after.fileCount, after.toolCount], [1, 1, 1, 1]);
+  const split = transcriptRows(projectWork([{ kind: 'tool-call', callId: 'a', state: 'running' }, change,
+    { kind: 'tool-result', callId: 'a', state: 'completed' }]));
+  assert.equal(split.length, 3);
+  const [mixed] = transcriptRows(projectWork([{ ...completed, state: 'running' }, { ...completed, exitCode: 1 }]));
+  assert.deepEqual([mixed.runningCount, mixed.failedCount, mixed.defaultExpanded], [1, 1, true]);
 });
 
 test('chat keeps approval, standalone diffs, and tool work from different turns separate', () => {

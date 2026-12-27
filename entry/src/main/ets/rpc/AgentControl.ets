@@ -207,6 +207,16 @@ export interface ChatSubmissionState {
   queuedMessageId?: string;
   dispatchState?: string;
   userItemId?: string;
+  providerItemId?: string | null;
+  handoverRecorded?: boolean;
+  handedOverAt?: number;
+  answeredInTurn?: SubmissionTurn;
+  notAnswered?: string;
+}
+
+interface SubmissionTurn {
+  turnItemId: string;
+  via: string;
 }
 
 export interface CancelFields {

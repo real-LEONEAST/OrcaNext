@@ -42,11 +42,19 @@ test('user bubbles get one explicit 85% right-aligned content zone with an adapt
   assert.match(message, /showAssistantActions\(\)[\s\S]*?this\.assistantActionsBar\(\)/);
 });
 
-test('user copy actions sit in the bubble action row beside rewind and never in a full-width first markdown row', () => {
+test('only available actions sit under the colored bubble, with compact desktop and touch targets', () => {
+  const branch = message.slice(message.indexOf('  message() {'), message.indexOf('  messageSections() {'));
+  assert.match(branch, /this\.messageSections\(\)\s*\}\s*\.alignItems\(HorizontalAlign\.Start\)[^]*?\.borderRadius\(RADIUS\.bubble\)\s*if \(this\.showUserActions\(\)\) \{\s*this\.userActionsBar\(\)\s*\}\s*\}\.width\('85%'\)\.alignItems\(HorizontalAlign\.End\)/);
+  const target = message.slice(message.indexOf('  userAction('), message.indexOf('  userActionsBar() {'));
+  assert.match(target, /SymbolGlyph\(glyph\)\.fontSize\(15\)/);
+  assert.match(target, /\.width\(desktopTitleDevice\(deviceInfo.deviceType\) \? 34 : 42\)/);
+  assert.match(target, /\.height\(desktopTitleDevice\(deviceInfo.deviceType\) \? 30 : 42\)/);
+  assert.match(target, /Color\.Transparent[^]*?accessibilityText\(localized\(label\)\)[^]*?focusBox\(actionFocus\(\)\)/);
   const actions = message.slice(message.indexOf('userActionsBar() {'), message.indexOf('message() {'));
-  assert.match(actions, /if \(this\.row\.value\.copyText\?\.trim\(\)\) \{\s*CopyTextButton\(\{ text: this\.row\.value\.copyText \?\? '', label: localized\(\$r\('app\.string\.chat_copy_message'\)\) \}\)/);
-  assert.match(actions, /if \(this\.canRewind && this\.row\.value\.itemId\) \{\s*Button\(localized\(\$r\('app\.string\.agent22_rewind_action'\)/);
-  assert.match(message, /private showUserActions\(\): boolean \{\s*return !!this\.row\.value\.copyText\?\.trim\(\) \|\| \(this\.canRewind && !!this\.row\.value\.itemId\);\s*\}/);
+  assert.match(actions, /if \(this\.row\.value\.copyText\?\.trim\(\)\) \{\s*this\.userAction\(\$r\('sys\.symbol\.rectangle_on_rectangle'\)[^]*?chat_copy_message[^]*?copyChatText/);
+  assert.match(actions, /if \(this\.canRewind && this\.row\.value\.rewindItemId\) \{\s*this\.userAction\([^]*?agent22_rewind_action[^]*?this\.onRewind\(this\.row\.value\.rewindItemId!\)/);
+  assert.doesNotMatch(actions, /\.width\(|\.position\(|\.offset\(/);
+  assert.match(message, /private showUserActions\(\): boolean \{\s*return !!this\.row\.value\.copyText\?\.trim\(\) \|\| \(this\.canRewind && !!this\.row\.value\.rewindItemId\);\s*\}/);
   assert.match(message, /if \(this\.showUserActions\(\)\) \{\s*this\.userActionsBar\(\)\s*\}/);
   assert.match(message, /messageCopy: this\.copyAt\(index\)/);
   assert.match(message, /compactWidth: this\.row\.value\.role === 'user'/);
@@ -58,6 +66,17 @@ test('user copy actions sit in the bubble action row beside rewind and never in 
   assert.match(markdown, /struct CopyTextButton[\s\S]*?copyChatText\(this\.getUIContext\(\), this\.text\)/);
   assert.match(message, /if \(this\.row\.value\.copyText\?\.trim\(\)\) \{\s*this\.copyActions\(\)\s*\}\s*if \(this\.row\.value\.turnEffects\?\.length\)/);
   assert.match(message, /ChatImageThumbnail\(\{ media: this\.imageMedia\(index\)/);
+});
+
+test('hidden chat scrollbars preserve the three horizontal viewports, history position and nested scrolls', () => {
+  const pane = read('ui/ChatPane.ets');
+  for (const [source, count] of [[markdown, 3], [message, 2], [pane, 7]]) {
+    assert.equal(source.match(/\.scrollBar\(BarState\.Off\)/g)?.length, count);
+    assert.doesNotMatch(source, /\.scrollBar\(BarState\.(?:Auto|On)\)/);
+  }
+  assert.equal(markdown.match(/\.scrollable\(ScrollDirection\.Horizontal\)\s*\.scrollBar\(BarState\.Off\)/g)?.length, 3);
+  assert.equal(message.match(/\.nestedScroll\(/g)?.length, 2);
+  assert.match(pane, /\.scrollBar\(BarState\.Off\)\.maintainVisibleContentPosition\(true\)/);
 });
 
 test('prose wraps at the bubble width without clipping while only code and tables scroll horizontally', () => {

@@ -14,7 +14,7 @@ import {
   AsyncQuestion, CHAT_MCP, CHAT_STATUS_FEED, ChatStatus, GoalChange, McpOperation, McpResult, McpServer,
   MODEL_CATALOG, MODEL_EFFORTS, MODEL_PROGRESS, MODEL_SAVED, ModelCatalogParams, ModelCatalogResult,
   PHONE_REWIND, PHONE_THREAD_GOAL, REWIND_FILES, SKIP_ASYNC_QUESTIONS, ThreadGoal, currentThreadGoal,
-  mergeCatalogModels, rewindFloor, rewindTarget
+  mergeCatalogModels, rewindFloor, rewindTargets
 } from '../rpc/AgentSessionExtras';
 import { AgentActivityRow } from '../rpc/AgentActivity';
 import {
@@ -140,8 +140,10 @@ export struct ChatPane {
   @State private rewindFiles?: boolean = undefined;
   @State private rewindBusy: boolean = false;
   @State private rewindBlocked: boolean = false;
-  private rewindItem?: ChatItem;
-  private rewindEpoch = '';
+  @State private optionsBinding: string = '';
+  private optionsRequest = 0;
+  private rewindItemId = '';
+  private rewindVersion = '';
   private rewindScope = 0;
   @State private rewindStatusChecking: boolean = false;
   @State private rewindStatusFailed: boolean = false;
@@ -321,6 +323,7 @@ export struct ChatPane {
     this.stopElapsedTimer();
     this.rewindBlocked = false;
     this.rewindOpen = false;
+    this.optionsBinding = '';
     this.catalogRequest++;
     this.catalogLoading = false;
     this.closeQueueEdit();
@@ -516,6 +519,8 @@ export struct ChatPane {
       this.invalidateTail();
       this.problem = error ? friendlyError(error, localized($r('app.string.chat_sync_failed'))) : localized($r('app.string.chat_sync_ended'));
       this.canWrite = false;
+      this.rewindOpen = false;
+      this.optionsBinding = '';
       this.promptReady = false;
       this.suggestionCleared = true;
       this.closeQueueEdit();
@@ -588,7 +593,8 @@ export struct ChatPane {
     if (rosterOnly) {
       this.canWrite = !this.readOnly && this.timeline.fence > 0;
       if (event?.working !== undefined || event?.latestTurn !== undefined || event?.actionablePromptIds !== undefined ||
-        event?.contextUsage !== undefined || event?.batch?.submissions?.length) {
+        event?.contextUsage !== undefined || event?.batch?.submissions?.length || this.rewindOpen ||
+        (this.optionsBinding && this.optionsBinding !== this.rewindBinding())) {
         this.renderTimeline(false);
       }
       if (this.verifiedCompletedAt !== undefined) {
@@ -796,11 +802,26 @@ export struct ChatPane {
     const next = new Map<string, TranscriptItem>();
     for (const item of ordered) {
       const cached = this.messages.get(item.itemId);
-      next.set(item.itemId, cached?.item === item ? cached : { item, sections: chatSections(item.body) });
+      next.set(item.itemId, { item, sections: cached?.item === item ? cached.sections : chatSections(item.body),
+        preview: this.timeline.isPreview(item.itemId), pageStart: this.timeline.startsPage(item.itemId) });
     }
     this.messages = next;
     const liveTurn = !preview && !this.readOnly ? this.updateWork(ordered) : '';
     const display = transcriptRows(Array.from(next.values()), !!this.botId, !preview && this.working, liveTurn);
+    if (!preview && this.optionsBinding && this.optionsBinding !== this.rewindBinding()) {
+      this.optionsBinding = '';
+      this.loadChatOptions(this.generation).catch(() => {});
+    }
+    const eligible = this.rewindableIds(ordered);
+    for (const row of display) {
+      // A mixed input may project into more than one row. Offer just one action per journal ID.
+      if (row.role === 'user' && !row.automation && row.itemId && eligible.delete(row.itemId)) {
+        row.rewindItemId = row.itemId;
+      }
+    }
+    if (this.rewindOpen && !this.currentRewindItem(this.rewindItemId, this.rewindVersion)) {
+      this.rewindOpen = false;
+    }
     this.lastDisplayRows = display;
     this.rows.replace(display);
     this.messageCount = display.length;
@@ -843,14 +864,21 @@ export struct ChatPane {
   }
 
   private async loadChatOptions(generation: number): Promise<void> {
+    const request = ++this.optionsRequest;
+    const binding = this.rewindBinding();
     const rpc = this.service!.rpcFor(this.hostId);
     const replies = await Promise.all([
       rpc.readChatOptions(this.sessionId).catch(() => undefined),
       rpc.status().catch(() => undefined)
     ]);
-    if (generation !== this.generation) {
+    if (generation !== this.generation || request !== this.optionsRequest || !this.visible || !this.online || this.problem) {
       return;
     }
+    if (binding !== this.rewindBinding()) {
+      await this.loadChatOptions(generation);
+      return;
+    }
+    this.optionsBinding = replies[0] ? binding : '';
     if (replies[0]) {
       this.chatOptions = replies[0];
     }
@@ -873,6 +901,7 @@ export struct ChatPane {
             this.asyncQuestion = question?.itemId && question.text &&
               question.itemId !== status?.asyncQuestionsSkippedThrough ? question : undefined;
             this.rewindBlocked = !!status?.rewindBlockedReason;
+            if (this.rewindBlocked) this.rewindOpen = false;
           }
         });
       }
@@ -883,8 +912,7 @@ export struct ChatPane {
     if (this.wantsCommands()) {
       this.loadCommands();
     }
-    this.updateContext();
-    this.updateGoal();
+    this.renderTimeline(false);
     if (this.optionOpen && ['model', 'effort'].includes(this.optionKind)) {
       this.loadModelCatalog();
     }
@@ -926,23 +954,45 @@ export struct ChatPane {
     }
   }
 
+  private rewindBinding(): string {
+    return JSON.stringify([this.hostId, this.sessionId, this.connectionEpoch, this.timeline.journalEpoch,
+      this.timeline.fence, this.generation]);
+  }
+
+  private rewindableIds(items: ChatItem[]): Set<string> {
+    const options = this.chatOptions;
+    if (this.readOnly || !options?.rewind?.supported || this.optionsBinding !== this.rewindBinding()) {
+      return new Set<string>();
+    }
+    const epoch = this.timeline.journalEpoch;
+    const confirmed = items.filter(item => !this.timeline.isPreview(item.itemId));
+    const boundary = [options.contextUsage?.contextFloor, options.threadGoal?.contextFloor,
+      options.reportedThreadGoal?.contextFloor].find(position => position?.epoch === epoch);
+    return rewindTargets(confirmed, rewindFloor(confirmed, epoch, boundary), this.timeline.submissionHistory(),
+      options.rewind.portable === true);
+  }
+
   private canRewind(): boolean {
-    return this.canChangeOption() && this.capabilities?.includes(PHONE_REWIND) === true &&
+    const cursor = this.timeline.liveCursor;
+    return this.visible && !this.readOnly && this.timelineReady() && this.promptReady &&
+      this.optionsBinding === this.rewindBinding() &&
+      !!cursor && cursor.epoch === this.journalEpoch && Number.isSafeInteger(cursor.sequence) && cursor.sequence >= 0 &&
+      this.timeline.fence > 0 && this.canChangeOption() && this.capabilities?.includes(PHONE_REWIND) === true &&
       this.chatOptions?.rewind?.supported === true && !this.rewindBlocked && !this.working && !this.hostWorking &&
       !this.workBusy && !this.queueBusy && !this.prompts.length && !this.queued.length && !this.editing &&
       !this.picking && !this.dictating && !this.draft.unconfirmedRewindEpoch;
   }
 
   private async offerRewind(id: string): Promise<void> {
-    const item = this.messages.get(id)?.item;
-    if (!this.canRewind() || !item || !this.canRewindItem(item)) {
+    const item = this.currentRewindItem(id);
+    if (!item) {
       if (this.canRewind()) {
         this.sendProblem = localized($r('app.string.agent22_rewind_unavailable'));
       }
       return;
     }
-    this.rewindItem = item;
-    this.rewindEpoch = this.timeline.journalEpoch;
+    this.rewindItemId = id;
+    this.rewindVersion = this.rewindStamp(item);
     const scope = ++this.rewindScope;
     const generation = this.generation;
     this.rewindFiles = undefined;
@@ -965,17 +1015,22 @@ export struct ChatPane {
     }
   }
 
-  private canRewindItem(item: ChatItem): boolean {
-    const items = this.timeline.ordered();
-    const floor = rewindFloor(items, this.timeline.journalEpoch, this.chatOptions?.contextUsage?.contextFloor);
-    return rewindTarget(item, items, floor);
+  private rewindStamp(item: ChatItem): string {
+    return JSON.stringify([this.rewindBinding(), this.timeline.liveCursor?.sequence, item.itemId, item.sequence,
+      item.revision]);
+  }
+
+  private currentRewindItem(id: string, expected?: string): ChatItem | undefined {
+    const item = this.messages.get(id)?.item;
+    if (!item || !this.canRewind() || this.timeline.isPreview(id) ||
+      (expected !== undefined && expected !== this.rewindStamp(item))) return undefined;
+    return this.rewindableIds(Array.from(this.messages.values()).map(entry => entry.item)).has(id) ? item : undefined;
   }
 
   private async rewind(): Promise<void> {
-    const item = this.rewindItem;
-    const expectedEpoch = this.rewindEpoch;
-    if (!this.rewindOpen || !this.canRewind() || !item || !this.canRewindItem(item) ||
-      expectedEpoch !== this.timeline.journalEpoch) {
+    const item = this.currentRewindItem(this.rewindItemId, this.rewindVersion);
+    const expectedEpoch = this.timeline.journalEpoch;
+    if (!this.rewindOpen || this.rewindChecking || !item) {
       this.rewindOpen = false;
       return;
     }
@@ -1883,7 +1938,8 @@ export struct ChatPane {
       if (generation !== this.generation || version !== this.windowVersion) {
         return;
       }
-      if (!result.ok || !this.timeline.prepend(result.page)) {
+      if (!result.ok || (result.page.sessionId && result.page.sessionId !== this.sessionId) ||
+        !this.timeline.prepend(result.page)) {
         this.historyExpired = true;
         this.historyProblem = localized($r('app.string.history_updated'));
       } else {
@@ -2361,6 +2417,7 @@ export struct ChatPane {
         }, (item: ChatItem) => item.itemId + ':' + item.revision.toString())
       }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top)
+      .scrollBar(BarState.Off)
   }
 
   private canManageQueue(): boolean {
@@ -2466,6 +2523,7 @@ export struct ChatPane {
               JSON.stringify([message.messageId, index, message.body, message.state, message.paused]))
           }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 180 }).align(Alignment.Top)
+          .scrollBar(BarState.Off)
       }
       if (!this.editing && this.queueText) {
         Text(visibleBotMentions(this.queueText)).fontSize(13).fontColor($r('app.color.orca_ink')).padding(10)
@@ -2505,6 +2563,7 @@ export struct ChatPane {
           }, (command: SlashCommand) => command.name)
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 132 })
+        .scrollBar(BarState.Off)
         .backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.surface).clip(true)
     } else if ((this.botMatches.length || this.fileMatches.length) && this.mentionDraft === this.draft.text && this.online) {
       Scroll() {
@@ -2525,6 +2584,7 @@ export struct ChatPane {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').constraintSize({ maxWidth: 780, maxHeight: 205 })
+        .scrollBar(BarState.Off)
         .backgroundColor($r('app.color.orca_panel'))
         .border({ width: 1, color: $r('app.color.orca_outline') })
         .borderRadius(RADIUS.surface).clip(true)
@@ -2890,6 +2950,7 @@ export struct ChatPane {
           .backgroundColor(this.optionKind === 'add' || this.optionKind === 'settings' ?
             Color.Transparent : $r('app.color.orca_panel')).borderRadius(12).clip(true)
       }.width('100%').layoutWeight(1).align(Alignment.Top)
+        .scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({ left: 16, right: 16, top: 0, bottom: 12 })
   }
 
@@ -2964,7 +3025,7 @@ export struct ChatPane {
     .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md })
     .contentEndOffset(this.transcriptEndInset())
     .onSizeChange(() => this.scheduleBottom())
-    .alignListItem(ListItemAlign.Center).scrollBar(BarState.Auto).maintainVisibleContentPosition(true)
+    .alignListItem(ListItemAlign.Center).scrollBar(BarState.Off).maintainVisibleContentPosition(true)
     .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
       if (offset !== 0 && isUserScroll(source)) {
         this.tail.userScroll();

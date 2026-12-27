@@ -244,7 +244,7 @@ struct MarkdownCodeBlock {
           this.codeContent()
         }
         .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Auto)
+        .scrollBar(BarState.Off)
         .width('100%')
         .constraintSize({ maxWidth: '100%' })
         .align(Alignment.Start)
@@ -426,7 +426,7 @@ export struct MarkdownText {
       .alignItems(HorizontalAlign.Start)
     }
     .scrollable(ScrollDirection.Horizontal)
-    .scrollBar(BarState.Auto)
+    .scrollBar(BarState.Off)
     .width('100%')
     .constraintSize({ maxWidth: '100%' })
     .align(Alignment.Start)
@@ -544,7 +544,7 @@ export struct DiffText {
       }.fontSize(CODE_DENSE.fontSize).lineHeight(lineHeightFp(CODE_DENSE)).fontFamily(MONO_FONT_FAMILY).padding(10)
         .copyOption(CopyOptions.LocalDevice)
         .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
       .constraintSize({ maxWidth: '100%' }).align(Alignment.Start).clip(true)
   }
 }

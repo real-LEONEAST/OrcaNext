@@ -467,6 +467,18 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
   orcaStop?: ChatOrcaStop;
   from?: AgentMessageSource;
   typedBy?: ChatMessageAuthor;
+  asker?: Object;
+  connectorDelivery?: Object;
+  tookOver?: Object;
+  command?: Object;
+  sentAs?: string;
+  queued?: boolean;
+  queuedMessageId?: string;
+  dispatchState?: string;
+  notStarted?: boolean;
+  pending?: boolean;
+  undelivered?: boolean;
+  status?: string;
   origin?: string;
   automationRun?: Object;
   agent?: string | AgentMailSender;
@@ -483,6 +495,13 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
 
 interface ChatMessageAuthor {
   kind?: string;
+  by?: string;
+  deviceId?: string;
+  own?: boolean;
+  account?: string;
+  accountId?: string;
+  computer?: string;
+  phone?: string;
 }
 
 export interface ChatItem {
@@ -495,6 +514,10 @@ export interface ChatItem {
   body: ChatItemBody;
   turnScope?: ChatTurnScope;
   previewMail?: AgentMail;
+  previewSource?: string;
+  shortened?: boolean;
+  queued?: boolean;
+  undelivered?: boolean;
 }
 
 export interface ChatWindow {

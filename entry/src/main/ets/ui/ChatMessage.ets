@@ -1,7 +1,8 @@
 import { image } from '@kit.ImageKit';
-import { i18n } from '@kit.LocalizationKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import type { OrcaClientService } from '../app/OrcaClientService';
-import { CopyTextButton, DiffText, MarkdownText, copyChatText } from './ChatMarkdown';
+import { DiffText, MarkdownText, copyChatText } from './ChatMarkdown';
+import { desktopTitleDevice } from './theme/WindowLayout';
 import { ChatImageReads } from './models/ChatImageReads';
 import { ChatImageThumbnail } from './ChatMediaSheet';
 import { UiIcon } from './IconControls';
@@ -35,6 +36,7 @@ struct ChatDisclosure {
   @Prop details: ChatSection[] = [];
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop disclosureKey: string = '';
+  @Prop @Watch('revealPatch') reviewPatch: boolean = false;
   @Prop canOpenDiff: boolean = false;
   onDiff: (path: string) => void = () => {};
   @Prop canOpenMedia: boolean = false;
@@ -42,7 +44,11 @@ struct ChatDisclosure {
   @State private expanded: boolean = false;
 
   aboutToAppear(): void {
-    this.expanded = this.disclosures.isExpanded(this.disclosureKey);
+    this.expanded = this.disclosures.isExpanded(this.disclosureKey) || this.reviewPatch;
+  }
+
+  private revealPatch(): void {
+    if (this.reviewPatch) this.expanded = true;
   }
 
   private compact(): boolean {
@@ -197,7 +203,7 @@ struct ChatActivity {
   onMedia: (media: ChatMediaRef) => void = () => {};
   @State private expanded: boolean = false;
 
-  private english: boolean = i18n.System.getAppPreferredLanguage().startsWith('en');
+  @State private dismissed: boolean = false;
 
   private disclosureKey(): string {
     return JSON.stringify([this.conversation, this.row.key, 'activity-group']);
@@ -205,6 +211,11 @@ struct ChatActivity {
 
   aboutToAppear(): void {
     this.expanded = this.disclosures.isExpanded(this.disclosureKey());
+    this.dismissed = this.disclosures.isExpanded(this.disclosureKey() + ':dismissed');
+  }
+
+  private showDetails(): boolean {
+    return this.expanded || (this.row.value.defaultExpanded === true && !this.dismissed);
   }
 
   private iconGlyph(): Resource {
@@ -216,25 +227,22 @@ struct ChatActivity {
   }
 
   private title(): string {
-    switch (this.row.value.activityTitle) {
-      case '文件变更': return localized($r('app.string.chat_files_changed'));
-      case '思考过程': return localized($r('app.string.chat_thinking'));
-      default: return this.english ? localized($r('app.string.session_group_tools')) : this.row.value.activityTitle ?? '';
+    const value = this.row.value;
+    if (value.toolCount && value.fileCount) {
+      return localizedArgs($r('app.string.chat_tools_count'), value.toolCount) + ' · ' +
+        localizedArgs($r('app.string.chat_changes_count'), value.fileCount);
     }
-  }
-
-  private countLabel(): string {
-    const count = this.row.value.activityCount ?? 0;
-    return this.english ? localizedArgs($r('app.string.bot_items_count'), count) : count.toString() + ' 项';
+    const label = value.fileCount ? $r('app.string.chat_changes_count') :
+      value.toolCount ? $r('app.string.chat_tools_count') : $r('app.string.chat_thinking_count');
+    return localizedArgs(label, value.activityCount ?? 0);
   }
 
   private attention(): string {
     const value = this.row.value;
-    if (value.failedCount) return this.english ? localizedArgs($r('app.string.workflow_failed_count'), value.failedCount) :
-      value.failedCount.toString() + ' 项异常';
-    if (value.runningCount) return this.english ? localized($r('app.string.session_state_working')) + ' ' + value.runningCount :
-      value.runningCount.toString() + ' 项运行中';
-    return '';
+    const labels: string[] = [];
+    if (value.runningCount) labels.push(localizedArgs($r('app.string.chat_running_count'), value.runningCount));
+    if (value.failedCount) labels.push(localizedArgs($r('app.string.chat_error_count'), value.failedCount));
+    return labels.length ? '· ' + labels.join(' · ') : '';
   }
 
   build() {
@@ -242,24 +250,25 @@ struct ChatActivity {
       Button({ type: ButtonType.Normal }) {
         CompactStatusRow({
           iconGlyph: this.iconGlyph(), title: this.title(),
-          suffix: '· ' + (this.attention() || (this.english ? this.countLabel() : this.row.value.activitySummary ?? '')),
+          suffix: this.attention(),
           tone: this.row.value.failedCount ? 'danger' : this.row.value.runningCount ? 'working' : 'neutral',
-          interactive: true, showChevron: true, expanded: this.expanded, prominentTitle: false
+          interactive: true, showChevron: true, expanded: this.showDetails(), prominentTitle: false
         })
       }.width('100%')
         .padding({ left: SPACING.sm, right: SPACING.sm, top: 0, bottom: 0 })
         .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-        .accessibilityText(this.title() + '，' + (this.english ? this.countLabel() + ' ' + this.attention() :
-          this.row.value.activitySummary ?? '') +
-          (this.expanded ? ' · ' + localized($r('app.string.chat_collapse')) :
+        .accessibilityText(this.title() + ' ' + this.attention() +
+          (this.showDetails() ? ' · ' + localized($r('app.string.chat_collapse')) :
         ' · ' + localized($r('app.string.chat_expand'))))
         .onClick(() => {
-          this.expanded = !this.expanded;
+          this.expanded = !this.showDetails();
+          this.dismissed = !this.expanded && this.row.value.defaultExpanded === true;
           this.disclosures.setExpanded(this.disclosureKey(), this.expanded);
+          this.disclosures.setExpanded(this.disclosureKey() + ':dismissed', this.dismissed);
         })
-      if (this.expanded) {
+      if (this.showDetails()) {
         Scroll() {
           Column({ space: 4 }) {
             ForEach((this.row.value.activities ?? []).map((_entry, index) => index), (index: number) => {
@@ -270,6 +279,7 @@ struct ChatActivity {
             }, (index: number) => JSON.stringify([index, this.row.value.activities![index].key]))
           }.width('100%').padding({ left: 10, right: 8, top: 4, bottom: 6 })
         }.width('100%').align(Alignment.Top).constraintSize({ maxHeight: 248 })
+          .scrollBar(BarState.Off)
           .border({ width: { left: 2 }, color: $r('app.color.orca_border_subtle') })
           .margin({ left: 7 })
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
@@ -442,6 +452,7 @@ struct ChatMailRow {
             this.mailActivity()
           }.width('100%').padding({ left: 10, right: 10, top: 6, bottom: 8 })
         }.width('100%').align(Alignment.Top).constraintSize({ maxHeight: 248 })
+          .scrollBar(BarState.Off)
           .border({ width: { left: 2 }, color: $r('app.color.orca_border_subtle') })
           .margin({ left: 7 })
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
@@ -499,7 +510,17 @@ export struct ChatMessage {
   }
 
   private showUserActions(): boolean {
-    return !!this.row.value.copyText?.trim() || (this.canRewind && !!this.row.value.itemId);
+    return !!this.row.value.copyText?.trim() || (this.canRewind && !!this.row.value.rewindItemId);
+  }
+
+  private inputLabel(): Resource {
+    switch (this.row.value.inputSource) {
+      case 'automation': return $r('app.string.chat_input_automation');
+      case 'connector': return $r('app.string.chat_input_connector');
+      case 'command': return $r('app.string.chat_input_command');
+      case 'delegated': return $r('app.string.chat_input_delegated');
+      default: return $r('app.string.chat_input_agent');
+    }
   }
 
   private assistantMoreMenu(): MenuElement[] {
@@ -547,18 +568,29 @@ export struct ChatMessage {
   }
 
   @Builder
+  userAction(glyph: Resource, label: Resource, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      SymbolGlyph(glyph).fontSize(15).fontColor([$r('app.color.orca_muted')])
+    }.width(desktopTitleDevice(deviceInfo.deviceType) ? 34 : 42)
+      .height(desktopTitleDevice(deviceInfo.deviceType) ? 30 : 42)
+      .padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).opacity(0.8)
+      .accessibilityText(localized(label))
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .onClick(action)
+  }
+
+  @Builder
   userActionsBar() {
     Row({ space: 2 }) {
       if (this.row.value.copyText?.trim()) {
-        CopyTextButton({ text: this.row.value.copyText ?? '', label: localized($r('app.string.chat_copy_message')) })
+        this.userAction($r('sys.symbol.rectangle_on_rectangle'), $r('app.string.chat_copy_message'),
+          () => copyChatText(this.getUIContext(), this.row.value.copyText ?? ''))
       }
-      if (this.canRewind && this.row.value.itemId) {
-        Button(localized($r('app.string.agent22_rewind_action')), { type: ButtonType.Normal }).height(32)
-          .fontSize(META.fontSize).padding({ left: 0, right: 4 }).borderRadius(RADIUS.tile)
-          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
-          .onClick(() => this.onRewind(this.row.value.itemId!))
+      if (this.canRewind && this.row.value.rewindItemId) {
+        this.userAction($r('sys.symbol.arrow_counterclockwise'), $r('app.string.agent22_rewind_action'),
+          () => this.onRewind(this.row.value.rewindItemId!))
       }
-    }.alignItems(VerticalAlign.Center)
+    }.alignItems(VerticalAlign.Center).constraintSize({ maxWidth: '100%' }).padding({ top: 2 })
   }
 
   @Builder
@@ -568,9 +600,6 @@ export struct ChatMessage {
         Column() {
           Column({ space: DISCLOSURE_GAP }) {
             this.messageSections()
-            if (this.showUserActions()) {
-              this.userActionsBar()
-            }
           }
           .alignItems(HorizontalAlign.Start)
           .constraintSize({ maxWidth: '100%' })
@@ -578,9 +607,15 @@ export struct ChatMessage {
           .backgroundColor($r('app.color.orca_chat_user_surface'))
           .border({ width: 0.5, color: $r('app.color.orca_chat_user_border') })
           .borderRadius(RADIUS.bubble)
+          if (this.showUserActions()) {
+            this.userActionsBar()
+          }
         }.width('85%').alignItems(HorizontalAlign.End)
       } else {
         Column({ space: DISCLOSURE_GAP }) {
+          if (this.row.value.inputSource) {
+            Text(this.inputLabel()).fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+          }
           this.messageSections()
           if (this.showAssistantActions()) {
             this.assistantActionsBar()
@@ -684,6 +719,7 @@ export struct ChatMessage {
         onItemsChanged: this.onItemsChanged, onSourceChat: this.onSourceChat })
     } else if (this.row.value.activities?.length === 1) {
       ChatDisclosure({ section: activityHeader(this.row.value.activities[0]),
+        reviewPatch: this.row.value.reviewPatch === true,
         details: this.row.value.activities[0].sections, disclosures: this.disclosures,
         disclosureKey: JSON.stringify([this.conversation, this.row.value.activities[0].key, 'activity-entry']),
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })

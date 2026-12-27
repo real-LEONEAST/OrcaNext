@@ -1,5 +1,5 @@
 import type { ChatContentFields, ChatItem, ChatItemBody } from '../../rpc/RuntimeRpc';
-import { AgentMail, mailItems, silentBotReply, transcriptMail } from '../../rpc/AgentMail';
+import { AgentMail, inputSource, mailItems, silentBotReply, transcriptMail } from '../../rpc/AgentMail';
 import { BotItemSummary, pendingItemQuestion } from '../../rpc/BotItemMail';
 import { workspacePath } from '../../rpc/WorkspaceRpc';
 import { BotTurnEffect, projectBotTurnEffects, replyContent } from './BotTurnEffects';
@@ -11,6 +11,8 @@ import { transcriptGap } from './UiPolish';
 export interface TranscriptItem {
   item: ChatItem;
   sections: ChatSection[];
+  pageStart?: boolean;
+  preview?: boolean;
 }
 
 export interface ActivityEntry {
@@ -21,6 +23,8 @@ export interface ActivityEntry {
 export interface TranscriptMessage {
   key: string;
   itemId?: string;
+  rewindItemId?: string;
+  inputSource?: string;
   role: string;
   sections: ChatSection[];
   gap: number;
@@ -28,6 +32,10 @@ export interface TranscriptMessage {
   activityTitle?: string;
   activitySummary?: string;
   activityCount?: number;
+  toolCount?: number;
+  fileCount?: number;
+  defaultExpanded?: boolean;
+  reviewPatch?: boolean;
   copyText?: string;
   automation?: AutomationMessage;
   elapsed?: TimedTurn;
@@ -118,9 +126,13 @@ export function sameTranscriptMessage(left: TranscriptMessage, right: Transcript
   const activities = left.activities ?? [];
   const updated = right.activities ?? [];
   return left.itemId === right.itemId && left.role === right.role && left.gap === right.gap &&
+    left.rewindItemId === right.rewindItemId && left.inputSource === right.inputSource &&
     left.elapsed?.seconds === right.elapsed?.seconds && left.elapsed?.interrupted === right.elapsed?.interrupted &&
     left.elapsed?.harness === right.elapsed?.harness && sameAutomation(left.automation, right.automation) &&
     left.activitySummary === right.activitySummary && left.activityTitle === right.activityTitle &&
+    left.activityCount === right.activityCount && left.toolCount === right.toolCount && left.fileCount === right.fileCount &&
+    left.failedCount === right.failedCount && left.runningCount === right.runningCount &&
+    left.defaultExpanded === right.defaultExpanded && left.reviewPatch === right.reviewPatch &&
     sameSections(left.sections, right.sections) &&
     left.copyText === right.copyText && sameMail(left.mail, right.mail) &&
     (left.turnEffects === right.turnEffects || JSON.stringify(left.turnEffects) === JSON.stringify(right.turnEffects)) &&
@@ -279,6 +291,107 @@ interface ToolFields extends ChatContentFields {
   pending?: boolean;
   approval?: Object;
   question?: string;
+  truncated?: boolean;
+  changeType?: string;
+  oldPath?: string;
+  questions?: Object[];
+  resolution?: Object;
+  options?: Object[];
+}
+
+interface EditHunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: string[];
+}
+
+interface EditPatch {
+  filePath?: string;
+  hunks?: EditHunk[];
+  cut?: Object;
+}
+
+function appendEditPatch(member: ActivityEntry, raw?: ChatContentFields): void {
+  const patch = (raw as ToolFields | undefined)?.editPatch as EditPatch | undefined;
+  if (!patch || !Array.isArray(patch.hunks) || !patch.hunks.every(hunk => Array.isArray(hunk?.lines))) return;
+  const text = patch.hunks.map(hunk => '@@ -' + hunk.oldStart + ',' + hunk.oldLines + ' +' +
+    hunk.newStart + ',' + hunk.newLines + ' @@\n' + hunk.lines.join('\n')).join('\n');
+  if (text || patch.cut) {
+    member.sections.push({ kind: 'diff', toolDiff: true, title: '文件变更', summary: patch.filePath ?? '',
+      detail: text + (patch.cut ? '\n…' : '') });
+  }
+}
+
+// A raw prompt or MCP interaction can be invisible in chatSections. It still ends a work summary.
+function workBoundary(content: ChatContentFields): boolean {
+  const fields = content as ToolFields;
+  return !!fields.mcpApp || !!fields.pending || fields.approval !== undefined || fields.question !== undefined ||
+    fields.questions !== undefined || fields.resolution !== undefined || fields.options !== undefined ||
+    !!fields.attachments?.length || !!fields.readImagePaths?.length || !!fields.outputImagePaths?.length ||
+    fields.presentation === 'provider-turn-start';
+}
+
+function interactiveWork(body: ChatItemBody): boolean {
+  return hasPrompt(body) || workBoundary(body) || !!body.origin || !!body.orcaStop ||
+    (Array.isArray(body.blocks) && body.blocks.some(block => !block || workBoundary(block) ||
+      !/^(?:tool(?:[-_](?:call|result))?|diff|patch|thinking|reasoning|text)$/i.test(block.type)));
+}
+
+function unsafeChange(raw: ChatContentFields): boolean {
+  const fields = raw as ToolFields;
+  return !!fields.truncated || !!fields.oldPath || /^(?:delet|remov|renam)/i.test(fields.changeType ?? '') ||
+    !!(fields.editPatch as EditPatch | undefined)?.cut || !!(fields.patch as ToolFields | undefined)?.truncated;
+}
+
+function unsafeFileState(raw: ChatContentFields): boolean {
+  return (!!raw.state && raw.state !== 'completed') || !!raw.isError ||
+    (!!raw.endedAs && raw.endedAs !== 'completed') || !!(raw as ToolFields).error;
+}
+
+// Recognize a complete unified patch. Missing hunk lines, clipped output and path moves stay visible.
+function reviewPatch(section: ChatSection): boolean {
+  const text = section.detail;
+  if (text.length > 16000 || /^(?:deleted file mode |rename (?:from|to) |[+]{3} \/dev\/null|…)/m.test(text)) return true;
+  const paths = /^--- (?:a\/)?([^\n\t]+)(?:\t[^\n]*)?\n[+]{3} (?:b\/)?([^\n\t]+)/m.exec(text);
+  if (paths && paths[1] !== '/dev/null' && paths[1] !== paths[2]) return true;
+  let oldLines = 0;
+  let newLines = 0;
+  let hunks = 0;
+  for (const line of text.split('\n')) {
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      if (oldLines || newLines) return true;
+      oldLines = Number(hunk[1] ?? 1);
+      newLines = Number(hunk[2] ?? 1);
+      hunks++;
+    } else if (hunks && line && !line.startsWith('\\ No newline')) {
+      if (!/^[+ -]/.test(line)) return true;
+      if (!line.startsWith('+')) oldLines--;
+      if (!line.startsWith('-')) newLines--;
+    }
+  }
+  return !hunks || oldLines !== 0 || newLines !== 0;
+}
+
+interface WorkGroup {
+  turn: string;
+  row: TranscriptMessage;
+  members: ActivityEntry[];
+}
+
+function combineWork(group: WorkGroup, members: ActivityEntry[], tools: number, files: number): void {
+  const row = group.row;
+  group.members.push(...members);
+  row.key = JSON.stringify(['work', group.turn, group.members[0].key]);
+  row.activities = group.members;
+  row.sections = [];
+  row.toolCount = (row.toolCount ?? 0) + tools;
+  row.fileCount = (row.fileCount ?? 0) + files;
+  row.activityCount = row.toolCount + row.fileCount;
+  row.activityTitle = '工具活动';
+  row.activitySummary = row.toolCount.toString() + ' 项 · 文件变更 ' + row.fileCount.toString() + ' 项';
 }
 
 function plainTool(content: ChatContentFields): boolean {
@@ -334,16 +447,19 @@ function botMailProjection(items: TranscriptItem[], botChat: boolean, working: b
   const openedBy = new Map<string, string>();
   for (const entry of items) {
     const item = entry.item;
-    if (!botChat && item.body.kind !== 'bot-item-note' && item.body.kind !== 'agent-start' &&
+    if (!botChat && !item.previewMail && !item.body.botItems && item.body.origin !== 'automation-run' &&
+      item.body.kind !== 'bot-item-note' && item.body.kind !== 'agent-start' &&
       item.body.kind !== 'agent-handoff' && item.body.from?.kind !== 'agent') {
       continue;
     }
     const automation = readAutomationMessage(item);
-    if (automation) {
+    // Ordinary workers retain inline instructions. A header-only preview still needs the run card.
+    if (automation && (botChat || !automation.text)) {
       automations.set(item.itemId, automation);
     }
     // A saved instruction may itself contain a legacy mail envelope.
-    const message = item.body.origin === 'automation-run' && !item.body.botItems ? undefined : transcriptMail(item);
+    const message = item.body.origin === 'automation-run' && !item.body.botItems && !item.previewMail ?
+      undefined : transcriptMail(item);
     if (message) {
       mail.set(item.itemId, message);
       if (item.body.kind === 'bot-item-note' && message.itemEventId) {
@@ -475,6 +591,9 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
   let previous = '';
   let run: ActivityEntry[] = [];
   let runTurn = '';
+  let group: WorkGroup | undefined;
+  let blocked = false;
+  let review = false;
   let last: ActivityEntry | undefined;
   const afterActivity: TranscriptMessage[] = [];
   const awaiting = new Map<string, ActivityEntry>();
@@ -495,8 +614,10 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     previous = 'elapsed';
   };
 
-  const flush = (): void => {
+  // Pair calls first. Only a change between files and tools may extend the previous group.
+  const flush = (continueWork: boolean = false): void => {
     if (!run.length) {
+      group = undefined;
       return;
     }
     const key = run[0].key;
@@ -504,21 +625,42 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     const fileChanges = run[0].sections[0].kind === 'diff';
     const kind = fileChanges ? 'diff' : tools.length ? 'tool' : 'reasoning';
     const gap = transcriptGap(previous, kind);
+    const files = fileChanges ? run.length : 0;
+    const headers = tools.map(activityHeader);
+    const failed = headers.filter(section => section.toolStatus === '出错' || section.toolStatus === '已中断').length;
+    const running = headers.filter(section => section.toolStatus === '运行中').length;
+    const patchAlert = run.some(member => member.sections.some(section =>
+      section.kind === 'diff' && (review || reviewPatch(section))));
+    const attention = patchAlert || headers.some(header => header.toolStatus !== '已完成');
+    const safe = !!runTurn && !blocked && !attention && (tools.length > 0 || fileChanges) && !afterActivity.length &&
+      !tools.some(member => member.sections[0].toolType === 'tool-result');
+    const row: TranscriptMessage = { key, role: '', gap, sections: [], toolCount: tools.length, fileCount: files,
+      reviewPatch: patchAlert };
     if (!tools.length && run.length === 1) {
-      rows.push({ key, role: '', gap, sections: run[0].sections });
+      row.sections = run[0].sections;
     } else {
-      const headers = tools.map(activityHeader);
-      const failed = headers.filter(section => section.toolStatus === '出错' || section.toolStatus === '已中断').length;
-      const working = headers.filter(section => section.toolStatus === '运行中').length;
       const activityCount = tools.length || run.length;
-      const summary = [activityCount.toString() + ' 项', working ? working.toString() + ' 项运行中' : '',
+      row.activitySummary = [activityCount.toString() + ' 项', running ? running.toString() + ' 项运行中' : '',
         failed ? failed.toString() + ' 项异常' : ''].filter(value => value).join(' · ');
-      rows.push({ key, role: '', gap, sections: [], activities: run, activityCount, failedCount: failed, runningCount: working,
-        activityTitle: fileChanges ? '文件变更' : tools.length ? '工具活动' : '思考过程', activitySummary: summary });
+      row.activities = run;
+      row.activityCount = activityCount;
+      row.failedCount = failed;
+      row.runningCount = running;
+      row.defaultExpanded = attention;
+      row.activityTitle = fileChanges ? '文件变更' : tools.length ? '工具活动' : '思考过程';
     }
+    if (safe && group && group.turn === runTurn) {
+      combineWork(group, run, tools.length, files);
+    } else {
+      rows.push(row);
+      group = safe ? { turn: runTurn, row, members: run } : undefined;
+    }
+    if (!continueWork) group = undefined;
     previous = kind;
     run = [];
     runTurn = '';
+    blocked = false;
+    review = false;
     awaiting.clear();
     unnamed = [];
     unnamedResult = 0;
@@ -529,6 +671,15 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
 
   for (const entry of items) {
     const item = entry.item;
+    const body = item.body;
+    const turn = item.turnScope?.kind === 'turn' && typeof item.turnScope.turnItemId === 'string' &&
+      item.turnScope.turnItemId.trim() ? item.turnScope.turnItemId : '';
+    const interactive = interactiveWork(body);
+    if (entry.pageStart || turnRecord(body) || (run.length && turn !== runTurn) || interactive ||
+      (turn && !entry.sections.length && !collaboration.mail.has(item.itemId)) ||
+      body.kind === 'approval' || body.kind === 'question') {
+      flush();
+    }
     const timing = timings.get(item.itemId);
     if (timing?.beforeItem === item.itemId) {
       flush();
@@ -537,18 +688,15 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     let mail = collaboration.mail.get(item.itemId);
     const collapsed = effects.collapsed.get(item.itemId);
     if (mail && collapsed) {
+      flush();
       mail = remainingMail(mail, collapsed);
       if (!mail) {
         continue;
       }
     }
-    const turn = item.turnScope?.turnItemId ?? '';
-    if (turnRecord(item.body) || (turn && runTurn && turn !== runTurn && (mail || entry.sections.length))) {
-      flush();
-    }
     if (mail) {
       const row: TranscriptMessage = { key: JSON.stringify(['mail', item.itemId]), role: '', mail,
-        sections: entry.sections.filter(section => section.kind === 'attachment' || !!section.media),
+        sections: entry.sections.filter(section => section.kind !== 'markdown'),
         gap: 0, activities: collaboration.folded.get(item.itemId) };
       if (item.body.kind === 'message') {
         flush();
@@ -565,6 +713,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       continue;
     }
     if (collaboration.hidden.has(item.itemId)) {
+      flush();
       continue;
     }
     const automation = collaboration.automations.get(item.itemId);
@@ -579,6 +728,15 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       continue;
     }
     const silent = botChat && silentBotReply(item.body);
+    if (!entry.sections.length || silent) {
+      if (run.length) blocked = true;
+      group = undefined;
+    }
+    const requiresReview = !!item.shortened || unsafeChange(body) ||
+      (Array.isArray(body.blocks) && body.blocks.some(block => !!block && (unsafeChange(block) ||
+        (/^(?:patch|diff)$/i.test(block.type) && unsafeFileState(block))))) ||
+      ((body.kind === 'patch' || body.kind === 'diff') && unsafeFileState(body));
+    const source = inputSource(item);
     const turnEffects = effects.byReply.get(item.itemId);
     let reply: TranscriptMessage | undefined;
     let prose: ChatSection[] = [];
@@ -589,9 +747,8 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
           timing.replyIndex < proseStart + prose.length) publishElapsed(timing);
         const copyText = prose.filter(section => section.kind === 'markdown').map(section => section.detail).join('\n\n');
         const row: TranscriptMessage = { key: JSON.stringify(['message', item.itemId, proseStart]),
-          // Bubble actions use itemId as the rewind target. Even a legacy run is never rewindable.
-          itemId: item.body.origin === 'automation-run' ? undefined : item.itemId,
-          role: item.body.role ?? '', sections: prose, gap: transcriptGap(previous, prose[0].kind),
+          itemId: source ? undefined : item.itemId, inputSource: source || undefined,
+          role: source ? '' : item.body.role ?? '', sections: prose, gap: transcriptGap(previous, prose[0].kind),
           copyText: copyText.trim() ? copyText : undefined };
         rows.push(row);
         if (turnEffects && prose.some(replyContent)) {
@@ -606,8 +763,10 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
         block.presentation !== 'provider-turn-start') : undefined;
     let toolIndex = 0;
     entry.sections.forEach((section, index) => {
+      let raw: ChatContentFields | undefined;
       if (section.kind === 'tool') {
-        section = toolSection(section, toolBlocks ? toolBlocks[toolIndex++] : item.body);
+        raw = toolBlocks ? toolBlocks[toolIndex++] : item.body;
+        section = toolSection(section, raw);
       }
       if (silent && section.kind === 'markdown') {
         return;
@@ -624,9 +783,11 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       }
       publishProse();
       if (run.length && fileChange !== (run[0].sections[0].kind === 'diff')) {
-        flush();
+        flush(true);
       }
-      runTurn = turn || runTurn;
+      runTurn = turn;
+      blocked = blocked || interactive || !!entry.preview;
+      review = review || requiresReview;
       if (toolDiff && last) {
         last.sections.push(section);
         return;
@@ -635,6 +796,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       const paired = result ? (section.callId ? awaiting.get(section.callId) : unnamed[unnamedResult]) : undefined;
       if (paired) {
         paired.sections.push(section);
+        if (!entry.sections[index + 1]?.toolDiff) appendEditPatch(paired, raw);
         if (section.callId) {
           awaiting.delete(section.callId);
         } else {
@@ -644,6 +806,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
         return;
       }
       const member: ActivityEntry = { key: JSON.stringify(['activity', item.itemId, index]), sections: [section] };
+      if (raw && !entry.sections[index + 1]?.toolDiff) appendEditPatch(member, raw);
       run.push(member);
       last = member;
       if (section.toolType === 'tool-call') {

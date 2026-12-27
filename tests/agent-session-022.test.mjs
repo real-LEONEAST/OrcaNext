@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
-import { currentThreadGoal, mergeCatalogModels, rewindFloor, rewindTarget } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
+import { currentThreadGoal, mergeCatalogModels, rewindFloor, rewindTarget, rewindTargets,
+  PHONE_REWIND, REWIND_FILES } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
+import { transcriptRows, sameTranscriptMessage } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
 import { inlineVisualImages, visualDirective, visualDocument, visualNavigationAllowed,
   VISUAL_INLINE_MAX_CHARS } from '../entry/src/main/ets/rpc/ChatMedia.ets';
 import { chatSections } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
@@ -117,6 +121,158 @@ test('rewind candidates exclude mid-turn messages and old epochs do not merge in
   journal.refreshTail({ epoch: 'new', items: [], liveCursor: { epoch: 'new', sequence: 1 } });
   assert.equal(journal.apply({ cursor: { epoch: 'old', sequence: 6 }, items: [injected], removedItemIds: [] }), false);
   assert.deepEqual(journal.ordered(), []);
+});
+
+const userId = 'orca:mobile%3A1';
+const user = { itemId: userId, sequence: 3, revision: 1, turnScope: { kind: 'thread' },
+  body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hello' }] } };
+const marker = { itemId: 'turn', sequence: 4, revision: 1, body: { kind: 'turn', userItemId: userId } };
+const accepted = { clientMessageId: 'mobile:1', dispatchState: 'accepted', providerItemId: 'codex:a:b:0' };
+const cursor = sequence => ({ epoch: 'e', sequence });
+const history = (items, submissions) => ({ sessionId: 'chat', epoch: 'e', fence: 7, hasOlder: true,
+  items, submissions, liveCursor: cursor(5), window: { oldest: cursor(items[0].sequence) } });
+
+test('only confirmed personal openers with restorable input are eligible in native and portable modes', () => {
+  const eligible = (input, submissions = [], portable = false) =>
+    rewindTargets([input, marker], cursor(2), submissions, portable).has(userId);
+  for (const fields of [
+    { from: { kind: 'agent' } }, { asker: {} }, { origin: 'connector' }, { command: {} }, { sentAs: 'other' },
+    { typedBy: { by: 'agent' } }, { typedBy: { by: 'device', own: false } }, { automationRun: {} },
+    { origin: 'automation-run' }, { origin: 'card-answer' }, { origin: 'bot-created' }, { tookOver: {} },
+    { queued: true }, { queuedMessageId: 'queued' }, { undelivered: true }, { notStarted: true },
+    { dispatchState: 'rejected' }, { state: 'pending' }, { state: 'failed' }, { status: 'undelivered' },
+    { blocks: [{ type: 'image-ref', path: ' ' }] }, { blocks: [...user.body.blocks, { type: 'image-ref' }] },
+  ]) assert.equal(eligible({ ...user, body: { ...user.body, ...fields } }), false, JSON.stringify(fields));
+  for (const patch of [{ sequence: 2 }, { agentId: 'subagent' }, { queued: true }, { shortened: true },
+    { turnScope: { kind: 'unknown' } }, { turnScope: { kind: 'turn', turnItemId: 'unloaded' } },
+    { previewMail: { sender: 'Worker', detail: 'test', subject: 'topic' } }]) {
+    assert.equal(eligible({ ...user, ...patch }), false);
+  }
+  assert.equal(rewindTargets([user]).size, 0);
+  assert.equal(eligible(user), true);
+  assert.equal(eligible({ ...user, turnScope: undefined }), true);
+  for (const by of ['host', 'device']) for (const blocks of [
+    user.body.blocks, [{ type: 'image-ref', path: '/a.png' }], [...user.body.blocks, { type: 'image-ref', path: '/a.png' }],
+  ]) assert.equal(eligible({ ...user, body: { ...user.body, typedBy: { by }, blocks } }), true);
+  for (const providerItemId of [null, undefined, 'orca:a', 'codex:a:b:-1', 'claude:%zz:b', 'malformed']) {
+    const evidence = [{ ...accepted, providerItemId }];
+    assert.equal(eligible(user, evidence), false);
+    assert.equal(eligible(user, evidence, true), true);
+  }
+  assert.equal(eligible(user, [accepted]), true);
+  assert.equal(eligible(user, [{ ...accepted, providerItemId: 'claude:session:uuid' }]), true);
+  for (const patch of [{ dispatchState: 'rejected' }, { dispatchState: 'unknown' },
+    { dispatchState: 'pending', handoverRecorded: true }, { answeredInTurn: { via: 'steer' } }]) {
+    for (const portable of [true, false]) assert.equal(eligible(user, [{ ...accepted, ...patch }], portable), false);
+  }
+  assert.equal(eligible(user, [{ ...accepted, handoverRecorded: true, handedOverAt: 200 }]), true);
+});
+
+test('paged and live submission evidence merges within one epoch and never promotes cached items', () => {
+  const journal = new ChatTimeline();
+  journal.restorePreview('e', [user]);
+  journal.refreshTail(history([marker], [{ ...accepted, dispatchState: 'rejected' }]));
+  assert.equal(journal.isPreview(userId), true);
+  assert.equal(journal.startsPage(marker.itemId), true);
+  journal.prepend(history([user], [accepted, { clientMessageId: 'older' }]));
+  assert.equal(journal.isPreview(userId), false);
+  assert.equal(journal.submissionHistory().length, 2);
+  const ids = () => rewindTargets(journal.ordered(), cursor(0), journal.submissionHistory());
+  assert.equal(ids().size, 0);
+  journal.apply({ items: [], cursor: cursor(6), removedItemIds: [], submissions: [accepted] });
+  assert.equal(ids().has(userId), true);
+  assert.equal(journal.submissionHistory().length, 2);
+  journal.refreshTail(history([marker]));
+  assert.equal(ids().has(userId), true);
+  journal.refreshTail({ ...history([marker]), epoch: 'next', liveCursor: { epoch: 'next', sequence: 1 } });
+  assert.deepEqual(journal.submissionHistory(), []);
+  assert.equal(journal.prepend(history([user], [accepted])), false);
+  assert.equal(ids().size, 0);
+});
+
+// Execute ChatPane's actual projection, offer and confirm handlers without rendering or writing to a host.
+const paneSource = readFileSync(new URL('../entry/src/main/ets/ui/ChatPane.ets', import.meta.url), 'utf8');
+const methods = ['renderTimeline', 'rewindBinding', 'rewindableIds', 'canRewind', 'timelineReady', 'canChangeOption',
+  'offerRewind', 'rewindStamp', 'currentRewindItem', 'rewind'].map(name =>
+  paneSource.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
+const code = ts.transpileModule('class Pane {\n' + methods.join('\n') + '\n}', {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 }
+}).outputText;
+const dependencies = { rewindFloor, rewindTargets, PHONE_REWIND, REWIND_FILES, chatSections, transcriptRows,
+  CHAT_TAIL_LIMIT: 50, streamingAssistantKey: () => '', localized: key => key, $r: key => key,
+  chatRefusalMessage: code => code };
+const Pane = Function(...Object.keys(dependencies), code + '\nreturn Pane;')(...Object.values(dependencies));
+function paneFixture() {
+  const calls = [];
+  const rpc = { async rewindChat(...args) { calls.push(args); return { ok: false, refusal: { code: 'denied' } }; } };
+  const timeline = new ChatTimeline();
+  timeline.reset(history([user, marker], [accepted]));
+  const ui = Object.assign(new Pane(), { timeline, messages: new Map(), rows: { replace() {} }, hostId: 'host',
+    sessionId: 'chat', connectionEpoch: 2, generation: 1, journalEpoch: 'e', online: true, visible: true,
+    rewindScope: 0, queued: [], draft: {}, prompts: [], promptReady: true, capabilities: [PHONE_REWIND],
+    chatOptions: { rewind: { supported: true } }, service: { chatTails: { write() {} }, rpcFor: () => rpc },
+    updateWork() {}, updateGoal() {}, updateContext() {}, settlePublishedSend() {}, async load() {} });
+  ui.optionsBinding = ui.rewindBinding();
+  ui.renderTimeline(false);
+  return { ui, calls };
+}
+
+test('row eligibility updates before rendering on preview replacement, submission and context floor changes', () => {
+  const { ui } = paneFixture();
+  const row = () => ui.lastDisplayRows[0];
+  const original = row();
+  assert.equal(original.rewindItemId, userId);
+  ui.chatOptions.threadGoal = { contextFloor: cursor(3) };
+  ui.renderTimeline(false);
+  assert.equal(row().rewindItemId, undefined);
+  assert.equal(sameTranscriptMessage(original, row()), false);
+  ui.chatOptions.contextUsage = { contextFloor: cursor(2) };
+  ui.renderTimeline(false);
+  assert.equal(row().rewindItemId, userId);
+  ui.chatOptions.contextUsage = { contextFloor: { epoch: 'previous', sequence: 1 } };
+  ui.renderTimeline(false);
+  assert.equal(row().rewindItemId, undefined);
+  ui.chatOptions.threadGoal = undefined;
+  ui.timeline.apply({ items: [], cursor: cursor(6), removedItemIds: [], submissions: [{ ...accepted, dispatchState: 'rejected' }] });
+  ui.renderTimeline(false);
+  assert.equal(row().rewindItemId, undefined);
+  ui.timeline.restorePreview('e', [user]);
+  ui.timeline.refreshTail(history([marker]));
+  ui.renderTimeline(false);
+  assert.equal(row().rewindItemId, undefined);
+  ui.timeline.prepend(history([user]));
+  ui.renderTimeline(false);
+  assert.equal(row().rewindItemId, userId);
+});
+
+test('confirmation rechecks the live map, binding, epoch, cursor and fence before chat-only rewind', async () => {
+  for (const change of [
+    ui => ui.messages.delete(userId),
+    ui => ui.messages.set(userId, { item: { ...user, body: { ...user.body, command: {} } } }),
+    ui => ui.messages.set(userId, { item: { ...user, revision: 2 } }),
+    ui => { ui.working = true; }, ui => { ui.connectionEpoch++; }, ui => { ui.generation++; },
+    ui => { ui.sessionId = 'other'; }, ui => { ui.hostId = 'other'; }, ui => ui.timeline.trackFence(8),
+    ui => ui.timeline.apply({ items: [], cursor: cursor(6), removedItemIds: [] }),
+    ui => ui.timeline.reset({ ...history([user, marker]), epoch: 'other' }),
+    ui => { ui.chatOptions.contextUsage = { contextFloor: cursor(3) }; },
+  ]) {
+    const { ui, calls } = paneFixture();
+    await ui.offerRewind(userId);
+    assert.equal(ui.rewindOpen, true);
+    change(ui);
+    await ui.rewind();
+    assert.deepEqual(calls, [], String(change));
+  }
+  const stale = paneFixture();
+  await stale.ui.offerRewind(userId);
+  stale.ui.timeline.apply({ items: [], cursor: cursor(6), removedItemIds: [] });
+  stale.ui.renderTimeline(false);
+  assert.equal(stale.ui.rewindOpen, false);
+  assert.deepEqual(stale.calls, []);
+  const { ui, calls } = paneFixture();
+  await ui.offerRewind(userId);
+  await ui.rewind();
+  assert.deepEqual(calls, [['chat', 7, { itemId: userId, expectedEpoch: 'e' }]]);
 });
 
 test('journal transitions replace reported goals and a context boundary limits rewind', () => {

@@ -28,7 +28,7 @@ function button(source, child) {
 }
 
 test('disclosure, activity and mail titles round the full hit area and restore press opacity', () => {
-  for (const label of ['this.section.summary ?', 'this.row.value.activitySummary', 'this.sourceMark()']) {
+  for (const label of ['this.section.summary ?', 'suffix: this.attention()', 'this.sourceMark()']) {
     const props = button(message, label);
     assert.match(props, control, label);
     assert.match(props, /\.width\('100%'\)/);
@@ -41,7 +41,7 @@ test('disclosure, activity and mail titles round the full hit area and restore p
 
 test('message actions and body copy have their own corners while code stays clipped and text selectable', () => {
   for (const start of ['Button(section.media.kind', 'app.string.chat_view_changes',
-    'Button(this.row.value.sections[index].title', 'app.string.agent22_rewind_action']) {
+    'Button(this.row.value.sections[index].title', 'SymbolGlyph(glyph)']) {
     assert.match(section(message, start, '.onClick('), /\.borderRadius\(RADIUS\.(tile|control)\)/);
   }
   assert.match(button(message, 'rectangle_on_rectangle'), tile);

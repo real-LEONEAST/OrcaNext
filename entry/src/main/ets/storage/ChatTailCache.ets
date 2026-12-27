@@ -1,5 +1,5 @@
 import { utf8 } from '../protocol/Bytes';
-import { AgentMail, agentMail, chatMessageText, mailHarness, mailItems } from '../rpc/AgentMail';
+import { AgentMail, agentMail, chatMessageText, inputSource, mailCategory, mailHarness, mailItems } from '../rpc/AgentMail';
 import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 import { AutomationSnapshot, readAutomationMessage } from '../ui/models/AutomationMessage';
@@ -134,6 +134,7 @@ function previewItem(item: ChatItem): ChatItem | undefined {
   if (mail && typeof mail.sender === 'string' && typeof mail.subject === 'string' && typeof mail.detail === 'string') {
     previewMail = {
       sender: previewText(mail.sender), subject: previewText(mail.subject), detail: previewText(mail.detail),
+      category: mailCategory(item),
       time: Number.isFinite(mail.time) ? mail.time : undefined, icon: mailHarness(mail.icon),
       itemEventId: /^e\d+$/.test(mail.itemEventId ?? '') ? mail.itemEventId : undefined, answered: mail.answered === true
     };
@@ -169,10 +170,11 @@ function previewItem(item: ChatItem): ChatItem | undefined {
     body.automationRun = automationRun;
   }
   if (item.body.typedBy !== undefined) {
-    body.typedBy = { kind: 'user' };
+    body.typedBy = item.body.typedBy?.by === 'agent' ? { by: 'agent' } : { kind: 'user' };
   }
   return {
     itemId: item.itemId, sequence: item.sequence, revision: item.revision, body, previewMail,
+    previewSource: previewMail || automatic ? undefined : inputSource(item) || undefined,
     sequenceIndex: Number.isSafeInteger(item.sequenceIndex) ? item.sequenceIndex : undefined,
     observedAt: Number.isFinite(item.observedAt) ? item.observedAt : undefined,
     turnScope: validId(item.turnScope?.turnItemId ?? '') ? { kind: 'turn', turnItemId: item.turnScope?.turnItemId } : undefined

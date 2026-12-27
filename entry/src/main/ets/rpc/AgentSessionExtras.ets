@@ -1,5 +1,7 @@
 import { t } from '../ui/models/Localizer';
 import type { ChatItem } from './RuntimeRpc';
+import type { ChatSubmissionState } from './AgentControl';
+import { inputSource } from './AgentMail';
 import type { ChatModelChoice } from './ChatComposerOptions';
 
 export const PHONE_REWIND = 'agent-session.rewind.phone.v1';
@@ -59,17 +61,87 @@ export interface ChatStatus {
 }
 export interface ChatStatusEvent { type: string; sessions?: ChatStatus[]; session?: ChatStatus; sessionIds?: string[] }
 
-export function rewindTarget(item: ChatItem, items: ChatItem[], floor?: JournalPosition): boolean {
-  if (item.body.kind !== 'message' || item.body.role !== 'user' ||
-    ['automation-run', 'card-answer', 'bot-created'].includes(item.body.origin ?? '') ||
-    (floor !== undefined && item.sequence <= floor.sequence) || item.turnScope?.kind === 'unknown') {
+function personalInput(item: ChatItem, floor?: JournalPosition): boolean {
+  const body = item.body;
+  if (body.kind !== 'message' || body.role !== 'user' || inputSource(item) || item.previewMail ||
+    item.agentId || item.shortened || item.queued || item.undelivered || body.queued || body.queuedMessageId ||
+    body.notStarted || body.pending || body.undelivered || body.question !== undefined || body.resolution ||
+    ['card-answer', 'bot-created', 'restart-continuation'].includes(body.origin ?? '') ||
+    [body.dispatchState, body.state, body.status].some(value => value !== undefined &&
+      !['accepted', 'sent', 'delivered', 'completed'].includes(value)) ||
+    !Number.isSafeInteger(item.sequence) || (floor && item.sequence <= floor.sequence)) return false;
+  // restoreRewindDraft can reconstruct stored image refs only. Never silently lose an image.
+  return body.blocks === undefined || (Array.isArray(body.blocks) && body.blocks.every(block =>
+    !!block && (block.type === 'text' || (block.type === 'image-ref' && typeof block.path === 'string' &&
+      !!block.path.trim() && !/^data:/i.test(block.path)))));
+}
+
+// The host keys submissions by an encoded client ID, not the bare operation ID.
+const ESCAPED_PART = /^[\s\S]{0,40}~orca-oversized~[1-9]\d*~[0-9a-f]{16}$/;
+
+function submissionKey(id: string): string {
+  try {
+    return 'orca:' + (ESCAPED_PART.test(id) ? '%FF' : '') + encodeURIComponent(id);
+  } catch {
+    return '';
+  }
+}
+
+function nativeProviderKey(key?: string | null): boolean {
+  if (typeof key !== 'string') return false;
+  const parts = key.split(':');
+  if (!(parts[0] === 'claude' && parts.length === 3) &&
+    !(parts[0] === 'codex' && parts.length === 4 && /^\d+$/.test(parts[3]) && Number.isSafeInteger(Number(parts[3])))) {
     return false;
   }
-  if (item.turnScope?.kind !== 'turn') {
-    return true;
+  try {
+    return parts.every(part => part.startsWith('%FF') ? ESCAPED_PART.test(decodeURIComponent(part.slice(3))) :
+      decodeURIComponent(part).trim().length > 0);
+  } catch {
+    return false;
   }
-  const turn = items.find(row => row.itemId === item.turnScope?.turnItemId);
-  return (turn?.body.turnLifecycle?.userItemId ?? turn?.body.userItemId) === item.itemId;
+}
+
+// Build the opener and submission indexes once per projection. Only confirmed journal items belong here.
+export function rewindTargets(items: ChatItem[], floor?: JournalPosition, submissions: ChatSubmissionState[] = [],
+  portable: boolean = false): Set<string> {
+  const turns = new Map<string, string>();
+  const openers = new Set<string>();
+  const evidence = new Map<string, ChatSubmissionState>();
+  for (const item of items) {
+    const turn = item.body.kind === 'turn' ? item.body : item.body.turnLifecycle;
+    if (turn?.userItemId && !item.agentId && turn.outcome !== 'rejected' && turn.outcome !== 'send-rejected') {
+      turns.set(item.itemId, turn.userItemId);
+      openers.add(turn.userItemId);
+    }
+  }
+  for (const state of submissions) {
+    if (state.clientMessageId) evidence.set(submissionKey(state.clientMessageId), state);
+    if (state.userItemId) evidence.set(state.userItemId, state);
+  }
+  const ids = new Set<string>();
+  for (const item of items) {
+    const id = item.itemId;
+    if (!id || !personalInput(item, floor)) continue;
+    const scope = item.turnScope;
+    if (scope?.kind === 'turn') {
+      if (!scope.turnItemId || turns.get(scope.turnItemId) !== id) continue;
+    } else if ((scope && scope.kind !== 'thread') || !openers.has(id)) continue;
+    const submission = evidence.get(id);
+    if (submission) {
+      if (submission.dispatchState === 'rejected' || submission.dispatchState === 'unknown' ||
+        submission.notAnswered || submission.answeredInTurn?.via === 'steer' ||
+        (submission.handoverRecorded && submission.handedOverAt === undefined) ||
+        (submission.dispatchState === 'pending' && !Number.isFinite(submission.handedOverAt)) ||
+        (!portable && (submission.dispatchState !== 'accepted' || !nativeProviderKey(submission.providerItemId)))) continue;
+    }
+    ids.add(id);
+  }
+  return ids;
+}
+
+export function rewindTarget(item: ChatItem, items: ChatItem[], floor?: JournalPosition): boolean {
+  return items.includes(item) && rewindTargets(items, floor).has(item.itemId);
 }
 
 export function rewindFloor(items: ChatItem[], epoch: string, reported?: JournalPosition): JournalPosition {

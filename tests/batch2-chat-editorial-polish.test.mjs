@@ -221,7 +221,7 @@ test('ChatMessage and ChatPane fix user bubble symmetry, inline turn status, and
   assert.match(msg, /orca_chat_user_border/);
   assert.doesNotMatch(msg, /backgroundColor\(\$r\('app\.color\.orca_chat_composer'\)\)/);
   const actions = msg.slice(msg.indexOf('userActionsBar() {'), msg.indexOf('message() {'));
-  assert.match(actions, /CopyTextButton\(\{ text: this\.row\.value\.copyText \?\? ''/);
+  assert.match(actions, /rectangle_on_rectangle[^]*?copyChatText\(this.getUIContext\(\), this.row.value.copyText \?\? ''/);
   assert.match(actions, /agent22_rewind_action/);
   const markdown = read('entry/src/main/ets/ui/ChatMarkdown.ets');
   assert.match(markdown, /if \(!this\.compactWidth && index === this\.firstContent && this\.messageCopy\.trim\(\)\)/);
