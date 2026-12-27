@@ -100,6 +100,9 @@ test('P2 UI components wire decisions, read-only Bot files, segmented shell, exp
   assert.match(card, /canSendDecision\(/);
   assert.doesNotMatch(card, /TextOverflow\.Ellipsis/);
   assert.match(itemsPage, /itemAutomationsSection\(/);
+  assert.match(itemsPage, /bot_view_automations[^]*?this\.onAutomations\(this\.bot\)/);
+  assert.match(itemsPage, /this\.canCreateAutomation && this\.online\(\)[^]*?auto_new[^]*?this\.onCreateAutomation\(\)/);
+  assert.match(itemsPage, /groupBotItems\(this\.items\)\.needsYou[^]*?filterMode === 'unread'/);
 
   const filesPane = read('entry/src/main/ets/ui/BotFilesPane.ets');
   assert.match(filesPane, /botFolderWorktreeTarget\(this\.folderWorkspaceId\)/);

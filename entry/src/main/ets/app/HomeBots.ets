@@ -3,6 +3,7 @@ import { BotGroup } from '../rpc/BotGroupsRpc';
 import { BOTS_MOBILE, BotLiveState, summarizeBotLive } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotSidebarFolder, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
+import { botCreateTarget, BotCreateTarget } from '../ui/models/BotCreateTargets';
 import { ConnectionState } from '../session/HostSession';
 import { HostSnapshot, OrcaClientService } from './OrcaClientService';
 
@@ -24,6 +25,7 @@ export interface HomeBotHost {
   hostName: string;
   folders: BotSidebarFolder[];
   groups: BotGroup[];
+  creation?: BotCreateTarget;
 }
 
 interface BotLiveCache {
@@ -40,6 +42,9 @@ class BotCatalog {
   request?: Promise<DesktopBotList>;
   generation = 0;
   listingPending = false;
+  discovering = false;
+  statusPending = false;
+  capabilities?: string[];
   groups?: BotGroup[];
   groupGeneration = 0;
   groupsPending = false;
@@ -92,7 +97,7 @@ export class HomeBots {
   }
 
   sync(hosts: HostSnapshot[], refresh: boolean = false, includeLive: boolean = false,
-    includeGroups: boolean = false): void {
+    includeGroups: boolean = false, discover: boolean = includeLive): void {
     const online = hosts.filter(host => host.state === ConnectionState.Connected);
     const epochs = new Map(online.map(host => [host.profile.hostId, host.connectionEpoch]));
     this.catalogs.forEach((catalog, id) => {
@@ -107,8 +112,11 @@ export class HomeBots {
       const catalog = this.catalogs.get(id) ?? new BotCatalog(host);
       this.catalogs.set(id, catalog);
       catalog.name = host.profile.name;
-      if (refresh || !catalog.request) {
+      if (refresh || !catalog.request || (discover && !catalog.discovering)) {
         catalog.listingPending = true;
+        catalog.discovering = discover;
+        catalog.statusPending = discover;
+        catalog.capabilities = undefined;
         catalog.request = this.load(id, catalog, ++catalog.generation, includeLive);
         // Only the selected host's conversation pane also awaits this request.
         catalog.request.catch(() => {});
@@ -148,10 +156,22 @@ export class HomeBots {
     }
   }
 
+  private async readCapabilities(id: string): Promise<string[] | undefined> {
+    try {
+      const status = await this.client.rpcFor(id).status();
+      return status?.capabilities ?? [];
+    } catch {
+      return undefined;
+    }
+  }
+
   private async load(id: string, catalog: BotCatalog, generation: number, includeLive: boolean): Promise<DesktopBotList> {
     const current = (): boolean => this.catalogs.get(id) === catalog && generation === catalog.generation;
     try {
       const rpc = this.client.rpcFor(id);
+      // The background session inventory needs only bots.list. Interactive directories
+      // also discover permissions, even when there are no conversations to summarize.
+      const statusRead = catalog.discovering ? this.readCapabilities(id) : undefined;
       const listing = await rpc.listBots();
       if (!current()) {
         throw new RpcError('disconnected', 'Bot catalog read was superseded');
@@ -160,22 +180,27 @@ export class HomeBots {
       catalog.listingPending = false;
       catalog.live.clear();
       this.update();
-      if (includeLive && listing.botsEnabled !== false && Array.isArray(listing.bots) && listing.bots.length > 0) {
-        const status = await rpc.status().catch(() => undefined);
+      if (statusRead) {
+        const capabilities = await statusRead;
         if (!current()) {
           throw new RpcError('disconnected', 'Bot catalog read was superseded');
         }
-        if (status?.capabilities?.includes(BOTS_MOBILE)) {
+        catalog.statusPending = false;
+        catalog.capabilities = capabilities;
+        this.update();
+        if (includeLive && listing.botsEnabled !== false && Array.isArray(listing.bots) &&
+          listing.bots.length && catalog.capabilities?.includes(BOTS_MOBILE)) {
           this.loadLiveSummaries(id, catalog, current);
         }
         return { bots: listing.bots, botsEnabled: listing.botsEnabled, needsYou: listing.needsYou,
           needsYouAt: listing.needsYouAt, needsYouStaleInMs: listing.needsYouStaleInMs,
-          botSidebarFolders: listing.botSidebarFolders, capabilities: status?.capabilities };
+          botSidebarFolders: listing.botSidebarFolders, capabilities };
       }
       return listing;
     } catch (error) {
       if (current()) {
         catalog.listing = undefined;
+        catalog.statusPending = false;
         catalog.listingPending = false;
         this.update();
       }
@@ -225,11 +250,14 @@ export class HomeBots {
       if (catalog.listingPending || (catalog.groupsPending && listing?.botsEnabled !== false)) {
         settled = false;
       }
+      const creation = catalog.discovering ? botCreateTarget(hostId, catalog.name, catalog.epoch, listing,
+        catalog.capabilities, catalog.listingPending || catalog.statusPending) : undefined;
       if (listing?.botsEnabled === false) {
+        if (creation) hosts.push({ hostId, hostName: catalog.name, folders: [], groups: [], creation });
         return;
       }
       hosts.push({ hostId, hostName: catalog.name, folders: listing?.botSidebarFolders?.folders ?? [],
-        groups: catalog.groups ?? [] });
+        groups: catalog.groups ?? [], creation });
       if (!listing || !Array.isArray(listing.bots)) {
         return;
       }

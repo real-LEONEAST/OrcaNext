@@ -60,6 +60,10 @@ test('Stage 2 adds Sessions|Workspaces segmented tab and real setRead-backed don
   assert.match(index, /sessions_clear_done/);
   assert.match(index, /clearDoneSessions\(/);
   assert.match(index, /this\.agentFeed\?\.markRead\(row, row\.time\)/);
+  assert.match(index, /if \(this.sessionSubTab === 'sessions'\)[^]*?\.bindMenu\(this.sessionMenu\(\)\)/);
+  assert.match(index, /sessionBatchRows\(\)[^]*?partitionAgentSessions\(this.agentsListed\(\), this.clearedDoneKeys\)/);
+  assert.equal(index.match(/(?:onAdd|action): \(\) => this.startWorkspace\(this.agentFilterHost\)/g).length, 2);
+  assert.doesNotMatch(index, /onAdd:[^\n]+this\.sessionSubTab = 'workspaces'/);
 });
 
 test('expanded rail scrolls all ordered destinations and keeps Settings outside the scroller', () => {

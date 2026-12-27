@@ -97,8 +97,10 @@ test('Stage 1 fixes light grouped backgrounds, settings divider, and HomePage pa
   const home = read('entry/src/main/ets/ui/HomePage.ets');
   assert.match(home, /\.backgroundColor\(\$r\('app\.color\.orca_grouped'\)\)/);
   assert.match(home, /app\.string\.home_pair_computer/);
-  assert.match(home, /FloatingSearchBar\(\{[\s\S]*?home_search_sessions[\s\S]*?onSearchTap: \(\) => this\.onSearch\(\)/);
-  assert.doesNotMatch(home, /InlineSearchField|botQuery/);
+  assert.match(home, /FloatingSearchBar\(\{[^]*?home_search_all[^]*?onQueryChange: \(value: string\) => this\.query = value/);
+  assert.match(home, /if \(this\.query\.trim\(\)\)[^]*?this\.searchResults\(\)/);
+  assert.doesNotMatch(home, /InlineSearchField|botQuery|onSearchTap|readOnlyTrigger/);
+  assert.match(home, /bindSheet\(\$\$this.startOpen[^]*?surfaceSheetBlurStyle\(\)/);
 
   const settings = read('entry/src/main/ets/ui/SettingsPage.ets');
   assert.match(settings, /settings_system_notifications[\s\S]*?this\.line\(\)[\s\S]*?settings_app_lock/);

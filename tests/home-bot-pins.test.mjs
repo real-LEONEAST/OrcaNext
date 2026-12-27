@@ -277,7 +277,8 @@ test('late group, Bot and live responses cannot repopulate a refreshed or discon
 
 test('the group route picks its exact initial id once, even across refresh and back to the list', async () => {
   const source = readUI('BotGroupsPage');
-  const method = source.slice(source.indexOf('  private async load('), source.indexOf('  private beginEdit('));
+  const method = source.slice(source.indexOf('  private roomKey()'), source.indexOf('  private saveDraft(')) +
+    source.slice(source.indexOf('  private async load('), source.indexOf('  private beginEdit('));
   const chosen = [];
   let groups = [group('similar')];
   const page = Object.assign(pageMethods(method), { online: true, alive: true, request: 0, initialGroupId: 'target',
@@ -352,4 +353,28 @@ test('Feed observes pins without a menu while Bots retains its menu, search and 
     assert.ok(zh.has(key) && en.has(key), key);
     assert.deepEqual(zh.get(key).match(/%[ds]/g), en.get(key).match(/%[ds]/g), key);
   }
+});
+
+test('group portraits retain missing members and never borrow a namesake across computers', () => {
+  const room = group('room', 'one', 'missing');
+  room.remoteMembers = [{ botId: 'one', name: 'Alice', environmentId: 'other' }];
+  const rows = [row('a', 'one', 0, { name: 'Alice', avatar: 'upload:A' }),
+    row('b', 'one', 0, { name: 'Alice', avatar: 'upload:B' }), row('b', 'missing')];
+  const portraits = () => homeBotList(rows, [mirror('a', [], [room]), mirror('b', [], [room])], pins())
+    .ordinary.filter(item => item.kind === 'group').map(item => item.portrait);
+  const [a, b] = portraits();
+  assert.deepEqual(a.members.map(bot => bot.avatar), ['upload:A', undefined, undefined]);
+  assert.deepEqual(a.members.map(bot => bot.name), ['Alice', '?', 'Alice']);
+  assert.equal(b.members[0].avatar, 'upload:B');
+  assert.notEqual(a.version, b.version);
+  for (const change of [() => rows[0].bot.name = 'Renamed', () => rows[0].bot.avatar = 'upload:C',
+    () => room.revision++, () => room.members[0].sessionId = 'replaced', () => room.remoteMembers[0].botId = 'new']) {
+    const previous = portraits()[0].version;
+    change();
+    assert.notEqual(portraits()[0].version, previous);
+  }
+  const list = readUI('HomeBotList');
+  assert.match(list, /item\.portrait\?\.version/);
+  assert.match(list, /BotGroupFaces\([\s\S]*faceSize: 40/);
+  assert.match(list, /bg_member_count[\s\S]*ui_chevron_right[\s\S]*this\.onGroupOpen\?\.\(item\.hostId, item\.id\)/);
 });

@@ -1,4 +1,6 @@
 import { url } from '@kit.ArkTS';
+import { BotConversation, botFolderWorktreeTarget } from '../../rpc/BotRpc';
+import type { SessionTab, SessionTabs } from '../../rpc/RuntimeRpc';
 
 export interface DrawerWebTab {
   browserPageId: string;
@@ -62,6 +64,53 @@ export function drawerTabCount(hasHome: boolean, webTabCount: number, relatedCou
   const web = Number.isFinite(webTabCount) ? Math.max(0, Math.floor(webTabCount)) : 0;
   const related = Number.isFinite(relatedCount) ? Math.max(0, Math.floor(relatedCount)) : 0;
   return home + web + related;
+}
+
+export function tabBadgeText(count: number): string {
+  return count > 99 ? '99+' : count.toString();
+}
+
+// A terminal split has several selectable leaves but only one header tab.
+// Browser listings use page IDs, while session snapshots also carry tab IDs.
+export function visibleTabCount(tabs: SessionTab[], webTabs: DrawerWebTab[] = []): number {
+  const ids = new Set<string>();
+  const pages = new Set<string>();
+  for (const tab of tabs) {
+    if (!tab?.id || tab.closed) {
+      continue;
+    }
+    const id = tab.type === 'terminal' ? tab.parentTabId ?? tab.id : tab.id;
+    if (tab.type === 'browser' && tab.browserPageId) {
+      if (pages.has(tab.browserPageId)) {
+        continue;
+      }
+      pages.add(tab.browserPageId);
+    }
+    ids.add(id);
+  }
+  let count = ids.size;
+  for (const web of webTabs) {
+    if (web.browserPageId && !pages.has(web.browserPageId)) {
+      pages.add(web.browserPageId);
+      count++;
+    }
+  }
+  return count;
+}
+
+export function botDrawerTabCount(workspaceId: string, snapshot: SessionTabs | undefined,
+  webTabs: DrawerWebTab[], current?: BotConversation): number {
+  const folder = botFolderWorktreeTarget(workspaceId);
+  if (folder && snapshot && botFolderWorktreeTarget(snapshot.worktree) === folder &&
+    Array.isArray(snapshot.tabs) && snapshot.publicationEpoch !== 'none' && !snapshot.publicationEpoch?.startsWith('none:')) {
+    const tabs = snapshot.tabs.filter(tab =>
+      !tab.worktreeId || botFolderWorktreeTarget(tab.worktreeId) === folder);
+    return visibleTabCount(tabs, webTabs);
+  }
+  // Older hosts: only the currently open chat is evidence, never the history list.
+  const open = !!current?.id && !current.closed &&
+    (!current.worktreeId || botFolderWorktreeTarget(current.worktreeId) === folder);
+  return drawerTabCount(open, mergeDrawerWebTabs(webTabs).length);
 }
 
 function safeHttpHref(raw: string): string {
@@ -296,7 +345,9 @@ export function mergeDrawerTabs(input: DrawerTabsMergeInput): DrawerTabsMerged {
       url: tab.url
     });
   }
-  const related = mergeDrawerWebTabs(Array.isArray(input.relatedPages) ? input.relatedPages : []);
+  const pageIds = new Set(webTabs.map(tab => tab.browserPageId));
+  const related = mergeDrawerWebTabs(Array.isArray(input.relatedPages) ? input.relatedPages : [])
+    .filter(tab => !pageIds.has(tab.browserPageId));
   for (let i = 0; i < related.length; i++) {
     const tab = related[i];
     entries.push({

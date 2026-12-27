@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
+import { botDrawerTabCount, mergeDrawerWebTabs, tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 import { BotItemCounts } from '../entry/src/main/ets/app/BotItemCounts.ets';
 import { findBotConversation, readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
 import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
@@ -397,9 +398,39 @@ test('the clipboard dot and segment badge disappear at zero without replacing th
   assert.match(segment, /if \(\(option\.badgeCount \?\? 0\) > 0\)[\s\S]*?UnreadDotBadge/);
   assert.match(segment, /=> option\.value .*option\.badgeCount/);
   assert.match(index, /ui_clipboard_list'\),\s+badgeCount: this\.needsYouCount/);
-  assert.match(index, /drawerTabCount\(!!this\.chat\.id, this\.webTabs\.length\)[\s\S]*?badgeText: count\.toString\(\)/);
+  const quick = index.slice(index.indexOf('  private headerQuickActions('), index.indexOf('  private setChatsOpen('));
+  assert.match(quick, /const count = botDrawerTabCount\([^]*?bot_tab_count'\), count\)[^]*?badgeText: tabBadgeText\(count\)/);
+  assert.match(index, /quickActions: this\.headerQuickActions\(\), tabAction: this\.tabsAction\(\)/);
+  assert.doesNotMatch(quick, /botChats\.length|count = this\.needsYouCount/);
+  assert.match(quick, /badgeText:[^]*?this\.setChatsOpen\(true\)/);
+  assert.match(index, /if \(!this.itemDetail\) \{\s*DetailHeader\([^]*?this.botSegmentBar\(\)/);
+  assert.match(index, /onBackPressed\(\(\) => \{[^]*?param.detailBack\(\)/);
   assert.match(index, /value: 'items',\s+label: itemsLabel,\s+badgeCount: this\.needsYouCount/);
   assert.match(index, /if \(this\.needsYouCount > 0\) \{\s+UnreadDotBadge/);
+});
+
+test('the drawer badge reflects the current chat and deduplicated web pages, never closed Bot history', () => {
+  const method = index.slice(index.indexOf('  private headerQuickActions('), index.indexOf('  private setChatsOpen('));
+  const js = ts.transpileModule('class Header { ' + method + ' }', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const deps = { botDrawerTabCount, tabBadgeText, botItemsLabel: String, localizedArgs: (_, count) => String(count), $r: id => id };
+  const header = Function(...Object.keys(deps), js + '\nreturn new Header()')(...Object.values(deps));
+  const page = { browserPageId: 'web', index: 0 };
+  Object.assign(header, { supportsItems: true, chat: { id: 'current' }, needsYouCount: 11, route: { bot: { folderWorkspaceId: 'w' } },
+    botChats: [{ id: 'old', closed: true }], webTabs: mergeDrawerWebTabs([page, page]) });
+  assert.equal(header.headerQuickActions()[0].badgeCount, 11);
+  assert.equal(header.headerQuickActions().length, 1);
+  assert.equal(header.tabsAction().badgeText, '2');
+  header.webTabs = [];
+  assert.equal(header.tabsAction().badgeText, '1');
+  header.botTabs = { worktree: 'folder:w', publicationEpoch: 'live', tabs: [
+    { id: 'left', type: 'terminal', parentTabId: 'split' }, { id: 'right', type: 'terminal', parentTabId: 'split' },
+    { id: 'other', worktreeId: 'folder:other' }, { id: 'closed', closed: true },
+    ...Array.from({ length: 99 }, (_, i) => ({ id: 'tab-' + i, type: 'agent-session' }))
+  ] };
+  assert.equal(header.tabsAction().label, '100');
+  assert.equal(header.tabsAction().badgeText, '99+');
 });
 
 test('owner.comment keeps the original request and forwards skipped question indices', async () => {

@@ -9,6 +9,8 @@ import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
 import { BotChatRows, botChatGlyph, chatBadges, chatStatusLabel } from './BotChatRows';
+import { BotCreateSheet } from './BotCreateSheet';
+import { botEntry, BotEntry, BotCreateKind, BotCreateTarget, createTargets } from './models/BotCreateTargets';
 import { BotAvatar } from './BotAvatar';
 import { FloatingSearchBar, InlineSearchField } from './FloatingSearchBar';
 import { HomeBotList, homePinMenu, watchHomePins } from './HomeBotList';
@@ -58,6 +60,12 @@ export struct BotConversationsPage {
   onBack: () => void = () => {};
   onOpen: (chat: BotConversation, bot: DesktopBot, verifyHome: boolean) => void = () => {};
   onItems: (bot: DesktopBot) => void = () => {};
+  onPair: () => void = () => {};
+  onCreateGroup: (hostId: string) => void = () => {};
+  @Prop @Watch('refresh') refreshVersion: number = 0;
+  @State private createOpen: boolean = false;
+  @State private createKind: BotCreateKind = 'bot';
+  @State private refreshing: boolean = false;
   onGroups: () => void = () => {};
   onGroupOpen?: (hostId: string, groupId: string) => void;
   onHomeBotOpen?: (row: HomeBotRow) => void;
@@ -457,6 +465,7 @@ export struct BotConversationsPage {
   }
 
   private refresh(): void {
+    if (!this.visible || !this.active) return;
     this.syncCatalog(true);
     if (this.state === ConnectionState.Connected) {
       this.loadBots(true);
@@ -516,7 +525,7 @@ export struct BotConversationsPage {
   }
 
   private async openChat(bot: DesktopBot, chat?: BotConversation, home: boolean = false): Promise<void> {
-    if (this.actionBusy || this.state !== ConnectionState.Connected) {
+    if ((!home && !chat) || this.actionBusy || this.state !== ConnectionState.Connected) {
       return;
     }
     this.actionProblem = '';
@@ -543,17 +552,7 @@ export struct BotConversationsPage {
     this.actionBusy = true;
     try {
       const rpc = this.service!.rpcFor(host);
-      let target: BotConversation;
-      if (home || chat?.home === true) {
-        target = await openBotHomeConversation(rpc, bot, chat);
-      } else {
-        const opened = await rpc.startBotConversation(bot.id);
-        if (!opened.sessionId) {
-          throw new Error('Missing Bot session');
-        }
-        target = { id: opened.sessionId, liveSessionId: opened.sessionId, title: localized($r('app.string.bot_new_chat')),
-          home: false, agent: bot.agent, worktreeId: bot.folderWorkspaceId };
-      }
+      const target = await openBotHomeConversation(rpc, bot, chat);
       if (current()) {
         if (this.botId === bot.id) {
           this.loadChats(true);
@@ -625,24 +624,86 @@ export struct BotConversationsPage {
     return formatRelativeTime(summary?.lastActiveAt);
   }
 
-  private overflowMenu(): MenuElement[] {
-    const items: MenuElement[] = [];
-    if (this.hostId) {
-      items.push({ value: localized($r('app.string.bot_groups')), action: () => this.onGroups() });
-      items.push({ value: localized($r('app.string.bot_automations')), action: () => {
-        const selectedBot = this.bots.find(entry => entry.id === this.botId);
-        this.onAutomations(selectedBot);
-      } });
-    }
-    items.push({ value: localized($r('app.string.bot_refresh')), action: () => this.refresh() });
-    return items;
+  private entry(): BotEntry {
+    return this.acrossHosts() ? botEntry(this.homeHosts, this.hasHomeRows()) : 'none';
   }
 
-  private quickStartChat(): void {
-    const target = this.bots.find(entry => entry.id === this.botId) ?? this.displayedBots()[0];
-    if (target) {
-      this.openChat(target);
+  private startCreate(kind: BotCreateKind): void {
+    const targets = createTargets(this.homeHosts, kind);
+    if (!targets.length || !this.active || this.createOpen) return;
+    this.searchInput.stopEditing();
+    if (kind === 'group' && targets.length === 1) {
+      this.chooseGroup(targets[0]);
+      return;
     }
+    this.createKind = kind;
+    this.createOpen = true;
+  }
+
+  private chooseGroup(target: BotCreateTarget): void {
+    const host = this.service!.getHostSnapshot(target.hostId);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== target.epoch ||
+      !createTargets(this.homeHosts, 'group').some(row => row.hostId === target.hostId && row.epoch === target.epoch)) {
+      this.refresh();
+      return;
+    }
+    this.createOpen = false;
+    this.onCreateGroup(target.hostId);
+  }
+
+  private creationMenu(): MenuElement[] {
+    return [
+      { value: localized($r('app.string.bot_create_new')), action: () => this.startCreate('bot') },
+      { value: localized($r('app.string.bot_create_group')), action: () => this.startCreate('group') }
+    ];
+  }
+
+  @Builder
+  private createSheet() {
+    BotCreateSheet({ service: this.service, kind: this.createKind, hosts: this.homeHosts,
+      onCancel: () => this.createOpen = false,
+      onGroup: (target: BotCreateTarget) => this.chooseGroup(target),
+      onCreated: (row: HomeBotRow) => {
+        this.createOpen = false;
+        this.refresh();
+        this.onHomeBotOpen?.(row);
+      } })
+  }
+
+  @Builder
+  private createAction() {
+    if (this.entry() === 'both') {
+      Button({ type: ButtonType.Normal }) {
+        UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 20, tint: $r('app.color.orca_ink') })
+      }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+        .accessibilityText($r('app.string.bot_create_options')).bindMenu(this.creationMenu())
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+    } else if (this.entry() === 'bot' || this.entry() === 'group') {
+      IconButton({ glyph: $r('app.media.ui_plus'),
+        label: localized(this.entry() === 'bot' ? $r('app.string.bot_create_new') : $r('app.string.bot_create_group')),
+        action: () => this.startCreate(this.entry() === 'bot' ? 'bot' : 'group') })
+    }
+  }
+
+  private emptyMessage(): string {
+    if (!this.acrossHosts()) return localized($r('app.string.bot_empty'));
+    if (this.homeHosts.some(host => host.creation?.bot === 'loading')) return localized($r('app.string.bot_loading'));
+    if (this.homeHosts.some(host => host.creation?.bot === 'unreadable')) return localized($r('app.string.bot_read_failed'));
+    if (this.homeHosts.some(host => host.creation?.bot === 'unsupported')) return localized($r('app.string.bot_create_old'));
+    return localized($r('app.string.bot_pc_closed'));
+  }
+
+  @Builder
+  private refreshableList() {
+    Refresh({ refreshing: $$this.refreshing }) {
+      Column() {
+        this.botList()
+      }.width('100%').height('100%')
+    }.width('100%').layoutWeight(1).onRefreshing(() => {
+      this.refresh();
+      const reads = this.homeHosts.map(host => this.catalog?.listingFor(host.hostId)?.catch(() => undefined));
+      Promise.all(reads).then(() => { if (this.visible) this.refreshing = false; });
+    })
   }
 
   @Builder
@@ -736,8 +797,11 @@ export struct BotConversationsPage {
           IconButton({ glyph: $r('app.media.ui_message_circle'), label: localized($r('app.string.bot_main_chat')), showLabel: true, filled: true,
             available: !this.actionBusy, action: () => this.openChat(bot, undefined, true) }).margin(4)
         }
-        IconButton({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.bot_new_conversation')), showLabel: true,
-          filled: true, available: !this.actionBusy, action: () => this.openChat(bot) }).margin(4)
+        IconButton({ glyph: $r('app.media.ui_calendar_clock'), label: localized($r('app.string.bot_automations')),
+          showLabel: true, filled: true, available: !this.actionBusy, action: () => {
+            const selectedBot = this.bots.find(entry => entry.id === bot.id);
+            if (selectedBot) this.onAutomations(selectedBot);
+          } }).margin(4)
         if (this.capabilities.includes(BOTS_ITEMS)) {
           IconButton({ glyph: $r('app.media.ui_clipboard_list'), label: localized($r('app.string.bot_items')), showLabel: true,
             filled: true, available: !this.actionBusy, action: () => {
@@ -830,7 +894,7 @@ export struct BotConversationsPage {
     Scroll(this.listScroller) {
       Column({ space: 8 }) {
         if (this.acrossHosts()) {
-          HomeBotList({ rows: this.homeRows, hosts: this.homeHosts, pins: this.pins, query: this.query,
+          HomeBotList({ service: this.service, rows: this.homeRows, hosts: this.homeHosts, pins: this.pins, query: this.query,
             chatMatches: this.homeMatches, searching: this.searchPhase === 'loading',
             needsOnly: this.needsOnly, showPaused: this.showPaused, onGroupOpen: this.onGroupOpen,
             botContent: this.homeBot })
@@ -958,7 +1022,7 @@ export struct BotConversationsPage {
         if (this.showBack) {
           ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
         }
-        Text('Bots')
+        Text($r('app.string.nav_bots'))
           .fontSize(PAGE_TITLE.fontSize)
           .lineHeight(lineHeightFp(PAGE_TITLE))
           .fontWeight(PAGE_TITLE.fontWeight)
@@ -966,46 +1030,47 @@ export struct BotConversationsPage {
           .fontColor($r('app.color.orca_ink'))
           .layoutWeight(1)
           .padding({ left: this.showBack ? 0 : SCREEN_INSET })
-        if (this.bots.length > 0 && this.capabilities.includes(BOTS_MOBILE)) {
-          IconButton({
-            glyph: $r('app.media.ui_plus'),
-            label: localized($r('app.string.bot_new_conversation')),
-            available: !this.actionBusy && this.state === ConnectionState.Connected,
-            action: () => this.quickStartChat()
-          })
-        }
-        Button({ type: ButtonType.Normal }) {
-          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
-        }
-        .width(44).height(44).padding(0).borderRadius(22).backgroundColor(Color.Transparent)
-        .accessibilityText(localized($r('app.string.detail_more_actions')))
-        .bindMenu(this.overflowMenu())
-        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+        this.createAction()
       }.height(56).width('100%').padding({ right: 6 }).alignItems(VerticalAlign.Center)
       if (this.hostId) {
-        HostSwitcher({ service: this.service, hostId: this.hostId, compact: true, onSelect: this.onSwitchHost })
-          .constraintSize({ maxWidth: '80%' }).alignSelf(ItemAlign.Start).margin({ left: 12, bottom: 4 })
+        Row() {
+          HostSwitcher({ service: this.service, hostId: this.hostId, compact: true, onSelect: this.onSwitchHost })
+            .constraintSize({ maxWidth: '65%' })
+          Blank()
+          if (this.showBack) {
+            IconButton({ glyph: $r('app.media.ui_users_round'), label: localized($r('app.string.bot_groups')),
+              action: this.onGroups })
+            IconButton({ glyph: $r('app.media.ui_calendar_clock'), label: localized($r('app.string.bot_automations')),
+              action: () => this.onAutomations() })
+          }
+          IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.bot_refresh')),
+            action: () => this.refresh() })
+        }.width('100%').padding({ left: 12, right: 6, bottom: 4 })
       }
-      if (this.state !== ConnectionState.Connected && !this.hasHomeRows()) {
+      if (this.entry() === 'first') {
+        Notice({ title: localized($r('app.string.bot_empty')), action: localized($r('app.string.bot_create_new')),
+          onAction: () => this.startCreate('bot') })
+      } else if (this.state !== ConnectionState.Connected && !this.hasHomeRows()) {
         Notice({ title: this.hostId ? localized($r('app.string.bot_wait_connection')) : localized($r('app.string.bot_pair_hint')), detail: this.problem,
-          action: this.hostId ? localized($r('app.string.action_reconnect')) : '', onAction: () => this.refresh() })
+          action: localized(this.hostId ? $r('app.string.action_reconnect') : $r('app.string.home_pair_computer')),
+          onAction: () => this.hostId ? this.refresh() : this.onPair() })
       } else {
-        ReadNotice({ read: this.botStatus, subject: 'Bot', retry: () => this.refresh() })
-        if (!this.botsEnabled && !this.hasHomeRows()) {
+        ReadNotice({ read: this.botStatus, subject: localized($r('app.string.nav_bots')), retry: () => this.refresh() })
+        if (!this.acrossHosts() && !this.botsEnabled) {
           Notice({ title: localized($r('app.string.bot_pc_closed')) })
         } else if (this.acrossHosts() ? !this.hasHomeRows() : this.bots.length === 0) {
           if (this.botStatus.phase === 'loading' || this.botStatus.phase === 'slow') {
             LoadingSkeleton({ label: localized($r('app.string.bot_loading')) })
           } else if (this.botStatus.phase === 'ready') {
-            Notice({ title: localized($r('app.string.bot_empty')) })
+            Notice({ title: this.emptyMessage(), action: localized($r('app.string.action_retry')),
+              onAction: () => this.refresh() })
           }
         } else if (this.wide) {
           this.searchBar()
           if (!this.acrossHosts() && this.query.trim()) {
             this.searchResults()
           } else {
-            this.botList()
+            this.refreshableList()
           }
         } else {
           Stack({ alignContent: Alignment.Bottom }) {
@@ -1013,7 +1078,7 @@ export struct BotConversationsPage {
               if (!this.acrossHosts() && this.query.trim()) {
                 this.searchResults()
               } else {
-                this.botList()
+                this.refreshableList()
               }
             }.width('100%').height('100%')
             FloatingSearchBar({
@@ -1036,6 +1101,10 @@ export struct BotConversationsPage {
         }
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_grouped'))
+    .bindSheet($$this.createOpen, this.createSheet(), {
+      title: { title: localized(this.createKind === 'bot' ? $r('app.string.bot_create_new') : $r('app.string.bot_create_group')) },
+      height: SheetSize.LARGE, showClose: false, preferType: SheetType.BOTTOM,
+      blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
     .bindSheet($$this.filterOpen, this.filterSheet(), { title: { title: localized($r('app.string.bot_filter')) }, height: 200,
       showClose: true, preferType: SheetType.BOTTOM,
       blurStyle: surfaceSheetBlurStyle(),

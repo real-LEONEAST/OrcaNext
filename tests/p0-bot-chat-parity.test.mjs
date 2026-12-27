@@ -18,6 +18,21 @@ test('DetailHeader supports optional avatar and up to two quick actions with ell
   assert.match(header, /@Prop avatarBot\?: DesktopBot = undefined;/);
   assert.match(header, /@Prop quickActions: HeaderQuickAction\[\] = \[\];/);
   assert.match(header, /this\.quickActions\.slice\(0, 2\)/);
+  assert.match(header, /@Prop tabAction\?: HeaderQuickAction/);
+  assert.match(header, /if \(this\.tabAction && this\.quickActions\.length\) \{\s+this\.quickActionButton\(this\.quickActions\[0\]\)/);
+  assert.match(header, /if \(!this\.tabAction \|\| !this\.quickActions\.length\) \{\s+if \(this\.actions\.length\)/);
+  assert.ok(header.indexOf('.bindMenu(this.moreActions())') < header.indexOf('this.quickActionButton(this.tabAction)'));
+  assert.match(header, /\.accessibilityText\(item\.label\)/);
+  assert.match(header, /this\.onRefresh\(\)/);
+  assert.match(header, /action: this\.onBack/);
+  const session = read('entry/src/main/ets/ui/SessionDetailPage.ets');
+  assert.match(session, /publishedTabCount\(this\.publishedTabs, this\.tabsReady\)/);
+  assert.match(session, /localizedArgs\(\$r\('app.string.bot_tab_count'\), count\), badgeText: tabBadgeText\(count\)/);
+  assert.match(session, /infoTitle: worktreeTitle\(this\.worktree!\)/);
+  assert.match(session, /actions: this\.sessionActions\(\)/);
+  assert.match(session, /tabAction: this\.tabsAction\(\)/);
+  assert.match(session, /if \(this\.launchOnOpen && !this\.createdSessionId && !this\.launchSuggested && this\.canLaunch\(\)\)/);
+  assert.match(session, /NewTabSheet\(\{\s+mode: 'workspace'[\s\S]+onOpenWorkspaceAgent: [\s\S]+onCreateTerminal:[\s\S]+onCreateBlankWeb:/);
   assert.match(header, /BotAvatar\(\{ bot: this\.avatarBot, hostId: this\.avatarHostId, avatarSize: 28/);
   assert.match(header, /\.maxLines\(1\)\.textOverflow\(\{ overflow: TextOverflow\.Ellipsis \}\)/);
 
@@ -174,7 +189,9 @@ test('automations filter by bot id, prefill selected bot on create, and keep glo
   assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: this\.hostId, root: true,\s*(?:bottomInset: [^,]+,\s*)?onSwitchHost:/);
   assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: \(param as HostToolsRoute\)\.hostId,\s*initialBotId: \(param as HostToolsRoute\)\.initialBotId/);
 
-  const botPage = read('entry/src/main/ets/ui/BotConversationsPage.ets');
-  assert.match(botPage, /onAutomations: \(bot\?: DesktopBot\) => void = \(\) => \{\};/);
-  assert.match(botPage, /this\.onAutomations\(selectedBot\);/);
+  // A2 moves Bot-scoped automations out of the root overflow. Keep checking the
+  // reachable Items action and its original host instead of requiring that duplicate.
+  const items = read('entry/src/main/ets/ui/BotItemsPage.ets');
+  assert.match(items, /this\.onAutomations\(this\.bot\)/);
+  assert.match(index, /new HostToolsRoute\(\(param as BotItemsRoute\)\.hostId, bot\.id, bot\.name\)/);
 });

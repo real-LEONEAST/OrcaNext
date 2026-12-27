@@ -1,3 +1,5 @@
+import type { OrcaClientService } from '../app/OrcaClientService';
+import { BotGroupFaces } from './BotGroupFaces';
 import { common } from '@kit.AbilityKit';
 import { HomeBotHost, HomeBotRow } from '../app/HomeBots';
 import { BotConversation } from '../rpc/RuntimeRpc';
@@ -57,6 +59,7 @@ export struct HomeBotList {
   @Prop @Watch('rebuild') needsOnly: boolean = false;
   @Prop @Watch('rebuild') showPaused: boolean = true;
   @BuilderParam botContent: (item: HomeListItem, divided: boolean) => void;
+  service?: OrcaClientService;
   onGroupOpen?: (hostId: string, groupId: string) => void;
   @State private view: HomeListView = homeBotList([], [], { keys: [], folded: [] });
 
@@ -98,19 +101,27 @@ export struct HomeBotList {
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 
+  private sourceLabel(item: HomeListItem): string {
+    return item.portrait ? item.hostName + ' · ' +
+      localizedArgs($r('app.string.bg_member_count'), item.portrait.members.length) : item.hostName;
+  }
+
   @Builder
   private collection(item: HomeListItem) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
-        Stack() {
-          UiIcon({ glyph: item.kind === 'folder' ? $r('app.media.repo_folder') : $r('app.media.ui_users_round'),
-            tint: $r('app.color.orca_accent'), iconSize: 21 })
-        }.width(40).height(40).borderRadius(12).backgroundColor($r('app.color.orca_raised'))
+        if (item.portrait) {
+          BotGroupFaces({ hostId: item.hostId, members: item.portrait.members, faceSize: 40, service: this.service })
+        } else {
+          Stack() {
+            UiIcon({ glyph: $r('app.media.repo_folder'), tint: $r('app.color.orca_accent'), iconSize: 21 })
+          }.width(40).height(40).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+        }
         Column({ space: 3 }) {
           Text(item.name).fontSize(ROW_TITLE_MEDIUM.fontSize).lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
             .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(item.hostName).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+          Text(this.sourceLabel(item)).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
             .fontColor($r('app.color.orca_secondary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         if (item.kind === 'folder') {
@@ -128,7 +139,7 @@ export struct HomeBotList {
       .padding({ left: 14, right: 14, top: 10, bottom: 10 }).backgroundColor(Color.Transparent)
       .accessibilityText(item.kind === 'folder' && !this.query.trim() ?
         this.foldLabel(item.name + ' · ' + item.hostName, item.folded, item.needsYouCount) :
-        item.name + ' · ' + item.hostName)
+        item.name + ' · ' + this.sourceLabel(item))
       .onClick(() => {
         if (item.kind === 'group') {
           this.onGroupOpen?.(item.hostId, item.id);
@@ -146,7 +157,7 @@ export struct HomeBotList {
     // fields without serializing unrelated metadata from the desktop.
     const row = item.row;
     const bot = row?.bot;
-    return JSON.stringify([item.key, first, item.nested, item.folded, item.hostName, item.name, item.needsYouCount,
+    return JSON.stringify([item.key, item.portrait?.version, first, item.nested, item.folded, item.hostName, item.name, item.needsYouCount,
       row?.workingCount, row?.liveState, row?.preview, row?.lastActiveAt, bot?.paused, bot?.agent, bot?.folderWorkspaceId,
       bot?.avatar, bot?.avatarColor, bot?.avatarOutfit, item.matchingChats]);
   }

@@ -7,7 +7,7 @@ import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
 import {
   affectsBot, ReadChanges, verifiedBotChat, ViewedActivity, ViewedPane
 } from '../entry/src/main/ets/app/ViewedActivity.ets';
-import { readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
+import { readBotConversations, readBotDirectory } from '../entry/src/main/ets/app/BotConversations.ets';
 import { agentActivityRows, chatPaneKey, sessionIdForPane } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { BOTS_MOBILE, botFolderWorktreeTarget } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
@@ -40,7 +40,7 @@ function component(text, names, fields, bindings = {}, prefix = '') {
   const js = ts.transpileModule(prefix + '\nclass Page {\n' + methods.join('\n') + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
-  const deps = { ConnectionState, ViewedPane, verifiedBotChat, affectsBot, BOTS_MOBILE, readBotConversations,
+  const deps = { ConnectionState, ViewedPane, verifiedBotChat, affectsBot, BOTS_MOBILE, readBotConversations, readBotDirectory,
     botFolderWorktreeTarget, sessionIdForPane, sessionTabForPane, viewedTabPane, publishedTab,
     localized: x => x, $r: x => x, ...bindings };
   return Object.assign(Function(...Object.keys(deps), js + ';return new Page()')(...Object.values(deps)), fields);

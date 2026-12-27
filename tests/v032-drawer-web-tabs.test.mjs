@@ -15,6 +15,7 @@ import {
   closeFallbackTarget,
   compactAddress,
   compactHost,
+  botDrawerTabCount,
   drawerTabCount,
   drawerTabSubtitle,
   drawerTabTitle,
@@ -119,7 +120,25 @@ async function fixture(t, options = {}) {
   return { session, runtime, requests };
 }
 
-test('drawer count combines the main chat, web tabs, and optional related pages', () => {
+test('published Bot tabs win over history, split panes and duplicate browser sources', () => {
+  const snapshot = { worktree: 'folder:bot', publicationEpoch: 'p', tabs: [
+    { id: 'live', type: 'agent-session' }, { id: 'live', type: 'agent-session' },
+    { id: 'closed', type: 'agent-session', closed: true },
+    { id: 'a', type: 'terminal', parentTabId: 'pair' }, { id: 'b', type: 'terminal', parentTabId: 'pair' },
+    { id: 'c', type: 'file', parentTabId: 'pair' },
+    { id: 'other', type: 'file', worktreeId: 'folder:another' },
+    { id: 'b1', type: 'browser', browserPageId: 'page' }, { id: 'b2', type: 'browser', browserPageId: 'page' }
+  ] };
+  const web = [tab('page', 0, 'https://same.test', ''), tab('p2', 1, 'https://same.test', '')];
+  assert.equal(botDrawerTabCount('bot', snapshot, web, { id: 'history' }), 5);
+  assert.equal(botDrawerTabCount('bot', { ...snapshot, tabs: [] }, [], { id: 'history' }), 0);
+  assert.equal(botDrawerTabCount('bot', undefined, web, { id: 'old', closed: true }), 2);
+  assert.equal(botDrawerTabCount('different', snapshot, [], { id: 'live', worktreeId: 'bot' }), 0);
+  assert.equal(botDrawerTabCount('bot', undefined, [...web, ...web], { id: 'live' }), 3);
+  assert.equal(mergeDrawerTabs({ webTabs: web, relatedPages: web, activePageId: 'p2' }).count, 2);
+});
+
+test('legacy drawer fallback clamps invalid source lengths', () => {
   assert.equal(drawerTabCount(false, 0), 0);
   assert.equal(drawerTabCount(true, 1), 2);
   assert.equal(drawerTabCount(true, 3, 2), 6);
@@ -314,7 +333,14 @@ test('Bot Detail drawer wires web tabs, BrowserPane, the new-tab capsule, and th
   assert.match(index, /BotDrawerTabsSection\(/);
   assert.match(index, /BotDrawerTabsFab\(/);
   assert.match(index, /BrowserPane\(\{ service: this\.service, hostId: this\.route!\.hostId/);
-  assert.match(index, /drawerTabCount\(!!this\.chat\.id, this\.webTabs\.length\)/);
+  assert.match(index, /NewTabSheet\(\{\s*mode: 'bot', service: this\.service, hostId: route\.hostId/);
+  assert.match(index, /onOpenWeb: \(url: string\) => this\.createWebTab\(url\)/);
+  assert.match(index, /this\.webTabs = mergeDrawerWebTabs\(/);
+  assert.match(index, /botDrawerTabCount\(/);
+  assert.match(index, /tabBadgeText\(count\)/);
+  assert.doesNotMatch(index, /visible: this\.webTabsSupported && this\.webCreateSupported/);
+  assert.match(index, /BotDrawerTabsFab\(\{\s*visible: true, connected:[^]*?onNewTab: \(\) => this\.openNewTab\(\)/);
+  assert.match(index, /\.bindSheet\(\$\$this\.newTabOpen[^]*?if \(!this\.newTabBusy && !this\.webCreating\) action\.dismiss\(\)/);
   assert.match(index, /localizedArgs\(\$r\('app\.string\.bot_tab_count'\), count\)/);
   assert.match(index, /private async createWebTab\(/);
   assert.match(index, /private async closeWebTab\(/);
@@ -324,12 +350,17 @@ test('Bot Detail drawer wires web tabs, BrowserPane, the new-tab capsule, and th
   const section = read('entry/src/main/ets/ui/BotDrawerTabsSection.ets');
   assert.match(section, /app\.media\.ui_globe/);
   assert.match(section, /app\.media\.ui_x/);
-  assert.match(section, /GroupedCard\(/);
+  const sheet = read('entry/src/main/ets/ui/NewTabSheet.ets');
+  assert.match(sheet, /GroupedCard\(/);
   assert.match(section, /motionAnimateParam\(/);
   assert.match(section, /TransitionEffect\.IDENTITY/);
   assert.match(section, /ROW_TITLE/);
-  assert.match(section, /新标签页/);
-  assert.match(section, /normalizeNewTabUrl\(/);
+  assert.match(section, /app\.string\.ws_new_tab/);
+  assert.match(section, /if \(this\.connected && !this\.creating\)[\s\S]+this\.onNewTab\(\)/);
+  assert.doesNotMatch(section, /this\.webTabsSupported|this\.webCreateSupported/);
+  assert.match(sheet, /if \(this\.mode === 'bot' && this\.botId\) \{\s+this\.botActions\(\)/);
+  assert.match(sheet, /this\.webCreateSupported && \(this\.onOpenWeb \|\| this\.onCreateBlankWeb\)/);
+  assert.match(sheet, /normalizeNewTabUrl\(this\.input\)/);
   assert.doesNotMatch(section, /(?<![.\w])animateTo\s*\(/);
 
   const rpc = read('entry/src/main/ets/rpc/BrowserRpc.ets');

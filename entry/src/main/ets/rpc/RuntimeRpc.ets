@@ -45,11 +45,14 @@ import {
   QueuedMessage, QueuedMessageFields, QueuedMessageParams, RecordedSend, RecordedSendParams
 } from './ChatDelivery';
 import {
+  BotAgentChoicesResult, BotConversation, BotCreateParams, BotCreateResult, BotResetHomeResult,
   BotChatTree, BotChatTreeRow, BotItemComment, BotItemCommentReceipt, BotItemPage, BotItemsList, BotItemSnoozeTarget,
   BotItemStatusWrite, BotMemoryHistoryReply, BotMemoryUndoReply, botMethodUnavailable, BotSession,
-  BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotTurnDone, BotUpdatePatch
+  BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotUpdatePatch, decodeBotAgentChoices, isBotAgent
 } from './BotRpc';
 import { readUsageSummary, UsageSummary } from './UsageStatsRpc';
+
+export type { BotConversation, BotChatFlags } from './BotRpc';
 
 export interface RuntimeStatus {
   runtimeId: string;
@@ -237,30 +240,6 @@ export interface RuntimeClientEvent extends SubscriptionEvent {
   kinds?: string[];
 }
 
-export interface BotChatFlags {
-  working?: boolean;
-  needsYou?: boolean;
-  unread?: boolean;
-}
-
-export interface BotConversation extends BotChatFlags {
-  id: string;
-  title: string | null;
-  home: boolean;
-  origin?: string;
-  originLabel?: string;
-  foldableRunOf?: string;
-  lastActiveAt?: number;
-  // The directory badge can combine activity and thread state. Keep the host evidence separate.
-  activityUnread?: boolean;
-  unseen?: boolean;
-  turnDone?: BotTurnDone;
-  closed?: boolean;
-  liveSessionId?: string;
-  agent?: string;
-  worktreeId?: string;
-}
-
 export interface BotConversationList {
   chats: BotConversation[];
 }
@@ -297,6 +276,8 @@ interface BrowserPlacement { kind: string }
 export interface SessionTab extends BrowserTabInfo {
   id: string;
   type: string;
+  closed?: boolean;
+  worktreeId?: string;
   title: string;
   isActive: boolean;
   terminal?: string | null;
@@ -691,6 +672,9 @@ interface TerminalStreamParams extends TerminalViewportParams {
 }
 interface TerminalOutputAck { streamToken: string; units: number }
 interface BotParams { botId: string }
+interface BotStartParams extends BotParams { agent?: string }
+interface BotSeed { purpose: string }
+interface BotCreateRequest { name: string; agent: string; avatar?: string; seed?: BotSeed }
 interface MemoryUndoParams extends BotParams { id: string }
 interface TidyUpUndoParams extends BotParams { rowId: string }
 interface BotUpdateParams { botId: string; updates: BotUpdatePatch }
@@ -731,6 +715,10 @@ export class RuntimeRpc {
   private readonly repoReads = new CatalogReads<RepoList>();
   private readonly repoImages = new Map<string, string>();
   private readonly botAvatars = new Map<string, Promise<string | undefined>>();
+  private readonly botDefaults = new Map<string, DesktopBot>();
+  private readonly selectedAgents = new Map<string, string>();
+  private botDefaultsEpoch = -1;
+  private selectedEpoch = -1;
   private readonly worktreeReads = new CatalogReads<WorktreeList>();
 
   constructor(session: HostSession, random: RandomSource) {
@@ -822,7 +810,12 @@ export class RuntimeRpc {
   }
 
   async listBots(): Promise<DesktopBotList> {
+    const epoch = this.session.connectionEpoch;
     const listing = await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
+    if (epoch === this.session.connectionEpoch && Array.isArray(listing?.bots)) {
+      this.botDefaults.clear();
+      listing.bots.forEach(bot => this.rememberBot(bot, epoch));
+    }
     if (listing.botSidebarFolders !== undefined) {
       listing.botSidebarFolders = sidebarFolders(listing.botSidebarFolders);
     }
@@ -870,9 +863,54 @@ export class RuntimeRpc {
   }
 
   async updateBot(botId: string, updates: BotUpdatePatch): Promise<DesktopBot | undefined> {
+    const epoch = this.session.connectionEpoch;
     const params: BotUpdateParams = { botId, updates };
     const result = await this.session.call('bots.update', params, 45000, false) as BotUpdateReply;
+    this.rememberBot(result?.bot, epoch);
     return result?.bot;
+  }
+
+  private rememberBot(bot: DesktopBot | undefined, epoch: number): void {
+    if (!bot?.id || epoch !== this.session.connectionEpoch) {
+      return;
+    }
+    if (epoch !== this.botDefaultsEpoch) {
+      this.botDefaults.clear();
+      this.botDefaultsEpoch = epoch;
+    }
+    this.botDefaults.set(bot.id, bot);
+  }
+
+  async readBotAgentChoices(botId?: string): Promise<BotAgentChoicesResult> {
+    // The 1.4.323 read is host-scoped. botId selects the narrower fallback locally.
+    try {
+      const result = await this.session.call('bots.agentChoices', undefined, this.readTimeout, false);
+      return decodeBotAgentChoices(result, !!botId);
+    } catch {
+      return decodeBotAgentChoices(undefined, !!botId);
+    }
+  }
+
+  async createBot(params: BotCreateParams): Promise<BotCreateResult> {
+    const name = params.name.trim();
+    const seed = params.seed?.trim();
+    if (!name || name.length > 64 || /\p{Cc}/u.test(name) || !isBotAgent(params.agent) || (seed?.length ?? 0) > 1000) {
+      throw new RpcError('invalid_params', 'Invalid Bot name, agent or identity');
+    }
+    const request: BotCreateRequest = { name, agent: params.agent };
+    if (params.avatar) {
+      request.avatar = params.avatar;
+    }
+    if (seed) {
+      request.seed = { purpose: seed };
+    }
+    const epoch = this.session.connectionEpoch;
+    const result = await this.session.call('bots.create', request, 45000, false) as BotCreateResult;
+    if (!result?.bot?.id) {
+      throw new RpcError('protocol', 'Bot creation was not confirmed');
+    }
+    this.rememberBot(result.bot, epoch);
+    return result;
   }
 
   async readBotMemoryHistory(botId: string): Promise<BotMemoryHistoryReply> {
@@ -981,9 +1019,50 @@ export class RuntimeRpc {
     return await this.session.call('bots.chat.open', params, 45000) as BotSession;
   }
 
-  async startBotConversation(botId: string): Promise<BotSession> {
+  async resetBotHome(botId: string): Promise<BotResetHomeResult> {
     const params: BotParams = { botId };
-    return await this.session.call('bots.session.start', params, 45000) as BotSession;
+    const epoch = this.session.connectionEpoch;
+    const result = await this.session.call('bots.chat.reset', params, 45000, false) as BotResetHomeResult;
+    if (!result || (result.bot && result.bot.id !== botId)) {
+      throw new RpcError('protocol', 'Bot home reset was not confirmed');
+    }
+    this.rememberBot(result.bot, epoch);
+    return result;
+  }
+
+  async startBotConversation(botId: string, agent?: string): Promise<BotConversation> {
+    const epoch = this.session.connectionEpoch;
+    const bot = this.botDefaultsEpoch === epoch ? this.botDefaults.get(botId) : undefined;
+    const params: BotStartParams = { botId };
+    if (agent?.trim() && agent !== bot?.agent) {
+      if (!isBotAgent(agent)) {
+        throw new RpcError('invalid_params', 'Unknown Bot agent');
+      }
+      params.agent = agent;
+    }
+    const opened = await this.session.call('bots.session.start', params, 45000, false) as BotSession;
+    if (typeof opened?.sessionId !== 'string' || !opened.sessionId.trim()) {
+      throw new RpcError('protocol', 'Bot conversation was not confirmed');
+    }
+    if (epoch === this.session.connectionEpoch) {
+      if (this.selectedEpoch !== epoch) {
+        this.selectedAgents.clear();
+        this.selectedEpoch = epoch;
+      }
+      const key = JSON.stringify([botId, opened.sessionId]);
+      this.selectedAgents.delete(key);
+      if (params.agent) {
+        this.selectedAgents.set(key, params.agent);
+      }
+    }
+    return { id: opened.sessionId, sessionId: opened.sessionId, liveSessionId: opened.sessionId, home: false,
+      title: null, worktreeId: bot?.folderWorkspaceId, agent: params.agent ?? bot?.agent ?? '',
+      agentSource: agent?.trim() ? 'selected' : 'bot' };
+  }
+
+  selectedBotAgent(botId: string, sessionId: string): string | undefined {
+    return this.selectedEpoch === this.session.connectionEpoch ?
+      this.selectedAgents.get(JSON.stringify([botId, sessionId])) : undefined;
   }
 
   async readBotItems(botId: string, closedCursor?: string): Promise<BotItemsList> {
@@ -1612,8 +1691,15 @@ export class RuntimeRpc {
   async uploadChatAttachment(sessionId: string, name: string, byteLength: number,
     read: (length: number) => Promise<Uint8Array>, active: () => boolean,
     onProgress?: (received: number, total: number) => void): Promise<UploadedChatAttachment> {
-    if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > CHAT_ATTACHMENT_MAX_BYTES) {
+    if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
+      throw new Error('Invalid chat attachment file size');
+    }
+    if (byteLength > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('Chat attachment is too large');
+    }
+    // The attachment or its target can disappear while the picker awaits fileIo.stat.
+    if (!active()) {
+      throw new RpcError('disconnected', 'Attachment upload canceled');
     }
     const start: ChatAttachmentStartParams = { sessionId, name, byteLength };
     const upload = await this.session.call('agentSessionAttachment.uploadStart', start) as ChatAttachmentUpload;

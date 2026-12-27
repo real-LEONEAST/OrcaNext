@@ -1,16 +1,22 @@
 import { common } from '@kit.AbilityKit';
-import { IconButton, IconListRow } from './IconControls';
+import { KeyCode } from '@kit.InputKit';
+import { BotGroupEditor } from './BotGroupEditor';
+import { BotGroupFaces } from './BotGroupFaces';
+import { BotGroupTranscript } from './BotGroupTranscript';
+import { DIVIDER_INSET_AVATAR, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { GroupEntryMode, groupEditIssue, groupPortrait, mergeGroupWindow,
+  sameGroupMessage, topicChoices, TopicChoice } from './models/BotGroupPresentation';
+import { IconButton, IconListRow, UiIcon } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { QuestionAnswer } from '../rpc/AgentControl';
-import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPage, GroupPost, GroupRemoteMember,
-  GroupRemoteReply, GroupReply, GroupThread } from '../rpc/BotGroupsRpc';
+import { BotGroup, BotGroupsRpc, GroupImage, GroupMessage, GroupPage, GroupPost, matchesGroupPost } from '../rpc/BotGroupsRpc';
 import { ChatItem, DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../rpc/RuntimeRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState } from '../session/HostSession';
 import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatPromptCard } from './ChatPromptCard';
-import { Notice, PageTitle, actionFocus } from './Chrome';
+import { ActionIcon, Notice, LoadingSkeleton, actionFocus } from './Chrome';
 import { RADIUS } from './theme/Theme';
 import { homePinMenu, watchHomePins } from './HomeBotList';
 import { InitialGroup } from './models/HomeBotList';
@@ -18,8 +24,9 @@ import { localized, localizedArgs } from './models/Localized';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
 import { botMentionRank, chatMentionAt, editBotMentions } from './models/ChatMentions';
-import { GroupContact, groupAcceptsAttachments, groupContacts, groupPostRefused, groupPostText, groupRemoteReplyText,
-  groupTranscriptText, MAX_GROUP_DRAFT_ATTACHMENTS, uploadGroupAttachments } from './models/BotGroupRoom';
+import { GroupContact, groupAcceptsAttachments, groupContacts, groupPostHasAttachments, groupPostRefused,
+  groupPostText, groupTranscriptText,
+  MAX_GROUP_DRAFT_ATTACHMENTS, uploadGroupAttachments } from './models/BotGroupRoom';
 import { friendlyError } from './models/Presentation';
 
 interface GroupDraft {
@@ -27,7 +34,18 @@ interface GroupDraft {
   attachments: ChatDraftAttachment[];
   contact?: GroupContact;
   post?: GroupPost;
+  deferred?: GroupPost[];
 }
+
+interface DraftSession {
+  generation: number;
+  owners: Map<string, number>;
+  revisions: Map<string, number>;
+  drafts: Map<string, GroupDraft>;
+}
+
+// Shared only by pages belonging to the same in-memory client session.
+const sessionDrafts = new WeakMap<OrcaClientService, DraftSession>();
 
 @Component
 export struct BotGroupsPage {
@@ -35,6 +53,19 @@ export struct BotGroupsPage {
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop initialGroupId: string = '';
   restoredGroup?: GroupPage;
+  entryMode: GroupEntryMode = 'list';
+  onGroupChanged?: (hostId: string, groupId: string) => void;
+  bindBack?: (handler?: () => boolean) => void;
+  private boundHost = '';
+  @State private directId: string = '';
+  private routeInvalidated = false;
+  private rosterRequest = 0;
+  private editRequest = 0;
+  @State private listed: boolean = false;
+  @State private roomLoaded: boolean = false;
+  @State private syncProblem: string = '';
+  @State private editorOpen: boolean = false;
+  @State private review: boolean = false;
   onSelection: (id: string) => void = () => {};
   @State private pins: HomePinState = { keys: [], folded: [] };
   private initialGroup = new InitialGroup();
@@ -71,9 +102,17 @@ export struct BotGroupsPage {
   @State private imageTitle: string = '';
   @State private imageSource: string = '';
   @State private imageProblem: string = '';
-  private readonly drafts = new Map<string, GroupDraft>();
+  private drafts = new Map<string, GroupDraft>();
+  private draftOwners?: Map<string, number>;
+  private revisions = new Map<string, number>();
+  private instanceGeneration = 0;
+  private imagePath = '';
+  @State private deferred: GroupPost[] = [];
+  private exiting = false;
+  private statusRequest = 0;
+  @State private sheetBatch: number = 0;
   private promptFeed?: BotGroupPrompts;
-  private editing?: BotGroup;
+  @State private editing?: BotGroup = undefined;
   private stopWatching?: () => void;
   private alive = false;
   private epoch = 0;
@@ -85,35 +124,70 @@ export struct BotGroupsPage {
 
   aboutToAppear(): void {
     this.alive = true;
-    const page = this.restoredGroup;
+    this.exiting = false;
+    let session = sessionDrafts.get(this.service!);
+    if (!session) {
+      session = { generation: 0, owners: new Map<string, number>(), revisions: new Map<string, number>(),
+        drafts: new Map<string, GroupDraft>() };
+      sessionDrafts.set(this.service!, session);
+    }
+    this.instanceGeneration = ++session.generation;
+    this.draftOwners = session.owners;
+    this.revisions = session.revisions;
+    this.drafts = session.drafts;
+    this.boundHost = this.hostId;
+    this.bindBack?.(() => {
+      this.back();
+      return true;
+    });
+    const page = this.entryMode === 'create' ? undefined : this.restoredGroup;
     if (page && this.initialGroup.take([page.group], this.initialGroupId)) {
       this.group = page.group;
+      this.restoreDraft();
       this.messages = page.messages;
       this.hasEarlier = page.hasEarlier;
+      this.roomLoaded = true;
       this.onSelection(page.group.id);
+    } else if (this.entryMode === 'create') {
+      this.beginEdit();
+    } else if (this.entryMode === 'room') {
+      this.directId = this.initialGroupId;
     }
-    this.stopPins = watchHomePins(this.getUIContext(), state => this.pins = state);
+    this.stopPins = watchHomePins(this.getUIContext(), state => { if (this.alive) { this.pins = state; } });
     this.stopWatching = this.service!.observeHosts(() => this.syncHost());
     this.timer = setInterval(() => {
-      if (this.group && !(this.sheetOpen && this.sheet === 'edit') && !this.busy) {
+      if (this.alive && (this.group || this.directId) && !this.editorOpen && !this.busy && !this.picking) {
         this.load(false, true);
       }
     }, 4500);
   }
 
   aboutToDisappear(): void {
-    this.alive = false;
+    this.deactivate();
+    this.bindBack?.(undefined);
     this.stopPins?.();
     this.epoch = 0;
-    this.request++;
     clearInterval(this.timer);
     this.stopWatching?.();
-    this.closePrompts();
   }
 
   private hostChanged(): void {
+    if (!this.alive) {
+      return;
+    }
+    this.saveDraft(this.boundHost);
+    this.deferred = [];
+    this.boundHost = this.hostId;
+    this.routeInvalidated = true;
+    this.directId = '';
+    this.roomGeneration++;
+    this.editorOpen = false;
+    this.listed = false;
+    this.roomLoaded = false;
+    this.syncProblem = '';
+    this.mentionCaret = -1;
     this.initialGroup = new InitialGroup();
-    this.epoch = 0;
+    this.epoch = -1;
     this.groups = [];
     this.bots = [];
     this.group = undefined;
@@ -134,20 +208,29 @@ export struct BotGroupsPage {
     }
     const snapshot = this.service!.getHostSnapshot(this.hostId);
     this.hostName = snapshot?.profile.name ?? localized($r('app.string.bg_host_default'));
+    const wasOnline = this.online;
     this.online = snapshot?.state === ConnectionState.Connected;
     const epoch = this.online ? snapshot?.connectionEpoch ?? 0 : 0;
-    if (!this.online || epoch !== this.epoch) {
+    if (!this.online || !wasOnline || epoch !== this.epoch) {
       this.epoch = epoch;
       this.connection++;
+      this.preview++;
       this.request++;
+      this.busy = false;
+      this.picking = false;
+      this.sheetOpen = false;
       this.loading = false;
       this.roomReady = false;
       this.botsReady = false;
       this.capabilities = [];
       this.closePrompts();
       if (this.online) {
-        this.load();
-        this.loadBots();
+        if (this.editorOpen) {
+          this.refreshEdit();
+        } else {
+          this.load();
+          this.loadBots();
+        }
         this.loadCapabilities();
       }
     }
@@ -158,25 +241,31 @@ export struct BotGroupsPage {
   }
 
   private async loadBots(): Promise<void> {
-    const connection = this.connection;
+    const scope = this.roomScope();
+    const request = ++this.rosterRequest;
     try {
       const reply = await this.service!.rpcFor(this.hostId).listBots();
-      if (this.alive && connection === this.connection) {
+      if (this.alive && scope === this.roomScope() && request === this.rosterRequest) {
         this.bots = reply.bots ?? [];
-        this.botsReady = true;
+        this.botsReady = reply.botsEnabled !== false && Array.isArray(reply.bots);
+        if (!this.botsReady) {
+          this.editProblem = localized($r('app.string.bg_bots_read_failed'));
+        }
       }
     } catch (_) {
-      if (this.alive && connection === this.connection) {
+      if (this.alive && scope === this.roomScope() && request === this.rosterRequest) {
+        this.botsReady = false;
         this.editProblem = localized($r('app.string.bg_bots_read_failed'));
       }
     }
   }
 
   private async loadCapabilities(): Promise<void> {
-    const connection = this.connection;
+    const scope = this.roomScope();
+    const request = ++this.statusRequest;
     try {
       const status = await this.service!.rpcFor(this.hostId).status();
-      if (this.alive && connection === this.connection) {
+      if (this.alive && scope === this.roomScope() && request === this.statusRequest) {
         const capabilities = status.capabilities ?? [];
         if (capabilities.length !== this.capabilities.length ||
           capabilities.some(capability => !this.capabilities.includes(capability))) {
@@ -197,7 +286,8 @@ export struct BotGroupsPage {
   }
 
   private syncPrompts(): void {
-    if (!this.roomReady || !this.online || !this.group || !this.capabilities.includes('agent-session.structured.v1')) {
+    if (!this.roomReady || !this.online || !this.ownsRoom() || !this.group ||
+      !this.capabilities.includes('agent-session.structured.v1')) {
       return;
     }
     if (!this.promptFeed) {
@@ -214,21 +304,100 @@ export struct BotGroupsPage {
   private closePrompts(): void {
     this.promptFeed?.close();
     this.promptFeed = undefined;
+    this.prompts = [];
+    this.promptKey = '';
   }
 
   private roomKey(): string {
-    return JSON.stringify([this.hostId, this.group?.id ?? '', this.thread]);
+    return JSON.stringify([this.hostId, this.group?.id ?? this.directId ?? '', this.thread]);
   }
 
   private roomScope(): string {
-    return JSON.stringify([this.roomKey(), this.connection, this.roomGeneration]);
+    return JSON.stringify([this.roomKey(), this.connection, this.roomGeneration, this.ownsRoom()]);
+  }
+
+  private ownsRoom(): boolean {
+    const owner = this.draftOwners?.get(this.roomKey());
+    return owner === undefined || owner <= this.instanceGeneration;
+  }
+
+  private observeRevision(revision: number): number {
+    const key = this.roomKey();
+    const current = this.group?.revision ?? 0;
+    const minimum = Math.max(this.revisions.get(key) ?? 0, Number.isSafeInteger(current) ? current : 0,
+      Number.isSafeInteger(revision) ? revision : 0);
+    this.revisions.set(key, minimum);
+    return minimum;
+  }
+
+  private saveDraft(hostId: string): void {
+    if (!this.group) {
+      return;
+    }
+    const key = JSON.stringify([hostId, this.group.id, this.thread]);
+    // Keep ownership even after a newer page clears the draft. An old
+    // disappearance must neither overwrite new data nor resurrect a sent post.
+    if (this.draftOwners && this.draftOwners.get(key) !== this.instanceGeneration) {
+      return;
+    }
+    if (!this.draft && !this.attachments?.length && !this.contact && !this.held && !this.deferred?.length) {
+      this.drafts.delete(key);
+      return;
+    }
+    this.drafts.set(key, { text: this.draft, attachments: this.attachments, contact: this.contact,
+      post: this.held, deferred: this.deferred });
+  }
+
+  private restoreDraft(): void {
+    const key = this.roomKey();
+    if (this.group && this.draftOwners && this.ownsRoom()) {
+      this.draftOwners.set(key, this.instanceGeneration);
+      this.observeRevision(this.group.revision);
+    }
+    const draft = this.drafts.get(key);
+    this.draft = draft?.text ?? '';
+    this.attachments = draft?.attachments ?? [];
+    this.contact = draft?.contact;
+    this.mentionCaret = -1;
+    this.held = draft?.post;
+    this.deferred = draft?.deferred ?? [];
+  }
+
+  private deactivate(): void {
+    if (this.exiting) {
+      return;
+    }
+    this.exiting = true;
+    this.alive = false;
+    this.request++;
+    this.roomGeneration++;
+    this.connection++;
+    this.preview++;
+    this.sheetBatch++;
+    this.saveDraft(this.hostId);
+    this.closePrompts();
+  }
+
+  private exitPage(): void {
+    if (!this.exiting) {
+      this.deactivate();
+      this.onBack();
+    }
   }
 
   private pick(group?: BotGroup, thread: string = ''): void {
-    this.drafts.set(this.roomKey(), { text: this.draft, attachments: this.attachments, contact: this.contact,
-      post: this.held });
+    if (this.exiting) {
+      return;
+    }
+    this.saveDraft(this.hostId);
     this.request++;
+    this.directId = '';
+    this.busy = false;
     this.roomGeneration++;
+    this.roomLoaded = false;
+    this.syncProblem = '';
+    this.preview++;
+    this.picking = false;
     this.roomReady = false;
     this.closePrompts();
     this.sheetOpen = false;
@@ -237,23 +406,26 @@ export struct BotGroupsPage {
     this.thread = thread;
     this.messages = [];
     this.hasEarlier = false;
-    const draft = this.drafts.get(this.roomKey());
-    this.draft = draft?.text ?? '';
-    this.attachments = draft?.attachments ?? [];
-    this.contact = draft?.contact;
-    this.mentionCaret = -1;
-    this.held = draft?.post;
+    this.restoreDraft();
     this.loading = false;
     this.problem = '';
     this.load();
+    if (this.online && this.service) {
+      this.loadBots();
+      this.loadCapabilities();
+    }
   }
 
-  private async load(older: boolean = false, quiet: boolean = false): Promise<void> {
-    if (!this.online || this.loading) {
+  private async load(older: boolean = false, quiet: boolean = false, reset: boolean = false,
+    retryStale: boolean = true): Promise<void> {
+    if (!this.alive || !this.online || !this.ownsRoom() || this.loading || this.editorOpen || this.busy ||
+      (older && (!this.roomReady || !this.messages.length))) {
       return;
     }
     const request = ++this.request;
-    const group = this.group?.id;
+    const scope = this.roomScope();
+    const current = (): boolean => this.alive && request === this.request && scope === this.roomScope();
+    const group = this.group?.id || this.directId;
     const thread = this.thread || undefined;
     this.loading = true;
     if (!quiet) {
@@ -262,9 +434,12 @@ export struct BotGroupsPage {
     try {
       if (!group) {
         const listed = await this.rpc().list();
-        if (this.alive && request === this.request) {
+        if (current()) {
           this.groups = listed;
-          const initial = this.initialGroup.take(listed, this.initialGroupId);
+          this.listed = true;
+          this.syncProblem = '';
+          const initial = this.routeInvalidated || this.entryMode === 'room' || this.entryMode === 'create' ? undefined :
+            this.initialGroup.take(listed, this.initialGroupId);
           if (initial) {
             this.pick(initial);
           } else if (this.initialGroupId) {
@@ -274,59 +449,167 @@ export struct BotGroupsPage {
       } else {
         const before = older ? this.messages[0]?.sequence : undefined;
         const page = await this.rpc().read(group, thread, before);
-        if (!this.alive || request !== this.request) {
+        if (!current() || (older && this.messages[0]?.sequence !== before)) {
           return;
         }
-        this.group = page.group;
-        this.roomReady = true;
-        this.syncPrompts();
-        const byId = new Map(this.messages.map((message: GroupMessage): [string, GroupMessage] => [message.id, message]));
-        page.messages.forEach(message => byId.set(message.id, message));
-        this.messages = Array.from(byId.values()).sort((left, right) => left.sequence - right.sequence);
-        if (older || !before && byId.size <= page.messages.length) {
-          this.hasEarlier = page.hasEarlier;
+        // Even an earlier page can prove that the current roster is obsolete.
+        const minimum = this.observeRevision(page.group.revision);
+        if (!older && (!Number.isSafeInteger(page.group.revision) || page.group.revision < minimum)) {
+          if (!retryStale) {
+            throw new RpcError('protocol', 'Stale group revision');
+          }
+          this.roomReady = false;
+          this.closePrompts();
+          this.loading = false;
+          // Retry once immediately. The regular poll handles persistent lag.
+          await this.load(false, true, true, false);
+          return;
         }
-        if (this.held && byId.has(this.held.messageId)) {
+        if (this.directId) {
+          if (!this.initialGroup.take([page.group], this.directId)) {
+            return;
+          }
+          this.group = page.group;
+          this.directId = '';
+          this.restoreDraft();
+          this.onSelection(page.group.id);
+          if (!current()) {
+            return;
+          }
+        }
+        const window = mergeGroupWindow(this.group ?? page.group, reset ? [] : this.messages,
+          this.hasEarlier, page, before);
+        if (window.reload || (older && minimum > (this.group?.revision ?? 0))) {
+          // Never allow a write to cancel the authoritative reload and use a
+          // session that the earlier page just showed may no longer belong here.
+          this.roomReady = false;
+          this.closePrompts();
+          this.roomGeneration++;
+          this.picking = false;
+          this.loading = false;
+          this.loadBots();
+          this.loadCapabilities();
+          await this.load(false, true, true);
+          return;
+        }
+        // Only a fresh tail read owns the revision, approval sessions and write gate.
+        if (!older) {
+          this.group = page.group;
+          this.roomReady = true;
+          this.roomLoaded = true;
+          this.syncProblem = '';
+          this.syncPrompts();
+        }
+        if (this.messages.length !== window.messages.length ||
+          this.messages.some((message, index) => !sameGroupMessage(message, window.messages[index]))) {
+          this.messages = window.messages;
+        }
+        this.hasEarlier = window.hasEarlier;
+        const pending = this.held;
+        if (this.deferred.length) {
+          this.deferred = this.deferred.filter(post => !page.messages.some(message => matchesGroupPost(post, message)));
+          this.saveDraft(this.hostId);
+        }
+        if (pending && page.messages.some(message => matchesGroupPost(pending, message))) {
           this.clearDraft();
           this.problem = '';
         }
       }
     } catch (error) {
-      if (this.alive && request === this.request) {
+      if (current()) {
+        if (group && !older && error instanceof RpcError && error.code === 'not_found') {
+          if (!thread) {
+            this.routeInvalidated = true;
+          }
+          this.pick(thread ? this.group : undefined);
+          return;
+        }
         if (group && !older) {
           this.roomReady = false;
           this.closePrompts();
         }
-        if (!quiet) {
-          this.problem = friendlyError(error as Error, localized($r('app.string.bg_read_failed')));
-        }
+        this.syncProblem = friendlyError(error as Error, localized($r('app.string.bg_read_failed')));
       }
     } finally {
-      if (this.alive && request === this.request) {
+      if (current()) {
         this.loading = false;
       }
     }
   }
 
   private beginEdit(group?: BotGroup): void {
+    if (!this.ownsRoom() || (group && !this.roomReady)) {
+      return;
+    }
+    this.request++;
+    this.loading = false;
     this.editing = group;
     this.editName = group?.name ?? '';
     this.members = group?.members.map(member => member.botId) ?? [];
-    this.editProblem = '';
-    this.showSheet('edit');
-    this.loadBots();
+    this.review = false;
+    this.editorOpen = true;
+    if (this.online) {
+      this.refreshEdit();
+    }
   }
 
-  private changeMember(id: string): void {
-    if (this.members.includes(id)) {
-      this.members = this.members.filter(member => member !== id);
-    } else if (this.members.length < 32) {
-      this.members = [...this.members, id];
+  // Never replace the typed name or the selected ids when rebasing a draft.
+  private async refreshEdit(): Promise<void> {
+    if (!this.online || !this.editorOpen) {
+      return;
+    }
+    const scope = this.roomScope();
+    const request = ++this.editRequest;
+    const group = this.editing;
+    this.editProblem = '';
+    this.rosterRequest++;
+    this.botsReady = false;
+    try {
+      if (group) {
+        const latest = (await this.rpc().list()).find(row => row.id === group.id);
+        if (!this.alive || scope !== this.roomScope() || request !== this.editRequest || !this.editorOpen) {
+          return;
+        }
+        if (!latest) {
+          this.editProblem = localized($r('app.string.bg_read_failed'));
+          return;
+        }
+        if (this.group && this.group.id === latest.id && this.observeRevision(latest.revision) > this.group.revision) {
+          this.roomReady = false;
+          this.closePrompts();
+        }
+        if (latest.revision !== group.revision) {
+          this.review = true;
+          this.editing = latest;
+        }
+      }
+      await this.loadBots();
+    } catch (_) {
+      if (this.alive && scope === this.roomScope() && request === this.editRequest && this.editorOpen) {
+        this.editProblem = localized($r('app.string.bg_read_failed'));
+      }
+    }
+  }
+
+  private cancelEdit(): void {
+    if (this.busy || !this.editorOpen) {
+      return;
+    }
+    this.editRequest++;
+    this.editorOpen = false;
+    if (this.group) {
+      this.focusDraft();
+    }
+    if (!this.group && !this.routeInvalidated && this.entryMode === 'create') {
+      this.exitPage();
+    } else if (this.online) {
+      this.refresh();
     }
   }
 
   private async save(): Promise<void> {
-    if (!this.online || this.busy || !this.editName.trim() || !this.members.length) {
+    if (!this.alive || !this.online || !this.ownsRoom() || this.busy || !this.editorOpen || !this.botsReady || this.review ||
+      groupEditIssue(this.editName, this.members, this.bots, this.editing)) {
       return;
     }
     const scope = this.roomScope();
@@ -335,30 +618,116 @@ export struct BotGroupsPage {
     try {
       const group = await this.rpc().save(this.editName.trim(), this.members, this.editing);
       if (this.alive && scope === this.roomScope()) {
+        this.editorOpen = false;
+        this.busy = false;
+        this.onGroupChanged?.(this.hostId, group.id);
         this.pick(group, this.editing ? this.thread : '');
       }
     } catch (error) {
       if (this.alive && scope === this.roomScope()) {
-        this.editProblem = friendlyError(error as Error, localized($r('app.string.bg_save_failed')));
+        if (this.editing) {
+          // Older hosts report stale revisions as generic write failures.
+          this.review = error instanceof RpcError && error.code === 'conflict';
+          await this.refreshEdit();
+        }
+        if (this.alive && scope === this.roomScope() && !this.review && !this.editProblem) {
+          this.editProblem = friendlyError(error as Error, localized($r('app.string.bg_save_failed')));
+        }
       }
     } finally {
-      this.busy = false;
+      if (this.alive && scope === this.roomScope()) {
+        this.busy = false;
+      }
     }
   }
 
   private roomCurrent(): () => boolean {
     const scope = this.roomScope();
-    return (): boolean => this.alive && this.online && this.roomReady && this.roomScope() === scope;
+    return (): boolean => this.alive && this.online && this.ownsRoom() && this.roomReady && this.roomScope() === scope;
   }
 
   private composerReady(): boolean {
-    return this.online && this.roomReady && !this.busy && !this.picking && !this.held;
+    return this.alive && this.online && this.ownsRoom() && this.roomReady && !this.busy && !this.picking && !this.held;
   }
 
   private canSend(): boolean {
-    return this.online && this.roomReady && !this.busy && !this.picking &&
+    return this.alive && this.online && this.ownsRoom() && this.roomReady && !this.busy && !this.picking &&
       (this.attachments.length === 0 || groupAcceptsAttachments(this.capabilities, this.group)) &&
       (!!this.held || !!this.draft.trim() || this.attachments.length > 0);
+  }
+
+  private removable(): boolean {
+    return !this.busy && !this.picking && (!this.held || !groupAcceptsAttachments(this.capabilities, this.group));
+  }
+
+  private removeAttachment(uri: string): void {
+    if (!this.removable() || !this.attachments.some(item => item.uri === uri)) {
+      return;
+    }
+    if (this.held) {
+      this.deferHeld();
+    } else {
+      this.attachments = this.attachments.filter(item => item.uri !== uri);
+      this.saveDraft(this.hostId);
+    }
+  }
+
+  private deferHeld(): void {
+    if (!this.alive || !this.ownsRoom() || !this.held || this.busy || this.picking) {
+      return;
+    }
+    // The old payload and revision belong to that message id. A fresh draft
+    // starts empty, including when the host has since changed the roster.
+    this.deferred = [...this.deferred, this.held];
+    this.clearDraft();
+    this.problem = '';
+  }
+
+  private pendingSummary(post: GroupPost, index: number): string {
+    const prefix = '#' + (index + 1) + ' · ';
+    const text = groupTranscriptText(post.text, localized($r('app.string.bg_attachment'))).trim();
+    if (!post.images?.length) {
+      return prefix + text;
+    }
+    const file = post.images[0].split(/[\\/]/).pop() ?? '';
+    return prefix + localized($r('app.string.agent22_media_image')) + ' × ' + post.images.length +
+      ' · ' + (text || file);
+  }
+
+  private canRetryDeferred(post: GroupPost): boolean {
+    return this.alive && this.online && this.ownsRoom() && this.roomReady && !this.loading && !this.busy && !this.picking &&
+      (!groupPostHasAttachments(post) || groupAcceptsAttachments(this.capabilities, this.group));
+  }
+
+  private async retryDeferred(post: GroupPost): Promise<void> {
+    const saved = this.deferred.find(item => item.messageId === post.messageId);
+    if (!saved || !this.canRetryDeferred(saved)) {
+      return;
+    }
+    const current = this.roomCurrent();
+    await this.perform(localized($r('app.string.bg_send_unconfirmed')), async () => {
+      const confirmed = await this.rpc().send(saved);
+      if (confirmed && current()) {
+        this.deferred = this.deferred.filter(item => item.messageId !== saved.messageId);
+        this.saveDraft(this.hostId);
+      }
+    });
+  }
+
+  private confirmDiscard(post: GroupPost, index: number): void {
+    const scope = this.roomScope();
+    this.getUIContext().showAlertDialog({
+      title: localized($r('app.string.queue_remove')),
+      message: this.pendingSummary(post, index) + '\n' + localized($r('app.string.pres_send_unconfirmed')),
+      primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+      secondaryButton: { value: localized($r('app.string.queue_remove')), fontColor: $r('app.color.orca_danger'),
+        action: () => {
+          if (this.alive && !this.busy && scope === this.roomScope()) {
+            this.deferred = this.deferred.filter(item => item.messageId !== post.messageId);
+            this.saveDraft(this.hostId);
+          }
+        } }
+    });
   }
 
   private clearDraft(): void {
@@ -366,6 +735,7 @@ export struct BotGroupsPage {
     this.draft = '';
     this.contact = undefined;
     this.attachments = [];
+    this.saveDraft(this.hostId);
   }
 
   private async pickAttachments(images: boolean): Promise<void> {
@@ -374,6 +744,7 @@ export struct BotGroupsPage {
       return;
     }
     const current = this.roomCurrent();
+    const scope = this.roomScope();
     this.picking = true;
     this.sheetOpen = false;
     try {
@@ -382,14 +753,27 @@ export struct BotGroupsPage {
       if (current()) {
         const added = picked.filter(item => !this.attachments.some(existing => existing.uri === item.uri));
         this.attachments = [...this.attachments, ...added].slice(0, MAX_GROUP_DRAFT_ATTACHMENTS);
+        this.saveDraft(this.hostId);
       }
     } catch (_) {
       if (current()) {
         this.problem = localized($r('app.string.bg_attach_failed'));
       }
     } finally {
-      this.picking = false;
+      if (this.alive && scope === this.roomScope()) {
+        this.picking = false;
+        this.focusDraft();
+      }
     }
+  }
+
+  private focusDraft(): void {
+    const scope = this.roomScope();
+    setTimeout(() => {
+      if (this.alive && scope === this.roomScope() && this.composerReady() && !this.editorOpen && !this.sheetOpen) {
+        this.getUIContext().getFocusController().requestFocus('group-input-' + this.roomKey());
+      }
+    }, 50);
   }
 
   private async send(): Promise<void> {
@@ -403,14 +787,20 @@ export struct BotGroupsPage {
     let fallback = localized($r('app.string.bg_prepare_failed'));
     await this.perform(() => fallback, async () => {
       const rpc = this.service!.rpcFor(hostId);
+      const retry = !!this.held;
       if (!this.held) {
         try {
           if (this.contact) {
+            const request = ++this.rosterRequest;
             const roster = await rpc.listBots();
-            if (!current()) {
+            if (!current() || request !== this.rosterRequest) {
               return;
             }
             this.bots = roster.bots ?? [];
+            this.botsReady = roster.botsEnabled !== false && Array.isArray(roster.bots);
+            if (!this.botsReady) {
+              throw new RpcError('group_contact_changed', 'Unavailable group roster');
+            }
           }
           const text = groupPostText(group, this.bots, this.draft, this.contact);
           if (text.length > 100000) {
@@ -430,6 +820,8 @@ export struct BotGroupsPage {
             throw new RpcError('invalid_argument', 'Group message is too long');
           }
           this.held = post;
+          // Publish the id before the RPC can time out or another page takes over.
+          this.saveDraft(hostId);
         } catch (error) {
           if (error instanceof RpcError && error.code === 'group_contact_changed') {
             fallback = localized($r('app.string.bg_members_changed'));
@@ -441,10 +833,14 @@ export struct BotGroupsPage {
       }
       fallback = localized($r('app.string.bg_send_unconfirmed'));
       try {
-        await rpc.groups.send(this.held!);
+        const confirmed = await rpc.groups.send(this.held!);
+        if (!confirmed) {
+          return;
+        }
       } catch (error) {
-        if (groupPostRefused(error as Error)) {
+        if (!retry && current() && groupPostRefused(error as Error)) {
           this.held = undefined;
+          this.saveDraft(hostId);
           fallback = localized($r('app.string.bg_send_rejected'));
         }
         throw error as Error;
@@ -456,7 +852,7 @@ export struct BotGroupsPage {
   }
 
   private async perform(fallback: string | (() => string), action: () => Promise<void>): Promise<void> {
-    if (!this.online || this.busy) {
+    if (!this.alive || !this.online || !this.ownsRoom() || !this.roomReady || this.busy || this.editorOpen) {
       return;
     }
     const scope = this.roomScope();
@@ -471,24 +867,48 @@ export struct BotGroupsPage {
         this.problem = friendlyError(error as Error, typeof fallback === 'string' ? fallback : fallback());
       }
     } finally {
-      this.busy = false;
-      if (this.alive) {
+      if (this.alive && scope === this.roomScope()) {
+        this.busy = false;
         this.load(false, true);
       }
     }
   }
 
   private showSheet(sheet: string): void {
+    this.sheetBatch++;
     this.sheet = sheet;
     this.sheetOpen = true;
   }
 
+  private sheetOptions(batch: number): SheetOptions {
+    return {
+      title: { title: this.sheetTitle() },
+      height: this.sheet === 'attachments' ? 190 : SheetSize.LARGE,
+      onWillDismiss: (action: DismissSheetAction) => {
+        if (!this.busy && batch === this.sheetBatch) {
+          action.dismiss();
+        }
+      },
+      onDisappear: () => {
+        if (!this.alive || batch !== this.sheetBatch) {
+          return;
+        }
+        this.imageSource = '';
+        this.preview++;
+        if (this.sheet === 'contacts') {
+          this.focusDraft();
+        }
+      }
+    };
+  }
+
   private async previewImage(image: GroupImage): Promise<void> {
-    if (!this.online || !this.roomReady || !this.capabilities.includes('agent-session.attachments.phone.v1')) {
+    if (!this.alive || !this.online || !this.roomReady || !this.capabilities.includes('agent-session.attachments.phone.v1')) {
       return;
     }
     const current = this.roomCurrent();
     const preview = ++this.preview;
+    this.imagePath = image.path;
     this.imageTitle = image.name;
     this.imageSource = '';
     this.imageProblem = '';
@@ -499,10 +919,19 @@ export struct BotGroupsPage {
         this.imageSource = source;
       }
     } catch (_) {
-      if (preview === this.preview && this.sheetOpen && this.sheet === 'image') {
+      if (current() && preview === this.preview && this.sheetOpen && this.sheet === 'image') {
         this.imageProblem = localized($r('app.string.bg_image_preview_failed'));
       }
     }
+  }
+
+  private imageDecodeError(preview: number, path: string): () => void {
+    return () => {
+      if (this.alive && this.sheetOpen && this.sheet === 'image' && preview === this.preview &&
+        path === this.imagePath) {
+        this.imageProblem = localized($r('app.string.bg_image_failed'));
+      }
+    };
   }
 
   private answer(prompt: GroupPrompt, option?: string, answers?: QuestionAnswer[]): void {
@@ -520,6 +949,7 @@ export struct BotGroupsPage {
       this.perform(localized($r('app.string.bg_new_topic_failed')), async () => {
         const created = await this.rpc().newThread(groupId);
         if (this.alive && scope === this.roomScope()) {
+          this.onGroupChanged?.(this.hostId, groupId);
           this.pick(created.group, created.threadId);
         }
       });
@@ -535,19 +965,26 @@ export struct BotGroupsPage {
 
   private remove(): void {
     const group = this.group;
-    if (group && this.online && !this.busy) {
+    if (group && this.online && this.roomReady && !this.busy) {
       const scope = this.roomScope();
       this.getUIContext().showAlertDialog({
-        title: localized($r('app.string.bg_delete_title')), message: group.name,
+        title: localized($r('app.string.bg_delete_all')), message: group.name,
         primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
         secondaryButton: { value: localized($r('app.string.action_delete')), fontColor: $r('app.color.orca_danger'), action: () => {
-          if (scope !== this.roomScope()) {
+          if (!this.alive || scope !== this.roomScope()) {
             return;
           }
           this.perform(localized($r('app.string.bg_delete_failed')), async () => {
             await this.rpc().remove(group.id);
             if (this.alive && scope === this.roomScope()) {
-              this.pick();
+              this.onGroupChanged?.(this.hostId, group.id);
+              if (!this.routeInvalidated && (this.entryMode === 'room' || this.entryMode === 'create')) {
+                this.onSelection('');
+                this.exitPage();
+              } else {
+                this.groups = this.groups.filter(row => row.id !== group.id);
+                this.pick();
+              }
             }
           });
         } }
@@ -576,9 +1013,11 @@ export struct BotGroupsPage {
       const next = this.draft.slice(0, mention.start) + this.draft.slice(mention.end);
       this.draft = next;
       this.contact = contact;
+      this.saveDraft(this.hostId);
       this.mentionCaret = -1;
+      const scope = this.roomScope();
       setTimeout(() => {
-        if (this.draft === next) {
+        if (this.alive && scope === this.roomScope() && this.draft === next) {
           this.groupInput.caretPosition(mention.start);
         }
       }, 0);
@@ -604,52 +1043,32 @@ export struct BotGroupsPage {
   }
 
   private contacts(): GroupContact[] {
-    return this.group ? groupContacts(this.group, this.bots) : [];
+    return this.group ? groupContacts(this.group, this.bots,
+      localized($r('app.string.bg_unnamed')), localized($r('app.string.bg_other_computer'))) : [];
   }
 
   private back(): void {
-    if (this.group && !this.busy) {
+    if (this.exiting || this.busy) {
+      return;
+    }
+    if (this.editorOpen) {
+      this.cancelEdit();
+    } else if (this.sheetOpen) {
+      this.sheetOpen = false;
+    } else if (this.group && (this.routeInvalidated || (this.entryMode !== 'room' && this.entryMode !== 'create'))) {
       this.pick();
-    } else if (!this.busy) {
-      this.onBack();
+    } else {
+      this.exitPage();
     }
   }
 
   @Builder
-  editSheet() {
-    Column({ space: 10 }) {
-      TextInput({ text: this.editName, placeholder: localized($r('app.string.bg_name_placeholder')) }).maxLength(80).onChange(text => this.editName = text)
-      Button(localized($r('app.string.bg_save'))).width('100%').enabled(this.online && !this.busy && !!this.editName.trim() && this.members.length > 0)
-        .onClick(() => this.save()).focusBox(actionFocus(true))
-      if (this.editProblem) {
-        Text(this.editProblem).fontColor($r('app.color.orca_danger')).fontSize(13)
-      }
-      Scroll() {
-        Column() {
-          ForEach(this.bots, (bot: DesktopBot) => {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 10 }) {
-                Text(bot.name).layoutWeight(1).fontColor($r('app.color.orca_ink'))
-                if (this.members.includes(bot.id)) {
-                  SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
-                }
-              }.width('100%')
-            }.height(46).width('100%').padding({ left: 8, right: 8 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-              .accessibilityText(bot.name + (this.members.includes(bot.id) ? ' · ' + localized($r('app.string.bg_selected')) :
-              ' · ' + localized($r('app.string.bg_not_selected'))))
-              .enabled(!this.busy).onClick(() => this.changeMember(bot.id)).focusBox(actionFocus())
-          }, (bot: DesktopBot) => bot.id)
-          if (this.editing) {
-            ForEach(this.editing.remoteMembers ?? [], (member: GroupRemoteMember) => {
-              Text(member.name + ' · ' + (member.computer || localized($r('app.string.bg_other_computer')))).fontSize(15).width('100%')
-                .padding(8).fontColor($r('app.color.orca_ink'))
-            }, (member: GroupRemoteMember) => JSON.stringify([member.environmentId, member.botId]))
-          }
-          Text(localizedArgs($r('app.string.bg_cross_computer_hint'), this.hostName)).fontSize(13).width('100%')
-            .fontColor($r('app.color.orca_muted')).padding(8)
-        }.width('100%')
-      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
-    }.width('100%').height('100%').padding(16).alignItems(HorizontalAlign.Start)
+  private editor() {
+    BotGroupEditor({ hostId: this.hostId, hostName: this.hostName, service: this.service,
+      group: this.editing, bots: this.bots, name: $editName, members: $members, busy: this.busy,
+      online: this.online, ready: this.botsReady, problem: this.editProblem, review: this.review,
+      cancel: () => this.cancelEdit(), submit: () => this.save(), retry: () => this.refreshEdit(),
+      reviewed: () => this.review = false })
   }
 
   @Builder
@@ -659,6 +1078,7 @@ export struct BotGroupsPage {
         if (this.contact) {
           Button(localized($r('app.string.bg_clear_mentions'))).width('100%').onClick(() => {
             this.contact = undefined;
+            this.saveDraft(this.hostId);
             this.sheetOpen = false;
           }).enabled(this.composerReady()).focusBox(actionFocus())
         }
@@ -667,6 +1087,7 @@ export struct BotGroupsPage {
             .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).focusBox(actionFocus())
             .enabled(this.composerReady() && this.botsReady && contact.mentionable).onClick(() => {
               this.contact = contact;
+              this.saveDraft(this.hostId);
               this.sheetOpen = false;
             })
         }, (contact: GroupContact) => contact.key + ':' + contact.name)
@@ -682,10 +1103,14 @@ export struct BotGroupsPage {
           Notice({ title: localized($r('app.string.bg_no_prompts')) })
         }
         ForEach(this.prompts, (prompt: GroupPrompt) => {
-          Button(this.botName(prompt.botId) + (prompt.item.body.kind === 'approval' ?
+          Button((prompt.key === this.promptKey ? '✓ ' : '') + this.botName(prompt.botId) + (prompt.item.body.kind === 'approval' ?
             ' · ' + localized($r('app.string.bg_approval_suffix')) :
             ' · ' + localized($r('app.string.bg_question_suffix'))),
-            { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).focusBox(actionFocus())
+            { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 44 })
+            .border({ width: 1, color: prompt.key === this.promptKey ? $r('app.color.orca_accent') : Color.Transparent })
+            .borderRadius(RADIUS.control).focusBox(actionFocus())
+            .accessibilityDescription(prompt.key === this.promptKey ? localized($r('app.string.bg_selected')) :
+              localized($r('app.string.bg_not_selected')))
             .backgroundColor(prompt.key === this.promptKey ?
               $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
             .fontColor($r('app.color.orca_ink')).enabled(!this.busy).onClick(() => this.promptKey = prompt.key)
@@ -709,9 +1134,7 @@ export struct BotGroupsPage {
         Notice({ title: this.imageProblem })
       } else if (this.imageSource) {
         Image(this.imageSource).width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
-          .accessibilityText(this.imageTitle).onError(() => {
-            this.imageProblem = localized($r('app.string.bg_image_failed'));
-          })
+          .accessibilityText(this.imageTitle).onError(this.imageDecodeError(this.preview, this.imagePath))
       } else {
         Notice({ title: localized($r('app.string.bg_reading_image')) })
       }
@@ -730,7 +1153,7 @@ export struct BotGroupsPage {
 
   private sheetTitle(): string {
     switch (this.sheet) {
-      case 'edit': return localized($r('app.string.bg_settings'));
+      case 'topics': return localized($r('app.string.bg_topics'));
       case 'contacts': return localized($r('app.string.bg_contacts'));
       case 'prompts': return localized($r('app.string.bg_prompts'));
       case 'image': return this.imageTitle;
@@ -741,8 +1164,8 @@ export struct BotGroupsPage {
 
   @Builder
   sheetContent() {
-    if (this.sheet === 'edit') {
-      this.editSheet()
+    if (this.sheet === 'topics') {
+      this.topicSheet()
     } else if (this.sheet === 'contacts') {
       this.contactSheet()
     } else if (this.sheet === 'prompts') {
@@ -754,63 +1177,125 @@ export struct BotGroupsPage {
     }
   }
 
-  @Builder
-  messageRow(message: GroupMessage) {
-    Column({ space: 5 }) {
-      Text(message.author.name || localized($r('app.string.bg_me'))).fontWeight(FontWeight.Medium).fontSize(13)
-        .fontColor($r('app.color.orca_muted'))
-      if (message.text) {
-        Text(groupTranscriptText(message.text)).fontSize(15).fontColor($r('app.color.orca_ink'))
-          .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-      }
-      ForEach(message.images ?? [], (image: GroupImage) => {
-        Button(image.name, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 }).borderRadius(RADIUS.control)
-          .accessibilityText(localizedArgs($r('app.string.bg_preview_image'), image.name)).focusBox(actionFocus()).onClick(() => this.previewImage(image))
-          .enabled(this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'))
-      }, (image: GroupImage, index: number) => image.path + ':' + index.toString())
-      ForEach(message.turns ?? [], (reply: GroupReply) => {
-        if (reply.reply || reply.error || reply.revoked) {
-          Text(reply.botName + '  ' + (reply.reply || reply.error || localized($r('app.string.bg_stopped')))).fontSize(14)
-            .fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
-            .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-        }
-      })
-      ForEach(message.remoteAsks ?? [], (reply: GroupRemoteReply) => {
-        Text(reply.name + ' · ' + (reply.computer || localized($r('app.string.bg_other_computer'))) + '  ' + groupRemoteReplyText(reply))
-          .fontSize(14).fontColor($r('app.color.orca_ink'))
-      })
-    }.alignItems(HorizontalAlign.Start).width('100%').padding(12).borderRadius(9)
-      .backgroundColor($r('app.color.orca_panel'))
+  private topics(): TopicChoice[] {
+    return this.group ? topicChoices(this.group, localized($r('app.string.bg_main_topic')),
+      localized($r('app.string.bg_new_topic'))) : [];
+  }
+
+  private currentTopic(): string {
+    const choice = this.topics().find(topic => topic.id === this.thread);
+    return choice ? choice.name + (choice.suffix ? ' · ' + choice.suffix : '') : this.thread;
   }
 
   @Builder
-  groupChat() {
+  private topicSheet() {
     Scroll() {
-      Row({ space: 4 }) {
-        Button(localized($r('app.string.bg_main_topic'))).onClick(() => this.pick(this.group)).enabled(!this.busy)
-        ForEach(this.group?.threads ?? [], (topic: GroupThread) => {
-          Button(topic.title || localized($r('app.string.bg_new_topic'))).onClick(() => this.pick(this.group, topic.id)).enabled(!this.busy)
-        }, (topic: GroupThread) => topic.id + ':' + (topic.title ?? ''))
-      }.padding({ left: 10, right: 10 })
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
-    Row({ space: 6 }) {
-      Text(this.contacts().map(contact => contact.name + (contact.computer ? ' (' + contact.computer + ')' : ''))
-        .join(' · ')).maxLines(2).fontSize(13).layoutWeight(1).fontColor($r('app.color.orca_muted'))
-      Button(this.contact ? '@' + this.contact.name : localized($r('app.string.bg_mention')), { type: ButtonType.Normal })
-        .constraintSize({ maxWidth: 160, minHeight: 40 }).borderRadius(RADIUS.control).enabled(this.composerReady() && this.botsReady)
-        .focusBox(actionFocus()).onClick(() => this.showSheet('contacts'))
-    }.width('100%').padding({ left: 10, right: 10 })
-    Scroll() {
-      Column({ space: 8 }) {
-        if (this.hasEarlier) {
-          Button(localized($r('app.string.bg_earlier'))).enabled(!this.loading && this.online && !this.busy).onClick(() => this.load(true))
+      Column({ space: 6 }) {
+        ForEach(this.topics(), (topic: TopicChoice) => {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 8 }) {
+              Text(topic.name).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .fontColor($r('app.color.orca_ink'))
+              if (topic.suffix) {
+                Text(topic.suffix).fontSize(13).fontColor($r('app.color.orca_secondary'))
+              }
+              Stack() {
+                if (topic.id === this.thread) {
+                  SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
+                }
+              }.width(24).height(24)
+            }.width('100%')
+          }.width('100%').constraintSize({ minHeight: 48 }).padding(10)
+            .backgroundColor(topic.id === this.thread ? $r('app.color.orca_list_selected') : Color.Transparent)
+            .border({ width: 1, color: topic.id === this.thread ? $r('app.color.orca_accent') : Color.Transparent })
+            .borderRadius(RADIUS.control).accessibilityText(topic.name + ' ' + topic.suffix + ' · ' + (topic.id === this.thread ?
+              localized($r('app.string.bg_selected')) : localized($r('app.string.bg_not_selected'))))
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).enabled(this.online && !this.busy && !this.picking)
+            .onClick(() => {
+              this.sheetOpen = false;
+              if (topic.id !== this.thread) {
+                this.pick(this.group, topic.id);
+              }
+            })
+        }, (topic: TopicChoice) => JSON.stringify([topic.id, topic.name, topic.suffix]))
+      }.width('100%').padding(14)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+  }
+
+  @Builder
+  private groupMenu() {
+    Menu() {
+      MenuItemGroup() {
+        MenuItem({ content: localized($r('app.string.bg_manage')) })
+          .enabled(this.online && this.roomReady && !this.busy && !this.picking)
+          .onClick(() => this.beginEdit(this.group))
+        MenuItem({ content: this.syncProblem ? localized($r('app.string.action_retry')) : localized($r('app.string.bg_refresh')) })
+          .enabled(this.online && !this.busy && !this.loading && !this.picking)
+          .onClick(() => this.refresh())
+      }
+      MenuItemGroup() {
+        MenuItem({ content: localized($r('app.string.bg_delete_all')) }).contentFontColor($r('app.color.orca_danger'))
+          .enabled(this.online && this.roomReady && !this.busy && !this.picking).onClick(() => this.remove())
+      }
+    }
+  }
+
+  private memberCount(group: BotGroup): string {
+    return localizedArgs($r('app.string.bg_member_count'), group.members.length + (group.remoteMembers?.length ?? 0));
+  }
+
+  @Builder
+  private header() {
+    Row({ space: 8 }) {
+      ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')),
+        action: () => this.back() })
+      if (this.group) {
+        BotGroupFaces({ hostId: this.hostId, members: groupPortrait(this.hostId, this.group, this.bots).members,
+          faceSize: 32, service: this.service })
+        Column({ space: 2 }) {
+          Text(this.group.name).fontSize(17).fontWeight(FontWeight.Medium).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_ink'))
+          Text(this.memberCount(this.group)).fontSize(12).fontColor($r('app.color.orca_secondary')).maxLines(1)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 21, tint: $r('app.color.orca_ink') })
+        }.width(44).height(44).borderRadius(RADIUS.floating).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText(localized($r('app.string.chat_more_actions'))).bindMenu(this.groupMenu())
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      } else {
+        Text($r('app.string.bg_title')).fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1).maxLines(1)
+          .fontColor($r('app.color.orca_ink')).textOverflow({ overflow: TextOverflow.Ellipsis })
+        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.bg_refresh')),
+          available: this.online && !this.busy && !this.loading, action: () => this.refresh() })
+        if (!this.directId) {
+          IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_new_group')), solid: true,
+            available: this.online && !this.busy, action: () => this.beginEdit() })
         }
-        ForEach(this.messages, (message: GroupMessage) => {
-          this.messageRow(message)
-        }, (message: GroupMessage) => message.id + ':' + JSON.stringify(message.turns) + ':' +
-          JSON.stringify(message.remoteAsks) + ':' + JSON.stringify(message.images))
-      }.width('100%').padding(10)
-    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+      }
+    }.width('100%').padding({ left: 4, right: 8, top: 4, bottom: 4 })
+  }
+
+  @Builder
+  private topicBar() {
+    Row({ space: 4 }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 6 }) {
+          Text(this.currentTopic()).layoutWeight(1).fontSize(15).fontColor($r('app.color.orca_ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.topics().length.toString()).fontSize(13).fontColor($r('app.color.orca_secondary'))
+          UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 14, tint: $r('app.color.orca_secondary') })
+        }.width('100%')
+      }.layoutWeight(1).constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).padding(8)
+        .accessibilityText(this.currentTopic() + ' · ' + localizedArgs($r('app.string.bg_open_count'), this.topics().length))
+        .enabled(this.online && !this.busy && !this.picking).onClick(() => this.showSheet('topics'))
+        .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_new_thread')), showLabel: true,
+        available: this.online && this.roomReady && !this.busy && !this.picking, action: () => this.newThread() })
+    }.width('100%').padding({ left: 8, right: 8 })
+  }
+
+  @Builder
+  private extras() {
     if (this.prompts.length) {
       Button(localizedArgs($r('app.string.bg_prompts_count'), this.prompts.length), { type: ButtonType.Normal })
         .height(44).borderRadius(RADIUS.control).enabled(this.online && this.roomReady && !this.busy).focusBox(actionFocus())
@@ -818,85 +1303,198 @@ export struct BotGroupsPage {
     }
     if (this.attachments.length) {
       Scroll() {
-        Row({ space: 5 }) {
+        Row({ space: 6 }) {
           ForEach(this.attachments, (item: ChatDraftAttachment) => {
-            Button(item.name + ' ×', { type: ButtonType.Normal }).height(40).constraintSize({ maxWidth: 200 }).borderRadius(RADIUS.control)
-              .accessibilityText(localizedArgs($r('app.string.bg_remove_attachment'), item.name)).enabled(!this.busy && !this.held && !this.picking)
-              .onClick(() => this.attachments = this.attachments.filter(row => row.uri !== item.uri))
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (item.image) {
+                  Image(item.uri).width(36).height(36).objectFit(ImageFit.Cover).borderRadius(RADIUS.control)
+                }
+                Text(item.name).maxLines(1).constraintSize({ maxWidth: 140 })
+                  .fontSize(13).fontColor($r('app.color.orca_ink')).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text('×').fontColor($r('app.color.orca_secondary'))
+              }
+            }.height(48).padding(6).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+              .accessibilityText(localizedArgs($r('app.string.bg_remove_attachment'), item.name))
+              .enabled(this.removable())
+              .onClick(() => this.removeAttachment(item.uri))
               .focusBox(actionFocus())
-          }, (image: ChatDraftAttachment) => image.uri)
-        }.padding({ left: 10, right: 10 })
+          }, (item: ChatDraftAttachment) => item.uri)
+        }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       if (this.group?.remoteMembers?.length) {
-        Text($r('app.string.bg_attachment_hint')).fontSize(12).width('100%')
-          .fontColor($r('app.color.orca_muted')).padding({ left: 10, right: 10 })
+        Text($r('app.string.bg_attachment_hint')).fontSize(12).width('100%').fontColor($r('app.color.orca_secondary'))
       }
     }
-    this.contactCompletions()
-    Row({ space: 6 }) {
-      if (groupAcceptsAttachments(this.capabilities, this.group)) {
-        IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_add_attachment')),
-          available: this.composerReady() && this.attachments.length < MAX_GROUP_DRAFT_ATTACHMENTS,
-          action: () => this.showSheet('attachments') })
+    if (this.problem && !this.held) {
+      Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
+    }
+    ForEach(this.deferred, (post: GroupPost, index: number) => {
+      Column({ space: 4 }) {
+        Text(this.pendingSummary(post, index)).width('100%')
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13)
+          .fontColor($r('app.color.orca_secondary')).copyOption(CopyOptions.LocalDevice)
+        Row({ space: 4 }) {
+          Button(localized($r('app.string.bg_check'))).constraintSize({ minHeight: 44 }).layoutWeight(1)
+            .enabled(this.online && !this.loading && !this.busy).onClick(() => this.refresh()).focusBox(actionFocus())
+          Button(localized($r('app.string.bg_retry_send'))).constraintSize({ minHeight: 44 }).layoutWeight(1.5)
+            .enabled(this.canRetryDeferred(post)).onClick(() => this.retryDeferred(post))
+            .accessibilityText(localized($r('app.string.retry_with_original'))).focusBox(actionFocus())
+          Button(localized($r('app.string.queue_remove'))).constraintSize({ minHeight: 44 }).layoutWeight(1.7)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_danger')).fontSize(13)
+            .enabled(!this.busy).onClick(() => this.confirmDiscard(post, index)).focusBox(actionFocus())
+        }.width('100%')
+      }.width('100%')
+    }, (post: GroupPost, index: number) => JSON.stringify([post.messageId, index]))
+    if (this.held && !this.busy) {
+      Text($r('app.string.bg_send_unconfirmed')).fontSize(13).fontColor($r('app.color.orca_secondary')).width('100%')
+      Row({ space: 8 }) {
+        Button(localized($r('app.string.bg_check'))).constraintSize({ minHeight: 44 })
+          .enabled(this.online && !this.loading).onClick(() => this.refresh()).focusBox(actionFocus())
+        Button(localized($r('app.string.bg_retry_send'))).constraintSize({ minHeight: 44 })
+          .enabled(this.canSend() && !this.loading).onClick(() => this.send()).focusBox(actionFocus())
       }
-      TextArea({ text: this.draft, placeholder: localized($r('app.string.bg_input_placeholder')), controller: this.groupInput }).maxLength(100000)
-        .constraintSize({ minHeight: 46, maxHeight: 100 }).layoutWeight(1).enabled(this.composerReady())
-        .onChange(text => {
-          this.mentionCaret = editBotMentions(this.draft, text).caret;
-          this.draft = text;
-        })
-      IconButton({ glyph: $r('app.media.ui_arrow_up'), label: this.held ? localized($r('app.string.bg_retry_send')) : localized($r('app.string.composer_send')), solid: true,
-        available: this.canSend(), action: () => this.send() })
-    }.width('100%').padding(10)
+      Button(localized($r('app.string.bg_keep_pending'))).constraintSize({ minHeight: 44 })
+        .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+        .enabled(!this.picking).onClick(() => this.deferHeld()).focusBox(actionFocus())
+    }
+    this.contactCompletions()
+  }
+
+  @Builder
+  private composer() {
+    Scroll() {
+      Column({ space: 4 }) {
+        this.extras()
+        Row({ space: 6 }) {
+          if (groupAcceptsAttachments(this.capabilities, this.group)) {
+            IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_add_attachment')),
+              available: this.composerReady() && this.attachments.length < MAX_GROUP_DRAFT_ATTACHMENTS,
+              action: () => this.showSheet('attachments') })
+          }
+          TextArea({ text: this.draft, placeholder: localized($r('app.string.bg_input_placeholder')), controller: this.groupInput })
+            .id('group-input-' + this.roomKey()).maxLength(100000).borderRadius(RADIUS.control)
+            .constraintSize({ minHeight: 46, maxHeight: 120 }).layoutWeight(1).enabled(this.composerReady())
+            .onChange(text => {
+              this.mentionCaret = editBotMentions(this.draft, text).caret;
+              this.draft = text;
+              this.saveDraft(this.hostId);
+            })
+          if (!this.held) {
+            IconButton({ glyph: $r('app.media.ui_arrow_up'), label: localized($r('app.string.composer_send')), solid: true,
+              available: this.canSend(), action: () => this.send() })
+          }
+        }.width('100%')
+        Row({ space: 4 }) {
+          Button(this.contact ? '@' + this.contact.name : localized($r('app.string.bg_mention')), { type: ButtonType.Normal })
+            .constraintSize({ maxWidth: '46%', minHeight: 44 }).borderRadius(RADIUS.control).padding(6)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).fontSize(13)
+            .enabled(this.composerReady() && this.botsReady).focusBox(actionFocus()).onClick(() => this.showSheet('contacts'))
+          Blank()
+          Button(localized($r('app.string.bg_stop_room')), { type: ButtonType.Normal })
+            .constraintSize({ maxWidth: '52%', minHeight: 44 }).borderRadius(RADIUS.control).padding(6)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary')).fontSize(13)
+            .enabled(this.online && this.roomReady && !this.busy && !this.picking).focusBox(actionFocus()).onClick(() => this.stop())
+        }.width('100%')
+      }.width('100%').padding({ left: 10, right: 10, top: 10, bottom: 4 })
+    }.width('100%').constraintSize({ maxHeight: '50%' }).scrollBar(BarState.Off)
+      .backgroundColor($r('app.color.orca_panel'))
+      .border({ width: 1, color: $r('app.color.orca_composer_border') }).borderRadius(RADIUS.floating).clip(true)
+      .margin({ top: 6, bottom: 8 })
+  }
+
+  @Builder
+  private groupChat() {
+    this.topicBar()
+    if (!this.roomLoaded && this.loading) {
+      Column() {
+        LoadingSkeleton({ chat: true, label: localized($r('app.string.bg_loading')) })
+      }.layoutWeight(1).width('100%')
+    } else if (this.group) {
+      BotGroupTranscript({ service: this.service, hostId: this.hostId, hostName: this.hostName, group: this.group,
+        bots: this.bots, messages: this.messages, ready: this.roomReady, hasEarlier: this.hasEarlier,
+        canRead: this.online && this.roomReady && !this.loading && !this.busy, earlier: () => this.load(true),
+        previewEnabled: this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'),
+        preview: (image: GroupImage) => this.previewImage(image) }).layoutWeight(1).width('100%')
+    }
+    this.composer()
+  }
+
+  @Builder
+  private groupRow(group: BotGroup) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        BotGroupFaces({ hostId: this.hostId, members: groupPortrait(this.hostId, group, this.bots).members,
+          faceSize: 40, service: this.service })
+        Column({ space: 3 }) {
+          Text(group.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.hostName + ' · ' + this.memberCount(group)).fontSize(13).fontColor($r('app.color.orca_secondary'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_secondary') })
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 64 }).padding(12).borderRadius(RADIUS.control)
+      .backgroundColor(Color.Transparent).enabled(this.online && !this.busy).onClick(() => this.pick(group))
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .bindContextMenu(homePinMenu(homePinKey(this.hostId, 'group', group.id),
+        this.pins.keys.includes(homePinKey(this.hostId, 'group', group.id)), this.getUIContext()), ResponseType.LongPress)
+  }
+
+  @Builder
+  private groupList() {
+    Scroll() {
+      Column() {
+        if (this.groups.length) {
+          GroupedCard() {
+            ForEach(this.groups, (group: BotGroup, index: number) => {
+              if (index > 0) {
+                GroupedDivider({ insetStart: DIVIDER_INSET_AVATAR })
+              }
+              this.groupRow(group)
+            }, (group: BotGroup, index: number) => JSON.stringify([index === 0,
+              groupPortrait(this.hostId, group, this.bots).version]))
+          }
+        } else if (!this.listed && this.loading) {
+          LoadingSkeleton({ label: localized($r('app.string.bg_loading')) })
+        } else if (this.listed && this.online && !this.syncProblem) {
+          Notice({ title: localized($r('app.string.bg_empty')), action: localized($r('app.string.bg_new_group')),
+            onAction: () => this.beginEdit() })
+        }
+      }.width('100%').padding(8)
+    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   build() {
     Column() {
-      PageTitle({ title: this.group?.name ?? localized($r('app.string.bg_title')), onBack: () => this.back() })
-      Row({ space: 4 }) {
-        Blank()
-        IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.bg_refresh')), available: this.online && !this.busy,
-          action: () => this.refresh() })
-        if (this.group) {
-          IconButton({ glyph: $r('app.media.ui_users_round'), label: localized($r('app.string.bg_members_label')), available: this.online && !this.busy,
-            action: () => this.beginEdit(this.group) })
-          IconButton({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.bg_new_topic_label')),
-            available: this.online && !this.busy, action: () => this.newThread() })
-          IconButton({ glyph: $r('app.media.ui_square'), label: localized($r('app.string.bg_stop')), available: this.online && !this.busy,
-            action: () => this.stop() })
-          IconButton({ glyph: $r('app.media.ui_trash_2'), label: localized($r('app.string.bg_delete')), danger: true, available: this.online && !this.busy,
-            action: () => this.remove() })
-        } else {
-          IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_new_group')), solid: true, available: this.online && !this.busy,
-            action: () => this.beginEdit() })
+      Column() {
+        this.header()
+        if (!this.online || this.syncProblem) {
+          Notice({ title: this.online ? this.syncProblem : localized($r('app.string.bg_offline')),
+            action: this.online && !this.loading && !this.busy ? localized($r('app.string.action_retry')) : '',
+            onAction: () => this.refresh() })
         }
-      }.width('100%').padding({ left: 10, right: 10, bottom: 7 })
-      if (!this.online || this.problem) {
-        Notice({ title: this.online ? this.problem : localized($r('app.string.bg_wait_connection')) })
-      }
-      if (this.group) {
-        this.groupChat()
-      } else {
-        Scroll() {
-          Column({ space: 8 }) {
-            ForEach(this.groups, (group: BotGroup) => {
-              IconListRow({ glyph: $r('app.media.ui_users_round'), label: group.name, available: this.online,
-                action: () => this.pick(group) }).backgroundColor($r('app.color.orca_panel'))
-                .bindContextMenu(homePinMenu(homePinKey(this.hostId, 'group', group.id),
-                  this.pins.keys.includes(homePinKey(this.hostId, 'group', group.id)), this.getUIContext()),
-                  ResponseType.LongPress)
-            }, (group: BotGroup) => group.id + ':' + group.revision)
-            if (!this.groups.length) {
-              Notice({ title: this.loading ? localized($r('app.string.bg_loading')) : localized($r('app.string.bg_empty')) })
+        if (this.group) {
+          this.groupChat()
+        } else {
+          this.groupList()
+        }
+      }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding({ left: 6, right: 6 })
+        .bindSheet($$this.editorOpen, this.editor(), { height: SheetSize.LARGE, showClose: false,
+          onWillDismiss: (action: DismissSheetAction) => {
+            if (!this.busy) {
+              this.cancelEdit();
+              action.dismiss();
             }
-          }.width('100%').padding(12)
-        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-      }
-    }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
-      .bindSheet($$this.sheetOpen, this.sheetContent(), { title: { title: this.sheetTitle() },
-        height: this.sheet === 'attachments' ? 190 :
-          this.sheet === 'edit' || this.sheet === 'contacts' ? SheetSize.MEDIUM : SheetSize.LARGE,
-        onWillDismiss: (action: DismissSheetAction) => { if (!this.busy) { action.dismiss(); } },
-        onDisappear: () => { this.imageSource = ''; this.preview++; } })
+          } })
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.group ? $r('app.color.orca_chat_canvas') : $r('app.color.orca_grouped'))
+      .onKeyEvent((event: KeyEvent) => {
+        if (event.type === KeyType.Down && event.keyCode === KeyCode.KEYCODE_ESCAPE) {
+          this.back();
+          event.stopPropagation();
+        }
+      })
+      .bindSheet($$this.sheetOpen, this.sheetContent(), this.sheetOptions(this.sheetBatch))
   }
 }

@@ -52,14 +52,21 @@ test('BotGroupsPage completion shell clips, prompt selection and rows are rounde
   const source = readUI('BotGroupsPage');
   assert.match(block(source, 'contactCompletions()', 'private contacts()'),
     /\.borderRadius\(RADIUS\.surface\)\.clip\(true\)/);
-  assert.match(block(source, 'editSheet()', 'contactSheet()'),
-    /\.height\(46\)[\s\S]*\.borderRadius\(RADIUS\.control\)/);
+  const editor = readUI('BotGroupEditor');
+  assert.match(block(editor, 'private member(', 'private roster('),
+    /\.constraintSize\(\{ minHeight: 56 \}\)[\s\S]*\.borderRadius\(RADIUS\.control\)/);
+  assert.match(editor, /\.width\(24\)\.height\(24\)[\s\S]*\.border\([^\n]*\.borderRadius\(RADIUS\.control\)/);
+  assert.match(editor, /bg_selected[\s\S]*bg_not_selected/);
   assert.match(block(source, 'contactSheet()', 'promptSheet()'),
     /\.constraintSize\(\{ minHeight: 44 \}\)\.borderRadius\(RADIUS\.control\)/);
   assert.match(block(source, 'promptSheet()', 'imageSheet()'),
-    /\.constraintSize\(\{ minHeight: 44 \}\)\.borderRadius\(RADIUS\.control\)[\s\S]*backgroundColor\(prompt\.key === this\.promptKey/);
+    /\.constraintSize\(\{ minHeight: 44 \}\)\s*\.border\([^\n]+\s*\.borderRadius\(RADIUS\.control\)[\s\S]*bg_selected[\s\S]*backgroundColor\(prompt\.key === this\.promptKey/);
   assert.doesNotMatch(source, /\.borderRadius\(11\)/);
-  assert.match(source, /IconListRow\(\{ glyph: \$r\('app\.media\.ui_users_round'\)[\s\S]*\.backgroundColor\(\$r\('app\.color\.orca_panel'\)\)/);
+  assert.match(block(source, 'private groupRow(', 'private groupList('),
+    /BotGroupFaces\([\s\S]*faceSize: 40[\s\S]*minHeight: 64[\s\S]*borderRadius\(RADIUS\.control\)[\s\S]*ResponseType\.LongPress/);
+  assert.match(source, /GroupedCard\(\)[\s\S]*GroupedDivider\(\{ insetStart: DIVIDER_INSET_AVATAR \}\)/);
+  assert.match(readUI('BotGroupTranscript'), /RADIUS\.bubble[\s\S]*orca_chat_user_surface/);
+  assert.match(block(source, 'private composer()', 'private groupChat()'), /RADIUS\.floating/);
 });
 
 test('HomeBotList rows, HomePage rows and BotConversations rows are rounded without dropping long-press pinning', () => {
