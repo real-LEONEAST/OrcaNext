@@ -181,6 +181,7 @@ export struct HomePage {
   @Link pairing: boolean;
   onAdd: () => void = () => {};
   onOpen: (host: HostProfile) => void = () => {};
+  onPaired: (host: HostProfile) => void = () => {};
   onBotOpen: (row: HomeBotRow) => void = () => {};
   onGroupOpen?: (hostId: string, groupId: string) => void;
   onAllBots: () => void = () => {};
@@ -293,18 +294,20 @@ export struct HomePage {
         Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle'))
       }
       if (this.showFirstPairing) {
-        PairingSheet({ service: this.service, inline: true, showInput: this.showPairingCode, pairing: this.$pairing,
-          onPaired: (host: HostProfile) => {
-            this.showFirstPairing = false;
-            this.onOpen(host);
+        Column() {
+          PairingSheet({ service: this.service, inline: true, showInput: this.showPairingCode, pairing: this.$pairing,
+            onPaired: (host: HostProfile) => {
+              this.showFirstPairing = false;
+              this.onPaired(host);
+            }
+          }).layoutWeight(1)
+          // Relay setup can fail after the computer is saved. Keep the pairing error on screen until the user leaves it.
+          if (this.hosts.length && !this.pairing) {
+            Row() {
+              this.sectionAction(localized($r('app.string.pairing_back_hosts')), () => this.showFirstPairing = false)
+            }.padding({ top: 6, bottom: 10 })
           }
-        }).layoutWeight(1).padding({ bottom: this.bottomInset })
-        // Relay setup can fail after the computer is saved. Keep the pairing error on screen until the user leaves it.
-        if (this.hosts.length && !this.pairing) {
-          Row() {
-            this.sectionAction(localized($r('app.string.home_back_hosts')), () => this.showFirstPairing = false)
-          }.margin({ bottom: this.bottomInset })
-        }
+        }.width('100%').layoutWeight(1).padding({ bottom: this.bottomInset })
       } else {
         Stack({ alignContent: Alignment.Bottom }) {
           Scroll() {

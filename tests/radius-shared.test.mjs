@@ -120,8 +120,8 @@ test('remaining list, run, task, artifact and tool buttons are rounded', () => {
   assertRadius('BrowserPane', 'tool(label: string', 'controls()', /\.borderRadius\(RADIUS\.tile\)/);
   assertRadius('ConnectionDiagnosticsSheet', 'host_reconnect', 'if (this.problem)', /\.borderRadius\(RADIUS\.control\)/);
   const pairing = readUI('PairingSheet');
-  assert.match(pairing, /import \{ CARD_PADDING, CARD_RADIUS, CHIP_RADIUS, RADIUS \} from '\.\/theme\/Theme';/);
-  assert.match(block(pairing, 'pairing_change_code', 'this.inline ? 24 :'), /\.borderRadius\(RADIUS\.control\)/);
+  assert.match(pairing, /import \{ RADIUS \} from '\.\/theme\/Theme';/);
+  assert.match(block(pairing, 'pairing_change_code', "}.width('100%')"), /\.borderRadius\(RADIUS\.control\)/);
 
   const terminal = readUI('TerminalPane');
   assert.equal((block(terminal, 'shortcut(title: string)', 'build()').match(/\.borderRadius\(RADIUS\.tile\)/g) ?? []).length, 1);

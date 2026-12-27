@@ -2246,6 +2246,69 @@ struct Index {
     this.syncRoute();
   }
 
+  private pairedHost(host: HostProfile): void {
+    this.sheetOpen = false;
+    try {
+      this.getUIContext().getPromptAction().showToast({
+        message: localizedArgs($r('app.string.pairing_connected_toast'), host.name)
+      });
+    } catch {
+      // Toast display is best-effort when the page is tearing down.
+    }
+    this.openHost(host);
+  }
+
+  private pairingLargePreferred(): boolean {
+    if (this.metrics.keyboardVisible) {
+      return true;
+    }
+    if (this.metrics.height > 0 && this.metrics.height < 480) {
+      return true;
+    }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const scale = context.config.fontSizeScale;
+      return typeof scale === 'number' && scale >= 1.3;
+    } catch {
+      return false;
+    }
+  }
+
+  private pairingBottom(): boolean {
+    return this.compact();
+  }
+
+  private pairingDetents(): [(SheetSize | Length), (SheetSize | Length)?] {
+    return this.pairingLargePreferred() ? [SheetSize.LARGE, SheetSize.MEDIUM] :
+      [SheetSize.MEDIUM, SheetSize.LARGE];
+  }
+
+  private pairingSheetDetents(): [(SheetSize | Length), (SheetSize | Length)?] | undefined {
+    return this.pairingBottom() ? this.pairingDetents() : undefined;
+  }
+
+  private pairingPreferType(): SheetType {
+    return this.pairingBottom() ? SheetType.BOTTOM : SheetType.CENTER;
+  }
+
+  private pairingSheetHeight(): number {
+    const screen = this.metrics.height > 0 ? this.metrics.height : 640;
+    return Math.max(320, Math.min(560, screen - 64));
+  }
+
+  private pairingSheetSize(): SheetSize | Length {
+    return this.pairingBottom() ? SheetSize.LARGE : this.pairingSheetHeight();
+  }
+
+  private pairingSheetWidth(): number {
+    const available = this.metrics.width > 0 ? this.metrics.width : 360;
+    return Math.min(Math.max(0, available - 32), 480);
+  }
+
+  private pairingSheetWidthOption(): Dimension | undefined {
+    return this.pairingBottom() ? undefined : this.pairingSheetWidth();
+  }
+
   private openTree(tree: Worktree, launchOnOpen: boolean = false, createdSessionId: string = '',
     createdAgent: string = ''): void {
     const current = this.paths.getAllPathName().pop() === 'session' ?
@@ -2440,8 +2503,7 @@ struct Index {
     if (this.client) {
       PairingSheet({ service: this.client, seed: this.pairingSeed, pairing: this.$pairing,
         onPaired: (host: HostProfile) => {
-          this.sheetOpen = false;
-          this.openHost(host);
+          this.pairedHost(host);
         }
       })
     }
@@ -2466,7 +2528,8 @@ struct Index {
       onDiagnostics: (id: string) => this.openDiagnostics(id),
       onNeedsYouCount: (count: number) => this.botsBadgeCount = count,
       onAdd: () => this.openPairing(),
-      onOpen: (host: HostProfile) => this.openHost(host)
+      onOpen: (host: HostProfile) => this.openHost(host),
+      onPaired: (host: HostProfile) => this.pairedHost(host)
     })
   }
 
@@ -3632,7 +3695,12 @@ struct Index {
     .width('100%').height('100%')
     .onSizeChange(() => this.windowSafeArea()?.contentResized())
     .bindSheet($$this.sheetOpen, this.pairingContent(), {
-      height: SheetSize.LARGE, showClose: true,
+      title: { title: localized($r('app.string.home_pair_computer')) },
+      showClose: true,
+      preferType: this.pairingPreferType(),
+      detents: this.pairingSheetDetents(),
+      height: this.pairingSheetSize(),
+      width: this.pairingSheetWidthOption(),
       blurStyle: surfaceSheetBlurStyle(),
       backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
       onWillDismiss: (action: DismissSheetAction) => {

@@ -13,9 +13,15 @@ import { connectionLabel, friendlyError } from './models/Presentation';
 import { ConnectionState } from '../session/HostSession';
 import { PairingAttemptError } from '../session/PairingRecovery';
 import { TransportType } from '../transport/Transport';
-import { CARD_PADDING, CARD_RADIUS, CHIP_RADIUS, RADIUS } from './theme/Theme';
+import { UiIcon } from './IconControls';
+import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { RADIUS } from './theme/Theme';
+import { DETAIL_TITLE, FOOTNOTE, SECTION_HEADER, lineHeightFp } from './theme/Typography';
 
 type PairingRead = '' | 'scan' | 'paste';
+type PairingTone = '' | 'info' | 'danger';
+type PairingScope = '' | 'scan' | 'input' | 'confirm';
 
 @Component
 export struct PairingSheet {
@@ -32,8 +38,11 @@ export struct PairingSheet {
   @State private hasRelay: boolean = false;
   @State private problem: string = '';
   @State private recovery: string = '';
+  @State private problemScope: PairingScope = '';
+  @State private problemTone: PairingTone = '';
   @State private canceling: boolean = false;
   @State private reading: PairingRead = '';
+  @State private manualOpen: boolean = false;
   private readAttempt = 0;
   private focusTimer = -1;
   private visible = false;
@@ -41,6 +50,9 @@ export struct PairingSheet {
   aboutToAppear(): void {
     this.visible = true;
     this.receiveSeed();
+    if (this.showInput) {
+      this.manualOpen = true;
+    }
     if (!this.seed && this.inputVisible()) {
       this.focusPaste();
     }
@@ -59,15 +71,34 @@ export struct PairingSheet {
     }
   }
 
+  private showProblem(message: string, tone: PairingTone, scope: PairingScope, recovery: string): void {
+    this.problem = message;
+    this.problemTone = tone;
+    this.problemScope = scope;
+    this.recovery = recovery;
+  }
+
+  private clearProblem(): void {
+    this.problem = '';
+    this.problemTone = '';
+    this.problemScope = '';
+    this.recovery = '';
+  }
+
   private setCode(code: string): void {
     this.code = code;
     const result = inspectPairingOffer(code, Date.now(), true);
     const offer = result.offer;
     this.endpoint = offer ? pairingAddress(offer.endpoint) : '';
     this.hasRelay = !!offer?.relay;
-    this.problem = result.expired ? localized($r('app.string.pairing_expired')) :
-      !this.endpoint && code.trim() ? localized($r('app.string.pairing_invalid')) : '';
-    this.recovery = result.expired ? 'retry' : this.problem ? 'replace' : '';
+    if (result.expired) {
+      this.showProblem(localized($r('app.string.pairing_expired')), 'danger',
+        this.endpoint ? 'confirm' : 'input', 'replace');
+    } else if (!this.endpoint && code.trim()) {
+      this.showProblem(localized($r('app.string.pairing_invalid')), 'danger', 'input', '');
+    } else {
+      this.clearProblem();
+    }
   }
 
   private canScan(): boolean {
@@ -75,13 +106,27 @@ export struct PairingSheet {
   }
 
   private inputVisible(): boolean {
-    return !this.inline || this.showInput || this.recovery === 'paste' || this.recovery === 'replace';
+    return this.showInput || this.manualOpen || !this.canScan() || this.recovery === 'paste' ||
+      this.recovery === 'replace' || this.code.trim().length > 0;
+  }
+
+  private problemIn(scope: PairingScope): boolean {
+    return !!this.problem && this.problemScope === scope;
   }
 
   private focusManualCode(): void {
     if (this.showInput) {
+      this.manualOpen = true;
       this.focusPaste();
     }
+  }
+
+  private openManual(): void {
+    this.manualOpen = true;
+    if (this.recovery === 'scan') {
+      this.clearProblem();
+    }
+    this.focusPaste();
   }
 
   private focusPaste(): void {
@@ -97,6 +142,16 @@ export struct PairingSheet {
     }, 100);
   }
 
+  private codeFieldHeight(): number {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const scale = context.config.fontSizeScale;
+      return Math.round(92 * Math.max(1, typeof scale === 'number' ? scale : 1));
+    } catch {
+      return 92;
+    }
+  }
+
   private async useNewCode(): Promise<void> {
     this.cancelRead();
     this.canceling = true;
@@ -105,9 +160,14 @@ export struct PairingSheet {
         return;
       }
       this.setCode('');
+      this.problem = '';
+      this.problemTone = '';
+      this.problemScope = '';
+      this.recovery = '';
       this.focusPaste();
     } catch (error) {
-      this.problem = friendlyError(error as Error, localized($r('app.string.pairing_cancel_failed')));
+      this.showProblem(friendlyError(error as Error, localized($r('app.string.pairing_cancel_failed'))),
+        'danger', 'confirm', 'replace');
     } finally {
       this.canceling = false;
     }
@@ -115,8 +175,7 @@ export struct PairingSheet {
 
   private startRead(source: PairingRead): number {
     this.reading = source;
-    this.problem = '';
-    this.recovery = '';
+    this.clearProblem();
     return ++this.readAttempt;
   }
 
@@ -137,8 +196,7 @@ export struct PairingSheet {
       this.paste();
     } else {
       this.cancelRead();
-      this.problem = localized($r('app.string.pairing_clipboard_failed'));
-      this.recovery = 'paste';
+      this.showProblem(localized($r('app.string.pairing_clipboard_failed')), 'info', 'input', 'paste');
       this.focusPaste();
     }
   }
@@ -154,14 +212,12 @@ export struct PairingSheet {
         if (text) {
           this.setCode(text);
         } else {
-          this.problem = localized($r('app.string.pairing_no_code'));
-          this.recovery = 'paste';
+          this.showProblem(localized($r('app.string.pairing_no_code')), 'info', 'input', 'paste');
         }
       }
     } catch {
       if (this.currentRead(attempt)) {
-        this.problem = localized($r('app.string.pairing_clipboard_failed'));
-        this.recovery = 'paste';
+        this.showProblem(localized($r('app.string.pairing_clipboard_failed')), 'info', 'input', 'paste');
       }
     } finally {
       if (this.currentRead(attempt)) {
@@ -175,9 +231,8 @@ export struct PairingSheet {
 
   private async scan(): Promise<void> {
     if (!this.canScan()) {
-      this.problem = localized($r('app.string.pairing_scan_unsupported'));
-      this.recovery = 'paste';
-      this.focusPaste();
+      this.showProblem(localized($r('app.string.pairing_scan_unsupported')), 'info', 'scan', 'paste');
+      this.openManual();
       return;
     }
     const attempt = this.startRead('scan');
@@ -188,28 +243,24 @@ export struct PairingSheet {
         if (result.originalValue?.trim()) {
           this.setCode(result.originalValue);
         } else {
-          this.problem = localized($r('app.string.pairing_scan_no_code'));
-          this.recovery = 'scan';
+          this.showProblem(localized($r('app.string.pairing_scan_no_code')), 'info', 'scan', 'scan');
         }
       }
     } catch (error) {
       if (this.currentRead(attempt)) {
         const failure = error as BusinessError;
         if (failure.code === 1000500002) {
-          this.problem = localized($r('app.string.pairing_scan_cancelled'));
-          this.recovery = 'scan';
+          this.showProblem(localized($r('app.string.pairing_scan_cancelled')), 'info', 'scan', 'scan');
         } else if (failure.code === 201 || /permission|denied/i.test(failure.message ?? '')) {
-          this.problem = localized($r('app.string.pairing_camera_denied'));
-          this.recovery = 'paste';
+          this.showProblem(localized($r('app.string.pairing_camera_denied')), 'danger', 'scan', 'paste');
         } else {
-          this.problem = localized($r('app.string.pairing_camera_failed'));
-          this.recovery = 'scan';
+          this.showProblem(localized($r('app.string.pairing_camera_failed')), 'danger', 'scan', 'scan');
         }
       }
     } finally {
       if (this.currentRead(attempt)) {
         this.reading = '';
-        if (this.recovery) {
+        if (this.recovery === 'paste') {
           this.focusPaste();
         }
       }
@@ -223,8 +274,7 @@ export struct PairingSheet {
     this.cancelRead();
     this.pairingLabel = localized($r('app.string.pairing_in_progress'));
     this.pairing = true;
-    this.problem = '';
-    this.recovery = '';
+    this.clearProblem();
     try {
       const host = await this.service!.pair(this.code, this.name, (state, _error, transport) => {
         if (this.visible) {
@@ -234,14 +284,15 @@ export struct PairingSheet {
       });
       if (this.visible) {
         this.code = '';
+        this.clearProblem();
         this.onPaired(host);
       }
     } catch (error) {
       if (!this.canceling) {
-        this.problem = friendlyError(error as Error, localized($r('app.string.pairing_incomplete')));
-        this.recovery = error instanceof PairingAttemptError ||
-          (error instanceof RelayError && error.kind === 'invite_expired') ||
-          (error instanceof HandshakeError && error.kind === 'auth') ? 'replace' : 'retry';
+        this.showProblem(friendlyError(error as Error, localized($r('app.string.pairing_incomplete'))), 'danger',
+          'confirm', error instanceof PairingAttemptError ||
+            (error instanceof RelayError && error.kind === 'invite_expired') ||
+            (error instanceof HandshakeError && error.kind === 'auth') ? 'replace' : 'retry');
       }
     } finally {
       this.pairing = false;
@@ -255,105 +306,248 @@ export struct PairingSheet {
       .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => this.handlePaste(result))
   }
 
+  @Builder
+  problemNotice(scope: PairingScope) {
+    if (this.problemIn(scope)) {
+      Row({ space: 6 }) {
+        if (this.problemTone !== 'info') {
+          UiIcon({ glyph: $r('app.media.ui_x_circle'), iconSize: 16, tint: $r('app.color.orca_danger') })
+        }
+        Text(this.problem)
+          .fontSize(FOOTNOTE.fontSize)
+          .lineHeight(lineHeightFp(FOOTNOTE))
+          .fontColor(this.problemTone === 'info' ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
+          .layoutWeight(1)
+      }.width('100%').alignItems(VerticalAlign.Top)
+        .accessibilityText(this.problem)
+    }
+  }
+
+  @Builder
+  sectionLabel(title: string) {
+    Text(title)
+      .fontSize(SECTION_HEADER.fontSize)
+      .lineHeight(lineHeightFp(SECTION_HEADER))
+      .fontWeight(FontWeight.Medium)
+      .fontColor($r('app.color.orca_secondary'))
+      .padding({ left: 4 })
+  }
+
   build() {
     Scroll() {
-      Column({ space: this.inline ? 12 : 16 }) {
-        if (this.inline && !this.endpoint) {
-          Image($r('app.media.app_icon')).width(56).height(56).borderRadius(14).accessibilityLevel('no')
-        }
-        Text(this.endpoint ? localized($r('app.string.pairing_confirm')) :
-        this.inline ? localized($r('app.string.pairing_connect_your_computer')) :
-          localized($r('app.string.pairing_add_computer')))
-          .fontSize(this.inline && !this.endpoint ? 18 : 22).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.orca_ink'))
-        if (this.problem) {
-          Text(this.problem).fontSize(14).fontColor($r('app.color.orca_danger'))
-            .textAlign(this.inline ? TextAlign.Center : TextAlign.Start)
-        } else if (this.reading) {
-          Text(this.reading === 'scan' ? localized($r('app.string.pairing_wait_scan')) :
-          localized($r('app.string.pairing_reading_code')))
-            .fontSize(14).fontColor($r('app.color.orca_muted'))
+      Column({ space: 12 }) {
+        if (this.inline) {
+          Column({ space: 8 }) {
+            Image($r('app.media.app_icon')).width(48).height(48).borderRadius(RADIUS.control)
+              .accessibilityLevel('no')
+            Text(this.endpoint ? localized($r('app.string.pairing_step_confirm')) :
+            localized($r('app.string.pairing_connect_your_computer')))
+              .fontSize(DETAIL_TITLE.fontSize).lineHeight(lineHeightFp(DETAIL_TITLE))
+              .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).textAlign(TextAlign.Center)
+            if (!this.endpoint) {
+              Text(localized($r('app.string.pairing_hint_desktop')))
+                .fontSize(FOOTNOTE.fontSize).lineHeight(lineHeightFp(FOOTNOTE))
+                .fontColor($r('app.color.orca_secondary')).textAlign(TextAlign.Center)
+            }
+          }.width('100%').alignItems(HorizontalAlign.Center)
         }
         if (!this.endpoint) {
-          Text(this.inline ? localized($r('app.string.pairing_hint_inline')) :
-            localized($r('app.string.pairing_hint')))
-            .fontSize(14).fontColor($r('app.color.orca_muted')).textAlign(this.inline ? TextAlign.Center : TextAlign.Start)
-            .constraintSize({ maxWidth: this.inline ? 280 : 560 })
-          if (this.canScan()) {
-            Button(this.reading === 'scan' || this.recovery === 'scan' || this.recovery === 'replace' ? localized($r('app.string.pairing_rescan')) : localized($r('app.string.pairing_scan')))
-              .constraintSize({ minHeight: 48 }).width(this.inline ? undefined : '100%').borderRadius(CHIP_RADIUS)
-              .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
-              .enabled(!this.pairing).onClick(() => this.scan())
-              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
-              .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-          }
-          if (this.inline) {
-            this.pasteButton()
-          } else {
-            Row({ space: 8 }) {
-              Text($r('app.string.pairing_code')).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-              Blank()
-              this.pasteButton()
-            }.width('100%')
-          }
-          if (this.inputVisible()) {
-            TextArea({ text: this.code, placeholder: localized($r('app.string.pairing_code_placeholder')) })
-              .id('orcaPairCode').accessibilityText($r('app.string.pairing_code')).fontSize(14).height(90).focusBox(actionFocus())
-              .defaultFocus(!this.inline).width('100%')
-              .maxLength(PAIRING_CODE_MAX + 1024).fontColor($r('app.color.orca_ink'))
-              .placeholderColor($r('app.color.orca_weak')).padding({ left: 14, right: 14, top: 10, bottom: 10 })
-              .backgroundColor($r('app.color.orca_raised')).enabled(!this.pairing)
-              .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(CHIP_RADIUS)
-              .onChange((value: string) => {
-                if (value !== this.code) {
-                  this.cancelRead();
-                  this.setCode(value);
+          Column({ space: 6 }) {
+            this.sectionLabel(localized($r('app.string.pairing_step_get_code')))
+            GroupedCard({ onSheet: !this.inline }) {
+              Column({ space: 10 }) {
+                if (!this.inline) {
+                  Text(localized($r('app.string.pairing_hint_desktop')))
+                    .fontSize(FOOTNOTE.fontSize).lineHeight(lineHeightFp(FOOTNOTE))
+                    .fontColor($r('app.color.orca_secondary')).width('100%')
                 }
-              })
+                if (this.canScan()) {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 8 }) {
+                      UiIcon({ glyph: $r('app.media.ui_zap'), iconSize: 18,
+                        tint: $r('app.color.orca_on_primary') })
+                      Text(this.reading === 'scan' ? localized($r('app.string.pairing_wait_scan')) :
+                      this.recovery === 'scan' || this.recovery === 'replace' ?
+                        localized($r('app.string.pairing_rescan')) : localized($r('app.string.pairing_scan')))
+                        .fontSize(16).fontWeight(FontWeight.Medium)
+                        .fontColor($r('app.color.orca_on_primary')).maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }.justifyContent(FlexAlign.Center)
+                  }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+                    .backgroundColor($r('app.color.orca_primary'))
+                    .enabled(!this.pairing && this.reading !== 'scan' && !this.canceling)
+                    .onClick(() => this.scan())
+                    .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+                    .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+                  if (this.reading === 'scan' && !this.problemIn('scan')) {
+                    Text(localized($r('app.string.pairing_wait_scan')))
+                      .fontSize(FOOTNOTE.fontSize).lineHeight(lineHeightFp(FOOTNOTE))
+                      .fontColor($r('app.color.orca_secondary')).width('100%')
+                  }
+                  this.problemNotice('scan')
+                  if (this.problemIn('scan') && this.recovery === 'paste') {
+                    Button({ type: ButtonType.Normal }) {
+                      Row({ space: 8 }) {
+                        UiIcon({ glyph: $r('app.media.ui_link'), iconSize: 18, tint: $r('app.color.orca_accent') })
+                        Text(localized($r('app.string.pairing_manual_entry')))
+                          .fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_accent'))
+                      }.justifyContent(FlexAlign.Center)
+                    }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+                      .backgroundColor(Color.Transparent)
+                      .onClick(() => this.openManual())
+                      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                      .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+                  }
+                } else {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 8 }) {
+                      UiIcon({ glyph: $r('app.media.ui_link'), iconSize: 18, tint: $r('app.color.orca_accent') })
+                      Text(localized($r('app.string.pairing_manual_entry')))
+                        .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_accent'))
+                    }.justifyContent(FlexAlign.Center)
+                  }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+                    .backgroundColor(Color.Transparent)
+                    .onClick(() => this.openManual())
+                    .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                    .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+                  this.problemNotice('scan')
+                }
+              }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start)
+          GroupedCard({ onSheet: !this.inline }) {
+            Column({ space: 10 }) {
+              Row({ space: 8 }) {
+                Text(this.inputVisible() ? localized($r('app.string.pairing_manual_entry')) :
+                localized($r('app.string.pairing_code')))
+                  .fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                this.pasteButton()
+              }.width('100%').alignItems(VerticalAlign.Center)
+              if (!this.inputVisible()) {
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 8 }) {
+                    UiIcon({ glyph: $r('app.media.ui_link'), iconSize: 18, tint: $r('app.color.orca_accent') })
+                    Text(localized($r('app.string.pairing_manual_entry')))
+                      .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_accent'))
+                  }.justifyContent(FlexAlign.Center)
+                }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+                  .backgroundColor(Color.Transparent)
+                  .onClick(() => this.openManual())
+                  .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                  .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+              }
+              if (this.inputVisible()) {
+                TextArea({ text: this.code, placeholder: localized($r('app.string.pairing_code_placeholder')) })
+                  .id('orcaPairCode').accessibilityText($r('app.string.pairing_code')).fontSize(16)
+                  .height(this.codeFieldHeight()).focusBox(actionFocus()).width('100%')
+                  .maxLength(PAIRING_CODE_MAX + 1024).fontColor($r('app.color.orca_ink'))
+                  .placeholderColor($r('app.color.orca_secondary'))
+                  .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                  .backgroundColor($r('app.color.orca_raised')).enabled(!this.pairing)
+                  .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+                  .borderRadius(RADIUS.control)
+                  .onChange((value: string) => {
+                    if (value !== this.code) {
+                      this.cancelRead();
+                      this.setCode(value);
+                    }
+                  })
+              }
+              if (this.reading === 'paste' && !this.problemIn('input')) {
+                Text(localized($r('app.string.pairing_reading_code')))
+                  .fontSize(FOOTNOTE.fontSize).lineHeight(lineHeightFp(FOOTNOTE))
+                  .fontColor($r('app.color.orca_secondary')).width('100%')
+              }
+              this.problemNotice('input')
+            }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
           }
         } else {
-          Column({ space: 5 }) {
-            Text($r('app.string.pairing_address')).fontSize(13).fontColor($r('app.color.orca_accent'))
-            Text(this.endpoint).fontSize(15).fontColor($r('app.color.orca_ink'))
-              .width('100%').wordBreak(WordBreak.BREAK_ALL)
-            Text(this.hasRelay ? localized($r('app.string.pairing_relay_supported')) :
-            localized($r('app.string.pairing_lan_only'))).fontSize(13)
-              .fontColor($r('app.color.orca_muted'))
-            TextInput({ text: this.name, placeholder: localized($r('app.string.pairing_name_placeholder')) })
-              .accessibilityText(localized($r('app.string.pairing_name_a11y'))).constraintSize({ minHeight: 46 }).fontSize(15).maxLength(80)
-              .focusBox(actionFocus())
-              .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
-              .placeholderColor($r('app.color.orca_weak')).padding({ left: 14, right: 14 })
-              .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(CHIP_RADIUS)
-              .enabled(!this.pairing).onChange((value: string) => this.name = value)
-          }
-          .padding(CARD_PADDING).width('100%').alignItems(HorizontalAlign.Start)
-          .backgroundColor($r('app.color.orca_panel'))
-          .border({ width: 1, color: $r('app.color.orca_outline') })
-          .borderRadius(CARD_RADIUS)
-        }
-        if (this.endpoint) {
-          if (this.recovery !== 'replace') {
-            Button(this.pairing ? this.pairingLabel : this.recovery === 'retry' ? localized($r('app.string.pairing_retry')) :
-        localized($r('app.string.pairing_pair_connect')))
-              .width('100%').constraintSize({ minHeight: 48 }).backgroundColor($r('app.color.orca_primary'))
-              .fontColor($r('app.color.orca_on_primary')).enabled(!this.pairing && !this.canceling)
-              .onClick(() => this.pair())
-              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
-              .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-          }
-          Button(this.pairing ? localized($r('app.string.pairing_cancel')) : localized($r('app.string.pairing_change_code')), { type: ButtonType.Normal }).constraintSize({ minHeight: 48 })
-            .width('100%').borderRadius(RADIUS.control).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
-            .enabled(!this.canceling).onClick(() => this.useNewCode())
-            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+          Column({ space: 6 }) {
+            this.sectionLabel(localized($r('app.string.pairing_step_confirm')))
+            GroupedCard({ onSheet: !this.inline }) {
+              Column() {
+                Row({ space: 12 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    UiIcon({ glyph: $r('app.media.ui_monitor'), iconSize: 19, tint: $r('app.color.orca_accent') })
+                  }.width(20).height(22).flexShrink(0)
+                  Column({ space: 2 }) {
+                    Text($r('app.string.pairing_address'))
+                      .fontSize(FOOTNOTE.fontSize).lineHeight(lineHeightFp(FOOTNOTE))
+                      .fontColor($r('app.color.orca_secondary')).width('100%')
+                    Text(this.endpoint).fontSize(16).fontColor($r('app.color.orca_ink'))
+                      .width('100%').wordBreak(WordBreak.BREAK_ALL)
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                  .alignItems(VerticalAlign.Top)
+                GroupedDivider({ insetStart: 16 })
+                Row({ space: 12 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    UiIcon({ glyph: $r('app.media.ui_globe'), iconSize: 19, tint: $r('app.color.orca_muted') })
+                  }.width(20).height(22).flexShrink(0)
+                  Text(this.hasRelay ?
+                    localized($r('app.string.pairing_capability_lan')) + ' · ' +
+                      localized($r('app.string.pairing_relay_supported')) :
+                    localized($r('app.string.pairing_capability_lan')))
+                    .fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                  .alignItems(VerticalAlign.Center)
+                GroupedDivider({ insetStart: 16 })
+                Column() {
+                  TextInput({ text: this.name, placeholder: localized($r('app.string.pairing_name_placeholder')) })
+                    .accessibilityText(localized($r('app.string.pairing_name_a11y')))
+                    .constraintSize({ minHeight: 48 }).fontSize(16).maxLength(80)
+                    .focusBox(actionFocus())
+                    .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+                    .placeholderColor($r('app.color.orca_secondary')).padding({ left: 14, right: 14 })
+                    .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+                    .borderRadius(RADIUS.control)
+                    .enabled(!this.pairing).onChange((value: string) => this.name = value)
+                }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
+              }.width('100%')
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start)
+          this.problemNotice('confirm')
+          Column({ space: 8 }) {
+            if (this.recovery === 'replace') {
+              Button(localized($r('app.string.pairing_replace_code')), { type: ButtonType.Normal })
+                .width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+                .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
+                .enabled(!this.canceling).onClick(() => this.useNewCode())
+                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+                .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+            } else {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 8 }) {
+                  if (this.pairing) {
+                    WorkingSpinnerRing({ ringSize: 16, strokeWidth: 2, paused: false })
+                  }
+                  Text(this.pairing ? this.pairingLabel : this.recovery === 'retry' ?
+                  localized($r('app.string.pairing_retry')) : localized($r('app.string.pairing_pair_connect')))
+                    .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_on_primary'))
+                    .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                }.justifyContent(FlexAlign.Center)
+              }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+                .backgroundColor($r('app.color.orca_primary'))
+                .enabled(!this.pairing && !this.canceling).onClick(() => this.pair())
+                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
+                .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+              Button(this.pairing ? localized($r('app.string.pairing_cancel')) :
+              localized($r('app.string.pairing_change_code')), { type: ButtonType.Normal })
+                .width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+                .fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+                .enabled(!this.canceling).onClick(() => this.useNewCode())
+                .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+            }
+          }.width('100%')
         }
       }
-      .padding(this.inline ? 24 : { left: 20, right: 20, top: 12, bottom: 24 })
+      .padding({ left: 16, right: 16, top: this.inline ? 20 : 12, bottom: 24 })
       .alignItems(this.inline ? HorizontalAlign.Center : HorizontalAlign.Start)
-      .width('100%').constraintSize({ maxWidth: this.inline ? 420 : 560 })
+      .width('100%').constraintSize({ maxWidth: this.inline ? 420 : 480 })
     }
     .align(this.inline ? Alignment.Center : Alignment.Top)
-    .width('100%').height('100%').backgroundColor($r('app.color.orca_background'))
+    .width('100%').height('100%')
+    .backgroundColor(this.inline ? $r('app.color.orca_grouped') : Color.Transparent)
   }
 }
