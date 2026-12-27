@@ -65,6 +65,11 @@ export struct BotConversationsPage {
   @Prop @Watch('refresh') refreshVersion: number = 0;
   @State private createOpen: boolean = false;
   @State private createKind: BotCreateKind = 'bot';
+  private menuHosts?: HomeBotHost[];
+  private menuKind?: BotCreateKind;
+  private sheetTargets?: BotCreateTarget[];
+  private pendingGroup?: BotCreateTarget;
+  private createBusy = false;
   @State private refreshing: boolean = false;
   onGroups: () => void = () => {};
   onGroupOpen?: (hostId: string, groupId: string) => void;
@@ -130,6 +135,7 @@ export struct BotConversationsPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.resetCreation();
     clearTimeout(this.restoreTimer);
     this.stopObserving?.();
     this.stopReads?.();
@@ -168,8 +174,9 @@ export struct BotConversationsPage {
 
   private hostChanged(): void {
     this.epoch = 0;
+    this.resetCreation();
     if (this.bots.length || this.query) {
-      this.searchInput.stopEditing();
+      this.clearSearchFocus();
     }
     if (!this.acrossHosts()) {
       this.query = '';
@@ -190,7 +197,12 @@ export struct BotConversationsPage {
 
   private syncHost(): void {
     if (!this.visible || !this.active) {
+      this.resetCreation();
       return;
+    }
+    if (this.createOpen && this.sheetTargets && !this.sheetTargets.some(target => this.connectedTarget(target))) {
+      this.creationNotice(this.createBusy ? $r('app.string.bot_create_check') : $r('app.string.agent_problem_target_changed'));
+      this.resetCreation();
     }
     this.syncCatalog(false);
     const host = this.service!.getHostSnapshot(this.hostId);
@@ -628,33 +640,101 @@ export struct BotConversationsPage {
     return this.acrossHosts() ? botEntry(this.homeHosts, this.hasHomeRows()) : 'none';
   }
 
-  private startCreate(kind: BotCreateKind): void {
+  private clearSearchFocus(): void {
+    this.getUIContext().getFocusController().clearFocus();
+  }
+
+  private creationNotice(message: Resource): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: localized(message) });
+    } catch {
+      // The window may already be closing.
+    }
+  }
+
+  private resetCreation(): void {
+    this.menuHosts = undefined;
+    this.menuKind = undefined;
+    this.pendingGroup = undefined;
+    this.sheetTargets = undefined;
+    this.createBusy = false;
+    this.createOpen = false;
+  }
+
+  private connectedTarget(target: BotCreateTarget): boolean {
+    const host = this.service!.getHostSnapshot(target.hostId);
+    return host?.state === ConnectionState.Connected && host.connectionEpoch === target.epoch;
+  }
+
+  private startCreate(kind: BotCreateKind, hosts: HomeBotHost[] = this.homeHosts): void {
+    if (!this.visible || !this.active || this.sheetTargets || this.createOpen) return;
     const targets = createTargets(this.homeHosts, kind);
-    if (!targets.length || !this.active || this.createOpen) return;
-    this.searchInput.stopEditing();
-    if (kind === 'group' && targets.length === 1) {
-      this.chooseGroup(targets[0]);
+    if (!targets.length) {
+      const loading = this.homeHosts.some(host => host.creation?.bot === 'loading');
+      this.creationNotice(loading ? $r('app.string.bot_loading') : $r('app.string.bot_create_no_target'));
       return;
     }
+    const offered = createTargets(hosts, kind);
+    if (offered.length !== targets.length || targets.some(target => !this.connectedTarget(target) ||
+      !offered.some(row => row.hostId === target.hostId && row.epoch === target.epoch))) {
+      this.creationNotice($r('app.string.agent_problem_target_changed'));
+      this.refresh();
+      return;
+    }
+    this.clearSearchFocus();
+    if (kind === 'group' && targets.length === 1) {
+      this.onCreateGroup(targets[0].hostId);
+      return;
+    }
+    this.sheetTargets = targets;
     this.createKind = kind;
     this.createOpen = true;
   }
 
   private chooseGroup(target: BotCreateTarget): void {
-    const host = this.service!.getHostSnapshot(target.hostId);
-    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== target.epoch ||
-      !createTargets(this.homeHosts, 'group').some(row => row.hostId === target.hostId && row.epoch === target.epoch)) {
+    if (!this.createOpen || this.createKind !== 'group' || this.pendingGroup) return;
+    this.pendingGroup = target;
+    this.createOpen = false;
+  }
+
+  private createDismissed(): void {
+    const target = this.pendingGroup;
+    this.resetCreation();
+    if (!target || !this.visible || !this.active) return;
+    if (!this.connectedTarget(target) || !createTargets(this.homeHosts, 'group')
+      .some(row => row.hostId === target.hostId && row.epoch === target.epoch)) {
+      this.creationNotice($r('app.string.agent_problem_target_changed'));
       this.refresh();
       return;
     }
-    this.createOpen = false;
     this.onCreateGroup(target.hostId);
+  }
+
+  private dismissCreation(action: DismissSheetAction): void {
+    if (!this.createBusy && !this.pendingGroup) action.dismiss();
+  }
+
+  private menuOpening(): void {
+    this.menuKind = undefined;
+    this.menuHosts = this.homeHosts.slice();
+  }
+
+  private queueCreation(kind: BotCreateKind): void {
+    if (this.menuHosts && !this.menuKind) this.menuKind = kind;
+  }
+
+  private menuClosed(): void {
+    const hosts = this.menuHosts;
+    const kind = this.menuKind;
+    this.menuHosts = undefined;
+    this.menuKind = undefined;
+    if (hosts && kind) this.startCreate(kind, hosts);
   }
 
   private creationMenu(): MenuElement[] {
     return [
-      { value: localized($r('app.string.bot_create_new')), action: () => this.startCreate('bot') },
-      { value: localized($r('app.string.bot_create_group')), action: () => this.startCreate('group') }
+      { value: localized($r('app.string.bot_create_new')), action: () => this.queueCreation('bot') },
+      { value: localized($r('app.string.bot_create_group')), action: () => this.queueCreation('group') }
     ];
   }
 
@@ -662,8 +742,11 @@ export struct BotConversationsPage {
   private createSheet() {
     BotCreateSheet({ service: this.service, kind: this.createKind, hosts: this.homeHosts,
       onCancel: () => this.createOpen = false,
+      onTarget: (target: BotCreateTarget) => this.sheetTargets = [target],
+      onBusy: (busy: boolean) => this.createBusy = busy,
       onGroup: (target: BotCreateTarget) => this.chooseGroup(target),
       onCreated: (row: HomeBotRow) => {
+        if (!this.visible || !this.active || !this.createOpen) return;
         this.createOpen = false;
         this.refresh();
         this.onHomeBotOpen?.(row);
@@ -676,12 +759,17 @@ export struct BotConversationsPage {
       Button({ type: ButtonType.Normal }) {
         UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 20, tint: $r('app.color.orca_ink') })
       }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-        .accessibilityText($r('app.string.bot_create_options')).bindMenu(this.creationMenu())
+        .accessibilityText($r('app.string.bot_create_options')).bindMenu(this.creationMenu(), {
+          onWillAppear: () => this.menuOpening(),
+          onDisappear: () => this.menuClosed()
+        })
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-    } else if (this.entry() === 'bot' || this.entry() === 'group') {
-      IconButton({ glyph: $r('app.media.ui_plus'),
-        label: localized(this.entry() === 'bot' ? $r('app.string.bot_create_new') : $r('app.string.bot_create_group')),
-        action: () => this.startCreate(this.entry() === 'bot' ? 'bot' : 'group') })
+    } else if (this.entry() === 'bot') {
+      IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bot_create_new')),
+        action: () => this.startCreate('bot') })
+    } else if (this.entry() === 'group') {
+      IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bot_create_group')),
+        action: () => this.startCreate('group') })
     }
   }
 
@@ -1032,6 +1120,13 @@ export struct BotConversationsPage {
           .padding({ left: this.showBack ? 0 : SCREEN_INSET })
         this.createAction()
       }.height(56).width('100%').padding({ right: 6 }).alignItems(VerticalAlign.Center)
+        // Each sheet needs its own stable ArkUI target, independent of the available actions.
+        .bindSheet($$this.createOpen, this.createSheet(), {
+          title: { title: localized(this.createKind === 'bot' ? $r('app.string.bot_create_new') : $r('app.string.bot_create_group')) },
+          height: SheetSize.LARGE, showClose: false, preferType: SheetType.BOTTOM,
+          onWillDismiss: (action: DismissSheetAction) => this.dismissCreation(action),
+          onDisappear: () => this.createDismissed(),
+          blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
       if (this.hostId) {
         Row() {
           HostSwitcher({ service: this.service, hostId: this.hostId, compact: true, onSelect: this.onSwitchHost })
@@ -1091,9 +1186,9 @@ export struct BotConversationsPage {
               showAdd: false,
               bottomInset: this.bottomInset,
               onQueryChange: (value: string) => this.changeQuery(value),
-              onSubmit: () => this.searchInput.stopEditing(),
+              onSubmit: () => this.clearSearchFocus(),
               onFilter: () => {
-                this.searchInput.stopEditing();
+                this.clearSearchFocus();
                 this.filterOpen = true;
               }
             })
@@ -1101,10 +1196,6 @@ export struct BotConversationsPage {
         }
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_grouped'))
-    .bindSheet($$this.createOpen, this.createSheet(), {
-      title: { title: localized(this.createKind === 'bot' ? $r('app.string.bot_create_new') : $r('app.string.bot_create_group')) },
-      height: SheetSize.LARGE, showClose: false, preferType: SheetType.BOTTOM,
-      blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
     .bindSheet($$this.filterOpen, this.filterSheet(), { title: { title: localized($r('app.string.bot_filter')) }, height: 200,
       showClose: true, preferType: SheetType.BOTTOM,
       blurStyle: surfaceSheetBlurStyle(),

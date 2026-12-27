@@ -65,6 +65,8 @@ export struct BotGroupsPage {
   @State private roomLoaded: boolean = false;
   @State private syncProblem: string = '';
   @State private editorOpen: boolean = false;
+  @State private createPending: boolean = false;
+  private cancellingEdit = false;
   @State private review: boolean = false;
   onSelection: (id: string) => void = () => {};
   @State private pins: HomePinState = { keys: [], folded: [] };
@@ -140,7 +142,9 @@ export struct BotGroupsPage {
       this.back();
       return true;
     });
-    const page = this.entryMode === 'create' ? undefined : this.restoredGroup;
+    if (this.entryMode === 'create' && this.initialGroupId) this.entryMode = 'room';
+    this.createPending = this.entryMode === 'create' && !this.routeInvalidated && !this.group;
+    const page = this.createPending ? undefined : this.restoredGroup;
     if (page && this.initialGroup.take([page.group], this.initialGroupId)) {
       this.group = page.group;
       this.restoreDraft();
@@ -148,8 +152,6 @@ export struct BotGroupsPage {
       this.hasEarlier = page.hasEarlier;
       this.roomLoaded = true;
       this.onSelection(page.group.id);
-    } else if (this.entryMode === 'create') {
-      this.beginEdit();
     } else if (this.entryMode === 'room') {
       this.directId = this.initialGroupId;
     }
@@ -179,6 +181,8 @@ export struct BotGroupsPage {
     this.deferred = [];
     this.boundHost = this.hostId;
     this.routeInvalidated = true;
+    this.createPending = false;
+    this.cancellingEdit = false;
     this.directId = '';
     this.roomGeneration++;
     this.editorOpen = false;
@@ -225,11 +229,13 @@ export struct BotGroupsPage {
       this.capabilities = [];
       this.closePrompts();
       if (this.online) {
-        if (this.editorOpen) {
-          this.refreshEdit();
-        } else {
-          this.load();
-          this.loadBots();
+        if (!this.createPending && !this.cancellingEdit) {
+          if (this.editorOpen) {
+            this.refreshEdit();
+          } else {
+            this.load();
+            this.loadBots();
+          }
         }
         this.loadCapabilities();
       }
@@ -280,6 +286,7 @@ export struct BotGroupsPage {
   }
 
   private refresh(): void {
+    if (this.createPending || this.cancellingEdit) return;
     this.load();
     this.loadBots();
     this.loadCapabilities();
@@ -369,6 +376,8 @@ export struct BotGroupsPage {
     }
     this.exiting = true;
     this.alive = false;
+    this.createPending = false;
+    this.cancellingEdit = false;
     this.request++;
     this.roomGeneration++;
     this.connection++;
@@ -419,6 +428,7 @@ export struct BotGroupsPage {
   private async load(older: boolean = false, quiet: boolean = false, reset: boolean = false,
     retryStale: boolean = true): Promise<void> {
     if (!this.alive || !this.online || !this.ownsRoom() || this.loading || this.editorOpen || this.busy ||
+      this.createPending || this.cancellingEdit ||
       (older && (!this.roomReady || !this.messages.length))) {
       return;
     }
@@ -537,8 +547,17 @@ export struct BotGroupsPage {
     }
   }
 
+  private editorHostReady(): void {
+    if (!this.createPending || !this.alive || this.exiting || this.routeInvalidated ||
+      !this.hostId || this.boundHost !== this.hostId || this.group || this.directId) return;
+    // Consume before opening. The same host can appear again after a layout change.
+    this.createPending = false;
+    this.beginEdit();
+  }
+
   private beginEdit(group?: BotGroup): void {
-    if (!this.ownsRoom() || (group && !this.roomReady)) {
+    if (!this.alive || this.exiting || this.createPending || this.cancellingEdit || this.editorOpen ||
+      !this.ownsRoom() || (group && !this.roomReady)) {
       return;
     }
     this.request++;
@@ -591,24 +610,32 @@ export struct BotGroupsPage {
     }
   }
 
-  private cancelEdit(): void {
-    if (this.busy || !this.editorOpen) {
-      return;
-    }
+  private cancelEdit(action?: DismissSheetAction): void {
+    if (this.busy || this.cancellingEdit || !this.editorOpen) return;
+    this.cancellingEdit = true;
     this.editRequest++;
-    this.editorOpen = false;
-    if (this.group) {
-      this.focusDraft();
-    }
-    if (!this.group && !this.routeInvalidated && this.entryMode === 'create') {
-      this.exitPage();
-    } else if (this.online) {
-      this.refresh();
+    if (action) {
+      action.dismiss();
+    } else {
+      this.editorOpen = false;
     }
   }
 
+  private editorDismissed(): void {
+    if (!this.alive || this.exiting || !this.cancellingEdit) return;
+    this.cancellingEdit = false;
+    this.editorOpen = false;
+    if (!this.group && !this.routeInvalidated && this.entryMode === 'create') {
+      this.exitPage();
+      return;
+    }
+    if (this.group) this.focusDraft();
+    if (this.online) this.refresh();
+  }
+
   private async save(): Promise<void> {
-    if (!this.alive || !this.online || !this.ownsRoom() || this.busy || !this.editorOpen || !this.botsReady || this.review ||
+    if (!this.alive || !this.online || !this.ownsRoom() || this.busy || this.cancellingEdit ||
+      !this.editorOpen || !this.botsReady || this.review ||
       groupEditIssue(this.editName, this.members, this.bots, this.editing)) {
       return;
     }
@@ -618,6 +645,8 @@ export struct BotGroupsPage {
     try {
       const group = await this.rpc().save(this.editName.trim(), this.members, this.editing);
       if (this.alive && scope === this.roomScope()) {
+        this.createPending = false;
+        if (this.entryMode === 'create') this.entryMode = 'room';
         this.editorOpen = false;
         this.busy = false;
         this.onGroupChanged?.(this.hostId, group.id);
@@ -1048,7 +1077,7 @@ export struct BotGroupsPage {
   }
 
   private back(): void {
-    if (this.exiting || this.busy) {
+    if (this.exiting || this.busy || this.cancellingEdit) {
       return;
     }
     if (this.editorOpen) {
@@ -1455,7 +1484,7 @@ export struct BotGroupsPage {
             }, (group: BotGroup, index: number) => JSON.stringify([index === 0,
               groupPortrait(this.hostId, group, this.bots).version]))
           }
-        } else if (!this.listed && this.loading) {
+        } else if (!this.listed && (this.loading || this.createPending)) {
           LoadingSkeleton({ label: localized($r('app.string.bg_loading')) })
         } else if (this.listed && this.online && !this.syncProblem) {
           Notice({ title: localized($r('app.string.bg_empty')), action: localized($r('app.string.bg_new_group')),
@@ -1480,13 +1509,10 @@ export struct BotGroupsPage {
           this.groupList()
         }
       }.width('100%').height('100%').constraintSize({ maxWidth: 760 }).padding({ left: 6, right: 6 })
+        .onAppear(() => this.editorHostReady())
         .bindSheet($$this.editorOpen, this.editor(), { height: SheetSize.LARGE, showClose: false,
-          onWillDismiss: (action: DismissSheetAction) => {
-            if (!this.busy) {
-              this.cancelEdit();
-              action.dismiss();
-            }
-          } })
+          onWillDismiss: (action: DismissSheetAction) => this.cancelEdit(action),
+          onDisappear: () => this.editorDismissed() })
     }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
       .backgroundColor(this.group ? $r('app.color.orca_chat_canvas') : $r('app.color.orca_grouped'))
       .onKeyEvent((event: KeyEvent) => {
