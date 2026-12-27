@@ -1,8 +1,9 @@
-import type { ChatItem, ChatItemBody } from '../../rpc/RuntimeRpc';
+import type { ChatContentFields, ChatItem, ChatItemBody } from '../../rpc/RuntimeRpc';
 import { AgentMail, agentMail, mailItems, silentBotReply } from '../../rpc/AgentMail';
 import type { BotItemSummary } from '../../rpc/BotItemMail';
 import { workspacePath } from '../../rpc/WorkspaceRpc';
 import { BotTurnEffect, projectBotTurnEffects, replyContent } from './BotTurnEffects';
+import { AutomationMessage, hasPrompt, readAutomationMessage } from './AutomationMessage';
 import type { ChatSection } from './ChatMarkdown';
 import { transcriptGap } from './UiPolish';
 
@@ -26,14 +27,22 @@ export interface TranscriptMessage {
   activityTitle?: string;
   activitySummary?: string;
   copyText?: string;
+  automation?: AutomationMessage;
+  showTime?: boolean;
   mail?: AgentMail;
   turnEffects?: BotTurnEffect[];
+}
+
+// Each ChatPane owns its list. Bind the session when mounting the stateful row in ChatMessage.
+export function automationRowKey(conversation: string, itemId: string, runId: string): string {
+  return JSON.stringify([conversation, 'automation-run', itemId, runId]);
 }
 
 export interface MailProjection {
   mail: Map<string, AgentMail>;
   folded: Map<string, ActivityEntry[]>;
   hidden: Set<string>;
+  automations: Map<string, AutomationMessage>;
 }
 
 interface TurnRecord {
@@ -48,6 +57,8 @@ interface QuietTurn {
   silent: boolean;
   keep: boolean;
   hasPatch: boolean;
+  automation?: string;
+  unsafe?: boolean;
 }
 
 interface ShellInput {
@@ -83,10 +94,19 @@ function sameMail(left?: AgentMail, right?: AgentMail): boolean {
   return JSON.stringify(mailItems(left)) === JSON.stringify(mailItems(right));
 }
 
+function sameAutomation(left?: AutomationMessage, right?: AutomationMessage): boolean {
+  return left === right || (!!left && !!right && left.runId === right.runId &&
+    left.automationId === right.automationId && left.name === right.name && left.observedAt === right.observedAt &&
+    left.instructionsLength === right.instructionsLength && left.instructions === right.instructions &&
+    left.text === right.text);
+}
+
 export function sameTranscriptMessage(left: TranscriptMessage, right: TranscriptMessage): boolean {
   const activities = left.activities ?? [];
   const updated = right.activities ?? [];
-  return left.role === right.role && left.gap === right.gap && sameSections(left.sections, right.sections) &&
+  return left.itemId === right.itemId && left.role === right.role && left.gap === right.gap &&
+    left.showTime === right.showTime && sameAutomation(left.automation, right.automation) &&
+    sameSections(left.sections, right.sections) &&
     left.copyText === right.copyText && sameMail(left.mail, right.mail) &&
     (left.turnEffects === right.turnEffects || JSON.stringify(left.turnEffects) === JSON.stringify(right.turnEffects)) &&
     activities.length === updated.length && activities.every((row, index) =>
@@ -143,8 +163,46 @@ function mergeItemNotice(note: AgentMail, notice: AgentMail): AgentMail {
     detail: items.map(item => item.detail).join('\n\n') || note.detail };
 }
 
-function botMailProjection(items: TranscriptItem[], botChat: boolean): MailProjection {
+interface ToolFields extends ChatContentFields {
+  exitCode?: number;
+  editPatch?: Object;
+  mcpApp?: Object;
+  outputImagePaths?: string[];
+  readImagePaths?: string[];
+  attachments?: Object[];
+  error?: Object;
+  pending?: boolean;
+  approval?: Object;
+  question?: string;
+}
+
+function plainTool(content: ChatContentFields): boolean {
+  const fields = content as ToolFields;
+  return !fields.isError && !fields.error && !fields.endedAs && !fields.patch && !fields.editPatch && !fields.mcpApp &&
+    !fields.attachments?.length && !fields.pending && fields.approval === undefined && fields.question === undefined &&
+    !fields.outputImagePaths?.length && !fields.readImagePaths?.length &&
+    (fields.exitCode === undefined || fields.exitCode === 0);
+}
+
+function completedTool(entry: TranscriptItem, turn: string): boolean {
+  const item = entry.item;
+  const body = item.body;
+  if (item.turnScope?.kind !== 'turn' || item.turnScope.turnItemId !== turn || !plainTool(body) ||
+    hasPrompt(body) || body.origin || runsPullRequestCreate(body) ||
+    !entry.sections.every(section => section.kind === 'tool' && !section.media)) {
+    return false;
+  }
+  if (body.kind === 'message') {
+    return (!body.state || body.state === 'completed') && Array.isArray(body.blocks) && body.blocks.length > 0 &&
+      body.blocks.every(block => block && /^tool([-_](call|result))?$/.test(block.type) &&
+        block.state === 'completed' && plainTool(block));
+  }
+  return ['tool', 'tool-call', 'tool-result'].includes(body.kind) && body.state === 'completed';
+}
+
+function botMailProjection(items: TranscriptItem[], botChat: boolean, working: boolean, liveTurn: string): MailProjection {
   const mail = new Map<string, AgentMail>();
+  const automations = new Map<string, AutomationMessage>();
   const folded = new Map<string, ActivityEntry[]>();
   const hidden = new Set<string>();
   const itemNotes = new Map<string, string>();
@@ -155,7 +213,12 @@ function botMailProjection(items: TranscriptItem[], botChat: boolean): MailProje
     if (!botChat && item.body.kind !== 'bot-item-note') {
       continue;
     }
-    const message = agentMail(item);
+    const automation = readAutomationMessage(item);
+    if (automation) {
+      automations.set(item.itemId, automation);
+    }
+    // A saved instruction may itself contain a legacy mail envelope.
+    const message = item.body.origin === 'automation-run' && !item.body.botItems ? undefined : agentMail(item);
     if (message) {
       mail.set(item.itemId, message);
       if (item.body.kind === 'bot-item-note' && message.itemEventId) {
@@ -172,7 +235,7 @@ function botMailProjection(items: TranscriptItem[], botChat: boolean): MailProje
   }
 
   if (!botChat) {
-    return { mail, folded, hidden };
+    return { mail, folded, hidden, automations };
   }
   const turns = new Map<string, QuietTurn>();
   let active = '';
@@ -202,6 +265,23 @@ function botMailProjection(items: TranscriptItem[], botChat: boolean): MailProje
       turn = { opener: '', activities: [], silent: false, keep: false, hasPatch: false };
       turns.set(key, turn);
     }
+    // Never use the contiguous-order fallback for automation. A turn may contain several
+    // triggers (sharesTurn), human input or an intervening request that owns its tools.
+    if (body.origin === 'automation-run') {
+      turn.keep = true;
+      const explicit = item.turnScope?.kind === 'turn' ? item.turnScope.turnItemId : openedBy.get(item.itemId);
+      if (!turn.automation && typeof explicit === 'string' && explicit.trim() && explicit === key &&
+        automations.get(item.itemId)?.text) {
+        turn.automation = item.itemId;
+      } else {
+        turn.unsafe = true;
+      }
+    } else if (human || notice || auto || hasPrompt(body) || body.orcaStop ||
+      ['approval', 'question', 'bot-item-note'].includes(body.kind) ||
+      entry.sections.some(section => section.kind === 'permission' || section.kind === 'attachment' ||
+        section.kind === 'diff' || section.kind === 'visual')) {
+      turn.unsafe = true;
+    }
     if (notice && !turn.opener) {
       turn.opener = noteId ?? item.itemId;
     } else if (auto && !turn.opener) {
@@ -230,10 +310,14 @@ function botMailProjection(items: TranscriptItem[], botChat: boolean): MailProje
     const settled = record ? record.state === 'completed' && (!record.outcome || record.outcome === 'success') :
       !!turn.opener;
     const anchor = mail.has(turn.opener);
-    if (!settled || !turn.silent || turn.keep || (turn.hasPatch && !anchor) || !turn.activities.length) {
+    const scheduled = turn.automation && !turn.unsafe && key !== liveTurn && (!working || !!liveTurn) &&
+      (!record?.userItemId || record.userItemId === turn.automation) &&
+      turn.activities.every(entry => completedTool(entry, key));
+    if (!settled || !turn.activities.length ||
+      (!scheduled && (!turn.silent || turn.keep || (turn.hasPatch && !anchor)))) {
       return;
     }
-    if (anchor) {
+    if (anchor || scheduled) {
       const details: ActivityEntry[] = [];
       for (const row of transcriptRows(turn.activities)) {
         details.push(...(row.activities ?? [{ key: row.key, sections: row.sections }]));
@@ -242,7 +326,7 @@ function botMailProjection(items: TranscriptItem[], botChat: boolean): MailProje
     }
     turn.activities.forEach(entry => hidden.add(entry.item.itemId));
   });
-  return { mail, folded, hidden };
+  return { mail, folded, hidden, automations };
 }
 
 function remainingMail(mail: AgentMail, collapsed: Set<string>): AgentMail | undefined {
@@ -260,7 +344,7 @@ function remainingMail(mail: AgentMail, collapsed: Set<string>): AgentMail | und
 export function transcriptRows(items: TranscriptItem[], botChat: boolean = false,
   working: boolean = false, liveTurn: string = ''): TranscriptMessage[] {
   const rows: TranscriptMessage[] = [];
-  const collaboration = botMailProjection(items, botChat);
+  const collaboration = botMailProjection(items, botChat, working, liveTurn);
   const effects = projectBotTurnEffects(items, collaboration, working, liveTurn);
   let previous = '';
   let run: ActivityEntry[] = [];
@@ -341,6 +425,19 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     if (collaboration.hidden.has(item.itemId)) {
       continue;
     }
+    const automation = collaboration.automations.get(item.itemId);
+    if (automation) {
+      flush();
+      const prior = rows[rows.length - 1]?.automation?.observedAt;
+      const at = automation.observedAt;
+      const showTime = at !== undefined && (prior === undefined || Math.floor(at / 60000) !== Math.floor(prior / 60000));
+      rows.push({ key: JSON.stringify(['automation-run', item.itemId]), itemId: item.itemId, role: 'user',
+        automation, showTime, gap: transcriptGap(previous, 'automation-run'),
+        sections: entry.sections.filter(section => section.kind !== 'markdown'),
+        activities: collaboration.folded.get(item.itemId) });
+      previous = 'automation-run';
+      continue;
+    }
     const silent = botChat && silentBotReply(item.body);
     const turnEffects = effects.byReply.get(item.itemId);
     let reply: TranscriptMessage | undefined;
@@ -349,7 +446,9 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     const publishProse = (): void => {
       if (prose.length) {
         const copyText = prose.filter(section => section.kind === 'markdown').map(section => section.detail).join('\n\n');
-        const row: TranscriptMessage = { key: JSON.stringify(['message', item.itemId, proseStart]), itemId: item.itemId,
+        const row: TranscriptMessage = { key: JSON.stringify(['message', item.itemId, proseStart]),
+          // Bubble actions use itemId as the rewind target. Even a legacy run is never rewindable.
+          itemId: item.body.origin === 'automation-run' ? undefined : item.itemId,
           role: item.body.role ?? '', sections: prose, gap: transcriptGap(previous, prose[0].kind),
           copyText: copyText.trim() ? copyText : undefined };
         rows.push(row);

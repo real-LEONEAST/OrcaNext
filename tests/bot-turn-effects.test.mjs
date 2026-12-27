@@ -25,6 +25,60 @@ const cards = rows => rows.flatMap(row => row.mail?.items ?? []);
 const effects = rows => rows.flatMap(row => row.turnEffects ?? []);
 const counts = rows => effects(rows).map(effect => [effect.kind, effect.items.length]);
 
+const scheduled = (id = 'u', turn = 't') => user(id, turn, { origin: 'automation-run',
+  automationRun: { runId: id, trigger: 'scheduled', sharesTurn: true, instructionsLength: 4,
+    automation: { id: 'check', name: '检查版本' } } });
+const tool = (extra = {}, turn = 't') =>
+  item('tool', { kind: 'tool-call', name: 'Read', callId: 'call', state: 'completed', output: 'done', ...extra }, turn);
+
+test('only a uniquely scoped completed tool moves under the trigger, including a thread opener linked by the host', () => {
+  const trigger = scheduled();
+  const turn = item('t', { kind: 'turn', state: 'completed', outcome: 'success', userItemId: 'u' }, '');
+  const answer = reply('reply', 't', { text: '**完成**' });
+  const original = [trigger, turn, tool(), answer];
+  const before = structuredClone(original);
+  for (const input of [original, [scheduled('u', ''), turn, tool(), answer], [trigger, tool(), answer]]) {
+    const result = rows(input);
+    assert.deepEqual(result.map(row => row.itemId), ['u', 'reply']);
+    assert.equal(result[0].activities.length, 1);
+    assert.equal(result[0].activities[0].sections[0].detail, '输出\ndone');
+    assert.equal(result[1].sections[0].kind, 'markdown');
+    assert.equal(result[1].copyText, '**完成**');
+    assert.equal(sameTranscriptMessage(result[0], rows([trigger, tool({ output: 'new' }), answer])[0]), false);
+  }
+  assert.deepEqual(original, before);
+  const both = rows([trigger, scheduled('u2'), turn, tool(), note('change', [done]), answer]);
+  assert.equal(both.filter(row => row.automation).length, 2);
+  assert.ok(both.some(row => row.activityTitle === '工具活动'));
+  assert.deepEqual(both.flatMap(row => row.copyText || []), ['**完成**']);
+  assert.deepEqual(counts(both), [['done', 1]]);
+});
+
+test('unsafe or uncertain automation activity remains visible, including silent and still-working turns', () => {
+  const trigger = scheduled();
+  const silent = reply('reply', 't', { text: 'NO_REPLY' });
+  const visible = result => assert.ok(result.some(row => row.activityTitle === '工具活动' && row.activities?.length));
+  for (const candidate of [
+    tool({}, ''), tool({}, 'other'), tool({ state: undefined }), tool({ state: 'running' }), tool({ state: 'failed' }),
+    tool({ isError: true }), tool({ endedAs: 'interrupted' }), tool({ exitCode: 1 }), tool({ editPatch: {} }),
+    tool({ patch: '@@ -1 +1 @@\n-a\n+b' }), tool({ outputImagePaths: ['file.png'] }), tool({ question: '继续吗？' }),
+    { ...tool(), turnScope: { kind: 'unknown', turnItemId: 't' } },
+  ]) {
+    visible(rows([trigger, candidate, silent]));
+  }
+  for (const extra of [user('human'), item('ask', { kind: 'question' }), item('approval', { kind: 'approval' }),
+    item('t', { kind: 'turn', state: 'running' }, ''), item('t', { kind: 'turn', state: 'interrupted' }, ''),
+    item('t', { kind: 'turn', state: 'completed', outcome: 'failed' }, ''),
+    item('t', { kind: 'turn', state: 'completed', userItemId: 'another' }, ''),
+    item('diff', { kind: 'diff', path: 'a.txt', patch: '@@ -1 +1 @@\n-a\n+b' })]) {
+    visible(rows([trigger, extra, tool(), silent]));
+  }
+  visible(rows([scheduled('u', ''), tool(), silent]));
+  visible(rows([trigger, tool(), reply()], true, 't'));
+  visible(rows([trigger, tool(), reply()], true));
+  visible(rows([user('legacy', 't', { origin: 'automation-run' }), tool({ state: 'failed' }), silent]));
+});
+
 test('a comment and an ownerless w note produce one completion without inventing delivery or question IDs', () => {
   const result = rows([note('comment', [comment]), note('status', [done]), reply()]);
   assert.deepEqual(counts(result), [['done', 1]]);
