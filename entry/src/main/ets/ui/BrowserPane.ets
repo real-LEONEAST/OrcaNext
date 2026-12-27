@@ -717,7 +717,7 @@ export struct BrowserPane {
               true, !this.busy, () => this.answerDialog(true))
           }.width('100%')
         }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
-      }.width('100%')
+      }
     } else if (this.prompt?.request) {
       GroupedCard({ onSheet: true }) {
         Column({ space: 8 }) {
@@ -780,7 +780,7 @@ export struct BrowserPane {
             }.width('100%')
           }
         }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
-      }.width('100%')
+      }
     }
   }
 

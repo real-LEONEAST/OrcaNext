@@ -1373,7 +1373,7 @@ export struct BotGroupsPage {
           .enabled(this.composerReady()).opacity(this.composerReady() ? 1 : 0.5)
           .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
           .onClick(() => this.pickAttachments(false))
-      }.width('100%')
+      }
     }.width('100%').padding(16)
   }
 
@@ -1642,7 +1642,7 @@ export struct BotGroupsPage {
             }.width('100%').alignItems(VerticalAlign.Center)
           }.width('100%').padding({ left: 12, right: 8, top: 10, bottom: 10 }).alignItems(HorizontalAlign.Start)
         }, (post: GroupPost, index: number) => JSON.stringify([post.messageId, index]))
-      }.width('100%')
+      }
     }
     if (this.held && !this.busy) {
       Column({ space: 8 }) {

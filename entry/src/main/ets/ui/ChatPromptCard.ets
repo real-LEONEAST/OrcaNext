@@ -37,7 +37,7 @@ struct PromptText {
 export struct ChatPromptCard {
   @Require item?: ChatItem = undefined;
   @Prop canRespond: boolean = false;
-  @Prop position: number = 0;
+  @Prop promptIndex: number = 0;
   @Prop total: number = 0;
   onDecision: (item: ChatItem, option: string) => void = () => {};
   onAnswer: (item: ChatItem, answers: QuestionAnswer[]) => void = () => {};
@@ -358,7 +358,7 @@ export struct ChatPromptCard {
         Text(this.headerLabel()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
           .fontColor($r('app.color.orca_secondary')).layoutWeight(1)
         if (this.total > 1) {
-          Text((this.position > 0 ? this.position : 1).toString() + ' / ' + this.total.toString())
+          Text((this.promptIndex > 0 ? this.promptIndex : 1).toString() + ' / ' + this.total.toString())
             .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_muted'))
         }
         Text(this.countLabel()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))

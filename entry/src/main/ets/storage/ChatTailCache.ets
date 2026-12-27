@@ -346,7 +346,11 @@ export class ChatTailCache {
     page.items.reverse();
     if (prior && key === this.newestKey() && this.current(prior.page) && this.sameScope(page, prior.page)) {
       const elapsed = savedAt - (prior.page.savedAt ?? 0);
-      const stable = JSON.stringify({ ...page, savedAt: prior.page.savedAt });
+      const stablePage: CachedChatTail = {
+        hostId: page.hostId, sessionId: page.sessionId, epoch: page.epoch, items: page.items,
+        location: page.location, pairing: page.pairing, savedAt: prior.page.savedAt, homeBotId: page.homeBotId
+      };
+      const stable = JSON.stringify(stablePage);
       if (elapsed >= 0 && elapsed < DEDUP_RENEW_MS && prior.encoded === stable) {
         return false;
       }

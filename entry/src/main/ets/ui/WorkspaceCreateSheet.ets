@@ -343,3 +343,7 @@ export struct WorkspaceCreateSheet {
     }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 }
+
+function worktreeName(tree: Worktree): string {
+  return tree.displayName || tree.name || tree.path;
+}
