@@ -50,8 +50,9 @@ import {
   BotItemStatusWrite, BotMemoryHistoryReply, BotMemoryUndoReply, botMethodUnavailable, BotSession,
   BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotUpdatePatch, decodeBotAgentChoices, isBotAgent
 } from './BotRpc';
-export type { BotConversation, BotChatFlags } from './BotRpc';
 import { readUsageSummary, UsageSummary } from './UsageStatsRpc';
+
+export type { BotConversation, BotChatFlags } from './BotRpc';
 
 export interface RuntimeStatus {
   runtimeId: string;
@@ -886,7 +887,7 @@ export class RuntimeRpc {
       const result = await this.session.call('bots.agentChoices', undefined, this.readTimeout, false);
       return decodeBotAgentChoices(result, !!botId);
     } catch {
-      return decodeBotAgentChoices({}, !!botId);
+      return decodeBotAgentChoices(undefined, !!botId);
     }
   }
 

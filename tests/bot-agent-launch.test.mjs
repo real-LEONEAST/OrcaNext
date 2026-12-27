@@ -240,6 +240,30 @@ test('sheet ignores late reads, stale confirmations, double taps and a delayed w
   assert.deepEqual(calls.map(([name]) => name), ['bots.agentChoices', 'bots.session.start']);
 });
 
+test('the Bot drawer reconciles an uncertain write without switching and accepts receipts only on its own sheet', () => {
+  const page = handlers('../pages/Index', '  private openNewTab()', '  @Builder', { ConnectionState });
+  const route = { bot, shown: true }, actions = [];
+  Object.assign(page, { route, visible: true, epoch: 7, state: ConnectionState.Connected, chatsRequest: 2,
+    setChatsOpen: open => actions.push(['drawer', open]), publishView: () => actions.push(['update']),
+    onSwitchChat: chat => actions.push(['switch', chat.id, page.newTabOpen]) });
+  page.openNewTab();
+  const directory = { chats: [{ id: 'sibling' }], tabs: { worktree: 'w', tabs: [] } };
+  page.botTabResult(route, { action: 'reset', directory });
+  assert.equal(page.newTabOpen, true);
+  assert.equal(page.botTabs, directory.tabs);
+  assert.equal(page.botChats, directory.chats);
+  assert.equal(page.chatsRequest, 3);
+  const receipt = { action: 'side', chat: { id: 'confirmed' } };
+  page.botTabResult({ ...route }, receipt);
+  route.shown = false;
+  page.botTabResult(route, receipt);
+  route.shown = true;
+  assert.deepEqual(actions, [['drawer', false], ['update']]);
+  page.botTabResult(route, receipt);
+  page.botTabResult(route, receipt);
+  assert.deepEqual(actions, [['drawer', false], ['update'], ['switch', 'confirmed', false]]);
+});
+
 test('workspace preflight rejection writes nothing, uncertainty checks only the original session in this worktree', async () => {
   const sheet = handlers('AgentLaunchSheet', '  private finish(', '  build()', {
     ConnectionState, hasAuthoritativeTabRead, RpcError, localized: id => id, $r: id => id, friendlyError: () => 'unknown'

@@ -1,11 +1,12 @@
 import { HomeBotHost, HomeBotRow } from '../app/HomeBots';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { agentTitle } from '../rpc/AgentControl';
+import { BotAgentChoicesResult } from '../rpc/BotRpc';
 import { DesktopBot } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { actionFocus, Notice } from './Chrome';
 import {
-  BOT_AVATARS, BotCreateAgents, BotCreateInput, botCreateInput, BotCreateKind, BotCreateTarget, createTargets,
+  BOT_AVATARS, BotCreateInput, botCreateInput, BotCreateKind, BotCreateTarget, createTargets,
   validBotName
 } from './models/BotCreateTargets';
 import { localized } from './models/Localized';
@@ -17,10 +18,6 @@ export struct BotCreateSheet {
   @Require service?: OrcaClientService = undefined;
   @Prop hosts: HomeBotHost[] = [];
   @Prop kind: BotCreateKind = 'bot';
-  // WIRE(B): Adapt rpcFor(target.hostId).readBotAgentChoices() and createBot(input) here.
-  // The adapter must return the confirmed bot, never retry on a different computer.
-  readAgents?: (target: BotCreateTarget) => Promise<BotCreateAgents>;
-  onSubmit?: (target: BotCreateTarget, input: BotCreateInput) => Promise<DesktopBot>;
   onCreated: (row: HomeBotRow) => void = () => {};
   onGroup: (target: BotCreateTarget) => void = () => {};
   onCancel: () => void = () => {};
@@ -64,6 +61,17 @@ export struct BotCreateSheet {
       this.targets().some(row => row.hostId === target.hostId && row.epoch === target.epoch);
   }
 
+  private readAgents(target: BotCreateTarget): Promise<BotAgentChoicesResult> {
+    return this.service!.rpcFor(target.hostId).readBotAgentChoices();
+  }
+
+  private async onSubmit(target: BotCreateTarget, input: BotCreateInput): Promise<DesktopBot> {
+    const result = await this.service!.rpcFor(target.hostId).createBot({
+      name: input.name, agent: input.agent, avatar: input.avatar, seed: input.seed?.purpose
+    });
+    return result.bot;
+  }
+
   private async choose(target: BotCreateTarget): Promise<void> {
     if (this.busy || this.unconfirmed || !this.current(target)) return;
     if (this.kind === 'group') {
@@ -77,15 +85,10 @@ export struct BotCreateSheet {
     this.problem = '';
     this.loading = true;
     try {
-      const choices = await this.readAgents?.(target);
+      const choices = await this.readAgents(target);
       if (request !== this.request || !this.current(target)) return;
-      if (!choices) {
-        this.agents = ['claude', 'codex'];
-      } else {
-        this.agents = choices.agents.filter(id => !!id.trim() && !choices.unavailable?.includes(id));
-        this.agent = this.agents.includes(choices.defaultAgent ?? '') ? choices.defaultAgent! : '';
-      }
-      if (!this.agent) this.agent = this.agents[0] ?? '';
+      this.agents = choices.agents.filter(id => !!id.trim() && !choices.unavailable.includes(id));
+      this.agent = this.agents.includes(choices.defaultAgent ?? '') ? choices.defaultAgent! : this.agents[0] ?? '';
       if (!this.agents.length) this.problem = localized($r('app.string.bot_create_no_agents'));
     } catch {
       if (request === this.request && this.current(target)) {
@@ -103,7 +106,7 @@ export struct BotCreateSheet {
   private async submit(): Promise<void> {
     const target = this.selected;
     const input = this.input();
-    if (!this.onSubmit || !this.readAgents || this.kind !== 'bot' || this.loading || this.busy ||
+    if (this.kind !== 'bot' || this.loading || this.busy ||
       this.unconfirmed || !target || !this.current(target) || !input) return;
     this.busy = true;
     this.problem = '';
@@ -171,7 +174,7 @@ export struct BotCreateSheet {
           Button(this.busy ? $r('app.string.create_creating') : $r('app.string.bot_create_new'),
             { type: ButtonType.Normal }).height(44).borderRadius(RADIUS.control)
             .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
-            .enabled(!!this.readAgents && !!this.onSubmit && !this.loading && !this.busy && !this.unconfirmed &&
+            .enabled(!this.loading && !this.busy && !this.unconfirmed &&
               !!this.selected && this.current(this.selected) && !!this.input())
             .focusBox(actionFocus(true)).onClick(() => this.submit())
         }
@@ -190,9 +193,6 @@ export struct BotCreateSheet {
             Notice({ title: localized($r('app.string.agent_problem_target_changed')) })
           } else if (this.selected && this.kind === 'bot') {
             this.form()
-            if (!this.onSubmit || !this.readAgents) {
-              Notice({ title: localized($r('app.string.bot_create_unavailable')) })
-            }
           }
           if (this.problem) {
             Notice({ title: this.problem })

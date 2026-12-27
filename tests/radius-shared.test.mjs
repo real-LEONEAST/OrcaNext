@@ -63,7 +63,7 @@ test('BotGroupsPage completion shell clips, prompt selection and rows are rounde
     /\.constraintSize\(\{ minHeight: 44 \}\)\s*\.border\([^\n]+\s*\.borderRadius\(RADIUS\.control\)[\s\S]*bg_selected[\s\S]*backgroundColor\(prompt\.key === this\.promptKey/);
   assert.doesNotMatch(source, /\.borderRadius\(11\)/);
   assert.match(block(source, 'private groupRow(', 'private groupList('),
-    /BotGroupFaces\([\s\S]*size: 40[\s\S]*minHeight: 64[\s\S]*borderRadius\(RADIUS\.control\)[\s\S]*ResponseType\.LongPress/);
+    /BotGroupFaces\([\s\S]*faceSize: 40[\s\S]*minHeight: 64[\s\S]*borderRadius\(RADIUS\.control\)[\s\S]*ResponseType\.LongPress/);
   assert.match(source, /GroupedCard\(\)[\s\S]*GroupedDivider\(\{ insetStart: DIVIDER_INSET_AVATAR \}\)/);
   assert.match(readUI('BotGroupTranscript'), /RADIUS\.bubble[\s\S]*orca_chat_user_surface/);
   assert.match(block(source, 'private composer()', 'private groupChat()'), /RADIUS\.floating/);

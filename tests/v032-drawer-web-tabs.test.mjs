@@ -328,24 +328,19 @@ test('old hosts without multi-tab methods degrade gracefully for method_not_foun
   }
 });
 
-test('Bot Detail drawer wires web tabs, BrowserPane, the new-tab capsule, and the dynamic badge count', t => {
+test('Bot Detail drawer wires web tabs, BrowserPane, the new-tab capsule, and the dynamic badge count', () => {
   const index = read('entry/src/main/ets/pages/Index.ets');
   assert.match(index, /BotDrawerTabsSection\(/);
   assert.match(index, /BotDrawerTabsFab\(/);
   assert.match(index, /BrowserPane\(\{ service: this\.service, hostId: this\.route!\.hostId/);
-  // A2 owns Index. The scoped count and capability-independent entry are exercised
-  // above and below here. Enforce the route wiring as soon as it uses the new sheet.
-  if (!index.includes('NewTabSheet(') && index.includes('visible: this.webTabsSupported && this.webCreateSupported')) {
-    t.diagnostic('A2 pending in Index.BotDetailPage: replace the URL-only gate and pass published tabs to botDrawerTabCount.');
-    assert.match(index, /onCreateTab: \(url: string\) => this\.createWebTab\(url\)/);
-    assert.match(index, /this\.webTabs = mergeDrawerWebTabs\(/);
-  } else {
-    assert.match(index, /NewTabSheet\(/);
-    assert.match(index, /botDrawerTabCount\(/);
-    assert.match(index, /tabBadgeText\(count\)/);
-    assert.doesNotMatch(index, /visible: this\.webTabsSupported && this\.webCreateSupported/);
-    assert.match(index, /onNewTab:/);
-  }
+  assert.match(index, /NewTabSheet\(\{\s*mode: 'bot', service: this\.service, hostId: route\.hostId/);
+  assert.match(index, /onOpenWeb: \(url: string\) => this\.createWebTab\(url\)/);
+  assert.match(index, /this\.webTabs = mergeDrawerWebTabs\(/);
+  assert.match(index, /botDrawerTabCount\(/);
+  assert.match(index, /tabBadgeText\(count\)/);
+  assert.doesNotMatch(index, /visible: this\.webTabsSupported && this\.webCreateSupported/);
+  assert.match(index, /BotDrawerTabsFab\(\{\s*visible: true, connected:[^]*?onNewTab: \(\) => this\.openNewTab\(\)/);
+  assert.match(index, /\.bindSheet\(\$\$this\.newTabOpen[^]*?if \(!this\.newTabBusy && !this\.webCreating\) action\.dismiss\(\)/);
   assert.match(index, /localizedArgs\(\$r\('app\.string\.bot_tab_count'\), count\)/);
   assert.match(index, /private async createWebTab\(/);
   assert.match(index, /private async closeWebTab\(/);

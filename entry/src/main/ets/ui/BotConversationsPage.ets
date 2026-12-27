@@ -894,7 +894,7 @@ export struct BotConversationsPage {
     Scroll(this.listScroller) {
       Column({ space: 8 }) {
         if (this.acrossHosts()) {
-          HomeBotList({ rows: this.homeRows, hosts: this.homeHosts, pins: this.pins, query: this.query,
+          HomeBotList({ service: this.service, rows: this.homeRows, hosts: this.homeHosts, pins: this.pins, query: this.query,
             chatMatches: this.homeMatches, searching: this.searchPhase === 'loading',
             needsOnly: this.needsOnly, showPaused: this.showPaused, onGroupOpen: this.onGroupOpen,
             botContent: this.homeBot })

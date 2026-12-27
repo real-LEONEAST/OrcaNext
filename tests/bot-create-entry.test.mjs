@@ -114,6 +114,33 @@ function component(code, start, end) {
   return Function(...Object.keys(deps), js + '\nreturn new Page()')(...Object.values(deps));
 }
 
+test('the creation sheet reads host choices and passes seed text to the same computer for a confirmed Bot', async () => {
+  const calls = [], created = [];
+  const bot = { id: 'new', name: 'Whale', agent: 'pi' };
+  const rpc = {
+    async readBotAgentChoices(...args) {
+      calls.push(['read', ...args]);
+      return { agents: ['codex', 'pi'], unavailable: ['codex'], defaultAgent: 'codex' };
+    },
+    async createBot(input) {
+      calls.push(['create', input]);
+      return { bot };
+    }
+  };
+  const service = { getHostSnapshot: id => host(id), rpcFor(id) { assert.equal(id, 'b'); return rpc; } };
+  const sheet = Object.assign(component(form, '  aboutToAppear()', '  @Builder\n  private form'), {
+    service, hosts: [computer('b', 0)], request: 0, kind: 'bot', avatar: '🐳', name: ' Whale ',
+    description: ' Review ', onCreated: row => created.push(row)
+  });
+  sheet.aboutToAppear();
+  await settle();
+  assert.deepEqual(sheet.agents, ['pi']);
+  await sheet.submit();
+  assert.deepEqual(calls, [['read'], ['create', { name: 'Whale', agent: 'pi', avatar: '🐳', seed: 'Review' }]]);
+  assert.equal(created[0].hostId, 'b');
+  assert.equal(created[0].bot, bot);
+});
+
 test('opening, choosing a computer and cancelling never write; only a valid submission writes once to that computer', async () => {
   const hosts = [computer('a', 2), computer('b', 2)], writes = [], opened = [], calls = [];
   const service = { getHostSnapshot: id => host(id) };

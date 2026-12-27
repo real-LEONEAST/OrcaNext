@@ -67,7 +67,7 @@ export struct NewTabSheet {
     }
   }
 
-  private enabled(): boolean {
+  private canSubmit(): boolean {
     return this.connected && !this.busy && !this.submitting && !this.unconfirmed;
   }
 
@@ -111,7 +111,7 @@ export struct NewTabSheet {
   }
 
   private confirmReset(): void {
-    if (!this.enabled() || this.loading || !this.visible || !this.isCurrent()) {
+    if (!this.canSubmit() || this.loading || !this.visible || !this.isCurrent()) {
       return;
     }
     const sequence = this.requestSeq;
@@ -128,7 +128,7 @@ export struct NewTabSheet {
   }
 
   private async submitBot(action: BotTabAction, agent: string = ''): Promise<void> {
-    if (!this.enabled() || !this.visible || !this.isCurrent() || !this.botId ||
+    if (!this.canSubmit() || !this.visible || !this.isCurrent() || !this.botId ||
       (action === 'side' && !this.choices.some(row => row.id === agent && row.available))) {
       return;
     }
@@ -178,7 +178,7 @@ export struct NewTabSheet {
   }
 
   private submitWeb(): void {
-    if (!this.enabled() || !this.isCurrent() || !this.webCreateSupported || !this.onOpenWeb) {
+    if (!this.canSubmit() || !this.isCurrent() || !this.webCreateSupported || !this.onOpenWeb) {
       return;
     }
     const address = normalizeNewTabUrl(this.input);
@@ -209,7 +209,7 @@ export struct NewTabSheet {
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14, top: 8, bottom: 8 })
       .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-      .enabled(this.enabled() && choice.available).opacity(choice.available ? 1 : 0.5)
+      .enabled(this.canSubmit() && choice.available).opacity(choice.available ? 1 : 0.5)
       .accessibilityText([choice.label ?? choice.id, this.agentStatus(choice)].filter(part => part).join(' · '))
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .onClick(() => this.submitBot('side', choice.id))
@@ -220,7 +220,7 @@ export struct NewTabSheet {
     if (this.onResetBotHome || (this.service && this.onBotResult)) {
       GroupedCard({ onSheet: true }) {
         IconListRow({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.session_new_tab_reset')),
-          available: this.enabled() && !this.loading, action: () => this.confirmReset() })
+          available: this.canSubmit() && !this.loading, action: () => this.confirmReset() })
       }
     }
     if (this.onSelectBotAgent || (this.service && this.onBotResult)) {
@@ -246,7 +246,7 @@ export struct NewTabSheet {
       Column({ space: 12 }) {
         TextInput({ text: this.input, placeholder: localized($r('app.string.web_address_placeholder')) })
           .width('100%').height(44).type(InputType.URL).maxLength(8192)
-          .enterKeyType(EnterKeyType.Go).enabled(this.enabled())
+          .enterKeyType(EnterKeyType.Go).enabled(this.canSubmit())
           .accessibilityText($r('app.string.web_address_placeholder'))
           .onChange((value: string) => {
             this.input = value;
@@ -255,14 +255,14 @@ export struct NewTabSheet {
           .onSubmit(() => this.submitWeb())
         Row({ space: 8 }) {
           Button(localized($r('app.string.action_back')), { type: ButtonType.Normal })
-            .layoutWeight(1).height(44).enabled(this.enabled())
+            .layoutWeight(1).height(44).enabled(this.canSubmit())
             .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
             .fontColor($r('app.color.orca_ink')).focusBox(actionFocus()).onClick(() => {
               this.editingWeb = false;
               this.problem = '';
             })
           Button(localized($r('app.string.session_new_tab_open')), { type: ButtonType.Normal })
-            .layoutWeight(1).height(44).enabled(this.enabled() && !!this.input.trim())
+            .layoutWeight(1).height(44).enabled(this.canSubmit() && !!this.input.trim())
             .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_primary'))
             .fontColor($r('app.color.orca_on_primary')).focusBox(actionFocus(true)).onClick(() => this.submitWeb())
         }.width('100%')
@@ -289,7 +289,7 @@ export struct NewTabSheet {
           if (this.mode === 'workspace' && this.onOpenWorkspaceAgent) {
             GroupedCard({ onSheet: true }) {
               IconListRow({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.session_new_agent')),
-                available: this.enabled(), action: () => this.onOpenWorkspaceAgent?.() })
+                available: this.canSubmit(), action: () => this.onOpenWorkspaceAgent?.() })
             }
           }
           if (this.onCreateTerminal || (this.webCreateSupported && (this.onOpenWeb || this.onCreateBlankWeb))) {
@@ -298,11 +298,11 @@ export struct NewTabSheet {
                 IconListRow({ glyph: $r('app.media.ui_terminal'), arrow: false,
                   label: this.terminalPending ? localized($r('app.string.session_check_new_terminal')) :
                     localized($r('app.string.session_new_terminal')),
-                  available: this.enabled(), action: () => this.onCreateTerminal?.() })
+                  available: this.canSubmit(), action: () => this.onCreateTerminal?.() })
               }
               if (this.webCreateSupported && (this.onOpenWeb || this.onCreateBlankWeb)) {
                 IconListRow({ glyph: $r('app.media.ui_globe'), label: localized($r('app.string.session_new_web_tab')),
-                  available: this.enabled(), arrow: !!this.onOpenWeb, action: () => {
+                  available: this.canSubmit(), arrow: !!this.onOpenWeb, action: () => {
                     if (this.onOpenWeb) {
                       this.editingWeb = true;
                     } else {

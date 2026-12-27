@@ -9,7 +9,7 @@ import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { LaunchPlaceStore } from '../entry/src/main/ets/storage/LaunchPlaceStore.ets';
-import { SessionSelection } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { replaceTopDetail, SessionSelection } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import {
   launchRoot, launchTab, publishedSession, verifyLaunch
 } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
@@ -58,6 +58,10 @@ function desktop() {
     tree: { id: workspace.worktreeId },
     tabs: { worktree: workspace.worktreeId, publicationEpoch: 'published', snapshotVersion: 5,
       activeTabId: firstTab.id, tabs: [firstTab, targetTab] },
+    botTabs: { worktree: 'folder:folder', publicationEpoch: 'published', snapshotVersion: 5, tabs: [
+      { id: 'bot-tab', type: 'agent-session', sessionId: 'live-now', agent: 'pi' },
+      { id: 'legacy-tab', type: 'agent-session', sessionId: 'live-legacy', agent: 'codex' }
+    ] },
     listing: { botsEnabled: true, bots: [{ id: bot.botId, name: 'same', folderWorkspaceId: 'folder' }] },
     mobile: { chats: [{ chatId: chat.chatId, liveSessionId: 'live-now', origin: 'home', closed: false }] },
     legacy: { chats: [{ id: 'stable', liveSessionId: 'live-legacy', worktreeId: 'folder:folder' }] },
@@ -67,7 +71,7 @@ function desktop() {
   const read = key => async (...params) => {
     env.calls.push([key, ...params]);
     if (env.before) await env.before(key);
-    return env[key];
+    return key === 'tabs' && params[0] === 'id:folder:folder' ? env.botTabs : env[key];
   };
   env.rpc = {
     status: read('status'), readAgentActivity: read('activity'), readWorktree: read('tree'), listTabs: read('tabs'),
@@ -154,10 +158,15 @@ test('deleted, archived, mirrored, ambiguous, incomplete and unpublished session
 
 test('stable Bot chat resolves its new live session through mobile or legacy scoped reads, never open/create', async () => {
   const env = desktop();
-  assert.equal((await verifyLaunch(chat, env.client, () => true)).chat.liveSessionId, 'live-now');
-  assert.deepEqual(env.calls, [['status'], ['listing'], ['mobile', 'bot-id']]);
+  const mobile = (await verifyLaunch(chat, env.client, () => true)).chat;
+  assert.equal(mobile.liveSessionId, 'live-now');
+  assert.equal(mobile.agent, 'pi');
+  assert.deepEqual(env.calls, [['status'], ['listing'], ['tabs', 'id:folder:folder'], ['mobile', 'bot-id']]);
   env.status.capabilities = [];
-  assert.equal((await verifyLaunch(chat, env.client, () => true)).chat.liveSessionId, 'live-legacy');
+  const legacy = (await verifyLaunch(chat, env.client, () => true)).chat;
+  assert.equal(legacy.liveSessionId, 'live-legacy');
+  assert.equal(legacy.agent, 'codex');
+  assert.deepEqual(env.calls.at(-2), ['tabs', 'id:folder:folder']);
   assert.deepEqual(env.calls.at(-1), ['legacy', 'bot-id']);
   env.legacy.chats[0].worktreeId = 'folder:foreign';
   assert.equal(await verifyLaunch(chat, env.client, () => true), undefined);
@@ -450,5 +459,29 @@ test('group route preserves explicit creation, direct room and legacy list origi
   assert.equal(page.make('b', '', '', 'room-id').entryMode, 'room');
   assert.equal(page.make('c', '', '', '', 'create').entryMode, 'create');
   assert.match(index, /onCreateGroup: \(hostId: string\) => this.openDetail\('bot-groups', new HostToolsRoute\(hostId, '', '', '', 'create'\)\)/);
+  assert.match(index, /entryMode: \(param as HostToolsRoute\)\.entryMode/);
+  assert.match(index, /bindBack: .*\.groupBack = handler/);
+  assert.match(index, /onBackPressed\(\(\) => \{\s*if \(name === 'bot-groups'[^]*?return param\.groupBack\?\.\(\) \?\? false/);
+  assert.match(index, /onGroupChanged: \(hostId: string, groupId: string\) => this\.refreshGroups\(hostId, groupId\)/);
+  assert.match(bots, /HomeBotList\(\{ service: this\.service/);
   assert.match(index, /BotGroupsPage\(\{[^]*?restoredGroup:[^]*?onSelection:[^]*?onBack: \(\) => \{[^]*?this.popPage\(\);[^]*?this.refreshGroups\(route.hostId, route.groupId\)/);
+});
+
+test('opening a room or cancelling group creation preserves the underlying wide detail', () => {
+  const page = methods(part(index, '  private openDetail(', '  private changeSection(') +
+    part(index, '  private popPage()', '  aboutToDisappear()') +
+    'make(...args) { return new HostToolsRoute(...args); }', { replaceTopDetail },
+    part(index, 'class HostToolsRoute', 'class BotCatalogRoute'));
+  const previous = { name: 'bot-chat' }, stack = [previous];
+  Object.assign(page, { compact: () => false, syncRoute() {}, navigationRequest: 0, paths: {
+    getAllPathName: () => stack.map(path => path.name), pushPath: path => stack.push(path),
+    replacePath: path => stack.splice(-1, 1, path), pop: () => stack.pop()
+  } });
+  const direct = page.make('a', '', '', 'room-id');
+  page.openDetail('bot-groups', direct);
+  page.openDetail('bot-groups', page.make('a', '', '', '', 'create'));
+  page.popPage();
+  assert.equal(stack.at(-1).param, direct);
+  page.popPage();
+  assert.deepEqual(stack, [previous]);
 });

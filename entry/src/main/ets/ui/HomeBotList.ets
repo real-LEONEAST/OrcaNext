@@ -111,7 +111,7 @@ export struct HomeBotList {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         if (item.portrait) {
-          BotGroupFaces({ hostId: item.hostId, members: item.portrait.members, size: 40, service: this.service })
+          BotGroupFaces({ hostId: item.hostId, members: item.portrait.members, faceSize: 40, service: this.service })
         } else {
           Stack() {
             UiIcon({ glyph: $r('app.media.repo_folder'), tint: $r('app.color.orca_accent'), iconSize: 21 })

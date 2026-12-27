@@ -1,10 +1,6 @@
 import type { HomeBotHost } from '../../app/HomeBots';
-import { BOTS_MOBILE } from '../../rpc/BotRpc';
+import { BOT_CREATE_CAP, BOT_GROUPS_CAP, BOTS_MOBILE } from '../../rpc/BotRpc';
 import type { DesktopBotList } from '../../rpc/RuntimeRpc';
-
-// WIRE(B): Import BOT_CREATE_CAP and BOT_GROUPS_CAP from BotRpc when available.
-export const BOT_CREATE_CAP = 'bots.create.v1';
-export const BOT_GROUPS_CAP = 'bots.groups.v1';
 
 export type BotCreateKind = 'bot' | 'group';
 export type BotCreateReason = 'loading' | 'unreadable' | 'disabled' | 'unsupported' | 'members' | 'ready';
@@ -71,12 +67,6 @@ export interface BotCreateInput {
   agent: string;
   avatar?: string;
   seed?: BotSeed;
-}
-
-export interface BotCreateAgents {
-  agents: string[];
-  defaultAgent?: string;
-  unavailable?: string[];
 }
 
 export const BOT_AVATARS: string[] = ['🤖', '🐳', '🐙', '🦊', '🌿', '🚀'];

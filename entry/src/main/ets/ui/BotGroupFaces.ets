@@ -8,19 +8,19 @@ import { groupFaces, StripFace } from './models/HomeBotStrip';
 export struct BotGroupFaces {
   @Prop hostId: string = '';
   @Prop members: DesktopBot[] = [];
-  @Prop size: number = 40;
+  @Prop faceSize: number = 40;
   service?: OrcaClientService;
 
   private scaled(value: number): number {
-    return value * this.size / 54;
+    return value * this.faceSize / 54;
   }
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       if (!this.members.length) {
         Stack() {
-          UiIcon({ glyph: $r('app.media.ui_users_round'), iconSize: this.size * 0.53, tint: $r('app.color.orca_secondary') })
-        }.width(this.size).height(this.size).borderRadius(this.size / 2).backgroundColor($r('app.color.orca_raised'))
+          UiIcon({ glyph: $r('app.media.ui_users_round'), iconSize: this.faceSize * 0.53, tint: $r('app.color.orca_secondary') })
+        }.width(this.faceSize).height(this.faceSize).borderRadius(this.faceSize / 2).backgroundColor($r('app.color.orca_raised'))
       }
       ForEach(groupFaces(this.members), (face: StripFace) => {
         Stack() {
@@ -36,8 +36,8 @@ export struct BotGroupFaces {
         }.width(this.scaled(face.size + 2 * face.outline)).height(this.scaled(face.size + 2 * face.outline))
           .borderRadius(this.scaled(face.size / 2 + face.outline)).backgroundColor($r('app.color.orca_grouped'))
           .position({ x: this.scaled(face.x - face.outline), y: this.scaled(face.y - face.outline) })
-      }, (face: StripFace, index: number) => JSON.stringify([this.hostId, this.members.length, index, this.size, face.extra,
+      }, (face: StripFace, index: number) => JSON.stringify([this.hostId, this.members.length, index, this.faceSize, face.extra,
         face.bot?.id, face.bot?.name, face.bot?.avatar, face.bot?.avatarColor, face.bot?.avatarOutfit]))
-    }.width(this.size).height(this.size).accessibilityLevel('no-hide-descendants')
+    }.width(this.faceSize).height(this.faceSize).accessibilityLevel('no-hide-descendants')
   }
 }

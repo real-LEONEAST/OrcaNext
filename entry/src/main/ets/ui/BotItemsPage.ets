@@ -470,7 +470,7 @@ export struct BotItemsPage {
         activityUnread: row.activityUnread ?? row.unread, unseen: row.unseen, turnDone: row.turnDone,
         unread: !!row.unread || !!row.unseen,
         title: row.title, home: row.origin === 'home', closed: row.closed,
-        agent: this.bot!.agent, worktreeId: this.bot!.folderWorkspaceId });
+        agent: this.bot!.agent ?? '', worktreeId: this.bot!.folderWorkspaceId });
     } catch (error) {
       if (token === this.token && this.currentDetail(item.uid)) {
         this.problem = friendlyError(error as Error, localized($r('app.string.bot_chat_open_failed')));

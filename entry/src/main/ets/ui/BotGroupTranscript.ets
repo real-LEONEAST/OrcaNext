@@ -142,7 +142,14 @@ export struct BotGroupTranscript {
     const first = Math.max(1, this.firstVisible);
     const anchor = !this.tail.enabled && count >= first ? this.rows.getData(first - 1).key : '';
     const target = anchor ? this.messages.findIndex(message => message.id === anchor) + 1 : 0;
-    const top = target > first ? this.scroller.getItemRect(first).y : 0;
+    let top = 0;
+    if (target > first) {
+      try {
+        top = this.scroller.getItemRect(first).y;
+      } catch {
+        // The list may be between layouts. Keep the same message at the top.
+      }
+    }
     this.rows.replace(this.messages);
     if (target > first) {
       clearTimeout(this.anchorTimer);
@@ -160,7 +167,9 @@ export struct BotGroupTranscript {
 
   private follow(): void {
     if (this.rows.totalCount()) {
-      this.tail.schedule(() => this.scroller.scrollToIndex(this.rows.totalCount() + 1, false, ScrollAlign.END));
+      this.tail.schedule((): void => {
+        this.scroller.scrollToIndex(this.rows.totalCount() + 1, false, ScrollAlign.END);
+      });
     }
   }
 
@@ -168,7 +177,7 @@ export struct BotGroupTranscript {
   private emptyRoom() {
     Column({ space: 12 }) {
       BotGroupFaces({ hostId: this.hostId, members: groupPortrait(this.hostId, this.group, this.bots).members,
-        size: 72, service: this.service })
+        faceSize: 72, service: this.service })
       Text(this.group.name).fontWeight(FontWeight.Medium).fontSize(20).fontColor($r('app.color.orca_ink'))
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(groupPortrait(this.hostId, this.group, this.bots).members.map(bot => bot.name).join(' · '))
@@ -194,14 +203,14 @@ export struct BotGroupTranscript {
             }
           }.width('100%')
         }
-        LazyForEach(this.rows, (row: DataRow<GroupMessage>) => {
+        LazyForEach(this.rows, (message: DataRow<GroupMessage>) => {
           ListItem() {
-            GroupPostView({ row, service: this.service, hostId: this.hostId, hostName: this.hostName, bots: this.bots,
+            GroupPostView({ row: message, service: this.service, hostId: this.hostId, hostName: this.hostName, bots: this.bots,
               previewEnabled: this.previewEnabled, preview: this.preview })
           }
         }, (row: DataRow<GroupMessage>) => row.key)
         ListItem() {
-          Blank().height(1)
+          Row().height(1)
         }
       }.width('100%').layoutWeight(1).padding({ left: 14, right: 14 })
         .scrollBar(BarState.Off).maintainVisibleContentPosition(true)

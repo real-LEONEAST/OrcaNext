@@ -1251,7 +1251,7 @@ export struct BotGroupsPage {
         action: () => this.back() })
       if (this.group) {
         BotGroupFaces({ hostId: this.hostId, members: groupPortrait(this.hostId, this.group, this.bots).members,
-          size: 32, service: this.service })
+          faceSize: 32, service: this.service })
         Column({ space: 2 }) {
           Text(this.group.name).fontSize(17).fontWeight(FontWeight.Medium).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.orca_ink'))
@@ -1425,7 +1425,7 @@ export struct BotGroupsPage {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         BotGroupFaces({ hostId: this.hostId, members: groupPortrait(this.hostId, group, this.bots).members,
-          size: 40, service: this.service })
+          faceSize: 40, service: this.service })
         Column({ space: 3 }) {
           Text(group.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })

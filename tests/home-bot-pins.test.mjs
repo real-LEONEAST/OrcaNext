@@ -375,6 +375,6 @@ test('group portraits retain missing members and never borrow a namesake across 
   }
   const list = readUI('HomeBotList');
   assert.match(list, /item\.portrait\?\.version/);
-  assert.match(list, /BotGroupFaces\([\s\S]*size: 40/);
+  assert.match(list, /BotGroupFaces\([\s\S]*faceSize: 40/);
   assert.match(list, /bg_member_count[\s\S]*ui_chevron_right[\s\S]*this\.onGroupOpen\?\.\(item\.hostId, item\.id\)/);
 });

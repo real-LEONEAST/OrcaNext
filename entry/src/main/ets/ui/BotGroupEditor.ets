@@ -145,7 +145,7 @@ export struct BotGroupEditor {
       Scroll() {
         Column({ space: 12 }) {
           BotGroupFaces({ members: selectedBots(this.members, this.bots, this.group?.remoteMembers ?? []),
-            hostId: this.hostId, size: 96, service: this.service })
+            hostId: this.hostId, faceSize: 96, service: this.service })
           Row({ space: 8 }) {
             TextInput({ text: this.name, placeholder: localized($r('app.string.bg_name_placeholder')) })
               .layoutWeight(1).borderRadius(RADIUS.control).constraintSize({ minHeight: 46 })

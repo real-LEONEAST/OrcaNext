@@ -309,8 +309,8 @@ test('topics pin the main room and disambiguate duplicate and untitled rows, fac
   assert.deepEqual([1, 2, 3, 4].map(n => groupFaces(Array(n).fill(bots[0])).length), [1, 2, 3, 3]);
   assert.equal(groupFaces(Array(7).fill(bots[0]))[2].extra, 5);
   assert.match(ui('BotGroupFaces'), /groupFaces\(this\.members\)[\s\S]*face\.size \+ 2 \* face\.outline/);
-  assert.match(editor, /this\.header\(\)[\s\S]*Scroll\(\)[\s\S]*size: 96/);
-  assert.match(source, /size: 32[\s\S]*this\.memberCount\(this\.group\)/);
+  assert.match(editor, /this\.header\(\)[\s\S]*Scroll\(\)[\s\S]*faceSize: 96/);
+  assert.match(source, /faceSize: 32[\s\S]*this\.memberCount\(this\.group\)/);
 });
 
 test('quiet offline failure retains history, disables writes and recovers without a blank room', async () => {
@@ -590,7 +590,7 @@ test('an old sheet dismissal cannot blank the next photo or invalidate its previ
 test('two to three members changes the keys for both existing face slots', () => {
   const expr = ui('BotGroupFaces').match(/\(face: StripFace, index: number\) => (JSON\.stringify\(\[[\s\S]*?\]\))/)[1];
   const key = Function('face', 'index', 'return ' + expr);
-  const keys = members => groupFaces(members).map((face, index) => key.call({ members, size: 40, hostId: 'host' }, face, index));
+  const keys = members => groupFaces(members).map((face, index) => key.call({ members, faceSize: 40, hostId: 'host' }, face, index));
   const two = keys(bots.slice(0, 2));
   const three = keys(bots);
   for (let i = 0; i < 2; i++) assert.notEqual(two[i], three[i]);
