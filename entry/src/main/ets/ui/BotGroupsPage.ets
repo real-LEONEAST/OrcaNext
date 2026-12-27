@@ -574,6 +574,10 @@ export struct BotGroupsPage {
           this.editProblem = localized($r('app.string.bg_read_failed'));
           return;
         }
+        if (this.group && this.group.id === latest.id && this.observeRevision(latest.revision) > this.group.revision) {
+          this.roomReady = false;
+          this.closePrompts();
+        }
         if (latest.revision !== group.revision) {
           this.review = true;
           this.editing = latest;

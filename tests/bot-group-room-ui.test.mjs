@@ -902,6 +902,61 @@ test('earlier B revision 6 fences stale A revision 5 tails until a fresh read pe
   c.closePrompts();
 });
 
+for (const staleFirst of [false, true]) {
+  test('cancel after editor observes B6 ' + (staleFirst ? 'rejects A5 and rereads' : 'waits for the delayed B6 tail'), async () => {
+    const a = group('g', 5, ['a']), b = group('g', 6, ['b']);
+    const tail = Promise.withResolvers();
+    const capabilities = ['agent-session.structured.v1', 'bots.group-attachments.v1', 'agent-session.attachments.phone.v1'];
+    const uploads = [], approvals = [];
+    let reads = 0, closed = 0;
+    const groups = {
+      list: async () => [b],
+      async read() {
+        reads++;
+        return staleFirst && reads === 1 ? page([5], a) : tail.promise;
+      },
+      preparePost: () => ({ text: 'photo', messageId: 'M1' }), send: async () => true
+    };
+    const rpc = { groups, status: async () => ({ capabilities }), listBots: async () => ({ bots }),
+      async readChat({ sessionId }) { approvals.push(sessionId); return {}; },
+      async upload(sessionId) {
+        uploads.push(sessionId);
+        return { path: '/agent-session-attachments/11111111-1111-4111-8111-111111111111/p.png', byteLength: 1 };
+      }
+    };
+    const old = { key: 'old', sessionId: 's-a' };
+    const c = controller({ group: a, messages: [message(3)], capabilities, service: { rpcFor: () => rpc },
+      prompts: [old], promptKey: old.key, promptFeed: { close() { closed++; }, respond() { approvals.push('s-a'); } },
+      draft: 'photo', attachments: [{ uri: 'photo', image: true }], focusDraft() {} });
+    c.observeRevision(5);
+    c.beginEdit(a);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(c.editing, b);
+    assert.equal(c.revisions.get(c.roomKey()), 6);
+    assert.equal(c.roomReady, false);
+    assert.equal(closed, 1);
+    assert.deepEqual(c.prompts, []);
+    c.cancelEdit();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, staleFirst ? 2 : 1);
+    assert.equal(c.roomReady, false);
+    assert.equal(c.promptFeed, undefined);
+    assert.deepEqual(c.messages.map(row => row.sequence), [3]);
+    c.answer(old, 'ok');
+    await c.send();
+    assert.deepEqual(approvals, []);
+    assert.deepEqual(uploads, []);
+    tail.resolve(page([6], b));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(c.roomReady, true);
+    assert.equal(c.group, b);
+    assert.deepEqual(approvals, ['s-b']);
+    await c.send();
+    assert.deepEqual(uploads, ['s-b']);
+    c.closePrompts();
+  });
+}
+
 test('membership reload automatically replaces invalidated status and Bot reads and rejects their late replies', async () => {
   const staleStatus = Promise.withResolvers(), staleBots = Promise.withResolvers();
   const a = group('g', 5, ['a']), b = group('g', 6, ['b']);
