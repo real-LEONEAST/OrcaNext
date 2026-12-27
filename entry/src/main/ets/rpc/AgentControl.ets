@@ -180,6 +180,10 @@ export interface TurnState {
   turnId: string;
   state: string;
   outcome?: string;
+  startedAt?: number;
+  requestedAt?: number;
+  completedAt?: number;
+  durationMs?: number;
 }
 
 export interface LatestTurn {

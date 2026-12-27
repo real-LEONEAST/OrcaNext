@@ -57,7 +57,8 @@ const batch = (backgroundTasks, sequence = 3, fence = 7, epoch = 'journal') => (
 
 // Exercise the actual ChatPane methods with a real RuntimeRpc and timeline. Stub only UI and unrelated side effects.
 const methods = ['load', 'receive', 'stopStream', 'syncConnection', 'older', 'rememberPromptEpoch', 'resetWorkflow',
-  'replaceWorkflow', 'replaceWorkState', 'updateQueue', 'remoteTailChanged', 'reportTail', 'invalidateTail', 'timelineReady'].map(name => {
+  'replaceWorkflow', 'replaceWorkState', 'updateQueue', 'verifiedTailCompletion', 'remoteTailChanged', 'reportTail',
+  'invalidateTail', 'timelineReady'].map(name => {
   const method = pane.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'));
   assert.ok(method, name);
   return method[0];
@@ -122,6 +123,28 @@ test('History and snapshot/reset are full replacements. Top-level null wins. Loa
   assert.equal(ui.workflows[0].title, 'new journal');
   push({ type: 'reset' });
   assert.deepEqual(ui.workflows, []);
+});
+
+test('remote history completion is visible only at the tail and revoked by a roster-only batch or disconnect', async () => {
+  const { ui, frames, host, visible } = fixture();
+  const turn = { turnId: 'turn', state: 'completed', completedAt: 101 };
+  host.tail = { ...host.tail, working: false, hasNewer: false, latestTurn: { itemId: 'marker', turn },
+    items: [{ itemId: 'marker', revision: 1, sequence: 0, body: { kind: 'turn', ...turn } }, ...host.tail.items] };
+  await ui.load();
+  assert.equal(visible.at(-1).verifiedCompletedAt, undefined);
+  ui.reportTail(true);
+  assert.deepEqual(visible.at(-1), { hostId: 'A', sessionId, connectionEpoch: 1, contentVersion: 1,
+    atTail: true, verifiedCompletedAt: 101 });
+  frames[0](batch(live('new roster')));
+  assert.equal(visible.at(-1).verifiedCompletedAt, undefined);
+  assert.equal(visible.at(-1).contentVersion, 1);
+  frames[0]({ type: 'reset', page: host.tail });
+  ui.reportTail(true);
+  assert.equal(visible.at(-1).verifiedCompletedAt, 101);
+  ui.online = false;
+  ui.syncConnection();
+  assert.equal(visible.at(-1).atTail, false);
+  assert.equal(ui.verifiedCompletedAt, undefined);
 });
 
 test('Empty batches respect cursor and fence, retain absence, accept same-cursor revisions and clear on null', async () => {

@@ -67,6 +67,7 @@ export class ViewedPane {
   covered = false;
   atTail = false;
   version = 0;
+  verifiedCompletedAt?: number;
   // A later ps/tree response must not raise the cutoff of a frame already displayed.
   cutoff?: ViewedTarget;
   firstFrame = true;
@@ -86,7 +87,8 @@ export class ViewedPane {
   }
 
   tail(info: VisibleTail): void {
-    if (info.sessionId !== this.sessionId || info.connectionEpoch !== this.epoch ||
+    if ((info.hostId !== undefined && info.hostId !== this.hostId) ||
+      info.sessionId !== this.sessionId || info.connectionEpoch !== this.epoch ||
       !Number.isSafeInteger(info.contentVersion) || info.contentVersion < this.version) {
       return;
     }
@@ -95,6 +97,9 @@ export class ViewedPane {
       this.cutoff = undefined;
     }
     this.atTail = info.atTail && info.contentVersion > 0;
+    const completedAt = info.verifiedCompletedAt;
+    this.verifiedCompletedAt = this.atTail && typeof completedAt === 'number' &&
+      Number.isSafeInteger(completedAt) && completedAt > 0 ? completedAt : undefined;
   }
 }
 
@@ -102,7 +107,8 @@ function positive(value?: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function paneEvidence(view: ViewedPane, rows: AgentActivityRow[], target?: ViewedTarget): ViewedTarget | undefined {
+function paneEvidence(view: ViewedPane, rows: AgentActivityRow[], exposed: boolean,
+  target?: ViewedTarget): ViewedTarget | undefined {
   const hostId = view.hostId;
   const worktreeId = view.worktreeId;
   const done = view.chat?.turnDone;
@@ -122,6 +128,16 @@ function paneEvidence(view: ViewedPane, rows: AgentActivityRow[], target?: Viewe
   }
   if (activity?.paneUnread === true) {
     times.push(positive(activity.time));
+  }
+  // Never cache a directory-dependent fallback under an overlay. Recheck the current chat when exposed.
+  const chat = view.chat;
+  const completedAt = view.verifiedCompletedAt;
+  if (exposed && !view.cutoff && !times.some(time => time > 0) && completedAt !== undefined &&
+    view.bot && !view.terminal && chat?.origin === 'automation' && chat.activityUnread === true &&
+    !chat.closed && !chat.working && chat.id === view.sessionId && chat.lastActiveAt === completedAt &&
+    (!done || done.paneKey === paneKey) && (!target || (target.hostId === hostId &&
+      target.worktreeId === worktreeId && target.paneKey === paneKey)) && paneKey === chatPaneKey(view.sessionId)) {
+    times.push(completedAt);
   }
   const newer = times.filter(time => time > view.attempted);
   return newer.length ? { hostId, worktreeId, paneKey, through: Math.min(...newer) } : undefined;
@@ -155,8 +171,9 @@ export class ViewedActivity {
       this.leave();
       return;
     }
+    const exposed = view.visible && !view.covered && interactive;
     if (view.version !== view.cleanVersion && (!view.cutoff || view.cutoff.through > view.attempted)) {
-      const evidence = paneEvidence(view, rows, target);
+      const evidence = paneEvidence(view, rows, exposed, target);
       if (evidence && (!view.cutoff || evidence.through < view.cutoff.through)) {
         view.cutoff = evidence;
       }
@@ -166,7 +183,7 @@ export class ViewedActivity {
       }
       view.firstFrame = false;
     }
-    if (!view.visible || view.covered || !interactive) {
+    if (!exposed) {
       this.leave();
       return;
     }

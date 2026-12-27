@@ -100,12 +100,15 @@ export struct BotChatRows {
           Text(this.summary(group)).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
             .fontColor($r('app.color.orca_secondary'))
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        chatBadges(group)
+        if (!this.isOpen(group)) {
+          chatBadges(group)
+        }
         DisclosureArrow({ expanded: this.isOpen(group) })
       }.width('100%')
     }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: this.inset, right: 14, top: 6, bottom: 6 })
       .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-      .accessibilityText(this.title(group) + ' · ' + this.summary(group) + chatStatusLabel(group) + ' · ' +
+      .accessibilityText(this.title(group) + ' · ' + this.summary(group) +
+        (this.isOpen(group) ? '' : chatStatusLabel(group)) + ' · ' +
         localized(this.isOpen(group) ? $r('app.string.home_fold') : $r('app.string.home_expand')))
       .onClick(() => this.toggle(group))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())

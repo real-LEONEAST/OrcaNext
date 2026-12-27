@@ -458,6 +458,10 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
   threadGoal?: ThreadGoalTransition;
   turnLifecycle?: ChatTurnContext;
   turnId?: string;
+  startedAt?: number;
+  requestedAt?: number;
+  completedAt?: number;
+  durationMs?: number;
   outcome?: string;
   userItemId?: string;
   orcaStop?: ChatOrcaStop;

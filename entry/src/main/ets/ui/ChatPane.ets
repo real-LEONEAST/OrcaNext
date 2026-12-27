@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import {
-  CHAT_ATTACHMENT_MAX_BYTES, ChatBatch, ChatEvent, ChatHistory, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc
+  CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatHistory, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc
 } from '../rpc/RuntimeRpc';
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { ChatMediaRef } from '../rpc/ChatMedia';
@@ -82,10 +82,12 @@ const MAX_DRAFT_ATTACHMENTS = 20;
 type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'mcp' | 'goal';
 
 export interface ChatVisibleTailInfo {
+  hostId?: string;
   sessionId: string;
   connectionEpoch: number;
   contentVersion: number;
   atTail: boolean;
+  verifiedCompletedAt?: number;
 }
 
 @Component
@@ -240,6 +242,7 @@ export struct ChatPane {
   private readonly tail = new FollowTail();
   private tailEpoch = 0;
   private contentVersion = 0;
+  private verifiedCompletedAt?: number;
   private atTail = false;
   private visible = false;
   private activeEpoch = 0;
@@ -521,7 +524,10 @@ export struct ChatPane {
     }
     if (event?.type === 'snapshot' || event?.type === 'reset') {
       this.resetWorkflow();
-      if (!event.page?.epoch || !Array.isArray(event.page.items)) return;
+      if (!event.page?.epoch || !Array.isArray(event.page.items)) {
+        this.invalidateTail();
+        return;
+      }
     }
     if (event?.batch) {
       if (event.page || !Array.isArray(event.batch.items) || !Array.isArray(event.batch.removedItemIds) ||
@@ -586,11 +592,15 @@ export struct ChatPane {
         event?.contextUsage !== undefined || event?.batch?.submissions?.length) {
         this.renderTimeline(false);
       }
+      if (this.verifiedCompletedAt !== undefined) {
+        this.remoteTailChanged(undefined, event);
+      }
       return;
     }
     this.renderTimeline(true);
-    if (event?.page || event?.batch) {
-      this.remoteTailChanged(event.page, event.batch);
+    if (event?.page || event?.batch || (this.verifiedCompletedAt !== undefined &&
+      (event?.working || event?.latestTurn !== undefined))) {
+      this.remoteTailChanged(event.page, event);
     }
   }
 
@@ -1866,6 +1876,7 @@ export struct ChatPane {
     this.loadingOlder = true;
     this.tail.pause();
     this.follow = false;
+    this.verifiedCompletedAt = undefined;
     this.reportTail(false);
     try {
       const result = await this.service!.rpcFor(this.hostId).readChat(
@@ -1890,8 +1901,39 @@ export struct ChatPane {
     }
   }
 
+  // Use the raw page: a cached or prepended turn in the merged timeline cannot corroborate latestTurn.
+  private verifiedTailCompletion(page: ChatHistory, event?: ChatEvent): number | undefined {
+    const latest = page.latestTurn;
+    const turn = latest?.turn;
+    const completedAt = turn?.completedAt;
+    if (page.sessionId !== this.sessionId || typeof page.epoch !== 'string' || !page.epoch.trim() ||
+      page.epoch !== this.timeline.journalEpoch || (page.liveCursor && page.liveCursor.epoch !== page.epoch) ||
+      (page.window?.nextCursor && page.window.nextCursor.epoch !== page.epoch) ||
+      page.hasNewer !== false || page.working || this.working || event?.working || turn?.state !== 'completed' ||
+      typeof latest?.itemId !== 'string' || !latest.itemId.trim() || typeof turn.turnId !== 'string' ||
+      !turn.turnId.trim() || typeof completedAt !== 'number' || !Number.isSafeInteger(completedAt) || completedAt <= 0) {
+      return undefined;
+    }
+    const announced = event?.latestTurn;
+    if (announced !== undefined && (announced?.itemId !== latest.itemId || announced.turn?.turnId !== turn.turnId ||
+      announced.turn.state !== 'completed' || announced.turn.completedAt !== completedAt)) {
+      return undefined;
+    }
+    const markers = page.items.filter(item => item.itemId === latest.itemId);
+    const marker = markers[0];
+    if (markers.length !== 1 || marker.body.kind !== 'turn' || marker.body.turnId !== turn.turnId ||
+      marker.body.state !== 'completed' || marker.body.completedAt !== completedAt) {
+      return undefined;
+    }
+    // Reject a stale latestTurn paired with a newer turn or context reset in the same window.
+    const superseded = page.items.some(item => (item.body.kind === 'turn' || item.body.contextClear ||
+      item.body.turnLifecycle) && (item.sequence > marker.sequence ||
+        (item.sequence === marker.sequence && (item.sequenceIndex ?? 0) > (marker.sequenceIndex ?? 0))));
+    return superseded ? undefined : completedAt;
+  }
+
   // Only a remote tail window can start a version. Previews and older pages never qualify.
-  private remoteTailChanged(page?: ChatHistory, batch?: ChatBatch): void {
+  private remoteTailChanged(page?: ChatHistory, event?: ChatEvent): void {
     if (!this.onVisibleTail || !this.visible || !this.online || this.activeEpoch !== this.connectionEpoch) {
       return;
     }
@@ -1905,7 +1947,10 @@ export struct ChatPane {
     if (!this.tailEpoch) {
       return;
     }
+    // Even an empty batch can announce another turn. Only a new full page can restore this proof.
+    this.verifiedCompletedAt = page ? this.verifiedTailCompletion(page, event) : undefined;
     // A status-only batch does not establish that a new reply was displayed.
+    const batch = event?.batch;
     if (page || batch?.items.length || batch?.removedItemIds.length) {
       this.contentVersion++;
       this.reportTail(false, true);
@@ -1922,12 +1967,14 @@ export struct ChatPane {
       this.tailEpoch === this.connectionEpoch && this.timelineReady() && this.messageCount > 0;
     if (force || confirmed !== this.atTail) {
       this.atTail = confirmed;
-      this.onVisibleTail({ sessionId: this.sessionId, connectionEpoch: this.tailEpoch,
-        contentVersion: this.contentVersion, atTail: confirmed });
+      this.onVisibleTail({ hostId: this.hostId, sessionId: this.sessionId, connectionEpoch: this.tailEpoch,
+        contentVersion: this.contentVersion, atTail: confirmed,
+        verifiedCompletedAt: confirmed ? this.verifiedCompletedAt : undefined });
     }
   }
 
   private invalidateTail(): void {
+    this.verifiedCompletedAt = undefined;
     this.reportTail(false, true);
     this.tailEpoch = 0;
   }
