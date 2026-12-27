@@ -5,11 +5,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-// TEMP_TRACK_A_PENDING: clear this set as soon as the parallel chat changes land.
-const TEMP_TRACK_A_PENDING = new Set([
-  'ui/ChatMarkdown.ets', 'ui/ChatMessage.ets', 'ui/ChatPane.ets'
-]);
-
 const K = ts.SyntaxKind;
 const controlHeads = new Set([K.IfKeyword, K.WhileKeyword, K.ForKeyword, K.WithKeyword]);
 const expressionEnds = new Set([
@@ -109,23 +104,19 @@ test('every ArkUI Scroll and List explicitly hides its own scrollbar once', t =>
   const files = readdirSync(root, { recursive: true }).filter(file => file.endsWith('.ets')).sort();
   const counts = { Scroll: 0, List: 0 };
   const errors = [];
-  const pending = new Set();
-  let off = 0;
   for (const file of files) {
     const path = file.replaceAll('\\', '/');
     const results = scan(readFileSync(join(root, file), 'utf8'), 'entry/src/main/ets/' + path);
     for (const { name, error } of results) {
       counts[name]++;
-      if (!error) off++;
-      else if (TEMP_TRACK_A_PENDING.has(path)) pending.add(path);
-      else errors.push(error);
+      if (error) errors.push(error);
     }
   }
   const total = counts.Scroll + counts.List;
+  const off = total - errors.length;
   t.diagnostic(`${files.length} ETS files, ${counts.Scroll} Scroll, ${counts.List} List, ${off}/${total} Off`);
   assert.ok(counts.Scroll && counts.List, 'expected both kinds of ArkUI component');
   assert.equal(errors.length, 0, errors.join('\n'));
-  assert.deepEqual(pending, TEMP_TRACK_A_PENDING, 'remove resolved files from TEMP_TRACK_A_PENDING');
 });
 
 test('children, parents, callbacks and adjacent components cannot supply a missing modifier', () => {
