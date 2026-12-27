@@ -236,16 +236,26 @@ export function needsDecisionHistory(item: BotItem): boolean {
     (item.status === 'needs_you' && !!item.question && !item.question.text && !item.question.decisions?.length);
 }
 
-export function mergeBotItemPage(current: BotItemPage, earlier: BotItemPage): BotItemPage {
-  const seen = new Set(current.events.map(event => event.id));
-  const older = earlier.events.filter(event => {
-    if (seen.has(event.id)) {
-      return false;
-    }
+function uniqueEvents(events: BotItemEvent[], seen: Set<string>): BotItemEvent[] {
+  return events.filter(event => {
+    if (seen.has(event.id)) return false;
     seen.add(event.id);
     return true;
   });
-  return { item: current.item, events: older.concat(current.events), earlierCursor: earlier.earlierCursor };
+}
+
+export function mergeBotItemPage(current: BotItemPage, earlier: BotItemPage): BotItemPage {
+  const seen = new Set<string>();
+  const latest = uniqueEvents(current.events, seen);
+  const older = uniqueEvents(earlier.events, seen);
+  return { item: current.item, events: older.concat(latest), earlierCursor: earlier.earlierCursor };
+}
+
+// De-duplicate the first page too. Replaying a bare legacy answer twice can close the wrong slot.
+function firstPage(result: BotItemPage): BotItemPage {
+  const events = uniqueEvents(result.events, new Set<string>());
+  if (events.length === result.events.length) return result;
+  return { item: result.item, events, earlierCursor: result.earlierCursor };
 }
 
 // The snapshot and newer events belong to the first read. Never replace them with an older page.
@@ -268,7 +278,7 @@ export async function readDecisionPage(uid: string, botId: string,
       (byNumber && item.number !== Number(uid)) || (page ? item.uid !== page.item.uid : !byNumber && item.uid !== uid)) {
       return undefined;
     }
-    page = page ? mergeBotItemPage(page, result) : result;
+    page = page ? mergeBotItemPage(page, result) : firstPage(result);
     const target = page.item.waitingAsk || page.item.question?.eventId;
     cursor = page.earlierCursor;
     if (!target || !cursor || page.events.some(event => event.id === target) ||

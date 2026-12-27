@@ -10,7 +10,7 @@ import {
 import { localized, localizedArgs } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
-import { BUTTON_COMPACT, MESSAGE_INPUT, META, ROW_TITLE_MEDIUM, lineHeightFp } from './theme/Typography';
+import { BUTTON_COMPACT, COUNT_BADGE, MESSAGE_INPUT, META, ROW_TITLE_MEDIUM, TypographySpec, lineHeightFp } from './theme/Typography';
 
 interface QuestionView {
   ask: BotDecisionSet;
@@ -32,6 +32,7 @@ export struct BotItemDecisionCard {
   onSubmit: (ask: BotDecisionSet) => void = () => {};
   @State private stepKey: string = '';
   @State private contentWidth: number = 0;
+  @State private fontScale: number = 0;
 
   aboutToDisappear(): void {
     this.mounted = false;
@@ -111,10 +112,60 @@ export struct BotItemDecisionCard {
     if (ask && this.canSubmit(index)) this.onSubmit(ask);
   }
 
+  private measure(text: string, style: TypographySpec): number {
+    if (/[\r\n\u2028\u2029]/.test(text)) return Infinity;
+    try {
+      const ui = this.getUIContext();
+      const px = ui.getMeasureUtils().measureText({
+        textContent: text, fontSize: style.fontSize + 'fp', fontWeight: style.fontWeight
+      });
+      const width = ui.px2vp(px);
+      if (Number.isFinite(width) && width > 0) return Math.ceil(width);
+    } catch {
+      // Without a reliable measurement keep the entire group in one column.
+    }
+    return Infinity;
+  }
+
+  private measureArea(width: number): void {
+    let scale = 0;
+    try {
+      const ui = this.getUIContext();
+      const value = ui.px2vp(ui.fp2px(100)) / 100;
+      if (Number.isFinite(value) && value > 0) scale = value;
+    } catch {
+      scale = 0;
+    }
+    const available = Number.isFinite(width) ? Math.floor(width) : 0;
+    if (this.contentWidth !== available) this.contentWidth = available;
+    if (this.fontScale !== scale) this.fontScale = scale;
+  }
+
+  private textWidth(width: number): number {
+    // Both edges, both paddings, selection marker and the gap before the title.
+    return Math.floor(width) - 2 - 24 - 20 - 8;
+  }
+
   private split(decision: BotItemDecision): boolean {
-    return this.contentWidth >= 320 && decision.replies.length === 2 &&
-      decision.replies.every(reply => !reply.detail && !reply.recommended && !isRiskyReply(reply.label) &&
-        reply.label.length <= 6 && !reply.label.includes('\n'));
+    if (this.contentWidth < 360 || !(this.fontScale > 0 && this.fontScale <= 1.25) ||
+      decision.replies.length !== 2) return false;
+    const budget = this.textWidth((this.contentWidth - 8) / 2);
+    return decision.replies.every(reply => !reply.detail && !reply.recommended && !isRiskyReply(reply.label) &&
+      this.measure(reply.label, BUTTON_COMPACT) <= budget);
+  }
+
+  private inlineBadge(reply: BotItemDecisionReply): boolean {
+    if (!reply.recommended || this.contentWidth < 320 || !(this.fontScale > 0 && this.fontScale <= 1.25)) return false;
+    const badge = this.measure(localized($r('app.string.bot_reply_recommended')), COUNT_BADGE);
+    return this.measure(reply.label, BUTTON_COMPACT) + 6 + badge + 12 <= this.textWidth(this.contentWidth);
+  }
+
+  private optionLabel(decision: BotItemDecision, index: number, reply: BotItemDecisionReply): string {
+    return [reply.label, reply.detail, reply.recommended ? localized($r('app.string.bot_reply_recommended')) : '',
+      isRiskyReply(reply.label) ? localized($r('app.string.bot_ask_risk')) : '',
+      localized(decision.multi ? $r('app.string.bot_ask_multi') : $r('app.string.bot_ask_single')),
+      localized(this.draft(index).labels.includes(reply.label) ? $r('app.string.bg_selected') :
+        $r('app.string.bg_not_selected'))].filter(part => !!part).join('，');
   }
 
   // Keep the original question intact for draft identity, answer headings and the pre-send refresh.
@@ -124,38 +175,70 @@ export struct BotItemDecisionCard {
   }
 
   @Builder
+  recommendation() {
+    Text($r('app.string.bot_reply_recommended'))
+      .fontSize(COUNT_BADGE.fontSize).fontWeight(COUNT_BADGE.fontWeight).lineHeight(lineHeightFp(COUNT_BADGE))
+      .fontColor($r('app.color.orca_accent')).padding({ left: 6, right: 6, top: 2, bottom: 2 })
+      .backgroundColor($r('app.color.orca_soft_accent')).borderRadius(RADIUS.tile)
+  }
+
+  @Builder
+  optionTitle(reply: BotItemDecisionReply) {
+    Text(reply.label)
+      .fontSize(BUTTON_COMPACT.fontSize).fontWeight(BUTTON_COMPACT.fontWeight)
+      .lineHeight(lineHeightFp(BUTTON_COMPACT)).fontColor($r('app.color.orca_ink'))
+      .textAlign(TextAlign.Start).wordBreak(WordBreak.BREAK_WORD).constraintSize({ maxWidth: '100%' })
+  }
+
+  @Builder
   option(decision: BotItemDecision, index: number, reply: BotItemDecisionReply) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
-        if (this.draft(index).labels.includes(reply.label)) {
-          UiIcon({ glyph: $r('app.media.ui_check_circle'), iconSize: 18, tint: $r('app.color.orca_accent') })
-        }
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.draft(index).labels.includes(reply.label)) {
+            if (decision.multi) {
+              UiIcon({ glyph: $r('app.media.ui_check'), iconSize: 15, tint: $r('app.color.orca_accent') })
+            } else {
+              Row().width(10).height(10).borderRadius(5).backgroundColor($r('app.color.orca_accent'))
+            }
+          }
+        }.width(20).height(20).flexShrink(0)
+          .border({ width: 1.5, color: this.draft(index).labels.includes(reply.label) ?
+            $r('app.color.orca_accent') : $r('app.color.orca_muted') })
+          .borderRadius(decision.multi ? RADIUS.mark : 10).accessibilityLevel('no')
         Column({ space: 4 }) {
-          Text(reply.label)
-            .fontSize(BUTTON_COMPACT.fontSize).fontWeight(BUTTON_COMPACT.fontWeight)
-            .lineHeight(lineHeightFp(BUTTON_COMPACT)).fontColor($r('app.color.orca_ink'))
-            .width('100%').textAlign(TextAlign.Start)
+          if (this.inlineBadge(reply)) {
+            Row({ space: 6 }) {
+              this.optionTitle(reply)
+              this.recommendation()
+            }.width('100%').alignItems(VerticalAlign.Center)
+          } else {
+            this.optionTitle(reply)
+            if (reply.recommended) {
+              this.recommendation()
+            }
+          }
           if (reply.detail) {
             Text(reply.detail).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
-              .fontColor($r('app.color.orca_secondary')).width('100%')
+              .fontColor($r('app.color.orca_secondary')).width('100%').textAlign(TextAlign.Start)
+              .wordBreak(WordBreak.BREAK_WORD)
           }
           if (isRiskyReply(reply.label)) {
-            Text($r('app.string.bot_ask_risk')).fontSize(META.fontSize).fontColor($r('app.color.orca_answer_destructive'))
+            Text($r('app.string.bot_ask_risk')).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+              .fontColor($r('app.color.orca_answer_destructive')).width('100%').textAlign(TextAlign.Start)
           }
-          if (reply.recommended) {
-            Text($r('app.string.bot_reply_recommended')).fontSize(META.fontSize).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.orca_accent')).width('100%').textAlign(TextAlign.End)
-          }
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      }.width('100%')
+        }.layoutWeight(1).constraintSize({ minWidth: 0 }).alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Top)
     }
-    .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12, top: 10, bottom: 10 })
+    .width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12, top: 10, bottom: 10 })
     .backgroundColor(this.draft(index).labels.includes(reply.label) ?
       $r('app.color.orca_soft_accent') : $r('app.color.orca_answer_row'))
     .border({ width: 1, color: this.draft(index).labels.includes(reply.label) ?
       $r('app.color.orca_accent') : Color.Transparent })
     .borderRadius(RADIUS.control)
-    .enabled(this.editable(index)).focusBox(actionFocus()).stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+    .accessibilityText(this.optionLabel(decision, index, reply))
+    .enabled(this.editable(index)).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
     .onClick(() => this.update(index, pickDecision(this.draft(index), decision, reply.label)))
   }
 
@@ -198,26 +281,32 @@ export struct BotItemDecisionCard {
           .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_answer_row'))
           .borderRadius(RADIUS.control).enabled(this.editable(index)).focusBox(actionFocus())
           .onChange((value, preview) => {
-            if (!preview?.value) {
-              if (!decision.replies.length || this.draft(index).other !== undefined) {
-                this.update(index, typeDecision(this.draft(index), decision, value));
-              }
+            if (!preview?.value && (!decision.replies.length || this.draft(index).other !== undefined)) {
+              this.update(index, typeDecision(this.draft(index), decision, value));
             }
           })
       }
       if (total > 1) {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
           if (step > 0) {
-            Button(localized($r('app.string.bot_ask_previous'))).enabled(this.editable(index))
+            Button(localized($r('app.string.bot_ask_previous')), { type: ButtonType.Normal })
+              .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).fontSize(BUTTON_COMPACT.fontSize)
+              .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+              .enabled(this.editable(index)).focusBox(actionFocus())
               .onClick(() => this.move(index, -1))
           }
           if (canSkipDecision(this.caps)) {
-            Button(localized(this.draft(index).skipped ? $r('app.string.bot_ask_undo_skip') : $r('app.string.bot_ask_skip')))
-              .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
+            Button(localized(this.draft(index).skipped ? $r('app.string.bot_ask_undo_skip') : $r('app.string.bot_ask_skip')),
+              { type: ButtonType.Normal })
+              .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).fontSize(BUTTON_COMPACT.fontSize)
+              .focusBox(actionFocus()).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
               .enabled(this.editable(index)).onClick(() => this.skip(index))
           }
           if (step + 1 < total) {
-            Button(localized($r('app.string.bot_ask_next'))).enabled(this.editable(index))
+            Button(localized($r('app.string.bot_ask_next')), { type: ButtonType.Normal })
+              .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).fontSize(BUTTON_COMPACT.fontSize)
+              .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+              .enabled(this.editable(index)).focusBox(actionFocus())
               .onClick(() => this.move(index, 1))
           }
         }.width('100%')
@@ -247,7 +336,7 @@ export struct BotItemDecisionCard {
       }, (view: QuestionView) => decisionDraftKey(this.hostId, view.ask, view.index))
     }.width('100%')
       .onAreaChange((_, area) => {
-        this.contentWidth = Number(area.width);
+        this.measureArea(Number(area.width));
       })
   }
 }

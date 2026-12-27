@@ -1,4 +1,4 @@
-import { IconButton, UiIcon } from './IconControls';
+import { UiIcon } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
 import {
   BOTS_ITEMS, BotItem, BotItemComment, BotItemEvent, BotItemGroups, BotItemImage,
@@ -16,6 +16,7 @@ import { BotItemAttachments } from './BotItemAttachments';
 import { BotItemPicture } from './ChatMediaSheet';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
+import { botItemGlyph, botItemTint } from './BotItemIcon';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
 import { askCards, beginAskRead, BotAskCard, botAskSession, BotAskSession, BotAskState } from './models/BotAskSession';
 import { BotDecisionSet, needsDecisionHistory, readDecisionPage } from './models/BotItemDecisions';
@@ -25,11 +26,11 @@ import { t } from './models/Localizer';
 import { friendlyError, sendError } from './models/Presentation';
 import { closedItemsSummary, ClosedItemsSummary } from './models/Batch3aModels';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
-import { GroupedCard } from './primitives/GroupedCard';
+import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import {
-  META, ROW_SUBTITLE, ROW_TITLE, ROW_TITLE_MEDIUM, SECTION_HEADER,
+  BODY, BUTTON_COMPACT, DETAIL_TITLE, FOOTNOTE, META, ROW_SUBTITLE, ROW_TITLE, ROW_TITLE_MEDIUM, SECTION_HEADER,
   SECTION_PROMINENT, TABULAR_NUMS_FEATURE, lineHeightFp
 } from './theme/Typography';
 
@@ -53,6 +54,9 @@ export struct BotItemsPage {
   @State private seen: number = 0;
   @State private selected: string[] = [];
   @State private page?: BotItemPage = undefined;
+  @State private descriptionExpanded: boolean = false;
+  @State private descriptionLong: boolean = true;
+  @State private pairActions: boolean = false;
   @State private filesOpen: boolean = false;
   @State private loadedFiles: BotAttachmentFile[] = [];
   @State private mediaEpoch: number = 0;
@@ -280,6 +284,9 @@ export struct BotItemsPage {
     }
     if (uid !== this.uid) {
       this.uid = uid;
+      this.descriptionExpanded = false;
+      this.descriptionLong = true;
+      this.pairActions = false;
       this.filesOpen = false;
       this.loadedFiles = [];
       this.targetQuestion = '';
@@ -344,7 +351,8 @@ export struct BotItemsPage {
   }
 
   private submitInlineReply(item: BotItem): void {
-    if (this.busy || this.loading || !this.online() || !this.comment.trim()) {
+    if (this.busy || this.loading || !this.visible || !this.online() || !this.comment.trim() ||
+      (this.uid ? !this.currentDetail(item.uid) : this.inlineReplyUid !== item.uid)) {
       return;
     }
     if ((this.pending && this.pending.item !== item.uid) ||
@@ -375,10 +383,25 @@ export struct BotItemsPage {
     });
   }
 
-  private setStatus(): void {
+  private currentDetail(uid: string): BotItem | undefined {
+    const item = this.page?.item;
+    const host = this.service?.getHostSnapshot(this.hostId);
+    if (!uid || !this.visible || this.uid !== uid || item?.uid !== uid || item.owner.botId !== this.bot?.id ||
+      !this.mediaAvailable() || host?.profile.hostId !== this.hostId || host.state !== ConnectionState.Connected ||
+      host.connectionEpoch !== this.epoch) return undefined;
+    return item;
+  }
+
+  private canChangeStatus(uid: string): boolean {
+    return this.canReply() && (uid ? !!this.currentDetail(uid) :
+      this.visible && !this.uid && this.selectMode && this.selected.length > 0);
+  }
+
+  private setStatus(uid: string): void {
+    if (!this.canChangeStatus(uid)) return;
     const status = this.nextStatus;
-    const items = this.uid ? [this.uid] : this.selected.slice(0, 200);
-    if (!status || !items.length || (status === 'waiting' && !this.note.trim())) {
+    const items = uid ? [uid] : this.selected.slice(0, 200);
+    if (!status || !items.length || (status === 'waiting' && (!this.caps.includes(ITEM_WAITING) || !this.note.trim()))) {
       return;
     }
     const params: BotItemStatusWrite = { items, status };
@@ -392,7 +415,9 @@ export struct BotItemsPage {
     this.write(() => this.service!.rpcFor(this.hostId).setBotItemsStatus(params));
   }
 
-  private snooze(item: BotItem): void {
+  private snooze(uid: string): void {
+    const item = this.currentDetail(uid);
+    if (!item || !this.canReply() || item.status === 'done' || item.status === 'canceled') return;
     const target: BotItemSnoozeTarget = { item: item.uid, othersLastEventId: item.othersLastEventId };
     const until = (item.snoozedUntil ?? 0) > Date.now() ? null : Date.now() + 3600000;
     this.write(() => this.service!.rpcFor(this.hostId).snoozeBotItems([target], until));
@@ -407,8 +432,8 @@ export struct BotItemsPage {
   }
 
   private async openChat(): Promise<void> {
-    const item = this.page?.item;
-    if (!item || this.busy || !this.online()) {
+    const item = this.currentDetail(this.uid);
+    if (!item?.chat?.id || !this.canReply()) {
       return;
     }
     const token = this.token;
@@ -416,7 +441,7 @@ export struct BotItemsPage {
     try {
       const tree = await this.service!.rpcFor(this.hostId).readBotChatTree(this.bot!.id);
       const row = tree.chats.find(chat => chat.chatId === item.chat.id && !chat.run);
-      if (token !== this.token || !this.visible) {
+      if (token !== this.token || this.currentDetail(item.uid)?.chat?.id !== item.chat.id) {
         return;
       }
       if (!row) {
@@ -429,7 +454,7 @@ export struct BotItemsPage {
         title: row.title, home: row.origin === 'home', closed: row.closed,
         agent: this.bot!.agent, worktreeId: this.bot!.folderWorkspaceId });
     } catch (error) {
-      if (token === this.token) {
+      if (token === this.token && this.currentDetail(item.uid)) {
         this.problem = friendlyError(error as Error, localized($r('app.string.bot_chat_open_failed')));
       }
     } finally {
@@ -437,12 +462,17 @@ export struct BotItemsPage {
     }
   }
 
-  private statusMenu(): MenuElement[] {
+  private statusMenu(uid: string): MenuElement[] {
+    const hostId = this.hostId;
+    const botId = this.bot?.id;
+    const epoch = this.epoch;
     const statuses = ['planned', 'working', 'needs_you', 'done', 'canceled'];
     if (this.caps.includes(ITEM_WAITING)) {
       statuses.splice(2, 0, 'waiting');
     }
     return statuses.map((status): MenuElement => ({ value: botItemStatusLabel(status), action: () => {
+      if (this.hostId !== hostId || this.bot?.id !== botId || this.epoch !== epoch ||
+        !this.canChangeStatus(uid) || (status === 'waiting' && !this.caps.includes(ITEM_WAITING))) return;
       this.note = '';
       this.nextStatus = status;
     } }));
@@ -480,22 +510,41 @@ export struct BotItemsPage {
   }
 
   @Builder
-  statusControls() {
-    Row({ space: 8 }) {
-      Button(localized($r('app.string.bot_change_status'))).enabled(this.online() && !this.busy && !this.loading && !this.pending)
-        .bindMenu(this.statusMenu())
-      if (this.nextStatus) {
-        Button(localizedArgs($r('app.string.bot_confirm_status'), botItemStatusLabel(this.nextStatus)))
-          .enabled(this.online() && !this.busy && (this.nextStatus !== 'waiting' || !!this.note.trim()))
-          .onClick(() => this.setStatus())
-        Button(localized($r('app.string.tool_back'))).onClick(() => this.nextStatus = '')
-      }
-    }
+  statusConfirmation(uid: string) {
     if (this.nextStatus === 'waiting' || this.nextStatus === 'canceled') {
       TextInput({ text: this.note, placeholder: this.nextStatus === 'waiting' ? localized($r('app.string.bot_waiting_for')) :
         localized($r('app.string.bot_cancel_reason_placeholder')) })
-        .maxLength(200).onChange(value => this.note = value)
+        .borderRadius(RADIUS.control).maxLength(200).enabled(this.canChangeStatus(uid))
+        .onChange(value => {
+          if (this.canChangeStatus(uid)) this.note = value;
+        })
     }
+    if (this.nextStatus) {
+      Row({ space: 8 }) {
+        Button({ type: ButtonType.Normal }) {
+          Text(localizedArgs($r('app.string.bot_confirm_status'), botItemStatusLabel(this.nextStatus)))
+            .fontSize(BUTTON_COMPACT.fontSize).fontWeight(BUTTON_COMPACT.fontWeight).textAlign(TextAlign.Center)
+            .fontColor($r('app.color.orca_on_create_action'))
+        }.layoutWeight(1).constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+          .backgroundColor($r('app.color.orca_create_action')).padding(8).focusBox(actionFocus(true))
+          .enabled(this.canChangeStatus(uid) && (this.nextStatus !== 'waiting' || !!this.note.trim()))
+          .onClick(() => this.setStatus(uid))
+        Button(localized($r('app.string.tool_back')), { type: ButtonType.Normal })
+          .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+          .fontColor($r('app.color.orca_ink')).focusBox(actionFocus()).onClick(() => {
+            if (this.uid === uid) this.nextStatus = '';
+          })
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  statusControls() {
+    Button(localized($r('app.string.bot_change_status')), { type: ButtonType.Normal })
+      .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+      .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
+      .enabled(this.canChangeStatus('')).bindMenu(this.statusMenu(''))
+    this.statusConfirmation('')
   }
 
   private groupedItems(): BotItemGroups {
@@ -510,9 +559,9 @@ export struct BotItemsPage {
 
   private filterMenu(): MenuElement[] {
     return [
-      { value: '全部项目', action: () => this.filterMode = 'all' },
-      { value: '未读项目', action: () => this.filterMode = 'unread' },
-      { value: '已关闭项目', action: () => this.filterMode = 'closed' }
+      { value: localized($r('app.string.ws_all')), action: () => this.filterMode = 'all' },
+      { value: localized($r('app.string.unread')), action: () => this.filterMode = 'unread' },
+      { value: localized($r('app.string.bot_closed')), action: () => this.filterMode = 'closed' }
     ];
   }
 
@@ -540,7 +589,7 @@ export struct BotItemsPage {
     return this.visible && this.canReply() && host?.state === ConnectionState.Connected &&
       host.profile.hostId === this.hostId && host.connectionEpoch === this.epoch &&
       this.hostId === state.hostId && this.bot?.id === state.botId && state.ask === card.ask &&
-      (detail ? this.uid === card.ask.uid && this.page?.item.uid === this.uid && this.detailAnswers === state &&
+      (detail ? !!this.currentDetail(card.ask.uid) && this.inlineReplyUid !== this.uid && this.detailAnswers === state &&
         (!this.targetQuestion || this.targetQuestion === card.ask.eventId) :
         !this.uid && this.needsYouOpen && this.listAsks.includes(state));
   }
@@ -628,19 +677,27 @@ export struct BotItemsPage {
     Flex({ wrap: FlexWrap.Wrap }) {
       if (this.pending) {
         if (this.pending.requestId) {
-          Button(localized($r('app.string.bot_retry_note'))).margin(4).enabled(this.online() && !this.busy && !this.loading)
-            .onClick(() => this.submitInlineReply(item))
+          Button(localized($r('app.string.bot_retry_note')), { type: ButtonType.Normal })
+            .margin(4).borderRadius(RADIUS.control).constraintSize({ minHeight: 44 })
+            .enabled(this.online() && !this.busy && !this.loading).onClick(() => this.submitInlineReply(item))
         }
-        Button(localized($r('app.string.bot_end_confirm'))).margin(4).enabled(!this.busy)
+        Button(localized($r('app.string.bot_end_confirm')), { type: ButtonType.Normal })
+          .margin(4).borderRadius(RADIUS.control).constraintSize({ minHeight: 44 })
+          .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised')).enabled(!this.busy)
           .onClick(() => {
             this.pending = undefined;
             this.comment = '';
             this.problem = '';
           })
       } else {
-        IconButton({ glyph: $r('app.media.ui_send'), label: localized($r('app.string.bot_post_note')), showLabel: true, filled: true,
-          available: this.canReply() && !!this.comment.trim(),
-          action: () => this.submitInlineReply(item) }).margin(4)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            UiIcon({ glyph: $r('app.media.ui_send'), tint: $r('app.color.orca_ink'), iconSize: 16 })
+            Text($r('app.string.bot_post_note')).fontSize(BUTTON_COMPACT.fontSize).fontColor($r('app.color.orca_ink'))
+          }
+        }.constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 }).borderRadius(RADIUS.control)
+          .backgroundColor($r('app.color.orca_raised')).focusBox(actionFocus())
+          .enabled(this.canReply() && !!this.comment.trim()).onClick(() => this.submitInlineReply(item))
       }
     }
   }
@@ -690,7 +747,10 @@ export struct BotItemsPage {
         Text(this.snoozeLabel(item.snoozedUntil)).fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
       }
       if ((!item.question && !item.waitingAsk) || this.pending?.item === item.uid) {
-        Button(localized(this.inlineReplyUid === item.uid ? $r('app.string.action_cancel') : $r('app.string.bot_reply_action')))
+        Button(this.inlineReplyUid === item.uid ? $r('app.string.action_cancel') : $r('app.string.bot_reply_action'),
+          { type: ButtonType.Normal })
+          .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+          .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
           .enabled(this.canReply()).onClick(() => this.toggleInlineReply(item.uid))
         if (this.inlineReplyUid === item.uid) {
           this.noteEditor(item)
@@ -807,109 +867,320 @@ export struct BotItemsPage {
   @Builder
   commentBody(comment: BotComment, images?: BotItemImage[]) {
     if (comment.cleanText) {
-      Text(comment.cleanText).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+      Text(comment.cleanText).fontSize(BODY.fontSize).lineHeight(lineHeightFp(BODY)).width('100%')
+        .fontColor($r('app.color.orca_ink')).wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
     }
     this.attachments(comment.files, images)
   }
 
+  private detailNumber(): string {
+    const number = this.page?.item.number ?? 0;
+    return Number.isSafeInteger(number) && number > 0 ? '#' + number.toString() :
+      localized($r('app.string.bot_task_details'));
+  }
+
+  private detailItems(): BotItem[] {
+    const item = this.page?.item;
+    return item && item.uid === this.uid && item.owner.botId === this.bot?.id ? [item] : [];
+  }
+
+  private snoozeAction(item: BotItem): string {
+    return (item.snoozedUntil ?? 0) > Date.now() ? localized($r('app.string.bot_snooze_cancel')) :
+      localized($r('app.string.bot_snooze_hour'));
+  }
+
+  private measureDetail(item: BotItem, width: number): void {
+    if (this.page?.item.uid !== item.uid || width <= 0) return;
+    let pair = false;
+    let long = !!item.description;
+    try {
+      const ui = this.getUIContext();
+      const measure = ui.getMeasureUtils();
+      // Allow for the icon, its gap and the padding inside each equal-width action.
+      const budget = Math.floor((width - 8) / 2) - 18 - 6 - 20;
+      pair = ui.px2vp(ui.fp2px(100)) <= 125 &&
+        [localized($r('app.string.bot_linked_chat')), this.snoozeAction(item)].every(label => {
+          const size = measure.measureText({ textContent: label, fontSize: BUTTON_COMPACT.fontSize + 'fp',
+            fontWeight: BUTTON_COMPACT.fontWeight });
+          return size > 0 && Math.ceil(ui.px2vp(size)) <= budget;
+        });
+      if (item.description) {
+        const size = measure.measureTextSize({ textContent: item.description, constraintWidth: width,
+          lineHeight: lineHeightFp(ROW_SUBTITLE), fontSize: ROW_SUBTITLE.fontSize + 'fp',
+          wordBreak: WordBreak.BREAK_WORD });
+        const height = Number(size.height);
+        long = !(height > 0 && height <= Math.ceil(ui.fp2px(ROW_SUBTITLE.lineHeight * 3)));
+      }
+    } catch {
+      // Keep full-width actions and an explicit way to expand a long description.
+    }
+    if (this.pairActions !== pair) this.pairActions = pair;
+    if (this.descriptionLong !== long) this.descriptionLong = long;
+  }
+
   @Builder
-  itemDetail() {
-    if (this.page) {
-      Text(this.page.item.title).fontSize(19).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-      Text(botItemStatusLabel(this.page.item.status)).fontColor($r('app.color.orca_muted'))
-      if (this.loadedFiles.length) {
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 6 }) {
-            UiIcon({ glyph: $r('app.media.ui_file_text'), tint: $r('app.color.orca_accent'), iconSize: 18 })
-            Text(t('bot_att_files', '附件') + ' · ' + this.loadedFiles.length.toString())
-              .fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_accent'))
-            UiIcon({ glyph: $r('app.media.ui_chevron_down'), tint: $r('app.color.orca_accent'), iconSize: 14 })
-              .rotate({ angle: this.filesOpen ? 180 : 0 })
+  description(text: string) {
+    if (this.descriptionLong && !this.descriptionExpanded) {
+      Text(text).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+        .fontColor($r('app.color.orca_secondary')).wordBreak(WordBreak.BREAK_WORD).width('100%')
+        .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice)
+    } else {
+      Text(text).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+        .fontColor($r('app.color.orca_secondary')).wordBreak(WordBreak.BREAK_WORD).width('100%')
+        .copyOption(CopyOptions.LocalDevice)
+    }
+    if (this.descriptionLong) {
+      Button(this.descriptionExpanded ? $r('app.string.chat_collapse') : $r('app.string.chat_expand'),
+        { type: ButtonType.Normal })
+        .fontSize(FOOTNOTE.fontSize).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+        .padding({ left: 0, right: 12 }).constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+        .focusBox(actionFocus()).onClick(() => this.descriptionExpanded = !this.descriptionExpanded)
+    }
+  }
+
+  @Builder
+  statusRow(item: BotItem) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        Text(t('bot_item_status_label', '状态')).fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
+          .fontColor($r('app.color.orca_ink')).layoutWeight(1).textAlign(TextAlign.Start)
+        Row({ space: 6 }) {
+          UiIcon({ glyph: botItemGlyph(item.status), tint: botItemTint(item.status), iconSize: 16 })
+          Text(botItemStatusLabel(item.status)).fontSize(BUTTON_COMPACT.fontSize).lineHeight(lineHeightFp(BUTTON_COMPACT))
+            .fontWeight(BUTTON_COMPACT.fontWeight).fontColor($r('app.color.orca_ink')).flexShrink(1)
+          UiIcon({ glyph: $r('app.media.ui_chevron_down'), tint: $r('app.color.orca_secondary'), iconSize: 14 })
+        }.padding({ left: 10, right: 10, top: 6, bottom: 6 }).borderRadius(RADIUS.tile)
+          .constraintSize({ maxWidth: '72%' }).backgroundColor(item.status === 'needs_you' ?
+            $r('app.color.orca_status_question_tint') : $r('app.color.orca_raised'))
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 44 }).padding(0).borderRadius(RADIUS.control)
+      .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .accessibilityText(localized($r('app.string.bot_change_status')) + '，' + botItemStatusLabel(item.status))
+      .enabled(this.canChangeStatus(item.uid)).bindMenu(this.statusMenu(item.uid))
+    if (item.wait?.text) {
+      Text(item.wait.text).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+        .fontColor($r('app.color.orca_secondary')).width('100%').wordBreak(WordBreak.BREAK_WORD)
+        .copyOption(CopyOptions.LocalDevice)
+    }
+    this.statusConfirmation(item.uid)
+  }
+
+  @Builder
+  detailAction(uid: string, chat: boolean, label: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 6 }) {
+        UiIcon({ glyph: chat ? $r('app.media.ui_message_circle') : $r('app.media.ui_calendar_clock'),
+          tint: $r('app.color.orca_ink'), iconSize: 18 })
+        Text(label).fontSize(BUTTON_COMPACT.fontSize).fontWeight(BUTTON_COMPACT.fontWeight)
+          .lineHeight(lineHeightFp(BUTTON_COMPACT)).fontColor($r('app.color.orca_ink')).flexShrink(1)
+      }.justifyContent(FlexAlign.Center).width('100%')
+    }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+      .enabled(this.canReply() && !!this.currentDetail(uid)).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .accessibilityText(label).onClick(() => {
+        if (!this.canReply() || !this.currentDetail(uid)) return;
+        if (chat) this.openChat();
+        else this.snooze(uid);
+      })
+  }
+
+  @Builder
+  detailActions(item: BotItem) {
+    if (this.snoozeLabel(item.snoozedUntil)) {
+      Text(this.snoozeLabel(item.snoozedUntil)).fontSize(FOOTNOTE.fontSize)
+        .lineHeight(lineHeightFp(FOOTNOTE)).fontColor($r('app.color.orca_secondary'))
+    }
+    if (item.status === 'done' || item.status === 'canceled') {
+      this.detailAction(item.uid, true, localized($r('app.string.bot_linked_chat')))
+    } else if (this.pairActions) {
+      Row({ space: 8 }) {
+        Column() {
+          this.detailAction(item.uid, true, localized($r('app.string.bot_linked_chat')))
+        }.layoutWeight(1)
+        Column() {
+          this.detailAction(item.uid, false, this.snoozeAction(item))
+        }.layoutWeight(1)
+      }.width('100%')
+    } else {
+      Column({ space: 8 }) {
+        this.detailAction(item.uid, true, localized($r('app.string.bot_linked_chat')))
+        this.detailAction(item.uid, false, this.snoozeAction(item))
+      }.width('100%')
+    }
+  }
+
+  @Builder
+  summaryCard(item: BotItem) {
+    GroupedCard() {
+      Column({ space: 8 }) {
+        Text(item.title).fontSize(DETAIL_TITLE.fontSize).lineHeight(lineHeightFp(DETAIL_TITLE))
+          .fontWeight(DETAIL_TITLE.fontWeight).fontColor($r('app.color.orca_ink')).width('100%')
+          .wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+        if (item.description) {
+          this.description(item.description)
+        }
+        GroupedDivider({ insetStart: 0 })
+        this.statusRow(item)
+        this.detailActions(item)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+        .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+        .onAreaChange((_, area) => this.measureDetail(item, Number(area.width) - 32))
+    }
+  }
+
+  @Builder
+  doneCard(text: string) {
+    GroupedCard() {
+      Column({ space: 6 }) {
+        Text(t('bot_item_done_means_label', '完成条件')).fontSize(FOOTNOTE.fontSize)
+          .lineHeight(lineHeightFp(FOOTNOTE)).fontColor($r('app.color.orca_secondary'))
+        Text(text).fontSize(BODY.fontSize).lineHeight(lineHeightFp(BODY)).fontColor($r('app.color.orca_ink'))
+          .width('100%').wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+          .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    }
+  }
+
+  private questionText(item?: BotItem): string {
+    return typeof item?.question?.text === 'string' ? item.question.text : '';
+  }
+
+  @Builder
+  fileGroup(uid: string) {
+    GroupedCard() {
+      Column({ space: 8 }) {
+        if (this.loadedFiles.length) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 8 }) {
+              UiIcon({ glyph: $r('app.media.ui_file_text'), tint: $r('app.color.orca_secondary'), iconSize: 18 })
+              Text(t('bot_att_files', '附件') + ' · ' + this.loadedFiles.length.toString())
+                .fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                .textAlign(TextAlign.Start)
+              UiIcon({ glyph: $r('app.media.ui_chevron_down'), tint: $r('app.color.orca_secondary'), iconSize: 14 })
+                .rotate({ angle: this.filesOpen ? 180 : 0 })
+            }.width('100%')
+          }.width('100%').constraintSize({ minHeight: 44 }).padding(0).borderRadius(RADIUS.control)
+            .backgroundColor(Color.Transparent).focusBox(actionFocus())
+            .onClick(() => {
+              if (uid === this.uid) this.filesOpen = !this.filesOpen;
+            })
+          if (this.filesOpen) {
+            ForEach(this.loadedFiles, (file: BotAttachmentFile) => {
+              GroupedDivider({ insetStart: 0 })
+              this.attachments([file])
+            }, (file: BotAttachmentFile) => file.path)
           }
-        }.constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
-          .backgroundColor(Color.Transparent).focusBox(actionFocus())
-          .onClick(() => this.filesOpen = !this.filesOpen)
-        if (this.filesOpen) {
-          this.attachments(this.loadedFiles)
         }
-      }
-      if (this.page.earlierCursor) {
-        Text(t('bot_att_earlier', '可点「更早的活动」查看之前的附件。'))
-          .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
-      }
-      if (this.page.item.description) {
-        Text(this.page.item.description).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
-      }
-      if (this.page.item.doneMeans) {
-        Text(localizedArgs($r('app.string.bot_done_means'), this.page.item.doneMeans))
-          .fontColor($r('app.color.orca_ink'))
-      }
-      if (this.page.item.wait?.text) {
-        Text(this.page.item.wait.text).fontColor($r('app.color.orca_muted'))
-      }
-      if (this.targetQuestion && this.detailAsk?.eventId !== this.targetQuestion) {
-        Text($r('app.string.bot_ask_expired')).fontColor($r('app.color.orca_answer_destructive'))
-        if (this.detailAsk) {
-          Button(localized($r('app.string.bot_ask_current'))).onClick(() => this.targetQuestion = '')
+        if (this.page?.earlierCursor) {
+          Text(t('bot_att_earlier', '可点「更早的活动」查看之前的附件。'))
+            .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_secondary'))
         }
-      } else if (this.detailAsk) {
-        ForEach(askCards(this.detailAnswers, this.hostId, this.bot?.id ?? '', this.uid), (card: BotAskCard) => {
-          this.attachments(card.ask.files?.slice() ?? [], card.ask.images?.slice())
-          BotItemDecisionCard({
-            ask: card.ask, hostId: this.hostId, caps: this.caps, answers: card.answers, available: this.canReply(),
-            isCurrent: () => this.currentCard(card, true),
-            onSubmit: () => this.submitDecisionReply(card, true)
-          }).padding(16).backgroundColor($r('app.color.orca_answer_surface'))
-            .border({ width: 1, color: $r('app.color.orca_answer_border') })
-            .borderRadius(RADIUS.surface)
-        }, (card: BotAskCard) => card.key)
-      } else if (this.page.item.question) {
-        this.commentBody(extractBotItemAttachments(this.page.item.question.text ?? ''), this.page.item.question.images)
-      }
-      Flex({ wrap: FlexWrap.Wrap }) {
-        IconButton({ glyph: $r('app.media.ui_message_circle'), label: localized($r('app.string.bot_linked_chat')), showLabel: true, filled: true,
-          available: this.online() && !this.busy && !this.pending, action: () => this.openChat() }).margin(4)
-        if (this.page.item.status !== 'done' && this.page.item.status !== 'canceled') {
-          Button((this.page.item.snoozedUntil ?? 0) > Date.now() ? localized($r('app.string.bot_snooze_cancel')) :
-          localized($r('app.string.bot_snooze_hour')))
-            .margin(4).enabled(this.online() && !this.busy && !this.loading && !this.pending)
-            .onClick(() => this.snooze(this.page!.item))
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    }
+  }
+
+  @Builder
+  activityGroup(uid: string) {
+    GroupedCard() {
+      Row({ space: 8 }) {
+        Text(t('bot_item_activity_heading', '活动记录')).fontSize(SECTION_HEADER.fontSize)
+          .lineHeight(lineHeightFp(SECTION_HEADER)).fontWeight(SECTION_HEADER.fontWeight)
+          .fontColor($r('app.color.orca_secondary')).layoutWeight(1)
+        if (this.page?.earlierCursor) {
+          Button($r('app.string.bot_earlier_activity'), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .fontColor($r('app.color.orca_accent')).fontSize(FOOTNOTE.fontSize).padding(0)
+            .enabled(this.canReply() && !!this.currentDetail(uid)).focusBox(actionFocus())
+            .onClick(() => {
+              if (this.currentDetail(uid) && this.page?.earlierCursor) this.select(uid, true);
+            })
         }
-      }
-      this.statusControls()
-      if (this.page.earlierCursor) {
-        Button(localized($r('app.string.bot_earlier_activity'))).enabled(!this.loading && !this.busy && !this.pending)
-          .onClick(() => this.select(this.uid, true))
-      }
-      ForEach(this.page.events, (event: BotItemEvent) => {
-        Column({ space: 3 }) {
-          Text(event.actor.name || (event.actor.kind === 'owner' ? localized($r('app.string.bot_owner')) : 'Bot'))
-            .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+      }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 16, right: 16 })
+      ForEach(this.page?.events ?? [], (event: BotItemEvent) => {
+        GroupedDivider({ insetStart: 16, insetEnd: 16 })
+        Column({ space: 4 }) {
+          Row({ space: 8 }) {
+            Text(event.actor.name || (event.actor.kind === 'owner' ? localized($r('app.string.bot_owner')) : 'Bot'))
+              .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_secondary')).layoutWeight(1)
+            if (formatRelativeTime(event.at)) {
+              Text(formatRelativeTime(event.at)).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                .fontColor($r('app.color.orca_muted')).fontFeature(TABULAR_NUMS_FEATURE)
+            }
+          }.width('100%')
           if (event.kind === 'commented') {
             this.commentBody(extractBotItemAttachments(event.data.text ?? ''), event.data.images)
           } else {
             Text(event.data.text || event.data.note || event.data.reason || event.data.title ||
               (event.data.to ? botItemStatusLabel(event.data.to) : event.kind))
-              .fontColor($r('app.color.orca_ink'))
+              .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+              .wordBreak(WordBreak.BREAK_WORD).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
           }
-        }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
-          .backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 12, bottom: 12 })
       }, (event: BotItemEvent) => event.id)
-      if (this.detailAsk && this.caps.includes(ITEM_PLAIN_COMMENT)) {
-        Button(localized(this.inlineReplyUid === this.uid ? $r('app.string.action_cancel') : $r('app.string.bot_post_note')))
-          .enabled(this.canReply()).onClick(() => this.toggleInlineReply(this.uid))
-      }
-      if (this.pending || this.inlineReplyUid === this.uid || (!this.detailAsk &&
-        (this.caps.includes(ITEM_PLAIN_COMMENT) || (!this.page.item.question && !this.page.item.waitingAsk)))) {
-        this.noteEditor(this.page.item)
-      }
     }
+  }
+
+  @Builder
+  itemDetail() {
+    ForEach(this.detailItems(), (item: BotItem) => {
+      this.summaryCard(item)
+      if (item.doneMeans) {
+        this.doneCard(item.doneMeans)
+      }
+      if (this.loadedFiles.length || this.page?.earlierCursor) {
+        this.fileGroup(item.uid)
+      }
+    }, (item: BotItem) => JSON.stringify([this.hostId, item]))
+    if (this.targetQuestion && this.detailAsk?.eventId !== this.targetQuestion) {
+      Text($r('app.string.bot_ask_expired')).fontColor($r('app.color.orca_answer_destructive'))
+      ForEach(askCards(this.detailAnswers, this.hostId, this.bot?.id ?? '', this.uid), (card: BotAskCard) => {
+        Button($r('app.string.bot_ask_current'), { type: ButtonType.Normal })
+          .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+          .fontColor($r('app.color.orca_accent')).focusBox(actionFocus())
+          .onClick(() => {
+            if (this.currentDetail(card.ask.uid) && this.detailAsk === card.ask) this.targetQuestion = '';
+          })
+      }, (card: BotAskCard) => card.key)
+    } else if (this.detailAsk && this.inlineReplyUid !== this.uid && !this.pending) {
+      ForEach(askCards(this.detailAnswers, this.hostId, this.bot?.id ?? '', this.uid), (card: BotAskCard) => {
+        this.attachments(card.ask.files?.slice() ?? [], card.ask.images?.slice())
+        BotItemDecisionCard({
+          ask: card.ask, hostId: this.hostId, caps: this.caps, answers: card.answers, available: this.canReply(),
+          isCurrent: () => this.currentCard(card, true),
+          onSubmit: () => this.submitDecisionReply(card, true)
+        }).padding(16).backgroundColor($r('app.color.orca_answer_surface'))
+          .border({ width: 1, color: $r('app.color.orca_answer_border') })
+          .borderRadius(RADIUS.surface)
+      }, (card: BotAskCard) => card.key)
+    } else if (!this.detailAsk && this.page?.item.question) {
+      this.commentBody(extractBotItemAttachments(this.questionText(this.page?.item)), this.page?.item.question?.images)
+    }
+    ForEach(this.detailItems(), (item: BotItem) => {
+      if (this.page?.events.length || this.page?.earlierCursor) {
+        this.activityGroup(item.uid)
+      }
+      if (this.detailAsk && this.caps.includes(ITEM_PLAIN_COMMENT)) {
+        Button(this.inlineReplyUid === item.uid ? $r('app.string.action_cancel') : $r('app.string.bot_post_note'),
+          { type: ButtonType.Normal })
+          .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+          .fontColor($r('app.color.orca_ink')).focusBox(actionFocus()).enabled(this.canReply())
+          .onClick(() => {
+            if (this.currentDetail(item.uid) && this.canReply()) this.toggleInlineReply(item.uid);
+          })
+      }
+      if (this.pending || this.inlineReplyUid === item.uid || (!this.detailAsk &&
+        (this.caps.includes(ITEM_PLAIN_COMMENT) || (!item.question && !item.waitingAsk)))) {
+        this.noteEditor(item)
+      }
+    }, (item: BotItem) => JSON.stringify([this.hostId, item.owner.botId, item.uid, !!item.question, !!item.waitingAsk]))
   }
 
   build() {
     Column() {
       if (!this.embedded) {
-        DetailHeader({ title: this.uid ? localized($r('app.string.bot_task_details')) : localized($r('app.string.bot_items')), state: this.state, status: this.bot?.name ?? '',
+        DetailHeader({ title: localized($r('app.string.bot_items')) + (this.uid ? '  ' + this.detailNumber() : ''),
+          state: this.state, status: this.bot?.name ?? '',
           onBack: () => this.uid && !this.pending ? this.select('') : this.onBack(), readOnly: !this.online() })
       } else if (this.uid) {
         Row({ space: 6 }) {
@@ -918,19 +1189,25 @@ export struct BotItemsPage {
               SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(15).fontColor([$r('app.color.orca_accent')])
               Text(localized($r('app.string.bot_items'))).fontSize(14).fontColor($r('app.color.orca_accent'))
             }
-          }.height(36).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-            .enabled(!this.pending).focusBox(actionFocus()).onClick(() => this.select(''))
-          Text(localized($r('app.string.bot_task_details'))).fontSize(14).fontColor($r('app.color.orca_muted'))
-        }.width('100%').padding({ left: 6, top: 4 })
+          }.constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10 })
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .enabled(!this.pending && !this.busy && !this.loading).focusBox(actionFocus()).onClick(() => this.select(''))
+          Blank()
+          Text(this.detailNumber()).fontSize(FOOTNOTE.fontSize).lineHeight(lineHeightFp(FOOTNOTE))
+            .fontColor($r('app.color.orca_secondary')).fontFeature(TABULAR_NUMS_FEATURE)
+        }.width('100%').constraintSize({ maxWidth: 780 }).padding({ left: 6, right: 16, top: 4 })
       }
-      Row({ space: 8 }) {
-        Text('项目').fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-        Button({ type: ButtonType.Normal }) {
-          UiIcon({ glyph: $r('app.media.ui_sliders_horizontal'), iconSize: 18, tint: $r('app.color.orca_muted') })
-        }.width(36).height(36).padding(0).borderRadius(18).backgroundColor(Color.Transparent)
-          .accessibilityText('筛选项目').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .bindMenu(this.filterMenu())
-      }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 2 })
+      if (!this.uid) {
+        Row({ space: 8 }) {
+          Text($r('app.string.ws_projects')).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+          Button({ type: ButtonType.Normal }) {
+            UiIcon({ glyph: $r('app.media.ui_sliders_horizontal'), iconSize: 18, tint: $r('app.color.orca_muted') })
+          }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .accessibilityText(t('bot_item_filter_label', '筛选')).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .bindMenu(this.filterMenu())
+        }.width('100%').constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 8, top: 4, bottom: 2 })
+      }
       if (!this.online()) {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
@@ -943,7 +1220,9 @@ export struct BotItemsPage {
             Text($r('app.string.bot_reading_items')).fontColor($r('app.color.orca_muted'))
           }
           if (this.uid) {
-            this.itemDetail()
+            if (this.page?.item.uid === this.uid) {
+              this.itemDetail()
+            }
           } else {
             if (this.items.length) {
               if (this.selectMode) {
@@ -1015,7 +1294,10 @@ export struct BotItemsPage {
               }
             }
             if (this.closedCursor) {
-              Button(localized($r('app.string.bot_more_closed'))).enabled(!this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
+              Button($r('app.string.bot_more_closed'), { type: ButtonType.Normal })
+                .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+                .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
+                .enabled(!this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
             }
             this.itemAutomationsSection()
           }

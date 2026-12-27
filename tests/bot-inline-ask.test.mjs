@@ -390,6 +390,27 @@ test('step changes reject old callbacks, drafts do not rekey a card, and replace
   assert.equal(draft(state, 2).other, '本地');
 });
 
+test('rapid A to B to A changes retire the first card without putting prompt bodies or attachment paths in keys', () => {
+  const session = fresh();
+  const first = read(session);
+  const state = session.state(item.uid);
+  const get = () => askCards(state, 'host', 'bot', item.uid)[0];
+  const original = get();
+  assert.deepEqual(JSON.parse(original.key), ['host', 'bot', item.uid, first.eventId, state.questionVersion, first.open]);
+  const card = cardFor(state);
+  const updated = event();
+  updated.data.images = [{ path: '/private/photo.png', name: 'photo.png' }];
+  read(session, { item, events: [updated] });
+  const changed = get();
+  assert.notEqual(changed.key, original.key);
+  assert.doesNotMatch(changed.key, /private|photo|部署位置/);
+  read(session);
+  assert.deepEqual(get().ask, original.ask);
+  assert.notEqual(get().key, original.key);
+  checkRetired(card, decisionDraft('host', first, 0, []));
+  assert.deepEqual(state.drafts, []);
+});
+
 test('a receipt after chat retirement closes the shared ask without calling the detached parent', async () => {
   const session = fresh();
   const ask = read(session);

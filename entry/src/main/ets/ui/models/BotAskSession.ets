@@ -58,6 +58,8 @@ export class BotAskState {
   readonly botId: string;
   readonly uid: string;
   ask?: BotDecisionSet = undefined;
+  // Independent of the read/edit clock. A → B → A within one render still retires the first A.
+  questionVersion: number = 0;
   drafts: BotDecisionDraft[] = [];
   busy: boolean = false;
   private stamp = 0;
@@ -109,6 +111,7 @@ export class BotAskState {
       this.drafts = this.drafts.filter(draft =>
         next.open.some(index => draft.key === decisionDraftKey(this.hostId, next, index)));
     }
+    this.questionVersion++;
     this.ask = next;
     return next;
   }
@@ -154,7 +157,8 @@ export function askCards(answers: BotAskState | undefined, hostId: string, botId
   const ask = answers?.ask;
   if (!answers || !ask || answers.hostId !== hostId || answers.botId !== botId ||
     answers.uid !== uid || ask.uid !== uid || !validDecisionSet(ask)) return [];
-  return [{ key: JSON.stringify([hostId, botId, ask]), ask, answers }];
+  const key = JSON.stringify([hostId, botId, uid, ask.eventId, answers.questionVersion, ask.open]);
+  return [{ key, ask, answers }];
 }
 
 export interface BotAskRead {
