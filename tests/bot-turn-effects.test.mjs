@@ -300,13 +300,22 @@ test('localized footer labels follow the summary kind and count distinct items i
   for (const [kind, prefix] of [['added', '已添加'], ['done', '已完成'], ['updated', '已更新']]) {
     for (const count of [1, 2]) {
       zh.effects = en.effects = [{ kind, items: [done, other].slice(0, count) }];
-      assert.equal(zh.label(), prefix + ' ' + count + ' 个事项');
-      assert.equal(en.label(), count + (count === 1 ? ' item ' : ' items ') + kind);
+      assert.equal(zh.sheetTitle(), prefix + ' ' + count + ' 个事项');
+      assert.equal(en.sheetTitle(), count + (count === 1 ? ' item ' : ' items ') + kind);
     }
   }
   en.effects = [{ kind: 'added', items: [made] }, { kind: 'done', items: [other] }];
-  assert.equal(en.label(), '1 item added, 1 item done');
+  assert.equal(en.sheetTitle(), '1 item added, 1 item done');
   assert.deepEqual(en.items(), [made, other]);
+  assert.equal(en.label(), '2 items updated');
+  assert.equal(en.action(), '');
+  zh.effects = [{ kind: 'done', items: [done] }];
+  assert.equal(zh.label(), done.title);
+  assert.equal(zh.action(), '已完成');
+  zh.effects = [{ kind: 'added', items: [{ ...made, added: true }] }];
+  assert.equal(zh.action(), '已添加');
+  zh.effects = [{ kind: 'updated', items: [comment] }];
+  assert.equal(zh.action(), 'Bot 评论了');
 });
 
 test('even one change opens the sheet first, then navigates once after closing, if still authorized', () => {
@@ -314,8 +323,11 @@ test('even one change opens the sheet first, then navigates once after closing, 
   assert.match(ui, /onDisappear: \(\) => this\.sheetClosed\(\)/);
   assert.match(ui, /\.onClick\(\(\) => this\.selectItem\(item\)\)/);
   assert.match(ui, /preferType: SheetType\.BOTTOM/);
-  assert.match(ui, /accessibilityText\(this\.label\(\)\)/);
-  assert.match(ui, /ui_chevron_right'\), iconSize: 14, tint: \$r\('app\.color\.orca_muted'\)/);
+  assert.match(ui, /accessibilityText\(this\.label\(\) .*this\.sheetTitle\(\)\)/);
+  const footer = ui.slice(ui.indexOf('  build()'));
+  assert.match(footer, /minHeight: 30 \}\)\.padding\(0\)/);
+  assert.doesNotMatch(footer, /minHeight: 44|top: 12|bottom: 12/);
+  assert.match(ui, /ui_chevron_right'\), iconSize: 12, tint: \$r\('app\.color\.orca_muted'\)/);
   const calls = [];
   const sheet = Object.assign(sheetFor('base'), {
     canOpenItem: true, botChat: false, sheetOpen: true, onOpenItem: (...params) => calls.push(params),

@@ -1,10 +1,11 @@
 import type { ChatContentFields, ChatItem, ChatItemBody } from '../../rpc/RuntimeRpc';
-import { AgentMail, agentMail, mailItems, silentBotReply } from '../../rpc/AgentMail';
-import type { BotItemSummary } from '../../rpc/BotItemMail';
+import { AgentMail, mailItems, silentBotReply, transcriptMail } from '../../rpc/AgentMail';
+import { BotItemSummary, pendingItemQuestion } from '../../rpc/BotItemMail';
 import { workspacePath } from '../../rpc/WorkspaceRpc';
 import { BotTurnEffect, projectBotTurnEffects, replyContent } from './BotTurnEffects';
 import { AutomationMessage, hasPrompt, readAutomationMessage } from './AutomationMessage';
 import type { ChatSection } from './ChatMarkdown';
+import { t } from './Localizer';
 import { transcriptGap } from './UiPolish';
 
 export interface TranscriptItem {
@@ -26,9 +27,12 @@ export interface TranscriptMessage {
   activities?: ActivityEntry[];
   activityTitle?: string;
   activitySummary?: string;
+  activityCount?: number;
   copyText?: string;
   automation?: AutomationMessage;
-  showTime?: boolean;
+  elapsed?: TimedTurn;
+  failedCount?: number;
+  runningCount?: number;
   mail?: AgentMail;
   turnEffects?: BotTurnEffect[];
 }
@@ -46,6 +50,11 @@ export interface MailProjection {
 }
 
 interface TurnRecord {
+  turnId?: string;
+  requestedAt?: number;
+  startedAt?: number;
+  completedAt?: number;
+  durationMs?: number;
   state?: string;
   outcome?: string;
   userItemId?: string;
@@ -70,11 +79,14 @@ export function activityHeader(entry: ActivityEntry): ChatSection {
   const first = entry.sections[0];
   const result = first.toolType === 'tool-call' ?
     entry.sections.find(section => section.toolType === 'tool-result') : undefined;
-  if (!result) {
+  if (!result && (first.kind !== 'tool' || first.toolStatus)) {
     return first;
   }
-  return { kind: first.kind, title: first.title,
-    summary: [first.toolName, result.toolStatus || '已完成'].filter(value => value).join(' · '), detail: first.detail };
+  const name = first.toolName || result?.toolName;
+  const status = first.toolStatus === '出错' || first.toolStatus === '已中断' ? first.toolStatus : result?.toolStatus;
+  return { kind: first.kind, title: first.title, toolName: name, toolType: result?.toolType ?? first.toolType, toolStatus: status,
+    summary: [name, status || t('chat_compact_tool_result', '工具结果')].filter(value => value).join(' · '),
+    detail: first.detail };
 }
 
 function sameSections(left: ChatSection[], right: ChatSection[]): boolean {
@@ -86,6 +98,7 @@ function sameMail(left?: AgentMail, right?: AgentMail): boolean {
     return true;
   }
   if (!left || !right || left.icon !== right.icon || left.sender !== right.sender || left.subject !== right.subject ||
+    left.title !== right.title || left.summary !== right.summary || left.action !== right.action || left.byBot !== right.byBot ||
     left.detail !== right.detail || left.time !== right.time || left.itemEventId !== right.itemEventId ||
     left.answered !== right.answered) {
     return false;
@@ -105,7 +118,9 @@ export function sameTranscriptMessage(left: TranscriptMessage, right: Transcript
   const activities = left.activities ?? [];
   const updated = right.activities ?? [];
   return left.itemId === right.itemId && left.role === right.role && left.gap === right.gap &&
-    left.showTime === right.showTime && sameAutomation(left.automation, right.automation) &&
+    left.elapsed?.seconds === right.elapsed?.seconds && left.elapsed?.interrupted === right.elapsed?.interrupted &&
+    left.elapsed?.harness === right.elapsed?.harness && sameAutomation(left.automation, right.automation) &&
+    left.activitySummary === right.activitySummary && left.activityTitle === right.activityTitle &&
     sameSections(left.sections, right.sections) &&
     left.copyText === right.copyText && sameMail(left.mail, right.mail) &&
     (left.turnEffects === right.turnEffects || JSON.stringify(left.turnEffects) === JSON.stringify(right.turnEffects)) &&
@@ -124,8 +139,98 @@ function userMessage(entry: TranscriptItem): boolean {
 }
 
 function turnRecord(body: ChatItemBody): TurnRecord | undefined {
-  return body.kind === 'turn' ? { state: body.state, outcome: body.outcome, userItemId: body.userItemId } :
-    body.turnLifecycle;
+  return body.kind === 'turn' ? body as TurnRecord : body.turnLifecycle;
+}
+
+// Once track C lands, reuse ChatActions.settledTurnSeconds(item) here.
+export function settledTurnSeconds(item: ChatItem): number | undefined {
+  const turn = turnRecord(item.body);
+  if (!turn || (turn.state !== 'completed' && turn.state !== 'interrupted') ||
+    turn.outcome === 'rejected' || turn.outcome === 'send-rejected') return undefined;
+  const start = turn.startedAt;
+  if (typeof start !== 'number' || !Number.isFinite(start) || start <= 0) return undefined;
+  const end = turn.completedAt;
+  const span = typeof end === 'number' && Number.isFinite(end) && end >= start ? end - start : undefined;
+  const requested = turn.requestedAt;
+  const duration = turn.durationMs;
+  const preferSpan = typeof requested === 'number' && Number.isFinite(requested) && requested > 0;
+  const validDuration = typeof duration === 'number' && Number.isFinite(duration) && duration >= 0;
+  const ms = preferSpan && span !== undefined ? span : validDuration ? duration : span;
+  return ms === undefined ? undefined : Math.floor(ms / 1000);
+}
+
+interface TimedTurn {
+  key: string;
+  seconds?: number;
+  interrupted: boolean;
+  harness?: string;
+  anchor?: string;
+  replyIndex?: number;
+  beforeItem?: string;
+}
+
+// Resolve scopes before rendering. The journal can place the marker on either side of its
+// opener, and a legacy lifecycle and a turn record can describe the same reply.
+function timedTurns(items: TranscriptItem[], projection: MailProjection, liveTurn: string): Map<string, TimedTurn> {
+  const scopes = new Map<string, TimedTurn>();
+  const ids = new Map<string, TimedTurn>();
+  const openers = new Map<string, TimedTurn>();
+  for (const entry of items) {
+    const item = entry.item;
+    const record = turnRecord(item.body);
+    if (!record) continue;
+    const id = typeof record.turnId === 'string' && record.turnId.trim() ? record.turnId : item.itemId;
+    const user = typeof record.userItemId === 'string' ? record.userItemId.trim() : '';
+    let turn = ids.get(id) ?? openers.get(user);
+    if (!turn) turn = { key: JSON.stringify(['elapsed', id, user]), interrupted: false };
+    turn.seconds = item.itemId === liveTurn ? undefined : settledTurnSeconds(item);
+    turn.interrupted = record.state === 'interrupted';
+    turn.harness = item.body.harness || (typeof item.body.agent === 'string' ? item.body.agent : undefined);
+    scopes.set(item.itemId, turn);
+    ids.set(id, turn);
+    if (user) openers.set(user, turn);
+  }
+  const anchors = new Map<string, TimedTurn>();
+  if (!scopes.size) return anchors;
+  for (const entry of items) {
+    const item = entry.item;
+    const id = item.itemId;
+    const scope = item.turnScope;
+    const turn = scope?.kind === 'turn' && scope.turnItemId ? scopes.get(scope.turnItemId) : openers.get(id);
+    if (!turn || turn.seconds === undefined || turn === scopes.get(liveTurn) || projection.hidden.has(id)) continue;
+    if (!turn.anchor && (projection.folded.has(id) || (turn.interrupted && openers.get(id) === turn))) {
+      turn.anchor = id;
+    }
+    const mail = projection.mail.get(id);
+    if (mail) {
+      if (mail.icon === 'items') {
+        // A trailing item update belongs below the work stamp, even when it later folds into the footer.
+        if (turn.replyIndex === undefined && !turn.beforeItem) turn.beforeItem = id;
+      } else {
+        turn.beforeItem = undefined;
+        turn.anchor = id;
+        turn.replyIndex = undefined;
+      }
+      continue;
+    }
+    const assistant = item.body.role === 'assistant' && item.body.state !== 'running' && !silentBotReply(item.body);
+    if (assistant && item.body.harness) turn.harness = item.body.harness;
+    entry.sections.forEach((section, index) => {
+      if ((activitySection(section) && item.body.role !== 'user') || section.kind === 'tool') {
+        turn.beforeItem = undefined;
+        turn.anchor = id;
+        turn.replyIndex = undefined;
+      } else if (assistant && replyContent(section)) {
+        if (turn.replyIndex !== undefined && turn.anchor !== id) turn.beforeItem = undefined;
+        turn.anchor = id;
+        turn.replyIndex = index;
+      }
+    });
+  }
+  scopes.forEach(turn => {
+    if (turn.anchor) anchors.set(turn.replyIndex !== undefined && turn.beforeItem ? turn.beforeItem : turn.anchor, turn);
+  });
+  return anchors;
 }
 
 function runsPullRequestCreate(body: ChatItemBody): boolean {
@@ -158,7 +263,7 @@ function mergeItemNotice(note: AgentMail, notice: AgentMail): AgentMail {
     };
     items[index] = merged;
   }
-  return { sender: note.sender, icon: note.icon, time: note.time, itemEventId: note.itemEventId, items,
+  return { sender: note.sender, icon: note.icon, time: note.time, byBot: note.byBot, itemEventId: note.itemEventId, items,
     subject: notice.answered ? notice.subject : note.subject, answered: notice.answered,
     detail: items.map(item => item.detail).join('\n\n') || note.detail };
 }
@@ -182,6 +287,25 @@ function plainTool(content: ChatContentFields): boolean {
     !fields.attachments?.length && !fields.pending && fields.approval === undefined && fields.question === undefined &&
     !fields.outputImagePaths?.length && !fields.readImagePaths?.length &&
     (fields.exitCode === undefined || fields.exitCode === 0);
+}
+
+// The Markdown projection does not carry exitCode or error. A completed transport can
+// still contain an unsuccessful command. Preserve the original sections for disclosure.
+function toolSection(section: ChatSection, content?: ChatContentFields): ChatSection {
+  if (!content) return section;
+  const raw = content as ToolFields;
+  let status = section.toolStatus;
+  if (raw.endedAs === 'interrupted' || raw.state === 'interrupted') {
+    status = '已中断';
+  } else if (raw.error || raw.isError || raw.state === 'failed' || (raw.exitCode !== undefined && raw.exitCode !== 0)) {
+    status = '出错';
+  } else if (raw.endedAs && raw.endedAs !== 'completed') {
+    status = '';
+  }
+  if (status === section.toolStatus) return section;
+  return { kind: section.kind, title: section.title, detail: section.detail, toolType: section.toolType,
+    toolName: section.toolName, callId: section.callId, toolStatus: status,
+    summary: [section.toolName, status].filter(value => value).join(' · ') };
 }
 
 function completedTool(entry: TranscriptItem, turn: string): boolean {
@@ -210,7 +334,8 @@ function botMailProjection(items: TranscriptItem[], botChat: boolean, working: b
   const openedBy = new Map<string, string>();
   for (const entry of items) {
     const item = entry.item;
-    if (!botChat && item.body.kind !== 'bot-item-note') {
+    if (!botChat && item.body.kind !== 'bot-item-note' && item.body.kind !== 'agent-start' &&
+      item.body.kind !== 'agent-handoff' && item.body.from?.kind !== 'agent') {
       continue;
     }
     const automation = readAutomationMessage(item);
@@ -218,7 +343,7 @@ function botMailProjection(items: TranscriptItem[], botChat: boolean, working: b
       automations.set(item.itemId, automation);
     }
     // A saved instruction may itself contain a legacy mail envelope.
-    const message = item.body.origin === 'automation-run' && !item.body.botItems ? undefined : agentMail(item);
+    const message = item.body.origin === 'automation-run' && !item.body.botItems ? undefined : transcriptMail(item);
     if (message) {
       mail.set(item.itemId, message);
       if (item.body.kind === 'bot-item-note' && message.itemEventId) {
@@ -336,7 +461,7 @@ function remainingMail(mail: AgentMail, collapsed: Set<string>): AgentMail | und
     return undefined;
   }
   // A delivery ID belongs to the original first item, never promote it to a different sibling.
-  return { sender: mail.sender, icon: mail.icon, time: mail.time, answered: mail.answered, items,
+  return { sender: mail.sender, icon: mail.icon, time: mail.time, byBot: mail.byBot, answered: mail.answered, items,
     itemEventId: original[0] === items[0] ? mail.itemEventId : undefined,
     subject: items[0].action, detail: items.map(item => item.detail).join('\n\n') };
 }
@@ -346,6 +471,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
   const rows: TranscriptMessage[] = [];
   const collaboration = botMailProjection(items, botChat, working, liveTurn);
   const effects = projectBotTurnEffects(items, collaboration, working, liveTurn);
+  const timings = timedTurns(items, collaboration, liveTurn);
   let previous = '';
   let run: ActivityEntry[] = [];
   let runTurn = '';
@@ -356,9 +482,17 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
   let unnamedResult = 0;
 
   const publishMail = (row: TranscriptMessage): void => {
-    row.gap = transcriptGap(previous, 'mail');
+    const prominent = mailItems(row.mail).some(item => pendingItemQuestion(item) || item.entries?.some(entry =>
+      entry.images?.length || /agent-session-attachments[\\/]/i.test(entry.text ?? '')));
+    const kind = prominent ? 'item-card' : 'mail';
+    row.gap = transcriptGap(previous, kind);
     rows.push(row);
-    previous = 'mail';
+    previous = kind;
+  };
+
+  const publishElapsed = (turn: TimedTurn): void => {
+    rows.push({ key: turn.key, role: '', sections: [], elapsed: turn, gap: transcriptGap(previous, 'elapsed') });
+    previous = 'elapsed';
   };
 
   const flush = (): void => {
@@ -373,15 +507,13 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     if (!tools.length && run.length === 1) {
       rows.push({ key, role: '', gap, sections: run[0].sections });
     } else {
-      const failed = tools.filter(entry => entry.sections.some(section =>
-        section.toolStatus === '出错' || section.toolStatus === '已中断')).length;
-      const working = tools.filter(entry => {
-        const call = entry.sections[0];
-        return call.toolStatus === '运行中' && !entry.sections.some(section => section.toolType === 'tool-result');
-      }).length;
-      const summary = [(tools.length || run.length).toString() + ' 项', working ? working.toString() + ' 项运行中' : '',
+      const headers = tools.map(activityHeader);
+      const failed = headers.filter(section => section.toolStatus === '出错' || section.toolStatus === '已中断').length;
+      const working = headers.filter(section => section.toolStatus === '运行中').length;
+      const activityCount = tools.length || run.length;
+      const summary = [activityCount.toString() + ' 项', working ? working.toString() + ' 项运行中' : '',
         failed ? failed.toString() + ' 项异常' : ''].filter(value => value).join(' · ');
-      rows.push({ key, role: '', gap, sections: [], activities: run,
+      rows.push({ key, role: '', gap, sections: [], activities: run, activityCount, failedCount: failed, runningCount: working,
         activityTitle: fileChanges ? '文件变更' : tools.length ? '工具活动' : '思考过程', activitySummary: summary });
     }
     previous = kind;
@@ -397,6 +529,11 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
 
   for (const entry of items) {
     const item = entry.item;
+    const timing = timings.get(item.itemId);
+    if (timing?.beforeItem === item.itemId) {
+      flush();
+      publishElapsed(timing);
+    }
     let mail = collaboration.mail.get(item.itemId);
     const collapsed = effects.collapsed.get(item.itemId);
     if (mail && collapsed) {
@@ -410,7 +547,8 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       flush();
     }
     if (mail) {
-      const row: TranscriptMessage = { key: JSON.stringify(['mail', item.itemId]), role: '', sections: [], mail,
+      const row: TranscriptMessage = { key: JSON.stringify(['mail', item.itemId]), role: '', mail,
+        sections: entry.sections.filter(section => section.kind === 'attachment' || !!section.media),
         gap: 0, activities: collaboration.folded.get(item.itemId) };
       if (item.body.kind === 'message') {
         flush();
@@ -420,6 +558,10 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       } else {
         publishMail(row);
       }
+      if (timing && timing.beforeItem !== item.itemId) {
+        flush();
+        publishElapsed(timing);
+      }
       continue;
     }
     if (collaboration.hidden.has(item.itemId)) {
@@ -428,14 +570,12 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     const automation = collaboration.automations.get(item.itemId);
     if (automation) {
       flush();
-      const prior = rows[rows.length - 1]?.automation?.observedAt;
-      const at = automation.observedAt;
-      const showTime = at !== undefined && (prior === undefined || Math.floor(at / 60000) !== Math.floor(prior / 60000));
       rows.push({ key: JSON.stringify(['automation-run', item.itemId]), itemId: item.itemId, role: 'user',
-        automation, showTime, gap: transcriptGap(previous, 'automation-run'),
+        automation, gap: transcriptGap(previous, 'automation-run'),
         sections: entry.sections.filter(section => section.kind !== 'markdown'),
         activities: collaboration.folded.get(item.itemId) });
       previous = 'automation-run';
+      if (timing) publishElapsed(timing);
       continue;
     }
     const silent = botChat && silentBotReply(item.body);
@@ -445,6 +585,8 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     let proseStart = 0;
     const publishProse = (): void => {
       if (prose.length) {
+        if (timing?.replyIndex !== undefined && timing.replyIndex >= proseStart &&
+          timing.replyIndex < proseStart + prose.length) publishElapsed(timing);
         const copyText = prose.filter(section => section.kind === 'markdown').map(section => section.detail).join('\n\n');
         const row: TranscriptMessage = { key: JSON.stringify(['message', item.itemId, proseStart]),
           // Bubble actions use itemId as the rewind target. Even a legacy run is never rewindable.
@@ -459,7 +601,14 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
         prose = [];
       }
     };
+    const toolBlocks = item.body.kind === 'message' && Array.isArray(item.body.blocks) ?
+      item.body.blocks.filter(block => block && /^tool([-_](call|result))?$/i.test(block.type) &&
+        block.presentation !== 'provider-turn-start') : undefined;
+    let toolIndex = 0;
     entry.sections.forEach((section, index) => {
+      if (section.kind === 'tool') {
+        section = toolSection(section, toolBlocks ? toolBlocks[toolIndex++] : item.body);
+      }
       if (silent && section.kind === 'markdown') {
         return;
       }
@@ -506,6 +655,10 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       }
     });
     publishProse();
+    if (timing && timing.replyIndex === undefined) {
+      flush();
+      publishElapsed(timing);
+    }
     if (reply) {
       reply.turnEffects = turnEffects;
     }
