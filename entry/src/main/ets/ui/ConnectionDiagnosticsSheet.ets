@@ -209,6 +209,6 @@ export struct ConnectionDiagnosticsSheet {
         }
       }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 20, right: 20, top: 8, bottom: 24 })
         .alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 }

@@ -109,7 +109,7 @@ export struct ActivityPage {
             }
           }.width('100%').constraintSize({ maxWidth: 640 })
             .padding({ left: 12, right: 12, bottom: 88 + this.bottomInset })
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
       }.width('100%').height('100%')
       Button({ type: ButtonType.Capsule }) {
         Text(t(this.unreadOnly ? 'ws_all' : 'read_state_unread', this.unreadOnly ? '全部' : '未读'))

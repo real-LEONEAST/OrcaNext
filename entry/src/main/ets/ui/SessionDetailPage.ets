@@ -1098,7 +1098,7 @@ export struct SessionDetailPage {
           }
         }
       }, (tab: SessionTab) => JSON.stringify(tab))
-    }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 })
+    }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 }).scrollBar(BarState.Off)
   }
 
   @Builder
@@ -1155,7 +1155,7 @@ export struct SessionDetailPage {
           .borderRadius(RADIUS.control)
           .enabled(!this.tabActionBusy).focusBox(actionFocus()).onClick(() => this.detailSheetOpen = false)
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   private historyReason(): string {
@@ -1228,7 +1228,7 @@ export struct SessionDetailPage {
             })
         }, (tab: SessionTab) => JSON.stringify([tab.terminal, tabTitle(tab)]))
       }.width('100%').padding(16)
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   private secondaryWindow(primary: string): SessionTab[] {

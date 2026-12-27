@@ -546,6 +546,7 @@ export struct PairingSheet {
       .alignItems(this.inline ? HorizontalAlign.Center : HorizontalAlign.Start)
       .width('100%').constraintSize({ maxWidth: this.inline ? 420 : 480 })
     }
+    .scrollBar(BarState.Off)
     .align(this.inline ? Alignment.Center : Alignment.Top)
     .width('100%').height('100%')
     .backgroundColor(this.inline ? $r('app.color.orca_grouped') : Color.Transparent)

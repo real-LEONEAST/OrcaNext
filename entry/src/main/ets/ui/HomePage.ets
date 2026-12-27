@@ -432,7 +432,7 @@ export struct HomePage {
             .constraintSize({ maxWidth: 640 })
             .padding({ bottom: homeCompactBottomPadding(this.bottomInset, this.wide) })
             .alignItems(HorizontalAlign.Start)
-          }.width('100%').height('100%').align(Alignment.Top)
+          }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
 
           if (!this.wide) {
             FloatingSearchBar({

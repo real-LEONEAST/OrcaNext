@@ -597,7 +597,7 @@ export struct BotGroupsPage {
               action: () => this.applyContact(contact) })
           }, (contact: GroupContact) => contact.key + ':' + contact.name + ':' + contact.mentionable)
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').constraintSize({ maxHeight: 172 })
+      }.width('100%').constraintSize({ maxHeight: 172 }).scrollBar(BarState.Off)
         .backgroundColor($r('app.color.orca_panel')).border({ width: 1, color: $r('app.color.orca_outline') })
         .borderRadius(RADIUS.surface).clip(true)
     }
@@ -648,7 +648,7 @@ export struct BotGroupsPage {
           Text(localizedArgs($r('app.string.bg_cross_computer_hint'), this.hostName)).fontSize(13).width('100%')
             .fontColor($r('app.color.orca_muted')).padding(8)
         }.width('100%')
-      }.layoutWeight(1).width('100%').align(Alignment.Top)
+      }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding(16).alignItems(HorizontalAlign.Start)
   }
 
@@ -671,7 +671,7 @@ export struct BotGroupsPage {
             })
         }, (contact: GroupContact) => contact.key + ':' + contact.name)
       }.width('100%').padding(16)
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   @Builder
@@ -699,7 +699,7 @@ export struct BotGroupsPage {
           Notice({ title: this.problem })
         }
       }.width('100%').padding(16)
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   @Builder
@@ -792,7 +792,7 @@ export struct BotGroupsPage {
           Button(topic.title || localized($r('app.string.bg_new_topic'))).onClick(() => this.pick(this.group, topic.id)).enabled(!this.busy)
         }, (topic: GroupThread) => topic.id + ':' + (topic.title ?? ''))
       }.padding({ left: 10, right: 10 })
-    }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
     Row({ space: 6 }) {
       Text(this.contacts().map(contact => contact.name + (contact.computer ? ' (' + contact.computer + ')' : ''))
         .join(' · ')).maxLines(2).fontSize(13).layoutWeight(1).fontColor($r('app.color.orca_muted'))
@@ -810,7 +810,7 @@ export struct BotGroupsPage {
         }, (message: GroupMessage) => message.id + ':' + JSON.stringify(message.turns) + ':' +
           JSON.stringify(message.remoteAsks) + ':' + JSON.stringify(message.images))
       }.width('100%').padding(10)
-    }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     if (this.prompts.length) {
       Button(localizedArgs($r('app.string.bg_prompts_count'), this.prompts.length), { type: ButtonType.Normal })
         .height(44).borderRadius(RADIUS.control).enabled(this.online && this.roomReady && !this.busy).focusBox(actionFocus())
@@ -826,7 +826,7 @@ export struct BotGroupsPage {
               .focusBox(actionFocus())
           }, (image: ChatDraftAttachment) => image.uri)
         }.padding({ left: 10, right: 10 })
-      }.scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
       if (this.group?.remoteMembers?.length) {
         Text($r('app.string.bg_attachment_hint')).fontSize(12).width('100%')
           .fontColor($r('app.color.orca_muted')).padding({ left: 10, right: 10 })
@@ -890,7 +890,7 @@ export struct BotGroupsPage {
               Notice({ title: this.loading ? localized($r('app.string.bg_loading')) : localized($r('app.string.bg_empty')) })
             }
           }.width('100%').padding(12)
-        }.width('100%').layoutWeight(1).align(Alignment.Top)
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
       .bindSheet($$this.sheetOpen, this.sheetContent(), { title: { title: this.sheetTitle() },

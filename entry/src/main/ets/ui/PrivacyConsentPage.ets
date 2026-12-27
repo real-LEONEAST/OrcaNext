@@ -18,6 +18,7 @@ export struct PrivacyConsentPage {
         Text($r('app.string.consent_body'))
           .fontSize(14).lineHeight(22).fontColor($r('app.color.orca_ink')).width('100%')
       }
+      .scrollBar(BarState.Off)
       .layoutWeight(1).width('100%').align(Alignment.Top)
       .padding(16).borderRadius(16).backgroundColor($r('app.color.orca_panel'))
 

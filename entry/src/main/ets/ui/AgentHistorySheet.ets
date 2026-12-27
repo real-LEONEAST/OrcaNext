@@ -425,7 +425,7 @@ export struct AgentHistorySheet {
                 .onClick(() => this.shown += HISTORY_PAGE_SIZE)
             }
           }
-        }.width('100%').layoutWeight(1)
+        }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
       } else if (this.online && !this.unavailable && !this.problem && !this.warning) {
         Notice({ title: this.loading ? localized($r('app.string.aux_loading_history')) :
           this.query.trim() ? localized($r('app.string.aux_no_matching_history')) :

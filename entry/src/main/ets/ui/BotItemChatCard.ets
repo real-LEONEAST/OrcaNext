@@ -355,6 +355,7 @@ export struct BotItemChatCard {
             this.foldedActivity()
           }.width('100%')
         }.width('100%').constraintSize({ maxHeight: 248 }).padding({ left: 40, right: 12, bottom: 10 })
+          .scrollBar(BarState.Off)
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
       }
     }.width('100%')

@@ -858,7 +858,7 @@ export struct BotConversationsPage {
         }
       }.width('100%').constraintSize({ maxWidth: 640 })
         .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 8, bottom: this.wide ? 16 : 74 + this.bottomInset })
-    }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     .onAreaChange(() => this.restorePosition())
     .onDidScroll(() => {
       if (!this.restoreOffset && this.active && !this.query.trim() && this.chatStatus.phase === 'ready') {
@@ -906,6 +906,7 @@ export struct BotConversationsPage {
         }
       }
     }.width('100%').layoutWeight(1).padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: this.wide ? 8 : 74 + this.bottomInset })
+    .scrollBar(BarState.Off)
     .divider({ strokeWidth: 0.5, color: $r('app.color.orca_border_subtle'), startMargin: 16, endMargin: 16 })
   }
 

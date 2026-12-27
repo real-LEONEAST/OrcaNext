@@ -357,7 +357,7 @@ export struct SettingsPage {
           Text($r('app.string.settings_computers_hint')).fontSize(14).fontColor($r('app.color.orca_muted')).padding(16)
         }
       }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 16 })
-    }.width('100%').align(Alignment.Top)
+    }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   @Builder
@@ -458,7 +458,7 @@ export struct SettingsPage {
     Scroll() {
       Text($r('app.string.settings_privacy_text')).fontSize(14).lineHeight(22).fontColor($r('app.color.orca_ink'))
         .width('100%').padding(16)
-    }.width('100%').align(Alignment.Top)
+    }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   private chooseSwitch(kind: SettingsDetail, action: () => void): void {
@@ -528,7 +528,7 @@ export struct SettingsPage {
         Column() {
           this.simpleContent()
         }.width('100%').constraintSize({ maxWidth: 640 })
-      }.width('100%').align(Alignment.Top)
+      }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
     } else {
       this.simpleContent()
     }
@@ -652,7 +652,7 @@ export struct SettingsPage {
           }
         }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 20 })
           .alignItems(HorizontalAlign.Start)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }.width(this.wide ? this.listWidth : '100%').height('100%').padding({ top: this.titleInset })
       .backgroundColor(this.wide && !this.expandedDesktop ? $r('app.color.orca_list_surface') : $r('app.color.orca_grouped'))
   }

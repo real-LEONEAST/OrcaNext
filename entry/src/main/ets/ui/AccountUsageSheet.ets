@@ -443,6 +443,7 @@ export struct AccountUsageSheet {
         .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: this.showHeader ? 4 : 6, bottom: 16 + this.bottomInset })
         .alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
+    .scrollBar(BarState.Off)
   }
 }
 

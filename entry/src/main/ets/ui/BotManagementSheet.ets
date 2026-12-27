@@ -313,7 +313,7 @@ export struct BotManagementSheet {
           Text($r('app.string.loading')).fontColor($r('app.color.orca_secondary'))
         }
       }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, bottom: 24 })
-    }.width('100%').height('100%').align(Alignment.Top)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   build() {

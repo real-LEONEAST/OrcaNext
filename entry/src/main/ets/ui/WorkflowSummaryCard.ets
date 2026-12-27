@@ -158,7 +158,7 @@ export struct WorkflowSummaryCard {
           .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
           .focusBox(actionFocus()).onClick(() => { this.open = false; })
       }.width('100%').constraintSize({ maxWidth: 780 }).padding(SCREEN_INSET)
-    }.width('100%').height('100%').scrollBar(BarState.Auto).focusable(true)
+    }.width('100%').height('100%').scrollBar(BarState.Off).focusable(true)
   }
 
   @Builder

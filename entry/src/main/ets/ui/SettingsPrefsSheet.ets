@@ -188,6 +188,6 @@ export struct SettingsPrefsSheet {
         }
       }.width('100%').constraintSize({ maxWidth: 640 })
         .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 20 })
-    }.width('100%').align(Alignment.Top)
+    }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 }
