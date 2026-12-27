@@ -24,6 +24,48 @@ test('base and en_US string resources expose the same keys', () => {
   }
 });
 
+test('week 4 shared strings have both translations and the agreed argument lists', () => {
+  // Reserved before the four consumers land. A missing key in both locales must still fail.
+  const names = [
+    'tasks_repo_all', 'tasks_repo_filter', 'tasks_repo_source', 'tasks_repo_unavailable',
+    'tasks_repo_selection_reset', 'tasks_repo_list_failed', 'tasks_repo_partial_error', 'tasks_repo_all_failed',
+    'tasks_repo_incomplete', 'tasks_repo_empty_repos', 'tasks_repo_empty_page', 'tasks_repo_unauthorized',
+    'tasks_repo_unsupported', 'tasks_repo_progress', 'tasks_repo_first_page', 'tasks_repo_retry', 'tasks_repo_load_more',
+    'chat_auto_ran_scheduled', 'chat_auto_expand', 'chat_auto_collapse', 'chat_auto_copy', 'chat_auto_view_full',
+    'chat_auto_today', 'chat_auto_yesterday',
+    'read_state_unconfirmed', 'read_state_mark_read', 'read_state_unread_only', 'read_state_unread',
+    'read_state_unseen', 'read_state_unread_chats', 'read_state_other_unread',
+    'workflow_title', 'workflow_stage_progress', 'workflow_completed_summary', 'workflow_succeeded_count',
+    'workflow_failed_count', 'workflow_queued_count', 'workflow_running', 'workflow_queued', 'workflow_finished',
+    'workflow_succeeded', 'workflow_failed', 'workflow_cancelled', 'workflow_unknown_state', 'workflow_stage',
+    'workflow_unphased', 'workflow_agents', 'workflow_expand', 'workflow_collapse', 'workflow_incomplete',
+    'workflow_truncated_hint', 'workflow_omitted_count'
+  ];
+  const args = {
+    tasks_repo_source: ['%s'],
+    tasks_repo_progress: ['%d', '%d'],
+    workflow_stage_progress: ['%d', '%d'],
+    workflow_completed_summary: ['%d', '%d'],
+    workflow_succeeded_count: ['%d'],
+    workflow_failed_count: ['%d'],
+    workflow_queued_count: ['%d'],
+    workflow_stage: ['%d'],
+    workflow_omitted_count: ['%d']
+  };
+  for (const locale of ['base', 'en_US']) {
+    const map = strings(locale);
+    const reserved = [...map.keys()].filter(key => /^(tasks_repo|chat_auto|read_state|workflow)_/.test(key));
+    assert.deepEqual(reserved.sort(), [...names].sort(), locale);
+    for (const key of names) {
+      const value = map.get(key);
+      assert.match(value, locale === 'base' ? /\p{Script=Han}/u : /[a-z]/i, key);
+      if (locale === 'en_US') assert.doesNotMatch(value, /\p{Script=Han}/u, key);
+      assert.deepEqual(value.match(/%[dsf]/g) ?? [], args[key] ?? [], key);
+      assert.doesNotMatch(value.replace(/%[dsf]/g, ''), /%/, key);
+    }
+  }
+});
+
 test('recovery diagnostics and attachment delivery have complete bilingual labels', () => {
   const base = strings('base');
   const english = strings('en_US');

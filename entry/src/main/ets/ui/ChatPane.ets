@@ -1,7 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { OrcaClientService } from '../app/OrcaClientService';
-import { CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
+import {
+  CHAT_ATTACHMENT_MAX_BYTES, ChatBatch, ChatEvent, ChatHistory, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc
+} from '../rpc/RuntimeRpc';
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { ChatMediaRef } from '../rpc/ChatMedia';
 import { ChatMediaSheet, decodeChatThumbnail } from './ChatMediaSheet';
@@ -77,6 +79,13 @@ import {
 const MAX_DRAFT_ATTACHMENTS = 20;
 type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'mcp' | 'goal';
 
+export interface ChatVisibleTailInfo {
+  sessionId: string;
+  connectionEpoch: number;
+  contentVersion: number;
+  atTail: boolean;
+}
+
 @Component
 export struct ChatPane {
   @Require service?: OrcaClientService = undefined;
@@ -107,6 +116,7 @@ export struct ChatPane {
   @Prop hostWorking: boolean = false;
   @Prop hostInterrupted: boolean = false;
   onReady: () => void = () => {};
+  onVisibleTail?: (info: ChatVisibleTailInfo) => void;
   @State private messageCount: number = 0;
   private messages = new Map<string, TranscriptItem>();
   private readonly rows = new KeyedDataSource<TranscriptMessage>(message => message.key, sameTranscriptMessage);
@@ -224,6 +234,9 @@ export struct ChatPane {
   private generation = 0;
   private windowVersion = 0;
   private readonly tail = new FollowTail();
+  private tailEpoch = 0;
+  private contentVersion = 0;
+  private atTail = false;
   private visible = false;
   private activeEpoch = 0;
   private slowTimer = -1;
@@ -291,6 +304,7 @@ export struct ChatPane {
   }
 
   private stopStream(): void {
+    this.invalidateTail();
     this.stopChatStatus?.();
     this.stopChatStatus = undefined;
     this.asyncQuestion = undefined;
@@ -367,6 +381,9 @@ export struct ChatPane {
   }
 
   private syncConnection(): void {
+    if (this.tailEpoch && this.tailEpoch !== this.connectionEpoch) {
+      this.invalidateTail();
+    }
     if (this.visible && this.online) {
       if (this.connectionEpoch !== 0 && this.activeEpoch !== this.connectionEpoch) {
         this.activeEpoch = this.connectionEpoch;
@@ -429,6 +446,7 @@ export struct ChatPane {
         this.timeline.refreshTail(result.page, result.fence);
       }
       this.renderTimeline(true);
+      this.remoteTailChanged(result.page);
       this.onReady();
       if (!this.readOnly) {
         this.loadChatOptions(generation).catch(() => {});
@@ -453,6 +471,7 @@ export struct ChatPane {
 
   private receive(event?: ChatEvent, error?: Error): void {
     if (error || event?.type === 'end') {
+      this.invalidateTail();
       this.problem = error ? friendlyError(error, localized($r('app.string.chat_sync_failed'))) : localized($r('app.string.chat_sync_ended'));
       this.canWrite = false;
       this.promptReady = false;
@@ -506,6 +525,9 @@ export struct ChatPane {
       this.observeRequests(event.currentRequests);
     }
     this.renderTimeline(true);
+    if (event?.page || event?.batch) {
+      this.remoteTailChanged(event.page, event.batch);
+    }
   }
 
   private observeRequests(marker: CurrentRequestsMarker): void {
@@ -1647,6 +1669,7 @@ export struct ChatPane {
         this.draft.replaceText('');
         this.sendProblem = '';
         if (this.visible && epoch === this.connectionEpoch && result.value.replacementSessionId) {
+          this.invalidateTail();
           this.onReplace(result.value.replacementSessionId);
         }
       } else {
@@ -1779,6 +1802,7 @@ export struct ChatPane {
     this.loadingOlder = true;
     this.tail.pause();
     this.follow = false;
+    this.reportTail(false);
     try {
       const result = await this.service!.rpcFor(this.hostId).readChat(
         { sessionId: this.sessionId, direction: 'before', cursor, limit: CHAT_TAIL_LIMIT });
@@ -1802,10 +1826,55 @@ export struct ChatPane {
     }
   }
 
+  // Only a remote tail window can start a version. Previews and older pages never qualify.
+  private remoteTailChanged(page?: ChatHistory, batch?: ChatBatch): void {
+    if (!this.onVisibleTail || !this.visible || !this.online || this.activeEpoch !== this.connectionEpoch) {
+      return;
+    }
+    if (page) {
+      if (!page.epoch || page.hasNewer || (page.sessionId && page.sessionId !== this.sessionId)) {
+        this.invalidateTail();
+        return;
+      }
+      this.tailEpoch = this.activeEpoch;
+    }
+    if (!this.tailEpoch) {
+      return;
+    }
+    // A status-only batch does not establish that a new reply was displayed.
+    if (page || batch?.items.length || batch?.removedItemIds.length) {
+      this.contentVersion++;
+      this.reportTail(false, true);
+    } else {
+      this.reportTail(this.atTail, true);
+    }
+  }
+
+  private reportTail(atEnd: boolean, force: boolean = false): void {
+    if (!this.onVisibleTail || !this.tailEpoch) {
+      return;
+    }
+    const confirmed = atEnd && this.follow && this.visible && this.online && !this.problem &&
+      this.tailEpoch === this.connectionEpoch && this.timelineReady() && this.messageCount > 0;
+    if (force || confirmed !== this.atTail) {
+      this.atTail = confirmed;
+      this.onVisibleTail({ sessionId: this.sessionId, connectionEpoch: this.tailEpoch,
+        contentVersion: this.contentVersion, atTail: confirmed });
+    }
+  }
+
+  private invalidateTail(): void {
+    this.reportTail(false, true);
+    this.tailEpoch = 0;
+  }
+
   private scheduleBottom(): void {
     this.tail.schedule(() => {
       if (this.visible && this.messageCount > 0) {
         this.scroller.scrollToIndex(this.tailIndex(), false, ScrollAlign.END);
+        if (this.onVisibleTail && this.tailEpoch) {
+          this.reportTail(this.scroller.isAtEnd());
+        }
       }
     });
   }
@@ -2789,12 +2858,15 @@ export struct ChatPane {
       if (offset !== 0 && isUserScroll(source)) {
         this.tail.userScroll();
         this.follow = false;
+        this.reportTail(false);
       }
       return { offsetRemain: offset };
     })
     .onScrollStop(() => {
-      this.tail.scrollStopped(this.scroller.isAtEnd());
+      const atEnd = this.scroller.isAtEnd();
+      this.tail.scrollStopped(atEnd);
       this.follow = this.tail.enabled;
+      this.reportTail(atEnd);
     })
   }
 

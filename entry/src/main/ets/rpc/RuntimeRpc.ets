@@ -45,9 +45,9 @@ import {
   QueuedMessage, QueuedMessageFields, QueuedMessageParams, RecordedSend, RecordedSendParams
 } from './ChatDelivery';
 import {
-  BotChatTree, BotItemComment, BotItemCommentReceipt, BotItemPage, BotItemsList, BotItemSnoozeTarget,
+  BotChatTree, BotChatTreeRow, BotItemComment, BotItemCommentReceipt, BotItemPage, BotItemsList, BotItemSnoozeTarget,
   BotItemStatusWrite, BotMemoryHistoryReply, BotMemoryUndoReply, botMethodUnavailable, BotSession,
-  BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotUpdatePatch
+  BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotTurnDone, BotUpdatePatch
 } from './BotRpc';
 import { readUsageSummary, UsageSummary } from './UsageStatsRpc';
 
@@ -251,6 +251,10 @@ export interface BotConversation extends BotChatFlags {
   originLabel?: string;
   foldableRunOf?: string;
   lastActiveAt?: number;
+  // The directory badge can combine activity and thread state. Keep the host evidence separate.
+  activityUnread?: boolean;
+  unseen?: boolean;
+  turnDone?: BotTurnDone;
   closed?: boolean;
   liveSessionId?: string;
   agent?: string;
@@ -259,6 +263,25 @@ export interface BotConversation extends BotChatFlags {
 
 export interface BotConversationList {
   chats: BotConversation[];
+}
+
+export interface RuntimeBotChatTreeRow extends BotChatTreeRow {
+  activityUnread?: boolean;
+}
+
+export interface RuntimeBotChatTree extends BotChatTree {
+  chats: RuntimeBotChatTreeRow[];
+}
+
+function retainActivityUnread(rows: Array<BotConversation | RuntimeBotChatTreeRow>): void {
+  if (!Array.isArray(rows)) {
+    return;
+  }
+  for (const row of rows) {
+    if (typeof row?.unread === 'boolean') {
+      row.activityUnread = row.unread;
+    }
+  }
 }
 
 interface TabAgentStatus {
@@ -288,6 +311,7 @@ export interface SessionTab extends BrowserTabInfo {
   agentDriving?: boolean;
   sessionId?: string;
   replacesSessionId?: string;
+  unread?: boolean;
   unreadAt?: number;
   agent?: string;
   launchAgent?: string;
@@ -371,7 +395,7 @@ interface RewindParams extends RewindFields { envelope: MutationEnvelope }
 interface GoalParams extends GoalFields { envelope: MutationEnvelope }
 interface SessionItemParams { sessionId: string; itemId: string }
 interface SessionIdParams { sessionId: string }
-interface RestartParams { sessionIds: string[] }
+interface SessionIdsParams { sessionIds: string[] }
 interface McpParams { sessionId: string; operation: McpOperation }
 interface OkResult { ok: boolean }
 interface AttachmentParams { path: string; offset?: number; length?: number; expectedSnapshot?: string }
@@ -440,6 +464,7 @@ export interface ChatItemBody extends ChatContentFields, PromptFields {
   from?: AgentMessageSource;
   typedBy?: ChatMessageAuthor;
   origin?: string;
+  automationRun?: Object;
   agent?: string | AgentMailSender;
   harness?: string;
   model?: string;
@@ -477,6 +502,7 @@ export interface ChatWindow {
 export interface ChatHistory extends ChatWorkState, QueuePublication {
   sessionId: string;
   epoch: string;
+  backgroundTasks?: Object | null;
   fence?: number;
   items: ChatItem[];
   window: ChatWindow;
@@ -503,6 +529,7 @@ export interface ChatBatch {
 export interface ChatEvent extends ChatWorkState, QueuePublication {
   type: string;
   sessionId?: string;
+  backgroundTasks?: Object | null;
   page?: ChatHistory;
   fence?: number;
   batch?: ChatBatch;
@@ -887,12 +914,39 @@ export class RuntimeRpc {
 
   async listBotConversations(botId: string): Promise<BotConversationList> {
     const params: BotParams = { botId };
-    return await this.session.call('bots.chats', params, this.readTimeout, false) as BotConversationList;
+    const listing = await this.session.call('bots.chats', params, this.readTimeout, false) as BotConversationList;
+    retainActivityUnread(listing.chats);
+    return listing;
   }
 
-  async readBotChatTree(botId: string): Promise<BotChatTree> {
+  async readBotChatTree(botId: string): Promise<RuntimeBotChatTree> {
     const params: BotParams = { botId };
-    return await this.session.call('bots.chatTree', params) as BotChatTree;
+    const tree = await this.session.call('bots.chatTree', params) as RuntimeBotChatTree;
+    retainActivityUnread(tree.chats);
+    return tree;
+  }
+
+  async markBotChatsSeen(sessionIds: string[]): Promise<boolean> {
+    if (!Array.isArray(sessionIds)) {
+      return false;
+    }
+    const ids = new Set<string>();
+    for (const id of sessionIds) {
+      if (typeof id !== 'string' || !id.trim()) {
+        continue;
+      }
+      ids.add(id);
+      // Never acknowledge a partial set as if all requested sessions were processed.
+      if (ids.size > 100) {
+        return false;
+      }
+    }
+    if (!ids.size) {
+      return false;
+    }
+    const params: SessionIdsParams = { sessionIds: Array.from(ids) };
+    const result = await this.session.call('bots.chats.seen', params, this.readTimeout, false) as OkResult;
+    return result?.ok === true;
   }
 
   async openBotHome(botId: string): Promise<BotSession> {
@@ -1211,7 +1265,7 @@ export class RuntimeRpc {
   }
 
   async resumeChats(sessionIds: string[]): Promise<RestartOffers> {
-    const params: RestartParams = { sessionIds };
+    const params: SessionIdsParams = { sessionIds };
     return await this.session.call('agentSession.restartContinue', params, 600000, false) as RestartOffers;
   }
 
