@@ -9,6 +9,9 @@ import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { LaunchPlaceStore } from '../entry/src/main/ets/storage/LaunchPlaceStore.ets';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
+import { chatMessageText } from '../entry/src/main/ets/rpc/AgentMail.ets';
 import { replaceTopDetail, SessionSelection } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import {
   launchRoot, launchTab, publishedSession, verifyLaunch
@@ -101,6 +104,7 @@ function router(env, launch) {
   ].join('\n');
   const page = methods(handlers, {
     SessionSelection, ConnectionState, launchRoot, launchTab, parseHiddenTabs, decodeAgentNotifyTarget: JSON.parse,
+    pairingScope, chatMessageText,
     systemDateTime: { getUptime: Date.now, TimeType: { STARTUP: 0 } }, WorkspaceFilters: class {}
   }, part(index, 'class SessionRoute', '@Component\nstruct BotDetailPage'));
   const stack = [];
@@ -215,6 +219,29 @@ test('no name matching, no reconnect. Identity, directory, RPC reference and aut
     assert.equal(await verifyLaunch(session, env.client, () => true), undefined, String(change));
     assert.deepEqual(env.calls, [['status'], ['activity', null]]);
   }
+});
+
+test('Index previews a scoped tail in parallel without navigation, and removes it on verified restore', async t => {
+  const { env, page, writes } = fixture(t);
+  const gate = Promise.withResolvers();
+  env.before = key => key === 'status' ? gate.promise : undefined;
+  const identity = pairingScope(env.host.profile);
+  env.client.chatTails = new ChatTailCache();
+  env.client.chatTails.write(hostId, session.sessionId, 'epoch', [{ itemId: 'msg', revision: 1, sequence: 1,
+    body: { kind: 'message', role: 'assistant', text: 'Last reply' } }],
+    { worktreeId: env.tree.id, tabId: targetTab.id }, undefined, identity);
+  page.tryLaunch();
+  await settle();
+  assert.equal(page.previewText(page.launchPreview), 'Last reply');
+  assert.deepEqual(env.calls, [['status']]);
+  assert.deepEqual([page.stack, env.selected, writes], [[], [], []]);
+  env.host.profile.publicKeyB64 = 'replacement';
+  assert.equal(page.previewCurrent(page.launchPreview), false);
+  env.host.profile.publicKeyB64 = 'original-key';
+  gate.resolve();
+  await settle();
+  assert.equal(page.launchPreview, undefined);
+  assert.equal(page.stack[0].param.publishedSessionId, session.sessionId);
 });
 
 test('only first interactive foreground counts. At 999ms one exact detail opens over its logical root', async t => {

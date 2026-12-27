@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
 import { ArtifactsRpc } from '../entry/src/main/ets/rpc/ArtifactsRpc.ets';
 import { TasksRpc } from '../entry/src/main/ets/rpc/TasksRpc.ets';
 import {
@@ -323,7 +324,7 @@ test('Batch 3a scope untouched and new pages/RPC wiring is present', () => {
   assert.match(runtime, /this\.tasks = new TasksRpc\(session\);/);
 
   const artifactsPage = read('entry/src/main/ets/ui/ArtifactsPage.ets');
-  assert.match(artifactsPage, /PageTitle\(\{ title: '产物'/);
+  assert.match(artifactsPage, /PageTitle\(\{ title: localized\(\$r\('app\.string\.nav_artifacts'\)\)/);
   assert.match(artifactsPage, /ui_refresh_cw/);
   assert.match(artifactsPage, /FloatingSearchBar\(/);
   assert.match(artifactsPage, /GroupedCard\(\)/);
@@ -359,4 +360,45 @@ test('Batch 3a scope untouched and new pages/RPC wiring is present', () => {
   assert.match(botFiles, /id:folder:|botFolderWorktreeTarget/);
   assert.doesNotMatch(botFiles, /Search\(\{ value: this\.query/);
   assert.match(botFiles, /this\.wide \? 16 : 74 \+ Math\.max\(0, this\.bottomInset\)/);
+});
+
+test('artifact detail resolves one validated primary link, dedupes identical URLs and only lists a distinct second link', () => {
+  const page = read('entry/src/main/ets/ui/ArtifactsPage.ets');
+  const methods = ['primaryLink', 'secondaryLink', 'linkHost'].map(name => {
+    const match = page.match(new RegExp('^  private ' + name + '\\([^]*?^  }', 'm'));
+    assert.ok(match, name);
+    return match[0];
+  });
+  const js = ts.transpileModule('class Page {\n' + methods.join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const Page = Function('safeHttpUrl', js + '\nreturn Page')(safeHttpUrl);
+  const sheet = (detailLink, shareUrl) => Object.assign(new Page(), { detailLink, selected: { shareUrl } });
+  const row = shareUrl => ({ shareUrl });
+
+  const distinct = sheet('https://detail.example/a', 'https://share.example/a');
+  assert.equal(distinct.primaryLink(row('https://share.example/a')), 'https://detail.example/a');
+  assert.equal(distinct.secondaryLink(row('https://share.example/a')), 'https://share.example/a');
+  assert.equal(distinct.linkHost(distinct.primaryLink(row(''))), 'detail.example');
+
+  const same = sheet('https://share.example/a', 'https://share.example/a');
+  assert.equal(same.primaryLink(row('https://share.example/a')), 'https://share.example/a');
+  assert.equal(same.secondaryLink(row('https://share.example/a')), '');
+
+  const unsafeDetail = sheet('javascript:alert(1)', 'https://share.example/a');
+  assert.equal(unsafeDetail.primaryLink(row('https://share.example/a')), 'https://share.example/a');
+  assert.equal(unsafeDetail.secondaryLink(row('https://share.example/a')), '');
+
+  const none = sheet('', 'file:///etc/passwd');
+  assert.equal(none.primaryLink(row('file:///etc/passwd')), '');
+  assert.equal(none.secondaryLink(row('file:///etc/passwd')), '');
+  assert.equal(none.linkHost(''), '');
+
+  assert.match(page, /IconButton\(\{\s*glyph: \$r\('app\.media\.ui_external_link'\)[\s\S]*?this\.openExternal\(this\.primaryLink\(row\)\)/);
+  assert.match(page, /if \(this\.secondaryLink\(row\)\) \{\s*this\.actions\(this\.secondaryLink\(row\)\)/);
+  assert.doesNotMatch(page, /this\.actions\(this\.detailLink\)/);
+  assert.doesNotMatch(page, /Button\('在浏览器打开原始链接'/);
+  assert.equal((page.match(/this\.openExternal\(/g) ?? []).length, 2);
+  assert.match(page, /safeHttpUrl\(row\.shareUrl\)/);
+  assert.match(page, /MarkdownText\(\{ source: this\.markdownContent\(\), isDocumentPreview: true \}\)/);
 });

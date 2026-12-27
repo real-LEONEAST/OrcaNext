@@ -27,7 +27,8 @@ test('project and monochrome harness tints refresh with the theme without recolo
     assert.ok(icon.includes("this.theme === 'dark' ? $r('app.color." + pair[0] + "') : $r('app.color." + pair[1] + "')"));
   }
   assert.match(icon, /UiIcon\(\{ glyph: harnessGlyph\(this\.kind\(\)\).*tint: this\.vectorTint\(this\.kind\(\)\)/);
-  assert.doesNotMatch(icon, /\bImage\(/);
+  assert.match(icon, /if \(harnessBrandColored\(this\.kind\(\)\)\) \{[\s\S]*?Image\(harnessGlyph\(this\.kind\(\)\)\)/);
+  assert.doesNotMatch(icon.match(/if \(harnessBrandColored[\s\S]*?\.accessibilityLevel\('no'\)/)[0], /colorFilter|fillColor/);
   assert.match(project, /HarnessIcon\(\{ harness: this\.agent, model: this\.model/);
 });
 

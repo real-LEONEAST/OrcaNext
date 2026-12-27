@@ -10,6 +10,7 @@ export const CHAT_CACHE_BYTES = 1024 * 1024;
 const SESSION_BYTES = 128 * 1024;
 const TEXT_LIMIT = 12000;
 const WRITE_DELAY_MS = 600;
+const DEDUP_RENEW_MS = 3600000;
 
 export interface ChatCacheLocation {
   worktreeId: string;
@@ -17,6 +18,8 @@ export interface ChatCacheLocation {
 }
 
 export interface CachedChatTail {
+  savedAt?: number;
+  pairing?: string;
   hostId: string;
   sessionId: string;
   epoch: string;
@@ -182,6 +185,7 @@ function previewItem(item: ChatItem): ChatItem | undefined {
 }
 
 export class ChatTailCache {
+  private enabled = true;
   private readonly entries = new Map<string, CacheEntry>();
   private readonly previews = new WeakMap<ChatItem, PreviewItem>();
   private readonly save?: SaveChatCache;
@@ -197,11 +201,7 @@ export class ChatTailCache {
     try {
       const entries = JSON.parse(serialized) as CachedChatTail[];
       if (Array.isArray(entries)) {
-        entries.forEach(page => {
-          if (page && Array.isArray(page.items)) {
-            this.store(page.hostId, page.sessionId, page.epoch, page.items, page.location, page.homeBotId);
-          }
-        });
+        this.restore(entries);
       }
     } catch {
       this.entries.clear();
@@ -209,9 +209,44 @@ export class ChatTailCache {
     }
   }
 
+  restore(entries: CachedChatTail[]): void {
+    if (!this.enabled) return;
+    entries.forEach(page => {
+      if (page && Array.isArray(page.items)) {
+        this.store(page.hostId, page.sessionId, page.epoch, page.items, page.location, page.homeBotId,
+          page.pairing, page.savedAt);
+      }
+    });
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) this.keepHosts([]);
+  }
+
+  private current(page: CachedChatTail): boolean {
+    const age = Date.now() - (page.savedAt ?? 0);
+    return age >= 0 && age < 14 * 86400000;
+  }
+
+  pages(): CachedChatTail[] {
+    return Array.from(this.entries.values()).map(entry => entry.page).filter(page => this.current(page));
+  }
+
+  // Pure lookup. Legacy entries without a pairing fingerprint cannot bootstrap a preview.
+  localPreview(hostId: string, pairing: string, sessionId: string, worktreeId: string = '',
+    tabId: string = '', homeBotId: string = ''): CachedChatTail | undefined {
+    if (!pairing || (!sessionId && !worktreeId && !homeBotId)) return undefined;
+    return this.pages().reverse().find(page =>
+      page.hostId === hostId && pairing === page.pairing && (!sessionId || sessionId === page.sessionId) &&
+      (!worktreeId || page.location?.worktreeId === worktreeId) && (!tabId || page.location?.tabId === tabId) &&
+      (!homeBotId || page.homeBotId === homeBotId));
+  }
+
   read(hostId: string, sessionId: string): CachedChatTail | undefined {
     const key = this.key(hostId, sessionId);
     const entry = this.entries.get(key);
+    if (entry && !this.current(entry.page)) return undefined;
     if (entry && key !== this.newestKey()) {
       this.entries.delete(key);
       this.entries.set(key, entry);
@@ -221,18 +256,19 @@ export class ChatTailCache {
   }
 
   workspaceChat(hostId: string, worktreeId: string, tabId: string, sessionId: string): CachedChatTail | undefined {
-    return Array.from(this.entries.values()).reverse().map(entry => entry.page).find(page =>
+    return this.pages().reverse().find(page =>
       page.hostId === hostId && page.location?.worktreeId === worktreeId &&
       (!tabId || page.location.tabId === tabId) && (!sessionId || page.sessionId === sessionId));
   }
 
   botHome(hostId: string, botId: string): CachedChatTail | undefined {
-    return Array.from(this.entries.values()).reverse().map(entry => entry.page).find(page =>
+    return this.pages().reverse().find(page =>
       page.hostId === hostId && page.homeBotId === botId);
   }
 
   write(hostId: string, sessionId: string, epoch: string, items: ChatItem[], location?: ChatCacheLocation,
-    homeBotId?: string): void {
+    homeBotId?: string, pairing?: string): void {
+    if (!this.enabled) return;
     let changed = false;
     if (homeBotId && validId(homeBotId) && validId(sessionId) && validId(epoch)) {
       this.entries.forEach(entry => {
@@ -247,7 +283,7 @@ export class ChatTailCache {
         }
       });
     }
-    if (this.store(hostId, sessionId, epoch, items, location, homeBotId) || changed) {
+    if (this.store(hostId, sessionId, epoch, items, location, homeBotId, pairing) || changed) {
       this.scheduleSave();
     }
   }
@@ -280,16 +316,19 @@ export class ChatTailCache {
   }
 
   private store(hostId: string, sessionId: string, epoch: string, items: ChatItem[],
-    location?: ChatCacheLocation, homeBotId?: string): boolean {
+    location?: ChatCacheLocation, homeBotId?: string, pairing?: string, savedAt: number = Date.now()): boolean {
     if (!validId(hostId) || !validId(sessionId) || !validId(epoch)) {
       return false;
     }
     const key = this.key(hostId, sessionId);
-    const prior = this.entries.get(key);
+    const existing = this.entries.get(key);
+    const fingerprint = typeof pairing === 'string' && /^[0-9a-f]{64}$/.test(pairing) ? pairing : undefined;
+    const prior = existing?.page.pairing === fingerprint && existing?.page.epoch === epoch ? existing : undefined;
     const scope: ChatCacheLocation | undefined = location && validId(location.worktreeId) && validId(location.tabId) ?
       { worktreeId: location.worktreeId, tabId: location.tabId } : prior?.page.location;
-    const page: CachedChatTail = { hostId, sessionId, epoch, items: [], location: scope,
+    const page: CachedChatTail = { hostId, sessionId, epoch, items: [], location: scope, pairing: fingerprint, savedAt,
       homeBotId: validId(homeBotId ?? '') ? homeBotId : prior?.page.homeBotId };
+    if (!Number.isSafeInteger(savedAt) || !this.current(page)) return false;
     let remaining = SESSION_BYTES - utf8(JSON.stringify(page)).length;
     for (const item of items.slice(-CHAT_TAIL_LIMIT).reverse()) {
       const candidate = this.preview(item);
@@ -305,6 +344,17 @@ export class ChatTailCache {
       return this.delete(key);
     }
     page.items.reverse();
+    if (prior && key === this.newestKey() && this.current(prior.page) && this.sameScope(page, prior.page)) {
+      const elapsed = savedAt - (prior.page.savedAt ?? 0);
+      const stablePage: CachedChatTail = {
+        hostId: page.hostId, sessionId: page.sessionId, epoch: page.epoch, items: page.items,
+        location: page.location, pairing: page.pairing, savedAt: prior.page.savedAt, homeBotId: page.homeBotId
+      };
+      const stable = JSON.stringify(stablePage);
+      if (elapsed >= 0 && elapsed < DEDUP_RENEW_MS && prior.encoded === stable) {
+        return false;
+      }
+    }
     const encoded = JSON.stringify(page);
     if (prior?.encoded === encoded && key === this.newestKey()) {
       return false;
@@ -317,6 +367,11 @@ export class ChatTailCache {
       this.delete(Array.from(this.entries.keys())[0]);
     }
     return true;
+  }
+
+  private sameScope(page: CachedChatTail, prior: CachedChatTail): boolean {
+    return page.location?.worktreeId === prior.location?.worktreeId &&
+      page.location?.tabId === prior.location?.tabId && page.homeBotId === prior.homeBotId;
   }
 
   private key(hostId: string, sessionId: string): string {

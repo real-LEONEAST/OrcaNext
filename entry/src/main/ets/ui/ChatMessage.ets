@@ -103,6 +103,19 @@ struct ChatDisclosure {
       this.details.some(section => !!section.detail.trim() || !!section.media);
   }
 
+  private toolParts(detail: string): string[] {
+    return detail.trim().split(/\n{2,}/).map(part => part.trim()).filter(part => part.length > 0);
+  }
+
+  private toggle(): void {
+    this.expanded = !this.expanded;
+    this.disclosures.setExpanded(this.disclosureKey, this.expanded);
+  }
+
+  private copyDetail(): void {
+    copyChatText(this.getUIContext(), this.section.detail.trim());
+  }
+
   @Builder
   compactHeader(interactive: boolean) {
     CompactStatusRow({
@@ -112,22 +125,55 @@ struct ChatDisclosure {
   }
 
   @Builder
-  content(section: ChatSection) {
+  mediaEntry(section: ChatSection) {
     if (section.media && section.media.kind !== 'image' && this.canOpenMedia) {
       Button(section.media.kind === 'visual' ? localized($r('app.string.agent22_media_open_visual')) :
         section.media.title, { type: ButtonType.Normal })
-        .borderRadius(RADIUS.control).margin({ left: 10, bottom: 8 }).onClick(() => this.onMedia(section.media!))
+        .constraintSize({ minHeight: 40 }).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+        .fontSize(CHAT_META.fontSize).fontColor($r('app.color.orca_ink'))
+        .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+        .margin({ left: 4, bottom: 2 })
+        .onClick(() => this.onMedia(section.media!))
     }
+  }
+
+  @Builder
+  content(section: ChatSection) {
+    this.mediaEntry(section)
     if (section.kind === 'diff') {
       DiffText({ text: section.detail })
       if (this.canOpenDiff && workspacePath(section.summary)) {
         Button(localized($r('app.string.chat_view_changes')), { type: ButtonType.Normal })
-          .borderRadius(RADIUS.control).margin({ left: 10, bottom: 8 })
+          .constraintSize({ minHeight: 40 }).padding({ left: 10, right: 10 })
+          .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+          .fontSize(CHAT_META.fontSize).fontColor($r('app.color.orca_accent'))
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          .margin({ left: 4, bottom: 6 })
           .onClick(() => this.onDiff(section.summary))
       }
     } else if (section.kind === 'reasoning' && section.detail.trim()) {
       Column() {
         MarkdownText({ source: section.detail })
+      }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 10 })
+    } else if (section.kind === 'tool' && section.detail.trim()) {
+      Column({ space: 8 }) {
+        ForEach(this.toolParts(section.detail), (part: string, index: number) => {
+          Column({ space: 2 }) {
+            if (this.toolParts(section.detail).length > 1) {
+              Text(index === 0 ? localized($r('app.string.chat_input_command')) :
+                localized($r('app.string.chat_compact_tool_result')))
+                .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                .fontColor($r('app.color.orca_muted')).width('100%')
+            }
+            Text(part)
+              .fontSize(CODE_DENSE.fontSize).lineHeight(lineHeightFp(CODE_DENSE)).fontColor($r('app.color.orca_secondary'))
+              .fontFamily(MONO_FONT_FAMILY)
+              .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+              .wordBreak(WordBreak.BREAK_ALL).width('100%')
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }, (part: string, index: number) => index.toString() + ':' + part.length.toString())
       }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 10 })
     } else if (section.detail.trim() || !this.details.length) {
       Text(section.detail.trim() || localized($r('app.string.chat_no_details')))
@@ -145,6 +191,29 @@ struct ChatDisclosure {
         Row() {
           this.compactHeader(false)
         }.width('100%').padding({ left: SPACING.sm, right: SPACING.sm })
+      } else if (this.compact()) {
+        Row({ space: 2 }) {
+          Button({ type: ButtonType.Normal }) {
+            this.compactHeader(true)
+          }.layoutWeight(1).constraintSize({ minHeight: 36 })
+            .padding({ left: SPACING.sm, right: SPACING.sm, top: 2, bottom: 2 })
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+            .accessibilityText(this.title() + '，' + this.status() + (this.expanded ? ' · ' + localized($r('app.string.chat_collapse')) :
+            ' · ' + localized($r('app.string.chat_expand'))))
+            .onClick(() => this.toggle())
+          if (this.section.kind === 'tool' && this.section.detail.trim()) {
+            Button({ type: ButtonType.Normal }) {
+              SymbolGlyph($r('sys.symbol.rectangle_on_rectangle')).fontSize(15)
+                .fontColor([$r('app.color.orca_muted')])
+            }.width(36).height(36).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
+              .accessibilityText(localized($r('app.string.md_copy')))
+              .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+              .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+              .onClick(() => this.copyDetail())
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
       } else {
         Button({ type: ButtonType.Normal }) {
           if (this.compact()) {
@@ -667,8 +736,16 @@ export struct ChatMessage {
           canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
       } else if (this.row.value.sections[index].media && this.canOpenMedia) {
         Button(this.row.value.sections[index].title + ' · ' + this.row.value.sections[index].media!.title,
-          { type: ButtonType.Normal }).height(42).constraintSize({ maxWidth: '100%' })
-          .borderRadius(RADIUS.control)
+          { type: ButtonType.Normal })
+          .width('100%').constraintSize({ minHeight: 44 })
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+          .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+          .fontSize(CHAT_ROW.fontSize).fontColor($r('app.color.orca_ink'))
+          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          .accessibilityText(this.row.value.sections[index].title + ' · ' +
+            this.row.value.sections[index].media!.title)
           .onClick(() => this.onMedia(this.row.value.sections[index].media!))
       } else {
         ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,

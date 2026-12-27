@@ -4,8 +4,8 @@ import { BOTS_ITEMS, BotItem, BotItemEvent, itemEventNumber } from '../../rpc/Bo
 import type { RuntimeRpc } from '../../rpc/RuntimeRpc';
 import { ConnectionState } from '../../session/HostSession';
 import {
-  BotDecisionDraft, BotDecisionSender, BotDecisionSet, botItemDecisions, decisionDraftKey, needsDecisionHistory,
-  readDecisionPage, sameDecision, sameQuestions, validAskId, validDecisionSet
+  BotDecisionDraft, BotDecisionSender, BotDecisionSet, botItemDecisions, decisionDraftKey, decisionPreview, fromAsk,
+  needsDecisionHistory, readDecisionPage, sameDecision, sameQuestions, validAskId, validDecisionSet
 } from './BotItemDecisions';
 
 // Cached mail retains questionId but never the original note entries.
@@ -52,6 +52,15 @@ export function beginAskRead(): number {
   return ++revision;
 }
 
+export type BotAskKind = 'ready' | 'pending' | 'closed' | 'stale' | 'invalid';
+
+export interface BotAskResolution {
+  kind: BotAskKind;
+  ask?: BotDecisionSet;
+  preview?: BotDecisionSet;
+  reused?: boolean;
+}
+
 @Observed
 export class BotAskState {
   readonly hostId: string;
@@ -65,6 +74,7 @@ export class BotAskState {
   private stamp = 0;
   private lastEvent = 0;
   private closedId = '';
+  private closedThrough = 0;
   private sender?: BotDecisionSender;
 
   constructor(hostId: string, botId: string, uid: string) {
@@ -82,28 +92,46 @@ export class BotAskState {
     this.drafts = this.drafts.filter(entry => entry.key !== draft.key).concat(draft);
   }
 
+  private retired(id: string): boolean {
+    const number = itemEventNumber(id);
+    return this.closedId === id || (number > 0 && number <= this.closedThrough);
+  }
+
+  canPreview(stamp: number, preview: BotDecisionSet, lastEventId: string): boolean {
+    const last = itemEventNumber(lastEventId);
+    return preview.uid === this.uid && stamp >= this.stamp && (!last || last >= this.lastEvent) &&
+      !this.retired(preview.eventId) && (!this.ask || sameDecision(this.ask, preview));
+  }
+
   // A list snapshot can omit the history needed to reconstruct a partial answer.
   // Only authoritative replacements, answers and closures retire existing drafts.
-  reconcile(stamp: number, item: BotItem, next?: BotDecisionSet): BotDecisionSet | undefined {
+  reconcile(stamp: number, item: BotItem, next?: BotDecisionSet): BotAskResolution {
     const last = itemEventNumber(item.lastEventId);
-    if (next && (next.uid !== this.uid || !validDecisionSet(next))) return undefined;
-    if (stamp < this.stamp || (last && last < this.lastEvent)) {
-      return undefined;
-    }
+    if (item.uid !== this.uid || item.owner?.botId !== this.botId ||
+      (next && (next.uid !== this.uid || !validDecisionSet(next)))) return { kind: 'invalid' };
     const previous = this.ask;
-    if (next && (this.closedId === next.eventId ||
-      (previous && itemEventNumber(previous.eventId) > itemEventNumber(next.eventId)) ||
+    if (next && this.retired(next.eventId)) return { kind: 'stale' };
+    if (stamp < this.stamp || (last && last < this.lastEvent)) {
+      if (stamp < this.stamp && previous && next && sameDecision(previous, next) && previous.context === next.context) {
+        return { kind: 'ready', ask: previous, reused: true };
+      }
+      return { kind: 'stale' };
+    }
+    if (next && ((previous && itemEventNumber(previous.eventId) > itemEventNumber(next.eventId)) ||
       (previous?.eventId === next.eventId && next.open.some(index => !previous.open.includes(index))))) {
-      return undefined;
+      return { kind: 'stale' };
     }
     this.stamp = stamp;
     this.lastEvent = Math.max(this.lastEvent, last);
     if (!next) {
+      const target = item.waitingAsk || item.question?.eventId;
+      this.closedThrough = Math.max(this.closedThrough, last, itemEventNumber(target ?? ''));
       this.close();
-      return undefined;
+      if (target) this.closedId = target;
+      return { kind: 'closed' };
     }
     // Preserve the snapshot identity (including focus and step) across an unchanged preflight.
-    if (previous && JSON.stringify(previous) === JSON.stringify(next)) return previous;
+    if (previous && JSON.stringify(previous) === JSON.stringify(next)) return { kind: 'ready', ask: previous };
     if (previous && !sameQuestions(previous, next)) {
       this.drafts = [];
       this.sender = undefined;
@@ -113,12 +141,13 @@ export class BotAskState {
     }
     this.questionVersion++;
     this.ask = next;
-    return next;
+    return { kind: 'ready', ask: next };
   }
 
   private close(): void {
     if (this.ask) {
       this.closedId = this.ask.eventId;
+      this.closedThrough = Math.max(this.closedThrough, itemEventNumber(this.closedId));
       this.ask = undefined;
       this.drafts = [];
       this.sender = undefined;
@@ -161,9 +190,8 @@ export function askCards(answers: BotAskState | undefined, hostId: string, botId
   return [{ key, ask, answers }];
 }
 
-export interface BotAskRead {
-  item: BotItem;
-  ask?: BotDecisionSet;
+export interface BotAskRead extends BotAskResolution {
+  item?: BotItem;
 }
 
 export class BotAskSession {
@@ -186,39 +214,62 @@ export class BotAskSession {
   }
 
   accept(stamp: number, item: BotItem, events?: BotItemEvent[]): BotDecisionSet | undefined {
-    if (!validAskId(item.uid) || item.owner?.botId !== this.botId) {
-      return undefined;
-    }
-    const target = item.waitingAsk || item.question?.eventId;
-    if (item.status === 'done' || item.status === 'canceled' || (!target && item.question === null && !item.waitingAsk)) {
-      this.states.get(item.uid)?.reconcile(stamp, item);
-      return undefined;
-    }
-    if (!validAskId(target ?? '') || (!item.waitingAsk && item.status !== 'needs_you')) return undefined;
-    const event = events?.find(entry => entry.id === target);
-    if ((needsDecisionHistory(item) && !event) || (event && (event.kind !== 'commented' || event.actor.kind === 'owner'))) {
-      return undefined;
-    }
-    const ask = botItemDecisions(item, events);
-    // Missing or malformed question data is not a receipt. Only retire an ask
-    // when a valid question was actually resolved by the subsequent history.
-    if (ask ? ask.eventId !== target : !botItemDecisions(item, event ? [event] : [])) {
-      return undefined;
-    }
-    return this.state(item.uid).reconcile(stamp, item, ask);
+    return this.resolve(stamp, item, events).ask;
   }
 
-  async read(uid: string, rpc: RuntimeRpc, current: () => boolean): Promise<BotAskRead | undefined> {
+  resolve(stamp: number, item: BotItem, events?: BotItemEvent[]): BotAskResolution {
+    if (!validAskId(this.hostId) || !validAskId(this.botId) || !validAskId(item.uid) ||
+      item.owner?.botId !== this.botId) return { kind: 'invalid' };
+    const target = item.waitingAsk || item.question?.eventId;
+    if (item.status === 'done' || item.status === 'canceled' || (!target && item.question === null && !item.waitingAsk)) {
+      return this.state(item.uid).reconcile(stamp, item);
+    }
+    if (!target || !validAskId(target) || (!item.waitingAsk && item.status !== 'needs_you') ||
+      (item.question && item.question.eventId !== target)) return { kind: 'invalid' };
+    const event = events?.find(entry => entry.id === target);
+    if (event && (event.kind !== 'commented' || event.actor.kind === 'owner')) return { kind: 'invalid' };
+
+    // A list may seed a draft, but an owner.show (including send preflight) must
+    // actually contain the target. Missing data is never a successful receipt.
+    const state = this.state(item.uid);
+    if (events && (!event || !event.data.ask || !fromAsk(event.data.ask).length)) {
+      const preview = decisionPreview(item, events);
+      if (preview && !state.canPreview(stamp, preview, item.lastEventId)) return { kind: 'stale' };
+      return { kind: !event || preview ? 'pending' : 'invalid', preview };
+    }
+    if (!events && needsDecisionHistory(item)) return { kind: 'pending' };
+    const ask = botItemDecisions(item, events);
+    if (ask && ask.eventId !== target) return { kind: 'stale' };
+    if (!ask && (!event || !botItemDecisions(item, [event]))) return { kind: 'invalid' };
+    if (ask && item.question?.partiallyAnswered && ask.open.length === ask.decisions.length) {
+      return { kind: 'pending' };
+    }
+    if (ask && event && item.question?.decisions?.length && !item.question.partiallyAnswered) {
+      const summary = botItemDecisions(item);
+      if (summary && !sameQuestions(summary, ask)) return { kind: 'invalid' };
+    }
+    // An unchanged list entry must not replace the full context, files or
+    // images that were obtained during the last authoritative read.
+    const next = !events && sameDecision(state.ask, ask) ? state.ask : ask;
+    return state.reconcile(stamp, item, next);
+  }
+
+  async read(uid: string, rpc: RuntimeRpc, current: () => boolean): Promise<BotAskRead> {
     const stamp = beginAskRead();
-    if (!current()) return undefined;
+    if (!current()) return { kind: 'stale' };
     const page = await readDecisionPage(uid, this.botId, (before, id) => rpc.readBotItem(id, before, this.botId), current);
-    if (!page || page.item.uid !== uid || !current()) return undefined;
-    return { item: page.item, ask: this.accept(stamp, page.item, page.events) };
+    if (!current()) return { kind: 'stale' };
+    if (!page || page.item.uid !== uid) return { kind: 'invalid' };
+    const result = this.resolve(stamp, page.item, page.events);
+    return { item: page.item, kind: result.kind, ask: result.ask, preview: result.preview, reused: result.reused };
   }
 
   send(ask: BotDecisionSet, caps: string[], rpc: RuntimeRpc, current: () => boolean): Promise<string> {
-    if (!validDecisionSet(ask)) return Promise.resolve('ignored');
-    return this.state(ask.uid).send(ask, caps, async () => (await this.read(ask.uid, rpc, current))?.ask, rpc, current);
+    if (!validDecisionSet(ask) || this.states.get(ask.uid)?.ask !== ask) return Promise.resolve('ignored');
+    return this.state(ask.uid).send(ask, caps, async () => {
+      const fresh = await this.read(ask.uid, rpc, current);
+      return fresh.kind === 'ready' && !fresh.reused && fresh.ask?.context === ask.context ? fresh.ask : undefined;
+    }, rpc, current);
   }
 }
 

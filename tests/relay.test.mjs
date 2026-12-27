@@ -1054,6 +1054,47 @@ test('background cancels a pending retry, then a disconnected host resumes immed
   assert.equal(client.activeTransport, 'relay');
 });
 
+test('foreground recovery without an incumbent also lets a working LAN overtake a silent previous Relay', async t => {
+  const { client, state, advance, epoch, initial, dials } = await foregroundFixture(t);
+  client.onBackground();
+  state.dropRelay();
+  await flush();
+  state.holdAttach = true;
+  state.lan = true;
+  state.lanHang = false;
+  client.onForeground();
+  await flush();
+  assert.equal(state.dials.length, dials + 1);
+  await advance(199);
+  assert.equal(state.lanDials, 1);
+  await advance(1);
+  assert.equal(client.activeTransport, 'lan');
+  assert.equal(epoch(), initial + 1);
+  state.attach();
+  await advance(10000);
+  assert.equal(client.activeTransport, 'lan');
+  assert.equal(state.confirmations, 0);
+});
+
+test('a losing Relay redirect never rewrites the saved address when LAN wins', async t => {
+  const { mock, client, state, advance, hostId } = await foregroundFixture(t);
+  await client.disconnectAll();
+  state.endpoint = { ...route, cellUrl: nextCell, assignmentEpoch: 2 };
+  state.holdAttach = true;
+  state.lan = true;
+  state.lanHang = false;
+  const cold = mock.client();
+  const opening = cold.connectSavedHosts();
+  await flush();
+  assert.deepEqual(state.dials.slice(-2).map(item => item.origin), [initialCell, nextCell]);
+  assert.equal(mock.row().profile.relay.assignmentEpoch, 1);
+  await advance(200);
+  await opening;
+  assert.equal(cold.getHostSnapshot(hostId).activeTransport, 'lan');
+  assert.equal(mock.row().profile.relay.assignmentEpoch, 1);
+  assert.equal(state.confirmations, 0);
+});
+
 test('a LAN retry already stalled at background entry cannot hold up or overwrite foreground Relay recovery', async t => {
   const { client, state, advance, epoch, initial, dials } = await foregroundFixture(t);
   state.dropRelay();
@@ -1322,6 +1363,31 @@ test('loss of the original Relay releases its replacement while the LAN candidat
   assert.equal(epoch(), initial + 1);
 });
 
+test('a failed shared framing latch fails both candidates and a new generation retries the durable write', async t => {
+  const { mock, client, state, advance, hostId, calls } = await foregroundFixture(t, 'auto', { lan: true });
+  await client.disconnectAll();
+  state.lanHang = false;
+  const original = mock.catalog.latchV2.bind(mock.catalog);
+  const gate = Promise.withResolvers();
+  const pin = t.mock.method(mock.catalog, 'latchV2', () => gate.promise);
+  const cold = mock.client();
+  const announced = calls('runtime.clientCapabilities.update');
+  const opening = cold.connectSavedHosts();
+  await flush();
+  await advance(400);
+  assert.equal(state.dials.length, 1);
+  assert.equal(pin.mock.callCount(), 1);
+  gate.reject(new Error('catalog flush failed'));
+  await opening;
+  assert.equal(cold.getHostSnapshot(hostId).lastError.kind, 'storage');
+  assert.equal(cold.getHostSnapshot(hostId).state, 'failed');
+  assert.equal(calls('runtime.clientCapabilities.update'), announced);
+  pin.mock.mockImplementation(original);
+  await cold.reconnectHost(hostId);
+  assert.equal(pin.mock.callCount(), 2);
+  assert.equal(cold.getHostSnapshot(hostId).activeTransport, 'lan');
+});
+
 test('switch with no incumbent starts LAN and staggers a single Relay; simultaneous successes prepare just once', async t => {
   const { client, state, change, advance, epoch, initial, calls, dials } = await foregroundFixture(t);
   const updates = [];
@@ -1499,6 +1565,154 @@ for (const store of ['route', 'lease']) {
   });
 }
 
+for (const delay of [200, 400]) {
+  test('saved automatic host starts Relay after ' + delay + ' ms without retiring a slower working LAN', async t => {
+    const { mock, client, state, advance, hostId, calls } = await foregroundFixture(t, 'auto', { lan: true });
+    await client.disconnectAll();
+    if (delay === 200) mock.catalog.pathMemory.clear();
+    state.lanHang = false;
+    state.trackLan = true;
+    state.refusal = 4404;
+    const announced = calls('runtime.clientCapabilities.update');
+    const cold = mock.client();
+    const opening = cold.connectSavedHosts();
+    await flush();
+    assert.equal(state.lanDials, 2);
+    const slow = state.probes.at(-1);
+    assert.equal(slow.mode, 'lan');
+    await advance(delay - 1);
+    assert.equal(state.dials.length, 0);
+    await advance(1);
+    assert.equal(state.dials.length, 1);
+    await advance(1000);
+    slow.reply();
+    await opening;
+    assert.equal(cold.getHostSnapshot(hostId).activeTransport, 'lan');
+    assert.equal(calls('runtime.clientCapabilities.update'), announced + 1);
+    assert.equal(state.confirmations, 0);
+  });
+}
+
+test('saved Relay starts immediately and gives LAN a delayed chance, or releases it on explicit failure', async t => {
+  const { mock, client, state, advance, hostId, dials } = await foregroundFixture(t);
+  await client.disconnectAll();
+  const saved = await PreferencesHostStore.open({});
+  const cold = mock.client(saved);
+  state.lanHang = false;
+  state.lan = true;
+  state.holdAttach = true;
+  const opening = cold.connectSavedHosts();
+  await flush();
+  assert.equal(state.dials.length, dials + 1);
+  assert.equal(state.lanDials, 1);
+  await advance(199);
+  assert.equal(state.lanDials, 1);
+  await advance(1);
+  await opening;
+  assert.equal(cold.getHostSnapshot(hostId).activeTransport, 'lan');
+  assert.equal(state.lanDials, 2);
+  state.attach();
+  await advance(10000);
+  assert.equal(state.confirmations, 0);
+  await cold.disconnectAll();
+  state.holdAttach = false;
+  state.refusal = 4404;
+  // The first store still holds the independent pre-restart Relay hint.
+  const again = mock.client();
+  await again.connectSavedHosts();
+  assert.equal(state.dials.length, dials + 2);
+  assert.equal(state.lanDials, 3);
+  assert.equal(again.getHostSnapshot(hostId).activeTransport, 'lan');
+});
+
+test('an unresponsive LAN no longer consumes ten seconds before a saved Relay can win', async t => {
+  const { mock, client, state, advance, hostId, calls } = await foregroundFixture(t, 'auto', { lan: true });
+  await client.disconnectAll();
+  const cold = mock.client();
+  const announced = calls('runtime.clientCapabilities.update');
+  const opening = cold.connectSavedHosts();
+  await flush();
+  await advance(400);
+  await opening;
+  const next = cold.getHostSnapshot(hostId);
+  assert.equal(next.activeTransport, 'relay');
+  await advance(10000);
+  assert.equal(cold.getHostSnapshot(hostId).connectionEpoch, next.connectionEpoch);
+  assert.equal(state.confirmations, 1);
+  assert.equal(calls('runtime.clientCapabilities.update'), announced + 1);
+  assert.equal(state.installCalls.length, 1);
+});
+
+test('an unconfirmed invite or pending install never joins a slow LAN race', async t => {
+  const { mock, client, state, advance } = await foregroundFixture(t, 'auto', { lan: true });
+  await client.disconnectAll();
+  await mock.credentials.putRelay(mock.row().credentialSlot, JSON.stringify({
+    v: 1, invite: { token: inviteToken, expiresAt: Date.now() + days },
+    pending: { token: 'p'.repeat(43), reqId: 'q'.repeat(22) }
+  }));
+  const cold = mock.client();
+  const opening = cold.connectSavedHosts();
+  await flush();
+  await advance(9999);
+  assert.equal(state.dials.length, 0);
+  await cold.disconnectAll();
+  await opening;
+});
+
+for (const duringPrepare of [false, true]) {
+  test('#85408 canceled ' + (duringPrepare ? 'preparation' : 'selection') +
+    ' read cannot delay the next foreground Relay or erase its lease', async t => {
+    const { mock, client, state, advance, epoch, initial, dials } = await foregroundFixture(t, 'relay');
+    const late = Promise.withResolvers();
+    const get = mock.credentials.getRelay.bind(mock.credentials);
+    let reads = 0;
+    t.mock.method(mock.credentials, 'getRelay', key => ++reads === (duringPrepare ? 2 : 1) ? late.promise : get(key));
+    const slot = mock.row().credentialSlot;
+    client.onForeground();
+    await advance(500);
+    assert.equal(reads, duringPrepare ? 2 : 1);
+    client.onBackground();
+    client.onForeground();
+    await advance(500);
+    assert.equal(state.dials.length, dials + (duringPrepare ? 2 : 1));
+    assert.ok(epoch() > initial);
+    const fresh = epoch();
+    const renewed = await get(slot);
+    late.reject(Object.assign(new Error('stale read'), { code: 24000002 }));
+    await advance(5000);
+    assert.equal(epoch(), fresh);
+    assert.equal(client.activeTransport, 'relay');
+    assert.equal(await get(slot), renewed);
+    assert.ok(await mock.credentials.get(slot));
+    assert.equal(client.getHostSnapshot(client.activeHostId).fault, undefined);
+  });
+}
+
+test('#85408 a late Relay keychain miss does not retire a healthy foreground LAN', async t => {
+  const { mock, client, state, change, advance, epoch, initial } = await foregroundFixture(t, 'auto', { lan: true });
+  state.trackLan = true;
+  const late = Promise.withResolvers();
+  const get = mock.credentials.getRelay.bind(mock.credentials);
+  const slot = mock.row().credentialSlot;
+  const original = await get(slot);
+  const stale = t.mock.method(mock.credentials, 'getRelay', () => late.promise);
+  change();
+  await advance(500);
+  assert.equal(stale.mock.callCount(), 1);
+  client.onBackground();
+  client.onForeground();
+  await flush();
+  state.probes.at(-1).reply();
+  await flush();
+  late.reject(new Error('stale lease read'));
+  await advance(5000);
+  assert.equal(client.activeTransport, 'lan');
+  assert.equal(client.getHostSnapshot(client.activeHostId).fault, undefined);
+  assert.equal(epoch(), initial);
+  assert.equal(await get(slot), original);
+  assert.equal(state.dials.length, 0);
+});
+
 test('route saves serialize, reject a retired generation, and never regress assignment epoch', async () => {
   const saving = Promise.withResolvers();
   const writes = [];
@@ -1547,16 +1761,18 @@ test('AgentFeed keeps same-host rows read-only through reconnect until the new e
   assert.equal(calls('worktree.ps'), 2);
   await assert.rejects(feed.markRead(row, row.time), { code: 'disconnected' });
   assert.ok(snapshots.length > before);
+  const stale = { ...row, status: 'unverifiable', paneKey: '', parentPaneKey: undefined };
   for (const snapshot of snapshots.slice(before)) {
-    assert.deepEqual(snapshot.rows, [row]);
-    assert.deepEqual(snapshot.worktreeRows, [row]);
+    assert.deepEqual(snapshot.rows, [stale]);
+    assert.deepEqual(snapshot.worktreeRows, [stale]);
   }
+  await assert.rejects(feed.markRead(stale, row.time), { code: 'disconnected' });
   state.releaseRows({ snapshotId: 'fresh', worktrees: [] });
   await flush();
   assert.deepEqual(snapshots.at(-1).rows, []);
 });
 
-test('AgentFeed drops the reconnect snapshot on expiry and on manual disconnect', async t => {
+test('AgentFeed retains read-only rows after 30 seconds and manual disconnect, and erases on unpair', async t => {
   const { client, state, advance } = await foregroundFixture(t);
   let snapshot;
   const feed = new AgentFeed(client, value => snapshot = value);
@@ -1574,11 +1790,17 @@ test('AgentFeed drops the reconnect snapshot on expiry and on manual disconnect'
     } else {
       client.disconnect();
     }
-    assert.deepEqual(snapshot.rows, []);
-    assert.deepEqual(snapshot.worktreeRows, []);
+    assert.equal(snapshot.rows.length, 1);
+    assert.equal(snapshot.rows[0].status, 'unverifiable');
+    assert.equal(snapshot.rows[0].paneKey, '');
+    assert.deepEqual(snapshot.worktreeRows, snapshot.rows);
+    await assert.rejects(feed.markRead(snapshot.rows[0], snapshot.rows[0].time), { code: 'disconnected' });
     client.onForeground();
     await flush();
   }
+  await client.removeHost(snapshot.rows[0].hostId);
+  assert.deepEqual(snapshot.rows, []);
+  assert.deepEqual(snapshot.worktreeRows, []);
 });
 
 test('saved Relay session keeps reconnecting after the initial attempt reports the desktop offline', async t => {

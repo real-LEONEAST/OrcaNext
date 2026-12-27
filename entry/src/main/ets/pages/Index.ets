@@ -22,6 +22,10 @@ import {
 import { GroupPage } from '../rpc/BotGroupsRpc';
 import { BotConversation, DesktopBot, Repo, SessionTab, SessionTabs, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
+import { RecoveryStage } from '../session/RecoveryMetrics';
+import { chatMessageText } from '../rpc/AgentMail';
+import { pairingScope } from '../storage/EncryptedSnapshotCache';
+import { CachedChatTail } from '../storage/ChatTailCache';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
 import { HostProfile } from '../storage/HostStores';
@@ -1648,6 +1652,8 @@ struct Index {
   private appLock?: AppLock;
   private navigationRequest = 0;
   private launch?: LaunchPlaceStore;
+  @State private launchPreview?: CachedChatTail = undefined;
+  private launchStarted = false;
   private chosenBot = '';
   private openingBotKey = '';
   private openingBotRequest = 0;
@@ -1732,6 +1738,7 @@ struct Index {
   }
 
   private gateChanged(): void {
+    if (this.locked || !this.privacyAgreed) this.launchPreview = undefined;
     this.syncVisibleChat();
     this.tryLaunch();
   }
@@ -1749,11 +1756,34 @@ struct Index {
     const request = this.navigationRequest;
     const allowed = (): boolean => this.navigationRequest === request && this.section === 'feed' &&
       !this.topRoute && !this.paths.size() && !this.pairing && !this.agentClick && !this.pairingUri && this.interactive();
+    if (this.launchStarted || !allowed()) return;
+    this.launchStarted = true;
+    // The preview has no route, read receipts or composer. Only restore may navigate.
+    this.launch.preview(this.client, allowed).then(page => {
+      if (page && allowed() && !this.launch?.decided && this.previewCurrent(page) && this.previewText(page)) {
+        this.launchPreview = page;
+      }
+    }).catch(() => {});
     this.launch.restore(this.client, allowed, () => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
       (place, target) => this.applyLaunch(place, target));
   }
 
+  private previewCurrent(page: CachedChatTail): boolean {
+    const host = this.client?.getHostSnapshot(page.hostId);
+    return !!page.pairing && host?.state !== ConnectionState.Failed && host?.fault?.action !== 'pair' &&
+      pairingScope(host?.profile) === page.pairing;
+  }
+
+  private previewText(page: CachedChatTail): string {
+    for (let i = page.items.length - 1; i >= 0; i--) {
+      const text = chatMessageText(page.items[i].body).trim();
+      if (text) return text.slice(0, 280);
+    }
+    return '';
+  }
+
   private applyLaunch(place: LaunchPlace, target: VerifiedLaunch): void {
+    this.launchPreview = undefined;
     const id = place.hostId ?? '';
     if (id) {
       this.client!.selectHost(id);
@@ -1990,6 +2020,7 @@ struct Index {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
       this.stopObserving = this.client?.observeHosts(() => {
+        if (this.launchPreview && !this.previewCurrent(this.launchPreview)) this.launchPreview = undefined;
         this.onlineProfiles = this.client!.listHostSnapshots()
           .filter(host => host.state === ConnectionState.Connected).map(host => host.profile);
         this.syncHomeBots();
@@ -2009,6 +2040,15 @@ struct Index {
         this.syncHomeBots();
         this.agentFeed = new AgentFeed(this.client, snapshot => {
           this.agentRows = snapshot.rows;
+          if (this.interactive() && this.section === 'feed' && !this.topRoute) {
+            const seen = new Set<string>();
+            for (const row of snapshot.rows) {
+              if (seen.has(row.hostId)) continue;
+              seen.add(row.hostId);
+              this.client!.diagnosticsFor(row.hostId).markRecovery(row.paneKey ?
+                RecoveryStage.FreshData : RecoveryStage.OldContentVisible);
+            }
+          }
           this.activeAgentRows = snapshot.activeRows;
           this.workspaceAgents = snapshot.worktreeRows;
           this.agentNotices = snapshot.notices;
@@ -2089,6 +2129,7 @@ struct Index {
   }
 
   private syncRoute(): void {
+    this.launchPreview = undefined;
     const previous = this.topRoute;
     this.topRoute = this.paths.getAllPathName().pop() ?? '';
     if (previous === 'settings' && this.topRoute !== 'settings') {
@@ -2117,6 +2158,7 @@ struct Index {
   }
 
   private foregroundChanged(): void {
+    if (!this.isForeground) this.launchPreview = undefined;
     this.syncVisibleChat();
     this.syncItemCounts();
     if (this.launch) {
@@ -3965,6 +4007,7 @@ struct Index {
     }.width('100%').layoutWeight(1)
     .onTouch((event: TouchEvent) => {
       // Child menus and sheets on the feed may not have a route of their own.
+      if (event.type === TouchType.Down) this.launchPreview = undefined;
       if (event.type === TouchType.Down && this.launch && !this.launch.decided && this.interactive()) {
         this.navigationRequest++;
         this.launch.cancel();
@@ -4025,6 +4068,21 @@ struct Index {
           backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
           onWillDismiss: (action: DismissSheetAction) => this.dismissMore(action)
         })
+      if (this.launchPreview && this.interactive() && !this.topRoute && this.section === 'feed' &&
+        !this.agentProblem && !this.agentNotices.length) {
+        Column({ space: 6 }) {
+          Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+          Text(this.previewText(this.launchPreview)).fontSize(15).fontColor($r('app.color.orca_ink'))
+            .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.width('100%').constraintSize({ maxWidth: Math.min(460, Math.max(0, this.metrics.width - 24)) })
+          .alignItems(HorizontalAlign.Start).padding(14).backgroundColor($r('app.color.orca_panel'))
+          .borderRadius(RADIUS.control).margin({ top: this.feedbackTopOffset() })
+          .onAppear(() => {
+            const page = this.launchPreview;
+            if (page) this.client?.diagnosticsFor(page.hostId).markRecovery(RecoveryStage.OldContentVisible);
+          })
+          .onClick(() => { this.launchPreview = undefined; this.launch?.cancel(); })
+      }
       if (this.canShowFeedback() && (this.agentProblem || this.agentNotices.length)) {
         Column() {
           this.agentFeedback()

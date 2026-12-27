@@ -1,4 +1,7 @@
 import { FramingLatch } from '../crypto/ClientHandshake';
+import { sha256 } from '../crypto/vendor/noble/sha2';
+import { toBase64Url, utf8 } from '../protocol/Bytes';
+import type { HostPathMemory } from '../transport/HostPathMemory';
 import { HostDescriptor, RelayRoute } from '../protocol/PairingOffer';
 import { TransportPreference } from '../transport/Transport';
 import type { NotificationCursor } from '../rpc/AgentActivity';
@@ -68,11 +71,21 @@ export interface HostProfile {
 export interface StoredHost {
   profile: HostProfile;
   credentialSlot: string;
+  manualDisconnect?: boolean;
   retiredCredentialSlots?: string[];
   pairingAttemptId?: string;
 }
 
+// Bind hints to the pairing and both addresses without persisting another copy of either.
+export function endpointVersion(stored: StoredHost): string {
+  const host = stored.profile;
+  const route = host.relay;
+  return toBase64Url(sha256(utf8(JSON.stringify([stored.credentialSlot, host.publicKeyB64, host.endpoint,
+    route?.directorUrl, route?.relayHostId, route?.cellUrl]))));
+}
+
 export interface HostStore extends FramingLatch {
+  readonly pathMemory?: HostPathMemory;
   list(): StoredHost[];
   put(host: StoredHost): Promise<void>;
   remove(hostId: string): Promise<void>;

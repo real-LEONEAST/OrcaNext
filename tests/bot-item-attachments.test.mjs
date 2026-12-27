@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import {
@@ -498,4 +500,50 @@ test('cache pruning on restart only removes expired application share directorie
   t.mock.method(kit.fileIo, 'rmdir', async target => removed.push(target));
   await pruneShares(context.cacheDir);
   assert.deepEqual(removed, ['/cache/' + old]);
+});
+
+test('shared file rows preserve the extension and full accessible name, with one menu and lightweight recovery', () => {
+  const code = readFileSync(new URL('../entry/src/main/ets/ui/BotItemAttachments.ets', import.meta.url), 'utf8');
+  const view = code.slice(code.indexOf('export struct BotItemAttachments'));
+  const row = view.slice(view.indexOf('  build()'));
+  assert.equal(row.match(/\.bindMenu\(this\.fileMenu\(\)\)/g).length, 2);
+  assert.match(row, /iconSize: 20[^]*?Text\(this\.file\.name\)[^]*?\.maxLines\(1\)[^]*?ellipsisMode\(EllipsisMode\.CENTER\)/);
+  assert.match(row, /layoutWeight\(1\)[^]*?accessibilityText\(this\.file\.name\)/);
+  assert.match(row, /ui_ellipsis[^]*?width\(44\)\.height\(44\)[^]*?backgroundColor\(Color\.Transparent\)/);
+  assert.match(row, /left: 16, right: 16[^]*?minHeight: this\.status\(\) \? 60 : 48/);
+  assert.doesNotMatch(row, /fm_share|fm_save|FlexWrap|orca_raised/);
+  assert.equal(row.match(/action_retry/g).length, 1);
+  assert.equal(row.match(/action_cancel/g).length, 1);
+  for (const button of row.split(/\bButton\(/).slice(1)) {
+    assert.match(button, /type: ButtonType\.Normal/);
+    assert.match(button, /backgroundColor\(Color\.Transparent\)/);
+  }
+  const name = '签名包'.repeat(120) + '.signed.hap';
+  assert.equal(botAttachmentFile(root + name).name, name);
+  const methods = ['source', 'fileMenu', 'status'].map(method =>
+    view.match(new RegExp('^  private ' + method + '\\([^]*?^  }', 'm'))[0]);
+  const body = ts.transpile('class Row { \n' + methods.join('\n') + '\n}', { target: ts.ScriptTarget.ES2022 });
+  const instance = Function('localized', '$r', 'attachmentUpgrade', 'fileSize', body + ';return new Row()')(
+    x => x, x => x, () => 'unsupported', n => n + ' B');
+  const calls = [];
+  Object.assign(instance, { online: true, supported: true, hostId: 'a', runtimeId: 'r', connectionEpoch: 5,
+    file: { path }, visible: true, busy: false, start: share => calls.push(share), message: '' });
+  instance.delivery = { matches: source => JSON.stringify(source) === JSON.stringify(instance.source()) };
+  for (const total of [0, undefined, NaN, -1]) {
+    instance.totalBytes = total;
+    assert.equal(instance.status(), '');
+  }
+  instance.totalBytes = 12;
+  assert.equal(instance.status(), '12 B');
+  const actions = instance.fileMenu();
+  assert.deepEqual(actions.map(a => a.value), ['app.string.fm_save', 'app.string.fm_share']);
+  actions.forEach(a => a.action());
+  instance.hostId = 'b';
+  actions.forEach(a => a.action());
+  instance.online = false;
+  assert.equal(instance.status(), 'app.string.session_disconnected');
+  instance.online = true;
+  instance.supported = false;
+  assert.equal(instance.status(), 'unsupported');
+  assert.deepEqual(calls, [false, true]);
 });

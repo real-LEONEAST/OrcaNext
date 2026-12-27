@@ -1,5 +1,7 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { snapshots } from '../storage/EncryptedSnapshotCache';
+import { saveSnapshotPreference } from '../storage/HarmonyStores';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentNotify } from '../app/AgentNotify';
 import { PageTitle, actionFocus } from './Chrome';
@@ -61,6 +63,8 @@ export struct SettingsPage {
   @StorageProp('orcaLanguageEpoch') private languageEpoch: number = 0;
   @State private appLockEnabled: boolean = false;
   @State private diagnosticsEnabled: boolean = false;
+  @State private previewsEnabled: boolean = snapshots.isEnabled();
+  private changingPreviews = false;
   @State private agentDefaultView: AgentViewMode = 'chat';
   private openDiagnosticAfterClose: string = '';
   private pairAfterClose: string = '';
@@ -477,6 +481,35 @@ export struct SettingsPage {
     }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
 
+  private async changePreviews(clear: boolean): Promise<void> {
+    if (this.changingPreviews) return;
+    this.changingPreviews = true;
+    const tails = this.service!.chatTails;
+    try {
+      if (clear) {
+        this.service!.clearPathMemory();
+        tails.keepHosts([]);
+        await tails.flush();
+        await snapshots.clearAll();
+        this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_cache_cleared')) });
+      } else {
+        const enabled = !this.previewsEnabled;
+        await saveSnapshotPreference(this.getUIContext().getHostContext() as common.UIAbilityContext, enabled);
+        tails.setEnabled(enabled);
+        await snapshots.setEnabled(enabled);
+      }
+    } catch {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.toast_cache_failed')) });
+      } catch {
+        // The hosting window may already be gone.
+      }
+    } finally {
+      this.previewsEnabled = snapshots.isEnabled();
+      this.changingPreviews = false;
+    }
+  }
+
   private chooseSwitch(kind: SettingsDetail, action: () => void): void {
     if (this.wide) {
       this.openSetting(kind);
@@ -594,6 +627,13 @@ export struct SettingsPage {
               detail: this.diagnosticsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')),
               arrow: this.wide, selected: this.selected('diagnosticsLog'),
               action: () => this.chooseSwitch('diagnosticsLog', () => this.toggleDiagnostics()) })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_shield'), label: localized($r('app.string.settings_local_snapshots')),
+              detail: this.previewsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')),
+              arrow: false, action: () => this.changePreviews(false) })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_wrench'), label: localized($r('app.string.settings_clear_snapshots')),
+              arrow: false, action: () => this.changePreviews(true) })
           }
           Column() {
             GroupedCard() {

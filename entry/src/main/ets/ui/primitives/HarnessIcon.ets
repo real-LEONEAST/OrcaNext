@@ -1,5 +1,5 @@
 import { UiIcon } from '../IconControls';
-import { harnessGlyph } from './HarnessGlyph';
+import { harnessBrandColored, harnessGlyph } from './HarnessGlyph';
 import { HarnessKind, resolveHarnessKind } from './PrimitiveModels';
 
 export { HarnessKind, resolveHarnessKind };
@@ -32,6 +32,16 @@ export struct HarnessIcon {
   }
 
   build() {
-    UiIcon({ glyph: harnessGlyph(this.kind()), iconSize: this.iconSize, tint: this.vectorTint(this.kind()) })
+    if (harnessBrandColored(this.kind())) {
+      Image(harnessGlyph(this.kind()))
+        .width(this.iconSize)
+        .height(this.iconSize)
+        .objectFit(ImageFit.Contain)
+        .borderRadius(this.kind() === 'antigravity' ? Math.max(2, Math.round(this.iconSize * 0.22)) : 0)
+        .opacity(this.muted ? 0.72 : 1)
+        .accessibilityLevel('no')
+    } else {
+      UiIcon({ glyph: harnessGlyph(this.kind()), iconSize: this.iconSize, tint: this.vectorTint(this.kind()) })
+    }
   }
 }

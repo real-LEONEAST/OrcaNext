@@ -1,5 +1,10 @@
 import type { HarnessKind } from '../../rpc/AgentHarness';
 
+// Brand-colored marks keep their palette instead of being flattened into a single tint.
+export function harnessBrandColored(kind: HarnessKind): boolean {
+  return kind === 'claude' || kind === 'codex' || kind === 'antigravity';
+}
+
 // Keep resource references static so the HAP compiler checks every asset.
 export function harnessGlyph(kind: HarnessKind): Resource {
   switch (kind) {

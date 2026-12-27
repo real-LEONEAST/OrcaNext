@@ -1,6 +1,7 @@
 import { BotFactsToolsRpc, BotMemoryDocument, classifyBotFactsError } from '../rpc/BotFactsToolsRpc';
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { Notice, LoadingSkeleton, actionFocus } from './Chrome';
+import { UiIcon } from './IconControls';
 import {
   BotMemoryFact, BotMemorySnapshot, FactWriteProblem, analyzeBotMemory, botMemoryErrorText,
   canAddFact, canSaveFactEdit, countFactMatches, shortFactPreview, verifyFactWrite, writeBlockText
@@ -523,6 +524,13 @@ export struct BotMemoryFactsPane {
     return 48;
   }
 
+  private factMenu(fact: BotMemoryFact): MenuElement[] {
+    return [
+      { value: t('bot_memory_fact_edit', '编辑'), action: () => { this.startEdit(fact); } },
+      { value: t('bot_memory_fact_forget', '忘记'), action: () => { this.askForget(fact); } }
+    ];
+  }
+
   @Builder
   header() {
     Row({ space: 8 }) {
@@ -573,11 +581,13 @@ export struct BotMemoryFactsPane {
           TextInput({ text: this.adding, placeholder: t('bot_memory_fact_add_placeholder', '输入一条长期事实') })
             .height(this.actionHeight()).layoutWeight(1).enabled(this.canWriteNow())
             .onChange((value: string) => { this.adding = value; })
-          Button(t('bot_memory_fact_save', '保存'))
-            .height(this.actionHeight()).fontSize(15).enabled(this.addEnabled())
+          Button(t('bot_memory_fact_save', '保存'), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: this.actionHeight() }).padding({ left: 16, right: 16 })
+            .borderRadius(RADIUS.control).fontSize(15).fontWeight(FontWeight.Medium).enabled(this.addEnabled())
             .opacity(this.addEnabled() ? 1 : 0.4)
-            .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
-            .focusBox(actionFocus(true)).onClick(() => { this.saveAdd(); })
+            .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
+            .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
+            .onClick(() => { this.saveAdd(); })
         }
         .width('100%').alignItems(VerticalAlign.Center)
       }
@@ -605,15 +615,17 @@ export struct BotMemoryFactsPane {
         }
         Row({ space: 8 }) {
           Blank()
-          Button(localized($r('app.string.action_cancel')))
-            .height(this.actionHeight()).fontSize(15).enabled(!this.writing)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
-            .focusBox(actionFocus()).onClick(() => { this.cancelEdit(); })
-          Button(t('bot_memory_fact_edit_save', '保存修改'))
-            .height(this.actionHeight()).fontSize(15).enabled(this.editSaveEnabled())
+          Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: this.actionHeight() }).padding({ left: 12, right: 12 })
+            .borderRadius(RADIUS.control).fontSize(15).enabled(!this.writing)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(() => { this.cancelEdit(); })
+          Button(t('bot_memory_fact_edit_save', '保存修改'), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: this.actionHeight() }).padding({ left: 16, right: 16 })
+            .borderRadius(RADIUS.control).fontSize(15).fontWeight(FontWeight.Medium).enabled(this.editSaveEnabled())
             .opacity(this.editSaveEnabled() ? 1 : 0.4)
-            .backgroundColor($r('app.color.orca_primary')).fontColor($r('app.color.orca_on_primary'))
-            .focusBox(actionFocus(true)).onClick(() => { this.saveEdit(); })
+            .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
+            .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight).onClick(() => { this.saveEdit(); })
         }
         .width('100%').alignItems(VerticalAlign.Center)
       }
@@ -651,18 +663,17 @@ export struct BotMemoryFactsPane {
         }
         .width('100%').alignItems(VerticalAlign.Center)
       }
-      Row({ space: 4 }) {
+      Row() {
         Blank()
-        Button(t('bot_memory_fact_edit', '编辑'))
-          .height(this.actionHeight()).padding({ left: 12, right: 12 }).fontSize(14)
-          .enabled(this.actionsEnabled()).opacity(this.actionsEnabled() ? 1 : 0.4)
-          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
-          .focusBox(actionFocus()).onClick(() => { this.startEdit(fact); })
-        Button(t('bot_memory_fact_forget', '忘记'))
-          .height(this.actionHeight()).padding({ left: 12, right: 12 }).fontSize(14)
-          .enabled(this.actionsEnabled()).opacity(this.actionsEnabled() ? 1 : 0.4)
-          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_danger'))
-          .focusBox(actionFocus()).onClick(() => { this.askForget(fact); })
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 18, tint: $r('app.color.orca_muted') })
+        }
+        .width(44).height(44).padding(0).borderRadius(RADIUS.tile)
+        .backgroundColor(Color.Transparent)
+        .enabled(this.actionsEnabled()).opacity(this.actionsEnabled() ? 1 : 0.4)
+        .accessibilityText(localized($r('app.string.chat_more_actions')) + ' · ' + shortFactPreview(fact.text, 24))
+        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .bindMenu(this.factMenu(fact))
       }
       .width('100%').alignItems(VerticalAlign.Center)
     }

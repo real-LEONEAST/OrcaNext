@@ -83,7 +83,8 @@ export struct ActivityPage {
                 .flexShrink(0)
             }
           }.width('100%')
-          Text([agentNeedsYou(row.status) ? localized($r('app.string.activity_attention')) : row.status, row.hostName,
+          Text([agentNeedsYou(row.status) ? localized($r('app.string.activity_attention')) : !row.paneKey || row.status === 'unverifiable' ?
+            localized($r('app.string.cache_sync_read_only')) : row.status, row.hostName,
             worktreeTitle(row.tree)].filter(part => part).join(' · '))
             .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
             .fontColor(row.unread ? $r('app.color.orca_secondary') : $r('app.color.orca_muted'))
@@ -95,6 +96,7 @@ export struct ActivityPage {
       .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText(row.title + (row.unread ? ' · ' + localized($r('app.string.read_state_unread')) : ''))
+      .enabled(row.status !== 'unverifiable' && !!row.paneKey)
       .onClick(() => this.onOpen(row))
   }
 
@@ -131,7 +133,7 @@ export struct ActivityPage {
                         .enabled(!this.busy).onClick(() => this.onRead(row))
                     }
                   }.width('100%')
-                }, (row: AgentActivityRow) => row.key + '/' + row.time.toString() + '/' + row.unread.toString())
+                }, (row: AgentActivityRow) => row.key + '/' + row.time.toString() + '/' + row.status + '/' + row.unread.toString())
               }
             } else {
               Text(this.unreadOnly ? $r('app.string.activity_no_unread') : (this.errors ? $r('app.string.activity_error') :

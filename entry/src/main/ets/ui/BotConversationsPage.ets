@@ -1,4 +1,5 @@
-import { cachedBotHome, openBotHomeConversation, readBotConversations } from '../app/BotConversations';
+import { cachedBotHome, openBotHomeConversation, previewBotDirectory, readBotConversations } from '../app/BotConversations';
+import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
 import { affectsBot, ReadChange, ReadChanges } from '../app/ViewedActivity';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -117,6 +118,8 @@ export struct BotConversationsPage {
   private stopObserving?: () => void;
   private visible = false;
   private epoch = 0;
+  private directoryIdentity = '';
+  private previewTicket = 0;
   private actionRequest = 0;
 
   aboutToAppear(): void {
@@ -163,6 +166,7 @@ export struct BotConversationsPage {
   }
 
   private cancelReads(): void {
+    this.previewTicket++;
     this.botRead.cancel();
     this.chatRead.cancel();
     this.chatRequests.clear();
@@ -175,6 +179,7 @@ export struct BotConversationsPage {
   private hostChanged(): void {
     this.epoch = 0;
     this.resetCreation();
+    this.directoryIdentity = '';
     if (this.bots.length || this.query) {
       this.clearSearchFocus();
     }
@@ -201,32 +206,60 @@ export struct BotConversationsPage {
       return;
     }
     if (this.createOpen && this.sheetTargets && !this.sheetTargets.some(target => this.connectedTarget(target))) {
-      this.creationNotice(this.createBusy ? $r('app.string.bot_create_check') : $r('app.string.agent_problem_target_changed'));
+      this.creationNotice(this.createBusy ? $r('app.string.remembered_write_unknown_roster') : $r('app.string.agent_problem_target_changed'));
       this.resetCreation();
     }
     this.syncCatalog(false);
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
-    if (this.state === ConnectionState.Connected) {
-      if (this.epoch && this.epoch !== host?.connectionEpoch) {
-        this.cancelReads();
-        this.resetAction();
-        this.pendingExpand = undefined;
+    const identity = this.state === ConnectionState.Failed || host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+    const changed = identity !== this.directoryIdentity;
+    const epoch = this.state === ConnectionState.Connected ? host?.connectionEpoch ?? 0 : 0;
+    if (changed || this.epoch !== epoch || !identity) {
+      this.cancelReads();
+      this.resetAction();
+      this.capabilities = [];
+      this.botSummaries = {};
+      this.needsYou = {};
+      if (!identity || changed) {
         this.bots = [];
         this.chats = [];
-        this.capabilities = [];
+        this.botsEnabled = true;
+        this.restoreOffset = true;
       }
-      this.epoch = host?.connectionEpoch ?? 0;
+      if (this.epoch || !identity) this.pendingExpand = undefined;
+      this.epoch = epoch;
+      this.directoryIdentity = identity;
+      if (identity) this.previewDirectory();
+    }
+    if (identity && epoch) {
       this.problem = '';
       this.loadBots(false);
     } else {
-      this.pendingExpand = undefined;
-      this.restoreOffset = true;
-      this.bots = [];
-      this.chats = [];
-      this.cancelReads();
-      this.resetAction();
       this.problem = host?.lastError ? friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
+    }
+  }
+
+  private previewDirectory(): void {
+    const id = this.hostId;
+    const bot = this.botId;
+    const identity = this.directoryIdentity;
+    const ticket = ++this.previewTicket;
+    const current = (): boolean => this.visible && this.active && ticket === this.previewTicket &&
+      id === this.hostId && identity === this.directoryIdentity;
+    if (!this.acrossHosts() && !this.bots.length) {
+      snapshots.read(id, snapshotKind('bots', identity)).then(page => {
+        if (current() && this.botStatus.phase !== 'ready' && !this.bots.length && page?.payload.listing) {
+          this.bots = page.payload.listing.bots;
+        }
+      });
+    }
+    if (bot && !this.chats.length) {
+      previewBotDirectory(id, identity, bot, current).then(page => {
+        if (page && current() && bot === this.botId && this.chatStatus.phase !== 'ready' && !this.chats.length) {
+          this.chats = page.chats;
+        }
+      });
     }
   }
 
@@ -280,11 +313,13 @@ export struct BotConversationsPage {
 
   private loadChats(force: boolean): void {
     const bot = this.bots.find(entry => entry.id === this.botId);
-    if (!bot) {
+    if (!bot || this.state !== ConnectionState.Connected) {
       return;
     }
+    this.previewDirectory();
     this.chatRead.ensure<BotConversation[]>(this.pageId, 'bots.chats', this.epoch, true, force,
       () => this.readChats(bot, force), chats => {
+        this.previewTicket++;
         this.chats = chats;
         if (!this.acrossHosts() && this.query.trim()) {
           this.searchCatalog.setChats(bot.id, chats);
@@ -393,7 +428,7 @@ export struct BotConversationsPage {
       return;
     }
     const scope = JSON.stringify(this.homeRows.map(row =>
-      [row.key, this.service!.getHostSnapshot(row.hostId)?.connectionEpoch]));
+      [row.key, row.stale, this.service!.getHostSnapshot(row.hostId)?.connectionEpoch]));
     if (!force && scope === this.searchScope) {
       return;
     }
@@ -401,7 +436,7 @@ export struct BotConversationsPage {
     this.homeSearch.reset();
     this.homeMatches = {};
     this.searchPhase = 'loading';
-    this.homeSearch.readRows<HomeBotRow>(this.homeRows, row => row.key,
+    this.homeSearch.readRows<HomeBotRow>(this.homeRows.filter(row => !row.stale), row => row.key,
       row => this.readChats(row.bot, force, row.hostId), () => this.updateHomeMatches(), incomplete => {
       this.searchPhase = incomplete ? 'incomplete' : 'ready';
     });
@@ -537,7 +572,8 @@ export struct BotConversationsPage {
   }
 
   private async openChat(bot: DesktopBot, chat?: BotConversation, home: boolean = false): Promise<void> {
-    if ((!home && !chat) || this.actionBusy || this.state !== ConnectionState.Connected) {
+    if ((!home && !chat) || this.actionBusy || this.state !== ConnectionState.Connected ||
+      this.botStatus.phase !== 'ready') {
       return;
     }
     this.actionProblem = '';
@@ -851,6 +887,7 @@ export struct BotConversationsPage {
       .accessibilityText(localized($r('app.string.bot_open')) + ' ' + bot.name + (row ? ' · ' + row.hostName : ''))
       .onClick(() => {
         this.searchInput.stopEditing();
+        if (row?.stale) return;
         if (row && this.onHomeBotOpen) {
           this.onHomeBotOpen(row);
         } else {
@@ -951,7 +988,13 @@ export struct BotConversationsPage {
   @Builder
   private conversations(bot: DesktopBot) {
     Column() {
-      this.botActions(bot)
+      if (this.chats.length && this.chatStatus.phase !== 'ready') {
+        Text(this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow' ?
+          $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
+          .fontSize(12).fontColor($r('app.color.orca_muted'))
+      } else if (this.botStatus.phase === 'ready') {
+        this.botActions(bot)
+      }
       ReadNotice({ read: this.chatStatus, subject: localized($r('app.string.bot_chats')), retry: () => this.loadChats(true) })
       if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
         LoadingSkeleton({ label: localized($r('app.string.bot_loading_chats')), rows: [0, 1] })
@@ -959,6 +1002,7 @@ export struct BotConversationsPage {
         Notice({ title: localized($r('app.string.bot_no_chats')) })
       }
       BotChatRows({ hostId: this.hostId, bot, chats: this.chats, inset: 36, chatContent: this.chatRow })
+        .enabled(this.chatStatus.phase === 'ready' && this.state === ConnectionState.Connected)
     }.width('100%').padding({ bottom: 6 })
   }
 
@@ -1122,7 +1166,6 @@ export struct BotConversationsPage {
       }.height(56).width('100%').padding({ right: 6 }).alignItems(VerticalAlign.Center)
         // Each sheet needs its own stable ArkUI target, independent of the available actions.
         .bindSheet($$this.createOpen, this.createSheet(), {
-          title: { title: localized(this.createKind === 'bot' ? $r('app.string.bot_create_new') : $r('app.string.bot_create_group')) },
           height: SheetSize.LARGE, showClose: false, preferType: SheetType.BOTTOM,
           onWillDismiss: (action: DismissSheetAction) => this.dismissCreation(action),
           onDisappear: () => this.createDismissed(),
@@ -1145,11 +1188,17 @@ export struct BotConversationsPage {
       if (this.entry() === 'first') {
         Notice({ title: localized($r('app.string.bot_empty')), action: localized($r('app.string.bot_create_new')),
           onAction: () => this.startCreate('bot') })
-      } else if (this.state !== ConnectionState.Connected && !this.hasHomeRows()) {
+      } else if (this.state !== ConnectionState.Connected && !this.hasHomeRows() && !this.bots.length) {
         Notice({ title: this.hostId ? localized($r('app.string.bot_wait_connection')) : localized($r('app.string.bot_pair_hint')), detail: this.problem,
           action: localized(this.hostId ? $r('app.string.action_reconnect') : $r('app.string.home_pair_computer')),
           onAction: () => this.hostId ? this.refresh() : this.onPair() })
       } else {
+        if (this.acrossHosts() ? this.homeHosts.some(host => host.stale || host.groupsStale) :
+          this.bots.length > 0 && this.botStatus.phase !== 'ready') {
+          Text(this.botStatus.phase === 'loading' || this.botStatus.phase === 'slow' ?
+            $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
+            .fontSize(12).fontColor($r('app.color.orca_muted'))
+        }
         ReadNotice({ read: this.botStatus, subject: localized($r('app.string.nav_bots')), retry: () => this.refresh() })
         if (!this.acrossHosts() && !this.botsEnabled) {
           Notice({ title: localized($r('app.string.bot_pc_closed')) })

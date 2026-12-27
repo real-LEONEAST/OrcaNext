@@ -8,6 +8,7 @@ import {
   CHAT_CACHE_BYTES, CHAT_CACHE_SESSIONS, CHAT_TAIL_LIMIT, ChatTailCache,
 } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { openChatTailCache } from '../entry/src/main/ets/storage/HarmonyStores.ets';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import {
   botMentionToken, editBotMentions, visibleBotMentions,
 } from '../entry/src/main/ets/ui/models/ChatMentions.ets';
@@ -75,12 +76,15 @@ test('the Harmony cache reopens with the last page, strictly scoped by host, ses
   const workspace = { worktreeId: 'tree', tabId: 'tab' };
   const host = 'fixture-primary';
   const secondHost = 'fixture-secondary';
-  const cache = await openChatTailCache({});
-  cache.write(host, 'chat', 'journal', Array.from({ length: 70 }, (_, index) => message(index + 1, 'primary')), workspace);
-  cache.write(secondHost, 'chat', 'journal', [message(1, 'secondary')], workspace, 'bot');
+  const profiles = [host, secondHost].map(hostId => ({ hostId, publicKeyB64: hostId + '-key' }));
+  const hosts = { list: () => profiles.map(profile => ({ profile })) };
+  const cache = await openChatTailCache({}, hosts);
+  cache.write(host, 'chat', 'journal', Array.from({ length: 70 }, (_, index) => message(index + 1, 'primary')),
+    workspace, undefined, pairingScope(profiles[0]));
+  cache.write(secondHost, 'chat', 'journal', [message(1, 'secondary')], workspace, 'bot', pairingScope(profiles[1]));
   await cache.flush();
 
-  const reopened = await openChatTailCache({});
+  const reopened = await openChatTailCache({}, hosts);
   assert.equal(reopened.read(host, 'chat').items.length, CHAT_TAIL_LIMIT);
   assert.equal(reopened.read(host, 'chat').items[0].sequence, 21);
   assert.equal(words(reopened.read(secondHost, 'chat').items[0]), 'secondary');
@@ -94,12 +98,12 @@ test('the Harmony cache reopens with the last page, strictly scoped by host, ses
   assert.equal(cachedBotHome(reopened, host, bot), undefined);
   assert.equal(cachedBotHome(reopened, secondHost, bot, { home: true, closed: true, liveSessionId: 'chat' }), undefined);
 
-  reopened.write(secondHost, 'new-home', 'journal', [message(1, 'new Bot home')], undefined, 'bot');
+  reopened.write(secondHost, 'new-home', 'journal', [message(1, 'new Bot home')], undefined, 'bot', pairingScope(profiles[1]));
   assert.ok(reopened.read(secondHost, 'chat'));
   assert.equal(cachedBotHome(reopened, secondHost, bot).liveSessionId, 'new-home');
   reopened.keepHosts([secondHost]);
   await reopened.flush();
-  const pruned = await openChatTailCache({});
+  const pruned = await openChatTailCache({}, hosts);
   assert.equal(pruned.read(host, 'chat'), undefined);
   assert.equal(words(pruned.read(secondHost, 'chat').items[0]), 'secondary');
 });
@@ -126,6 +130,49 @@ test('the tail cache evicts least recently used entries and enforces its total e
   assert.ok(JSON.parse(saved).length < CHAT_CACHE_SESSIONS);
   assert.ok(new ChatTailCache(saved).read('host', 'large-' + (CHAT_CACHE_SESSIONS - 1)));
   assert.equal(new ChatTailCache('bad storage').read('host', 'new'), undefined);
+});
+
+test('identical sanitized chat tails skip repeated savedAt writes until renewal and still flush on demand', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1700000000000 });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const saved = [];
+  const cache = new ChatTailCache('', async value => { saved.push(JSON.parse(value)); });
+  const item = message(1, 'stable preview');
+  const location = { worktreeId: 'tree', tabId: 'tab' };
+  const pairing = 'a'.repeat(64);
+  cache.write('host', 'chat', 'journal', [item], location, 'bot', pairing);
+  cache.write('host', 'chat', 'journal', [item], location, 'bot', pairing);
+  t.mock.timers.tick(10);
+  cache.write('host', 'chat', 'journal', [item], location, 'bot', pairing);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0][0].savedAt, 1700000000000);
+  assert.equal(cache.read('host', 'chat').savedAt, 1700000000000);
+
+  cache.write('host', 'chat', 'journal', [item], location, 'bot', pairing);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(saved.length, 1);
+
+  t.mock.timers.tick(10);
+  const changedAt = Date.now();
+  cache.write('host', 'chat', 'journal', [message(1, 'changed preview')], location, 'bot', pairing);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(saved.length, 2);
+  assert.equal(saved[1][0].savedAt, changedAt);
+
+  t.mock.timers.tick(3600000);
+  const renewedAt = Date.now();
+  cache.write('host', 'chat', 'journal', [message(1, 'changed preview')], location, 'bot', pairing);
+  t.mock.timers.tick(600);
+  await settle();
+  assert.equal(saved.length, 3);
+  assert.equal(saved[2][0].savedAt, renewedAt);
+
+  await cache.flush();
+  assert.equal(saved.length, 4);
 });
 
 test('cached previews omit RPC credentials, tool payloads, attachment paths and credential-shaped message text', async () => {

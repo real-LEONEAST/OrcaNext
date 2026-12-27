@@ -1,3 +1,4 @@
+import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { ReadChanges } from '../app/ViewedActivity';
 import { AgentActivityRow } from '../rpc/AgentActivity';
@@ -20,6 +21,7 @@ import {
 } from './models/WorkspacePresentation';
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { UiIcon } from './IconControls';
+import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { localized, localizedArgs } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
@@ -301,6 +303,33 @@ export struct WorkspaceListPage {
   private stopObserving?: () => void;
   private epoch = 0;
   private scope?: string;
+  private identity = '';
+  @State private treeConfirmed: boolean = false;
+  @State private reposConfirmed: boolean = false;
+
+  private restoreWorkspace(identity: string): void {
+    const current = (): boolean => this.visible && this.identity === identity;
+    snapshots.read(this.hostId, snapshotKind('repos', identity)).then(page => {
+      if (current() && !this.reposConfirmed && !this.repos.length && page?.payload.repos) {
+        this.repos = page.payload.repos;
+        this.updateRows();
+      }
+    });
+    snapshots.read(this.hostId, snapshotKind('worktrees', identity)).then(page => {
+      if (current() && !this.hasWorktrees && page?.payload.worktrees?.length) {
+        this.applyWorktrees({ worktrees: page.payload.worktrees, totalCount: page.payload.worktrees.length,
+          truncated: page.payload.truncated === true });
+      }
+    });
+  }
+
+  private openAgent(row: AgentActivityRow): void {
+    if (this.treeConfirmed && row.paneKey && row.status !== 'unverifiable') this.onAgentOpen(row);
+  }
+
+  private openTree(tree: Worktree): void {
+    if (this.treeConfirmed) this.onOpen(tree);
+  }
   private visible = false;
 
   aboutToAppear(): void {
@@ -321,6 +350,10 @@ export struct WorkspaceListPage {
   }
 
   private cancelReads(): void {
+    this.treeConfirmed = false;
+    this.reposConfirmed = false;
+    this.organizeOpen = false;
+    this.createOpen = false;
     this.repoCatalogVersion++;
     this.repoCatalog = undefined;
     this.repoRead.cancel();
@@ -330,6 +363,7 @@ export struct WorkspaceListPage {
   }
 
   private hostChanged(): void {
+    this.identity = '';
     this.filterOpen = false;
     this.createOpen = false;
     this.epoch = 0;
@@ -352,11 +386,23 @@ export struct WorkspaceListPage {
       return;
     }
     const host = this.service!.getHostSnapshot(this.hostId);
-    this.transport = host?.connectionTransport;
     this.state = host?.state ?? ConnectionState.Idle;
+    const identity = host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+    if (this.identity !== identity) {
+      this.cancelReads();
+      this.identity = identity;
+      this.repos = [];
+      this.worktrees = [];
+      this.hasWorktrees = false;
+      this.truncated = false;
+      this.updateRows();
+      if (identity) this.restoreWorkspace(identity);
+    }
+    this.transport = host?.connectionTransport;
     this.needsPairing = host?.fault?.action === 'pair';
     this.connectionProblem = host?.fault ? faultMessage(host.fault, localized($r('app.string.ws_connect_failed'))) : '';
-    if (this.state === ConnectionState.Connected) {
+    if (this.state === ConnectionState.Connected && !this.needsPairing) {
+      if (this.epoch !== host?.connectionEpoch) this.cancelReads();
       this.epoch = host?.connectionEpoch ?? 0;
       this.ensureCatalog();
     } else {
@@ -396,6 +442,11 @@ export struct WorkspaceListPage {
         }).catch(() => {});
         return !scope && refreshed ? refreshed : rpc.readWorktrees(scope, force);
       }, listing => {
+        this.treeConfirmed = true;
+        if (!scope) {
+          snapshots.write(this.hostId, snapshotKind('worktrees', this.identity),
+            { worktrees: listing.worktrees, truncated: listing.truncated });
+        }
         this.applyWorktrees(listing);
         if (!scope && listing.truncated && onlyRepo) {
           this.loadWorktrees(false);
@@ -414,6 +465,8 @@ export struct WorkspaceListPage {
     }
     this.repoRead.ensure<RepoList>(this.pageId, 'repo.list', this.epoch, this.filters.repoIds.length === 0, force,
       () => rpc.readRepos(force), listing => {
+        this.reposConfirmed = true;
+        snapshots.write(this.hostId, snapshotKind('repos', this.identity), { repos: listing.repos });
         this.applyRepos(listing);
         const selected = this.filters.repoIds.filter(id => this.repos.some(repo => repo.id === id));
         if (selected.length !== this.filters.repoIds.length) {
@@ -444,6 +497,7 @@ export struct WorkspaceListPage {
   }
 
   private applyWorktrees(listing: WorktreeList): void {
+    if (this.hasWorktrees && this.worktrees === listing.worktrees && this.truncated === listing.truncated) return;
     this.worktrees = listing.worktrees;
     this.hasWorktrees = true;
     this.truncated = listing.truncated;
@@ -576,7 +630,7 @@ export struct WorkspaceListPage {
   }
 
   private openCreate(): void {
-    if (this.state !== ConnectionState.Connected || !this.repos.some(creatableRepo)) return;
+    if (!this.reposConfirmed || this.state !== ConnectionState.Connected || !this.repos.some(creatableRepo)) return;
     this.createDraft = this.createDrafts.get(this.hostId) ?? new WorkspaceCreateDraft();
     this.createDrafts.set(this.hostId, this.createDraft);
     const onlyRepo = this.filters.repoIds.length === 1 ? this.filters.repoIds[0] : '';
@@ -587,7 +641,7 @@ export struct WorkspaceListPage {
   }
 
   private openOrganize(tree: Worktree): void {
-    if (this.state !== ConnectionState.Connected || this.organizeBusy) {
+    if (!this.treeConfirmed || this.state !== ConnectionState.Connected || this.organizeBusy) {
       return;
     }
     this.organizeTree = tree;
@@ -605,7 +659,7 @@ export struct WorkspaceListPage {
 
   private async organize(tree: Worktree, action: string, status?: string): Promise<void> {
     const current = this.worktrees.find(row => row.id === tree.id);
-    if (!current || this.organizeBusy || this.state !== ConnectionState.Connected) {
+    if (!this.treeConfirmed || !current || this.organizeBusy || this.state !== ConnectionState.Connected) {
       return;
     }
     const host = this.hostId;
@@ -659,58 +713,115 @@ export struct WorkspaceListPage {
       (tree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread'))),
       { type: ButtonType.Normal })
       .height('100%').padding(12).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_soft_accent'))
-      .fontColor($r('app.color.orca_ink')).enabled(!this.organizeBusy && this.state === ConnectionState.Connected)
+      .fontColor($r('app.color.orca_ink')).enabled(this.treeConfirmed && !this.organizeBusy && this.state === ConnectionState.Connected)
       .onClick(() => this.organize(tree, action))
   }
 
   @Builder
   organizeSheet() {
     if (this.organizeTree) {
-      Column({ space: 10 }) {
-        if (this.organizeProblem) {
-          Notice({ title: this.organizeProblem })
-        }
-        Flex({ wrap: FlexWrap.Wrap }) {
-          Button(this.organizeTree.isPinned ? localized($r('app.string.ws_unpin')) : localized($r('app.string.ws_pin'))).margin(4).enabled(!this.organizeBusy)
-            .onClick(() => this.organize(this.organizeTree!, 'pin'))
-          Button(this.organizeTree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread'))).margin(4).enabled(!this.organizeBusy)
-            .onClick(() => this.organize(this.organizeTree!, 'read'))
-        }
-        if (!this.organizeTree.isArchived) {
-          Button($r('app.string.ws_new_tab'), { type: ButtonType.Normal })
-            .width('100%').height(48).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
-            .fontColor($r('app.color.orca_accent')).focusBox(actionFocus())
-            .enabled(!this.organizeBusy && this.state === ConnectionState.Connected)
-            .onClick(() => {
-              const tree = this.organizeTree;
-              if (!tree || tree.isArchived || this.state !== ConnectionState.Connected) return;
-              this.organizeOpen = false;
-              this.onNewTab(tree);
-            })
-          if (this.workspaceStatuses.length) {
-            Select(this.workspaceStatuses.map((choice): SelectOption => ({ value: choice.label })))
-              .selected(this.workspaceStatuses.findIndex(choice => choice.id === this.organizeTree?.workspaceStatus))
-              .value(this.workspaceStatuses.find(choice => choice.id === this.organizeTree?.workspaceStatus)?.label ?? localized($r('app.string.ws_move_status_short')))
-              .enabled(!this.organizeBusy).accessibilityText(localized($r('app.string.ws_move_status'))).onSelect(index => {
-                this.organize(this.organizeTree!, 'status', this.workspaceStatuses[index]?.id);
-              })
+      Scroll() {
+        Column({ space: 12 }) {
+          if (this.organizeProblem) {
+            Notice({ title: this.organizeProblem })
           }
-          TextInput({ text: this.organizeName, placeholder: localized($r('app.string.ws_name_placeholder')) }).maxLength(160)
-            .width('100%').height(48).padding({ left: 14, right: 14 }).fontColor($r('app.color.orca_ink'))
-            .placeholderColor($r('app.color.orca_muted')).backgroundColor($r('app.color.orca_raised'))
-            .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(RADIUS.control)
-            .enabled(!this.organizeBusy).onChange(value => this.organizeName = value)
-          Button(localized($r('app.string.ws_save_name'))).enabled(!this.organizeBusy && !!this.organizeName.trim())
-            .onClick(() => this.organize(this.organizeTree!, 'rename'))
-          if (this.confirmSleep) {
-            Text($r('app.string.ws_sleep_hint')).fontColor($r('app.color.orca_ink'))
-            Button(localized($r('app.string.ws_sleep_confirm'))).enabled(!this.organizeBusy).onClick(() => this.organize(this.organizeTree!, 'sleep'))
-          } else {
-            Button(localized($r('app.string.ws_sleep')), { type: ButtonType.Normal })
-              .borderRadius(RADIUS.control).enabled(!this.organizeBusy).onClick(() => this.confirmSleep = true)
+          GroupedCard() {
+            Column() {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 10 }) {
+                  Text(this.organizeTree.isPinned ? localized($r('app.string.ws_unpin')) : localized($r('app.string.ws_pin')))
+                    .fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                  UiIcon({ glyph: $r('app.media.ui_arrow_up'), iconSize: 18, tint: $r('app.color.orca_muted') })
+                }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 12 })
+                .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+                .enabled(this.treeConfirmed && !this.organizeBusy && this.state === ConnectionState.Connected)
+                .focusBox(actionFocus()).onClick(() => this.organize(this.organizeTree!, 'pin'))
+              GroupedDivider({ insetStart: 14 })
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 10 }) {
+                  Text(this.organizeTree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread')))
+                    .fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                  UiIcon({ glyph: $r('app.media.ui_check'), iconSize: 18, tint: $r('app.color.orca_muted') })
+                }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 12 })
+                .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+                .enabled(this.treeConfirmed && !this.organizeBusy && this.state === ConnectionState.Connected)
+                .focusBox(actionFocus()).onClick(() => this.organize(this.organizeTree!, 'read'))
+              if (!this.organizeTree.isArchived) {
+                GroupedDivider({ insetStart: 14 })
+                Button($r('app.string.ws_new_tab'), { type: ButtonType.Normal })
+                  .width('100%').height(48).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+                  .fontColor($r('app.color.orca_accent')).focusBox(actionFocus())
+                  .enabled(this.treeConfirmed && !this.organizeBusy && this.state === ConnectionState.Connected)
+                  .onClick(() => {
+                    const tree = this.organizeTree;
+                    if (!tree || tree.isArchived || this.state !== ConnectionState.Connected) return;
+                    this.organizeOpen = false;
+                    this.onNewTab(tree);
+                  })
+              }
+            }.width('100%')
           }
-        }
-      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+          if (!this.organizeTree.isArchived) {
+            GroupedCard() {
+              Column() {
+                if (this.workspaceStatuses.length) {
+                  Row({ space: 8 }) {
+                    Text(localized($r('app.string.ws_move_status'))).fontSize(15)
+                      .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                    Select(this.workspaceStatuses.map((choice): SelectOption => ({ value: choice.label })))
+                      .selected(this.workspaceStatuses.findIndex(choice => choice.id === this.organizeTree?.workspaceStatus))
+                      .value(this.workspaceStatuses.find(choice => choice.id === this.organizeTree?.workspaceStatus)?.label ?? localized($r('app.string.ws_move_status_short')))
+                      .enabled(!this.organizeBusy).accessibilityText(localized($r('app.string.ws_move_status')))
+                      .onSelect(index => {
+                        this.organize(this.organizeTree!, 'status', this.workspaceStatuses[index]?.id);
+                      })
+                  }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
+                  GroupedDivider({ insetStart: 12 })
+                }
+                Column({ space: 6 }) {
+                  Text($r('app.string.ws_save_name')).fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
+                  TextInput({ text: this.organizeName, placeholder: localized($r('app.string.ws_name_placeholder')) }).maxLength(160)
+                    .width('100%').height(44).padding({ left: 14, right: 14 }).fontSize(15)
+                    .fontColor($r('app.color.orca_ink')).placeholderColor($r('app.color.orca_muted'))
+                    .backgroundColor($r('app.color.orca_raised'))
+                    .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(RADIUS.control)
+                    .focusBox(actionFocus())
+                    .enabled(!this.organizeBusy).onChange(value => this.organizeName = value)
+                  Button(localized($r('app.string.ws_save_name')), { type: ButtonType.Normal })
+                    .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+                    .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+                    .focusBox(actionFocus())
+                    .enabled(!this.organizeBusy && !!this.organizeName.trim())
+                    .alignSelf(ItemAlign.End)
+                    .onClick(() => this.organize(this.organizeTree!, 'rename'))
+                }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+              }.width('100%')
+            }
+            GroupedCard() {
+              Column({ space: 6 }) {
+                if (this.confirmSleep) {
+                  Text($r('app.string.ws_sleep_hint')).fontSize(14).lineHeight('20fp')
+                    .fontColor($r('app.color.orca_ink')).width('100%')
+                  Button(localized($r('app.string.ws_sleep_confirm')), { type: ButtonType.Normal })
+                    .width('100%').height(44).borderRadius(RADIUS.control)
+                    .backgroundColor($r('app.color.orca_danger_surface'))
+                    .fontColor($r('app.color.orca_danger')).fontSize(15).fontWeight(FontWeight.Medium)
+                    .focusBox(actionFocus()).enabled(!this.organizeBusy)
+                    .onClick(() => this.organize(this.organizeTree!, 'sleep'))
+                } else {
+                  Button(localized($r('app.string.ws_sleep')), { type: ButtonType.Normal })
+                    .width('100%').height(44).borderRadius(RADIUS.control)
+                    .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_danger')).fontSize(15)
+                    .focusBox(actionFocus()).enabled(!this.organizeBusy)
+                    .onClick(() => this.confirmSleep = true)
+                }
+              }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+            }
+          }
+        }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+      }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
     }
   }
 
@@ -753,38 +864,57 @@ export struct WorkspaceListPage {
   @Builder
   cardOption(title: string, on: boolean, action: (on: boolean) => void) {
     Row() {
-      Text(title).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+      Text(title).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: on }).accessibilityText(title)
         .onChange(action)
-    }.width('100%').constraintSize({ minHeight: 44 })
+    }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 10 })
   }
 
   @Builder
   filtersSheet() {
     if (this.projectPickerOpen) {
       Scroll() {
-        Column({ space: 8 }) {
-          Button(localized($r('app.string.ws_back_filters'))).height(44).focusBox(actionFocus()).onClick(() => this.projectPickerOpen = false)
+        Column({ space: 12 }) {
+          Row({ space: 8 }) {
+            Button(localized($r('app.string.ws_back_filters')), { type: ButtonType.Normal })
+              .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+              .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+              .focusBox(actionFocus()).onClick(() => this.projectPickerOpen = false)
+            Text(localized($r('app.string.ws_search_projects'))).fontSize(16).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.width('100%').alignItems(VerticalAlign.Center)
           TextInput({ text: this.projectQuery, placeholder: localized($r('app.string.ws_search_projects')) }).height(44).width('100%')
             .padding({ left: 14, right: 14 }).fontColor($r('app.color.orca_ink'))
             .placeholderColor($r('app.color.orca_muted')).backgroundColor($r('app.color.orca_raised'))
             .border({ width: 0.5, color: $r('app.color.orca_border_subtle') }).borderRadius(22)
             .onChange(text => this.projectQuery = text)
-          Button(localized($r('app.string.ws_select_all_projects'))).width('100%').height(44).onClick(() => this.filters.repoIds = [])
-          ForEach(this.repos.filter(repo => this.matchesProject(repo)), (repo: Repo) => {
-            Row({ space: 8 }) {
-              ProjectMark({ repo })
-              Text(repo.displayName).fontSize(14).fontColor($r('app.color.orca_ink')).layoutWeight(1)
-                .onClick(() => this.setProject(repo, !this.projectSelected(repo)))
-              Checkbox({ name: repo.id }).select(this.projectSelected(repo)).enabled(this.canToggleProject(repo))
-                .accessibilityText(repo.displayName)
-                .onChange(checked => this.setProject(repo, checked))
-            }.width('100%').constraintSize({ minHeight: 44 })
-          }, (repo: Repo) => repo.id)
+          GroupedCard() {
+            Column() {
+              Button(localized($r('app.string.ws_select_all_projects')), { type: ButtonType.Normal })
+                .width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12 })
+                .borderRadius(RADIUS.control).fontSize(15).fontColor($r('app.color.orca_accent'))
+                .backgroundColor(Color.Transparent).focusBox(actionFocus())
+                .onClick(() => this.filters.repoIds = [])
+              ForEach(this.repos.filter(repo => this.matchesProject(repo)), (repo: Repo) => {
+                GroupedDivider({ insetStart: 14 })
+                Row({ space: 8 }) {
+                  ProjectMark({ repo })
+                  Text(repo.displayName).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .onClick(() => this.setProject(repo, !this.projectSelected(repo)))
+                  Checkbox({ name: repo.id }).select(this.projectSelected(repo)).enabled(this.canToggleProject(repo))
+                    .accessibilityText(repo.displayName)
+                    .onChange(checked => this.setProject(repo, checked))
+                }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 10, top: 4, bottom: 4 })
+              }, (repo: Repo) => repo.id)
+            }.width('100%')
+          }
           if (this.projectQuery && !this.repos.some(repo => this.matchesProject(repo))) {
             Text($r('app.string.ws_no_matching_projects')).fontColor($r('app.color.orca_muted'))
+              .padding({ left: 4 })
           }
-        }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
+        }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
       }.scrollBar(BarState.Off)
     } else {
       this.filterOverview()
@@ -794,51 +924,78 @@ export struct WorkspaceListPage {
   @Builder
   filterOverview() {
     Scroll() {
-      Column({ space: 10 }) {
-        Text($r('app.string.ws_filter_title')).fontSize(18).fontColor($r('app.color.orca_ink'))
-        Button(this.filters.repoIds.length ?
-          localizedArgs($r('app.string.ws_projects_selected'), this.filters.repoIds.length) :
-          localized($r('app.string.ws_projects_all')))
-          .height(44).width('100%').focusBox(actionFocus()).onClick(() => {
-            this.projectQuery = '';
-            this.projectPickerOpen = true;
-          })
-        Text($r('app.string.ws_status')).fontSize(13).fontColor($r('app.color.orca_muted'))
-        Select([{ value: localized($r('app.string.ws_all')) }, { value: localized($r('app.string.ws_has_unread')) },
-          { value: localized($r('app.string.ws_archived')) }])
-          .selected(this.filters.status === 'archived' ? 2 : this.filters.status === 'unread' ? 1 : 0)
-          .value(this.filters.status === 'archived' ? localized($r('app.string.ws_archived')) :
-            this.filters.status === 'unread' ? localized($r('app.string.ws_has_unread')) : localized($r('app.string.ws_all')))
-          .width('100%').accessibilityText(localized($r('app.string.ws_filter_status_a11y'))).focusBox(actionFocus())
-          .onSelect((index: number) => this.filters.status = ['', 'unread', 'archived'][index])
-        Text($r('app.string.ws_group')).fontSize(13).fontColor($r('app.color.orca_muted'))
-        Select(groupingOptions())
-          .selected(this.filters.grouping).value(groupingOptions()[this.filters.grouping].value)
-          .width('100%').accessibilityText(localized($r('app.string.ws_group_a11y'))).focusBox(actionFocus())
-          .onSelect((index: number) => this.filters.grouping = index as WorkspaceGrouping)
-        Text($r('app.string.ws_sort')).fontSize(13).fontColor($r('app.color.orca_muted'))
-        Select(orderOptions())
-          .selected(this.filters.order).value(orderOptions()[this.filters.order].value)
-          .width('100%').accessibilityText(localized($r('app.string.ws_sort_a11y'))).focusBox(actionFocus())
-          .onSelect((index: number) => this.filters.order = index as WorkspaceOrder)
-        if (this.filters.grouping === WorkspaceGrouping.Repository) {
-          Text($r('app.string.ws_project_sort')).fontSize(13).fontColor($r('app.color.orca_muted'))
-          Select([{ value: localized($r('app.string.ws_order_computer')) },
-            { value: localized($r('app.string.ws_project_name')) }])
-            .selected(this.filters.projectByName ? 1 : 0).value(this.filters.projectByName ? localized($r('app.string.ws_project_name')) :
-              localized($r('app.string.ws_order_computer')))
-            .width('100%').accessibilityText(localized($r('app.string.ws_project_sort')))
-            .onSelect(index => this.filters.projectByName = index === 1)
+      Column({ space: 12 }) {
+        Text($r('app.string.ws_filter_title')).fontSize(18).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.orca_ink')).width('100%')
+        GroupedCard() {
+          Column() {
+            Button(this.filters.repoIds.length ?
+              localizedArgs($r('app.string.ws_projects_selected'), this.filters.repoIds.length) :
+              localized($r('app.string.ws_projects_all')), { type: ButtonType.Normal })
+              .constraintSize({ minHeight: 48 }).width('100%').padding({ left: 12, right: 12 })
+              .borderRadius(RADIUS.control).fontSize(15).fontColor($r('app.color.orca_ink'))
+              .backgroundColor(Color.Transparent).focusBox(actionFocus())
+              .onClick(() => {
+                this.projectQuery = '';
+                this.projectPickerOpen = true;
+              })
+            GroupedDivider({ insetStart: 12 })
+            Row({ space: 8 }) {
+              Text($r('app.string.ws_status')).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+              Select([{ value: localized($r('app.string.ws_all')) }, { value: localized($r('app.string.ws_has_unread')) },
+                { value: localized($r('app.string.ws_archived')) }])
+                .selected(this.filters.status === 'archived' ? 2 : this.filters.status === 'unread' ? 1 : 0)
+                .value(this.filters.status === 'archived' ? localized($r('app.string.ws_archived')) :
+                  this.filters.status === 'unread' ? localized($r('app.string.ws_has_unread')) : localized($r('app.string.ws_all')))
+                .accessibilityText(localized($r('app.string.ws_filter_status_a11y'))).focusBox(actionFocus())
+                .onSelect((index: number) => this.filters.status = ['', 'unread', 'archived'][index])
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
+            GroupedDivider({ insetStart: 12 })
+            Row({ space: 8 }) {
+              Text($r('app.string.ws_group')).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+              Select(groupingOptions())
+                .selected(this.filters.grouping).value(groupingOptions()[this.filters.grouping].value)
+                .accessibilityText(localized($r('app.string.ws_group_a11y'))).focusBox(actionFocus())
+                .onSelect((index: number) => this.filters.grouping = index as WorkspaceGrouping)
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
+            GroupedDivider({ insetStart: 12 })
+            Row({ space: 8 }) {
+              Text($r('app.string.ws_sort')).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+              Select(orderOptions())
+                .selected(this.filters.order).value(orderOptions()[this.filters.order].value)
+                .accessibilityText(localized($r('app.string.ws_sort_a11y'))).focusBox(actionFocus())
+                .onSelect((index: number) => this.filters.order = index as WorkspaceOrder)
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
+            if (this.filters.grouping === WorkspaceGrouping.Repository) {
+              GroupedDivider({ insetStart: 12 })
+              Row({ space: 8 }) {
+                Text($r('app.string.ws_project_sort')).fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                Select([{ value: localized($r('app.string.ws_order_computer')) },
+                  { value: localized($r('app.string.ws_project_name')) }])
+                  .selected(this.filters.projectByName ? 1 : 0).value(this.filters.projectByName ? localized($r('app.string.ws_project_name')) :
+                    localized($r('app.string.ws_order_computer')))
+                  .accessibilityText(localized($r('app.string.ws_project_sort'))).focusBox(actionFocus())
+                  .onSelect(index => this.filters.projectByName = index === 1)
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 8 })
+            }
+          }.width('100%')
         }
-        Text($r('app.string.ws_cards')).fontSize(13).fontColor($r('app.color.orca_muted'))
-        this.cardOption(localized($r('app.string.ws_agents')), this.filters.showAgents, (on: boolean) => this.filters.showAgents = on)
-        this.cardOption(localized($r('app.string.ws_branch')), this.filters.showBranch, (on: boolean) => this.filters.showBranch = on)
-        this.cardOption(localized($r('app.string.ws_badges')), this.filters.showBadges, (on: boolean) => this.filters.showBadges = on)
-        Button(localized($r('app.string.action_done'))).height(48).width('100%').fontColor($r('app.color.orca_on_primary'))
+        GroupedCard() {
+          Column() {
+            this.cardOption(localized($r('app.string.ws_agents')), this.filters.showAgents, (on: boolean) => this.filters.showAgents = on)
+            GroupedDivider({ insetStart: 12 })
+            this.cardOption(localized($r('app.string.ws_branch')), this.filters.showBranch, (on: boolean) => this.filters.showBranch = on)
+            GroupedDivider({ insetStart: 12 })
+            this.cardOption(localized($r('app.string.ws_badges')), this.filters.showBadges, (on: boolean) => this.filters.showBadges = on)
+          }.width('100%')
+        }
+        Button(localized($r('app.string.action_done')), { type: ButtonType.Normal }).height(48).width('100%')
+          .borderRadius(RADIUS.control)
+          .fontColor($r('app.color.orca_on_primary'))
           .backgroundColor($r('app.color.orca_primary')).onClick(() => this.filterOpen = false)
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-      }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
+      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
     }.scrollBar(BarState.Off)
   }
 
@@ -887,13 +1044,16 @@ export struct WorkspaceListPage {
           Text($r('app.string.ws_partial')).fontSize(12).fontColor($r('app.color.orca_muted'))
             .padding({ left: 16, right: 16, top: 4, bottom: 4 })
         }
-        if (this.rowCount === 0 && (this.treeStatus.phase === 'loading' || this.treeStatus.phase === 'slow')) {
+        if (this.rowCount > 0 && !this.treeConfirmed) {
+          Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+        }
+        if (this.rowCount === 0 && !this.hasWorktrees && (this.treeStatus.phase === 'loading' || this.treeStatus.phase === 'slow')) {
           LoadingSkeleton({ label: localized($r('app.string.ws_loading')) })
         } else if (this.rowCount === 0 && this.hasWorktrees && this.treeStatus.phase === 'ready') {
           Notice({ title: this.filters.query || this.filters.repoIds.length || this.filters.status ?
             localized($r('app.string.ws_no_match')) : localized($r('app.string.ws_empty')) })
           if (this.wide && !this.filters.query && !this.filters.repoIds.length && !this.filters.status &&
-            this.repos.some(creatableRepo)) {
+            this.reposConfirmed && this.repos.some(creatableRepo)) {
             Button($r('app.string.ws_new'), { type: ButtonType.Normal })
               .height(44).padding({ left: 14, right: 14 }).margin({ left: 16 })
               .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_panel'))
@@ -908,7 +1068,7 @@ export struct WorkspaceListPage {
             ListItem() {
               WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
                 selectedWorktree: this.selectedWorktree,
-                onOpen: this.onOpen, onAgentOpen: this.onAgentOpen,
+                onOpen: (tree: Worktree) => this.openTree(tree), onAgentOpen: (row: AgentActivityRow) => this.openAgent(row),
                 onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
                 onToggle: (group: string) => this.toggleGroup(group),
                 onManage: (tree: Worktree) => this.openOrganize(tree) })
@@ -934,7 +1094,7 @@ export struct WorkspaceListPage {
             UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 20, tint: $r('app.color.orca_on_create_action') })
           }.width(44).height(44).padding(0).flexShrink(0).backgroundColor($r('app.color.orca_create_action'))
             .borderRadius(RADIUS.control).accessibilityText(localized($r('app.string.ws_new')))
-            .enabled(this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
+            .enabled(this.reposConfirmed && this.state === ConnectionState.Connected && this.repos.some(creatableRepo))
             .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
             .onClick(() => { this.openCreate(); })
@@ -946,7 +1106,7 @@ export struct WorkspaceListPage {
               ListItem() {
                 WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
                   selectedWorktree: this.selectedWorktree,
-                  onOpen: this.onOpen, onAgentOpen: this.onAgentOpen,
+                  onOpen: (tree: Worktree) => this.openTree(tree), onAgentOpen: (row: AgentActivityRow) => this.openAgent(row),
                   onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
                   onToggle: (group: string) => this.toggleGroup(group),
                   onManage: (tree: Worktree) => this.openOrganize(tree) })
@@ -966,7 +1126,7 @@ export struct WorkspaceListPage {
             filterBadgeCount: this.filters.repoIds.length + (this.filters.status ? 1 : 0),
             showAdd: true,
             addLabel: localized($r('app.string.ws_new')),
-            addEnabled: this.state === ConnectionState.Connected && this.repos.some(creatableRepo),
+            addEnabled: this.reposConfirmed && this.state === ConnectionState.Connected && this.repos.some(creatableRepo),
             bottomInset: this.bottomInset,
             onQueryChange: (value: string) => this.filters.query = value,
             onFilter: () => this.openFilters(),

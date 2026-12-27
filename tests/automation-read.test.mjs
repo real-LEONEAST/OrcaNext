@@ -22,6 +22,30 @@ const sibling = { ...row, chatId: 'sibling' };
 const project = chats => readBotConversations({ readBotChatTree: async () => ({ chats }) }, bot, true);
 const [chat] = await project([row]);
 
+test('run now shows refusal or unknown without resubmission and only adds a confirmed run', async () => {
+  const code = readFileSync(new URL('../entry/src/main/ets/ui/AutomationsPage.ets', import.meta.url), 'utf8');
+  const act = code.slice(code.indexOf('  private async act('), code.indexOf('  private detailMenu('));
+  const js = ts.transpileModule('class Page {' + act + '}', { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const Page = Function('localized', '$r', js.outputText + '; return Page')(key => key, key => key);
+  for (const status of ['refused', 'unknown', 'confirmed']) {
+    let writes = 0;
+    const run = { id: 'r', automationId: 'job' };
+    const page = Object.assign(new Page(), {
+      online: true, visible: true, selected: { id: 'job' }, runRows: [], refresh() {},
+      rpc: () => ({ async runResult(id) {
+        assert.equal(id, 'job');
+        writes++;
+        return { status, value: status === 'confirmed' ? run : undefined };
+      } })
+    });
+    await Promise.all([page.act('run'), page.act('run')]);
+    assert.equal(writes, 1);
+    assert.deepEqual(page.runRows, status === 'confirmed' ? [run] : []);
+    assert.equal(page.problem, status === 'confirmed' ? '' :
+      'app.string.remembered_write_' + (status === 'refused' ? 'refused' : 'unknown_run'));
+  }
+});
+
 function history(at = 101) {
   const epoch = 'journal';
   const itemId = 'turn-' + at;

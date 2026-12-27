@@ -5,6 +5,7 @@ import { ChatItem } from '../rpc/RuntimeRpc';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
+import { t } from './models/Localizer';
 import { DISABLED_OPACITY, PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import {
@@ -36,9 +37,12 @@ struct PromptText {
 export struct ChatPromptCard {
   @Require item?: ChatItem = undefined;
   @Prop canRespond: boolean = false;
+  @Prop promptIndex: number = 0;
+  @Prop total: number = 0;
   onDecision: (item: ChatItem, option: string) => void = () => {};
   onAnswer: (item: ChatItem, answers: QuestionAnswer[]) => void = () => {};
   @State private answers: QuestionAnswer[] = [];
+  @State private expanded: boolean = false;
 
   aboutToAppear(): void {
     const body = this.item?.body;
@@ -94,6 +98,56 @@ export struct ChatPromptCard {
     return options.length === 2 && options.every(option => !option.description && !option.preview);
   }
 
+  private headerLabel(): string {
+    return this.item?.body.kind === 'approval' ? localized($r('app.string.bg_approval_suffix')) :
+      localized($r('app.string.bg_question_suffix'));
+  }
+
+  private countLabel(): string {
+    const body = this.item?.body;
+    if (!body) {
+      return '';
+    }
+    if (body.kind === 'approval') {
+      return t('chat_ui_prompt_options', '选项') + ' ' + (body.options?.length ?? 0).toString();
+    }
+    return t('chat_ui_prompt_questions', '问题') + ' ' + questionFields(body).length.toString();
+  }
+
+  private hasMore(): boolean {
+    const body = this.item?.body;
+    if (!body) {
+      return false;
+    }
+    if (body.kind === 'approval') {
+      return (body.options ?? []).length > 4;
+    }
+    if (body.kind === 'question') {
+      return questionFields(body).length > 1 || (questionFields(body)[0]?.options.length ?? 0) > 4;
+    }
+    return false;
+  }
+
+  private visibleOptions(options: PromptOption[]): PromptOption[] {
+    return options.length > 4 && !this.expanded ? options.slice(0, 4) : options;
+  }
+
+  private visibleQuestions(): AgentQuestion[] {
+    const questions = questionFields(this.item!.body);
+    if (questions.length <= 1) {
+      return questions;
+    }
+    return this.expanded ? questions : questions.slice(0, 1);
+  }
+
+  private visibleQuestionOptions(question: AgentQuestion): PromptOption[] {
+    if (question.options.length <= 4) {
+      return question.options;
+    }
+    return questionFields(this.item!.body).length <= 1 && !this.expanded ?
+      question.options.slice(0, 4) : question.options;
+  }
+
   @Builder
   detail(value?: string) {
     if (value) {
@@ -107,17 +161,48 @@ export struct ChatPromptCard {
   }
 
   @Builder
+  foldToggle() {
+    if (this.hasMore()) {
+      Button(this.expanded ? localized($r('app.string.chat_collapse')) : localized($r('app.string.chat_expand')),
+        { type: ButtonType.Normal })
+        .constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10 })
+        .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+        .fontSize(BUTTON_COMPACT.fontSize).fontColor($r('app.color.orca_accent'))
+        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+        .onClick(() => this.expanded = !this.expanded)
+    }
+  }
+
+  @Builder
   approvalOptionButton(option: PromptOption, primary: boolean, destructive: boolean, split: boolean) {
     Button({ type: ButtonType.Normal }) {
-      Text(option.label)
-        .fontSize(BUTTON_COMPACT.fontSize)
-        .lineHeight(lineHeightFp(BUTTON_COMPACT))
-        .fontWeight(primary || destructive ? 600 : 500)
-        .fontColor(primary ? $r('app.color.orca_on_create_action') :
-          destructive ? $r('app.color.orca_answer_destructive') : $r('app.color.orca_ink'))
-        .maxLines(split ? 2 : 3)
-        .textAlign(TextAlign.Center)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (split) {
+        Text(option.label)
+          .fontSize(BUTTON_COMPACT.fontSize)
+          .lineHeight(lineHeightFp(BUTTON_COMPACT))
+          .fontWeight(primary || destructive ? 600 : 500)
+          .fontColor(primary ? $r('app.color.orca_on_create_action') :
+            destructive ? $r('app.color.orca_answer_destructive') : $r('app.color.orca_ink'))
+          .maxLines(2)
+          .textAlign(TextAlign.Center)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      } else {
+        Column({ space: 4 }) {
+          Text(option.label)
+            .fontSize(BUTTON_COMPACT.fontSize)
+            .lineHeight(lineHeightFp(BUTTON_COMPACT))
+            .fontWeight(primary || destructive ? 600 : 500)
+            .fontColor(primary ? $r('app.color.orca_on_create_action') :
+              destructive ? $r('app.color.orca_answer_destructive') : $r('app.color.orca_ink'))
+            .maxLines(3)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          this.detail(option.description)
+          this.detail(option.preview)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
     }
     .constraintSize({ minHeight: 44 })
     .width('100%')
@@ -167,7 +252,7 @@ export struct ChatPromptCard {
       }.width('100%')
     } else {
       Column({ space: 8 }) {
-        ForEach(this.item!.body.options ?? [], (option: PromptOption, index: number) => {
+        ForEach(this.visibleOptions(this.item!.body.options ?? []), (option: PromptOption, index: number) => {
           Column({ space: 4 }) {
             this.approvalOptionButton(
               option,
@@ -175,21 +260,29 @@ export struct ChatPromptCard {
               this.isDestructive(option),
               false
             )
-            this.detail(option.description)
-            this.detail(option.preview)
           }.width('100%').alignItems(HorizontalAlign.Start)
         }, (option: PromptOption) => option.id)
+        this.foldToggle()
       }.width('100%')
     }
   }
 
   @Builder
-  question(question: AgentQuestion) {
+  question(question: AgentQuestion, index: number, count: number) {
     Column({ space: 8 }) {
-      if (question.header) {
-        Text(question.header)
-          .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_muted'))
-      }
+      Row({ space: 8 }) {
+        if (question.header) {
+          Text(question.header)
+            .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_muted'))
+            .layoutWeight(1)
+        } else {
+          Blank()
+        }
+        if (count > 1) {
+          Text((index + 1).toString() + ' / ' + count.toString())
+            .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_muted'))
+        }
+      }.width('100%').alignItems(VerticalAlign.Center)
       Text(question.question)
         .fontSize(ROW_TITLE_MEDIUM.fontSize)
         .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
@@ -201,9 +294,9 @@ export struct ChatPromptCard {
           localized($r('app.string.prompt_multi'))) : localized($r('app.string.prompt_skippable')))
           .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_muted'))
       }
-      ForEach(question.options, (option: PromptOption) => {
-        Column({ space: 4 }) {
-          Button({ type: ButtonType.Normal }) {
+      ForEach(this.visibleQuestionOptions(question), (option: PromptOption) => {
+        Button({ type: ButtonType.Normal }) {
+          Column({ space: 4 }) {
             Row({ space: 8 }) {
               Text(option.label)
                 .fontSize(BUTTON_COMPACT.fontSize)
@@ -216,23 +309,23 @@ export struct ChatPromptCard {
                 UiIcon({ glyph: $r('app.media.ui_check'), iconSize: 16, tint: $r('app.color.orca_on_create_action') })
               }
             }.width('100%').alignItems(VerticalAlign.Center)
-          }
-          .width('100%')
-          .constraintSize({ minHeight: 44 })
-          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-          .borderRadius(RADIUS.control)
-          .backgroundColor(this.answer(question).optionIds.includes(option.id) ?
-            $r('app.color.orca_create_action') : $r('app.color.orca_answer_row'))
-          .accessibilityText(option.label + (this.answer(question).optionIds.includes(option.id) ? ' · ' + localized($r('app.string.prompt_selected')) : ''))
-          .enabled(this.canRespond)
-          .opacity(this.canRespond ? 1 : DISABLED_OPACITY)
-          .focusBox(actionFocus())
-          .hoverEffect(HoverEffect.Highlight)
-          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-          .onClick(() => this.select(question, option.id))
-          this.detail(option.description)
-          this.detail(option.preview)
-        }.width('100%').alignItems(HorizontalAlign.Start)
+            this.detail(option.description)
+            this.detail(option.preview)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 44 })
+        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+        .borderRadius(RADIUS.control)
+        .backgroundColor(this.answer(question).optionIds.includes(option.id) ?
+          $r('app.color.orca_create_action') : $r('app.color.orca_answer_row'))
+        .accessibilityText(option.label + (this.answer(question).optionIds.includes(option.id) ? ' · ' + localized($r('app.string.prompt_selected')) : ''))
+        .enabled(this.canRespond)
+        .opacity(this.canRespond ? 1 : DISABLED_OPACITY)
+        .focusBox(actionFocus())
+        .hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+        .onClick(() => this.select(question, option.id))
       }, (option: PromptOption) => option.id)
       if (question.freeTextQuestionId) {
         if (this.answer(question).other !== undefined || !question.options.length) {
@@ -241,14 +334,14 @@ export struct ChatPromptCard {
             onInput: value => this.type(question, value) })
           if (question.options.length) {
             Button(localized($r('app.string.prompt_cancel_custom')), { type: ButtonType.Normal })
-              .height(38).padding({ left: 12, right: 12 }).borderRadius(RADIUS.control)
+              .height(44).padding({ left: 12, right: 12 }).borderRadius(RADIUS.control)
               .fontSize(BUTTON_COMPACT.fontSize)
-              .fontColor($r('app.color.orca_muted')).backgroundColor(Color.Transparent)
-              .enabled(this.canRespond).onClick(() => this.type(question))
+              .fontColor($r('app.color.orca_secondary')).backgroundColor(Color.Transparent)
+              .focusBox(actionFocus()).enabled(this.canRespond).onClick(() => this.type(question))
           }
         } else {
           Button(localized($r('app.string.prompt_custom')), { type: ButtonType.Normal })
-            .height(42).width('100%').borderRadius(RADIUS.control)
+            .constraintSize({ minHeight: 44 }).width('100%').borderRadius(RADIUS.control)
             .fontSize(BUTTON_COMPACT.fontSize)
             .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_answer_row'))
             .enabled(this.canRespond).focusBox(actionFocus())
@@ -261,14 +354,27 @@ export struct ChatPromptCard {
 
   build() {
     Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text(this.headerLabel()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+          .fontColor($r('app.color.orca_secondary')).layoutWeight(1)
+        if (this.total > 1) {
+          Text((this.promptIndex > 0 ? this.promptIndex : 1).toString() + ' / ' + this.total.toString())
+            .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_muted'))
+        }
+        Text(this.countLabel()).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+          .fontColor($r('app.color.orca_muted'))
+      }.width('100%').alignItems(VerticalAlign.Center)
       if (this.item?.body.kind === 'approval') {
         this.approval()
       } else if (this.item?.body.kind === 'question') {
-        ForEach(questionFields(this.item!.body), (question: AgentQuestion) => {
-          this.question(question)
+        ForEach(this.visibleQuestions(), (question: AgentQuestion, index: number) => {
+          this.question(question, index, questionFields(this.item!.body).length)
         }, (question: AgentQuestion) => question.id)
+        if (questionFields(this.item!.body).length > 1) {
+          this.foldToggle()
+        }
         Button(localized($r('app.string.bot_submit_answer')), { type: ButtonType.Normal })
-          .width('100%').height(46).borderRadius(RADIUS.control)
+          .width('100%').constraintSize({ minHeight: 46 }).borderRadius(RADIUS.control)
           .fontSize(BUTTON.fontSize).fontWeight(BUTTON.fontWeight)
           .backgroundColor($r('app.color.orca_create_action'))
           .fontColor($r('app.color.orca_on_create_action'))

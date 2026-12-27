@@ -1,3 +1,4 @@
+import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -19,6 +20,7 @@ import {
   taskStateLabel
 } from './models/Batch3Routes';
 import { localized, localizedArgs } from './models/Localized';
+import { t } from './models/Localizer';
 import {
   TaskFilters, TaskGroup, TaskSort, TaskStatus, TaskStream, TaskTab, personalTasks, taskBadge, taskGroups,
   taskLoadKey, taskQueries, taskQueryTooLong, withoutTaskPreset
@@ -31,7 +33,7 @@ import { SegmentOption, SegmentedControl } from './primitives/SegmentedControl';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
-import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
+import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, SECTION_HEADER, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 @Component
 export struct TasksPage {
@@ -70,6 +72,10 @@ export struct TasksPage {
   private client?: RuntimeRpc;
   private checksCache = new Map<string, TaskCheckRow[]>();
   private visible = false;
+  @State private stale: boolean = true;
+  @State private lastSyncedAt: number = 0;
+  private identity = '';
+  private previewKey = '';
   private revision = 0;
   private checkRevision = 0;
   private epoch = 0;
@@ -94,15 +100,41 @@ export struct TasksPage {
     this.checksProblem = '';
   }
 
-  private invalidate(): void {
+  private snapshotKey(): string {
+    return snapshotKind('tasks', this.identity, JSON.stringify([this.repo, taskLoadKey(this.filters, this.search)]));
+  }
+
+  private restoreTasks(): void {
+    const key = this.snapshotKey();
+    if (!key || this.previewKey === key || this.lastSyncedAt) return;
+    this.previewKey = key;
+    snapshots.read(this.hostId, key).then(page => {
+      if (!this.visible || this.previewKey !== key || this.snapshotKey() !== key || this.lastSyncedAt ||
+        this.result.rows.length || !page?.payload.tasks?.length) return;
+      const restored = new TaskSnapshot();
+      restored.rows = page.payload.tasks;
+      this.result = restored;
+      this.lastSyncedAt = page.savedAt;
+      this.stale = true;
+      this.projectRows();
+    });
+  }
+
+  private clearResults(): void {
+    this.lastSyncedAt = 0;
+    this.previewKey = '';
+    this.result = new TaskSnapshot();
+    this.groups = [];
+  }
+
+  private cancelReads(): void {
     this.revision++;
     this.resetChecks();
     this.checksCache.clear();
     this.loading = false;
     this.refreshing = false;
     this.feed = undefined;
-    this.result = new TaskSnapshot();
-    this.groups = [];
+    this.stale = true;
     this.scrolled = false;
     this.problem = '';
     this.hint = '';
@@ -112,10 +144,10 @@ export struct TasksPage {
 
   private disconnect(): void {
     this.cancelSearch();
-    this.search = this.input.trim();
+    this.input = this.search;
     this.queryTooLong = taskQueryTooLong(this.filters, this.search);
     this.filterOpen = false;
-    this.invalidate();
+    this.cancelReads();
     this.online = false;
     this.epoch = 0;
     this.client = undefined;
@@ -124,6 +156,8 @@ export struct TasksPage {
 
   private hostChanged(): void {
     this.disconnect();
+    this.clearResults();
+    this.identity = '';
     this.filters = new TaskFilters();
     this.input = '';
     this.search = '';
@@ -144,6 +178,13 @@ export struct TasksPage {
       return;
     }
     const host = this.service!.getHostSnapshot(this.hostId);
+    const identity = host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+    if (identity !== this.identity || !host || host.fault?.action === 'pair') {
+      this.disconnect();
+      this.clearResults();
+      this.identity = identity;
+    }
+    this.restoreTasks();
     const rpc = this.connectedRpc();
     if (!rpc || host?.state !== ConnectionState.Connected) {
       if (this.online) {
@@ -180,7 +221,8 @@ export struct TasksPage {
       return;
     }
     if (first) {
-      this.invalidate();
+      this.cancelReads();
+      this.restoreTasks();
     }
     const current = this.requestGuard(rpc);
     this.scrolled = false;
@@ -201,6 +243,12 @@ export struct TasksPage {
           this.catalog = taskSources(this.hostId, catalog.repos, this.repo);
         }
         const selected = selectTasks(this.catalog, this.filters.keys);
+        if (selected.lost || selected.reset || !selected.sources.length) this.clearResults();
+        if (!selected.sources.length) {
+          this.stale = false;
+          this.lastSyncedAt = Date.now();
+          snapshots.write(this.hostId, this.snapshotKey(), { tasks: [] });
+        }
         this.filters.keys = selected.keys;
         this.selectionReset = selected.reset;
         this.lostRepos = selected.lost;
@@ -208,6 +256,21 @@ export struct TasksPage {
       }
       await this.feed!.load(request, current, (result: TaskSnapshot) => {
         if (current()) {
+          const complete = result.completed === result.total;
+          if (this.lastSyncedAt && !complete) return;
+          if (this.result.rows.length && this.lastSyncedAt && result.failures.length && (first || this.stale)) {
+            // A partial fan-out cannot prove that missing rows were removed.
+            result.rows = this.result.rows;
+            result.newestBoundary = this.result.newestBoundary;
+            this.stale = true;
+          } else if (complete && result.successful) {
+            this.stale = false;
+            this.lastSyncedAt = Date.now();
+            this.previewKey = '';
+            if (!result.failures.length) {
+              snapshots.write(this.hostId, this.snapshotKey(), { tasks: result.rows });
+            }
+          }
           if (this.expandedId) {
             const before = this.result.rows.find(row => row.id === this.expandedId);
             const after = result.rows.find(row => row.id === this.expandedId);
@@ -215,8 +278,10 @@ export struct TasksPage {
               this.resetChecks();
             }
           }
+          const sameRows = this.result.rows === result.rows ||
+            JSON.stringify(this.result.rows) === JSON.stringify(result.rows);
           this.result = result;
-          this.projectRows();
+          if (!sameRows) this.projectRows();
         }
       }, retryKey);
     } catch {
@@ -340,9 +405,11 @@ export struct TasksPage {
     this.filters = next;
     this.search = text;
     this.queryTooLong = tooLong;
-    if (tooLong) {
-      this.invalidate();
-    } else if (reload) {
+    if (tooLong || reload) {
+      this.cancelReads();
+      this.clearResults();
+      if (tooLong) return;
+      this.restoreTasks();
       this.load('initial');
     } else {
       this.projectRows();
@@ -389,6 +456,7 @@ export struct TasksPage {
   }
 
   private toggleItem(clicked: TaskRow): void {
+    if (!this.online || this.stale) return;
     const row = this.result.rows.find(candidate => candidate.id === clicked.id);
     if (!row) {
       return;
@@ -441,6 +509,7 @@ export struct TasksPage {
   }
 
   private async copyLink(url: string): Promise<void> {
+    if (!this.online || this.stale) return;
     const safe = safeHttpUrl(url);
     if (!safe) {
       this.hint = '暂无可复制的链接';
@@ -456,6 +525,7 @@ export struct TasksPage {
   }
 
   private openExternal(url: string): void {
+    if (!this.online || this.stale) return;
     const safe = safeHttpUrl(url);
     if (!safe) {
       this.hint = '链接无效，无法打开';
@@ -550,77 +620,130 @@ export struct TasksPage {
         .fontColor($r('app.color.orca_muted'))
       if (safeHttpUrl(check.url)) {
         Button({ type: ButtonType.Normal }) {
-          UiIcon({ glyph: $r('app.media.ui_external_link'), iconSize: 15, tint: $r('app.color.orca_muted') })
+          UiIcon({ glyph: $r('app.media.ui_external_link'), iconSize: 18, tint: $r('app.color.orca_muted') })
         }
-        .width(32)
-        .height(32)
+        .width(44)
+        .height(44)
         .padding(0)
-        .borderRadius(RADIUS.tile)
+        .borderRadius(RADIUS.control)
         .backgroundColor(Color.Transparent)
         .focusBox(actionFocus())
-        .accessibilityText('打开检查详情')
+        .accessibilityText(t('page_ui_open_check_details', '打开检查详情'))
         .onClick(() => this.openExternal(check.url))
       }
-    }.width('100%').padding({ top: 4, bottom: 4 })
+    }.width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 4, top: 2, bottom: 2 })
   }
 
   @Builder
   expanded(item: TaskItem) {
-    Column({ space: 8 }) {
+    Column({ space: 10 }) {
       if (item.type === 'pr') {
-        if (this.checksLoading) {
+        Column({ space: 6 }) {
           Row({ space: 8 }) {
-            WorkingSpinnerRing({ ringSize: 14, label: '正在读取检查' })
-            Text('正在读取检查状态…').fontSize(13).fontColor($r('app.color.orca_muted'))
+            Text(t('page_ui_checks_summary', '检查'))
+              .fontSize(SECTION_HEADER.fontSize)
+              .lineHeight(lineHeightFp(SECTION_HEADER))
+              .fontWeight(SECTION_HEADER.fontWeight)
+              .fontColor($r('app.color.orca_secondary'))
+            if (this.checks.length) {
+              Text(taskIndicatorLabel(aggregateChecksState(this.checks)) + ' · ' + this.checks.length.toString())
+                .fontSize(META.fontSize)
+                .fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor($r('app.color.orca_muted'))
+            }
           }.width('100%')
-        } else if (this.checksProblem) {
-          Text(this.checksProblem).fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
-        } else if (this.checks.length) {
-          Text('检查摘要 · ' + taskIndicatorLabel(aggregateChecksState(this.checks)))
-            .fontSize(12)
-            .fontColor($r('app.color.orca_muted'))
-            .width('100%')
-          ForEach(this.checks, (check: TaskCheckRow) => {
-            this.checkRow(check)
-          }, (check: TaskCheckRow) => check.name + ':' + check.status + ':' + check.conclusion)
-        } else {
-          Text('该 PR 暂无检查记录').fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
-        }
+          if (this.checksLoading) {
+            Row({ space: 8 }) {
+              WorkingSpinnerRing({ ringSize: 14, label: t('page_ui_reading_checks', '正在读取检查') })
+              Text(t('page_ui_reading_checks_state', '正在读取检查状态…'))
+                .fontSize(13).fontColor($r('app.color.orca_muted'))
+            }.width('100%').constraintSize({ minHeight: 44 })
+          } else if (this.checksProblem) {
+            Text(this.checksProblem)
+              .fontSize(13)
+              .fontColor($r('app.color.orca_muted'))
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          } else if (this.checks.length) {
+            Column() {
+              ForEach(this.checks, (check: TaskCheckRow, index: number) => {
+                if (index > 0) {
+                  Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle'))
+                    .margin({ left: 12, right: 12 }).accessibilityLevel('no')
+                }
+                this.checkRow(check)
+              }, (check: TaskCheckRow) => check.name + ':' + check.status + ':' + check.conclusion)
+            }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(RADIUS.control).clip(true)
+          } else {
+            Text(t('page_ui_no_checks', '该 PR 暂无检查记录'))
+              .fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
+              .padding({ left: 2, top: 2, bottom: 2 })
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+      if (item.branchName || item.headSha) {
+        Column({ space: 4 }) {
+          if (item.branchName) {
+            Row({ space: 8 }) {
+              Text(t('page_ui_branch', '分支'))
+                .fontSize(12).fontColor($r('app.color.orca_muted')).width(44)
+              Text(item.branchName)
+                .fontSize(13).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.width('100%')
+          }
+          if (item.headSha) {
+            Row({ space: 8 }) {
+              Text('SHA')
+                .fontSize(12).fontColor($r('app.color.orca_muted')).width(44)
+              Text(item.headSha.slice(0, 12))
+                .fontSize(13).fontFamily('monospace').fontColor($r('app.color.orca_secondary'))
+                .layoutWeight(1).maxLines(1).copyOption(CopyOptions.LocalDevice)
+            }.width('100%')
+          }
+        }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.orca_raised')).borderRadius(RADIUS.control)
       }
       if (item.labels.length) {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(item.labels, (label: string) => {
-            Text(label)
-              .fontSize(12)
-              .fontColor($r('app.color.orca_secondary'))
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(10)
-              .backgroundColor($r('app.color.orca_raised'))
-              .margin({ right: 6, bottom: 4 })
-          }, (label: string) => label)
+        Column({ space: 4 }) {
+          Text(t('page_ui_labels', '标签'))
+            .fontSize(12).fontColor($r('app.color.orca_muted')).width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(item.labels, (label: string) => {
+              Text(label)
+                .fontSize(12)
+                .fontColor($r('app.color.orca_secondary'))
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(10)
+                .backgroundColor($r('app.color.orca_raised'))
+                .margin({ right: 6, bottom: 4 })
+            }, (label: string) => label)
+          }.width('100%')
         }.width('100%')
       }
-      Row({ space: 8 }) {
+      Row({ space: 4 }) {
         Button('复制链接', { type: ButtonType.Normal })
-          .height(38)
+          .height(44)
+          .padding({ left: 8, right: 8 })
           .borderRadius(RADIUS.control)
-          .fontSize(13)
+          .fontSize(14)
           .fontColor($r('app.color.orca_accent'))
-          .backgroundColor($r('app.color.orca_raised'))
+          .backgroundColor(Color.Transparent)
           .focusBox(actionFocus())
           .onClick(() => this.copyLink(item.url))
         Button('在浏览器打开', { type: ButtonType.Normal })
-          .height(38)
+          .height(44)
+          .padding({ left: 8, right: 8 })
           .borderRadius(RADIUS.control)
-          .fontSize(13)
-          .fontColor($r('app.color.orca_on_primary'))
-          .backgroundColor($r('app.color.orca_primary'))
-          .focusBox(actionFocus(true))
+          .fontSize(14)
+          .fontColor($r('app.color.orca_accent'))
+          .backgroundColor(Color.Transparent)
+          .focusBox(actionFocus())
           .onClick(() => this.openExternal(item.url))
       }.width('100%')
     }
     .width('100%')
-    .padding({ left: 38, right: 14, top: 0, bottom: 12 })
+    .padding({ left: 14, right: 10, top: 0, bottom: 12 })
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -676,6 +799,7 @@ export struct TasksPage {
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .accessibilityText((item.task.type === 'pr' ? 'PR' : 'Issue') + ' · ' + item.task.title + ' · ' + this.subtitle(item))
+      .enabled(this.online && !this.stale)
       .onClick(() => this.toggleItem(item))
       if (this.expandedId === item.id) {
         this.expanded(item.task)
@@ -770,9 +894,9 @@ export struct TasksPage {
   filtersSheet() {
     Column({ space: 12 }) {
       Row({ space: 6 }) {
-        Button(localized(this.pickingRepos ? $r('app.string.action_back') : $r('app.string.tasks_filter_reset')))
+        Button(localized(this.pickingRepos ? $r('app.string.action_back') : $r('app.string.tasks_filter_reset')), { type: ButtonType.Normal })
           .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent')).fontSize(15)
-          .height(44).focusBox(actionFocus())
+          .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control).focusBox(actionFocus())
           .onClick(() => {
             if (this.pickingRepos) {
               this.pickingRepos = false;
@@ -783,9 +907,11 @@ export struct TasksPage {
         Text(this.pickingRepos ? $r('app.string.tasks_repo_filter') : $r('app.string.tasks_filter_more'))
           .fontWeight(FontWeight.Medium).fontSize(17).fontColor($r('app.color.orca_ink'))
           .layoutWeight(1).textAlign(TextAlign.Center).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button(localized($r('app.string.tasks_filter_done')))
-          .height(44).fontSize(15).fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
-          .focusBox(actionFocus(true)).onClick(() => this.applyFilters())
+        Button(localized($r('app.string.tasks_filter_done')), { type: ButtonType.Normal })
+          .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+          .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_accent'))
+          .backgroundColor(Color.Transparent)
+          .focusBox(actionFocus()).onClick(() => this.applyFilters())
       }.width('100%')
       Scroll() {
         Column({ space: 14 }) {
@@ -858,13 +984,17 @@ export struct TasksPage {
     if (this.result.loadedOnly) {
       Notice({ title: localized($r('app.string.tasks_filter_loaded_only')) })
     }
-    if (this.loading && this.result.total > 0) {
+    if (this.lastSyncedAt && (this.stale || this.loading)) {
+      Text(this.loading ? localized($r('app.string.cache_sync_updating')) :
+        localized($r('app.string.cache_sync_last')) + ' · ' + formatRelativeTime(this.lastSyncedAt))
+        .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
+    } else if (this.loading && this.result.total > 0) {
       Text(localizedArgs($r('app.string.tasks_repo_progress'), this.result.completed, this.result.total))
         .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
     }
-    if (this.loading && !this.result.rows.length) {
+    if (this.loading && !this.lastSyncedAt && !this.result.rows.length) {
       LoadingSkeleton({ label: '正在读取任务', rows: [0, 1, 2] })
-    } else if (!this.result.total) {
+    } else if (!this.result.total && !this.stale && !this.loading) {
       Notice({ title: localized($r('app.string.tasks_repo_empty_repos')) })
     } else if (this.result.failures.length) {
       Notice({ title: localized(this.result.successful ? $r('app.string.tasks_repo_partial_error') :
@@ -887,16 +1017,16 @@ export struct TasksPage {
         }
       }, (group: TaskGroup) =>
         JSON.stringify([group.key, group.label, group.stream === 'review' ? group.rows.length : 0]))
-    } else if (!this.loading && this.result.successful && !this.result.failures.length) {
+    } else if (!this.stale && !this.loading && this.result.successful && !this.result.failures.length) {
       Notice({ title: localized($r('app.string.tasks_filter_no_results')) })
     }
-    if (!this.loading && this.result.hasMore) {
+    if (this.online && !this.stale && !this.loading && this.result.hasMore) {
       Button(localized($r('app.string.tasks_repo_load_more')), { type: ButtonType.Normal })
         .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
         .fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_panel'))
         .focusBox(actionFocus()).onClick(() => this.load('more'))
     }
-    if (!this.loading) {
+    if (this.online && !this.loading) {
       ForEach(this.result.failures, (failure: TaskFailure) => {
         Notice({
           title: failure.source.label + (failure.stream === 'list' ? '' : ' · ' + this.streamLabel(failure.stream)),
@@ -929,13 +1059,16 @@ export struct TasksPage {
             }
             if (this.queryTooLong) {
               Notice({ title: localized($r('app.string.tasks_filter_query_too_long')) })
-            } else if (!this.online) {
-              Notice({ title: '电脑未连接，连接后可查看任务' })
-            } else if (this.problem) {
-              Notice({ title: this.problem, action: localized($r('app.string.tasks_repo_retry')),
-                onAction: () => this.load('refresh') })
             } else {
-              this.taskList()
+              if (!this.online && !this.lastSyncedAt) {
+                Notice({ title: '电脑未连接，连接后可查看任务' })
+              } else if (this.problem) {
+                Notice({ title: this.problem, action: localized($r('app.string.tasks_repo_retry')),
+                  onAction: () => this.load('refresh') })
+              }
+              if ((this.online && !this.problem) || this.lastSyncedAt) {
+                this.taskList()
+              }
             }
           }
           .width('100%').constraintSize({ maxWidth: 640 })

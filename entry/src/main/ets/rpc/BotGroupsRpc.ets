@@ -1,6 +1,7 @@
 import { util } from '@kit.ArkTS';
 import type { HostSession } from '../session/HostSession';
 import { RpcError } from './RpcConnection';
+import { rememberedWrite, RememberedWriteResult, requireConfirmed } from './RememberedWrite';
 import { workspaceReference } from './WorkspaceRpc';
 
 export const GROUP_ATTACHMENTS = 'bots.group-attachments.v1';
@@ -150,15 +151,29 @@ export class BotGroupsRpc {
     return reply;
   }
 
+  async createResult(name: string, botIds: string[]): Promise<RememberedWriteResult<BotGroup>> {
+    if (groupWriteIssue(name, botIds, false)) {
+      throw new RpcError('invalid_argument', 'Invalid group or local roster');
+    }
+    const params: GroupWrite = { name: name.trim(), botIds: botIds.slice() };
+    return rememberedWrite(this.session, 'bots.groups.create', params, (raw): BotGroup => {
+      const reply = raw as GroupReplyEnvelope;
+      if (typeof reply?.group?.id !== 'string' || !reply.group.id.trim()) {
+        throw new RpcError('protocol', 'Unexpected group receipt');
+      }
+      return reply.group;
+    }, 35000);
+  }
+
   async save(name: string, botIds: string[], group?: BotGroup): Promise<BotGroup> {
-    if (groupWriteIssue(name, botIds, !!group) || (group && (!group.id || !Number.isSafeInteger(group.revision)))) {
+    if (!group) return requireConfirmed(await this.createResult(name, botIds));
+    if (groupWriteIssue(name, botIds, true) || !group.id || !Number.isSafeInteger(group.revision)) {
       throw new RpcError('invalid_argument', 'Invalid group or local roster');
     }
     // The paired-device RPC accepts local Bot ids. Omitting remoteBots preserves the desktop roster.
-    const params: GroupWrite = { name: name.trim(), botIds: botIds.slice(), groupId: group?.id, revision: group?.revision };
-    const reply = await this.session.call(group ? 'bots.groups.update' : 'bots.groups.create', params, 35000, false) as
-      GroupReplyEnvelope;
-    if (!reply.group?.id || group && reply.group.id !== group.id) {
+    const params: GroupWrite = { name: name.trim(), botIds: botIds.slice(), groupId: group.id, revision: group.revision };
+    const reply = await this.session.call('bots.groups.update', params, 35000, false) as GroupReplyEnvelope;
+    if (reply.group?.id !== group.id) {
       throw new RpcError('protocol', 'Unexpected group receipt');
     }
     return reply.group;

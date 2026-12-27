@@ -8,10 +8,14 @@ import {
 import { BrowserCast, BrowserCredentials, BrowserNavigation } from '../rpc/BrowserRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { Notice, actionFocus } from './Chrome';
+import { GroupedCard } from './primitives/GroupedCard';
+import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import { BrowserGeometry, BrowserPoint, browserGeometry, browserPoint, browserWheelDelta } from './models/BrowserViewport';
 import { localized } from './models/Localized';
+import { t } from './models/Localizer';
 import { friendlyError, sendError } from './models/Presentation';
+import { CHAT_META, ROW_SUBTITLE, SECTION_HEADER, lineHeightFp } from './theme/Typography';
 
 const FIRST_FRAME_TIMEOUT = 12000;
 const TOUCH_DISTANCE = 7;
@@ -99,6 +103,7 @@ export struct BrowserPane {
   @State private promptText: string = '';
   @State private username: string = '';
   @State private password: string = '';
+  @State private explainOpen: boolean = false;
 
   private cast?: BrowserCast;
   private castEpoch = 0;
@@ -280,6 +285,7 @@ export struct BrowserPane {
     this.promptText = '';
     this.username = '';
     this.password = '';
+    this.explainOpen = false;
     this.addressEdited = false;
     this.actionError = '';
     this.zoom = 1;
@@ -314,6 +320,7 @@ export struct BrowserPane {
     } else if (event.type === 'dialog' || event.type === 'dialogClosed') {
       this.dialog = event.type === 'dialog' ? event : undefined;
       this.promptText = this.dialog?.defaultPromptText ?? '';
+      this.explainOpen = false;
       this.actionError = '';
       this.clearPointer();
     } else if (event.type === 'pagePrompt' && event.request?.requestId && event.request.details) {
@@ -321,6 +328,7 @@ export struct BrowserPane {
         this.username = '';
         this.password = '';
       }
+      this.explainOpen = false;
       this.prompt = event;
       this.actionError = '';
       this.clearPointer();
@@ -338,6 +346,29 @@ export struct BrowserPane {
   private permissions(): string {
     const permissions = this.prompt?.request?.details.permissions;
     return Array.isArray(permissions) ? permissions.map(item => permissionLabel(item)).join('、') : '';
+  }
+
+  private promptTitle(): string {
+    const kind = this.prompt?.request?.kind;
+    if (kind === 'site-permission') {
+      return localized($r('app.string.web_permission'));
+    }
+    if (kind === 'http-auth') {
+      return localized($r('app.string.web_login_required'));
+    }
+    return localized($r('app.string.web_open_external'));
+  }
+
+  private promptOrigin(): string {
+    return this.prompt?.request?.details.origin ?? localized($r('app.string.web_origin_unknown'));
+  }
+
+  private longMessage(): boolean {
+    return (this.dialog?.message ?? '').trim().length > 120;
+  }
+
+  private longPermissions(): boolean {
+    return this.permissions().length > 48;
   }
 
   private async decodeFrame(): Promise<void> {
@@ -623,61 +654,133 @@ export struct BrowserPane {
   }
 
   @Builder
+  promptButton(label: string, accessible: string, primary: boolean, available: boolean, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Text(label).fontSize(14).fontWeight(FontWeight.Medium)
+        .fontColor(primary ? $r('app.color.orca_on_create_action') :
+          available ? $r('app.color.orca_accent') : $r('app.color.orca_send_disabled_ink'))
+    }
+    .constraintSize({ minHeight: 44 })
+    .layoutWeight(1)
+    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+    .borderRadius(RADIUS.control)
+    .backgroundColor(primary ? (available ? $r('app.color.orca_create_action') : $r('app.color.orca_send_disabled')) :
+      Color.Transparent)
+    .enabled(available).accessibilityText(accessible)
+    .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(primary))
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+    .onClick(action)
+  }
+
+  @Builder
+  expandToggle(show: boolean, action: () => void) {
+    if (show) {
+      Button(this.explainOpen ? localized($r('app.string.chat_collapse')) : localized($r('app.string.chat_expand')),
+        { type: ButtonType.Normal })
+        .constraintSize({ minHeight: 36 }).padding({ left: 6, right: 6 }).borderRadius(RADIUS.control)
+        .backgroundColor(Color.Transparent).fontSize(CHAT_META.fontSize).fontColor($r('app.color.orca_accent'))
+        .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(action)
+    }
+  }
+
+  @Builder
   promptCard() {
     if (this.dialog) {
-      Column({ space: 6 }) {
-        Text($r('app.string.web_dialog')).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-        if (this.dialog.origin) {
-          Text(this.dialog.origin).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(2)
-        }
-        Text(this.dialog.message ?? '').fontSize(14).fontColor($r('app.color.orca_ink')).maxLines(4)
-        if (this.dialog.dialogType === 'prompt') {
-          TextInput({ text: this.promptText, placeholder: localized($r('app.string.web_dialog_placeholder')) }).width('100%').height(44)
-            .maxLength(4096).enabled(!this.busy).onChange(value => { this.promptText = value; })
-        }
-        Row({ space: 8 }) {
-          if (this.dialog.dialogType !== 'alert') {
-            this.tool(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_dialog_a11y')), !this.busy, () => this.answerDialog(false))
+      GroupedCard({ onSheet: true }) {
+        Column({ space: 8 }) {
+          Text(localized($r('app.string.web_dialog'))).fontSize(SECTION_HEADER.fontSize)
+            .lineHeight(lineHeightFp(SECTION_HEADER)).fontWeight(SECTION_HEADER.fontWeight)
+            .fontColor($r('app.color.orca_ink'))
+          if (this.dialog.origin) {
+            Text(this.dialog.origin).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+              .fontColor($r('app.color.orca_secondary')).maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
           }
-          this.tool(localized($r('app.string.web_confirm')), localized($r('app.string.web_confirm_dialog_a11y')), !this.busy, () => this.answerDialog(true))
-        }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(8).backgroundColor($r('app.color.orca_raised'))
+          Column({ space: 4 }) {
+            Text(this.dialog.message ?? '').fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+              .fontColor($r('app.color.orca_ink')).width('100%')
+              .maxLines(this.explainOpen ? 999 : 4).textOverflow({ overflow: TextOverflow.Ellipsis })
+            this.expandToggle(this.longMessage(), () => this.explainOpen = !this.explainOpen)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+          if (this.dialog.dialogType === 'prompt') {
+            TextInput({ text: this.promptText, placeholder: localized($r('app.string.web_dialog_placeholder')) })
+              .width('100%').height(44).borderRadius(RADIUS.control)
+              .backgroundColor($r('app.color.orca_raised'))
+              .maxLength(4096).enabled(!this.busy).onChange(value => { this.promptText = value; })
+          }
+          Row({ space: 8 }) {
+            if (this.dialog.dialogType !== 'alert') {
+              this.promptButton(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_dialog_a11y')),
+                false, !this.busy, () => this.answerDialog(false))
+            }
+            this.promptButton(localized($r('app.string.web_confirm')), localized($r('app.string.web_confirm_dialog_a11y')),
+              true, !this.busy, () => this.answerDialog(true))
+          }.width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+      }
     } else if (this.prompt?.request) {
-      Column({ space: 6 }) {
-        Text(this.prompt.request.kind === 'site-permission' ? localized($r('app.string.web_permission')) :
-          this.prompt.request.kind === 'http-auth' ? localized($r('app.string.web_login_required')) :
-        localized($r('app.string.web_open_external')))
-          .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
-        Text(this.prompt.request.details.origin ?? localized($r('app.string.web_origin_unknown'))).fontSize(12)
-          .fontColor($r('app.color.orca_muted')).maxLines(2)
-        if (this.prompt.request.kind === 'site-permission') {
-          Text(this.permissions()).fontSize(14)
-            .fontColor($r('app.color.orca_ink')).maxLines(3)
-          Row({ space: 8 }) {
-            this.tool(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_permission_a11y')), !this.busy, () => this.answerPrompt(null))
-            this.tool(localized($r('app.string.web_block_remember')), localized($r('app.string.web_block_a11y')), !this.busy, () => this.answerPrompt('block'))
-            this.tool(localized($r('app.string.web_allow_remember')), localized($r('app.string.web_allow_a11y')), !this.busy &&
-              !!this.prompt?.request?.details.origin && !!this.permissions(),
-              () => this.answerPrompt('allow'))
-          }.width('100%')
-        } else if (this.prompt.request.kind === 'http-auth') {
-          if (this.prompt.request.details.retry) {
-            Text($r('app.string.web_login_rejected')).fontSize(12).fontColor($r('app.color.orca_muted'))
+      GroupedCard({ onSheet: true }) {
+        Column({ space: 8 }) {
+          Text(this.promptTitle()).fontSize(SECTION_HEADER.fontSize)
+            .lineHeight(lineHeightFp(SECTION_HEADER)).fontWeight(SECTION_HEADER.fontWeight)
+            .fontColor($r('app.color.orca_ink'))
+          Column({ space: 2 }) {
+            Text(t('chat_ui_web_site', '站点')).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
+              .fontColor($r('app.color.orca_muted'))
+            Text(this.promptOrigin()).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+              .fontColor($r('app.color.orca_ink')).width('100%').maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.width('100%').alignItems(HorizontalAlign.Start)
+          if (this.prompt.request.kind === 'site-permission') {
+            Column({ space: 4 }) {
+              Text(t('chat_ui_web_permission_request', '请求权限')).fontSize(CHAT_META.fontSize)
+                .lineHeight(lineHeightFp(CHAT_META)).fontColor($r('app.color.orca_muted'))
+              Text(this.permissions()).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+                .fontColor($r('app.color.orca_ink')).width('100%')
+                .maxLines(this.explainOpen ? 999 : 3).textOverflow({ overflow: TextOverflow.Ellipsis })
+              this.expandToggle(this.longPermissions(), () => this.explainOpen = !this.explainOpen)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+            Row({ space: 8 }) {
+              this.promptButton(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_permission_a11y')),
+                false, !this.busy, () => this.answerPrompt(null))
+              this.promptButton(localized($r('app.string.web_block_remember')), localized($r('app.string.web_block_a11y')),
+                false, !this.busy, () => this.answerPrompt('block'))
+              this.promptButton(localized($r('app.string.web_allow_remember')), localized($r('app.string.web_allow_a11y')),
+                true, !this.busy && !!this.prompt?.request?.details.origin && !!this.permissions(),
+                () => this.answerPrompt('allow'))
+            }.width('100%')
+          } else if (this.prompt.request.kind === 'http-auth') {
+            if (this.prompt.request.details.retry) {
+              Text($r('app.string.web_login_rejected')).fontSize(CHAT_META.fontSize)
+                .lineHeight(lineHeightFp(CHAT_META)).fontColor($r('app.color.orca_warning'))
+            }
+            TextInput({ text: this.username, placeholder: localized($r('app.string.web_username')) })
+              .width('100%').height(44).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+              .maxLength(512).enabled(!this.busy).onChange(value => { this.username = value; })
+            TextInput({ text: this.password, placeholder: localized($r('app.string.web_password')) })
+              .width('100%').height(44).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
+              .type(InputType.Password)
+              .maxLength(4096).enabled(!this.busy).onChange(value => { this.password = value; })
+            Row({ space: 8 }) {
+              this.promptButton(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_login_a11y')),
+                false, !this.busy, () => this.answerPrompt(null))
+              this.promptButton(localized($r('app.string.web_login')), localized($r('app.string.web_login_a11y')),
+                true, !this.busy && !!this.prompt?.request?.details.origin, () => this.answerPrompt('login'))
+            }.width('100%')
+          } else {
+            Text(localized($r('app.string.web_handle_on_computer'))).fontSize(ROW_SUBTITLE.fontSize)
+              .lineHeight(lineHeightFp(ROW_SUBTITLE)).fontColor($r('app.color.orca_secondary'))
+              .width('100%').maxLines(this.explainOpen ? 999 : 3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            this.expandToggle(localized($r('app.string.web_handle_on_computer')).length > 48,
+              () => this.explainOpen = !this.explainOpen)
+            Row({ space: 8 }) {
+              this.promptButton(localized($r('app.string.web_cancel_request')), localized($r('app.string.web_cancel_external_a11y')),
+                false, !this.busy, () => this.answerPrompt(null))
+            }.width('100%')
           }
-          TextInput({ text: this.username, placeholder: localized($r('app.string.web_username')) }).width('100%').height(44)
-            .maxLength(512).enabled(!this.busy).onChange(value => { this.username = value; })
-          TextInput({ text: this.password, placeholder: localized($r('app.string.web_password')) }).width('100%').height(44).type(InputType.Password)
-            .maxLength(4096).enabled(!this.busy).onChange(value => { this.password = value; })
-          Row({ space: 8 }) {
-            this.tool(localized($r('app.string.web_cancel')), localized($r('app.string.web_cancel_login_a11y')), !this.busy, () => this.answerPrompt(null))
-            this.tool(localized($r('app.string.web_login')), localized($r('app.string.web_login_a11y')), !this.busy && !!this.prompt?.request?.details.origin,
-              () => this.answerPrompt('login'))
-          }.width('100%')
-        } else {
-          Text($r('app.string.web_handle_on_computer')).fontSize(13).fontColor($r('app.color.orca_muted'))
-          this.tool(localized($r('app.string.web_cancel_request')), localized($r('app.string.web_cancel_external_a11y')), !this.busy, () => this.answerPrompt(null))
-        }
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(8).backgroundColor($r('app.color.orca_raised'))
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
+      }
     }
   }
 

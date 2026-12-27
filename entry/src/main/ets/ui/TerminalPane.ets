@@ -649,7 +649,7 @@ export struct TerminalPane {
 
   @Builder
   shortcut(title: string) {
-    Button(title, { type: ButtonType.Normal }).constraintSize({ minHeight: 34 }).fontSize(12).fontFamily('monospace')
+    Button(title, { type: ButtonType.Normal }).constraintSize({ minHeight: 44 }).fontSize(12).fontFamily('monospace')
       .padding({ left: 8, right: 8 }).borderRadius(RADIUS.tile).fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
       .accessibilityText(localizedArgs($r('app.string.term_send_key'), title))
       .enabled(this.online && this.ready && !this.pending && !this.composing && this.pauseReason === InputPause.None)
@@ -720,9 +720,10 @@ export struct TerminalPane {
       Scroll() {
         Row({ space: 3 }) {
           Button($r('app.string.term_keys_edit'), { type: ButtonType.Normal })
-            .enabled(!this.composing).height(34).fontSize(12).padding({ left: 8, right: 8 })
+            .enabled(!this.composing).height(44).fontSize(12).padding({ left: 8, right: 8 })
             .borderRadius(RADIUS.tile)
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
             .onClick(() => {
               this.keyDraft = this.keyLayout || DEFAULT_KEYS;
               this.keyError = '';
@@ -733,7 +734,7 @@ export struct TerminalPane {
           }, (key: string) => key)
           Button(this.fontSize === 12 ? localized($r('app.string.term_font_small')) :
             this.fontSize === 17 ? localized($r('app.string.term_font_large')) : localized($r('app.string.term_font_medium')), { type: ButtonType.Normal })
-            .height(34).fontSize(12).padding({ left: 8, right: 8 })
+            .height(44).fontSize(12).padding({ left: 8, right: 8 })
             .borderRadius(RADIUS.tile)
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
             .bindMenu([
@@ -745,13 +746,14 @@ export struct TerminalPane {
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
           if (this.showWeb) {
             Button(this.dimensions || localized($r('app.string.term_fit')), { type: ButtonType.Normal })
-              .height(34).fontSize(12).padding({ left: 8, right: 8 })
+              .height(44).fontSize(12).padding({ left: 8, right: 8 })
               .borderRadius(RADIUS.tile)
               .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
               .accessibilityText(localizedArgs($r('app.string.term_fit_a11y'), this.dimensions)).enabled(this.online && this.ready)
+              .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
               .onClick(() => this.fitViewport())
           }
-          Button(localized($r('app.string.term_clear')), { type: ButtonType.Normal }).height(34).fontSize(12).padding({ left: 8, right: 8 })
+          Button(localized($r('app.string.term_clear')), { type: ButtonType.Normal }).height(44).fontSize(12).padding({ left: 8, right: 8 })
             .borderRadius(RADIUS.tile)
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
             .accessibilityText(localized($r('app.string.term_clear_a11y'))).onClick(() => {
@@ -770,7 +772,7 @@ export struct TerminalPane {
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([this.follow ?
               $r('app.color.orca_console_muted') : $r('app.color.orca_console_text')])
-          }.width(34).height(34).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
+          }.width(44).height(44).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
             .accessibilityText(localized($r('app.string.term_bottom'))).onClick(() => {
               if (this.showWeb) {
                 this.webFollowing = true;
@@ -789,7 +791,11 @@ export struct TerminalPane {
           Text(this.pauseReason === InputPause.Rejected ? $r('app.string.term_paused_rejected') :
             this.pauseReason === InputPause.Overflow ? $r('app.string.term_paused_overflow') :
             $r('app.string.term_paused_unknown')).fontSize(13).fontColor($r('app.color.orca_danger')).layoutWeight(1)
-          Button($r('app.string.term_resume')).fontSize(13).enabled(this.ready && this.online)
+          Button($r('app.string.term_resume'), { type: ButtonType.Normal })
+            .constraintSize({ minHeight: 40 }).padding({ left: 12, right: 12 })
+            .borderRadius(RADIUS.control).fontSize(13).fontWeight(FontWeight.Medium)
+            .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
+            .enabled(this.ready && this.online).focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
             .onClick(() => {
               this.inputQueue.resume();
               this.pauseReason = InputPause.None;
@@ -797,25 +803,47 @@ export struct TerminalPane {
         }.width('100%').padding(8)
       }
       if (this.editing) {
-        Column({ space: 4 }) {
+        Column({ space: 8 }) {
           Text($r('app.string.term_keys_help')).fontSize(12).fontColor($r('app.color.orca_ink'))
-          TextInput({ text: this.keyDraft }).maxLength(240).onChange((value: string) => {
-            this.keyDraft = value;
-            this.keyError = '';
-          })
+          TextInput({ text: this.keyDraft }).maxLength(240).borderRadius(RADIUS.control)
+            .backgroundColor($r('app.color.orca_panel')).fontColor($r('app.color.orca_ink'))
+            .onChange((value: string) => {
+              this.keyDraft = value;
+              this.keyError = '';
+            })
           if (this.keyError) {
             Text(this.keyError).fontSize(12).fontColor($r('app.color.orca_danger'))
           }
           Row({ space: 8 }) {
-            Button($r('app.string.term_keys_reset')).fontSize(13).onClick(() => this.keyDraft = DEFAULT_KEYS)
-            Button($r('app.string.action_cancel')).fontSize(13).onClick(() => this.editing = false)
-            Button($r('app.string.term_keys_save')).fontSize(13).onClick(() => this.saveKeys())
-          }
-        }.padding(8).width('100%')
+            Button($r('app.string.term_keys_reset'), { type: ButtonType.Normal })
+              .constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control)
+              .fontSize(13).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+              .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+              .onClick(() => this.keyDraft = DEFAULT_KEYS)
+            Blank()
+            Button($r('app.string.action_cancel'), { type: ButtonType.Normal })
+              .constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control)
+              .fontSize(13).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
+              .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+              .onClick(() => this.editing = false)
+            Button($r('app.string.term_keys_save'), { type: ButtonType.Normal })
+              .constraintSize({ minHeight: 44 }).padding({ left: 16, right: 16 }).borderRadius(RADIUS.control)
+              .fontSize(13).fontWeight(FontWeight.Medium)
+              .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
+              .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
+              .onClick(() => this.saveKeys())
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').padding(12).margin({ left: 8, right: 8, bottom: 8 })
+          .backgroundColor($r('app.color.orca_raised'))
+          .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+          .borderRadius(RADIUS.surface)
       } else {
       Row({ space: 6 }) {
-        Button(this.direct ? $r('app.string.term_direct') : $r('app.string.term_line'))
-          .height(38).fontSize(13).enabled(!this.pending && !this.composing).onClick(() => {
+        Button(this.direct ? $r('app.string.term_direct') : $r('app.string.term_line'), { type: ButtonType.Normal })
+          .height(38).fontSize(13).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control)
+          .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
+          .enabled(!this.pending && !this.composing).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .onClick(() => {
             this.resetComposition();
             this.direct = !this.direct;
           })
@@ -830,25 +858,32 @@ export struct TerminalPane {
               event.keepEditableState();
               this.queueInput(this.composition.submit());
             })
-          Button('⌫').height(38).enabled(this.ready && this.online && !this.composing && this.pauseReason === InputPause.None)
+          Button('⌫', { type: ButtonType.Normal }).width(42).height(38).padding(0).borderRadius(RADIUS.control)
+            .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
+            .enabled(this.ready && this.online && !this.composing && this.pauseReason === InputPause.None)
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
             .onClick(() => this.queueInput('\x7f'))
         } else {
         TextInput({ text: this.draft, placeholder: localized($r('app.string.term_input_placeholder')) })
-          .accessibilityText(localized($r('app.string.term_command_a11y'))).constraintSize({ minHeight: 38 }).layoutWeight(1).borderRadius(8)
+          .accessibilityText(localized($r('app.string.term_command_a11y'))).constraintSize({ minHeight: 38 }).layoutWeight(1).borderRadius(RADIUS.control)
           .focusBox(actionFocus())
           .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_ink'))
           .placeholderColor($r('app.color.orca_weak')).fontFamily('monospace')
           .enterKeyType(EnterKeyType.Send)
           .enabled(!this.pending).onChange((value: string) => this.draft = value)
           .onSubmit(() => this.send())
-        Button(this.pending ? localized($r('app.string.term_sending')) : localized($r('app.string.composer_send'))).height(38).backgroundColor($r('app.color.orca_primary'))
-          .fontColor($r('app.color.orca_on_primary'))
+        Button(this.pending ? localized($r('app.string.term_sending')) : localized($r('app.string.composer_send')),
+          { type: ButtonType.Normal }).height(38).padding({ left: 14, right: 14 }).borderRadius(RADIUS.control)
+          .backgroundColor(this.online && this.ready && !this.pending && this.pauseReason === InputPause.None &&
+            this.draft.trim().length > 0 ? $r('app.color.orca_create_action') : $r('app.color.orca_send_disabled'))
+          .fontColor(this.online && this.ready && !this.pending && this.pauseReason === InputPause.None &&
+            this.draft.trim().length > 0 ? $r('app.color.orca_on_create_action') : $r('app.color.orca_send_disabled_ink'))
           .enabled(this.online && this.ready && !this.pending && this.pauseReason === InputPause.None && this.draft.trim().length > 0)
           .onClick(() => this.send())
           .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }
-      }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 4 })
+      }.width('100%').padding({ left: 8, right: 8, top: 4, bottom: 8 })
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
       .backgroundColor($r('app.color.orca_background'))

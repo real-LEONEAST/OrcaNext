@@ -4,7 +4,7 @@ import {
   ConnectionDiagnostics, DiagnosticPreference, DiagnosticStatus, setDiagnosticsRecording
 } from '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
 import {
-  RecoveryMetrics, RecoveryFailure, RecoveryTrigger
+  RecoveryMetrics, RecoveryFailure, RecoveryStage, RecoveryTrigger
 } from '../entry/src/main/ets/session/RecoveryMetrics.ets';
 
 function start(t) {
@@ -129,6 +129,41 @@ test('opt-in only, duplicate counts stay host-local, bounded and short-lived; di
   assert.equal(a.summary().duplicates, 3);
   a.sent(id);
   assert.equal(a.summary().duplicates, 4);
+});
+
+test('cold-start stages are opt-in, single-shot and independent from first business reply', t => {
+  const tick = start(t);
+  const log = new ConnectionDiagnostics();
+  const marker = 'private name ws://192.0.2.44/secret';
+  log.recovery.begin(RecoveryTrigger.ColdStart);
+  tick(10);
+  log.markRecovery(RecoveryStage.OldContentVisible);
+  log.markRecovery(marker);
+  tick(10);
+  log.recovery.success('relay', true);
+  log.recovery.businessReply();
+  tick(10);
+  log.markRecovery(RecoveryStage.FreshData);
+  tick(10);
+  log.markRecovery(RecoveryStage.SafeToSend);
+  log.markRecovery(RecoveryStage.FreshData);
+  const sample = log.recovery.summary().latest;
+  assert.deepEqual(sample.timings, [
+    { stage: RecoveryStage.OldContentVisible, elapsedMs: 10 },
+    { stage: RecoveryStage.Authenticated, elapsedMs: 20 },
+    { stage: RecoveryStage.FreshData, elapsedMs: 30 },
+    { stage: RecoveryStage.SafeToSend, elapsedMs: 40 }
+  ]);
+  assert.equal(sample.businessMs, 20);
+  sample.timings[0].stage = marker;
+  const report = log.report(DiagnosticStatus.Ready, DiagnosticPreference.Auto);
+  assert.match(report, /可安全发送.*40 ms/);
+  assert.doesNotMatch(report, /private|secret|192\.0\.2/);
+  log.recovery.begin(RecoveryTrigger.Foreground);
+  log.recovery.success('lan', false);
+  setDiagnosticsRecording(false);
+  log.markRecovery(RecoveryStage.SafeToSend);
+  assert.equal(log.recovery.summary().latest.timings.length, 1);
 });
 
 test('only whitelisted outcomes and numbers reach the report and mutable summary copies', t => {

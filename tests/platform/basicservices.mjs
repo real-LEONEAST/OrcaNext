@@ -6,3 +6,7 @@ export class BusinessError extends Error {
 }
 
 export const deviceInfo = { deviceType: 'phone' };
+
+// ArkTS annotations are compile-time only. Node's TS loader retains the imports.
+export const SuppressWarningsType = { SYSCAP: 'syscap' };
+export const SuppressWarnings = () => () => {};

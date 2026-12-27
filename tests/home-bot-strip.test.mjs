@@ -247,6 +247,128 @@ test('group faces use drawable member count, back-to-front coordinates and outsi
   assert.deepEqual(layout(5), [...pair, ['+3', 6, 12, 16, 1.5]]);
 });
 
+test('refresh retains a verifiable Bot working while the last live summary is pending, and invalidates on idle or lost capability', async () => {
+  const bots = Array.from({ length: 9 }, (_, index) => bot('b' + index));
+  let capabilities = ['bots.mobile.v1'];
+  let live = 'replying';
+  let holdSeventh = false;
+  let seventhStarted = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  const rpc = {
+    async listBots() { return { bots, botsEnabled: true, needsYou: {} }; },
+    async status() { return { capabilities }; },
+    async readBotChatTree(id) {
+      if (holdSeventh && id === 'b7') {
+        seventhStarted.resolve();
+        return held.promise;
+      }
+      return { chats: [{ chatId: 'c-' + id, live }] };
+    }
+  };
+  let snapshots = [];
+  const directory = new HomeBots({ rpcFor: () => rpc }, rows => {
+    snapshots.push(rows.map(row => ({
+      id: row.bot.id,
+      status: homeBotStrip([row], [], [], pins())[0].status,
+      liveState: row.liveState
+    })));
+  });
+  const until = async check => {
+    for (let attempt = 0; attempt < 200 && !check(); attempt++) await flush();
+    assert.ok(check(), 'condition not reached');
+  };
+  directory.sync([host('H')], false, true);
+  await until(() => snapshots.at(-1)?.length === 9 &&
+    snapshots.at(-1).find(row => row.id === 'b0')?.status === 'working');
+  assert.equal(snapshots.at(-1).find(row => row.id === 'b0').liveState, 'replying');
+  assert.equal(snapshots.at(-1).find(row => row.id === 'b8').status, 'idle');
+
+  snapshots = [];
+  holdSeventh = true;
+  seventhStarted = Promise.withResolvers();
+  directory.sync([host('H')], true, true);
+  await seventhStarted.promise;
+  await flush();
+  const during = snapshots.map(rows => rows.find(row => row.id === 'b0')?.status).filter(Boolean);
+  assert.ok(during.length > 0);
+  assert.ok(during.every(status => status === 'working'));
+  held.resolve({ chats: [{ chatId: 'c-b7', live: 'replying' }] });
+  await flush();
+  await flush();
+  assert.equal(snapshots.at(-1).find(row => row.id === 'b0').status, 'working');
+  assert.equal(snapshots.at(-1).find(row => row.id === 'b8').status, 'idle');
+
+  holdSeventh = false;
+  live = 'idle';
+  directory.sync([host('H')], true, true);
+  await until(() => snapshots.at(-1)?.find(row => row.id === 'b0')?.liveState === 'idle');
+  assert.equal(snapshots.at(-1).find(row => row.id === 'b0').status, 'idle');
+
+  capabilities = [];
+  directory.sync([host('H')], true, true);
+  await until(() => snapshots.at(-1)?.find(row => row.id === 'b0')?.liveState === undefined);
+  assert.equal(snapshots.at(-1).find(row => row.id === 'b0').status, 'idle');
+  directory.stop();
+});
+
+test('working ring merges duplicate starts and retries after a failed animation start when visible again', () => {
+  const source = readFileSync(new URL('../entry/src/main/ets/ui/primitives/StatusIndicator.ets', import.meta.url), 'utf8');
+  const body = source.split('export struct WorkingSpinnerRing {')[1];
+  const methods = body.slice(body.indexOf('  aboutToAppear()'), body.indexOf('  build() {'));
+  const js = ts.transpileModule('class Ring { ' + methods + ' }', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const calls = [];
+  let fail = false;
+  const animateTo = (options, action) => {
+    calls.push(options);
+    if (fail) {
+      fail = false;
+      throw Error('animation unavailable');
+    }
+    action();
+  };
+  const Ring = Function('shouldAnimateMotion', 'SPINNER_CYCLE_MS', 'Curve', js + ';return Ring;')(
+    (reduced, paused) => !reduced && !paused, 900, {});
+  const ring = Object.assign(new Ring(), {
+    mounted: false, running: false, startFailures: 0, angle: 0, paused: false, forceStatic: false,
+    reducedEffects: false, ringSize: 64, strokeWidth: 2.5, getUIContext: () => ({ animateTo })
+  });
+  ring.aboutToAppear();
+  ring.syncAnimation();
+  ring.syncAnimation();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].iterations, -1);
+  assert.equal(ring.running, true);
+  assert.equal(ring.angle, 360);
+
+  ring.reducedEffects = true;
+  ring.syncAnimation();
+  assert.equal(calls.at(-1).duration, 0);
+  assert.equal(ring.running, false);
+  assert.equal(ring.angle, 0);
+
+  ring.reducedEffects = false;
+  fail = true;
+  ring.syncAnimation();
+  assert.equal(ring.running, false);
+  assert.equal(ring.angle, 0);
+  assert.equal(ring.startFailures, 1);
+  ring.syncAnimation();
+  assert.equal(ring.running, true);
+  assert.equal(ring.angle, 360);
+  assert.equal(calls.at(-1).iterations, -1);
+
+  ring.paused = true;
+  ring.syncAnimation();
+  assert.equal(calls.at(-1).duration, 0);
+  assert.equal(ring.running, false);
+  ring.paused = false;
+  ring.syncAnimation();
+  assert.equal(ring.running, true);
+  assert.match(source, /\.onVisibleAreaChange\(\[0\], \(visible: boolean\) => \{[\s\S]*?if \(visible\) \{\s*this\.syncAnimation\(\);/);
+});
+
 test('a tap resolves the latest row by host, kind and id after refresh or a host switch; the first load stays settled', async () => {
   let snapshots = [{ ...host('a'), state: ConnectionState.Connecting }], observe, reply = Promise.withResolvers();
   const opened = [];

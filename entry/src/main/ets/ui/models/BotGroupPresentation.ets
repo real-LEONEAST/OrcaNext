@@ -37,20 +37,28 @@ export function selectedBots(ids: string[], bots: DesktopBot[], remote: GroupRem
   return members;
 }
 
-export function groupNameSuggestion(ids: string[], bots: DesktopBot[]): string {
-  let name = '';
-  for (const id of ids) {
-    const next = memberBot(id, bots, '').name.trim();
-    if (!next) {
-      continue;
-    }
-    const candidate = name ? name + ' · ' + next : next;
-    if (candidate.length > 64) {
-      break;
-    }
-    name = candidate;
-  }
-  return name;
+interface GroupReplyMode { kind: string; botId?: string }
+interface GroupWithReplyMode extends BotGroup { replyMode?: GroupReplyMode }
+
+export function removesDefaultReplier(group: BotGroup | undefined, ids: string[]): boolean {
+  const mode = (group as GroupWithReplyMode | undefined)?.replyMode;
+  return mode?.kind === 'bot' && !!mode.botId && !!group?.members.some(member => member.botId === mode.botId) &&
+    !ids.includes(mode.botId);
+}
+
+export interface GroupRosterBot extends DesktopBot {
+  purpose?: string;
+}
+
+export function groupNameSuggestion(name: string, ids: string[], bots: DesktopBot[], remote: GroupRemoteMember[],
+  format: (names: string[]) => string): string {
+  if (name.trim() || ids.length + remote.length < 2) return '';
+  const names = ids.map(id => memberBot(id, bots, '').name.trim());
+  for (const member of remote) names.push(member.name?.trim() ?? '');
+  if (names.some(value => !value)) return '';
+  const suggestion = format(names);
+  const end = suggestion.charCodeAt(63);
+  return suggestion.slice(0, end >= 0xd800 && end <= 0xdbff ? 63 : 64).trimEnd();
 }
 
 export function groupEditIssue(name: string, ids: string[], bots: DesktopBot[], group?: BotGroup): string {
@@ -61,6 +69,7 @@ export function groupEditIssue(name: string, ids: string[], bots: DesktopBot[], 
     ids.some(id => !available.has(id)) || (group && !Number.isSafeInteger(group.revision))) {
     return 'identity';
   }
+  if (ids.length < (group ? 1 : 2)) return 'minimum';
   const issue = groupWriteIssue(name, ids, !!group);
   if (issue) {
     return issue;
@@ -146,11 +155,22 @@ export function mergeGroupWindow(group: BotGroup, current: GroupMessage[], hasEa
   return { messages: prefix.concat(recent), hasEarlier, reload: false };
 }
 
+interface TimedGroupMessage extends GroupMessage { createdAt?: number }
+
+export function groupPostTime(message: GroupMessage): string {
+  const stamp = (message as TimedGroupMessage).createdAt;
+  if (typeof stamp !== 'number' || !Number.isSafeInteger(stamp) || stamp <= 0) return '';
+  const date = new Date(stamp);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');
+}
+
 export function sameGroupMessage(left: GroupMessage, right: GroupMessage): boolean {
   if (left === right) {
     return true;
   }
-  return left.id === right.id && left.sequence === right.sequence && left.text === right.text &&
+  return left.id === right.id && (left as TimedGroupMessage).createdAt === (right as TimedGroupMessage).createdAt &&
+    left.sequence === right.sequence && left.text === right.text &&
     left.author.kind === right.author.kind && left.author.id === right.author.id && left.author.name === right.author.name &&
     left.turns?.length === right.turns?.length && (left.turns ?? []).every((turn, index) => {
       const next = right.turns[index];

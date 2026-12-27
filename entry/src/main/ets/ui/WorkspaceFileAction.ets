@@ -3,7 +3,11 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { copyName, fileCapability, nameCollision, requiresReselection, safeFileName } from '../rpc/FileOperations';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState } from '../session/HostSession';
+import { actionFocus } from './Chrome';
 import { localized } from './models/Localized';
+import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { RADIUS } from './theme/Theme';
+import { UiIcon } from './IconControls';
 import { chooseUpload, shareDocument, uploadDocument } from './WorkspaceTransfer';
 
 function actionLabel(action: string): string {
@@ -169,7 +173,23 @@ export struct WorkspaceFileAction {
 
   @Builder
   option(kind: string) {
-    Button(actionLabel(kind)).margin(4).onClick(() => this.choose(kind))
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        Text(actionLabel(kind))
+          .fontSize(15)
+          .fontColor(kind === 'delete' ? $r('app.color.orca_danger') : $r('app.color.orca_ink'))
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.width('100%').padding({ left: 14, right: 12 })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .borderRadius(RADIUS.control)
+    .backgroundColor(kind === 'delete' ? $r('app.color.orca_danger_surface') : Color.Transparent)
+    .focusBox(actionFocus())
+    .enabled(!this.busy)
+    .onClick(() => this.choose(kind))
   }
 
   build() {
@@ -178,36 +198,59 @@ export struct WorkspaceFileAction {
         .fontColor($r('app.color.orca_ink')).wordBreak(WordBreak.BREAK_ALL)
         .maxLines(this.action === 'edit' ? 2 : 4096).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.action === 'menu') {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          if (fileCapability(this.caps, 'rename')) {
-            this.option('rename')
-            if (!this.directory) {
-              this.option('copy')
+        GroupedCard({ onSheet: true }) {
+          Column() {
+            if (fileCapability(this.caps, 'rename')) {
+              this.option('rename')
+              if (!this.directory) {
+                GroupedDivider({ insetStart: 14 })
+                this.option('copy')
+              }
+              GroupedDivider({ insetStart: 14 })
+              this.option('delete')
             }
-            this.option('delete')
-          }
-          if (!this.directory) {
-            this.option('share')
-          }
+            if (!this.directory) {
+              if (fileCapability(this.caps, 'rename')) {
+                GroupedDivider({ insetStart: 14 })
+              }
+              this.option('share')
+            }
+          }.width('100%')
         }
       } else if (this.action === 'edit') {
         // Keep both controls ahead of the scrollable editor even in a height-limited sheet.
-        Row({ space: 10 }) {
-          Button(localized($r('app.string.action_cancel'))).layoutWeight(1).enabled(!this.busy)
+        Row({ space: 8 }) {
+          Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal }).layoutWeight(1).height(44)
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .fontColor($r('app.color.orca_accent')).enabled(!this.busy)
+            .focusBox(actionFocus())
             .onClick(() => { if (this.canDismiss()) this.finish(false); })
-          Button(actionLabel('edit')).layoutWeight(1)
+          Button(actionLabel('edit')).layoutWeight(1).height(44)
+            .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_primary'))
+            .fontColor($r('app.color.orca_on_primary'))
             .enabled(!this.busy && this.online && this.draft !== this.baseline && fileCapability(this.caps, 'edit'))
+            .focusBox(actionFocus(true))
             .onClick(() => this.submit())
         }.width('100%').height(44)
         if (this.draft !== this.baseline) {
-          Text($r('app.string.fm_unsaved')).fontColor($r('app.color.orca_muted')).maxLines(1)
+          Text($r('app.string.fm_unsaved')).fontColor($r('app.color.orca_muted')).maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       } else if (this.action === 'delete') {
-        Text(this.directory ? $r('app.string.fm_recursive') : $r('app.string.fm_delete'))
-          .fontColor($r('app.color.orca_danger'))
+        GroupedCard({ onSheet: true, contentPadding: 14 }) {
+          Text(this.directory ? $r('app.string.fm_recursive') : $r('app.string.fm_delete'))
+            .fontColor($r('app.color.orca_danger')).fontSize(14).lineHeight('21fp').width('100%')
+        }
       } else if (this.action !== 'share') {
         TextInput({ text: this.name, placeholder: localized($r('app.string.fm_name')) })
+          .height(48).width('100%')
+          .fontSize(16).fontColor($r('app.color.orca_ink'))
+          .placeholderColor($r('app.color.orca_muted'))
+          .padding({ left: 14, right: 14 })
+          .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+          .borderRadius(RADIUS.control)
+          .backgroundColor($r('app.color.orca_raised'))
+          .focusBox(actionFocus())
           .enabled(!this.busy && !this.reselect).onChange(value => this.name = value)
       }
       if (this.problem) {
@@ -215,26 +258,39 @@ export struct WorkspaceFileAction {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       if (this.busy) {
-        Text(localized($r('app.string.fm_wait')) + (this.action === 'upload' ? ' ' + this.percent + '%' : ''))
+        Row({ space: 8 }) {
+          Text(localized($r('app.string.fm_wait')) + (this.action === 'upload' ? ' ' + this.percent + '%' : ''))
+            .fontColor($r('app.color.orca_muted'))
+          if (this.action === 'upload') {
+            UiIcon({ glyph: $r('app.media.ui_progress_ring'), iconSize: 16, tint: $r('app.color.orca_muted') })
+          }
+        }.width('100%')
       } else if (this.action !== 'edit' && this.started !== this.epoch) {
-        Text($r('app.string.fm_reopen'))
+        Text($r('app.string.fm_reopen')).fontColor($r('app.color.orca_muted'))
       } else if (this.action === 'edit' && !fileCapability(this.caps, 'edit')) {
-        Text($r('app.string.fm_upgrade'))
+        Text($r('app.string.fm_upgrade')).fontColor($r('app.color.orca_muted'))
       }
       if (this.action === 'edit') {
         TextArea({ text: this.draft }).width('100%').layoutWeight(1)
           .fontFamily('monospace').fontSize(14).enabled(!this.busy)
           .onChange(value => this.draft = value)
-      } else {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          Button(localized($r('app.string.action_cancel'))).margin(4).enabled(!this.busy)
+      } else if (this.action !== 'menu' && this.action !== 'share') {
+        Row({ space: 8 }) {
+          Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal }).layoutWeight(1).height(44)
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .fontColor($r('app.color.orca_accent')).enabled(!this.busy)
+            .focusBox(actionFocus())
             .onClick(() => { if (this.canDismiss()) this.finish(false); })
-          if (this.action !== 'menu' && !this.reselect) {
-            Button(actionLabel(this.action)).margin(4)
+          if (!this.reselect) {
+            Button(actionLabel(this.action), { type: ButtonType.Normal }).layoutWeight(1).height(44)
+              .borderRadius(RADIUS.control)
+              .backgroundColor(this.action === 'delete' ? $r('app.color.orca_danger_surface') : $r('app.color.orca_primary'))
+              .fontColor(this.action === 'delete' ? $r('app.color.orca_danger') : $r('app.color.orca_on_primary'))
               .enabled(!this.busy && this.online && this.started === this.epoch && (this.action !== 'upload' || !!this.uri))
+              .focusBox(actionFocus(this.action !== 'delete'))
               .onClick(() => this.submit())
           }
-        }
+        }.width('100%')
       }
     }.width('100%').layoutWeight(this.action === 'edit' ? 1 : 0).alignItems(HorizontalAlign.Start)
   }

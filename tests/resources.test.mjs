@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 
 function strings(locale) {
@@ -14,6 +14,24 @@ function strings(locale) {
   }
   return map;
 }
+
+test('all literal app.string references resolve in both catalogs including terminal resources', t => {
+  const root = new URL('../entry/src/main/ets/', import.meta.url);
+  const keys = readdirSync(root, { recursive: true }).filter(file => /\.(ets|ts)$/.test(file)).flatMap(file =>
+    [...readFileSync(new URL(file.replaceAll('\\', '/'), root), 'utf8')
+      .matchAll(/\$r\(\s*['"]app\.string\.(\w+)['"]/g)].map(match => match[1]));
+  assert.ok(keys.length > 0);
+  for (const locale of ['base', 'en_US']) {
+    const all = strings(locale);
+    const terminal = new URL('../entry/src/main/resources/' + locale + '/element/terminal.json', import.meta.url);
+    for (const { name, value } of JSON.parse(readFileSync(terminal, 'utf8')).string) {
+      assert.ok(!all.has(name), name);
+      all.set(name, value);
+    }
+    for (const key of keys) assert.ok(all.has(key), locale + '/' + key);
+  }
+  t.diagnostic(keys.length + ' references, ' + new Set(keys).size + ' distinct keys, both locales');
+});
 
 test('base and en_US string resources expose the same keys', () => {
   const base = strings('base');

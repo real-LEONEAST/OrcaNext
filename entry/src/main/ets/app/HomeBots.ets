@@ -1,3 +1,5 @@
+import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
+import { bindBotDirectory } from './BotConversations';
 import { agentNeedsYou, AgentActivityRow } from '../rpc/AgentActivity';
 import { BotGroup } from '../rpc/BotGroupsRpc';
 import { BOTS_MOBILE, BotLiveState, summarizeBotLive } from '../rpc/BotRpc';
@@ -7,7 +9,14 @@ import { botCreateTarget, BotCreateTarget } from '../ui/models/BotCreateTargets'
 import { ConnectionState } from '../session/HostSession';
 import { HostSnapshot, OrcaClientService } from './OrcaClientService';
 
-export interface HomeBotRow {
+// Creation receipts also implement HomeBotRow before the first catalog publish.
+interface SyncState {
+  stale?: boolean;
+  syncing?: boolean;
+  lastSyncedAt?: number;
+}
+
+export interface HomeBotRow extends SyncState {
   key: string;
   hostId: string;
   hostName: string;
@@ -20,7 +29,8 @@ export interface HomeBotRow {
   lastActiveAt?: number;
 }
 
-export interface HomeBotHost {
+export interface HomeBotHost extends SyncState {
+  groupsStale?: boolean;
   hostId: string;
   hostName: string;
   folders: BotSidebarFolder[];
@@ -37,6 +47,11 @@ interface BotLiveCache {
 
 class BotCatalog {
   readonly epoch: number;
+  readonly identity: string;
+  readonly online: boolean;
+  stale = true;
+  groupsStale = true;
+  lastSyncedAt?: number;
   name: string;
   listing?: DesktopBotList;
   request?: Promise<DesktopBotList>;
@@ -50,7 +65,12 @@ class BotCatalog {
   groupsPending = false;
   readonly live = new Map<string, BotLiveCache>();
 
-  constructor(host: HostSnapshot) {
+  constructor(host: HostSnapshot, prior?: BotCatalog) {
+    this.identity = pairingScope(host.profile);
+    this.online = host.state === ConnectionState.Connected;
+    this.listing = prior?.listing;
+    this.groups = prior?.groups;
+    this.lastSyncedAt = prior?.lastSyncedAt;
     this.epoch = host.connectionEpoch;
     this.name = host.profile.name;
   }
@@ -98,20 +118,29 @@ export class HomeBots {
 
   sync(hosts: HostSnapshot[], refresh: boolean = false, includeLive: boolean = false,
     includeGroups: boolean = false, discover: boolean = includeLive): void {
-    const online = hosts.filter(host => host.state === ConnectionState.Connected);
-    const epochs = new Map(online.map(host => [host.profile.hostId, host.connectionEpoch]));
     this.catalogs.forEach((catalog, id) => {
-      if (epochs.get(id) !== catalog.epoch) {
+      const host = hosts.find(value => value.profile.hostId === id);
+      if (!host || host.fault?.action === 'pair' || pairingScope(host.profile) !== catalog.identity) {
         this.catalogs.delete(id);
       }
     });
     // rpcFor can fail synchronously. Publish only after all hosts have registered their reads.
     this.syncing = true;
-    for (const host of online) {
+    for (const host of hosts) {
+      if (host.state === ConnectionState.Failed || host.fault?.action === 'pair' ||
+        (host.state !== ConnectionState.Connected && !pairingScope(host.profile))) {
+        this.catalogs.delete(host.profile.hostId);
+        continue;
+      }
       const id = host.profile.hostId;
-      const catalog = this.catalogs.get(id) ?? new BotCatalog(host);
+      const prior = this.catalogs.get(id);
+      const same = prior && prior.epoch === host.connectionEpoch &&
+        prior.online === (host.state === ConnectionState.Connected);
+      const catalog = same && prior ? prior : new BotCatalog(host, prior);
       this.catalogs.set(id, catalog);
       catalog.name = host.profile.name;
+      if (!same && catalog.identity) this.preview(id, catalog, includeGroups);
+      if (!catalog.online) continue;
       if (refresh || !catalog.request || (discover && !catalog.discovering)) {
         catalog.listingPending = true;
         catalog.discovering = discover;
@@ -130,6 +159,26 @@ export class HomeBots {
     this.update();
   }
 
+  private preview(id: string, catalog: BotCatalog, includeGroups: boolean): void {
+    if (!catalog.listing) {
+      snapshots.read(id, snapshotKind('bots', catalog.identity)).then(page => {
+        if (this.catalogs.get(id) === catalog && !catalog.listing && page?.payload.listing) {
+          catalog.listing = page.payload.listing;
+          catalog.lastSyncedAt = page.savedAt;
+          this.update();
+        }
+      });
+    }
+    if (includeGroups && !catalog.groups) {
+      snapshots.read(id, snapshotKind('groups', catalog.identity)).then(page => {
+        if (this.catalogs.get(id) === catalog && !catalog.groups && page?.payload.groups) {
+          catalog.groups = page.payload.groups;
+          this.update();
+        }
+      });
+    }
+  }
+
   stop(): void {
     this.catalogs.clear();
   }
@@ -139,18 +188,23 @@ export class HomeBots {
   }
 
   private async loadGroups(id: string, catalog: BotCatalog, generation: number): Promise<void> {
-    let groups: BotGroup[] = [];
+    let groups: BotGroup[] | undefined;
     try {
       const listed = await this.client.rpcFor(id).groups.list();
       if (Array.isArray(listed)) {
-        groups = listed.filter(group => typeof group?.id === 'string' && !!group.id &&
+        const valid = listed.filter(group => typeof group?.id === 'string' && !!group.id &&
           typeof group.name === 'string' && !!group.name.trim() && Array.isArray(group.members));
+        if (valid.length || !listed.length) groups = valid;
       }
     } catch {
       // Older desktops can still serve bots.list. Never block that list on group support.
     }
     if (this.catalogs.get(id) === catalog && generation === catalog.groupGeneration) {
-      catalog.groups = groups;
+      catalog.groupsStale = !groups;
+      if (groups) {
+        catalog.groups = groups;
+        snapshots.write(id, snapshotKind('groups', catalog.identity), { groups });
+      }
       catalog.groupsPending = false;
       this.update();
     }
@@ -172,13 +226,45 @@ export class HomeBots {
       // The background session inventory needs only bots.list. Interactive directories
       // also discover permissions, even when there are no conversations to summarize.
       const statusRead = catalog.discovering ? this.readCapabilities(id) : undefined;
+      const client = this.client;
+      const identity = catalog.identity;
+      const epoch = catalog.epoch;
+      bindBotDirectory(rpc, id, identity, epoch, () => {
+        const snapshot = client.getHostSnapshot(id);
+        return snapshot?.state === ConnectionState.Connected && snapshot.connectionEpoch === epoch &&
+          snapshot.fault?.action !== 'pair' && pairingScope(snapshot.profile) === identity && client.rpcFor(id) === rpc;
+      });
       const listing = await rpc.listBots();
+      if (!Array.isArray(listing?.bots) || (listing.bots.length && !listing.bots.some(bot =>
+        typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name.trim()))) {
+        throw new RpcError('protocol', 'Invalid Bot listing');
+      }
       if (!current()) {
         throw new RpcError('disconnected', 'Bot catalog read was superseded');
       }
+      catalog.stale = false;
+      catalog.lastSyncedAt = Date.now();
+      snapshots.write(id, snapshotKind('bots', catalog.identity), { listing });
       catalog.listing = listing;
       catalog.listingPending = false;
-      catalog.live.clear();
+      const listedBots: DesktopBot[] = Array.isArray(listing.bots) ? listing.bots : [];
+      const canVerifyLive = includeLive && !!statusRead && listing.botsEnabled !== false &&
+        listedBots.length > 0;
+      if (canVerifyLive) {
+        const scope = new Set<string>();
+        listedBots.slice(0, 8).forEach(bot => {
+          if (typeof bot?.id === 'string' && bot.id) {
+            scope.add(bot.id);
+          }
+        });
+        Array.from(catalog.live.keys()).forEach(botId => {
+          if (!scope.has(botId)) {
+            catalog.live.delete(botId);
+          }
+        });
+      } else {
+        catalog.live.clear();
+      }
       this.update();
       if (statusRead) {
         const capabilities = await statusRead;
@@ -187,9 +273,12 @@ export class HomeBots {
         }
         catalog.statusPending = false;
         catalog.capabilities = capabilities;
+        const supportsLive = canVerifyLive && catalog.capabilities?.includes(BOTS_MOBILE) === true;
+        if (!supportsLive) {
+          catalog.live.clear();
+        }
         this.update();
-        if (includeLive && listing.botsEnabled !== false && Array.isArray(listing.bots) &&
-          listing.bots.length && catalog.capabilities?.includes(BOTS_MOBILE)) {
+        if (supportsLive) {
           this.loadLiveSummaries(id, catalog, current);
         }
         return { bots: listing.bots, botsEnabled: listing.botsEnabled, needsYou: listing.needsYou,
@@ -199,7 +288,8 @@ export class HomeBots {
       return listing;
     } catch (error) {
       if (current()) {
-        catalog.listing = undefined;
+        catalog.stale = true;
+        catalog.live.clear();
         catalog.statusPending = false;
         catalog.listingPending = false;
         this.update();
@@ -222,15 +312,26 @@ export class HomeBots {
           return;
         }
         const summary = summarizeBotLive(tree.chats ?? [], catalog.listing?.needsYou?.[bot.id] ?? 0);
-        catalog.live.set(bot.id, {
+        const next: BotLiveCache = {
           workingCount: summary.workingCount,
           liveState: summary.state,
           preview: summary.preview,
           lastActiveAt: summary.lastActiveAt
-        });
-        changed = true;
+        };
+        const prior = catalog.live.get(bot.id);
+        if (!prior || prior.workingCount !== next.workingCount || prior.liveState !== next.liveState ||
+          prior.preview !== next.preview || prior.lastActiveAt !== next.lastActiveAt) {
+          catalog.live.set(bot.id, next);
+          changed = true;
+        }
       } catch {
-        // Older or busy hosts keep the basic list row.
+        // Older or busy hosts keep the basic list row; a failed refresh invalidates its old live summary.
+        if (current()) {
+          if (catalog.live.delete(bot.id)) {
+            changed = true;
+            this.update();
+          }
+        }
       }
     }
     if (changed && current()) {
@@ -250,25 +351,28 @@ export class HomeBots {
       if (catalog.listingPending || (catalog.groupsPending && listing?.botsEnabled !== false)) {
         settled = false;
       }
-      const creation = catalog.discovering ? botCreateTarget(hostId, catalog.name, catalog.epoch, listing,
+      const syncing = catalog.listingPending || catalog.groupsPending;
+      const stale = catalog.stale;
+      const lastSyncedAt = catalog.lastSyncedAt;
+      const creation = catalog.discovering ? botCreateTarget(hostId, catalog.name, catalog.epoch, stale ? undefined : listing,
         catalog.capabilities, catalog.listingPending || catalog.statusPending) : undefined;
       if (listing?.botsEnabled === false) {
-        if (creation) hosts.push({ hostId, hostName: catalog.name, folders: [], groups: [], creation });
+        if (creation) hosts.push({ hostId, hostName: catalog.name, folders: [], groups: [], creation, stale, syncing, lastSyncedAt });
         return;
       }
       hosts.push({ hostId, hostName: catalog.name, folders: listing?.botSidebarFolders?.folders ?? [],
-        groups: catalog.groups ?? [], creation });
+        groups: catalog.groups ?? [], creation, stale, syncing, lastSyncedAt, groupsStale: catalog.groupsStale });
       if (!listing || !Array.isArray(listing.bots)) {
         return;
       }
       for (const bot of listing.bots) {
         if (typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name.trim()) {
           const key = scopedKey(hostId, bot.id);
-          const count = listing.needsYou?.[bot.id] ?? 0;
+          const count = stale ? 0 : listing.needsYou?.[bot.id] ?? 0;
           const needsYouCount = Number.isFinite(count) ? Math.max(0, count) : 0;
-          const live = catalog.live.get(bot.id);
+          const live = stale ? undefined : catalog.live.get(bot.id);
           rows.set(key, {
-            key, hostId, hostName: catalog.name, bot,
+            key, hostId, hostName: catalog.name, bot, stale, syncing, lastSyncedAt,
             needsYou: needsYouCount > 0 || live?.liveState === 'needs-you',
             needsYouCount,
             workingCount: live?.workingCount ?? 0,

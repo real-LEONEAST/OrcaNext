@@ -64,6 +64,15 @@ export interface BotSession {
 
 export type BotInfo = DesktopBot;
 
+export interface BotRosterEntry {
+  id: string;
+  name: string;
+  specialty?: string | null;
+  avatar?: string | null;
+}
+
+export interface BotRoster { bots: BotRosterEntry[] }
+
 export interface BotAgentChoice {
   id: string;
   available: boolean;
