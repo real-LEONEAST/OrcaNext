@@ -500,12 +500,79 @@ test('the complete bot_ask string set is referenced and translated with matching
 });
 
 function detailView(session, fetchItem, overrides = {}) {
-  return component('BotItemsPage', ['readItem', 'publishItem', 'detailAsk'], {
+  return component('BotItemsPage', ['readItem', 'publishItem', 'detailAsk', 'select', 'resetDetail', 'cancelPosition', 'online',
+    'currentCard', 'currentDetail', 'canReply', 'mediaAvailable', 'submitDecisionReply'], {
+    BOTS_ITEMS, ConnectionState: { Connected: 'connected' },
     beginAskRead, projectItemActivity, retainEarlierEvents: decisions.retainEarlierEvents,
     $r: key => key, localized: key => key
   }, { uid: item.uid, bot: { id: 'bot' }, hostId: 'host', epoch: 2, token: 7, visible: true,
+    caps, state: 'connected', mediaHost: 'host', mediaEpoch: 2, needsYouOpen: true, refresh: () => {},
+    itemScroll: { currentOffset: () => ({ yOffset: 0 }) },
+    service: { getHostSnapshot: () => ({ state: 'connected', profile: { hostId: 'host' }, connectionEpoch: 2 }) },
+    write: () => assert.fail('unexpected write'),
     askSession: () => session, fetchItem, positionAfterLayout() {}, ...overrides });
 }
+
+test('detail gates the live card and rejects a stale submit even after an otherwise matching read', async () => {
+  const view = detailView(fresh(), async () => page);
+  await view.select(item.uid);
+  const [card] = askCards(view.detailAnswers, 'host', 'bot', item.uid);
+  assert.equal(view.detailAsk(), card.ask);
+  assert.equal(view.currentCard(card, true), true);
+  for (const [field, value] of [['hostId', 'other'], ['bot', { id: 'other' }], ['uid', 'other'],
+    ['detailVersion', view.detailVersion + 1], ['detailKind', 'stale'], ['detailAnswers', undefined]]) {
+    const saved = view[field];
+    view[field] = value;
+    assert.equal(view.detailAsk(), undefined, field);
+    assert.equal(view.currentCard(card, true), false, field);
+    view.submitDecisionReply(card, true);
+    view[field] = saved;
+    assert.equal(view.currentCard(card, true), true, field);
+  }
+  for (const [field, value] of [['targetQuestion', 'e20'], ['epoch', 3], ['inlineReplyUid', item.uid],
+    ['stale', true], ['loading', true], ['visible', false]]) {
+    const saved = view[field];
+    view[field] = value;
+    assert.equal(view.currentCard(card, true), false, field);
+    view.submitDecisionReply(card, true);
+    view[field] = saved;
+  }
+});
+
+test('list, detail, back and reread preserve the draft without sending and retire replaced or closed cards', async () => {
+  const session = fresh();
+  read(session);
+  const state = session.state(item.uid);
+  const [card] = askCards(state, 'host', 'bot', item.uid);
+  let data = page;
+  const view = detailView(session, async () => data, { uid: '', listAsks: [state] });
+  assert.equal(view.currentCard(card, false), true);
+  edit(state, 0, 'B');
+  await view.select(item.uid);
+  assert.equal(view.currentCard(card, false), false);
+  assert.equal(view.currentCard(card, true), true);
+  await view.select('');
+  assert.equal(view.detailAsk(), undefined);
+  assert.equal(view.currentCard(card, true), false);
+  assert.equal(view.currentCard(card, false), true);
+  await view.select(item.uid);
+  await view.select(item.uid);
+  assert.equal(view.currentCard(card, true), true);
+  assert.deepEqual(draft(state, 0).labels, ['B']);
+  data = { item: { ...item, waitingAsk: 'e20', lastEventId: 'e20' }, events: [event('e20')] };
+  await view.select(item.uid);
+  const [next] = askCards(state, 'host', 'bot', item.uid);
+  assert.equal(view.currentCard(card, true), false);
+  view.submitDecisionReply(card, true);
+  assert.equal(view.currentCard(next, true), true);
+  data = { item: { ...item, waitingAsk: undefined, lastEventId: 'e21', status: 'done' }, events: [] };
+  await view.select(item.uid);
+  assert.equal(view.detailKind, 'closed');
+  assert.equal(view.detailAsk(), undefined);
+  assert.equal(view.currentCard(next, true), false);
+  view.submitDecisionReply(next, true);
+  assert.deepEqual(askCards(state, 'host', 'bot', item.uid), []);
+});
 
 test('detail reads begun before a newer chat read or draft edit reuse exactly the matching live snapshot', async () => {
   for (const byNumber of [true, false]) {
@@ -524,12 +591,12 @@ test('detail reads begun before a newer chat read or draft edit reuse exactly th
       await request;
       assert.equal(view.uid, item.uid);
       assert.equal(view.detailKind, 'ready');
-      assert.equal(view.detailAsk, original);
+      assert.equal(view.detailAsk(), original);
       assert.equal(view.detailAnswers, session.state(item.uid));
       assert.equal(reads.length, 1);
       if (editAfter) assert.equal(draft(view.detailAnswers, 1).other, '保留我的草稿');
       read(session, { item: { ...item, waitingAsk: 'e20', lastEventId: 'e20' }, events: [event('e20')] });
-      assert.equal(view.detailAsk, undefined, 'a live shared replacement cannot silently change this detail target');
+      assert.equal(view.detailAsk(), undefined, 'a live shared replacement cannot silently change this detail target');
     }
   }
 });
@@ -551,12 +618,12 @@ test('conflicting closures, replacements and open slots trigger at most one rere
     await request;
     assert.deepEqual(ids, ['7', item.uid]);
     assert.equal(view.detailKind, 'stale');
-    assert.equal(view.detailAsk, undefined);
+    assert.equal(view.detailAsk(), undefined);
     assert.equal(view.detailPreview, undefined);
     view.fetchItem = async () => newer;
     await view.readItem(item.uid, 7);
     assert.equal(view.detailKind, newer.item.status === 'done' ? 'closed' : 'ready');
-    assert.deepEqual(view.detailAsk?.open, session.state(item.uid).ask?.open);
+    assert.deepEqual(view.detailAsk()?.open, session.state(item.uid).ask?.open);
   }
 });
 
@@ -602,7 +669,7 @@ test('covered preview is not a send authority, cannot resurrect a receipt and in
   assert.equal(calls, 2);
   assert.equal(view.detailKind, 'pending');
   assert.equal(view.detailPreview.decisions[0].replies.length, 2);
-  assert.equal(view.detailAsk, undefined);
+  assert.equal(view.detailAsk(), undefined);
   assert.equal(session.state(item.uid).ask, undefined);
   const live = session.accept(beginAskRead(), summary);
   edit(session.state(item.uid), 0, 'B');
@@ -632,7 +699,7 @@ test('loading earlier history rechecks the old head stamp and retains overlappin
   await view.readItem(item.uid, 7);
   read(session, replacement);
   await view.readItem(item.uid, 7, 'e10');
-  assert.equal(view.detailAsk.eventId, 'e20');
+  assert.equal(view.detailAsk().eventId, 'e20');
   assert.equal(view.activity.earlier, 0);
   assert.deepEqual(view.page.events.map(e => e.id), ['e7', 'e10', 'e20']);
   assert.equal(view.page.earlierCursor, 'e7');

@@ -211,7 +211,7 @@ export struct BotItemsPage {
     return botAskSession(this.hostId, this.bot!.id);
   }
 
-  private get detailAsk(): BotDecisionSet | undefined {
+  private detailAsk(): BotDecisionSet | undefined {
     const state = this.detailAnswers;
     return this.detailKind === 'ready' && state?.hostId === this.hostId && state.botId === this.bot?.id &&
       state.uid === this.uid && state.questionVersion === this.detailVersion ? state.ask : undefined;
@@ -863,7 +863,7 @@ export struct BotItemsPage {
       host.profile.hostId === this.hostId && host.connectionEpoch === this.epoch &&
       this.hostId === state.hostId && this.bot?.id === state.botId && state.ask === card.ask &&
       (detail ? !!this.currentDetail(card.ask.uid) && this.inlineReplyUid !== this.uid && this.detailAnswers === state &&
-        this.detailAsk === card.ask &&
+        this.detailAsk() === card.ask &&
         (!this.targetQuestion || this.targetQuestion === card.ask.eventId) :
         !this.uid && !this.selectMode && this.needsYouOpen && this.listAsks.includes(state));
   }
@@ -1553,18 +1553,18 @@ export struct BotItemsPage {
       this.activityGroup(this.uid)
     }
     this.attachments([], this.activity.questionImages)
-    if (this.targetQuestion && this.detailAsk?.eventId !== this.targetQuestion &&
-      (this.detailKind === 'closed' || !!this.detailAsk)) {
+    if (this.targetQuestion && this.detailAsk()?.eventId !== this.targetQuestion &&
+      (this.detailKind === 'closed' || !!this.detailAsk())) {
       Text($r('app.string.bot_ask_expired')).fontColor($r('app.color.orca_answer_destructive'))
       ForEach(askCards(this.detailAnswers, this.hostId, this.bot?.id ?? '', this.uid), (card: BotAskCard) => {
         Button($r('app.string.bot_ask_current'), { type: ButtonType.Normal })
           .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
           .fontColor($r('app.color.orca_accent')).focusBox(actionFocus())
           .onClick(() => {
-            if (this.currentDetail(card.ask.uid) && this.detailAsk === card.ask) this.targetQuestion = '';
+            if (this.currentDetail(card.ask.uid) && this.detailAsk() === card.ask) this.targetQuestion = '';
           })
       }, (card: BotAskCard) => card.key)
-    } else if (this.detailAsk && this.inlineReplyUid !== this.uid && !this.pending) {
+    } else if (this.detailAsk() && this.inlineReplyUid !== this.uid && !this.pending) {
       ForEach(askCards(this.detailAnswers, this.hostId, this.bot?.id ?? '', this.uid), (card: BotAskCard) => {
         BotItemDecisionCard({
           ask: card.ask, hostId: this.hostId, caps: this.caps, answers: card.answers, available: this.canReply(),
@@ -1574,7 +1574,7 @@ export struct BotItemsPage {
           .border({ width: 1, color: $r('app.color.orca_answer_border') })
           .borderRadius(RADIUS.surface)
       }, (card: BotAskCard) => card.key)
-    } else if (!this.detailAsk && this.detailKind !== 'closed' &&
+    } else if (!this.detailAsk() && this.detailKind !== 'closed' &&
       (this.page?.item.question || this.page?.item.waitingAsk || this.targetQuestion)) {
       ForEach(this.detailItems(), (item: BotItem) => {
         this.questionRecovery(item)
@@ -1586,7 +1586,7 @@ export struct BotItemsPage {
   detailComposer(item: BotItem) {
     if (this.caps.includes(ITEM_PLAIN_COMMENT) && (item.question || item.waitingAsk) && !this.pending) {
       Button(this.inlineReplyUid === item.uid ?
-        (this.detailAsk ? $r('app.string.bot_ask_current') : $r('app.string.action_cancel')) : $r('app.string.bot_post_note'),
+        (this.detailAsk() ? $r('app.string.bot_ask_current') : $r('app.string.action_cancel')) : $r('app.string.bot_post_note'),
         { type: ButtonType.Normal })
         .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
         .fontColor($r('app.color.orca_accent')).focusBox(actionFocus()).enabled(this.canReply())

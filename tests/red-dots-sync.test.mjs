@@ -282,7 +282,7 @@ test('visible detail coalesces invalidations behind list, paging and write, reta
   await settle();
   assert.equal(page.problem, '');
   const state = page.detailAnswers;
-  const ask = page.detailAsk;
+  const ask = page.detailAsk();
   const draft = decisions.decisionDraft('A', ask, 0, state.drafts);
   state.update(ask, decisions.typeDecision(draft, ask.decisions[0], 'draft'));
   assert.equal(state.drafts.length, 1);
@@ -311,7 +311,7 @@ test('visible detail coalesces invalidations behind list, paging and write, reta
   await write;
   await settle();
   assert.deepEqual(calls.splice(4), ['show uid', 'list']);
-  assert.equal(page.detailAsk, undefined);
+  assert.equal(page.detailAsk(), undefined);
   assert.equal(page.detailKind, 'closed');
   page.active = false;
   page.requestRefresh();

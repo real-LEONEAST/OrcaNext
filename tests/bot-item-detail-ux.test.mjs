@@ -119,8 +119,8 @@ test('a pending question outside the tail stays actionable after the latest even
   ui.publish({ item: { ...item, status: 'needs_you', waitingAsk: 'e1' }, events: [question, ...events.slice(1)] });
   ui.layout(2500);
   assert.deepEqual(visible(ui), ids(events.slice(-25)));
-  assert.deepEqual(ui.detailAsk.open, [0]);
-  assert.equal(ui.detailAsk.eventId, 'e1');
+  assert.deepEqual(ui.detailAsk().open, [0]);
+  assert.equal(ui.detailAsk().eventId, 'e1');
   assert.equal(ui.activity.files[0].name, 'build.hap');
   assert.equal(ui.activity.questionImages[0].name, 'proof.png');
   const detailBody = page.slice(page.indexOf('  itemDetail() {'), page.indexOf('  detailComposer('));
