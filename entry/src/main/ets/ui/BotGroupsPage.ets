@@ -40,6 +40,7 @@ interface GroupDraft {
 interface DraftSession {
   generation: number;
   owners: Map<string, number>;
+  revisions: Map<string, number>;
   drafts: Map<string, GroupDraft>;
 }
 
@@ -103,6 +104,7 @@ export struct BotGroupsPage {
   @State private imageProblem: string = '';
   private drafts = new Map<string, GroupDraft>();
   private draftOwners?: Map<string, number>;
+  private revisions = new Map<string, number>();
   private instanceGeneration = 0;
   private imagePath = '';
   @State private deferred: GroupPost[] = [];
@@ -125,11 +127,13 @@ export struct BotGroupsPage {
     this.exiting = false;
     let session = sessionDrafts.get(this.service!);
     if (!session) {
-      session = { generation: 0, owners: new Map<string, number>(), drafts: new Map<string, GroupDraft>() };
+      session = { generation: 0, owners: new Map<string, number>(), revisions: new Map<string, number>(),
+        drafts: new Map<string, GroupDraft>() };
       sessionDrafts.set(this.service!, session);
     }
     this.instanceGeneration = ++session.generation;
     this.draftOwners = session.owners;
+    this.revisions = session.revisions;
     this.drafts = session.drafts;
     this.boundHost = this.hostId;
     this.bindBack?.(() => {
@@ -152,7 +156,7 @@ export struct BotGroupsPage {
     this.stopPins = watchHomePins(this.getUIContext(), state => { if (this.alive) { this.pins = state; } });
     this.stopWatching = this.service!.observeHosts(() => this.syncHost());
     this.timer = setInterval(() => {
-      if (this.alive && this.group && !this.editorOpen && !this.busy && !this.picking) {
+      if (this.alive && (this.group || this.directId) && !this.editorOpen && !this.busy && !this.picking) {
         this.load(false, true);
       }
     }, 4500);
@@ -282,7 +286,8 @@ export struct BotGroupsPage {
   }
 
   private syncPrompts(): void {
-    if (!this.roomReady || !this.online || !this.group || !this.capabilities.includes('agent-session.structured.v1')) {
+    if (!this.roomReady || !this.online || !this.ownsRoom() || !this.group ||
+      !this.capabilities.includes('agent-session.structured.v1')) {
       return;
     }
     if (!this.promptFeed) {
@@ -308,7 +313,21 @@ export struct BotGroupsPage {
   }
 
   private roomScope(): string {
-    return JSON.stringify([this.roomKey(), this.connection, this.roomGeneration]);
+    return JSON.stringify([this.roomKey(), this.connection, this.roomGeneration, this.ownsRoom()]);
+  }
+
+  private ownsRoom(): boolean {
+    const owner = this.draftOwners?.get(this.roomKey());
+    return owner === undefined || owner <= this.instanceGeneration;
+  }
+
+  private observeRevision(revision: number): number {
+    const key = this.roomKey();
+    const current = this.group?.revision ?? 0;
+    const minimum = Math.max(this.revisions.get(key) ?? 0, Number.isSafeInteger(current) ? current : 0,
+      Number.isSafeInteger(revision) ? revision : 0);
+    this.revisions.set(key, minimum);
+    return minimum;
   }
 
   private saveDraft(hostId: string): void {
@@ -331,8 +350,9 @@ export struct BotGroupsPage {
 
   private restoreDraft(): void {
     const key = this.roomKey();
-    if (this.group && this.draftOwners && (this.draftOwners.get(key) ?? 0) < this.instanceGeneration) {
+    if (this.group && this.draftOwners && this.ownsRoom()) {
       this.draftOwners.set(key, this.instanceGeneration);
+      this.observeRevision(this.group.revision);
     }
     const draft = this.drafts.get(key);
     this.draft = draft?.text ?? '';
@@ -396,8 +416,9 @@ export struct BotGroupsPage {
     }
   }
 
-  private async load(older: boolean = false, quiet: boolean = false, reset: boolean = false): Promise<void> {
-    if (!this.alive || !this.online || this.loading || this.editorOpen || this.busy ||
+  private async load(older: boolean = false, quiet: boolean = false, reset: boolean = false,
+    retryStale: boolean = true): Promise<void> {
+    if (!this.alive || !this.online || !this.ownsRoom() || this.loading || this.editorOpen || this.busy ||
       (older && (!this.roomReady || !this.messages.length))) {
       return;
     }
@@ -431,6 +452,19 @@ export struct BotGroupsPage {
         if (!current() || (older && this.messages[0]?.sequence !== before)) {
           return;
         }
+        // Even an earlier page can prove that the current roster is obsolete.
+        const minimum = this.observeRevision(page.group.revision);
+        if (!older && (!Number.isSafeInteger(page.group.revision) || page.group.revision < minimum)) {
+          if (!retryStale) {
+            throw new RpcError('protocol', 'Stale group revision');
+          }
+          this.roomReady = false;
+          this.closePrompts();
+          this.loading = false;
+          // Retry once immediately. The regular poll handles persistent lag.
+          await this.load(false, true, true, false);
+          return;
+        }
         if (this.directId) {
           if (!this.initialGroup.take([page.group], this.directId)) {
             return;
@@ -445,7 +479,7 @@ export struct BotGroupsPage {
         }
         const window = mergeGroupWindow(this.group ?? page.group, reset ? [] : this.messages,
           this.hasEarlier, page, before);
-        if (window.reload) {
+        if (window.reload || (older && minimum > (this.group?.revision ?? 0))) {
           // Never allow a write to cancel the authoritative reload and use a
           // session that the earlier page just showed may no longer belong here.
           this.roomReady = false;
@@ -453,14 +487,13 @@ export struct BotGroupsPage {
           this.roomGeneration++;
           this.picking = false;
           this.loading = false;
+          this.loadBots();
+          this.loadCapabilities();
           await this.load(false, true, true);
           return;
         }
         // Only a fresh tail read owns the revision, approval sessions and write gate.
         if (!older) {
-          if (this.group && page.group.revision < this.group.revision) {
-            throw new RpcError('protocol', 'Stale group revision');
-          }
           this.group = page.group;
           this.roomReady = true;
           this.roomLoaded = true;
@@ -475,6 +508,7 @@ export struct BotGroupsPage {
         const pending = this.held;
         if (this.deferred.length) {
           this.deferred = this.deferred.filter(post => !page.messages.some(message => matchesGroupPost(post, message)));
+          this.saveDraft(this.hostId);
         }
         if (pending && page.messages.some(message => matchesGroupPost(pending, message))) {
           this.clearDraft();
@@ -504,7 +538,7 @@ export struct BotGroupsPage {
   }
 
   private beginEdit(group?: BotGroup): void {
-    if (group && !this.roomReady) {
+    if (!this.ownsRoom() || (group && !this.roomReady)) {
       return;
     }
     this.request++;
@@ -570,7 +604,7 @@ export struct BotGroupsPage {
   }
 
   private async save(): Promise<void> {
-    if (!this.alive || !this.online || this.busy || !this.editorOpen || !this.botsReady || this.review ||
+    if (!this.alive || !this.online || !this.ownsRoom() || this.busy || !this.editorOpen || !this.botsReady || this.review ||
       groupEditIssue(this.editName, this.members, this.bots, this.editing)) {
       return;
     }
@@ -605,15 +639,15 @@ export struct BotGroupsPage {
 
   private roomCurrent(): () => boolean {
     const scope = this.roomScope();
-    return (): boolean => this.alive && this.online && this.roomReady && this.roomScope() === scope;
+    return (): boolean => this.alive && this.online && this.ownsRoom() && this.roomReady && this.roomScope() === scope;
   }
 
   private composerReady(): boolean {
-    return this.alive && this.online && this.roomReady && !this.busy && !this.picking && !this.held;
+    return this.alive && this.online && this.ownsRoom() && this.roomReady && !this.busy && !this.picking && !this.held;
   }
 
   private canSend(): boolean {
-    return this.alive && this.online && this.roomReady && !this.busy && !this.picking &&
+    return this.alive && this.online && this.ownsRoom() && this.roomReady && !this.busy && !this.picking &&
       (this.attachments.length === 0 || groupAcceptsAttachments(this.capabilities, this.group)) &&
       (!!this.held || !!this.draft.trim() || this.attachments.length > 0);
   }
@@ -630,11 +664,12 @@ export struct BotGroupsPage {
       this.deferHeld();
     } else {
       this.attachments = this.attachments.filter(item => item.uri !== uri);
+      this.saveDraft(this.hostId);
     }
   }
 
   private deferHeld(): void {
-    if (!this.alive || !this.held || this.busy || this.picking) {
+    if (!this.alive || !this.ownsRoom() || !this.held || this.busy || this.picking) {
       return;
     }
     // The old payload and revision belong to that message id. A fresh draft
@@ -656,7 +691,7 @@ export struct BotGroupsPage {
   }
 
   private canRetryDeferred(post: GroupPost): boolean {
-    return this.alive && this.online && this.roomReady && !this.loading && !this.busy && !this.picking &&
+    return this.alive && this.online && this.ownsRoom() && this.roomReady && !this.loading && !this.busy && !this.picking &&
       (!groupPostHasAttachments(post) || groupAcceptsAttachments(this.capabilities, this.group));
   }
 
@@ -670,6 +705,7 @@ export struct BotGroupsPage {
       const confirmed = await this.rpc().send(saved);
       if (confirmed && current()) {
         this.deferred = this.deferred.filter(item => item.messageId !== saved.messageId);
+        this.saveDraft(this.hostId);
       }
     });
   }
@@ -684,6 +720,7 @@ export struct BotGroupsPage {
         action: () => {
           if (this.alive && !this.busy && scope === this.roomScope()) {
             this.deferred = this.deferred.filter(item => item.messageId !== post.messageId);
+            this.saveDraft(this.hostId);
           }
         } }
     });
@@ -694,6 +731,7 @@ export struct BotGroupsPage {
     this.draft = '';
     this.contact = undefined;
     this.attachments = [];
+    this.saveDraft(this.hostId);
   }
 
   private async pickAttachments(images: boolean): Promise<void> {
@@ -711,6 +749,7 @@ export struct BotGroupsPage {
       if (current()) {
         const added = picked.filter(item => !this.attachments.some(existing => existing.uri === item.uri));
         this.attachments = [...this.attachments, ...added].slice(0, MAX_GROUP_DRAFT_ATTACHMENTS);
+        this.saveDraft(this.hostId);
       }
     } catch (_) {
       if (current()) {
@@ -777,6 +816,8 @@ export struct BotGroupsPage {
             throw new RpcError('invalid_argument', 'Group message is too long');
           }
           this.held = post;
+          // Publish the id before the RPC can time out or another page takes over.
+          this.saveDraft(hostId);
         } catch (error) {
           if (error instanceof RpcError && error.code === 'group_contact_changed') {
             fallback = localized($r('app.string.bg_members_changed'));
@@ -795,6 +836,7 @@ export struct BotGroupsPage {
       } catch (error) {
         if (!retry && current() && groupPostRefused(error as Error)) {
           this.held = undefined;
+          this.saveDraft(hostId);
           fallback = localized($r('app.string.bg_send_rejected'));
         }
         throw error as Error;
@@ -806,7 +848,7 @@ export struct BotGroupsPage {
   }
 
   private async perform(fallback: string | (() => string), action: () => Promise<void>): Promise<void> {
-    if (!this.alive || !this.online || !this.roomReady || this.busy || this.editorOpen) {
+    if (!this.alive || !this.online || !this.ownsRoom() || !this.roomReady || this.busy || this.editorOpen) {
       return;
     }
     const scope = this.roomScope();
@@ -967,6 +1009,7 @@ export struct BotGroupsPage {
       const next = this.draft.slice(0, mention.start) + this.draft.slice(mention.end);
       this.draft = next;
       this.contact = contact;
+      this.saveDraft(this.hostId);
       this.mentionCaret = -1;
       const scope = this.roomScope();
       setTimeout(() => {
@@ -1031,6 +1074,7 @@ export struct BotGroupsPage {
         if (this.contact) {
           Button(localized($r('app.string.bg_clear_mentions'))).width('100%').onClick(() => {
             this.contact = undefined;
+            this.saveDraft(this.hostId);
             this.sheetOpen = false;
           }).enabled(this.composerReady()).focusBox(actionFocus())
         }
@@ -1039,6 +1083,7 @@ export struct BotGroupsPage {
             .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).focusBox(actionFocus())
             .enabled(this.composerReady() && this.botsReady && contact.mentionable).onClick(() => {
               this.contact = contact;
+              this.saveDraft(this.hostId);
               this.sheetOpen = false;
             })
         }, (contact: GroupContact) => contact.key + ':' + contact.name)
@@ -1329,6 +1374,7 @@ export struct BotGroupsPage {
             .onChange(text => {
               this.mentionCaret = editBotMentions(this.draft, text).caret;
               this.draft = text;
+              this.saveDraft(this.hostId);
             })
           if (!this.held) {
             IconButton({ glyph: $r('app.media.ui_arrow_up'), label: localized($r('app.string.composer_send')), solid: true,

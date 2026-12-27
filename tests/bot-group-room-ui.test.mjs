@@ -34,13 +34,14 @@ function controller(overrides = {}) {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
   const deps = { ...presentation, ...room, BotGroupPrompts, InitialGroup, ConnectionState, RpcError, matchesGroupPost,
+    uploadPickedChatAttachment: (rpc, sessionId) => rpc.upload(sessionId),
     sessionDrafts, watchHomePins: () => () => {}, setInterval: () => -1, clearInterval() {}, SheetSize: { LARGE: 1 },
     $r: id => id, localized: id => id, friendlyError: (_error, fallback) => fallback };
   const Page = Function(...Object.keys(deps), js + ';return Page')(...Object.values(deps));
   return Object.assign(new Page(), {
     hostId: 'host', boundHost: 'host', connection: 1, request: 0, editRequest: 0, rosterRequest: 0, preview: 0,
     roomGeneration: 1, alive: true, online: true, initialGroup: new InitialGroup(), group: group(),
-    messages: [], bots, botsReady: true, roomReady: true, thread: '', busy: false, drafts: new Map(),
+    messages: [], bots, botsReady: true, roomReady: true, thread: '', busy: false, drafts: new Map(), revisions: new Map(),
     draft: '', attachments: [], capabilities: [], deferred: [], statusRequest: 0, sheetBatch: 0,
     getUIContext: () => ({}), sheetTitle: () => '', onSelection() {}, ...overrides
   });
@@ -605,7 +606,8 @@ test('membership mismatch invalidates approvals and uploads before the replaceme
     promptFeed: { close() { closed++; }, respond() { writes.push('answer'); } },
     capabilities: ['bots.group-attachments.v1', 'agent-session.attachments.phone.v1'],
     draft: 'old draft', attachments: [{ uri: 'photo', image: true }],
-    service: { rpcFor() { writes.push('upload'); } },
+    service: { rpcFor: () => ({ upload() { writes.push('upload'); }, listBots: async () => ({ bots }),
+      status: async () => ({ capabilities: ['bots.group-attachments.v1', 'agent-session.attachments.phone.v1'] }) }) },
     rpc: () => ({ async read(_id, _thread, before) {
       reads.push(before);
       return before ? page([1], b) : tail.promise;
@@ -776,4 +778,153 @@ test('image-only pending posts show a distinct position, count and basename with
   assert.doesNotMatch(first, /private/);
   assert.match(c.pendingSummary(post, 1), /^#2 /);
   assert.match(c.pendingSummary({ text: '', images: ['D:\\private\\dog.png'] }, 2), /^#3 .*× 1 .*dog\.png$/);
+});
+
+test('direct and restored takeovers inherit M1 before old exit and revoke all old writes', async () => {
+  for (const restored of [false, true]) {
+    const attempts = [], writes = [];
+    let prepared = 0;
+    const pending = Promise.withResolvers();
+    const groups = {
+      read: async () => page([], group(), false),
+      preparePost: (g, threadId, text) => ({ groupId: g.id, revision: g.revision, threadId, text,
+        messageId: 'M' + ++prepared }),
+      async send(post) {
+        attempts.push(post.messageId);
+        if (attempts.length === 1) return pending.promise;
+        return attempts.length > 2;
+      },
+      async stop() { writes.push('stop'); },
+      async newThread() { writes.push('thread'); },
+      async save() { writes.push('edit'); }
+    };
+    const service = { observeHosts: () => () => {}, rpcFor: () => ({ groups }) };
+    const enter = async () => {
+      const c = controller({ service, group: undefined, roomReady: false, entryMode: 'room', initialGroupId: 'g',
+        restoredGroup: restored ? page([]) : undefined });
+      c.aboutToAppear();
+      await c.load();
+      return c;
+    };
+    const old = await enter();
+    old.draft = 'X';
+    if (restored) old.saveDraft(old.hostId); // Previously cached as plain text.
+    const active = old.roomCurrent();
+    const sending = old.send();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(old.drafts.get(old.roomKey()).post.messageId, 'M1');
+    pending.reject(new Error('timeout'));
+    await sending;
+    const next = await enter();
+    assert.equal(next.draft, 'X');
+    assert.equal(next.held.messageId, 'M1');
+    assert.equal(active(), false);
+    assert.equal(old.canSend(), false);
+    await old.send();
+    old.stop();
+    old.newThread();
+    old.promptFeed = { respond() { writes.push('approval'); }, close() {} };
+    old.answer({}, 'ok');
+    old.editorOpen = true;
+    old.editing = group();
+    old.editName = 'renamed';
+    old.members = ['a'];
+    await old.save();
+    assert.deepEqual(writes, []);
+    await next.send();
+    assert.deepEqual(attempts, ['M1', 'M1']);
+    next.deferHeld();
+    const parked = await enter();
+    assert.equal(parked.draft, '');
+    assert.equal(parked.held, undefined);
+    assert.deepEqual(parked.deferred.map(p => p.messageId), ['M1']);
+    await next.retryDeferred(next.deferred[0]);
+    assert.deepEqual(attempts, ['M1', 'M1']);
+    await parked.retryDeferred(parked.deferred[0]);
+    assert.deepEqual(attempts, ['M1', 'M1', 'M1']);
+    assert.equal(prepared, 1);
+    assert.equal(parked.drafts.has(parked.roomKey()), false);
+    old.aboutToDisappear();
+    next.aboutToDisappear();
+    const empty = await enter();
+    assert.equal(empty.held, undefined);
+    assert.deepEqual(empty.deferred, []);
+    parked.aboutToDisappear();
+    empty.aboutToDisappear();
+  }
+});
+
+test('earlier B revision 6 fences stale A revision 5 tails until a fresh read permits B approvals and uploads', async () => {
+  const a = group('g', 5, ['a']), b = group('g', 6, ['b']);
+  const retry = Promise.withResolvers();
+  const reads = [], approvals = [], uploads = [];
+  const capabilities = ['agent-session.structured.v1', 'bots.group-attachments.v1', 'agent-session.attachments.phone.v1'];
+  let roster = a;
+  const groups = {
+    async read(_id, _thread, before) {
+      reads.push(before);
+      if (before) return page([1], b);
+      if (reads.length === 3) return retry.promise;
+      return page([4], roster);
+    },
+    preparePost: () => ({ text: 'photo', messageId: 'M1' }), send: async () => true
+  };
+  const rpc = { groups, listBots: async () => ({ bots }), status: async () => ({ capabilities }),
+    async readChat({ sessionId }) { approvals.push(sessionId); return {}; },
+    async upload(sessionId) {
+      uploads.push(sessionId);
+      return { path: '/agent-session-attachments/11111111-1111-4111-8111-111111111111/p.png', byteLength: 1 };
+    }
+  };
+  const c = controller({ group: a, messages: [message(3)], hasEarlier: true, capabilities,
+    draft: 'photo', attachments: [{ uri: 'photo', image: true }], service: { rpcFor: () => rpc } });
+  const loading = c.load(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [3, undefined, undefined]);
+  assert.equal(c.roomReady, false);
+  assert.equal(c.promptFeed, undefined);
+  await c.send();
+  assert.deepEqual(uploads, []);
+  retry.resolve(page([4], a));
+  await loading;
+  assert.equal(reads.length, 3);
+  assert.equal(c.roomReady, false);
+  assert.ok(c.syncProblem);
+  assert.deepEqual(approvals, []);
+  assert.equal(c.canSend(), false);
+  roster = b;
+  await c.load(false, true);
+  assert.equal(c.roomReady, true);
+  assert.equal(c.group.revision, 6);
+  assert.deepEqual(approvals, ['s-b']);
+  await c.send();
+  assert.deepEqual(uploads, ['s-b']);
+  c.closePrompts();
+});
+
+test('membership reload automatically replaces invalidated status and Bot reads and rejects their late replies', async () => {
+  const staleStatus = Promise.withResolvers(), staleBots = Promise.withResolvers();
+  const a = group('g', 5, ['a']), b = group('g', 6, ['b']);
+  const caps = ['bots.group-attachments.v1', 'agent-session.attachments.phone.v1'];
+  let status = 0, list = 0;
+  const rpc = {
+    async status() { return ++status === 1 ? staleStatus.promise : { capabilities: caps }; },
+    async listBots() { return ++list === 1 ? staleBots.promise : { bots: [bots[1]] }; },
+    groups: { read: async (_id, _thread, before) => page([before ? 1 : 4], b) }
+  };
+  const c = controller({ group: a, messages: [message(3)], hasEarlier: true, service: { rpcFor: () => rpc },
+    bots: [], botsReady: false, capabilities: [] });
+  const first = Promise.all([c.loadCapabilities(), c.loadBots()]);
+  await c.load(true);
+  assert.deepEqual([status, list], [2, 2]);
+  assert.equal(c.botsReady, true);
+  assert.deepEqual(c.bots, [bots[1]]);
+  assert.deepEqual(c.capabilities, caps);
+  staleStatus.resolve({ capabilities: ['obsolete'] });
+  staleBots.resolve({ bots: [bots[0]] });
+  await first;
+  await c.load(false, true);
+  assert.deepEqual(c.bots, [bots[1]]);
+  assert.deepEqual(c.capabilities, caps);
+  assert.deepEqual([status, list], [2, 2]);
 });
