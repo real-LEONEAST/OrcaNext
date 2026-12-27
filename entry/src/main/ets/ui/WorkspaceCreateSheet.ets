@@ -9,6 +9,8 @@ import { localized, localizedArgs } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { createCapabilityMissing, nextWorktreeAttempt, uncertainCreateError } from './models/OfficialParity';
 
+export type WorkspaceIntent = 'workspace-only' | 'open-existing-agent' | 'created-session';
+
 @Observed
 export class WorkspaceCreateDraft {
   name: string = '';
@@ -31,15 +33,25 @@ export struct WorkspaceCreateSheet {
   @Prop hostId: string = '';
   @Prop repos: Repo[] = [];
   @ObjectLink draft: WorkspaceCreateDraft;
-  onCreated: (tree: Worktree, sessionId: string, agent: string) => void = () => {};
+  onCreated: (tree: Worktree, intent: WorkspaceIntent, sessionId: string, agent: string) => void = () => {};
   @State private nameSeed: string = '';
   @State private agentChoices: string[] = [];
   @State private agentSection: boolean = false;
   @State private agentLoading: boolean = false;
   private visible = false;
+  private targetHost = '';
+  private epoch = -1;
+
+  private connected(): boolean {
+    const host = this.service!.getHostSnapshot(this.hostId);
+    return this.visible && this.hostId === this.targetHost && host?.state === ConnectionState.Connected &&
+      host.connectionEpoch === this.epoch;
+  }
 
   aboutToAppear(): void {
     this.visible = true;
+    this.targetHost = this.hostId;
+    this.epoch = this.service!.getHostSnapshot(this.hostId)?.connectionEpoch ?? -1;
     this.nameSeed = this.draft.name;
     if (!this.repos.some(repo => repo.id === this.draft.repoId)) {
       this.draft.repoId = this.repos[0]?.id ?? '';
@@ -65,7 +77,7 @@ export struct WorkspaceCreateSheet {
       this.agentChoices = [];
       this.agentSection = false;
     } finally {
-      if (!this.agentChoices.includes(this.draft.agent)) {
+      if (this.connected() && !this.draft.pendingAgent && !this.agentChoices.includes(this.draft.agent)) {
         this.draft.agent = '';
       }
       this.agentLoading = false;
@@ -85,6 +97,9 @@ export struct WorkspaceCreateSheet {
       if (tabs?.tabs.some(tab => tab.sessionId === pending.envelope.sessionId)) {
         return pending.envelope.sessionId;
       }
+      // A missing tab cannot prove the first create failed. Keep the receipt for another check.
+      this.draft.problem = localized($r('app.string.create_unconfirmed'));
+      return '';
     } else {
       const support = await rpc.readAgentCreateSupport(worktree, this.draft.agent);
       if (support?.supported !== true) {
@@ -95,18 +110,19 @@ export struct WorkspaceCreateSheet {
         this.draft.agent = '';
         return '';
       }
+      if (!this.connected()) throw new RpcError('disconnected', 'Workspace host changed');
       this.draft.pendingAgent = rpc.prepareAgentCreate(worktree, this.draft.agent);
     }
     const pending = this.draft.pendingAgent;
     if (!pending) {
       return '';
     }
+    if (!this.connected()) throw new RpcError('disconnected', 'Workspace host changed');
     const result = await rpc.createAgent(pending);
     if (result?.ok && result.value?.sessionId === pending.envelope.sessionId) {
-      this.draft.pendingAgent = undefined;
       return pending.envelope.sessionId;
     }
-    if (!retryAgent && result?.ok === false && result.refusal?.createAttemptRefusedBeforeCommit === true) {
+    if (result?.ok === false && result.refusal?.createAttemptRefusedBeforeCommit === true) {
       this.draft.pendingAgent = undefined;
       this.draft.problem = localized($r('app.string.aux_create_rejected'));
       return '';
@@ -115,7 +131,11 @@ export struct WorkspaceCreateSheet {
     throw new RpcError('unconfirmed', 'Agent creation was not confirmed');
   }
 
-  private finish(tree: Worktree, sessionId: string): void {
+  private finish(tree: Worktree, intent: WorkspaceIntent, sessionId: string = ''): void {
+    if (!this.connected()) {
+      this.draft.problem = localized($r('app.string.agent_problem_target_changed'));
+      return;
+    }
     const agent = sessionId ? this.draft.agent : '';
     this.draft.pending = undefined;
     this.draft.pendingAgent = undefined;
@@ -123,12 +143,14 @@ export struct WorkspaceCreateSheet {
     this.draft.name = '';
     this.draft.problem = '';
     this.nameSeed = '';
-    if (this.visible) {
-      this.onCreated(tree, sessionId, agent);
-    }
+    this.onCreated(tree, intent, sessionId, agent);
   }
 
   private async submit(): Promise<void> {
+    if (!this.connected()) {
+      this.draft.problem = localized($r('app.string.agent_problem_target_changed'));
+      return;
+    }
     const retryWorktree = this.draft.pending !== undefined && this.draft.created === undefined;
     if (this.draft.busy || (this.draft.created === undefined && !retryWorktree &&
       (!this.draft.repoId || !this.draft.name.trim()))) {
@@ -147,6 +169,7 @@ export struct WorkspaceCreateSheet {
             return;
           }
         }
+        if (!this.connected()) throw new RpcError('disconnected', 'Workspace host changed');
         const attempt = nextWorktreeAttempt(this.draft.pending,
           () => rpc.prepareWorktreeCreate(this.draft.repoId, this.draft.name));
         this.draft.pending = attempt.params;
@@ -159,11 +182,17 @@ export struct WorkspaceCreateSheet {
           this.nameSeed = '';
         }
       }
-      let sessionId = '';
-      if (this.draft.agent && this.service!.getHostSnapshot(this.hostId)?.state === ConnectionState.Connected) {
-        sessionId = await this.createAgentFor(tree);
+      if (!this.connected()) {
+        this.draft.problem = localized($r('app.string.agent_problem_target_changed'));
+        return;
       }
-      this.finish(tree, sessionId);
+      if (!this.draft.agent && !this.draft.pendingAgent) {
+        this.finish(tree, 'workspace-only');
+        return;
+      }
+      const sessionId = await this.createAgentFor(tree);
+      // A refusal leaves the created workspace available for an explicit open or a corrected retry.
+      if (sessionId) this.finish(tree, 'created-session', sessionId);
     } catch (error) {
       const uncertain = uncertainCreateError(error as Error);
       if (this.draft.created === undefined && !retryWorktree && !uncertain) {
@@ -208,6 +237,8 @@ export struct WorkspaceCreateSheet {
   build() {
     Scroll() {
       Column({ space: 12 }) {
+        Text(this.service!.getHostSnapshot(this.hostId)?.profile.name ?? '')
+          .fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
         if (this.repos.length) {
           Text($r('app.string.create_project_label')).fontSize(13).fontColor($r('app.color.orca_muted'))
           Select(this.repos.map((repo): SelectOption => ({ value: repo.displayName })))
@@ -254,7 +285,7 @@ export struct WorkspaceCreateSheet {
         this.draft.pending !== undefined || this.draft.pendingAgent !== undefined ? localized($r('app.string.create_check')) :
           localized($r('app.string.create_open')))
           .constraintSize({ minHeight: 48 }).width('100%').backgroundColor($r('app.color.orca_primary'))
-          .fontColor($r('app.color.orca_on_primary')).enabled(!this.draft.busy &&
+          .fontColor($r('app.color.orca_on_primary')).enabled(!this.draft.busy && !this.agentLoading &&
             (this.draft.created !== undefined || !!this.draft.pending || !!this.draft.pendingAgent ||
               (!!this.draft.repoId && !!this.draft.name.trim())))
           .onClick(() => this.submit()).focusBox(actionFocus(true))
@@ -265,7 +296,7 @@ export struct WorkspaceCreateSheet {
             .focusBox(actionFocus()).onClick(() => {
               const tree = this.draft.created;
               if (tree) {
-                this.finish(tree, '');
+                this.finish(tree, 'workspace-only');
               }
             })
         }

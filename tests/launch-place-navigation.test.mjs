@@ -429,6 +429,7 @@ test('group picks report entry, topic, switch and exit without storing draft, to
   await settle();
   assert.equal(page.stack.length, 1);
   const route = page.stack[0].param;
+  assert.equal(route.entryMode, 'room');
   const room = methods(part(groups, '  private roomKey()', '  private async load(') +
     part(groups, '  private back()', '  @Builder'));
   Object.assign(room, { hostId, drafts: new Map(), draft: 'never persist', held: { messageId: 'pending' },
@@ -440,4 +441,14 @@ test('group picks report entry, topic, switch and exit without storing draft, to
   await settle();
   assert.deepEqual(writes, [{ ...group, attempts: 1 }, { ...group, groupId: 'next' },
     { ...tab, tab: 'bot', hostId }]);
+});
+
+test('group route preserves explicit creation, direct room and legacy list origins', () => {
+  const page = methods('make(...args) { return new HostToolsRoute(...args); }', {},
+    part(index, 'class HostToolsRoute', 'class BotCatalogRoute'));
+  assert.equal(page.make('a').entryMode, 'list');
+  assert.equal(page.make('b', '', '', 'room-id').entryMode, 'room');
+  assert.equal(page.make('c', '', '', '', 'create').entryMode, 'create');
+  assert.match(index, /onCreateGroup: \(hostId: string\) => this.openDetail\('bot-groups', new HostToolsRoute\(hostId, '', '', '', 'create'\)\)/);
+  assert.match(index, /BotGroupsPage\(\{[^]*?restoredGroup:[^]*?onSelection:[^]*?onBack: \(\) => \{[^]*?this.popPage\(\);[^]*?this.refreshGroups\(route.hostId, route.groupId\)/);
 });

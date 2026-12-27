@@ -186,6 +186,10 @@ test('HomePage, BotConversationsPage, DetailHeader, AutomationsPage, SettingsPag
   assert.match(bots, /avatarSize: 40/);
   assert.match(bots, /minHeight: 64/);
   assert.match(bots, /this\.openChat\(bot, undefined, true\)/);
+  const header = bots.slice(bots.indexOf('  private createAction()'), bots.indexOf('  private emptyMessage()'));
+  assert.match(header, /ui_plus[^]*?\.width\(44\)\.height\(44\)[^]*?\.borderRadius\(RADIUS.control\)[^]*?\.bindMenu\(this.creationMenu\(\)\)/);
+  assert.doesNotMatch(bots, /ui_ellipsis|quickStartChat|startBotConversation/);
+  assert.match(bots, /Refresh\(\{ refreshing:[^]*?\.onRefreshing\([^]*?this\.refresh\(\)/);
 
   const detail = read('entry/src/main/ets/ui/DetailHeader.ets');
   assert.match(detail, /@Prop showBottomBorder: boolean = false;/);

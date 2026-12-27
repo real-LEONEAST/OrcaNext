@@ -146,10 +146,12 @@ test('the shared row owns selection and the disclosure never consumes the traili
   assert.equal(page.match(/\.swipeAction\(/g).length, 2);
 });
 
-test('the dock leaves the middle width to the shared search capsule and opens the existing menu', () => {
+test('both docks keep the search capsule and create a workspace directly, existing trees launch separately', () => {
   const dock = page.slice(page.indexOf('app.media.ui_list_filter'), page.indexOf('Stack({ alignContent: Alignment.Bottom })'));
-  assert.match(dock, /InlineSearchField\([\s\S]*?\.layoutWeight\(1\)[\s\S]*?ui_plus[\s\S]*?this\.newTabOpen = true/);
+  assert.match(dock, /InlineSearchField\([\s\S]*?\.layoutWeight\(1\)[\s\S]*?ui_plus[\s\S]*?ws_new[\s\S]*?this\.openCreate\(\)/);
   assert.equal(dock.match(/\.width\(44\)\.height\(44\)/g).length, 2);
-  assert.doesNotMatch(dock, /\.margin\(|Blank\(|openCreate/);
-  assert.match(page, /FloatingSearchBar\(\{/);
+  assert.doesNotMatch(dock, /\.margin\(|Blank\(|newTabOpen|ws_new_tab/);
+  assert.match(page, /FloatingSearchBar\(\{[^]*?addLabel: localized\(\$r\('app.string.ws_new'\)\)[^]*?onAdd: \(\) => this\.openCreate\(\)/);
+  assert.match(page, /organizeSheet\(\)[^]*?ws_new_tab[^]*?this\.organizeTree[^]*?this\.onNewTab\(tree\)/);
+  assert.doesNotMatch(page, /newTabSheet\(|newTabOpen/);
 });
