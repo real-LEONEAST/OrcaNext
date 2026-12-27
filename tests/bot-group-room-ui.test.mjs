@@ -10,6 +10,8 @@ import { KeyedDataSource } from '../entry/src/main/ets/ui/models/KeyedDataSource
 import { groupFaces } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
 import { BotGroupPrompts } from '../entry/src/main/ets/ui/models/BotGroupPrompts.ets';
 import * as presentation from '../entry/src/main/ets/ui/models/BotGroupPresentation.ets';
+import { createUnconfirmed } from '../entry/src/main/ets/ui/models/BotCreateTargets.ets';
+import { ClosedGroupThreadsStore } from '../entry/src/main/ets/storage/ClosedGroupThreadsStore.ets';
 import * as room from '../entry/src/main/ets/ui/models/BotGroupRoom.ets';
 
 const ui = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '.ets', import.meta.url), 'utf8');
@@ -33,14 +35,14 @@ function controller(overrides = {}) {
   const js = ts.transpileModule('class Page { ' + methods + ' }', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
-  const deps = { ...presentation, ...room, BotGroupPrompts, InitialGroup, ConnectionState, RpcError, matchesGroupPost,
+  const deps = { createUnconfirmed, ClosedGroupThreadsStore, ...presentation, ...room, BotGroupPrompts, InitialGroup, ConnectionState, RpcError, matchesGroupPost,
     uploadPickedChatAttachment: (rpc, sessionId) => rpc.upload(sessionId),
     sessionDrafts, watchHomePins: () => () => {}, setInterval: () => -1, clearInterval() {}, SheetSize: { LARGE: 1 },
     $r: id => id, localized: id => id, friendlyError: (_error, fallback) => fallback };
   const Page = Function(...Object.keys(deps), js + ';return Page')(...Object.values(deps));
   return Object.assign(new Page(), {
     hostId: 'host', boundHost: 'host', connection: 1, request: 0, editRequest: 0, rosterRequest: 0, preview: 0,
-    roomGeneration: 1, alive: true, online: true, initialGroup: new InitialGroup(), group: group(),
+    workFeed: new room.GroupWorkFeed(), closedIds: [], roomGeneration: 1, alive: true, online: true, initialGroup: new InitialGroup(), group: group(),
     messages: [], bots, botsReady: true, roomReady: true, thread: '', busy: false, drafts: new Map(), revisions: new Map(),
     draft: '', attachments: [], capabilities: [], deferred: [], statusRequest: 0, sheetBatch: 0,
     getUIContext: () => ({}), sheetTitle: () => '', onSelection() {}, ...overrides
@@ -163,7 +165,7 @@ test('editor validates resolved ids, suggestions and unchanged membership irresp
   assert.equal(groupEditIssue('g', ['a', 'b'], bots), '');
   assert.equal(groupEditIssue('changed', ['a'], bots.slice(0, 1), group()), 'identity');
   assert.equal(groupEditIssue('changed', ['a'], [bots[0], ...bots], group()), 'identity');
-  assert.equal(groupNameSuggestion(['c', 'a'], bots), 'C · A');
+  assert.equal(groupNameSuggestion('', ['c', 'a'], bots, [], names => names.join(' & ')), 'C & A');
   assert.deepEqual(toggleGroupMember(['b', 'c'], 'a', group().members), ['a', 'b', 'c']);
   assert.equal(toggleGroupMember(Array(32).fill('a'), 'b', []).length, 32);
   assert.equal(groupEditIssue('g', [], bots, { ...group(), remoteMembers: [{ botId: 'a' }] }), 'minimum');
@@ -396,7 +398,7 @@ test('topics pin the main room and disambiguate duplicate and untitled rows, fac
   assert.equal(groupFaces(Array(7).fill(bots[0]))[2].extra, 5);
   assert.match(ui('BotGroupFaces'), /groupFaces\(this\.members\)[\s\S]*face\.size \+ 2 \* face\.outline/);
   assert.match(editor, /this\.header\(\)[\s\S]*Scroll\(\)[\s\S]*faceSize: 96/);
-  assert.match(source, /faceSize: 32[\s\S]*this\.memberCount\(this\.group\)/);
+  assert.match(source, /faceSize: 24[\s\S]*bot_working_count[\s\S]*this\.memberCount\(this\.group\)/);
 });
 
 test('quiet offline failure retains history, disables writes and recovers without a blank room', async () => {
@@ -1069,4 +1071,45 @@ test('membership reload automatically replaces invalidated status and Bot reads 
   assert.deepEqual(c.bots, [bots[1]]);
   assert.deepEqual(c.capabilities, caps);
   assert.deepEqual([status, list], [2, 2]);
+});
+
+test('local thread close parks its draft and reopens it through the existing guarded picker', () => {
+  const c = controller({ group: { ...group(), threads: [{ id: 'a' }, { id: 'b' }] },
+    closedStore: new ClosedGroupThreadsStore({}), sheetOpen: true, sheet: 'topics',
+    thread: 'a', draft: 'child draft', load() {} });
+  c.setThreadClosed('', true);
+  assert.equal(c.thread, 'a');
+  c.setThreadClosed('a', true);
+  assert.equal(c.thread, '');
+  assert.deepEqual(c.closedIds, ['a']);
+  assert.equal(c.draft, '');
+  c.draft = 'main';
+  c.sheetOpen = true;
+  c.setThreadClosed('b', true);
+  assert.deepEqual(c.closedIds, ['a', 'b']);
+  c.busy = true;
+  c.setThreadClosed('a', false);
+  assert.equal(c.thread, '');
+  c.busy = false;
+  c.setThreadClosed('a', false);
+  assert.equal(c.thread, 'a');
+  assert.equal(c.draft, 'child draft');
+  assert.deepEqual(c.closedIds, ['b']);
+});
+
+test('group creation keeps rejected drafts editable and blocks replay after a missing receipt', async () => {
+  let calls = 0;
+  const c = controller({ group: undefined, editorOpen: true, members: ['a', 'b'], editName: 'A',
+    rpc: () => ({ save: async () => {
+      if (++calls === 1) throw new RpcError('invalid_argument', 'refused', undefined, true);
+      throw new RpcError('timeout', 'lost');
+    } }) });
+  await c.save();
+  assert.ok(!c.createUnknown);
+  c.editName = 'B';
+  await c.save();
+  assert.equal(c.createUnknown, true);
+  await c.save();
+  assert.equal(calls, 2);
+  assert.equal(c.editName, 'B');
 });

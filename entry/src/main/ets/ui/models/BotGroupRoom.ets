@@ -1,3 +1,4 @@
+import { CHAT_STATUS_FEED, ChatStatus } from '../../rpc/AgentSessionExtras';
 import {
   BotGroup, GROUP_ATTACHMENTS, GROUP_MAX_IMAGES, GROUP_MAX_IMAGE_BYTES, GroupPost, GroupRemoteReply, isGroupStorePath
 } from '../../rpc/BotGroupsRpc';
@@ -5,6 +6,61 @@ import { RpcError } from '../../rpc/RpcConnection';
 import type { DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
 import { workspaceReference } from '../../rpc/WorkspaceRpc';
 import type { ChatDraftAttachment } from './AttachmentTransfer';
+
+interface RoomStatus extends ChatStatus { status?: string }
+
+// The host status feed is shared with ChatPane. Only complete, current room coverage can prove idle.
+export class GroupWorkFeed {
+  private key = '';
+  private generation = 0;
+  private stops: Array<() => void> = [];
+
+  close(): void {
+    this.generation++;
+    this.key = '';
+    this.stops.forEach(stop => stop());
+    this.stops = [];
+  }
+
+  sync(rpc: RuntimeRpc, group: BotGroup, capabilities: string[], scope: string,
+    changed: (count: number | undefined) => void): void {
+    const ids = group.members.map(member => member.sessionId);
+    const key = JSON.stringify([scope, ids]);
+    if (!capabilities.includes(CHAT_STATUS_FEED) || !ids.length || ids.some(id => !id) ||
+      new Set(ids).size !== ids.length) {
+      this.close();
+      changed(undefined);
+      return;
+    }
+    if (this.key === key) return;
+    this.close();
+    this.key = key;
+    const generation = this.generation;
+    const states = new Map<string, boolean>();
+    changed(undefined);
+    try {
+      for (const id of ids) {
+        this.stops.push(rpc.observeChatStatus(id, (row?: ChatStatus) => {
+          if (this.generation !== generation) return;
+          // RuntimeRpc drops a terminated stream. Reattach on the next authoritative room refresh.
+          if (!row) this.key = '';
+          const status = row?.sessionId === id ? (row as RoomStatus).status : undefined;
+          if (status === 'working' || status === 'monitoring') {
+            states.set(id, true);
+          } else if (status === 'idle' || status === 'done' || status === 'interrupted' || status === 'failed') {
+            states.set(id, false);
+          } else {
+            states.delete(id);
+          }
+          changed(states.size === ids.length ? ids.filter(session => states.get(session)).length : undefined);
+        }));
+      }
+    } catch {
+      this.close();
+      changed(undefined);
+    }
+  }
+}
 
 export interface GroupContact {
   key: string;

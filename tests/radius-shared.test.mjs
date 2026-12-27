@@ -55,7 +55,8 @@ test('BotGroupsPage completion shell clips, prompt selection and rows are rounde
   const editor = readUI('BotGroupEditor');
   assert.match(block(editor, 'private member(', 'private roster('),
     /\.constraintSize\(\{ minHeight: 56 \}\)[\s\S]*\.borderRadius\(RADIUS\.control\)/);
-  assert.match(editor, /\.width\(24\)\.height\(24\)[\s\S]*\.border\([^\n]*\.borderRadius\(RADIUS\.control\)/);
+  assert.match(editor, /checkmark[\s\S]*\.width\(24\)\.height\(24\)\s*\}/);
+  assert.doesNotMatch(block(editor, 'private member(', 'private roster('), /orca_list_selected|\.border\(/);
   assert.match(editor, /bg_selected[\s\S]*bg_not_selected/);
   assert.match(block(source, 'contactSheet()', 'promptSheet()'),
     /\.constraintSize\(\{ minHeight: 44 \}\)\.borderRadius\(RADIUS\.control\)/);

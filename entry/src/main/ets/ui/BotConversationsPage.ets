@@ -1122,7 +1122,6 @@ export struct BotConversationsPage {
       }.height(56).width('100%').padding({ right: 6 }).alignItems(VerticalAlign.Center)
         // Each sheet needs its own stable ArkUI target, independent of the available actions.
         .bindSheet($$this.createOpen, this.createSheet(), {
-          title: { title: localized(this.createKind === 'bot' ? $r('app.string.bot_create_new') : $r('app.string.bot_create_group')) },
           height: SheetSize.LARGE, showClose: false, preferType: SheetType.BOTTOM,
           onWillDismiss: (action: DismissSheetAction) => this.dismissCreation(action),
           onDisappear: () => this.createDismissed(),
