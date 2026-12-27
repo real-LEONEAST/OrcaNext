@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { KeyCode } from '@kit.InputKit';
+import { BotAvatar } from './BotAvatar';
 import { BotGroupEditor } from './BotGroupEditor';
 import { BotGroupFaces } from './BotGroupFaces';
 import { BotGroupTranscript } from './BotGroupTranscript';
@@ -1170,6 +1171,14 @@ export struct BotGroupsPage {
       localized($r('app.string.bg_unnamed')), localized($r('app.string.bg_other_computer'))) : [];
   }
 
+  private contactBot(contact: GroupContact): DesktopBot | undefined {
+    return this.bots.find(bot => bot.name === contact.name);
+  }
+
+  private contactAvatar(contact: GroupContact): DesktopBot {
+    return this.bots.find(bot => bot.name === contact.name) ?? { id: contact.key, name: contact.name };
+  }
+
   private back(): void {
     if (this.exiting || this.busy || this.cancellingEdit) {
       return;
@@ -1198,23 +1207,72 @@ export struct BotGroupsPage {
   @Builder
   contactSheet() {
     Scroll() {
-      Column({ space: 6 }) {
+      Column({ space: 10 }) {
         if (this.contact) {
-          Button(localized($r('app.string.bg_clear_mentions'))).width('100%').onClick(() => {
-            this.contact = undefined;
-            this.saveDraft(this.hostId);
-            this.sheetOpen = false;
-          }).enabled(this.composerReady()).focusBox(actionFocus())
+          GroupedCard({ onSheet: true }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 10 }) {
+                UiIcon({ glyph: $r('app.media.ui_x'), iconSize: 18, tint: $r('app.color.orca_accent') })
+                Text(localized($r('app.string.bg_clear_mentions'))).fontSize(15)
+                  .fontColor($r('app.color.orca_accent')).layoutWeight(1)
+              }.width('100%').alignItems(VerticalAlign.Center)
+            }.width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+              .padding({ left: 14, right: 12, top: 6, bottom: 6 }).backgroundColor(Color.Transparent)
+              .enabled(this.composerReady()).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+              .onClick(() => {
+                this.contact = undefined;
+                this.saveDraft(this.hostId);
+                this.sheetOpen = false;
+              })
+          }
         }
-        ForEach(this.contacts(), (contact: GroupContact) => {
-          Button(contact.name + ' · ' + (contact.computer || this.hostName), { type: ButtonType.Normal })
-            .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).focusBox(actionFocus())
-            .enabled(this.composerReady() && this.botsReady && contact.mentionable).onClick(() => {
-              this.contact = contact;
-              this.saveDraft(this.hostId);
-              this.sheetOpen = false;
-            })
-        }, (contact: GroupContact) => contact.key + ':' + contact.name)
+        if (this.contacts().length) {
+          GroupedCard({ onSheet: true }) {
+            ForEach(this.contacts(), (contact: GroupContact, index: number) => {
+              if (index > 0) {
+                GroupedDivider({ insetStart: 54 })
+              }
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 10 }) {
+                  if (this.contactBot(contact) !== undefined) {
+                    BotAvatar({ bot: this.contactAvatar(contact), hostId: this.hostId, avatarSize: 32, service: this.service })
+                  } else {
+                    Stack({ alignContent: Alignment.Center }) {
+                      UiIcon({ glyph: $r('app.media.nav_bots'), iconSize: 18, tint: $r('app.color.orca_muted') })
+                    }.width(32).height(32).borderRadius(RADIUS.tile)
+                      .backgroundColor($r('app.color.orca_raised')).flexShrink(0)
+                  }
+                  Column({ space: 2 }) {
+                    Text(contact.name).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (contact.computer || !contact.mentionable) {
+                      Text(contact.computer || this.hostName).fontSize(13)
+                        .fontColor($r('app.color.orca_secondary')).maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  Stack() {
+                    if (this.contact?.key === contact.key) {
+                      SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18)
+                        .fontColor([$r('app.color.orca_accent')])
+                    }
+                  }.width(24).height(24)
+                }.width('100%').alignItems(VerticalAlign.Center)
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+                .enabled(this.composerReady() && this.botsReady && contact.mentionable)
+                .opacity(this.composerReady() && this.botsReady && contact.mentionable ? 1 : 0.5)
+                .accessibilityText(contact.name + (contact.computer ? ' · ' + contact.computer : '') +
+                  (this.contact?.key === contact.key ? ' · ' + localized($r('app.string.bg_selected')) : ''))
+                .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                .onClick(() => {
+                  this.contact = contact;
+                  this.saveDraft(this.hostId);
+                  this.sheetOpen = false;
+                })
+            }, (contact: GroupContact) => contact.key + ':' + contact.name)
+          }
+        }
       }.width('100%').padding(16)
     }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }
@@ -1226,20 +1284,41 @@ export struct BotGroupsPage {
         if (!this.prompts.length) {
           Notice({ title: localized($r('app.string.bg_no_prompts')) })
         }
-        ForEach(this.prompts, (prompt: GroupPrompt) => {
-          Button((prompt.key === this.promptKey ? '✓ ' : '') + this.botName(prompt.botId) + (prompt.item.body.kind === 'approval' ?
-            ' · ' + localized($r('app.string.bg_approval_suffix')) :
-            ' · ' + localized($r('app.string.bg_question_suffix'))),
-            { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 44 })
-            .border({ width: 1, color: prompt.key === this.promptKey ? $r('app.color.orca_accent') : Color.Transparent })
-            .borderRadius(RADIUS.control).focusBox(actionFocus())
-            .accessibilityDescription(prompt.key === this.promptKey ? localized($r('app.string.bg_selected')) :
-              localized($r('app.string.bg_not_selected')))
-            .backgroundColor(prompt.key === this.promptKey ?
-              $r('app.color.orca_list_selected') : $r('app.color.orca_raised'))
-            .fontColor($r('app.color.orca_ink')).enabled(!this.busy).onClick(() => this.promptKey = prompt.key)
-        }, (prompt: GroupPrompt) => prompt.key)
-        ForEach(this.prompts.filter(prompt => prompt.key === this.promptKey), (prompt: GroupPrompt) => {
+        if (this.prompts.length > 1) {
+          GroupedCard({ onSheet: true }) {
+            ForEach(this.prompts, (prompt: GroupPrompt, index: number) => {
+              if (index > 0) {
+                GroupedDivider({ insetStart: 14 })
+              }
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(this.botName(prompt.botId)).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(prompt.item.body.kind === 'approval' ?
+                      localized($r('app.string.bg_approval_suffix')) :
+                      localized($r('app.string.bg_question_suffix')))
+                      .fontSize(13).fontColor($r('app.color.orca_secondary')).maxLines(1)
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  if (prompt.key === this.promptKey) {
+                    SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18)
+                      .fontColor([$r('app.color.orca_accent')])
+                  }
+                }.width('100%').alignItems(VerticalAlign.Center)
+              }.width('100%').constraintSize({ minHeight: 44 })
+                .border({ width: 1, color: Color.Transparent })
+                .borderRadius(RADIUS.control).focusBox(actionFocus())
+                .accessibilityDescription(prompt.key === this.promptKey ? localized($r('app.string.bg_selected')) :
+                  localized($r('app.string.bg_not_selected')))
+                .backgroundColor(prompt.key === this.promptKey ?
+                  $r('app.color.orca_list_selected') : Color.Transparent)
+                .fontColor($r('app.color.orca_ink')).enabled(!this.busy)
+                .hoverEffect(HoverEffect.Highlight)
+                .onClick(() => this.promptKey = prompt.key)
+            }, (prompt: GroupPrompt) => prompt.key)
+          }
+        }
+        ForEach(this.prompts.filter(prompt => prompt.key === this.promptKey).slice(0, 1), (prompt: GroupPrompt) => {
           ChatPromptCard({ item: prompt.item, canRespond: this.online && this.roomReady && !this.busy,
             onDecision: (_item: ChatItem, option: string) => this.answer(prompt, option),
             onAnswer: (_item: ChatItem, answers: QuestionAnswer[]) => this.answer(prompt, undefined, answers) })
@@ -1267,11 +1346,34 @@ export struct BotGroupsPage {
 
   @Builder
   attachmentSheet() {
-    Column({ space: 8 }) {
-      Button(localized($r('app.string.bg_choose_image'))).width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
-        .enabled(this.composerReady()).onClick(() => this.pickAttachments(true))
-      Button(localized($r('app.string.bg_choose_file'))).width('100%').constraintSize({ minHeight: 44 }).focusBox(actionFocus())
-        .enabled(this.composerReady()).onClick(() => this.pickAttachments(false))
+    Column() {
+      GroupedCard({ onSheet: true }) {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 10 }) {
+            UiIcon({ glyph: $r('app.media.ui_layers'), iconSize: 19, tint: $r('app.color.orca_muted') })
+            Text(localized($r('app.string.bg_choose_image'))).fontSize(15)
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+            UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 12, top: 6, bottom: 6 })
+          .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+          .enabled(this.composerReady()).opacity(this.composerReady() ? 1 : 0.5)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .onClick(() => this.pickAttachments(true))
+        GroupedDivider({ insetStart: 44 })
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 10 }) {
+            UiIcon({ glyph: $r('app.media.ui_file_text'), iconSize: 19, tint: $r('app.color.orca_muted') })
+            Text(localized($r('app.string.bg_choose_file'))).fontSize(15)
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+            UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 12, top: 6, bottom: 6 })
+          .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+          .enabled(this.composerReady()).opacity(this.composerReady() ? 1 : 0.5)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .onClick(() => this.pickAttachments(false))
+      }.width('100%')
     }.width('100%').padding(16)
   }
 
@@ -1337,7 +1439,6 @@ export struct BotGroupsPage {
               }.width('100%')
             }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding(10)
               .backgroundColor(topic.id === this.thread ? $r('app.color.orca_list_selected') : Color.Transparent)
-              .border({ width: 1, color: topic.id === this.thread ? $r('app.color.orca_accent') : Color.Transparent })
               .borderRadius(RADIUS.control).accessibilityText(topic.name + ' ' + topic.suffix + ' · ' + (topic.id === this.thread ?
                 localized($r('app.string.bg_selected')) : localized($r('app.string.bg_not_selected'))))
               .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus()).enabled(this.online && !this.busy && !this.picking)
@@ -1349,9 +1450,11 @@ export struct BotGroupsPage {
               })
             if (topic.id) {
               Button($r('app.string.parity_bot_close'), { type: ButtonType.Normal })
-                .height(44).borderRadius(RADIUS.control).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
+                .height(44).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control)
+                .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
                 .accessibilityText(localized($r('app.string.parity_bot_close')) + ' ' + topic.name + ' ' + topic.suffix)
                 .enabled(this.online && !this.busy && !this.picking).focusBox(actionFocus())
+                .hoverEffect(HoverEffect.Highlight)
                 .onClick(() => this.setThreadClosed(topic.id, true))
             }
           }.width('100%')
@@ -1465,7 +1568,10 @@ export struct BotGroupsPage {
   private extras() {
     if (this.prompts.length) {
       Button(localizedArgs($r('app.string.bg_prompts_count'), this.prompts.length), { type: ButtonType.Normal })
-        .height(44).borderRadius(RADIUS.control).enabled(this.online && this.roomReady && !this.busy).focusBox(actionFocus())
+        .height(44).padding({ left: 10, right: 10 }).borderRadius(RADIUS.control)
+        .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent')).fontSize(13)
+        .enabled(this.online && this.roomReady && !this.busy).focusBox(actionFocus())
+        .hoverEffect(HoverEffect.Highlight)
         .onClick(() => this.showSheet('prompts'))
     }
     if (this.attachments.length) {
@@ -1496,34 +1602,87 @@ export struct BotGroupsPage {
     if (this.problem && !this.held) {
       Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
     }
-    ForEach(this.deferred, (post: GroupPost, index: number) => {
-      Column({ space: 4 }) {
-        Text(this.pendingSummary(post, index)).width('100%')
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13)
-          .fontColor($r('app.color.orca_secondary')).copyOption(CopyOptions.LocalDevice)
-        Row({ space: 4 }) {
-          Button(localized($r('app.string.bg_check'))).constraintSize({ minHeight: 44 }).layoutWeight(1)
-            .enabled(this.online && !this.loading && !this.busy).onClick(() => this.refresh()).focusBox(actionFocus())
-          Button(localized($r('app.string.bg_retry_send'))).constraintSize({ minHeight: 44 }).layoutWeight(1.5)
-            .enabled(this.canRetryDeferred(post)).onClick(() => this.retryDeferred(post))
-            .accessibilityText(localized($r('app.string.retry_with_original'))).focusBox(actionFocus())
-          Button(localized($r('app.string.queue_remove'))).constraintSize({ minHeight: 44 }).layoutWeight(1.7)
-            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_danger')).fontSize(13)
-            .enabled(!this.busy).onClick(() => this.confirmDiscard(post, index)).focusBox(actionFocus())
-        }.width('100%')
+    if (this.deferred.length) {
+      GroupedCard({ onSheet: true }) {
+        ForEach(this.deferred, (post: GroupPost, index: number) => {
+          if (index > 0) {
+            GroupedDivider({ insetStart: 12 })
+          }
+          Column({ space: 8 }) {
+            Text(this.pendingSummary(post, index)).width('100%')
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13)
+              .fontColor($r('app.color.orca_secondary')).copyOption(CopyOptions.LocalDevice)
+            Row({ space: 6 }) {
+              Button({ type: ButtonType.Normal }) {
+                Text(localized($r('app.string.bg_check'))).fontSize(13).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.orca_accent'))
+              }.constraintSize({ minHeight: 40 }).layoutWeight(1).padding({ left: 8, right: 8 })
+                .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_soft_accent'))
+                .enabled(this.online && !this.loading && !this.busy)
+                .opacity(this.online && !this.loading && !this.busy ? 1 : 0.5)
+                .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                .onClick(() => this.refresh())
+              Button({ type: ButtonType.Normal }) {
+                Text(localized($r('app.string.retry_with_original'))).fontSize(13).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.orca_accent')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.constraintSize({ minHeight: 40 }).layoutWeight(1.4).padding({ left: 8, right: 8 })
+                .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+                .enabled(this.canRetryDeferred(post)).opacity(this.canRetryDeferred(post) ? 1 : 0.5)
+                .accessibilityText(localized($r('app.string.retry_with_original')))
+                .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                .onClick(() => this.retryDeferred(post))
+              Button({ type: ButtonType.Normal }) {
+                UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 18, tint: $r('app.color.orca_muted') })
+              }.width(40).height(40).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+                .enabled(!this.busy).accessibilityText(localized($r('app.string.chat_more_actions')))
+                .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                .bindMenu([
+                  { value: localized($r('app.string.queue_remove')), action: () => this.confirmDiscard(post, index) }
+                ])
+            }.width('100%').alignItems(VerticalAlign.Center)
+          }.width('100%').padding({ left: 12, right: 8, top: 10, bottom: 10 }).alignItems(HorizontalAlign.Start)
+        }, (post: GroupPost, index: number) => JSON.stringify([post.messageId, index]))
       }.width('100%')
-    }, (post: GroupPost, index: number) => JSON.stringify([post.messageId, index]))
+    }
     if (this.held && !this.busy) {
-      Text($r('app.string.bg_send_unconfirmed')).fontSize(13).fontColor($r('app.color.orca_secondary')).width('100%')
-      Row({ space: 8 }) {
-        Button(localized($r('app.string.bg_check'))).constraintSize({ minHeight: 44 })
-          .enabled(this.online && !this.loading).onClick(() => this.refresh()).focusBox(actionFocus())
-        Button(localized($r('app.string.bg_retry_send'))).constraintSize({ minHeight: 44 })
-          .enabled(this.canSend() && !this.loading).onClick(() => this.send()).focusBox(actionFocus())
-      }
-      Button(localized($r('app.string.bg_keep_pending'))).constraintSize({ minHeight: 44 })
-        .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
-        .enabled(!this.picking).onClick(() => this.deferHeld()).focusBox(actionFocus())
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          UiIcon({ glyph: $r('app.media.ui_info'), iconSize: 15, tint: $r('app.color.orca_status_working') })
+          Text($r('app.string.bg_send_unconfirmed')).fontSize(13).fontColor($r('app.color.orca_secondary'))
+            .layoutWeight(1).maxLines(2)
+        }.width('100%').alignItems(VerticalAlign.Center)
+        Row({ space: 6 }) {
+          Button({ type: ButtonType.Normal }) {
+            Text(localized($r('app.string.bg_check'))).fontSize(13).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_accent'))
+          }.constraintSize({ minHeight: 40 }).layoutWeight(1).padding({ left: 8, right: 8 })
+            .borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_soft_accent'))
+            .enabled(this.online && !this.loading)
+            .opacity(this.online && !this.loading ? 1 : 0.5)
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .onClick(() => this.refresh())
+          Button({ type: ButtonType.Normal }) {
+            Text(localized($r('app.string.retry_with_original'))).fontSize(13).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_accent')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.constraintSize({ minHeight: 40 }).layoutWeight(1.4).padding({ left: 8, right: 8 })
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .enabled(this.canSend() && !this.loading)
+            .opacity(this.canSend() && !this.loading ? 1 : 0.5)
+            .accessibilityText(localized($r('app.string.retry_with_original')))
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .onClick(() => this.send())
+        }.width('100%').alignItems(VerticalAlign.Center)
+        Button({ type: ButtonType.Normal }) {
+          Text(localized($r('app.string.bg_keep_pending'))).fontSize(13)
+            .fontColor($r('app.color.orca_accent')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.width('100%').constraintSize({ minHeight: 40 }).padding({ left: 8, right: 8 })
+          .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+          .enabled(!this.picking).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+          .onClick(() => this.deferHeld())
+      }.width('100%').padding({ left: 12, right: 12, top: 10, bottom: 8 })
+        .backgroundColor($r('app.color.orca_panel'))
+        .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+        .borderRadius(RADIUS.control).alignItems(HorizontalAlign.Start)
     }
     this.contactCompletions()
   }

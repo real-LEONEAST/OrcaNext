@@ -8,6 +8,7 @@ import { actionFocus, LoadingSkeleton, Notice } from './Chrome';
 import { groupEditIssue, groupNameSuggestion, GroupRosterBot, memberBot,
   removesDefaultReplier, selectedBots, toggleGroupMember } from './models/BotGroupPresentation';
 import { localized, localizedArgs } from './models/Localized';
+import { t } from './models/Localizer';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { RADIUS } from './theme/Theme';
 
@@ -69,6 +70,10 @@ export struct BotGroupEditor {
 
   private toggle(id: string): void {
     this.members = toggleGroupMember(this.members, id, this.group?.members ?? []);
+  }
+
+  private shortId(id: string): string {
+    return id.length > 12 ? id.slice(0, 8) + '…' : id;
   }
 
   private latest(): string {
@@ -144,10 +149,33 @@ export struct BotGroupEditor {
       }, (bot: DesktopBot, index: number) => JSON.stringify([index, bot.id, bot.name, bot.agent, bot.avatar,
         bot.avatarColor, bot.avatarOutfit, this.subtitle(bot)]))
     }
-    ForEach(this.members.filter(id => !this.bots.some(bot => bot.id === id)), (id: string) => {
-      Button(id + ' ×').constraintSize({ minHeight: 44 }).enabled(!this.busy)
-        .onClick(() => this.toggle(id)).focusBox(actionFocus())
-    }, (id: string) => id)
+    if (this.members.some(id => !this.bots.some(bot => bot.id === id))) {
+      GroupedCard({ onSheet: true }) {
+        ForEach(this.members.filter(id => !this.bots.some(bot => bot.id === id)), (id: string, index: number) => {
+          if (index > 0) {
+            GroupedDivider({ insetStart: 54 })
+          }
+          Row({ space: 10 }) {
+            BotAvatar({ bot: { id, name: this.shortId(id) }, hostId: '', avatarSize: 32 })
+            Column({ space: 3 }) {
+              Text(this.shortId(id)).fontColor($r('app.color.orca_ink')).maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(localized($r('app.string.bg_identity'))).fontSize(13)
+                .fontColor($r('app.color.orca_secondary')).maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Button(t('chat_ui_remove_member', '移除'), { type: ButtonType.Normal })
+              .constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10 })
+              .borderRadius(RADIUS.control).fontSize(13)
+              .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_danger'))
+              .enabled(!this.busy).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+              .accessibilityText(t('chat_ui_remove_member', '移除') + ' · ' + id)
+              .onClick(() => this.toggle(id))
+          }.width('100%').padding({ left: 12, right: 8, top: 8, bottom: 8 })
+            .constraintSize({ minHeight: 56 }).alignItems(VerticalAlign.Center)
+        }, (id: string) => id)
+      }
+    }
     if (this.group?.remoteMembers?.length) {
       Text($r('app.string.bg_remote_readonly')).width('100%').fontSize(14).fontColor($r('app.color.orca_secondary'))
       GroupedCard({ onSheet: true }) {

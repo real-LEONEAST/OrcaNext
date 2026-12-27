@@ -180,8 +180,32 @@ export struct ChatMediaSheet {
     }
   }
 
+  private mediaTitle(): string {
+    const media = this.media;
+    if (!media) {
+      return localized($r('app.string.agent22_media_title'));
+    }
+    if (media.title && media.title.trim()) {
+      return media.title.trim();
+    }
+    if (media.kind === 'visual') {
+      return localized($r('app.string.agent22_media_visual'));
+    }
+    if (media.kind === 'file') {
+      return localized($r('app.string.agent22_media_file_attachment'));
+    }
+    return localized($r('app.string.agent22_media_image'));
+  }
+
   build() {
     Column() {
+      if (this.media && this.media.kind !== 'file') {
+        Row({ space: 8 }) {
+          Text(this.mediaTitle()).fontSize(16).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).layoutWeight(1).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.width('100%').padding({ top: 8, bottom: 8 })
+      }
       if (this.media?.kind === 'file' && this.attachment && this.mediaEpoch === this.connectionEpoch) {
         Scroll() {
           BotItemAttachments({ file: this.attachment, service: this.service, mediaRpc: this.fileRpc,
@@ -203,8 +227,9 @@ export struct ChatMediaSheet {
           })
           .onControllerAttached(() => this.showPage())
       } else if (this.picture) {
-        Image(this.picture).objectFit(ImageFit.Contain).width('100%').layoutWeight(1)
-          .accessibilityText(this.media?.title ?? localized($r('app.string.agent22_media_image')))
+        Image(this.picture).objectFit(ImageFit.Contain).width('100%').height('100%').layoutWeight(1)
+          .constraintSize({ maxWidth: '100%', maxHeight: '100%' })
+          .accessibilityText(this.mediaTitle())
       } else {
         Notice({ title: this.loading ? localized($r('app.string.tool_loading')) : this.problem ||
           (this.attachment && this.online ? localized($r('app.string.agent22_media_connection_changed')) :

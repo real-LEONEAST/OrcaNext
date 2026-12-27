@@ -5,7 +5,10 @@ import {
   BotUpkeepScope, formatUpkeep, supportsTidyTime, tidyCounts, tidyFailure, tidyPatch, tidyStatus, tidyTimes, tidyUndoId,
   undoResult, upkeepError, upkeepStamp, validTidyTime, validTidyView
 } from './models/BotUpkeep';
+import { actionFocus } from './Chrome';
 import { GroupedCard } from './primitives/GroupedCard';
+import { PRESS_OPACITY } from './theme/Motion';
+import { RADIUS } from './theme/Theme';
 
 type TidyAction = 'save' | 'start' | 'undo';
 
@@ -188,10 +191,23 @@ export struct BotTidyUpPane {
           }
         }
         if (this.dirty()) {
-          Button(t('bot_tidy_save', '保存整理计划')).width('100%').constraintSize({ minHeight: 48 })
-            .enabled(this.available()).onClick(() => this.write('save', this.snapshot))
-          Button($r('app.string.action_cancel')).width('100%').constraintSize({ minHeight: 48 })
-            .enabled(!this.locked).onClick(() => this.draft = {})
+          Button({ type: ButtonType.Normal }) {
+            Text(t('bot_tidy_save', '保存整理计划')).fontSize(16).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_on_create_action'))
+          }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+            .backgroundColor(this.available() ? $r('app.color.orca_create_action') : $r('app.color.orca_send_disabled'))
+            .opacity(this.available() ? 1 : 0.55).enabled(this.available())
+            .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+            .onClick(() => this.write('save', this.snapshot))
+          Button({ type: ButtonType.Normal }) {
+            Text(localized($r('app.string.action_cancel'))).fontSize(16).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_accent'))
+          }.width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+            .backgroundColor(Color.Transparent).enabled(!this.locked)
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+            .onClick(() => this.draft = {})
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
     }
@@ -225,9 +241,15 @@ export struct BotTidyUpPane {
         if (last.undone) {
           Text(t('bot_tidy_undone', '这次整理已撤销。')).fontColor($r('app.color.orca_secondary'))
         } else if (tidyUndoId(this.view)) {
-          Button(t('bot_tidy_revert', '撤销上次整理')).width('100%').constraintSize({ minHeight: 48 })
-            .fontColor($r('app.color.orca_danger')).backgroundColor($r('app.color.orca_danger_surface'))
-            .enabled(this.available() && !this.dirty()).onClick(() => this.confirmUndo())
+          Button({ type: ButtonType.Normal }) {
+            Text(t('bot_tidy_revert', '撤销上次整理')).fontSize(15).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_danger'))
+          }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+            .backgroundColor($r('app.color.orca_danger_surface'))
+            .enabled(this.available() && !this.dirty()).opacity(this.available() && !this.dirty() ? 1 : 0.55)
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+            .onClick(() => this.confirmUndo())
         }
       }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
     }
@@ -245,8 +267,14 @@ export struct BotTidyUpPane {
             if (this.paused) {
               Text(t('bot_tidy_paused', 'Bot 已暂停，请先恢复运行。')).fontColor($r('app.color.orca_secondary'))
             }
-            Button(t('bot_tidy_now', '立即整理')).width('100%').constraintSize({ minHeight: 48 })
-              .enabled(this.canStart()).onClick(() => this.confirmStart())
+            Button({ type: ButtonType.Normal }) {
+              Text(t('bot_tidy_now', '立即整理')).fontSize(16).fontWeight(FontWeight.Medium)
+                .fontColor(this.canStart() ? $r('app.color.orca_on_create_action') : $r('app.color.orca_send_disabled_ink'))
+            }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+              .backgroundColor(this.canStart() ? $r('app.color.orca_create_action') : $r('app.color.orca_send_disabled'))
+              .enabled(this.canStart()).focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
+              .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+              .onClick(() => this.confirmStart())
           }
           if (this.view.last) {
             ForEach([this.view.last], (last: BotTidyUpLast) => {

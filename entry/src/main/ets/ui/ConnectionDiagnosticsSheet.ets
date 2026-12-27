@@ -7,8 +7,15 @@ import {
 } from '../session/ConnectionDiagnostics';
 import { ConnectionState } from '../session/HostSession';
 import { RecoveryFailure, RecoverySample, RecoverySummary, RecoveryTrigger } from '../session/RecoveryMetrics';
+import { IconButton } from './IconControls';
 import { localized, localizedArgs } from './models/Localized';
+import { t } from './models/Localizer';
 import { connectionLabel, faultMessage, friendlyError } from './models/Presentation';
+import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { PRESS_OPACITY } from './theme/Motion';
+import {
+  META, ROW_SUBTITLE, SECTION_HEADER, TABULAR_NUMS_FEATURE, lineHeightFp
+} from './theme/Typography';
 
 @Component
 export struct ConnectionDiagnosticsSheet {
@@ -122,30 +129,66 @@ export struct ConnectionDiagnosticsSheet {
     return ms === undefined ? '—' : localizedArgs($r('app.string.diag_recovery_duration'), ms);
   }
 
+  private statusValue(): string {
+    return connectionLabel(this.host!.state,
+      this.host!.state === ConnectionState.Connected ? undefined : this.host!.connectionTransport);
+  }
+
+  private eventTime(time: number): string {
+    const date = new Date(time);
+    const month = date.getMonth() + 1;
+    const day = date.getDate();
+    const hour = date.getHours();
+    const minute = date.getMinutes();
+    return (month < 10 ? '0' + month.toString() : month.toString()) + '-' +
+      (day < 10 ? '0' + day.toString() : day.toString()) + ' ' +
+      (hour < 10 ? '0' + hour.toString() : hour.toString()) + ':' +
+      (minute < 10 ? '0' + minute.toString() : minute.toString());
+  }
+
+  private eventTitle(event: DiagnosticEvent): string {
+    return this.channelText(event.channel) + ' · ' + this.stageText(event.stage) + ' · ' + event.code +
+      (event.nativeCode ? ' · ' + event.nativeCode : '');
+  }
+
+  @Builder
+  infoRow(label: string, value: string, danger: boolean) {
+    Row({ space: 12 }) {
+      Text(label).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+        .fontColor($r('app.color.orca_secondary')).width(92).flexShrink(0)
+      Text(value).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+        .fontColor(danger ? $r('app.color.orca_danger') : $r('app.color.orca_ink'))
+        .layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
+    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).alignItems(VerticalAlign.Top)
+  }
+
   @Builder
   recoverySection() {
-    Column({ space: 8 }) {
-      Text($r('app.string.diag_recovery_title')).fontSize(16).fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.orca_ink'))
-      if (this.recovery.latest) {
-        Text(localizedArgs($r('app.string.diag_recovery_latest'), this.triggerText(this.recovery.latest.trigger),
-          this.duration(this.recovery.latest.elapsedMs), this.outcome(this.recovery.latest)))
-          .fontSize(14).fontColor($r('app.color.orca_ink'))
-        Text(localizedArgs($r('app.string.diag_recovery_business'), this.duration(this.recovery.latest.businessMs)))
+    GroupedCard() {
+      Column({ space: 8 }) {
+        Text(localized($r('app.string.diag_recovery_title'))).fontSize(SECTION_HEADER.fontSize)
+          .lineHeight(lineHeightFp(SECTION_HEADER)).fontWeight(SECTION_HEADER.fontWeight)
+          .fontColor($r('app.color.orca_secondary'))
+        if (this.recovery.latest) {
+          Text(localizedArgs($r('app.string.diag_recovery_latest'), this.triggerText(this.recovery.latest.trigger),
+            this.duration(this.recovery.latest.elapsedMs), this.outcome(this.recovery.latest)))
+            .fontSize(14).fontColor($r('app.color.orca_ink'))
+          Text(localizedArgs($r('app.string.diag_recovery_business'), this.duration(this.recovery.latest.businessMs)))
+            .fontSize(14).fontColor($r('app.color.orca_muted'))
+          Text(localizedArgs($r('app.string.diag_recovery_samples'), this.recovery.count, this.recovery.canceled,
+            this.recovery.failureRate === undefined ? '—' : (this.recovery.failureRate * 100).toFixed(1) + '%'))
+            .fontSize(14).fontColor($r('app.color.orca_ink'))
+          Text(localizedArgs($r('app.string.diag_recovery_percentiles'), this.duration(this.recovery.p50),
+            this.duration(this.recovery.p95))).fontSize(14).fontColor($r('app.color.orca_ink'))
+        } else {
+          Text(localized($r('app.string.diag_recovery_empty'))).fontSize(14).fontColor($r('app.color.orca_muted'))
+        }
+        Text(localizedArgs($r('app.string.diag_recovery_duplicates'), this.recovery.duplicates))
           .fontSize(14).fontColor($r('app.color.orca_muted'))
-        Text(localizedArgs($r('app.string.diag_recovery_samples'), this.recovery.count, this.recovery.canceled,
-          this.recovery.failureRate === undefined ? '—' : (this.recovery.failureRate * 100).toFixed(1) + '%'))
-          .fontSize(14).fontColor($r('app.color.orca_ink'))
-        Text(localizedArgs($r('app.string.diag_recovery_percentiles'), this.duration(this.recovery.p50),
-          this.duration(this.recovery.p95))).fontSize(14).fontColor($r('app.color.orca_ink'))
-      } else {
-        Text($r('app.string.diag_recovery_empty')).fontSize(14).fontColor($r('app.color.orca_muted'))
-      }
-      Text(localizedArgs($r('app.string.diag_recovery_duplicates'), this.recovery.duplicates))
-        .fontSize(14).fontColor($r('app.color.orca_muted'))
-      Text($r('app.string.diag_recovery_window')).fontSize(13).fontColor($r('app.color.orca_muted'))
-    }.width('100%').padding(12).alignItems(HorizontalAlign.Start).borderRadius(RADIUS.control)
-      .backgroundColor($r('app.color.orca_raised'))
+        Text(localized($r('app.string.diag_recovery_window'))).fontSize(META.fontSize)
+          .lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_muted'))
+      }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
+    }
   }
 
   private async copy(): Promise<void> {
@@ -172,60 +215,93 @@ export struct ConnectionDiagnosticsSheet {
     }
   }
 
+  private pair(): void {
+    this.diagnosticPairRequest = this.hostId;
+  }
+
   build() {
     Scroll() {
       Column({ space: 12 }) {
-        Text($r('app.string.aux_diagnostics_title')).fontSize(22).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+        Row({ space: 8 }) {
+          Text(localized($r('app.string.aux_diagnostics_title')))
+            .fontSize(22).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+          if (this.host) {
+            IconButton({ glyph: $r('app.media.ui_clipboard_list'),
+              label: localized($r('app.string.aux_copy_diagnostics')), action: () => this.copy() })
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
         if (this.host) {
-          Text(localizedArgs($r('app.string.aux_status_label'), connectionLabel(this.host.state,
-            this.host.state === ConnectionState.Connected ? undefined : this.host.connectionTransport)))
-            .fontSize(15).fontColor($r('app.color.orca_ink'))
-          Text(localizedArgs($r('app.string.aux_channel_label'), this.channelText(this.channel()))).fontSize(14).fontColor($r('app.color.orca_muted'))
-          Text(localizedArgs($r('app.string.aux_preference_label'), this.preferenceText(this.preference()))).fontSize(14).fontColor($r('app.color.orca_muted'))
-          if (this.host.fault) {
-            Text(faultMessage(this.host.fault, localized($r('app.string.ws_connect_failed'))))
-              .fontSize(14).fontColor(this.host.fault.warning ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
-            Text(this.host.fault.code + (this.host.fault.nativeCode ? ' · ' + this.host.fault.nativeCode : ''))
-              .fontSize(13).fontColor($r('app.color.orca_muted'))
-            if (this.host.fault.action === 'pair') {
-              Button(localized($r('app.string.pairing_again')), { type: ButtonType.Normal })
-                .width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
-                .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_accent'))
-                .enabled(!this.reconnecting).onClick(() => this.diagnosticPairRequest = this.hostId)
-                .focusBox(actionFocus())
+          GroupedCard() {
+            this.infoRow(t('chat_ui_diag_status', '状态'), this.statusValue(), false)
+            GroupedDivider({ insetStart: 16 })
+            this.infoRow(t('chat_ui_diag_channel', '当前通道'), this.channelText(this.channel()), false)
+            GroupedDivider({ insetStart: 16 })
+            this.infoRow(t('chat_ui_diag_preference', '连接偏好'), this.preferenceText(this.preference()), false)
+            if (this.host.fault) {
+              GroupedDivider({ insetStart: 16 })
+              Column({ space: 4 }) {
+                Text(faultMessage(this.host.fault, localized($r('app.string.ws_connect_failed'))))
+                  .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+                  .fontColor(this.host.fault.warning ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
+                  .width('100%')
+                Text(this.host.fault.code + (this.host.fault.nativeCode ? ' · ' + this.host.fault.nativeCode : ''))
+                  .fontSize(META.fontSize).lineHeight(lineHeightFp(META)).fontColor($r('app.color.orca_muted'))
+                  .fontFeature(TABULAR_NUMS_FEATURE).width('100%')
+              }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).alignItems(HorizontalAlign.Start)
             }
           }
-          Button(localized($r('app.string.aux_copy_diagnostics'))).width('100%').constraintSize({ minHeight: 48 })
-            .fontColor($r('app.color.orca_on_primary')).backgroundColor($r('app.color.orca_primary'))
-            .onClick(() => this.copy())
-            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus(true))
-            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
-          Button(this.reconnecting ? localized($r('app.string.aux_reconnecting')) :
-      localized($r('app.string.host_reconnect')), { type: ButtonType.Normal })
-            .width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
-            .fontColor($r('app.color.orca_accent')).enabled(!this.reconnecting).onClick(() => this.reconnect())
-            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-            .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
+          if (this.host.fault?.action === 'pair') {
+            Button({ type: ButtonType.Normal }) {
+              Text(localized($r('app.string.pairing_again')))
+                .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_on_create_action'))
+            }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+              .backgroundColor($r('app.color.orca_create_action'))
+              .enabled(!this.reconnecting).onClick(() => this.pair())
+              .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
+              .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          } else {
+            Button({ type: ButtonType.Normal }) {
+              Text(this.reconnecting ? localized($r('app.string.aux_reconnecting')) :
+                localized($r('app.string.host_reconnect')))
+                .fontSize(16).fontWeight(FontWeight.Medium)
+                .fontColor(this.reconnecting ? $r('app.color.orca_send_disabled_ink') : $r('app.color.orca_on_create_action'))
+            }.width('100%').constraintSize({ minHeight: 48 }).borderRadius(RADIUS.control)
+              .backgroundColor(this.reconnecting ? $r('app.color.orca_send_disabled') : $r('app.color.orca_create_action'))
+              .enabled(!this.reconnecting).onClick(() => this.reconnect())
+              .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
+              .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          }
           if (this.problem) {
             Text(this.problem).fontSize(14).fontColor($r('app.color.orca_danger'))
           }
           this.recoverySection()
-          Text($r('app.string.aux_recent_events')).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          Text(localized($r('app.string.aux_recent_events')))
+            .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
+            .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary')).width('100%')
+            .padding({ left: 4, top: 4 })
           if (!this.events.length) {
-            Text($r('app.string.aux_no_events')).fontSize(14).fontColor($r('app.color.orca_muted'))
+            Text(localized($r('app.string.aux_no_events'))).fontSize(14).fontColor($r('app.color.orca_muted'))
+              .width('100%').padding({ left: 4 })
+          } else {
+            GroupedCard() {
+              ForEach(this.events, (event: DiagnosticEvent, index: number) => {
+                if (index > 0) {
+                  GroupedDivider({ insetStart: 16 })
+                }
+                Row({ space: 12 }) {
+                  Text(this.eventTime(event.time)).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                    .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
+                    .width(82).flexShrink(0).padding({ top: 1 })
+                  Text(this.eventTitle(event)).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+                    .fontColor($r('app.color.orca_ink')).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
+                }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 }).alignItems(VerticalAlign.Top)
+                  .accessibilityText(this.eventTitle(event) + '，' +
+                    localizedArgs($r('app.string.aux_event_ms'), new Date(event.time).toLocaleString(), event.elapsedMs))
+              }, (event: DiagnosticEvent, index: number) => event.time.toString() + '/' + index)
+            }
           }
-          ForEach(this.events, (event: DiagnosticEvent) => {
-            Column({ space: 4 }) {
-              Text(this.channelText(event.channel) + ' · ' + this.stageText(event.stage) + ' · ' + event.code +
-                (event.nativeCode ? ' · ' + event.nativeCode : ''))
-                .fontSize(14).fontColor($r('app.color.orca_ink'))
-              Text(localizedArgs($r('app.string.aux_event_ms'), new Date(event.time).toLocaleString(), event.elapsedMs))
-                .fontSize(13).fontColor($r('app.color.orca_muted'))
-            }.width('100%').padding(12).alignItems(HorizontalAlign.Start).borderRadius(8)
-              .backgroundColor($r('app.color.orca_raised'))
-          }, (event: DiagnosticEvent, index: number) => event.time.toString() + '/' + index)
         } else {
-          Text($r('app.string.aux_host_removed')).fontSize(14).fontColor($r('app.color.orca_muted'))
+          Text(localized($r('app.string.aux_host_removed'))).fontSize(14).fontColor($r('app.color.orca_muted'))
         }
       }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 20, right: 20, top: 8, bottom: 24 })
         .alignItems(HorizontalAlign.Start)

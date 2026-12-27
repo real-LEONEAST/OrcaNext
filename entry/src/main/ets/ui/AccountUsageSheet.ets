@@ -8,6 +8,7 @@ import { DisclosureArrow, HostSwitcher, Notice, actionFocus } from './Chrome';
 import { IconButton } from './IconControls';
 import { usageMeterTone } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
+import { t } from './models/Localizer';
 import { connectionLabel, friendlyError } from './models/Presentation';
 import {
   DEFAULT_USAGE_DISPLAY_MODE,
@@ -322,11 +323,13 @@ export struct AccountUsageSheet {
         if (current()) {
           if (usage.status === 'ok' && usage.rateLimits) {
             this.reading = usage.rateLimits;
-            this.accountLabel = usage.account?.kind === 'managed' ? '会话使用托管账户' :
-              usage.account?.kind === 'shared' ? '会话使用共享账户' : '会话使用系统账户';
+            this.accountLabel = usage.account?.kind === 'managed' ? t('chat_ui_usage_account_managed', '会话使用托管账户') :
+              usage.account?.kind === 'shared' ? t('chat_ui_usage_account_shared', '会话使用共享账户') :
+                t('chat_ui_usage_account_system', '会话使用系统账户');
           } else {
-            this.problem = usage.reason === 'apiKeyAuth' ? '此会话使用 API 密钥计费，主机没有订阅额度。' :
-              usage.reason === 'codexVersion' ? '此电脑的 Codex 版本暂不支持读取会话用量。' : '电脑未返回此会话的用量。';
+            this.problem = usage.reason === 'apiKeyAuth' ? localized($r('app.string.aux_usage_apikey')) :
+              usage.reason === 'codexVersion' ? localized($r('app.string.aux_usage_codex_version')) :
+                localized($r('app.string.aux_usage_missing'));
           }
         }
       } else {
@@ -384,19 +387,25 @@ export struct AccountUsageSheet {
         Row() {
           Column({ space: 3 }) {
             Text(usageSummaryLabels(this.summary!).agentsStarted).fontSize(20).fontWeight(FontWeight.Medium)
-              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink'))
-            Text('已启动智能体').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
-          }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink')).maxLines(1)
+            Text(t('chat_ui_usage_agents_started', '已启动智能体')).fontSize(META.fontSize)
+              .fontColor($r('app.color.orca_secondary')).maxLines(2).textAlign(TextAlign.Center)
+              .wordBreak(WordBreak.BREAK_WORD)
+          }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 4, right: 4 }).alignItems(HorizontalAlign.Center)
           Column({ space: 3 }) {
             Text(usageSummaryLabels(this.summary!).agentTime).fontSize(20).fontWeight(FontWeight.Medium)
-              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink'))
-            Text('智能体时间').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
-          }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink')).maxLines(1)
+            Text(t('chat_ui_usage_agent_time', '智能体时间')).fontSize(META.fontSize)
+              .fontColor($r('app.color.orca_secondary')).maxLines(2).textAlign(TextAlign.Center)
+              .wordBreak(WordBreak.BREAK_WORD)
+          }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 4, right: 4 }).alignItems(HorizontalAlign.Center)
           Column({ space: 3 }) {
             Text(usageSummaryLabels(this.summary!).pullRequestsCreated).fontSize(20).fontWeight(FontWeight.Medium)
-              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink'))
-            Text('已创建 PR').fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
-          }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+              .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_ink')).maxLines(1)
+            Text(t('chat_ui_usage_prs_created', '已创建 PR')).fontSize(META.fontSize)
+              .fontColor($r('app.color.orca_secondary')).maxLines(2).textAlign(TextAlign.Center)
+              .wordBreak(WordBreak.BREAK_WORD)
+          }.layoutWeight(1).constraintSize({ minWidth: 0 }).padding({ left: 4, right: 4 }).alignItems(HorizontalAlign.Center)
         }.width('100%').padding({ top: 14, bottom: 14 })
       }
     }
@@ -405,14 +414,24 @@ export struct AccountUsageSheet {
   build() {
     Scroll() {
       Column({ space: 12 }) {
-        if (this.showHeader || this.sessionId) {
+        if (this.sessionId) {
           Row() {
-            Text(this.sessionId ? localized($r('app.string.aux_current_session')) : localized($r('app.string.aux_agent_usage')))
+            Text(localized($r('app.string.aux_current_session')))
               .fontSize(SECTION_HEADER.fontSize)
               .lineHeight(lineHeightFp(SECTION_HEADER))
               .fontWeight(SECTION_HEADER.fontWeight)
               .fontColor($r('app.color.orca_secondary'))
               .layoutWeight(1)
+            if (this.loading) {
+              WorkingSpinnerRing({ ringSize: 18, label: localized($r('app.string.aux_usage_reading')) })
+                .margin({ right: 12 })
+            } else {
+              IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.aux_refresh_usage')), action: () => this.load(true) })
+            }
+          }.width('100%').alignItems(VerticalAlign.Center)
+        } else if (this.showHeader) {
+          Row() {
+            Blank()
             if (this.loading) {
               WorkingSpinnerRing({ ringSize: 18, label: localized($r('app.string.aux_usage_reading')) })
                 .margin({ right: 12 })
