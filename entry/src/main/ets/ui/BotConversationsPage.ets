@@ -1,5 +1,6 @@
 import { cachedBotHome, openBotHomeConversation, readBotConversations } from '../app/BotConversations';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
+import { affectsBot, ReadChange, ReadChanges } from '../app/ViewedActivity';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { BOTS_ITEMS, BOTS_MOBILE, BotLiveSummary, formatRelativeTime, summarizeBotLive } from '../rpc/BotRpc';
 import { BotConversation, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
@@ -39,6 +40,10 @@ type SearchPhase = 'idle' | 'loading' | 'ready' | 'incomplete';
 @Component
 export struct BotConversationsPage {
   @Require service?: OrcaClientService = undefined;
+  readChanges?: ReadChanges;
+  private stopReads?: () => void;
+  private readonly treeVersions = new Map<string, number>();
+  private nextTree = 0;
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop @Watch('syncHost') active: boolean = false;
   @Prop wide: boolean = false;
@@ -112,12 +117,14 @@ export struct BotConversationsPage {
       });
     }
     this.stopObserving = this.service!.observeHosts(() => this.syncHost());
+    this.stopReads = this.readChanges?.observe(change => this.refreshRead(change));
   }
 
   aboutToDisappear(): void {
     this.visible = false;
     clearTimeout(this.restoreTimer);
     this.stopObserving?.();
+    this.stopReads?.();
     this.stopPins?.();
     this.catalog?.stop();
     this.homeSearch.reset();
@@ -145,6 +152,7 @@ export struct BotConversationsPage {
     this.botRead.cancel();
     this.chatRead.cancel();
     this.chatRequests.clear();
+    this.treeVersions.clear();
     this.botStatus = new ReadState();
     this.chatStatus = new ReadState();
     this.resetSearch();
@@ -268,18 +276,75 @@ export struct BotConversationsPage {
       }, error => friendlyError(error, localized($r('app.string.bot_read_chats_failed'))));
   }
 
-  private readChats(bot: DesktopBot, force: boolean = false): Promise<BotConversation[]> {
-    const pending = this.chatRequests.get(bot.id);
+  private refreshRead(change: ReadChange): void {
+    const host = this.service!.getHostSnapshot(change.hostId);
+    if (!this.visible || host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) {
+      return;
+    }
+    const selected = this.bots.find(bot => bot.id === this.botId && affectsBot(change, this.hostId, bot));
+    if (selected) {
+      this.loadChats(true);
+    }
+    if (!this.query.trim()) {
+      return;
+    }
+    const across = this.acrossHosts();
+    const row = this.homeRows.find(item => affectsBot(change, item.hostId, item.bot));
+    const bot = across ? row?.bot : this.bots.find(item => affectsBot(change, this.hostId, item));
+    if (!bot || (!across && selected)) {
+      return;
+    }
+    const scope = this.searchScope;
+    const key = JSON.stringify([change.hostId, bot.id, change.epoch]);
+    const request = this.readChats(bot, !selected, change.hostId);
+    const version = this.treeVersions.get(key);
+    const current = (): boolean => this.visible && !!this.query.trim() && this.searchScope === scope &&
+      this.treeVersions.get(key) === version && this.service!.getHostSnapshot(change.hostId)?.connectionEpoch === change.epoch;
+    request.then(chats => {
+      if (!current()) {
+        return;
+      }
+      if (across && row) {
+        this.homeSearch.setChats(row.key, chats);
+        this.updateHomeMatches();
+      } else {
+        this.searchCatalog.setChats(bot.id, chats);
+        this.updateMatches();
+      }
+    }).catch(() => {
+      if (current()) this.searchPhase = 'incomplete';
+    });
+  }
+
+  private readChats(bot: DesktopBot, force: boolean = false, hostId: string = this.hostId): Promise<BotConversation[]> {
+    const epoch = this.service!.getHostSnapshot(hostId)?.connectionEpoch;
+    const key = JSON.stringify([hostId, bot.id, epoch]);
+    const pending = this.chatRequests.get(key);
     if (pending && !force) {
       return pending;
     }
-    const request: Promise<BotConversation[]> = readBotConversations(
-      this.service!.rpcFor(this.hostId), bot, this.capabilities.includes(BOTS_MOBILE)).finally(() => {
-      if (this.chatRequests.get(bot.id) === request) {
-        this.chatRequests.delete(bot.id);
+    const version = ++this.nextTree;
+    this.treeVersions.set(key, version);
+    const current = (): boolean => this.visible && this.treeVersions.get(key) === version &&
+      this.service!.getHostSnapshot(hostId)?.connectionEpoch === epoch;
+    const fetch = async (): Promise<BotConversation[]> => {
+      const listing = await this.catalog?.listingFor(hostId);
+      if (!current()) {
+        throw new Error('Superseded Bot directory');
+      }
+      const mobile = (listing?.capabilities ?? (hostId === this.hostId ? this.capabilities : [])).includes(BOTS_MOBILE);
+      const chats = await readBotConversations(this.service!.rpcFor(hostId), bot, mobile);
+      if (!current()) {
+        throw new Error('Superseded Bot directory');
+      }
+      return chats;
+    };
+    const request: Promise<BotConversation[]> = fetch().finally(() => {
+      if (this.chatRequests.get(key) === request) {
+        this.chatRequests.delete(key);
       }
     });
-    this.chatRequests.set(bot.id, request);
+    this.chatRequests.set(key, request);
     return request;
   }
 
@@ -316,11 +381,8 @@ export struct BotConversationsPage {
     this.homeSearch.reset();
     this.homeMatches = {};
     this.searchPhase = 'loading';
-    this.homeSearch.readRows<HomeBotRow>(this.homeRows, row => row.key, async row => {
-      const listing = await this.catalog!.listingFor(row.hostId);
-      return await readBotConversations(this.service!.rpcFor(row.hostId), row.bot,
-        listing?.capabilities?.includes(BOTS_MOBILE) === true);
-    }, () => this.updateHomeMatches(), incomplete => {
+    this.homeSearch.readRows<HomeBotRow>(this.homeRows, row => row.key,
+      row => this.readChats(row.bot, force, row.hostId), () => this.updateHomeMatches(), incomplete => {
       this.searchPhase = incomplete ? 'incomplete' : 'ready';
     });
   }
@@ -757,7 +819,7 @@ export struct BotConversationsPage {
     if (this.query.trim() && item.matchingChats?.length) {
       ForEach(item.matchingChats, (chat: BotConversation) => {
         this.conversationButton(item.row!.bot, chat, item.row)
-      }, (chat: BotConversation) => chat.id)
+      }, (chat: BotConversation) => this.chatKey(item.row!.bot, chat))
     } else if (item.hostId === this.hostId && item.id === this.botId) {
       this.conversations(item.row!.bot)
     }

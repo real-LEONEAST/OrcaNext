@@ -1,0 +1,224 @@
+import { AgentActivityRow, AgentTarget, chatPaneKey, sessionIdForPane } from '../rpc/AgentActivity';
+import { botFolderWorktreeTarget } from '../rpc/BotRpc';
+import type { BotConversation, DesktopBot, SessionTab, WorktreeList } from '../rpc/RuntimeRpc';
+import type { ChatVisibleTailInfo } from '../ui/ChatPane';
+
+export interface ReadChange {
+  hostId: string;
+  epoch: number;
+  worktreeId: string;
+  botId?: string;
+  worktrees?: Promise<WorktreeList>;
+}
+
+export function affectsBot(change: ReadChange, hostId: string, bot: DesktopBot): boolean {
+  return change.hostId === hostId && (change.botId ? change.botId === bot.id :
+    !!bot.folderWorkspaceId && botFolderWorktreeTarget(bot.folderWorkspaceId) === 'id:' + change.worktreeId);
+}
+
+// Per Index instance. Notify retained navigation pages too, even while their detail is on top.
+export class ReadChanges {
+  private readonly listeners = new Set<(change: ReadChange) => void>();
+
+  observe(listener: (change: ReadChange) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  publish(change: ReadChange): void {
+    this.listeners.forEach(listener => listener(change));
+  }
+}
+
+// Resolve the stable id only from this connection's own directory. Never walk siblings to clear a dot.
+export function verifiedBotChat(bot: DesktopBot, opened: BotConversation, rows: BotConversation[]): BotConversation | undefined {
+  const live = opened.liveSessionId;
+  const folder = botFolderWorktreeTarget(bot.folderWorkspaceId);
+  if (typeof live !== 'string' || !live.trim() || !folder || opened.closed || !bot.id?.trim() ||
+    (opened.worktreeId && botFolderWorktreeTarget(opened.worktreeId) !== folder)) {
+    return undefined;
+  }
+  const matches = rows.filter(row => row.liveSessionId === live || row.id === opened.id);
+  const row = matches[0];
+  if (matches.length !== 1 || row.closed || row.liveSessionId !== live || typeof row.id !== 'string' || !row.id.trim() ||
+    (row.id !== opened.id && opened.id !== live) || (row.worktreeId && botFolderWorktreeTarget(row.worktreeId) !== folder)) {
+    return undefined;
+  }
+  return row;
+}
+
+export type VisibleTail = ChatVisibleTailInfo;
+
+export interface ViewedTarget extends AgentTarget {
+  through: number;
+}
+
+export class ViewedPane {
+  readonly hostId: string;
+  readonly epoch: number;
+  readonly worktreeId: string;
+  readonly sessionId: string;
+  readonly paneKey: string;
+  readonly terminal: boolean;
+  tab?: SessionTab;
+  bot?: DesktopBot;
+  chat?: BotConversation;
+  visible = false;
+  covered = false;
+  atTail = false;
+  version = 0;
+  // A later ps/tree response must not raise the cutoff of a frame already displayed.
+  cutoff?: ViewedTarget;
+  firstFrame = true;
+  cleanVersion = 0;
+  attempted = 0;
+  seen = false;
+  checkedVersion = 0;
+  refreshBot?: () => void;
+
+  constructor(hostId: string, epoch: number, worktreeId: string, sessionId: string, terminalKey: string = '') {
+    this.hostId = hostId;
+    this.epoch = epoch;
+    this.worktreeId = worktreeId;
+    this.sessionId = sessionId;
+    this.terminal = !!terminalKey;
+    this.paneKey = terminalKey || chatPaneKey(sessionId);
+  }
+
+  tail(info: VisibleTail): void {
+    if (info.sessionId !== this.sessionId || info.connectionEpoch !== this.epoch ||
+      !Number.isSafeInteger(info.contentVersion) || info.contentVersion < this.version) {
+      return;
+    }
+    if (this.version !== info.contentVersion) {
+      this.version = info.contentVersion;
+      this.cutoff = undefined;
+    }
+    this.atTail = info.atTail && info.contentVersion > 0;
+  }
+}
+
+function positive(value?: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function paneEvidence(view: ViewedPane, rows: AgentActivityRow[], target?: ViewedTarget): ViewedTarget | undefined {
+  const hostId = view.hostId;
+  const worktreeId = view.worktreeId;
+  const done = view.chat?.turnDone;
+  // turnDone can refer to the original session after a live replacement. Require the verified pair.
+  const original = typeof done?.paneKey === 'string' && view.chat && sessionIdForPane(done.paneKey) === view.chat.id;
+  const paneKey = original && done ? done.paneKey : view.paneKey;
+  const activity = rows.find(row => row.hostId === hostId && row.worktreeId === worktreeId && row.paneKey === paneKey);
+  const times: number[] = [];
+  if (target && target.hostId === hostId && target.worktreeId === worktreeId && target.paneKey === paneKey) {
+    times.push(positive(target.through));
+  }
+  if (view.tab?.unread === true) {
+    times.push(positive(view.tab.unreadAt));
+  }
+  if (view.chat?.activityUnread === true && done?.paneKey === paneKey) {
+    times.push(positive(done.at));
+  }
+  if (activity?.paneUnread === true) {
+    times.push(positive(activity.time));
+  }
+  const newer = times.filter(time => time > view.attempted);
+  return newer.length ? { hostId, worktreeId, paneKey, through: Math.min(...newer) } : undefined;
+}
+
+export interface ViewActions {
+  read: (target: ViewedTarget) => Promise<boolean>;
+  seen: (sessionIds: string[]) => Promise<boolean>;
+  check?: () => void;
+  failed: () => void;
+}
+
+export class ViewedActivity {
+  private active?: ViewedPane;
+  private readonly pending = new Map<string, Promise<boolean>>();
+  private checkTimer = -1;
+
+  leave(): void {
+    this.active = undefined;
+    clearTimeout(this.checkTimer);
+    this.checkTimer = -1;
+  }
+
+  sync(view: ViewedPane, epoch: number, interactive: boolean, rows: AgentActivityRow[],
+    target: ViewedTarget | undefined, actions: ViewActions): void {
+    if (!epoch || epoch !== view.epoch || !view.hostId || !view.worktreeId || !view.sessionId || !view.atTail ||
+      (view.bot && (!view.chat || view.chat.closed || view.chat.liveSessionId !== view.sessionId ||
+        botFolderWorktreeTarget(view.bot.folderWorkspaceId) !== 'id:' + view.worktreeId)) ||
+      (!view.bot && (!view.tab || (view.terminal ? view.tab.terminal !== view.sessionId ||
+        view.tab.parentTabId + ':' + view.tab.leafId !== view.paneKey : view.tab.sessionId !== view.sessionId)))) {
+      this.leave();
+      return;
+    }
+    if (view.version !== view.cleanVersion && (!view.cutoff || view.cutoff.through > view.attempted)) {
+      const evidence = paneEvidence(view, rows, target);
+      if (evidence && (!view.cutoff || evidence.through < view.cutoff.through)) {
+        view.cutoff = evidence;
+      }
+      // An initially clean screen cannot acknowledge the next turn just because ps got there first.
+      if (view.firstFrame && !view.cutoff && (view.tab?.unread === false || view.chat?.activityUnread === false)) {
+        view.cleanVersion = view.version;
+      }
+      view.firstFrame = false;
+    }
+    if (!view.visible || view.covered || !interactive) {
+      this.leave();
+      return;
+    }
+    if (this.active !== view) {
+      this.leave();
+      this.active = view;
+    }
+    const cutoff = view.cutoff;
+    if (cutoff && cutoff.through > view.attempted) {
+      view.attempted = cutoff.through;
+      const key = JSON.stringify([view.hostId, epoch, cutoff.paneKey, cutoff.through]);
+      this.confirm(view, key, () => actions.read(cutoff), actions.failed);
+    }
+    const chat = view.chat;
+    if (view.bot && chat?.unseen === true && !view.seen) {
+      view.seen = true;
+      const key = JSON.stringify([view.hostId, epoch, view.bot.id, chat.id, view.sessionId]);
+      const ids = chat.id === view.sessionId ? [chat.id] : [chat.id, view.sessionId];
+      this.confirm(view, key, () => actions.seen(ids), actions.failed);
+    }
+    // If content beats the notification, coalesce streaming batches into one read after the last frame.
+    // This timer never queues a write. Losing the route, connection or tail cancels it.
+    if (actions.check && !cutoff && view.version > 1 && view.version > view.checkedVersion && this.checkTimer === -1) {
+      const version = view.version;
+      this.checkTimer = setTimeout(() => {
+        this.checkTimer = -1;
+        if (this.active === view && view.version === version && view.atTail && !view.cutoff) {
+          view.checkedVersion = version;
+          actions.check?.();
+        }
+      }, 650);
+    }
+  }
+
+  private async confirm(view: ViewedPane, key: string, write: () => Promise<boolean>, failed: () => void): Promise<void> {
+    let request = this.pending.get(key);
+    try {
+      if (!request) {
+        request = write();
+        this.pending.set(key, request);
+      }
+      if (!await request && this.active === view) {
+        failed();
+      }
+    } catch {
+      if (this.active === view) {
+        failed();
+      }
+    } finally {
+      if (this.pending.get(key) === request) {
+        this.pending.delete(key);
+      }
+    }
+  }
+}

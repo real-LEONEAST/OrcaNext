@@ -2,11 +2,15 @@ import { common } from '@kit.AbilityKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed } from '../app/AgentFeed';
+import {
+  affectsBot, ReadChanges, verifiedBotChat, ViewedActivity, ViewedPane, ViewedTarget
+} from '../app/ViewedActivity';
 import { AgentNotify } from '../app/AgentNotify';
 import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import { cachedBotHome, findBotConversation, readBotConversations, readOrOpenBotHome } from '../app/BotConversations';
 import { BotItemCount, BotItemCounts } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
+import { otherUnreadChats } from '../ui/models/HomeBotStrip';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
 import { BOTS_ITEMS, BOTS_MOBILE, botFolderWorktreeTarget, formatRelativeTime } from '../rpc/BotRpc';
 import { BrowserRemoteTab, browserMethodUnavailable } from '../rpc/BrowserRpc';
@@ -34,7 +38,7 @@ import { BotDrawerTabsFab, BotDrawerTabsSection } from '../ui/BotDrawerTabsSecti
 import { BrowserPane } from '../ui/BrowserPane';
 import { AutomationsPage } from '../ui/AutomationsPage';
 import { AgentFeedSection, AgentNoticeBanner } from '../ui/AgentFeedSection';
-import { ChatPane } from '../ui/ChatPane';
+import { ChatPane, ChatVisibleTailInfo } from '../ui/ChatPane';
 import { Notice, PageTitle, actionFocus } from '../ui/Chrome';
 import { FloatingSearchBar, InlineSearchField } from '../ui/FloatingSearchBar';
 import { IconButton, UiIcon } from '../ui/IconControls';
@@ -150,6 +154,11 @@ struct DetailPlaceholder {
 
 class SessionRoute {
   hostId: string;
+  view?: ViewedPane;
+  restored = false;
+  shown = false;
+  obscured = false;
+  targetEpoch?: number;
   publishedSessionId: string = '';
   restoredTabs?: SessionTabs;
   visibleSessionId: string = '';
@@ -170,6 +179,11 @@ class SessionRoute {
 
 class BotRoute {
   hostId: string;
+  view?: ViewedPane;
+  restored = false;
+  shown = false;
+  obscured = false;
+  targetEpoch?: number;
   stableChatId: string;
   visibleSessionId: string = '';
   chat: BotConversation;
@@ -242,6 +256,9 @@ class BotItemsRoute {
 @Component
 struct BotDetailPage {
   @Require service?: OrcaClientService = undefined;
+  readChanges?: ReadChanges;
+  private stopReads?: () => void;
+  private chatsRequest = 0;
   @Require route?: BotItemsRoute = undefined;
   onBack: () => void = () => {};
   onChat: (chat: BotConversation) => void = () => {};
@@ -272,6 +289,11 @@ struct BotDetailPage {
     this.syncSettingsTarget();
     this.activeTab = this.route!.initialTab || 'items';
     this.chatsEpoch = -1;
+    this.stopReads = this.readChanges?.observe(change => {
+      if (change.epoch === this.epoch && affectsBot(change, this.route!.hostId, this.route!.bot)) {
+        this.loadMeta(true);
+      }
+    });
     this.stopObserving = this.service!.observeHosts(() => {
       const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
       this.epoch = snapshot?.connectionEpoch ?? 0;
@@ -288,6 +310,8 @@ struct BotDetailPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.stopReads?.();
+    this.chatsRequest++;
     this.stopObserving?.();
     this.settingsScope = undefined;
     this.botSettingsOpen = false;
@@ -357,19 +381,23 @@ struct BotDetailPage {
     this.botSettingsOpen = false;
   }
 
-  private async loadMeta(): Promise<void> {
-    if (!this.visible || this.state !== ConnectionState.Connected || this.chatsEpoch === this.epoch) {
+  private async loadMeta(force: boolean = false): Promise<void> {
+    if (!this.visible || this.state !== ConnectionState.Connected || (!force && this.chatsEpoch === this.epoch)) {
       return;
     }
     const route = this.route!;
     const epoch = this.epoch;
     this.chatsEpoch = epoch;
     this.chatsLoading = true;
-    const current = (): boolean => this.visible && this.route === route &&
+    const request = ++this.chatsRequest;
+    const current = (): boolean => request === this.chatsRequest && this.visible && this.route === route &&
       this.state === ConnectionState.Connected && this.epoch === epoch;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
       const status = await rpc.status().catch(() => undefined);
+      if (!current()) {
+        return;
+      }
       const caps = status?.capabilities;
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
       const chats = await readBotConversations(rpc, route.bot, mobile);
@@ -538,6 +566,7 @@ struct BotDetailPage {
 @Component
 struct HomeBotCatalogPage {
   @Require service?: OrcaClientService = undefined;
+  readChanges?: ReadChanges;
   @Require route?: BotCatalogRoute = undefined;
   onSelection: () => void = () => {};
   @Require scrollPosition: BotListPosition = new BotListPosition();
@@ -571,6 +600,7 @@ struct HomeBotCatalogPage {
 
   build() {
     BotConversationsPage({ service: this.service, hostId: this.hostId, active: true, botId: this.$botId,
+      readChanges: this.readChanges,
       onSelection: (id: string) => this.selectionChanged(id),
       scrollPosition: this.scrollPosition, showBack: true, onBack: this.onBack,
       onSwitchHost: (host: HostProfile) => this.switchHost(host),
@@ -591,15 +621,20 @@ function botItemsLabel(count: number): string {
 @Component
 struct BotDetail {
   @Require service?: OrcaClientService = undefined;
+  readChanges?: ReadChanges;
+  private stopReads?: () => void;
+  private chatsRequest = 0;
+  private verifiedEpoch = -1;
+  private pane?: ViewedPane;
+  private visibleId = '';
   @Require route?: BotRoute = undefined;
   onBack: () => void = () => {};
   onReplace: (id: string) => void = () => {};
   onResolved: () => void = () => {};
-  onChatVisibility: (sessionId: string, visible: boolean) => void = () => {};
+  onView: (view?: ViewedPane) => void = () => {};
   onItems: (bot: DesktopBot, itemNumber?: number, itemEventId?: string, initialTab?: string,
     uid?: string, ownerBotId?: string, questionId?: string) => void = () => {};
   onItemsChanged: () => void = () => {};
-  onReady: () => void = () => {};
   onSwitchChat: (chat: BotConversation) => void = () => {};
   onAutomations: (bot: DesktopBot) => void = () => {};
   @Require disclosures: DisclosureState = new DisclosureState();
@@ -616,7 +651,7 @@ struct BotDetail {
   @State private homeProblem: string = '';
   @State private botChats: BotConversation[] = [];
   @State private supportsItems: boolean = true;
-  @State private chatsOpen: boolean = false;
+  @State @Watch('publishView') private chatsOpen: boolean = false;
   @State private chatsLoading: boolean = false;
   @Prop needsYouCount: number = 0;
   @State private capabilities: string[] = [];
@@ -628,7 +663,7 @@ struct BotDetail {
   @State private webCreating: boolean = false;
   @State private webNotice: string = '';
   @State private closingPage: string = '';
-  @State private viewingPage: string = '';
+  @State @Watch('publishView') private viewingPage: string = '';
   @State private viewingTab?: DrawerWebTab = undefined;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
@@ -649,18 +684,27 @@ struct BotDetail {
     this.webTabsWorktree = '';
     this.homeReady = !this.route!.verifyHome;
     this.setChat(this.route!.chat);
+    this.stopReads = this.readChanges?.observe(change => {
+      if (change.epoch === this.epoch && affectsBot(change, this.route!.hostId, this.route!.bot)) {
+        this.loadBotChats(true);
+      }
+    });
     this.stopObserving = this.service!.observeHosts(() => {
       const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
       this.transport = snapshot?.connectionTransport;
       if (this.state !== ConnectionState.Connected) {
+        this.chatsRequest++;
+        this.verifiedEpoch = -1;
+        this.chatsEpoch = -1;
         this.webTabsEpoch = -1;
         this.webTabsWorktree = '';
         this.webLoading = false;
         this.webCreating = false;
         this.closingPage = '';
       }
+      this.publishView();
       this.verifyHome();
       this.loadBotChats();
       this.loadWebTabs();
@@ -669,8 +713,45 @@ struct BotDetail {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.publishView();
+    this.stopReads?.();
+    this.chatsRequest++;
     this.webTabsRequest++;
     this.stopObserving?.();
+  }
+
+  private publishView(): void {
+    const route = this.route!;
+    const live = this.chat.liveSessionId;
+    if (!this.visible || !this.homeReady || this.viewingPage || !live || this.readOnly() ||
+      this.state !== ConnectionState.Connected) {
+      this.pane = undefined;
+      this.onView();
+      return;
+    }
+    if (!this.pane || this.pane.epoch !== this.epoch || this.pane.sessionId !== live) {
+      this.pane = new ViewedPane(route.hostId, this.epoch,
+        botFolderWorktreeTarget(route.bot.folderWorkspaceId).slice(3), live);
+      this.pane.bot = route.bot;
+      this.pane.refreshBot = () => this.loadBotChats(true);
+    }
+    this.pane.chat = this.verifiedEpoch === this.epoch ?
+      verifiedBotChat(route.bot, this.chat, this.botChats) : undefined;
+    // Home can open under its live id. Use the verified directory id for selection, retaining the live renderer.
+    if (this.pane.chat && this.chat.id !== this.pane.chat.id) {
+      this.chat = this.pane.chat;
+      route.chat = this.pane.chat;
+    }
+    this.pane.visible = this.visibleId === live;
+    this.pane.covered = this.chatsOpen;
+    this.onView(this.pane);
+  }
+
+  private paneVisibility(id: string, visible: boolean): void {
+    if (id === (this.chat.liveSessionId ?? this.chat.id)) {
+      this.visibleId = visible ? id : '';
+      this.publishView();
+    }
   }
 
   private setChat(chat: BotConversation): void {
@@ -704,6 +785,10 @@ struct BotDetail {
           route.stableChatId = this.catalogChatId(chat);
           route.verifyHome = false;
           this.homeReady = true;
+          this.publishView();
+          if (!this.pane?.chat) {
+            this.loadBotChats(true);
+          }
           this.onResolved();
           this.loadWebTabs();
         } else {
@@ -731,7 +816,8 @@ struct BotDetail {
     const epoch = this.epoch;
     this.chatsEpoch = epoch;
     this.chatsLoading = true;
-    const current = (): boolean => this.visible && this.route === route &&
+    const request = ++this.chatsRequest;
+    const current = (): boolean => request === this.chatsRequest && this.visible && this.route === route &&
       this.state === ConnectionState.Connected && this.epoch === epoch;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
@@ -748,6 +834,8 @@ struct BotDetail {
       const chats = await readBotConversations(rpc, route.bot, mobile);
       if (current()) {
         this.botChats = chats;
+        this.verifiedEpoch = epoch;
+        this.publishView();
         // Opening a home conversation can return a live session id. Save the catalog id once known.
         const stable = this.catalogChatId(route.chat);
         if (this.homeReady && stable && route.stableChatId !== stable) {
@@ -774,8 +862,8 @@ struct BotDetail {
     if (!target) {
       return;
     }
-    this.setChatsOpen(false);
     this.onSwitchChat(target);
+    this.setChatsOpen(false);
   }
 
   private browserWorktreeId(): string {
@@ -899,8 +987,8 @@ struct BotDetail {
     if (!tab.browserPageId) {
       return;
     }
-    this.setChatsOpen(false);
     this.viewingPage = tab.browserPageId;
+    this.setChatsOpen(false);
     this.viewingTab = tab;
     this.webNotice = '';
     const worktreeId = this.browserWorktreeId();
@@ -1049,9 +1137,6 @@ struct BotDetail {
       label: localizedArgs($r('app.string.bot_tab_count'), count),
       badgeText: count.toString(),
       action: () => {
-        if (!this.botChats.length && this.state === ConnectionState.Connected) {
-          this.loadBotChats(true);
-        }
         this.setChatsOpen(true);
       }
     });
@@ -1061,6 +1146,7 @@ struct BotDetail {
   private setChatsOpen(open: boolean): void {
     if (open) {
       this.onItemsChanged();
+      this.loadBotChats(true);
       this.loadWebTabs(true);
     }
     if (this.chatsOpen === open) {
@@ -1121,12 +1207,12 @@ struct BotDetail {
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .onClick(() => {
-        this.setChatsOpen(false);
-        if (item.id !== this.chat.id) {
+        if (item.id !== this.chat.id || item.liveSessionId !== this.chat.liveSessionId) {
           this.onSwitchChat(item);
         } else if (this.viewingPage) {
           this.showChat();
         }
+        this.setChatsOpen(false);
       })
   }
 
@@ -1176,8 +1262,8 @@ struct BotDetail {
                 .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
                 .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
                 .onClick(() => {
-                  this.setChatsOpen(false);
                   this.onItems(this.route!.bot, 0, '', 'items');
+                  this.setChatsOpen(false);
                 })
               GroupedDivider({ insetStart: 8, insetEnd: 8 })
             }
@@ -1307,6 +1393,11 @@ struct BotDetail {
             this.verifyHome();
           } })
         }
+        if (!this.viewingPage && this.homeReady && this.chat.home && this.verifiedEpoch === this.epoch &&
+          otherUnreadChats(this.route!.hostId, this.route!.bot, this.chat, this.botChats, this.activeTasks)) {
+          Notice({ title: localized($r('app.string.read_state_other_unread')),
+            action: localized($r('app.string.read_state_unread_chats')), onAction: () => this.setChatsOpen(true) })
+        }
         if (this.viewingPage) {
           Row({ space: 8 }) {
             Button({ type: ButtonType.Normal }) {
@@ -1349,11 +1440,14 @@ struct BotDetail {
               caps: this.capabilities,
               onItemsChanged: this.onItemsChanged,
               onSourceChat: (chatId: string) => this.openSourceChat(chatId),
-              onReady: this.onReady,
+              onVisibleTail: (info: ChatVisibleTailInfo) => {
+                this.pane?.tail(info);
+                this.publishView();
+              },
               onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string, questionId?: string) =>
                 this.onItems(this.route!.bot, itemNumber, itemEventId, 'items', uid, ownerBotId, questionId) }).layoutWeight(1)
-              .onVisibleAreaChange([0], (visible: boolean) => this.onChatVisibility(sessionId, visible))
-              .onDisAppear(() => this.onChatVisibility(sessionId, false))
+              .onVisibleAreaChange([0], (visible: boolean) => this.paneVisibility(sessionId, visible))
+              .onDisAppear(() => this.paneVisibility(sessionId, false))
           }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
         }
       }.width('100%').height('100%')
@@ -1429,6 +1523,8 @@ struct Index {
   private client?: OrcaClientService;
   private stopObserving?: () => void;
   private agentFeed?: AgentFeed;
+  private readonly readChanges = new ReadChanges();
+  private readonly viewed = new ViewedActivity();
   private homeBotCatalog?: HomeBots;
   private security?: SecurityPreferences;
   private appLock?: AppLock;
@@ -1548,11 +1644,13 @@ struct Index {
     this.section = place.tab;
     if (place.kind === 'session') {
       const session = new SessionRoute(id, target.tree!);
+      session.restored = true;
       session.publishedSessionId = place.sessionId!;
       session.restoredTabs = target.tabs;
       this.paths.pushPath({ name: 'session', param: session }, false);
     } else if (place.kind === 'bot-chat') {
       const chat = new BotRoute(id, target.chat!, target.bot!);
+      chat.restored = true;
       this.paths.pushPath({ name: place.tab === 'feed' ? 'home-bot-chat' : 'bot-chat', param: chat }, false);
     } else if (place.kind === 'bot') {
       if (place.tab === 'bot') {
@@ -1654,6 +1752,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.navigationRequest++;
+    this.viewed.leave();
     this.launch?.dispose();
     this.itemCounts.stop();
     this.stopObserving?.();
@@ -1700,6 +1799,7 @@ struct Index {
       this.diagnosticsOpen = false;
       this.diagnosticHost = '';
     }
+    this.syncVisibleChat();
     this.tryLaunch();
   }
 
@@ -1755,6 +1855,7 @@ struct Index {
       this.stopObserving = this.client?.observeHosts(() => {
         this.syncHomeBots();
         this.syncItemCounts();
+        this.syncVisibleChat();
         if (!this.client!.getHostSnapshot(this.hostId)) {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
           this.filters = new WorkspaceFilters();
@@ -1775,7 +1876,8 @@ struct Index {
           this.agentErrors = snapshot.errors;
           this.agentTruncated = snapshot.truncated;
           this.syncAgentStatus(snapshot.rows);
-        }, (notice: AgentNotice) => this.deliverNotice(notice));
+          this.syncVisibleChat();
+        }, (notice: AgentNotice) => this.deliverNotice(notice), this.readChanges);
         this.agentFeed.start();
       }
       this.receivePairing();
@@ -1895,17 +1997,90 @@ struct Index {
     }
   }
 
+  private viewChanged(route: SessionRoute | BotRoute, view?: ViewedPane): void {
+    route.view = view;
+    const id = view && !view.terminal && view.visible && !view.covered ? view.sessionId : '';
+    this.chatVisibility(route, id || route.visibleSessionId, !!id);
+  }
+
+  private destinationVisibility(param: Object, shown: boolean): void {
+    if (param instanceof SessionRoute || param instanceof BotRoute) {
+      param.shown = shown;
+      this.syncVisibleChat();
+    }
+  }
+
+  private destinationFocus(param: Object, focused: boolean): void {
+    // Focus leaves the destination for modal sheets owned by nested components, including ChatPane.
+    if (param instanceof SessionRoute || param instanceof BotRoute) {
+      param.obscured = !focused;
+      this.syncVisibleChat();
+    }
+  }
+
+  private activateRestored(param: Object): void {
+    if ((param instanceof SessionRoute || param instanceof BotRoute) && param.restored &&
+      this.paths.getParamByIndex(this.paths.size() - 1) === param && this.interactive()) {
+      param.restored = false;
+      this.syncVisibleChat();
+    }
+  }
+
   private syncVisibleChat(): void {
     const name = this.paths.getAllPathName().pop() ?? '';
     const bot = isBotChatRoute(name);
     const route = bot || name === 'session' ?
       this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute | BotRoute : undefined;
-    if (this.canShowFeedback() && route?.visibleSessionId) {
+    if (this.canShowFeedback() && route?.visibleSessionId &&
+      (!route.view || (route.shown && !route.obscured && !route.restored && route.view.atTail))) {
       this.agentFeed?.setVisibleChat({ hostId: route.hostId, sessionId: route.visibleSessionId,
         conversationId: bot ? (route as BotRoute).chat.id : undefined });
     } else {
       this.agentFeed?.setVisibleChat();
     }
+    if (this.viewed) {
+      this.syncRead(route);
+    }
+  }
+
+  private syncRead(route?: SessionRoute | BotRoute): void {
+    const view = route?.view;
+    const host = route && this.client?.getHostSnapshot(route.hostId);
+    const rows = view && this.agentFeed?.confirmedRows(view.hostId, view.epoch);
+    if (!route || !view || route.hostId !== view.hostId || !rows || host?.state !== ConnectionState.Connected ||
+      (route instanceof BotRoute ? route.verifyHome || route.chat.liveSessionId !== view.sessionId ||
+        route.bot.id !== view.bot?.id : route.tree.id !== view.worktreeId || !!view.bot)) {
+      this.viewed.leave();
+      return;
+    }
+    const hint = route.target;
+    const target: ViewedTarget | undefined = hint && route.targetEpoch === view.epoch && route.targetTime ?
+      { hostId: hint.hostId, paneKey: hint.paneKey, worktreeId: hint.worktreeId, through: route.targetTime } : undefined;
+    const exposed = route.shown && !route.restored && !route.obscured && this.interactive();
+    this.viewed.sync(view, host.connectionEpoch, exposed, rows, target, {
+      check: () => {
+        this.agentFeed?.refreshHost(view.hostId);
+        view.refreshBot?.();
+      },
+      read: (row: ViewedTarget) => {
+        if (row.paneKey === route.target?.paneKey) {
+          route.targetTime = undefined;
+        }
+        return route instanceof BotRoute ? this.botAgentOpened(route, row, row.through) :
+          this.markRead(row, row.through, true);
+      },
+      seen: async (ids: string[]): Promise<boolean> => {
+        const rpc = this.client!.rpcFor(view.hostId);
+        const ok = await rpc.markBotChatsSeen(ids);
+        const current = this.client?.getHostSnapshot(view.hostId);
+        if (ok && current?.state === ConnectionState.Connected && current.connectionEpoch === view.epoch &&
+          this.client!.rpcFor(view.hostId) === rpc) {
+          this.agentFeed?.refreshAfterRead(view.hostId, view.epoch, view.worktreeId, view.bot?.id);
+        }
+        return ok;
+      },
+      failed: () => { this.agentProblem = localized($r('app.string.read_state_unconfirmed')); }
+    });
   }
 
   private canShowFeedback(): boolean {
@@ -2177,12 +2352,14 @@ struct Index {
       if (match) {
         const route = new BotRoute(target.hostId, match.chat, match.bot);
         route.target = target;
-        route.targetTime = time;
+        route.targetEpoch = host.connectionEpoch;
+        route.targetTime = fromNotice || (target as AgentActivityRow).paneUnread ? time : undefined;
         this.openDetail('bot-chat', route, fromNotice);
       } else if (workspace) {
         const route = new SessionRoute(target.hostId, workspace);
         route.target = target;
-        route.targetTime = time;
+        route.targetEpoch = host.connectionEpoch;
+        route.targetTime = fromNotice || (target as AgentActivityRow).paneUnread ? time : undefined;
         route.fromNotice = fromNotice;
         this.openDetail('session', route, fromNotice);
       }
@@ -2193,35 +2370,24 @@ struct Index {
     }
   }
 
-  private botAgentOpened(route: BotRoute): void {
-    if (!route.target || this.countRoute !== route) {
-      return;
+  // Called by ViewedActivity only after the current pane and its displayed cutoff have met.
+  private async botAgentOpened(route: BotRoute, target: AgentTarget | undefined = route.target,
+    time: number = route.targetTime ?? 0): Promise<boolean> {
+    if (!target || this.countRoute !== route || time <= 0) {
+      return false;
     }
-    const time = route.targetTime ?? this.agentFeed?.latestTime(route.target);
-    if (time && time > 0) {
-      this.markRead(route.target, time);
-    }
-    route.target = undefined;
+    return this.markRead(target, time, true, route.bot.id);
   }
 
-  private async markRead(target: AgentTarget, time: number): Promise<void> {
-    this.agentProblem = '';
+  private async markRead(target: AgentTarget, time: number, automatic: boolean = false, botId?: string): Promise<boolean> {
     try {
-      await this.agentFeed?.markRead(target, time);
+      await this.agentFeed!.markRead(target, time, botId);
+      return true;
     } catch {
-      this.agentProblem = localized($r('app.string.agent_problem_read_unconfirmed'));
-    }
-  }
-
-  private agentOpened(route: SessionRoute, tab: SessionTab): void {
-    const current = this.topRoute === 'session' ?
-      this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
-    if (route.target && current?.hostId === route.hostId && current.tree.id === route.tree.id &&
-      current.target?.paneKey === route.target.paneKey) {
-      const time = route.targetTime ?? tab.unreadAt ?? this.agentFeed?.latestTime(route.target);
-      if (time && time > 0) {
-        this.markRead(route.target, time);
+      if (!automatic) {
+        this.agentProblem = localized($r('app.string.read_state_unconfirmed'));
       }
+      return false;
     }
   }
 
@@ -2679,6 +2845,7 @@ struct Index {
   @Builder
   bots(active: boolean) {
     BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(),
+      readChanges: this.readChanges,
       bottomInset: this.bottomInset(), botId: this.$botId,
       onSelection: (id: string) => {
         this.chosenBot = id;
@@ -2719,6 +2886,7 @@ struct Index {
   @Builder
   workspace(back: boolean, embedded: boolean = false) {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
+      readChanges: this.readChanges,
       showBack: back, embedded, bottomInset: back ? 0 : this.bottomInset(),
       selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
       onBack: () => this.popPage(),
@@ -3201,7 +3369,20 @@ struct Index {
     NavDestination() {
       this.detailBody(name, param)
     }.hideTitleBar(true).backgroundColor(this.chromeColor(name))
-    .onShown(() => this.pageReturned())
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Up) this.activateRestored(param);
+    })
+    .onKeyEvent(() => {
+      this.activateRestored(param);
+      return false;
+    })
+    .onFocus(() => this.destinationFocus(param, true))
+    .onBlur(() => this.destinationFocus(param, false))
+    .onHidden(() => this.destinationVisibility(param, false))
+    .onShown(() => {
+      this.destinationVisibility(param, true);
+      this.pageReturned();
+    })
   }
 
   @Builder
@@ -3222,15 +3403,14 @@ struct Index {
           createdAgent: (param as SessionRoute).createdAgent,
           onOpenItem: (itemNumber?: number, itemEventId?: string, uid?: string, ownerBotId?: string, questionId?: string) =>
             this.openOwnedItem((param as SessionRoute).hostId, itemNumber, itemEventId, uid, ownerBotId, questionId),
-          onTargetReady: (tab: SessionTab) => this.agentOpened(param as SessionRoute, tab),
-          onChatVisibility: (id: string, visible: boolean) => this.chatVisibility(param as SessionRoute, id, visible),
+          onView: (view?: ViewedPane) => this.viewChanged(param as SessionRoute, view),
           onBack: () => this.popPage() })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
           needsYouCount: this.needsYouCount(param as BotRoute),
           onItemsChanged: () => this.itemCounts.refresh(),
-          onReady: () => this.botAgentOpened(param as BotRoute),
-          onChatVisibility: (id: string, visible: boolean) => this.chatVisibility(param as BotRoute, id, visible),
+          readChanges: this.readChanges,
+          onView: (view?: ViewedPane) => this.viewChanged(param as BotRoute, view),
           drafts: this.drafts, disclosures: this.disclosures, activeTasks: this.agentRows,
           onOpenTask: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
@@ -3243,6 +3423,7 @@ struct Index {
           onSwitchChat: (chat: BotConversation) => this.switchBotChat(name, param as BotRoute, chat) })
       } else if (name === 'home-bot-catalog') {
         HomeBotCatalogPage({ service: this.client, route: param as BotCatalogRoute, scrollPosition: this.botScroll,
+          readChanges: this.readChanges,
           onSelection: () => this.rememberPlace(),
           onBack: () => this.popPage(),
           onDetail: (routeName: string, routeParam: Object) => this.openDetail(routeName, routeParam) })
@@ -3256,6 +3437,7 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (name === 'bot-items') {
         BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
+          readChanges: this.readChanges,
           needsYouCount: this.needsYouCount(param as BotItemsRoute),
           onItemsChanged: () => this.itemCounts.refresh(),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',

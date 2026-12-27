@@ -3,6 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { DEFAULT_KEYS, isTerminalReply, keyBytes, parseKeys } from './models/TerminalKeys';
 import { webview } from '@kit.ArkWeb';
 import { OrcaClientService } from '../app/OrcaClientService';
+import { VisibleTail } from '../app/ViewedActivity';
 import { RuntimeRpc, TerminalEvent, TerminalSendParams } from '../rpc/RuntimeRpc';
 import { BINARY_TERMINAL, TerminalViewport, terminalViewport } from '../rpc/TerminalStream';
 import { SessionSubscription } from '../session/HostSession';
@@ -29,6 +30,17 @@ class TerminalBridge {
   modeChanged: (epoch: number, application: boolean) => void = () => {};
   renderFailed: () => void = () => {};
   outputApplied: (epoch: number, units: number) => void = () => {};
+  frameReady: (epoch: number, version: number) => void = () => {};
+
+  painted(epoch: number, version: number): void {
+    this.frameReady(epoch, version);
+  }
+
+  scrolled: () => void = () => {};
+
+  history(): void {
+    this.scrolled();
+  }
 
   viewport(cols: number, rows: number): void {
     this.viewportChanged(cols, rows);
@@ -70,6 +82,10 @@ export struct TerminalPane {
   @Require service?: OrcaClientService = undefined;
   @Prop hostId: string = '';
   terminal: string = '';
+  onVisibleTail?: (info: VisibleTail) => void;
+  private contentVersion = 0;
+  private webFollowing = true;
+  private frameAvailable = false;
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop @Watch('syncConnection') connectionEpoch: number = 0;
   drafts?: Drafts;
@@ -146,6 +162,12 @@ export struct TerminalPane {
       }
     };
     this.bridge.renderFailed = () => this.rendererLost();
+    this.bridge.scrolled = () => this.pauseWeb();
+    this.bridge.frameReady = (epoch, version) => {
+      if (epoch === this.generation && this.showWeb && this.ready && this.hasSnapshot && version === this.contentVersion) {
+        this.reportTail(this.webFollowing);
+      }
+    };
     try {
       this.prefs = preferences.getPreferencesSync(this.getUIContext().getHostContext()!, { name: 'terminal-keys' });
       if (!this.keyLayout) {
@@ -172,7 +194,21 @@ export struct TerminalPane {
     }
   }
 
+  private reportTail(atTail: boolean): void {
+    this.onVisibleTail?.({ sessionId: this.terminal, connectionEpoch: this.activeEpoch,
+      contentVersion: this.contentVersion, atTail: atTail && this.frameAvailable && this.visible && this.online && !this.problem &&
+        this.activeEpoch === this.connectionEpoch });
+  }
+
+  private pauseWeb(): void {
+    this.webFollowing = false;
+    this.reportTail(false);
+  }
+
   private stopStream(): void {
+    this.tail.cancel();
+    this.frameAvailable = false;
+    this.reportTail(false);
     this.generation++;
     this.applicationCursor = false;
     this.unacknowledged = 0;
@@ -321,7 +357,7 @@ export struct TerminalPane {
         this.unacknowledged += event.chunk.length;
       }
       this.runWeb('write(' + this.generation.toString() + ',' + JSON.stringify(event.chunk) + ',' +
-        (this.streamToken ? 'true' : 'false') + ')');
+        (this.streamToken ? 'true' : 'false') + ')', true);
     } else if (event?.type === 'resized' && event.cols && event.rows) {
       this.dimensions = event.cols.toString() + ' × ' + event.rows.toString();
       this.runWeb('resize(' + this.generation.toString() + ',' + JSON.stringify(terminalViewport(event.cols, event.rows)) + ')');
@@ -333,8 +369,11 @@ export struct TerminalPane {
     this.initialViewport = undefined;
     this.dimensions = size ? size.cols.toString() + ' × ' + size.rows.toString() : '';
     const text = event.serialized ?? (event.lines ?? []).join('\r\n');
+    this.webFollowing = true;
+    this.frameAvailable = false;
+    this.reportTail(false);
     this.runWeb('reset(' + this.generation.toString() + ',' + JSON.stringify(size ?? null) + ',' +
-      JSON.stringify(text) + ')');
+      JSON.stringify(text) + ')', !!text);
     // The renderer reports its cursor mode after the snapshot has actually been parsed.
     this.hasSnapshot = true;
     this.ready = false;
@@ -344,11 +383,20 @@ export struct TerminalPane {
     }
   }
 
-  private runWeb(call: string): void {
+  private runWeb(call: string, output: boolean = false): void {
     const generation = this.generation;
+    if (output) {
+      this.frameAvailable = true;
+      this.contentVersion++;
+      this.reportTail(false);
+    }
+    // xterm reset/write return the renderer's promise. A handle, resize or cursor-mode event alone isn't a frame.
+    const painted = output || call === 'bottom()' ?
+      '.then(() => requestAnimationFrame(() => window.terminalNative?.painted(' +
+        generation.toString() + ',' + this.contentVersion.toString() + ')))' : '';
     this.renderTail = this.renderTail.then(async () => {
       if (this.visible && this.showWeb && this.generation === generation) {
-        await this.browser.runJavaScript('void window.orcaTerminal.' + call);
+        await this.browser.runJavaScript('void window.orcaTerminal.' + call + painted);
       }
     }).catch(() => {
       if (this.visible && this.generation === generation) {
@@ -478,6 +526,7 @@ export struct TerminalPane {
 
   private receive(event?: TerminalEvent, error?: Error): boolean {
     if (error || event?.type === 'end') {
+      this.reportTail(false);
       this.problem = error ? friendlyError(error, localized($r('app.string.term_sync_failed'))) : localized($r('app.string.term_closed'));
       this.ready = false;
       return false;
@@ -501,6 +550,11 @@ export struct TerminalPane {
     const lines = this.buffer.lines().map((text: string, index: number): OutputLine => ({ start: first + index, text }));
     this.output.replace(lines);
     this.outputCount = lines.length;
+    this.frameAvailable = lines.some(line => !!line.text.trim());
+    if (this.frameAvailable) {
+      this.contentVersion++;
+    }
+    this.reportTail(false);
     this.scheduleBottom();
   }
 
@@ -508,6 +562,7 @@ export struct TerminalPane {
     this.tail.schedule(() => {
       if (this.visible) {
         this.scroller.scrollEdge(Edge.Bottom, { velocity: 2300 });
+        this.reportTail(this.outputCount > 0 && this.follow && this.scroller.isAtEnd());
       }
     });
   }
@@ -616,10 +671,18 @@ export struct TerminalPane {
           .width('100%').layoutWeight(1).javaScriptAccess(true).blockNetwork(true).fileAccess(false)
           .domStorageAccess(false).multiWindowAccess(false).onOverrideUrlLoading(() => true)
           .onRenderExited(() => this.rendererLost())
+          .onTouch((event: TouchEvent) => {
+            if (event.type === TouchType.Move) this.pauseWeb();
+          })
           .javaScriptProxy({ object: this.bridge, name: 'terminalNative',
             methodList: ['viewport', 'reply', 'cursorMode', 'applied', 'failed'],
+            asyncMethodList: ['painted', 'history'],
             controller: this.browser })
-          .onPageEnd(() => this.changeFont(this.fontSize))
+          .onPageEnd(() => {
+            this.changeFont(this.fontSize);
+            this.browser.runJavaScript("window.addEventListener('wheel', () => window.terminalNative?.history(), true)")
+              .catch(() => this.pauseWeb());
+          })
           .onSizeChange(() => {
             if (this.subscribed) {
               this.runWeb('measure()');
@@ -644,12 +707,14 @@ export struct TerminalPane {
           if (offset !== 0 && isUserScroll(source)) {
             this.tail.userScroll();
             this.follow = false;
+            this.reportTail(false);
           }
           return { offsetRemain: !this.follow && source === ScrollSource.SCROLLER_ANIMATION ? 0 : offset };
         })
         .onScrollStop(() => {
           this.tail.scrollStopped(this.scroller.isAtEnd());
           this.follow = this.tail.enabled;
+          this.reportTail(this.outputCount > 0 && this.follow && this.scroller.isAtEnd());
         })
       }
       Scroll() {
@@ -691,6 +756,8 @@ export struct TerminalPane {
             .fontColor($r('app.color.orca_console_text')).backgroundColor(Color.Transparent)
             .accessibilityText(localized($r('app.string.term_clear_a11y'))).onClick(() => {
               if (this.showWeb) {
+                this.frameAvailable = false;
+                this.reportTail(false);
                 this.runWeb('clear()');
               } else {
                 this.buffer.replace([]);
@@ -704,7 +771,14 @@ export struct TerminalPane {
             SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([this.follow ?
               $r('app.color.orca_console_muted') : $r('app.color.orca_console_text')])
           }.width(34).height(34).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
-            .accessibilityText(localized($r('app.string.term_bottom'))).onClick(() => this.showWeb ? this.runWeb('bottom()') : this.bottom())
+            .accessibilityText(localized($r('app.string.term_bottom'))).onClick(() => {
+              if (this.showWeb) {
+                this.webFollowing = true;
+                this.runWeb('bottom()');
+              } else {
+                this.bottom();
+              }
+            })
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }.padding({ left: 6, right: 6 })

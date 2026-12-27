@@ -6,6 +6,7 @@ import {
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { HostSnapshot, OrcaClientService } from './OrcaClientService';
+import type { ReadChanges } from './ViewedActivity';
 
 const POLL_INTERVAL = 12000;
 const RECONNECT_SNAPSHOT_MS = 30000;
@@ -43,6 +44,7 @@ class OnlineHost {
   loading = false;
   reload = false;
   readVersion = 0;
+  readonly writes = new Map<string, Promise<void>>();
   unavailable = false;
   error = false;
   truncated = false;
@@ -77,12 +79,14 @@ export class AgentFeed {
   private readonly service: OrcaClientService;
   private readonly publish: (snapshot: FeedSnapshot) => void;
   private readonly onNotice?: (notice: AgentNotice) => void;
+  private readonly changes?: ReadChanges;
 
   constructor(service: OrcaClientService, publish: (snapshot: FeedSnapshot) => void,
-    onNotice?: (notice: AgentNotice) => void) {
+    onNotice?: (notice: AgentNotice) => void, changes?: ReadChanges) {
     this.service = service;
     this.publish = publish;
     this.onNotice = onNotice;
+    this.changes = changes;
   }
 
   start(): void {
@@ -113,30 +117,62 @@ export class AgentFeed {
     });
   }
 
-  latestTime(target: AgentTarget): number | undefined {
-    return this.online.get(target.hostId)?.rows.find(row => row.key === activityKey(target))?.time;
+  confirmedRows(hostId: string, epoch: number): AgentActivityRow[] | undefined {
+    const host = this.online.get(hostId);
+    return host && host.epoch === epoch && !this.reconnecting.has(hostId) ?
+      (host.error ? [] : host.worktreeRows) : undefined;
   }
 
-  async markRead(target: AgentTarget, through: number): Promise<void> {
+  async markRead(target: AgentTarget, through: number, botId?: string): Promise<void> {
     const host = this.online.get(target.hostId);
-    if (!host || this.reconnecting.has(target.hostId) || !Number.isFinite(through) || through <= 0) {
+    if (!host || this.reconnecting.has(target.hostId) || !target.paneKey || !Number.isFinite(through) || through <= 0) {
       throw new RpcError('disconnected', 'No confirmed activity to mark read');
     }
+    const key = JSON.stringify([target.paneKey, through]);
+    const pending = host.writes.get(key);
+    if (pending) {
+      return pending;
+    }
+    const request = this.writeRead(host, target, through, botId);
+    host.writes.set(key, request);
+    try {
+      await request;
+    } finally {
+      host.writes.delete(key);
+    }
+  }
+
+  private async writeRead(host: OnlineHost, target: AgentTarget, through: number, botId?: string): Promise<void> {
     await host.rpc.markAgentRead(target.paneKey, through);
     if (this.online.get(target.hostId) !== host) {
       return;
     }
     // Keep newer turns unread and reconcile the host's verdict after the write.
     const key = activityKey(target);
-    host.readVersion++;
     const markRow = (row: AgentActivityRow): AgentActivityRow =>
-      row.key === key && row.time <= through ? copyAgentRow(row, row.status, false) : row;
+      row.key === key && row.time > 0 && row.time <= through ? copyAgentRow(row, row.status, false) : row;
     host.rows = host.rows.map(markRow);
     host.worktreeRows = host.worktreeRows.map(markRow);
     this.notices = this.notices.filter(notice =>
-      activityKey(notice) !== key || (notice.time !== undefined && notice.time > through));
+      activityKey(notice) !== key || !notice.time || notice.time > through);
+    this.refreshAfterRead(target.hostId, host.epoch, target.worktreeId, botId);
     this.update();
-    this.refreshHost(target.hostId);
+  }
+
+  refreshAfterRead(hostId: string, epoch: number, worktreeId: string, botId?: string): void {
+    const host = this.online.get(hostId);
+    if (!host || host.epoch !== epoch) {
+      return;
+    }
+    host.readVersion++;
+    host.snapshotId = null;
+    this.refreshHost(hostId);
+    if (this.changes) {
+      // Refresh even when navigation has unmounted the workspace list. A mounted list shares this request.
+      const worktrees = host.rpc.readWorktrees(undefined, true);
+      worktrees.catch(() => {});
+      this.changes.publish({ hostId, epoch, worktreeId, botId, worktrees });
+    }
   }
 
   refreshHost(hostId: string): void {
@@ -252,8 +288,10 @@ export class AgentFeed {
       }
       host.error = false;
     } catch (error) {
-      host.error = true;
-      host.unavailable = isMissingMethod(error as Error);
+      if (readVersion === host.readVersion) {
+        host.error = true;
+        host.unavailable = isMissingMethod(error as Error);
+      }
     } finally {
       host.loading = false;
       if (this.online.get(id) === host) {

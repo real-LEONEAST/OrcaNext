@@ -390,7 +390,7 @@ export struct BotItemsPage {
     const through = this.items.reduce((value, item) => Math.max(value, itemEventNumber(item.lastEventId)), this.seen);
     this.write(async () => {
       await this.service!.rpcFor(this.hostId).markBotItemsOpened(this.bot!.id, 'e' + through.toString());
-      this.seen = through;
+      // write() refreshes the owner list. Only its seenEventId advances the item cursor.
     });
   }
 
@@ -412,6 +412,8 @@ export struct BotItemsPage {
         return;
       }
       this.onChat({ id: row.chatId, liveSessionId: row.liveSessionId ?? row.chatId,
+        activityUnread: row.activityUnread ?? row.unread, unseen: row.unseen, turnDone: row.turnDone,
+        unread: !!row.unread || !!row.unseen,
         title: row.title, home: row.origin === 'home', closed: row.closed,
         agent: this.bot!.agent, worktreeId: this.bot!.folderWorkspaceId });
     } catch (error) {

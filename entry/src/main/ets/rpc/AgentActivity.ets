@@ -60,6 +60,8 @@ export interface AgentActivityRow extends AgentTarget {
   parentPaneKey?: string;
   status: string;
   unread: boolean;
+  // A legacy workspace flag is display-only. It cannot establish which child was unread.
+  paneUnread?: boolean;
   time: number;
   stateStartedAt?: number;
   statusExpiresAt?: number;
@@ -150,7 +152,8 @@ export function copyAgentRow(row: AgentActivityRow, status: string, unread: bool
   return {
     key: row.key, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
     tree: row.tree, title: row.title, agentType: row.agentType, model: row.model, parentPaneKey: row.parentPaneKey,
-    time: row.time, statusExpiresAt: row.statusExpiresAt, status, unread
+    time: row.time, stateStartedAt: row.stateStartedAt, statusExpiresAt: row.statusExpiresAt, status, unread,
+    paneUnread: unread && row.paneUnread === true
   };
 }
 
@@ -207,6 +210,7 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
         agentType: agent.agentType, model: agent.model, parentPaneKey: agent.parentPaneKey,
         status,
         unread: agent.activity?.unread ?? (state !== 'working' && (workspace.unread ?? false)),
+        paneUnread: agent.activity?.unread === true,
         time: agent.activity?.sortAt ?? agent.stateStartedAt ?? agent.updatedAt ?? 0,
         stateStartedAt: typeof agent.stateStartedAt === 'number' && Number.isFinite(agent.stateStartedAt) &&
           agent.stateStartedAt > 0 ? agent.stateStartedAt : undefined,

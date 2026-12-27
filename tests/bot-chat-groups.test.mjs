@@ -4,6 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
 import { BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
+import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { groupBotChats, botChatGroupKey } from '../entry/src/main/ets/ui/models/BotChatGroups.ets';
 import { BotSearchCatalog } from '../entry/src/main/ets/ui/models/BotSearch.ets';
 import { homeBotList } from '../entry/src/main/ets/ui/models/HomeBotList.ets';
@@ -55,6 +56,29 @@ test('chatTree keeps chat ids, flags and origin, excluding terminal-only targets
   assert.equal(groupBotChats(await readBotConversations({
     listBotConversations: async () => ({ chats: legacy })
   }, bot, false)).length, 2);
+});
+
+test('the two badge sources survive tree projection and a refreshed sibling keeps its folded group marked', async () => {
+  const turnDone = { paneKey: chatPaneKey('live'), at: 40 };
+  const tree = [run('one', { liveSessionId: 'live', unread: true, unseen: false, turnDone }),
+    run('two', { unread: false, unseen: true })];
+  const project = () => readBotConversations({ readBotChatTree: async () => ({ chats: tree }) }, bot, true);
+  const [one, two] = await project();
+  assert.deepEqual([one.activityUnread, one.unseen, one.turnDone, one.unread], [true, false, turnDone, true]);
+  assert.deepEqual([two.activityUnread, two.unseen, two.unread], [false, true, true]);
+  const status = rows.slice(rows.indexOf('function chatMembers'), rows.indexOf('@Builder'));
+  const js = ts.transpileModule(status, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const label = Function('exports', 'localized', '$r', js + ';return chatStatusLabel')({}, x => x, x => x);
+  const group = () => project().then(chats => groupBotChats(chats)[0]);
+  assert.match(label(await group()), /read_state_unread.*read_state_unseen/);
+  tree[0].unread = false;
+  const remaining = await group();
+  assert.equal(remaining.unread, true);
+  assert.match(label(remaining), /read_state_unseen/);
+  assert.doesNotMatch(label(remaining), /read_state_unread/);
+  tree[1].unseen = false;
+  assert.equal((await group()).unread, false);
+  assert.equal(label(await group()), '');
 });
 
 test('only consecutive host-certified runs with the same automation and closed state can fold', async () => {
@@ -118,12 +142,13 @@ test('a search pierces collapsed pinned Bots on two hosts with identical ids and
   const homeRows = ['one', 'two'].map(hostId => ({ key: JSON.stringify([hostId, bot.id]), hostId, hostName: hostId,
     bot, needsYouCount: 0 }));
   const pins = { keys: [homePinKey('two', 'bot', bot.id)], folded: [PINNED_SECTION] };
-  const page = Object.assign(handlers(bots, ['syncHomeSearch', 'updateHomeMatches', 'changeQuery', 'resetSearch'],
+  const page = Object.assign(handlers(bots, ['readChats', 'syncHomeSearch', 'updateHomeMatches', 'changeQuery', 'resetSearch'],
     { BOTS_MOBILE, readBotConversations }), {
     catalog: { listingFor: async () => ({ capabilities: [BOTS_MOBILE] }) },
     service: { getHostSnapshot: () => ({ connectionEpoch: 1 }),
       rpcFor: id => ({ readBotChatTree: async () => ({ chats: [run(id + '-new'), run(id + '-old',
         { title: 'Only ' + id, originLabel: 'Backup' })] }) }) },
+    treeVersions: new Map(), chatRequests: new Map(), nextTree: 0,
     active: true, visible: true, botId: '', homeRows, query: '', searchScope: '', homeSearch: new BotSearchCatalog(),
     searchCatalog: new BotSearchCatalog(), acrossHosts: () => true, listScroller: { scrollTo() {} }, restorePosition() {}
   });

@@ -1,7 +1,8 @@
 import type { HomeBotHost, HomeBotRow } from '../../app/HomeBots';
 import { AgentActivityRow, agentNeedsYou, agentRunning, chatPaneKey } from '../../rpc/AgentActivity';
 import type { BotGroup, GroupMember } from '../../rpc/BotGroupsRpc';
-import type { DesktopBot } from '../../rpc/RuntimeRpc';
+import type { BotConversation, DesktopBot } from '../../rpc/RuntimeRpc';
+import { botFolderWorktreeTarget } from '../../rpc/BotRpc';
 import { homePinKey, HomePinState } from '../../storage/HomeBotPins';
 
 export type StripStatus = 'needs-you' | 'working' | 'paused' | 'offline' | 'unread' | 'idle';
@@ -24,6 +25,7 @@ export interface StripItem {
   row?: HomeBotRow;
   faces: StripFace[];
   status: StripStatus;
+  unreadPanes?: number;
   time: number;
 }
 
@@ -45,13 +47,15 @@ export function groupFaces(members: DesktopBot[]): StripFace[] {
 class Activity {
   needsYou = false;
   working = false;
-  unread = false;
+  readonly unread = new Set<string>();
   time = 0;
 
   add(agent: AgentActivityRow): void {
     this.needsYou = this.needsYou || agentNeedsYou(agent.status);
     this.working = this.working || agentRunning(agent.status);
-    this.unread = this.unread || agent.unread;
+    if (agent.unread && agent.paneKey) {
+      this.unread.add(agent.paneKey);
+    }
     if (Number.isFinite(agent.time)) {
       this.time = Math.max(this.time, agent.time);
     }
@@ -71,8 +75,26 @@ class Activity {
       return 'offline';
     }
     // A group pane's unread flag belongs to the member session, not the room.
-    return row && this.unread ? 'unread' : 'idle';
+    return row && this.unread.size > 0 ? 'unread' : 'idle';
   }
+}
+
+// The avatar summarizes the entire folder. Never infer that its home chat owns the dot.
+export function otherUnreadChats(hostId: string, bot: DesktopBot, current: BotConversation,
+  chats: BotConversation[], agents: AgentActivityRow[]): boolean {
+  const folder = botFolderWorktreeTarget(bot.folderWorkspaceId).slice(3);
+  const live = current.liveSessionId;
+  if (!folder || !live) {
+    return false;
+  }
+  const own = chats.find(chat => chat.liveSessionId === live);
+  if (chats.some(chat => chat.liveSessionId !== live && chat.id !== current.id && chat.activityUnread === true)) {
+    return true;
+  }
+  const pane = chatPaneKey(live);
+  const original = own ? chatPaneKey(own.id) : pane;
+  return agents.some(row => row.hostId === hostId && row.worktreeId === folder && row.paneUnread === true &&
+    row.paneKey !== pane && row.paneKey !== original);
 }
 
 function scoped(hostId: string, id: string): string {
@@ -155,11 +177,10 @@ export function homeBotStrip(rows: HomeBotRow[], hosts: HomeBotHost[], agents: A
   const items = new Map<string, StripItem>();
   for (const row of rows) {
     const key = homePinKey(row.hostId, 'bot', row.bot.id);
-    const folder = row.bot.folderWorkspaceId;
-    const activity = typeof folder === 'string' && folder.trim()
-      ? folders.get(scoped(row.hostId, 'folder:' + folder)) ?? new Activity() : new Activity();
+    const folder = botFolderWorktreeTarget(row.bot.folderWorkspaceId).slice(3);
+    const activity = folder ? folders.get(scoped(row.hostId, folder)) ?? new Activity() : new Activity();
     items.set(key, { key, hostId: row.hostId, id: row.bot.id, name: row.bot.name, source: row.hostName, row,
-      faces: [], status: activity.status(offlineHosts.has(row.hostId), row),
+      faces: [], status: activity.status(offlineHosts.has(row.hostId), row), unreadPanes: activity.unread.size,
       time: Math.max(activity.time, row.lastActiveAt ?? 0) });
   }
   for (const host of hosts) {

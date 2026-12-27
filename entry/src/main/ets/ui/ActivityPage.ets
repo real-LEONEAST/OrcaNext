@@ -2,6 +2,8 @@ import { AgentActivityRow, agentNeedsYou, agentRunning } from '../rpc/AgentActiv
 import { formatRelativeTime } from '../rpc/BotRpc';
 import { PageTitle, actionFocus } from './Chrome';
 import { worktreeTitle } from './models/RecentWorktrees';
+import { localized } from './models/Localized';
+import { t } from './models/Localizer';
 import { agentSemanticStatus } from './models/Batch1Polish';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
@@ -69,13 +71,8 @@ export struct ActivityPage {
       .borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-      .accessibilityText(row.title + (row.unread ? ' · 未读' : ' · 已读'))
-      .onClick(() => {
-        if (row.unread && row.time > 0) {
-          this.onRead(row);
-        }
-        this.onOpen(row);
-      })
+      .accessibilityText(row.title + (row.unread ? ' · ' + localized($r('app.string.read_state_unread')) : ''))
+      .onClick(() => this.onOpen(row))
   }
 
   build() {
@@ -90,7 +87,19 @@ export struct ActivityPage {
                   if (index > 0) {
                     GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
                   }
-                  this.activityRow(row)
+                  Row() {
+                    Column() {
+                      this.activityRow(row)
+                    }.layoutWeight(1)
+                    if (row.unread && row.time > 0) {
+                      Button({ type: ButtonType.Normal }) {
+                        SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18).fontColor([$r('app.color.orca_accent')])
+                      }.width(44).height(44).borderRadius(RADIUS.control)
+                        .backgroundColor(Color.Transparent).focusBox(actionFocus())
+                        .accessibilityText(localized($r('app.string.read_state_mark_read')) + ' · ' + row.title)
+                        .onClick(() => this.onRead(row))
+                    }
+                  }.width('100%')
                 }, (row: AgentActivityRow) => row.key + '/' + row.time.toString() + '/' + row.unread.toString())
               }
             } else {
@@ -103,7 +112,8 @@ export struct ActivityPage {
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }.width('100%').height('100%')
       Button({ type: ButtonType.Capsule }) {
-        Text(this.unreadOnly ? '全部' : '未读').fontSize(13).fontWeight(FontWeight.Medium)
+        Text(t(this.unreadOnly ? 'ws_all' : 'read_state_unread', this.unreadOnly ? '全部' : '未读'))
+          .fontSize(13).fontWeight(FontWeight.Medium)
           .fontColor(this.unreadOnly ? $r('app.color.orca_on_create_action') : $r('app.color.orca_ink'))
       }.height(38).padding({ left: 16, right: 16 })
         .backgroundColor(this.unreadOnly ? $r('app.color.orca_create_action') :
@@ -121,7 +131,7 @@ export struct ActivityPage {
           },
           normal: { .scale({ x: 1, y: 1 }).opacity(1) }
         })
-        .accessibilityText(this.unreadOnly ? '显示全部活动' : '只显示未读活动')
+        .accessibilityText(localized(this.unreadOnly ? $r('app.string.ws_all') : $r('app.string.read_state_unread_only')))
         .onClick(() => this.unreadOnly = !this.unreadOnly)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
   }
