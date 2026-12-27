@@ -5,7 +5,7 @@ import type { RuntimeRpc } from '../../rpc/RuntimeRpc';
 import { ConnectionState } from '../../session/HostSession';
 import {
   BotDecisionDraft, BotDecisionSender, BotDecisionSet, botItemDecisions, decisionDraftKey, needsDecisionHistory,
-  readDecisionPage, sameDecision, sameQuestions
+  readDecisionPage, sameDecision, sameQuestions, validAskId, validDecisionSet
 } from './BotItemDecisions';
 
 // Cached mail retains questionId but never the original note entries.
@@ -30,7 +30,7 @@ export function canReadInlineAsk(summary: BotItemSummary, hostId: string, botId:
 // Use only the current server-side question, never an event ID inferred
 // from a transport message. Legacy text must match the entire prompt set.
 export function inlineAskMatches(summary: BotItemSummary, ask?: BotDecisionSet): boolean {
-  if (!ask || !ask.open.length || !ask.eventId || ask.uid !== summary.uid || !pendingItemQuestion(summary)) return false;
+  if (!ask || !validDecisionSet(ask) || ask.uid !== summary.uid || !pendingItemQuestion(summary)) return false;
   if (summary.questionId) return ask.eventId === summary.questionId;
   const text = summary.questionText?.trim().replace(/\s+/g, ' ');
   return !!text && text === ask.decisions.map(decision => decision.question).join('\n').trim().replace(/\s+/g, ' ');
@@ -55,6 +55,8 @@ export function beginAskRead(): number {
 @Observed
 export class BotAskState {
   readonly hostId: string;
+  readonly botId: string;
+  readonly uid: string;
   ask?: BotDecisionSet = undefined;
   drafts: BotDecisionDraft[] = [];
   busy: boolean = false;
@@ -63,7 +65,9 @@ export class BotAskState {
   private closedId = '';
   private sender?: BotDecisionSender;
 
-  constructor(hostId: string) {
+  constructor(hostId: string, botId: string, uid: string) {
+    this.botId = botId;
+    this.uid = uid;
     this.hostId = hostId;
   }
 
@@ -80,6 +84,7 @@ export class BotAskState {
   // Only authoritative replacements, answers and closures retire existing drafts.
   reconcile(stamp: number, item: BotItem, next?: BotDecisionSet): BotDecisionSet | undefined {
     const last = itemEventNumber(item.lastEventId);
+    if (next && (next.uid !== this.uid || !validDecisionSet(next))) return undefined;
     if (stamp < this.stamp || (last && last < this.lastEvent)) {
       return undefined;
     }
@@ -95,6 +100,8 @@ export class BotAskState {
       this.close();
       return undefined;
     }
+    // Preserve the snapshot identity (including focus and step) across an unchanged preflight.
+    if (previous && JSON.stringify(previous) === JSON.stringify(next)) return previous;
     if (previous && !sameQuestions(previous, next)) {
       this.drafts = [];
       this.sender = undefined;
@@ -136,6 +143,20 @@ export class BotAskState {
   }
 }
 
+export interface BotAskCard {
+  readonly key: string;
+  readonly ask: BotDecisionSet;
+  readonly answers: BotAskState;
+}
+
+// A ForEach captures this local value once. Never re-evaluate a live state.ask as a child prop.
+export function askCards(answers: BotAskState | undefined, hostId: string, botId: string, uid?: string): BotAskCard[] {
+  const ask = answers?.ask;
+  if (!answers || !ask || answers.hostId !== hostId || answers.botId !== botId ||
+    answers.uid !== uid || ask.uid !== uid || !validDecisionSet(ask)) return [];
+  return [{ key: JSON.stringify([hostId, botId, ask]), ask, answers }];
+}
+
 export interface BotAskRead {
   item: BotItem;
   ask?: BotDecisionSet;
@@ -154,14 +175,14 @@ export class BotAskSession {
   state(uid: string): BotAskState {
     let state = this.states.get(uid);
     if (!state) {
-      state = new BotAskState(this.hostId);
+      state = new BotAskState(this.hostId, this.botId, uid);
       this.states.set(uid, state);
     }
     return state;
   }
 
   accept(stamp: number, item: BotItem, events?: BotItemEvent[]): BotDecisionSet | undefined {
-    if (!item.uid || item.owner?.botId !== this.botId) {
+    if (!validAskId(item.uid) || item.owner?.botId !== this.botId) {
       return undefined;
     }
     const target = item.waitingAsk || item.question?.eventId;
@@ -169,7 +190,7 @@ export class BotAskSession {
       this.states.get(item.uid)?.reconcile(stamp, item);
       return undefined;
     }
-    if (!target || (!item.waitingAsk && item.status !== 'needs_you')) return undefined;
+    if (!validAskId(target ?? '') || (!item.waitingAsk && item.status !== 'needs_you')) return undefined;
     const event = events?.find(entry => entry.id === target);
     if ((needsDecisionHistory(item) && !event) || (event && (event.kind !== 'commented' || event.actor.kind === 'owner'))) {
       return undefined;
@@ -192,6 +213,7 @@ export class BotAskSession {
   }
 
   send(ask: BotDecisionSet, caps: string[], rpc: RuntimeRpc, current: () => boolean): Promise<string> {
+    if (!validDecisionSet(ask)) return Promise.resolve('ignored');
     return this.state(ask.uid).send(ask, caps, async () => (await this.read(ask.uid, rpc, current))?.ask, rpc, current);
   }
 }

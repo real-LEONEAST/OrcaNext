@@ -17,7 +17,7 @@ import { BotItemPicture } from './ChatMediaSheet';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
 import { BotItemDecisionCard } from './BotItemDecisionCard';
-import { beginAskRead, botAskSession, BotAskSession, BotAskState } from './models/BotAskSession';
+import { askCards, beginAskRead, BotAskCard, botAskSession, BotAskSession, BotAskState } from './models/BotAskSession';
 import { BotDecisionSet, needsDecisionHistory, readDecisionPage } from './models/BotItemDecisions';
 import { DetailHeader } from './DetailHeader';
 import { localized, localizedArgs } from './models/Localized';
@@ -311,23 +311,35 @@ export struct BotItemsPage {
   }
 
   private async write(action: () => Promise<void>): Promise<void> {
-    if (this.busy || !this.online()) {
+    if (!this.visible || this.busy || !this.online()) {
       return;
     }
+    const hostId = this.hostId;
+    const botId = this.bot?.id;
+    const epoch = this.epoch;
+    const current = (): boolean => this.visible && this.online() && this.hostId === hostId &&
+      this.bot?.id === botId && this.epoch === epoch;
     this.busy = true;
     this.problem = '';
     try {
       await action();
     } catch (error) {
-      if (this.visible) {
+      if (current()) {
         this.problem = sendError(error as Error, localized($r('app.string.bot_item_rejected')));
       }
     } finally {
-      if (this.visible) {
-        await this.refresh();
-        this.onItemsChanged?.();
+      try {
+        if (current()) {
+          await this.refresh();
+          if (current()) this.onItemsChanged?.();
+        }
+      } catch (error) {
+        if (current()) {
+          this.problem = friendlyError(error as Error, localized($r('app.string.bot_items_read_failed')));
+        }
+      } finally {
+        this.busy = false;
       }
-      this.busy = false;
     }
   }
 
@@ -335,16 +347,16 @@ export struct BotItemsPage {
     if (this.busy || this.loading || !this.online() || !this.comment.trim()) {
       return;
     }
-    const rpc = this.service!.rpcFor(this.hostId);
     if ((this.pending && this.pending.item !== item.uid) ||
       (!this.caps.includes(ITEM_PLAIN_COMMENT) && (item.question || item.waitingAsk))) {
       return;
     }
     const plain = this.caps.includes(ITEM_PLAIN_COMMENT) ? true : undefined;
-    const request = this.pending ??
-      rpc.prepareBotItemComment(item.uid, this.comment.trim(), this.caps.includes(ITEM_COMMENT_ID), undefined, plain);
-    this.pending = request;
     this.write(async () => {
+      const rpc = this.service!.rpcFor(this.hostId);
+      const request = this.pending ??
+        rpc.prepareBotItemComment(item.uid, this.comment.trim(), this.caps.includes(ITEM_COMMENT_ID), undefined, plain);
+      this.pending = request;
       try {
         const result = await rpc.commentOnBotItem(request);
         this.pending = undefined;
@@ -522,19 +534,29 @@ export struct BotItemsPage {
     return this.online() && this.caps.includes(BOTS_ITEMS) && !this.busy && !this.loading && !this.pending;
   }
 
-  private submitDecisionReply(ask: BotDecisionSet): void {
-    if (!this.canReply() || (this.uid && this.uid !== ask.uid) ||
-      (this.uid && this.targetQuestion && this.targetQuestion !== ask.eventId)) {
-      return;
-    }
+  private currentCard(card: BotAskCard, detail: boolean): boolean {
+    const state = card.answers;
+    const host = this.service?.getHostSnapshot(this.hostId);
+    return this.visible && this.canReply() && host?.state === ConnectionState.Connected &&
+      host.profile.hostId === this.hostId && host.connectionEpoch === this.epoch &&
+      this.hostId === state.hostId && this.bot?.id === state.botId && state.ask === card.ask &&
+      (detail ? this.uid === card.ask.uid && this.page?.item.uid === this.uid && this.detailAnswers === state &&
+        (!this.targetQuestion || this.targetQuestion === card.ask.eventId) :
+        !this.uid && this.needsYouOpen && this.listAsks.includes(state));
+  }
+
+  private submitDecisionReply(card: BotAskCard, detail: boolean): void {
+    if (!this.currentCard(card, detail)) return;
+    const ask = card.ask;
     const session = this.askSession();
     const token = this.token;
     const epoch = this.epoch;
-    const rpc = this.service!.rpcFor(session.hostId);
     const current = (): boolean => this.visible && this.online() && token === this.token && epoch === this.epoch &&
       this.hostId === session.hostId && this.bot?.id === session.botId &&
       this.service?.getHostSnapshot(session.hostId)?.connectionEpoch === epoch;
     this.write(async () => {
+      if (!current()) return;
+      const rpc = this.service!.rpcFor(session.hostId);
       const result = await session.send(ask, this.caps, rpc, current);
       if (!current()) return;
       if (result === 'sent') {
@@ -661,13 +683,9 @@ export struct BotItemsPage {
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%').alignItems(VerticalAlign.Top)
         .onClick(() => this.select(item.uid))
-      ForEach(this.listAsks.filter(state => state.ask?.uid === item.uid), (state: BotAskState) => {
-        this.attachments(state.ask!.files ?? [], state.ask!.images)
-        BotItemDecisionCard({
-          ask: state.ask!, hostId: this.hostId, caps: this.caps, answers: state, available: this.canReply(),
-          onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
-        })
-      }, (state: BotAskState) => JSON.stringify([state.ask?.eventId, state.ask?.open, state.ask?.decisions]))
+      ForEach(this.listAsks.filter(state => state.uid === item.uid), (state: BotAskState) => {
+        BotListAsk({ answers: state, hostId: this.hostId, botId: this.bot?.id ?? '', content: this.listAnswer })
+      }, (state: BotAskState) => JSON.stringify([state.hostId, state.botId, state.uid]))
       if (this.snoozeLabel(item.snoozedUntil)) {
         Text(this.snoozeLabel(item.snoozedUntil)).fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
       }
@@ -685,6 +703,16 @@ export struct BotItemsPage {
     .border({ width: 1, color: $r('app.color.orca_answer_border') })
     .borderRadius(RADIUS.surface)
     .alignItems(HorizontalAlign.Start)
+  }
+
+  @LocalBuilder
+  listAnswer(card: BotAskCard) {
+    this.attachments(card.ask.files?.slice() ?? [], card.ask.images?.slice())
+    BotItemDecisionCard({
+      ask: card.ask, hostId: this.hostId, caps: this.caps, answers: card.answers, available: this.canReply(),
+      isCurrent: () => this.currentCard(card, false),
+      onSubmit: () => this.submitDecisionReply(card, false)
+    })
   }
 
   @Builder
@@ -824,15 +852,17 @@ export struct BotItemsPage {
         if (this.detailAsk) {
           Button(localized($r('app.string.bot_ask_current'))).onClick(() => this.targetQuestion = '')
         }
-      } else if (this.detailAnswers && this.detailAsk) {
-        this.attachments(this.detailAsk.files ?? [], this.detailAsk.images)
-        BotItemDecisionCard({
-          ask: this.detailAsk, hostId: this.hostId, caps: this.caps, answers: this.detailAnswers,
-          available: this.canReply(),
-          onSubmit: (value: BotDecisionSet) => this.submitDecisionReply(value)
-        }).padding(16).backgroundColor($r('app.color.orca_answer_surface'))
-          .border({ width: 1, color: $r('app.color.orca_answer_border') })
-          .borderRadius(RADIUS.surface)
+      } else if (this.detailAsk) {
+        ForEach(askCards(this.detailAnswers, this.hostId, this.bot?.id ?? '', this.uid), (card: BotAskCard) => {
+          this.attachments(card.ask.files?.slice() ?? [], card.ask.images?.slice())
+          BotItemDecisionCard({
+            ask: card.ask, hostId: this.hostId, caps: this.caps, answers: card.answers, available: this.canReply(),
+            isCurrent: () => this.currentCard(card, true),
+            onSubmit: () => this.submitDecisionReply(card, true)
+          }).padding(16).backgroundColor($r('app.color.orca_answer_surface'))
+            .border({ width: 1, color: $r('app.color.orca_answer_border') })
+            .borderRadius(RADIUS.surface)
+        }, (card: BotAskCard) => card.key)
       } else if (this.page.item.question) {
         this.commentBody(extractBotItemAttachments(this.page.item.question.text ?? ''), this.page.item.question.images)
       }
@@ -992,5 +1022,20 @@ export struct BotItemsPage {
         }.width('100%').constraintSize({ maxWidth: 780 }).padding(16).alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
+  }
+}
+
+// Array observation alone does not track a nested state's closure from another view.
+@Component
+struct BotListAsk {
+  @ObjectLink answers: BotAskState;
+  @Prop hostId: string = '';
+  @Prop botId: string = '';
+  @BuilderParam content: (card: BotAskCard) => void;
+
+  build() {
+    ForEach(askCards(this.answers, this.hostId, this.botId, this.answers.uid), (card: BotAskCard) => {
+      this.content(card)
+    }, (card: BotAskCard) => card.key)
   }
 }

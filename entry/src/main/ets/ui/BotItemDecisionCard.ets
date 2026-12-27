@@ -4,17 +4,27 @@ import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { BotAskState } from './models/BotAskSession';
 import {
-  answeredCount, BotDecisionDraft, BotDecisionSet, canSendDecision, canSkipDecision, decisionDraft, decisionDraftKey,
-  decisionSubmission, isRiskyReply, pickDecision, sameDecision, typeDecision
+  answeredCount, BotDecisionDraft, BotDecisionSet, BotQuestionSnapshot, canSendDecision, canSkipDecision, decisionDraft, decisionDraftKey,
+  decisionSubmission, isRiskyReply, pickDecision, typeDecision, validDecisionSet
 } from './models/BotItemDecisions';
 import { localized, localizedArgs } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import { BUTTON_COMPACT, MESSAGE_INPUT, META, ROW_TITLE_MEDIUM, lineHeightFp } from './theme/Typography';
 
+interface QuestionView {
+  ask: BotDecisionSet;
+  index: number;
+  step: number;
+  decision: BotItemDecision;
+}
+
 @Component
 export struct BotItemDecisionCard {
-  @Prop ask: BotDecisionSet;
+  // Bound once by the parent ForEach. Only drafts, availability and capabilities are live.
+  @Require ask?: BotDecisionSet = undefined;
+  @Require isCurrent: () => boolean = () => false;
+  private mounted: boolean = true;
   @Prop hostId: string = '';
   @Prop caps: string[] = [];
   @Prop available: boolean = false;
@@ -23,41 +33,82 @@ export struct BotItemDecisionCard {
   @State private stepKey: string = '';
   @State private contentWidth: number = 0;
 
-  private editable(): boolean {
-    return this.available && this.hostId === this.answers.hostId && !this.answers.busy &&
-      sameDecision(this.ask, this.answers.ask);
+  aboutToDisappear(): void {
+    this.mounted = false;
   }
 
-  private draftKey(index: number): string {
-    return decisionDraftKey(this.hostId, this.ask, index);
+  private currentAsk(): BotDecisionSet | undefined {
+    const ask = this.ask;
+    return this.mounted && ask && this.answers?.hostId === this.hostId && this.answers.ask === ask &&
+      validDecisionSet(ask) ? ask : undefined;
   }
 
-  private step(): number {
-    return Math.max(0, this.ask.open.findIndex(index => this.draftKey(index) === this.stepKey));
+  private step(ask: BotDecisionSet): number {
+    return Math.max(0, ask.open.findIndex(index => decisionDraftKey(this.hostId, ask, index) === this.stepKey));
+  }
+
+  private questions(): QuestionView[] {
+    const ask = this.currentAsk();
+    if (!ask) return [];
+    const step = this.step(ask);
+    const index = ask.open[step];
+    return [{ ask, index, step, decision: this.displayQuestion(ask.decisions[index]) }];
+  }
+
+  private editable(index: number): boolean {
+    const ask = this.currentAsk();
+    return !!ask && ask.open[this.step(ask)] === index && this.available && !this.answers.busy && this.isCurrent();
   }
 
   private draft(index: number): BotDecisionDraft {
-    return decisionDraft(this.hostId, this.ask, index, this.answers.drafts);
+    const ask = this.currentAsk();
+    if (!ask || !ask.open.includes(index)) return { key: '', labels: [] };
+    return decisionDraft(this.hostId, ask, index, this.answers.drafts);
   }
 
-  private update(draft: BotDecisionDraft): void {
-    if (this.editable() && this.draftKey(this.ask.open[this.step()]) === draft.key) {
-      this.answers.update(this.ask, draft);
+  private update(index: number, draft: BotDecisionDraft): void {
+    const ask = this.currentAsk();
+    if (ask && this.editable(index) && decisionDraftKey(this.hostId, ask, index) === draft.key) {
+      this.answers.update(ask, draft);
     }
+  }
+
+  private move(index: number, offset: number): void {
+    const ask = this.currentAsk();
+    if (!ask || !this.editable(index)) return;
+    const target = ask.open[this.step(ask) + offset];
+    if (target !== undefined) this.stepKey = decisionDraftKey(this.hostId, ask, target);
   }
 
   private skip(index: number): void {
-    const skipped = !this.draft(index).skipped;
-    this.update({ key: this.draftKey(index), labels: [], skipped });
-    if (skipped && this.step() + 1 < this.ask.open.length) {
-      this.stepKey = this.draftKey(this.ask.open[this.step() + 1]);
-    }
+    if (!this.editable(index) || !canSkipDecision(this.caps)) return;
+    const draft = this.draft(index);
+    this.update(index, { key: draft.key, labels: [], skipped: !draft.skipped });
+    if (!draft.skipped) this.move(index, 1);
   }
 
   private progress(): string {
-    const result = decisionSubmission(this.hostId, this.ask, this.answers.drafts);
-    const progress = localizedArgs($r('app.string.bot_ask_progress'), answeredCount(this.ask, result), this.ask.decisions.length);
+    const ask = this.currentAsk();
+    if (!ask) return '';
+    const result = decisionSubmission(this.hostId, ask, this.answers.drafts);
+    const progress = localizedArgs($r('app.string.bot_ask_progress'), answeredCount(ask, result), ask.decisions.length);
     return progress + (result.skipped.length ? ' · ' + localizedArgs($r('app.string.bot_ask_skipped'), result.skipped.length) : '');
+  }
+
+  private tooLong(): boolean {
+    const ask = this.currentAsk();
+    return !!ask && decisionSubmission(this.hostId, ask, this.answers.drafts).text.length > 8000;
+  }
+
+  private canSubmit(index: number): boolean {
+    const ask = this.currentAsk();
+    return !!ask && this.editable(index) &&
+      canSendDecision(ask, decisionSubmission(this.hostId, ask, this.answers.drafts), this.caps);
+  }
+
+  private submit(index: number): void {
+    const ask = this.currentAsk();
+    if (ask && this.canSubmit(index)) this.onSubmit(ask);
   }
 
   private split(decision: BotItemDecision): boolean {
@@ -67,9 +118,9 @@ export struct BotItemDecisionCard {
   }
 
   // Keep the original question intact for draft identity, answer headings and the pre-send refresh.
-  private displayQuestion(decision: BotItemDecision): BotItemDecision {
+  private displayQuestion(decision: BotQuestionSnapshot): BotItemDecision {
     return { question: extractBotItemAttachments(decision.question).cleanText,
-      replies: decision.replies, multi: decision.multi };
+      replies: decision.replies.slice(), multi: decision.multi };
   }
 
   @Builder
@@ -104,12 +155,12 @@ export struct BotItemDecisionCard {
     .border({ width: 1, color: this.draft(index).labels.includes(reply.label) ?
       $r('app.color.orca_accent') : Color.Transparent })
     .borderRadius(RADIUS.control)
-    .enabled(this.editable()).focusBox(actionFocus()).stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-    .onClick(() => this.update(pickDecision(this.draft(index), decision, reply.label)))
+    .enabled(this.editable(index)).focusBox(actionFocus()).stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+    .onClick(() => this.update(index, pickDecision(this.draft(index), decision, reply.label)))
   }
 
   @Builder
-  question(decision: BotItemDecision, index: number) {
+  question(decision: BotItemDecision, index: number, step: number, total: number) {
     Column({ space: 8 }) {
       Text(localizedArgs($r('app.string.bot_ask_question'), index + 1) + (decision.replies.length ?
         ' · ' + localized(decision.multi ? $r('app.string.bot_ask_multi') : $r('app.string.bot_ask_single')) : ''))
@@ -136,8 +187,8 @@ export struct BotItemDecisionCard {
           $r('app.string.bot_reply_other') : $r('app.string.prompt_cancel_custom')), { type: ButtonType.Normal })
           .fontSize(BUTTON_COMPACT.fontSize).fontColor($r('app.color.orca_secondary'))
           .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
-          .backgroundColor($r('app.color.orca_answer_row')).enabled(this.editable()).focusBox(actionFocus())
-          .onClick(() => this.update(typeDecision(this.draft(index), decision,
+          .backgroundColor($r('app.color.orca_answer_row')).enabled(this.editable(index)).focusBox(actionFocus())
+          .onClick(() => this.update(index, typeDecision(this.draft(index), decision,
             this.draft(index).other === undefined ? '' : undefined)))
       }
       if (!decision.replies.length || this.draft(index).other !== undefined) {
@@ -145,27 +196,29 @@ export struct BotItemDecisionCard {
           .maxLength(8000).constraintSize({ minHeight: 56, maxHeight: 136 }).width('100%')
           .fontSize(MESSAGE_INPUT.fontSize).lineHeight(lineHeightFp(MESSAGE_INPUT))
           .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_answer_row'))
-          .borderRadius(RADIUS.control).enabled(this.editable()).focusBox(actionFocus())
+          .borderRadius(RADIUS.control).enabled(this.editable(index)).focusBox(actionFocus())
           .onChange((value, preview) => {
             if (!preview?.value) {
-              this.update(typeDecision(this.draft(index), decision, value));
+              if (!decision.replies.length || this.draft(index).other !== undefined) {
+                this.update(index, typeDecision(this.draft(index), decision, value));
+              }
             }
           })
       }
-      if (this.ask.open.length > 1) {
+      if (total > 1) {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-          if (this.step() > 0) {
-            Button(localized($r('app.string.bot_ask_previous'))).enabled(this.editable())
-              .onClick(() => this.stepKey = this.draftKey(this.ask.open[this.step() - 1]))
+          if (step > 0) {
+            Button(localized($r('app.string.bot_ask_previous'))).enabled(this.editable(index))
+              .onClick(() => this.move(index, -1))
           }
           if (canSkipDecision(this.caps)) {
             Button(localized(this.draft(index).skipped ? $r('app.string.bot_ask_undo_skip') : $r('app.string.bot_ask_skip')))
               .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_secondary'))
-              .enabled(this.editable()).onClick(() => this.skip(index))
+              .enabled(this.editable(index)).onClick(() => this.skip(index))
           }
-          if (this.step() + 1 < this.ask.open.length) {
-            Button(localized($r('app.string.bot_ask_next'))).enabled(this.editable())
-              .onClick(() => this.stepKey = this.draftKey(this.ask.open[this.step() + 1]))
+          if (step + 1 < total) {
+            Button(localized($r('app.string.bot_ask_next'))).enabled(this.editable(index))
+              .onClick(() => this.move(index, 1))
           }
         }.width('100%')
       }
@@ -173,26 +226,26 @@ export struct BotItemDecisionCard {
   }
 
   build() {
-    Column({ space: 10 }) {
-      Text(this.progress()).fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
-      if (this.ask.context) {
-        Text(this.ask.context).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
-      }
-      ForEach([this.ask.open[this.step()]], (index: number) => {
-        this.question(this.displayQuestion(this.ask.decisions[index]), index)
-      }, (index: number) => this.draftKey(index) + JSON.stringify(this.ask.decisions[index]))
-      if (!sameDecision(this.ask, this.answers.ask)) {
-        Text($r('app.string.bot_ask_changed')).fontSize(META.fontSize).fontColor($r('app.color.orca_answer_destructive'))
-      } else if (decisionSubmission(this.hostId, this.ask, this.answers.drafts).text.length > 8000) {
-        Text($r('app.string.bot_ask_too_long')).fontSize(META.fontSize).fontColor($r('app.color.orca_answer_destructive'))
-      }
-      Button(localized($r('app.string.bot_submit_answer')), { type: ButtonType.Normal })
-        .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
-        .fontSize(BUTTON_COMPACT.fontSize).fontWeight(BUTTON_COMPACT.fontWeight)
-        .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
-        .enabled(this.editable() && canSendDecision(this.ask, decisionSubmission(this.hostId, this.ask, this.answers.drafts), this.caps))
-        .focusBox(actionFocus(true)).onClick(() => this.onSubmit(this.ask))
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    Column() {
+      ForEach(this.questions(), (view: QuestionView) => {
+        Column({ space: 10 }) {
+          Text(this.progress()).fontSize(META.fontSize).fontColor($r('app.color.orca_secondary'))
+          if (view.ask.context) {
+            Text(view.ask.context).fontColor($r('app.color.orca_ink')).copyOption(CopyOptions.LocalDevice)
+          }
+          this.question(view.decision, view.index, view.step, view.ask.open.length)
+          if (this.tooLong()) {
+            Text($r('app.string.bot_ask_too_long')).fontSize(META.fontSize).fontColor($r('app.color.orca_answer_destructive'))
+          }
+          Button(localized($r('app.string.bot_submit_answer')), { type: ButtonType.Normal })
+            .width('100%').constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+            .fontSize(BUTTON_COMPACT.fontSize).fontWeight(BUTTON_COMPACT.fontWeight)
+            .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
+            .enabled(this.canSubmit(view.index))
+            .focusBox(actionFocus(true)).onClick(() => this.submit(view.index))
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }, (view: QuestionView) => decisionDraftKey(this.hostId, view.ask, view.index))
+    }.width('100%')
       .onAreaChange((_, area) => {
         this.contentWidth = Number(area.width);
       })

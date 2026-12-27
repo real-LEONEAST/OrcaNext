@@ -6,25 +6,97 @@ import {
   ITEM_COMMENT_ID, ITEM_COMMENT_SKIPPED, ITEM_QUESTION_ID
 } from '../../rpc/BotRpc';
 
+export interface BotQuestionSnapshot {
+  readonly question: string;
+  readonly multi?: boolean;
+  readonly replies: readonly Readonly<BotItemDecisionReply>[];
+}
+
 export interface BotDecisionSet {
-  uid: string;
-  eventId: string;
-  context: string;
-  images?: BotItemImage[];
-  files?: BotAttachmentFile[];
-  decisions: BotItemDecision[];
+  readonly uid: string;
+  readonly eventId: string;
+  readonly context: string;
+  readonly images?: readonly Readonly<BotItemImage>[];
+  readonly files?: readonly Readonly<BotAttachmentFile>[];
+  readonly decisions: readonly BotQuestionSnapshot[];
   // Indices into the original ask, including when only one question remains.
-  open: number[];
+  readonly open: readonly number[];
+}
+
+export function validAskId(value: string): boolean {
+  return typeof value === 'string' && !!value && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+// Keep ArkTS's readonly element types when checking untrusted arrays at runtime.
+function isList<T>(values: readonly T[]): boolean {
+  return Array.isArray(values);
+}
+
+function validDecisions(decisions: readonly BotQuestionSnapshot[]): boolean {
+  if (!isList(decisions) || !decisions.length || decisions.length > 5) return false;
+  const prompts = new Set<string>();
+  for (const decision of decisions) {
+    if (typeof decision?.question !== 'string' || !decision.question.trim() || prompts.has(decision.question.trim()) ||
+      (decision.multi !== undefined && typeof decision.multi !== 'boolean') ||
+      !isList(decision.replies) || decision.replies.length > 8) return false;
+    prompts.add(decision.question.trim());
+    const labels = new Set<string>();
+    for (const reply of decision.replies) {
+      if (typeof reply?.label !== 'string' || !reply.label.trim() || labels.has(reply.label.trim()) ||
+        (reply.detail !== undefined && typeof reply.detail !== 'string') ||
+        (reply.recommended !== undefined && typeof reply.recommended !== 'boolean')) return false;
+      labels.add(reply.label.trim());
+    }
+  }
+  return true;
+}
+
+export function validDecisionSet(ask?: BotDecisionSet): boolean {
+  if (!ask || !validAskId(ask.uid) || !validAskId(ask.eventId) || typeof ask.context !== 'string' ||
+    !validDecisions(ask.decisions) || !isList(ask.open) || !ask.open.length ||
+    ask.open.length > ask.decisions.length || new Set(ask.open).size !== ask.open.length) return false;
+  for (const index of ask.open) {
+    if (!Number.isInteger(index) || index < 0 || index >= ask.decisions.length) return false;
+  }
+  return true;
+}
+
+// Own every nested value. No observable state or mutable RPC objects belong in a card snapshot.
+export function decisionSnapshot(ask?: BotDecisionSet): BotDecisionSet | undefined {
+  if (!ask || !validDecisionSet(ask)) return undefined;
+  const decisions = ask.decisions.map((decision): BotItemDecision => {
+    const replies = decision.replies.map((reply): BotItemDecisionReply => {
+      const copy: BotItemDecisionReply = { label: reply.label };
+      if (reply.detail !== undefined) copy.detail = reply.detail;
+      if (reply.recommended !== undefined) copy.recommended = reply.recommended;
+      return copy;
+    });
+    const copy: BotItemDecision = { question: decision.question, replies };
+    if (decision.multi !== undefined) copy.multi = decision.multi;
+    return copy;
+  });
+  const files = ask.files && isList(ask.files) ? ask.files.filter(file => typeof file?.path === 'string' &&
+    typeof file.name === 'string' && typeof file.isPasteText === 'boolean').map((file): BotAttachmentFile =>
+    ({ path: file.path, name: file.name, isPasteText: file.isPasteText })) : undefined;
+  const images = ask.images && isList(ask.images) ? ask.images.filter(image => typeof image?.path === 'string' &&
+    typeof image.name === 'string').map((image): BotItemImage => {
+    const copy: BotItemImage = { path: image.path, name: image.name };
+    if (Number.isSafeInteger(image.bytes)) copy.bytes = image.bytes;
+    return copy;
+  }) : undefined;
+  return { uid: ask.uid, eventId: ask.eventId, context: ask.context, decisions, open: ask.open.slice(), files, images };
 }
 
 function fromAsk(ask: BotItemAsk): BotItemDecision[] {
-  if (!Array.isArray(ask.questions) || !ask.questions.length || ask.questions.length > 5) {
+  if ((ask.context !== undefined && typeof ask.context !== 'string') || !Array.isArray(ask.questions) ||
+    !ask.questions.length || ask.questions.length > 5) {
     return [];
   }
   const decisions: BotItemDecision[] = [];
   for (const question of ask.questions) {
     if (typeof question?.prompt !== 'string' || !question.prompt.trim() || !Array.isArray(question.options) ||
-      question.options.length > 8 || question.options.some(option => typeof option?.label !== 'string' || !option.label.trim()) ||
+      question.options.length > 8 || (question.multi !== undefined && typeof question.multi !== 'boolean') ||
+      question.options.some(option => typeof option?.label !== 'string') ||
       (question.recommended !== undefined && (!Number.isInteger(question.recommended) ||
         question.recommended < 0 || question.recommended >= question.options.length))) {
       return [];
@@ -32,13 +104,9 @@ function fromAsk(ask: BotItemAsk): BotItemDecision[] {
     const replies = question.options.map((option, index): BotItemDecisionReply => ({
       label: option.label.trim(), detail: option.detail, recommended: question.recommended === index
     }));
-    if (new Set(replies.map(reply => reply.label)).size !== replies.length ||
-      decisions.some(decision => decision.question === question.prompt.trim())) {
-      return [];
-    }
     decisions.push({ question: question.prompt.trim(), multi: question.multi === true, replies });
   }
-  return decisions;
+  return validDecisions(decisions) ? decisions : [];
 }
 
 function startAsk(uid: string, eventId: string, context: string, decisions: BotItemDecision[]): BotDecisionSet {
@@ -47,7 +115,12 @@ function startAsk(uid: string, eventId: string, context: string, decisions: BotI
 
 function summaryAsk(item: BotItem, covered: boolean): BotDecisionSet | undefined {
   const question = item.question;
-  if (!question || (item.waitingAsk && item.waitingAsk !== question.eventId)) {
+  if (!question || !validAskId(question.eventId) ||
+    (question.text !== undefined && typeof question.text !== 'string') ||
+    (question.gist !== undefined && typeof question.gist !== 'string') ||
+    (question.partiallyAnswered !== undefined && typeof question.partiallyAnswered !== 'boolean') ||
+    (question.decisions !== undefined && !validDecisions(question.decisions)) ||
+    (item.waitingAsk && item.waitingAsk !== question.eventId)) {
     return undefined;
   }
   if (question.decisions?.length) {
@@ -72,7 +145,7 @@ function answerIndices(ask: BotDecisionSet, event: BotItemEvent, knownHeads: Set
     });
     return indices;
   }
-  const text = data.text?.trim() ?? '';
+  const text = typeof data.text === 'string' ? data.text.trim() : '';
   if (!text) {
     return [];
   }
@@ -102,7 +175,8 @@ function answerIndices(ask: BotDecisionSet, event: BotItemEvent, knownHeads: Set
 }
 
 export function botItemDecisions(item: BotItem, events: BotItemEvent[] = []): BotDecisionSet | undefined {
-  if (item.status === 'done' || item.status === 'canceled') {
+  if (!validAskId(item.uid) || (item.waitingAsk !== undefined && !validAskId(item.waitingAsk)) ||
+    item.status === 'done' || item.status === 'canceled') {
     return undefined;
   }
   const target = item.waitingAsk || item.question?.eventId;
@@ -110,6 +184,7 @@ export function botItemDecisions(item: BotItem, events: BotItemEvent[] = []): Bo
   let active = summaryAsk(item, covered);
   const knownHeads = new Set<string>();
   for (const event of events) {
+    if (!validAskId(event.id)) continue;
     const data = event.data;
     const older = !!target && itemEventNumber(event.id) < itemEventNumber(target);
     if (event.kind === 'commented' && event.actor.kind !== 'owner' && data.ask) {
@@ -131,7 +206,8 @@ export function botItemDecisions(item: BotItem, events: BotItemEvent[] = []): Bo
           active = undefined;
         } else {
           const answered = answerIndices(active, event, knownHeads);
-          active.open = active.open.filter(index => !answered.includes(index));
+          active = { uid: active.uid, eventId: active.eventId, context: active.context, decisions: active.decisions,
+            open: active.open.filter(index => !answered.includes(index)) };
         }
       }
     }
@@ -142,20 +218,20 @@ export function botItemDecisions(item: BotItem, events: BotItemEvent[] = []): Bo
   const id = active.eventId;
   const data = events.find(event => event.id === id)?.data;
   const question = item.question?.eventId === id ? item.question : undefined;
-  active.images = data?.images ?? question?.images;
+  const images = data?.images ?? question?.images;
   const context = extractBotItemAttachments(active.context);
-  active.context = context.cleanText;
-  active.files = uniqueBotFiles([context, extractBotItemAttachments(data?.text ?? ''),
-    extractBotItemAttachments(question?.text ?? '')].concat(active.decisions.map(decision =>
+  const files = uniqueBotFiles([context, extractBotItemAttachments(typeof data?.text === 'string' ? data.text : ''),
+    extractBotItemAttachments(typeof question?.text === 'string' ? question.text : '')].concat(active.decisions.map(decision =>
       extractBotItemAttachments(decision.question))));
-  return active;
+  return decisionSnapshot({ uid: active.uid, eventId: id, context: context.cleanText, images, files,
+    decisions: active.decisions, open: active.open });
 }
 
 export function needsDecisionHistory(item: BotItem): boolean {
   if (item.status === 'done' || item.status === 'canceled') {
     return false;
   }
-  return !!item.question?.partiallyAnswered || (!!item.waitingAsk &&
+  return (!!item.question && !summaryAsk(item, false)) || !!item.question?.partiallyAnswered || (!!item.waitingAsk &&
     (item.status !== 'needs_you' || item.waitingAsk !== item.question?.eventId || !item.question?.decisions?.length)) ||
     (item.status === 'needs_you' && !!item.question && !item.question.text && !item.question.decisions?.length);
 }
@@ -246,8 +322,12 @@ export interface BotDecisionSubmission {
   answered: number;
 }
 
-export function decisionSubmission(host: string, ask: BotDecisionSet, drafts: BotDecisionDraft[]): BotDecisionSubmission {
-  const lines = ask.decisions.map(() => '');
+export function decisionSubmission(host: string, ask: BotDecisionSet | undefined,
+  drafts: BotDecisionDraft[]): BotDecisionSubmission {
+  if (!ask || !validDecisionSet(ask)) return { text: '', skipped: [], answered: 0 };
+  const decisions = ask.decisions.map((entry): BotItemDecision =>
+    ({ question: entry.question, replies: entry.replies.slice(), multi: entry.multi }));
+  const lines = decisions.map(() => '');
   const skipped: number[] = [];
   for (const index of ask.open) {
     const draft = decisionDraft(host, ask, index, drafts);
@@ -255,11 +335,11 @@ export function decisionSubmission(host: string, ask: BotDecisionSet, drafts: Bo
       skipped.push(index);
       continue;
     }
-    const decision = ask.decisions[index];
+    const decision = decisions[index];
     const labels = draft.labels.filter(label => decision.replies.some(reply => reply.label === label));
     lines[index] = formatDecisionAnswer(decision, labels.concat(draft.other ?? ''), ask.decisions.length > 1);
   }
-  return { text: formatDecisionLines(ask.decisions, lines), skipped, answered: lines.filter(line => !!line).length };
+  return { text: formatDecisionLines(decisions, lines), skipped, answered: lines.filter(line => !!line).length };
 }
 
 export function canSkipDecision(caps: string[]): boolean {
@@ -270,8 +350,8 @@ export function answeredCount(ask: BotDecisionSet, submission: BotDecisionSubmis
   return ask.decisions.length - ask.open.length + submission.answered;
 }
 
-export function canSendDecision(ask: BotDecisionSet, submission: BotDecisionSubmission, caps: string[]): boolean {
-  return submission.answered > 0 && !!submission.text && submission.text.length <= 8000 &&
+export function canSendDecision(ask: BotDecisionSet | undefined, submission: BotDecisionSubmission, caps: string[]): boolean {
+  return !!ask && validDecisionSet(ask) && submission.answered > 0 && !!submission.text && submission.text.length <= 8000 &&
     submission.answered + submission.skipped.length === ask.open.length &&
     (!submission.skipped.length || canSkipDecision(caps));
 }
@@ -289,8 +369,9 @@ export function sameQuestions(ask: BotDecisionSet, fresh: BotDecisionSet): boole
     });
 }
 
-export function sameDecision(ask: BotDecisionSet, fresh?: BotDecisionSet): boolean {
-  return !!fresh && fresh.open.join() === ask.open.join() && sameQuestions(ask, fresh);
+export function sameDecision(ask: BotDecisionSet | undefined, fresh?: BotDecisionSet): boolean {
+  return !!ask && !!fresh && validDecisionSet(ask) && validDecisionSet(fresh) &&
+    fresh.open.join() === ask.open.join() && sameQuestions(ask, fresh);
 }
 
 export class BotDecisionSender {
@@ -301,6 +382,7 @@ export class BotDecisionSender {
   async send(host: string, ask: BotDecisionSet, drafts: BotDecisionDraft[], caps: string[],
     latest: () => Promise<BotDecisionSet | undefined>, rpc: RuntimeRpc,
     current: () => boolean = () => true): Promise<string> {
+    if (!validDecisionSet(ask)) return 'ignored';
     const key = JSON.stringify([host, ask.uid, ask.eventId]);
     const submission = decisionSubmission(host, ask, drafts);
     if (this.sending.has(key) || this.sent.has(key) || !canSendDecision(ask, submission, caps)) {
