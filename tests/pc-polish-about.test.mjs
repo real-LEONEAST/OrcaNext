@@ -10,7 +10,8 @@ import { selectedNavigationTab } from '../entry/src/main/ets/ui/models/WideNavig
 import { resolveDesktopTitleLayout, widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 import { stripCellWidth, stripFadeStops } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
 import {
-  APP_AUTHOR, APP_AUTHOR_NAME, APP_RELEASES, APP_REPOSITORY, APP_STORE, LATEST_RELEASE_API, compareVersions, parseRelease
+  APP_AUTHOR, APP_AUTHOR_NAME, APP_AUTHOR_URL, APP_QINGQI_STORE, APP_RELEASES, APP_REPOSITORY, APP_STORE,
+  APP_UPSTREAM_REPO, LATEST_RELEASE_API, compareVersions, parseRelease
 } from '../entry/src/main/ets/ui/models/AppRelease.ets';
 import { parseInline, parseMarkdown } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
 import { BOTS_ITEMS, ITEM_QUESTION_ID } from '../entry/src/main/ets/rpc/BotRpc.ets';
@@ -188,9 +189,25 @@ test('About links match the project README and release notes are bounded plain t
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.equal(APP_AUTHOR, 'real-LEONEAST');
   assert.equal(APP_AUTHOR_NAME, 'LEONEAST');
+  assert.equal(APP_AUTHOR_URL, 'https://github.com/real-LEONEAST');
+  assert.equal(APP_REPOSITORY, 'https://github.com/real-LEONEAST/OrcaNext');
+  assert.equal(APP_UPSTREAM_REPO, 'https://github.com/stablyai/orca');
+  assert.equal(APP_QINGQI_STORE, 'qingqi-installer://app/690?preview=0');
   assert.match(read('ui/AboutSettings'), /Text\(APP_AUTHOR_NAME\)/);
   assert.ok(readme.includes(APP_STORE) && readme.includes(APP_REPOSITORY));
   assert.equal(LATEST_RELEASE_API, 'https://api.github.com/repos/real-LEONEAST/OrcaNext/releases/latest');
+  const moduleJson = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
+  assert.deepEqual(moduleJson.module.querySchemes, ['qingqi-installer']);
+  assert.equal('querySchemes' in moduleJson.module.abilities[0].skills[0], false);
+  assert.doesNotMatch(JSON.stringify(moduleJson.module.abilities[0].skills), /qingqi-installer/);
+  const about = read('ui/AboutSettings');
+  for (const key of ['about_author', 'about_repository', 'about_upstream_repo', 'about_qingqi_store',
+    'about_qingqi_fallback_hint', 'about_store_web', 'about_store_web_hint', 'about_author_github_hint']) {
+    assert.ok(about.includes('app.string.' + key), key);
+  }
+  assert.equal((about.match(/GroupedCard\(\{ onSheet: this\.onSheet \}\)/g) || []).length, 2);
+  assert.match(about, /this\.authorRow\(\)[^]*?GroupedDivider\(\{ insetStart: 16 \}\)[^]*?this\.link\(\$r\('app\.string\.about_repository'\), APP_REPOSITORY\)[^]*?GroupedDivider\(\{ insetStart: 16 \}\)[^]*?this\.link\(\$r\('app\.string\.about_upstream_repo'\), APP_UPSTREAM_REPO\)[^]*?GroupedDivider\(\{ insetStart: 16 \}\)[^]*?this\.qingqiLink\(\)[^]*?GroupedDivider\(\{ insetStart: 16 \}\)[^]*?this\.link\(\$r\('app\.string\.about_store_web'\), APP_STORE/);
+  assert.match(about, /this\.action\(\$r\('app\.string\.about_go_store'\), APP_STORE\)/);
   const reply = JSON.stringify({ tag_name: 'v1.0.0', html_url: 'https://other.invalid/', body: '\u202E' + '🐳'.repeat(320) });
   const release = parseRelease('0.3.0', reply);
   assert.equal(release.newer, true);
