@@ -83,6 +83,8 @@ import {
 } from './theme/SurfaceMaterial';
 
 const MAX_DRAFT_ATTACHMENTS = 20;
+const COMPOSER_MIN_HEIGHT: number = 56;
+const SYNC_NOTICE_HEIGHT: number = 20;
 type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'mcp' | 'goal';
 
 export interface ChatVisibleTailInfo {
@@ -241,7 +243,7 @@ export struct ChatPane {
   private liveContext?: ChatContextUsage;
   private readonly scroller = new Scroller();
   private readonly dockScroller = new Scroller();
-  @State private dockHeight: number = 0;
+  @State private dockHeight: number = COMPOSER_MIN_HEIGHT + SPACING.sm;
   @State private dockContentHeight: number = 0;
   private stream?: SessionSubscription;
   private generation = 0;
@@ -3306,9 +3308,16 @@ export struct ChatPane {
 
   build() {
     Column({ space: 8 }) {
-      if (this.messageCount && !this.canWrite && !this.readOnly && !this.problem) {
-        Text(this.online ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
-          .fontSize(12).fontColor($r('app.color.orca_muted'))
+      if (this.messageCount) {
+        Row() {
+          if (!this.canWrite && !this.readOnly && !this.problem) {
+            Text(this.online ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
+              .fontSize(12).lineHeight('16fp').fontColor($r('app.color.orca_muted'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }.width('100%').height(SYNC_NOTICE_HEIGHT)
+          .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.None)
       }
       if (this.problem && this.online) {
         Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })

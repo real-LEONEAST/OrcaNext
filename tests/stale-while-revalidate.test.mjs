@@ -91,6 +91,57 @@ test('activity remains visible past 30 seconds but cannot mark read until an aut
   assert.deepEqual(latest.worktreeRows, []);
 });
 
+test('unchanged activity refresh reuses row and array references until a status expires or recovers', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 120000 });
+  let hosts = [host(1)], observe, latest, mode = 'read';
+  const rpc = {
+    readAgentActivity: async () => {
+      if (mode === 'unchanged') return { unchanged: true };
+      if (mode === 'fail') throw Error('offline');
+      return { snapshotId: 's1', worktrees: [{ worktreeId: 'space', repoId: 'repo', displayName: 'Project',
+        agents: [{ paneKey: 'pane', state: 'working', updatedAt: 60000,
+          activity: { title: 'Testing', sortAt: 100, listed: true } }] }] };
+    },
+    subscribeNotifications() { throw Error('unavailable'); }
+  };
+  const service = { listHostSnapshots: () => hosts, rpcFor: () => rpc,
+    observeHosts(cb) { observe = cb; cb(); return () => {}; } };
+  const publishes = [];
+  const feed = new AgentFeed(service, snapshot => { latest = snapshot; publishes.push(snapshot); });
+  feed.start();
+  t.after(() => feed.stop());
+  await tick();
+  const first = latest;
+  assert.equal(first.rows[0].status, 'working');
+  assert.ok(first.rows[0].statusExpiresAt);
+  const count = publishes.length;
+  mode = 'unchanged';
+  feed.refresh();
+  await tick();
+  assert.equal(publishes.length, count);
+  assert.equal(latest.rows, first.rows);
+  assert.equal(latest.activeRows, first.activeRows);
+  assert.equal(latest.worktreeRows, first.worktreeRows);
+  assert.equal(latest.rows[0], first.rows[0]);
+
+  t.mock.timers.tick(31 * 60 * 1000);
+  feed.refresh();
+  await tick();
+  assert.equal(latest.rows[0].status, 'unverifiable');
+  assert.notEqual(latest.rows, first.rows);
+  assert.notEqual(latest.rows[0], first.rows[0]);
+
+  mode = 'fail';
+  feed.refresh();
+  await tick();
+  assert.equal(latest.errors, 1);
+  mode = 'unchanged';
+  feed.refresh();
+  await tick();
+  assert.equal(latest.errors, 0);
+  assert.equal(latest.rows[0].status, 'unverifiable');
+});
+
 test('cold activity is display-only and immediately hidden for failure, key change or removal', async () => {
   const tree = { id: 't', displayName: 'T', repoId: 'r' };
   await snapshots.write('pc', snapshotKind('activity', identity), { activity: [{ tree, title: 'Read', time: 5 }] });
