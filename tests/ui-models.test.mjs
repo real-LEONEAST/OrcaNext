@@ -344,3 +344,42 @@ test('workspace excludes explicitly unlisted parents but keeps idle children and
   const rows = agentActivityRows('host', 'Host', { worktrees: [{ worktreeId: 'w', agents }] }, true);
   assert.deepEqual(workspaceConversationRows(rows).map(r => [r.agent.paneKey, r.depth]), [['child', 0]]);
 });
+
+test('group writes enforce local roster and UTF-16 limits before the RPC and never send remoteBots', async () => {
+  const calls = [];
+  const group = { id: 'g', revision: 7, members: [{ botId: 'a', sessionId: 's' }],
+    remoteMembers: [{ botId: 'r', environmentId: 'peer' }] };
+  const rpc = new BotGroupsRpc({ async call(method, params) {
+    calls.push([method, params]);
+    return { group };
+  } });
+  const ids = Array.from({ length: 33 }, (_, i) => 'b' + i);
+  const valid = '汉'.repeat(62) + '🙂';
+  for (const [name, selected, existing] of [['x', ['a']], ['x', [], group], ['x', ids], ['x', ids, group],
+    ['x', ['a', 'a']], ['x', ['a', ' ']], [' ', ids.slice(1)], [valid + '字', ['a', 'b']],
+    ['a\u0000b', ['a', 'b']], ['a\u007fb', ['a', 'b']], ['ok\n', ['a'], group]]) {
+    await assert.rejects(rpc.save(name, selected, existing), { code: 'invalid_argument' });
+  }
+  assert.equal(calls.length, 0);
+  await rpc.save(' ' + valid + ' ', ids.slice(1));
+  await rpc.save('Edit', ['a'], group);
+  assert.deepEqual(calls.map(([method]) => method), ['bots.groups.create', 'bots.groups.update']);
+  assert.equal(calls[0][1].name, valid);
+  assert.deepEqual(calls[1][1], { name: 'Edit', botIds: ['a'], groupId: 'g', revision: 7 });
+  assert.ok(calls.every(([, write]) => !Object.hasOwn(write, 'remoteBots')));
+});
+
+test('group history refuses out-of-bound earlier pages and partial stop failures', async () => {
+  const group = { id: 'g', members: [] };
+  const row = { id: 'x', groupId: 'g', sequence: 9 };
+  let messages = [row];
+  const rpc = new BotGroupsRpc({ async call(method) {
+    if (method === 'bots.groups.stop') return { results: [{ ok: true }, { ok: false }] };
+    return { group, messages, hasEarlier: false };
+  } });
+  await assert.rejects(rpc.read('g', undefined, 9), { code: 'protocol' });
+  assert.equal((await rpc.read('g', undefined, 10)).messages.length, 1);
+  messages = [row, { ...row, sequence: 2 }];
+  await assert.rejects(rpc.read('g'), { code: 'protocol' });
+  await assert.rejects(rpc.stop('g', 't'), { code: 'rejected' });
+});

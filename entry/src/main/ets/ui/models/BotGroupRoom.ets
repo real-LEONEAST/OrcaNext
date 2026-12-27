@@ -16,15 +16,16 @@ export interface GroupContact {
 export interface GroupAttachmentPaths { images: string[]; files: string[] }
 export const MAX_GROUP_DRAFT_ATTACHMENTS = GROUP_MAX_IMAGES;
 
-export function groupContacts(group: BotGroup, bots: DesktopBot[]): GroupContact[] {
+export function groupContacts(group: BotGroup, bots: DesktopBot[], unnamed: string = '未命名 Bot',
+  other: string = '其他电脑'): GroupContact[] {
   const contacts = group.members.map((member): GroupContact => {
     const bot = bots.find(row => row.id === member.botId);
-    return { key: JSON.stringify(['local', member.botId, member.sessionId]), name: bot?.name || '未命名 Bot',
+    return { key: JSON.stringify(['local', member.botId, member.sessionId]), name: bot?.name || unnamed,
       mentionable: !!bot?.name };
   });
   (group.remoteMembers ?? []).forEach(member => {
     contacts.push({ key: JSON.stringify(['remote', member.environmentId, member.botId, member.chatSessionId]),
-      name: member.name, computer: member.computer || '其他电脑',
+      name: member.name, computer: member.computer || other,
       mentionable: !!member.environmentId && !!member.chatSessionId });
   });
   return contacts.map((contact): GroupContact => {
@@ -49,7 +50,7 @@ export function groupPostText(group: BotGroup, bots: DesktopBot[], draft: string
   return ('@' + current.name + '\n' + text).trimEnd();
 }
 
-export function groupTranscriptText(text: string): string {
+export function groupTranscriptText(text: string, attachment: string = '附件'): string {
   return text.split('\n').map(line => {
     if (!line.startsWith('@')) {
       return line;
@@ -58,29 +59,38 @@ export function groupTranscriptText(text: string): string {
     const quoted = (quote === '"' || quote === "'") && line.endsWith(quote);
     const path = quoted ? line.slice(2, -1) : line.slice(1);
     if (isGroupStorePath(path) && workspaceReference(path) === line) {
-      return '附件 · ' + path.split(/[\\/]/).pop();
+      return attachment + ' · ' + path.split(/[\\/]/).pop();
     }
     return line;
   }).join('\n');
 }
 
-export function groupRemoteReplyText(ask: GroupRemoteReply): string {
+export interface RemoteStatusText {
+  empty: string;
+  failed: string;
+  stopped: string;
+  unknown: string;
+  sending: string;
+  waiting: string;
+}
+
+export function groupRemoteReplyText(ask: GroupRemoteReply, labels?: RemoteStatusText): string {
   if (ask.reply?.text) {
     return ask.reply.text;
   }
   if (ask.reply?.kind === 'notice') {
-    return '对方未回复';
+    return labels?.empty ?? '对方未回复';
   }
   if (ask.state === 'failed') {
-    return '发送失败';
+    return labels?.failed ?? '发送失败';
   }
   if (ask.stopped) {
-    return '群聊已停止等待';
+    return labels?.stopped ?? '群聊已停止等待';
   }
   if (ask.state === 'unknown') {
-    return '送达待确认';
+    return labels?.unknown ?? '送达待确认';
   }
-  return ask.state === 'sending' ? '正在发送' : '等待回复';
+  return ask.state === 'sending' ? labels?.sending ?? '正在发送' : labels?.waiting ?? '等待回复';
 }
 
 interface GroupFailureCode { code?: string }

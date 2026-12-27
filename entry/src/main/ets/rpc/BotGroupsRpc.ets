@@ -24,7 +24,7 @@ export interface BotGroup {
   remoteMembers?: GroupRemoteMember[];
   threads?: GroupThread[];
 }
-export interface GroupReply { botName: string; reply?: string | null; error?: string; revoked?: boolean }
+export interface GroupReply { botId?: string; botName: string; reply?: string | null; error?: string; revoked?: boolean }
 export interface GroupRemoteReply {
   name: string;
   computer?: string;
@@ -33,7 +33,7 @@ export interface GroupRemoteReply {
   reply?: GroupRemoteAnswer;
 }
 interface GroupRemoteAnswer { kind: string; text?: string }
-interface GroupAuthor { kind: string; name?: string }
+interface GroupAuthor { kind: string; id?: string; name?: string }
 export interface GroupImage { path: string; name: string; bytes: number }
 export interface GroupMessage {
   id: string;
@@ -73,6 +73,19 @@ export function isGroupStorePath(path: string): boolean {
       .test(path);
 }
 
+export function groupWriteIssue(name: string, ids: string[], editing: boolean): string {
+  if (!name.trim() || name.trim().length > 64 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+    return 'name';
+  }
+  if (ids.length < (editing ? 1 : 2)) {
+    return 'minimum';
+  }
+  if (ids.length > 32) {
+    return 'maximum';
+  }
+  return ids.some(id => typeof id !== 'string' || !id.trim()) || new Set(ids).size !== ids.length ? 'identity' : '';
+}
+
 export class BotGroupsRpc {
   private readonly session: HostSession;
   constructor(session: HostSession) {
@@ -88,7 +101,10 @@ export class BotGroupsRpc {
     const target: GroupTarget = { groupId, threadId, beforeSequence };
     const reply = await this.session.call('bots.groups.read', target, 20000, false) as GroupPage;
     if (reply.group?.id !== groupId || !Array.isArray(reply.group.members) || !Array.isArray(reply.messages) ||
-      reply.messages.some(row => row.groupId !== groupId || row.threadId !== threadId)) {
+      reply.messages.some(row => row.groupId !== groupId || row.threadId !== threadId ||
+        !row.id || !Number.isSafeInteger(row.sequence) || (beforeSequence !== undefined && row.sequence >= beforeSequence)) ||
+      new Set(reply.messages.map(row => row.id)).size !== reply.messages.length ||
+      new Set(reply.messages.map(row => row.sequence)).size !== reply.messages.length) {
       throw new RpcError('protocol', 'Unexpected group history');
     }
     const topicMembers = threadId ? reply.group.threads?.find(topic => topic.id === threadId)?.members : undefined;
@@ -100,8 +116,11 @@ export class BotGroupsRpc {
   }
 
   async save(name: string, botIds: string[], group?: BotGroup): Promise<BotGroup> {
+    if (groupWriteIssue(name, botIds, !!group) || (group && (!group.id || !Number.isSafeInteger(group.revision)))) {
+      throw new RpcError('invalid_argument', 'Invalid group or local roster');
+    }
     // The paired-device RPC accepts local Bot ids. Omitting remoteBots preserves the desktop roster.
-    const params: GroupWrite = { name, botIds, groupId: group?.id, revision: group?.revision };
+    const params: GroupWrite = { name: name.trim(), botIds: botIds.slice(), groupId: group?.id, revision: group?.revision };
     const reply = await this.session.call(group ? 'bots.groups.update' : 'bots.groups.create', params, 35000, false) as
       GroupReplyEnvelope;
     if (!reply.group?.id || group && reply.group.id !== group.id) {

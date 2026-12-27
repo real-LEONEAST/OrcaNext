@@ -1,6 +1,7 @@
 import type { HomeBotHost, HomeBotRow } from '../../app/HomeBots';
 import type { BotGroup } from '../../rpc/BotGroupsRpc';
 import type { BotConversation } from '../../rpc/RuntimeRpc';
+import { GroupPortrait, groupPortrait } from './BotGroupPresentation';
 import { homeFolded, homePinKey, HomePinKind, HomePinState, PINNED_SECTION } from '../../storage/HomeBotPins';
 
 export interface HomeListItem {
@@ -11,6 +12,7 @@ export interface HomeListItem {
   id: string;
   name: string;
   row?: HomeBotRow;
+  portrait?: GroupPortrait;
   matchingChats?: BotConversation[];
   nested: boolean;
   folded: boolean;
@@ -120,8 +122,10 @@ export function homeBotList(rows: HomeBotRow[], hosts: HomeBotHost[], pins: Home
     }
   }
   for (const host of hosts) {
+    const bots = rows.filter(row => row.hostId === host.hostId).map(row => row.bot);
     for (const group of host.groups) {
       const entry = new Entry(host.hostId, host.hostName, 'group', group.id, group.name);
+      entry.item.portrait = groupPortrait(host.hostId, group, bots);
       for (const member of group.members) {
         const key = homePinKey(host.hostId, 'bot', member?.botId);
         if (counts.has(key) && !pinnedKeys.has(key)) {
