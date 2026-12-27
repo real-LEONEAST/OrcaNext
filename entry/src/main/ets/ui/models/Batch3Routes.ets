@@ -253,6 +253,8 @@ export interface TaskItem {
   headSha: string;
   prRepo?: TaskRepoIdentity;
   checksSummary?: TaskCheckSummary;
+  mergeable?: string;
+  reviewDecision?: string;
   repo: string;
 }
 
@@ -285,7 +287,10 @@ export interface TaskListPage {
   items: TaskItem[];
   message: string;
   incomplete?: boolean;
+  queryUnsupported?: boolean;
 }
+
+export const TASK_QUERY_LIMIT = 256;
 
 export type TaskChecksStatus = 'ok' | 'unavailable' | 'error';
 
@@ -310,6 +315,8 @@ interface WorkItemRaw {
   headSha?: string;
   prRepo?: TaskRepoRaw;
   checksSummary?: CheckSummaryRaw;
+  mergeable?: string;
+  reviewDecision?: string | null;
 }
 
 interface TaskRepoRaw {
@@ -410,8 +417,18 @@ function parseWorkItem(raw: WorkItemRaw, repo: string): TaskItem | undefined {
     headSha: typeof raw.headSha === 'string' ? raw.headSha : '',
     prRepo: parseRepoIdentity(raw.prRepo),
     checksSummary: parseCheckSummary(raw.checksSummary),
+    mergeable: typeof raw.mergeable === 'string' ? raw.mergeable.toUpperCase() : undefined,
+    reviewDecision: typeof raw.reviewDecision === 'string' ? raw.reviewDecision.toUpperCase() : undefined,
     repo
   };
+}
+
+export function rejectsTaskQuery(message?: string): boolean {
+  if (typeof message !== 'string' || /unauthori[sz]ed|forbidden|permission denied|timed? ?out/i.test(message)) {
+    return false;
+  }
+  return (/\bquery\b/i.test(message) && /unrecognized|unknown|unexpected|unsupported|not supported|not allowed|extra (?:field|key)/i.test(message)) ||
+    (/(?:\b(review-requested|assignee|author)\b|@me\b)/i.test(message) && /unsupported|not supported/i.test(message));
 }
 
 export function parseWorkItemsReply(reply: Object | null | undefined, repo: string): TaskListPage {
@@ -423,6 +440,10 @@ export function parseWorkItemsReply(reply: Object | null | undefined, repo: stri
   }
   const raw = reply as WorkItemsReplyRaw;
   const rows = raw.items;
+  if ((!Array.isArray(rows) || !rows.length) && (rejectsTaskQuery(raw.error) ||
+    rejectsTaskQuery(raw.errors?.issues?.message) || rejectsTaskQuery(raw.errors?.prs?.message))) {
+    return { status: 'error', items: [], message: '', queryUnsupported: true };
+  }
   if (!Array.isArray(rows)) {
     return { status: 'error', items: [], message: '任务列表返回格式无效' };
   }

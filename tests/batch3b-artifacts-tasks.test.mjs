@@ -239,6 +239,7 @@ test('tasks RPC calls github.listWorkItems/github.prChecks and degrades unauthor
     if (method === 'github.listWorkItems') {
       assert.equal(params.repo, 'C:/repo');
       assert.equal(params.limit, 30);
+      assert.equal(params.query, undefined);
       assert.equal(params.noCache, true);
       return {
         items: [{ id: 'pr-1', type: 'pr', number: 5, title: 'PR', state: 'open', url: 'https://github.com/o/r/pull/5', headSha: 'sha' }]
@@ -287,6 +288,18 @@ test('tasks RPC calls github.listWorkItems/github.prChecks and degrades unauthor
     assert.equal(result.status, 'error');
     assert.doesNotMatch(result.message, /private|secrets|abc/);
   }
+});
+
+test('task RPC preserves full query tokens or rejects over-budget text before sending', async () => {
+  const session = fakeSession(() => ({ items: [] }));
+  const rpc = new TasksRpc(session);
+  const text = 'is:pr label:"' + 'x'.repeat(242) + '"';
+  assert.equal(text.length, 256);
+  assert.equal((await rpc.listWorkItems('id:a', 36, ' ' + text + ' ', 2)).status, 'ok');
+  assert.equal(session.calls[0].params.query, text);
+  assert.equal(session.calls[0].params.page, 2);
+  assert.equal((await rpc.listWorkItems('id:a', 36, text + 'x')).status, 'error');
+  assert.equal(session.calls.length, 1);
 });
 
 test('PR checks follow the item selector, SHA and fork identity even with a stale caller selection', async () => {

@@ -5,6 +5,8 @@ import {
   isUnauthorizedCode,
   parseTaskChecksReply,
   parseWorkItemsReply,
+  rejectsTaskQuery,
+  TASK_QUERY_LIMIT,
   TaskChecksPage,
   TaskItem,
   TaskListPage
@@ -47,7 +49,10 @@ export class TasksRpc {
       return { status: 'unavailable', items: [], message: '请先选择一个代码仓库' };
     }
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(100, Math.floor(limit))) : 30;
-    const trimmedQuery = query && query.trim() ? query.trim().slice(0, 256) : undefined;
+    const trimmedQuery = query?.trim() || undefined;
+    if (trimmedQuery && trimmedQuery.length > TASK_QUERY_LIMIT) {
+      return { status: 'error', items: [], message: '搜索条件过长，请缩短后再试' };
+    }
     const params: WorkItemsParams = {
       repo: repoSelector,
       limit: safeLimit,
@@ -59,7 +64,7 @@ export class TasksRpc {
       const reply = await this.session.call('github.listWorkItems', params, 30000, false);
       return parseWorkItemsReply(reply, repoSelector);
     } catch (error) {
-      return this.degradeList(error as Error);
+      return this.degradeList(error as Error, !!trimmedQuery);
     }
   }
 
@@ -101,13 +106,20 @@ export class TasksRpc {
     }
   }
 
-  private degradeList(failure: Error): TaskListPage {
-    const code = errorCodeOf(failure);
-    if (isDegradeCode(code)) {
-      return { status: 'unavailable', items: [], message: '当前主机版本不支持任务列表' };
-    }
+  private degradeList(failure: Error, queried: boolean): TaskListPage {
+    const code = errorCodeOf(failure).toLowerCase();
     if (isUnauthorizedCode(code)) {
       return { status: 'unauthorized', items: [], message: '主机未授权访问 GitHub' };
+    }
+    // Only a specific parameter rejection permits an unfiltered read. Never
+    // turn network, authorization or method failures into a broader request.
+    const parameterError = /^(invalid_params|invalid_arguments?|bad_request|unsupported|not_supported)$/.test(code);
+    if (queried && (code === 'query_unsupported' || code === 'unsupported_query' ||
+      (parameterError && rejectsTaskQuery(failure.message)))) {
+      return { status: 'error', items: [], message: '', queryUnsupported: true };
+    }
+    if (isDegradeCode(code)) {
+      return { status: 'unavailable', items: [], message: '当前主机版本不支持任务列表' };
     }
     return { status: 'error', items: [], message: '暂时无法读取任务列表' };
   }
