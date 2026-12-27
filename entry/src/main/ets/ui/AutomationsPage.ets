@@ -76,6 +76,8 @@ export struct AutomationsPage {
   @State private selected?: Automation = undefined;
   @State private autoTab: string = 'automations';
   @State private searchQuery: string = '';
+  @State private historyOnly: boolean = false;
+  private readonly detailScroll = new Scroller();
   @State private runRows: AutomationRun[] = [];
   @State private allRuns: AutomationRun[] = [];
   @State private runsLoading: boolean = false;
@@ -126,6 +128,7 @@ export struct AutomationsPage {
     this.loading = false;
     this.automations = [];
     this.selected = undefined;
+    this.historyOnly = false;
     this.runRows = [];
     this.runDetail = undefined;
     this.runOpen = false;
@@ -273,6 +276,7 @@ export struct AutomationsPage {
   private open(row?: Automation): void {
     this.revision++;
     this.selected = row;
+    this.historyOnly = false;
     this.runRows = [];
     this.nextCursor = undefined;
     this.canPage = false;
@@ -423,13 +427,37 @@ export struct AutomationsPage {
     }
   }
 
+  private detailMenu(): MenuElement[] {
+    const row = this.selected;
+    const epoch = this.epoch;
+    const current = (): boolean => this.visible && this.online && !this.busy && this.selected === row &&
+      this.epoch === epoch;
+    return [
+      { value: localized($r('app.string.auto_edit')), action: () => {
+        if (row && current()) this.prepareForm(row);
+      } },
+      { value: localized($r('app.string.auto_all_runs')), action: () => {
+        if (!current()) return;
+        this.historyOnly = true;
+        this.detailScroll.scrollTo({ xOffset: 0, yOffset: 0 });
+      } },
+      { value: localized($r('app.string.auto_delete')), action: () => {
+        if (current()) this.requestDelete();
+      } }
+    ];
+  }
+
   private requestDelete(): void {
     if (!this.selected || this.busy) {
       return;
     }
+    const selected = this.selected;
+    const epoch = this.epoch;
     this.getUIContext().showAlertDialog({ title: localized($r('app.string.auto_delete_title')), message: this.selected.name,
       primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
-      secondaryButton: { value: localized($r('app.string.action_delete')), fontColor: $r('app.color.orca_danger'), action: () => this.act('remove') } });
+      secondaryButton: { value: localized($r('app.string.action_delete')), fontColor: $r('app.color.orca_danger'), action: () => {
+        if (this.visible && this.selected === selected && this.epoch === epoch) this.act('remove');
+      } } });
   }
 
   private runSummaryText(run: AutomationRun): string {
@@ -623,7 +651,12 @@ export struct AutomationsPage {
             label: localized($r('app.string.action_back')),
             action: () => {
               if (!this.busy) {
-                this.selected ? this.open() : this.onBack();
+                if (this.historyOnly) {
+                  this.historyOnly = false;
+                  this.detailScroll.scrollTo({ xOffset: 0, yOffset: 0 });
+                } else {
+                  this.selected ? this.open() : this.onBack();
+                }
               }
             }
           })
@@ -638,12 +671,13 @@ export struct AutomationsPage {
           .layoutWeight(1)
           .padding({ left: (!!this.selected || !this.root) ? 0 : SCREEN_INSET })
         if (this.selected) {
-          IconButton({ glyph: $r('app.media.ui_play'), label: localized($r('app.string.auto_run_now')), available: this.online && !this.busy,
-            action: () => this.act('run') })
-          IconButton({ glyph: $r('app.media.ui_pencil'), label: localized($r('app.string.auto_edit')), available: this.online && !this.busy,
-            action: () => this.prepareForm(this.selected) })
-          IconButton({ glyph: $r('app.media.ui_trash_2'), label: localized($r('app.string.auto_delete')), danger: true, available: this.online && !this.busy,
-            action: () => this.requestDelete() })
+          if (!this.historyOnly) {
+            Button({ type: ButtonType.Normal }) {
+              UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
+            }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+              .accessibilityText($r('app.string.detail_more_actions')).enabled(this.online && !this.busy)
+              .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).bindMenu(this.detailMenu())
+          }
         } else {
           IconButton({ glyph: $r('app.media.ui_refresh_cw'), label: localized($r('app.string.auto_refresh')), available: this.online && !this.busy,
             action: () => { this.problem = ''; this.refresh(); } })
@@ -667,51 +701,57 @@ export struct AutomationsPage {
         Notice({ title: this.online ? this.problem : localized($r('app.string.auto_wait_connection')) })
       }
       Stack({ alignContent: Alignment.BottomEnd }) {
-        Scroll() {
+        Scroll(this.detailScroll) {
           Column({ space: 10 }) {
             if (this.selected) {
-              GroupedCard() {
-                Row({ space: 10 }) {
-                  Text($r('app.string.auto_enable_label'))
-                    .fontSize(ROW_TITLE_MEDIUM.fontSize).lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-                    .fontColor($r('app.color.orca_ink')).layoutWeight(1)
-                  Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled })
-                    .selectedColor($r('app.color.orca_primary'))
-                    .onChange(() => this.act('enable'))
-                }.width('100%').padding({ left: 16, right: 14, top: 12, bottom: 12 })
+              if (!this.historyOnly) {
+                Button($r('app.string.auto_run_now'), { type: ButtonType.Normal })
+                  .width('100%').height(48).borderRadius(RADIUS.control)
+                  .backgroundColor($r('app.color.orca_create_action')).fontColor($r('app.color.orca_on_create_action'))
+                  .enabled(this.online && !this.busy).focusBox(actionFocus(true)).onClick(() => this.act('run'))
+                GroupedCard() {
+                  Row({ space: 10 }) {
+                    Text($r('app.string.auto_enable_label'))
+                      .fontSize(ROW_TITLE_MEDIUM.fontSize).lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                      .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+                    Toggle({ type: ToggleType.Switch, isOn: this.selected.enabled })
+                      .selectedColor($r('app.color.orca_primary'))
+                      .onChange(() => this.act('enable'))
+                  }.width('100%').padding({ left: 16, right: 14, top: 12, bottom: 12 })
+                }
+                if (!this.selected.enabled || this.selected.nextRunAt <= 0) {
+                  Text($r('app.string.auto_no_next')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                    .width('100%').padding({ left: 4 })
+                }
+                Text($r('app.string.auto_schedule'))
+                  .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
+                  .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
+                  .width('100%').padding({ left: 4, top: 6 })
+                GroupedCard() {
+                  this.infoRow(localized($r('app.string.auto_repeat')), scheduleText(this.selected))
+                  GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+                  this.infoRow(localized($r('app.string.auto_agent')), this.agentText(this.selected))
+                  GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+                  this.infoRow(localized($r('app.string.auto_project')), this.projectText(this.selected))
+                  GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+                  this.infoRow(localized($r('app.string.auto_workspace_label')), this.workspaceText(this.selected))
+                  GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
+                  this.infoRow(localized($r('app.string.auto_run_location')),
+                    this.selected.workspaceMode === 'existing' ?
+                      (this.selected.reuseSession ? localized($r('app.string.auto_reuse_existing')) :
+                        localized($r('app.string.auto_existing_workspace'))) :
+                      localized($r('app.string.auto_new_chat_each')))
+                }
+                Text($r('app.string.auto_instruction'))
+                  .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
+                  .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
+                  .width('100%').padding({ left: 4, top: 6 })
+                GroupedCard() {
+                  Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14).lineHeight(21)
+                    .width('100%').padding(16)
+                }
               }
-              if (!this.selected.enabled || this.selected.nextRunAt <= 0) {
-                Text($r('app.string.auto_no_next')).fontSize(12).fontColor($r('app.color.orca_muted'))
-                  .width('100%').padding({ left: 4 })
-              }
-              Text($r('app.string.auto_schedule'))
-                .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
-                .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
-                .width('100%').padding({ left: 4, top: 6 })
-              GroupedCard() {
-                this.infoRow(localized($r('app.string.auto_repeat')), scheduleText(this.selected))
-                GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
-                this.infoRow(localized($r('app.string.auto_agent')), this.agentText(this.selected))
-                GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
-                this.infoRow(localized($r('app.string.auto_project')), this.projectText(this.selected))
-                GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
-                this.infoRow(localized($r('app.string.auto_workspace_label')), this.workspaceText(this.selected))
-                GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
-                this.infoRow(localized($r('app.string.auto_run_location')),
-                  this.selected.workspaceMode === 'existing' ?
-                    (this.selected.reuseSession ? localized($r('app.string.auto_reuse_existing')) :
-                      localized($r('app.string.auto_existing_workspace'))) :
-                    localized($r('app.string.auto_new_chat_each')))
-              }
-              Text($r('app.string.auto_instruction'))
-                .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
-                .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
-                .width('100%').padding({ left: 4, top: 6 })
-              GroupedCard() {
-                Text(this.selected.prompt).fontColor($r('app.color.orca_ink')).fontSize(14).lineHeight(21)
-                  .width('100%').padding(16)
-              }
-              Text($r('app.string.auto_recent_runs'))
+              Text(this.historyOnly ? $r('app.string.auto_all_runs') : $r('app.string.auto_recent_runs'))
                 .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
                 .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
                 .width('100%').padding({ left: 4, top: 6 })

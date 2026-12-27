@@ -4,6 +4,7 @@ import { PageTitle, actionFocus } from './Chrome';
 import { worktreeTitle } from './models/RecentWorktrees';
 import { localized } from './models/Localized';
 import { t } from './models/Localizer';
+import { UiIcon } from './IconControls';
 import { agentSemanticStatus } from './models/Batch1Polish';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
@@ -18,9 +19,20 @@ import {
 import { RADIUS } from './theme/Theme';
 import { META, ROW_SUBTITLE, ROW_TITLE_MEDIUM, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
+export type ActivityBatch = 'mark-read' | 'clear-read' | 'clear-done';
+
+export function eligibleActivity(row: AgentActivityRow, action: ActivityBatch): boolean {
+  if (!row.hostId || !row.paneKey || !row.worktreeId || !Number.isFinite(row.time) || row.time <= 0 ||
+    agentNeedsYou(row.status) || (!agentRunning(row.status) && row.status !== 'done')) return false;
+  if (action === 'clear-done') return row.status === 'done';
+  return action === 'clear-read' ? !row.unread : row.unread && row.paneUnread !== false;
+}
+
 @Component
 export struct ActivityPage {
   @Prop rows: AgentActivityRow[] = [];
+  @Prop busy: boolean = false;
+  onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => void = () => {};
   @Prop errors: number = 0;
   @Prop truncated: boolean = false;
   @Prop root: boolean = false;
@@ -34,6 +46,17 @@ export struct ActivityPage {
 
   private visibleRows(): AgentActivityRow[] {
     return this.unreadOnly ? this.rows.filter(row => row.unread) : this.rows;
+  }
+
+  private batchMenu(): MenuElement[] {
+    return [
+      { value: localized($r('app.string.activity_mark_all')),
+        enabled: this.visibleRows().some(row => eligibleActivity(row, 'mark-read')),
+        action: () => this.onBatch('mark-read', this.visibleRows()) },
+      { value: localized($r('app.string.activity_clear_read')),
+        enabled: this.visibleRows().some(row => eligibleActivity(row, 'clear-read')),
+        action: () => this.onBatch('clear-read', this.visibleRows()) }
+    ];
   }
 
   @Builder
@@ -60,7 +83,7 @@ export struct ActivityPage {
                 .flexShrink(0)
             }
           }.width('100%')
-          Text([agentNeedsYou(row.status) ? '需要你处理' : row.status, row.hostName,
+          Text([agentNeedsYou(row.status) ? localized($r('app.string.activity_attention')) : row.status, row.hostName,
             worktreeTitle(row.tree)].filter(part => part).join(' · '))
             .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
             .fontColor(row.unread ? $r('app.color.orca_secondary') : $r('app.color.orca_muted'))
@@ -78,7 +101,15 @@ export struct ActivityPage {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        PageTitle({ title: '活动', showBack: !this.root, onBack: this.onBack })
+        Row() {
+          PageTitle({ title: localized($r('app.string.nav_activity_feed')), showBack: !this.root,
+            onBack: this.onBack }).layoutWeight(1)
+          Button({ type: ButtonType.Normal }) {
+            UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
+          }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .accessibilityText($r('app.string.detail_more_actions')).enabled(!this.busy)
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).bindMenu(this.batchMenu())
+        }.width('100%').padding({ right: 8 })
         Scroll() {
           Column({ space: 10 }) {
             if (this.visibleRows().length) {
@@ -91,20 +122,20 @@ export struct ActivityPage {
                     Column() {
                       this.activityRow(row)
                     }.layoutWeight(1)
-                    if (row.unread && row.time > 0) {
+                    if (eligibleActivity(row, 'mark-read')) {
                       Button({ type: ButtonType.Normal }) {
                         SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18).fontColor([$r('app.color.orca_accent')])
                       }.width(44).height(44).borderRadius(RADIUS.control)
                         .backgroundColor(Color.Transparent).focusBox(actionFocus())
                         .accessibilityText(localized($r('app.string.read_state_mark_read')) + ' · ' + row.title)
-                        .onClick(() => this.onRead(row))
+                        .enabled(!this.busy).onClick(() => this.onRead(row))
                     }
                   }.width('100%')
                 }, (row: AgentActivityRow) => row.key + '/' + row.time.toString() + '/' + row.unread.toString())
               }
             } else {
-              Text(this.unreadOnly ? '没有未读活动' : (this.errors ? '活动暂时不可用' :
-                this.truncated ? '活动列表已截断' : '暂无活动'))
+              Text(this.unreadOnly ? $r('app.string.activity_no_unread') : (this.errors ? $r('app.string.activity_error') :
+                this.truncated ? $r('app.string.activity_truncated') : $r('app.string.activity_empty')))
                 .fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 4, top: 12 })
             }
           }.width('100%').constraintSize({ maxWidth: 640 })
@@ -122,6 +153,7 @@ export struct ActivityPage {
         .border(this.unreadOnly ? { width: 0 } : surfaceBorder('capsule', this.theme === 'dark'))
         .borderRadius(19).clip(true)
         .shadow(surfaceShadow('capsule', this.theme === 'dark'))
+        .responseRegion({ x: 0, y: -3, width: '100%', height: 44 })
         .margin({ right: 18, bottom: 18 + this.bottomInset })
         .focusBox(actionFocus(this.unreadOnly)).hoverEffect(HoverEffect.Highlight)
         .stateStyles({

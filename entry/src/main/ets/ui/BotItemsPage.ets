@@ -43,6 +43,11 @@ export struct BotItemsPage {
   @Prop initialItemUid?: string = undefined;
   @Prop initialQuestionId?: string = undefined;
   onItemsChanged?: () => void;
+  @Prop @Watch('needsFilterChanged') needsOnly: boolean = false;
+  @Prop canCreateAutomation: boolean = false;
+  onCreateAutomation: () => void = () => {};
+  onNeedsOnly: (needs: boolean) => void = () => {};
+  onDetail: (back?: () => void) => void = () => {};
   @Prop embedded: boolean = false;
   onBack: () => void = () => {};
   onChat: (chat: BotConversation) => void = () => {};
@@ -63,7 +68,7 @@ export struct BotItemsPage {
   @State private runtimeId: string = '';
   private mediaHost = '';
   private mediaRpc?: RuntimeRpc;
-  @State private uid: string = '';
+  @State @Watch('detailChanged') private uid: string = '';
   @State private busy: boolean = false;
   @State private loading: boolean = false;
   @State private problem: string = '';
@@ -111,6 +116,19 @@ export struct BotItemsPage {
     this.visible = false;
     this.token++;
     this.stopObserving?.();
+  }
+
+  private detailChanged(): void {
+    if (this.embedded) this.onDetail(this.uid ? () => this.backToList() : undefined);
+  }
+
+  private backToList(): void {
+    if (this.pending || this.busy || this.loading) return;
+    if (this.online()) {
+      this.select('');
+    } else {
+      this.onBack();
+    }
   }
 
   private online(): boolean {
@@ -547,7 +565,28 @@ export struct BotItemsPage {
     this.statusConfirmation('')
   }
 
+  private needsFilterChanged(): void {
+    if (this.needsOnly || this.filterMode === 'needs') {
+      this.filterMode = 'all';
+      this.needsYouOpen = true;
+    }
+    this.selected = [];
+    this.selectMode = false;
+  }
+
+  private changeFilter(mode: string): void {
+    this.onNeedsOnly(mode === 'needs');
+    this.filterMode = mode;
+    this.selected = [];
+    this.selectMode = false;
+    if (mode === 'needs') this.needsYouOpen = true;
+    if (mode === 'closed') this.closedOpen = true;
+  }
+
   private groupedItems(): BotItemGroups {
+    if (this.needsOnly || this.filterMode === 'needs') {
+      return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
+    }
     const visible = this.filterMode === 'unread' ? this.items.filter(item => itemEventNumber(item.lastEventId) > this.seen) :
       this.filterMode === 'closed' ? this.items.filter(item => item.status === 'done' || item.status === 'canceled') : this.items;
     return groupBotItems(visible);
@@ -559,9 +598,10 @@ export struct BotItemsPage {
 
   private filterMenu(): MenuElement[] {
     return [
-      { value: localized($r('app.string.ws_all')), action: () => this.filterMode = 'all' },
-      { value: localized($r('app.string.unread')), action: () => this.filterMode = 'unread' },
-      { value: localized($r('app.string.bot_closed')), action: () => this.filterMode = 'closed' }
+      { value: localized($r('app.string.ws_all')), action: () => this.changeFilter('all') },
+      { value: localized($r('app.string.activity_attention')), action: () => this.changeFilter('needs') },
+      { value: localized($r('app.string.unread')), action: () => this.changeFilter('unread') },
+      { value: localized($r('app.string.bot_closed')), action: () => this.changeFilter('closed') }
     ];
   }
 
@@ -827,8 +867,8 @@ export struct BotItemsPage {
       GroupedCard() {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 10 }) {
-            UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 18, tint: $r('app.color.orca_ink') })
-            Text($r('app.string.auto_new'))
+            UiIcon({ glyph: $r('app.media.ui_calendar_clock'), iconSize: 18, tint: $r('app.color.orca_ink') })
+            Text($r('app.string.bot_view_automations'))
               .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
               .fontColor($r('app.color.orca_ink')).layoutWeight(1)
             UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 16, tint: $r('app.color.orca_muted') })
@@ -842,6 +882,20 @@ export struct BotItemsPage {
               this.onAutomations(this.bot);
             }
           })
+        if (this.canCreateAutomation && this.online()) {
+          GroupedDivider({ insetStart: 14 })
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 10 }) {
+              UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 18, tint: $r('app.color.orca_accent') })
+              Text($r('app.string.auto_new')).fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
+                .fontColor($r('app.color.orca_accent')).layoutWeight(1)
+            }.width('100%')
+          }.width('100%').height(52).padding({ left: 14, right: 14 })
+            .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+            .enabled(!this.busy && !this.pending).onClick(() => this.onCreateAutomation())
+        }
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -1191,7 +1245,7 @@ export struct BotItemsPage {
             }
           }.constraintSize({ minHeight: 44 }).padding({ left: 10, right: 10 })
             .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-            .enabled(!this.pending && !this.busy && !this.loading).focusBox(actionFocus()).onClick(() => this.select(''))
+            .enabled(!this.pending && !this.busy && !this.loading).focusBox(actionFocus()).onClick(() => this.backToList())
           Blank()
           Text(this.detailNumber()).fontSize(FOOTNOTE.fontSize).lineHeight(lineHeightFp(FOOTNOTE))
             .fontColor($r('app.color.orca_secondary')).fontFeature(TABULAR_NUMS_FEATURE)
@@ -1199,7 +1253,10 @@ export struct BotItemsPage {
       }
       if (!this.uid) {
         Row({ space: 8 }) {
-          Text($r('app.string.ws_projects')).fontSize(15).fontWeight(FontWeight.Medium)
+          Text(this.needsOnly || this.filterMode === 'needs' ? $r('app.string.activity_attention') :
+            this.filterMode === 'unread' ? $r('app.string.unread') :
+              this.filterMode === 'closed' ? $r('app.string.bot_closed') : $r('app.string.ws_projects'))
+            .fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_ink')).layoutWeight(1)
           Button({ type: ButtonType.Normal }) {
             UiIcon({ glyph: $r('app.media.ui_sliders_horizontal'), iconSize: 18, tint: $r('app.color.orca_muted') })
@@ -1239,7 +1296,7 @@ export struct BotItemsPage {
                   Button({ type: ButtonType.Normal }) {
                     UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 18, tint: $r('app.color.orca_muted') })
                   }
-                  .width(36).height(36).padding(0).borderRadius(18).backgroundColor(Color.Transparent)
+                  .width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
                   .accessibilityText(localized($r('app.string.chat_more_actions')))
                   .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
                   .bindMenu(this.itemsOverflowMenu())
@@ -1250,6 +1307,10 @@ export struct BotItemsPage {
               }
             } else if (!this.loading && !this.problem && this.online()) {
               Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
+            }
+            if (this.items.length && !this.groupedItems().needsYou.length && !this.groupedItems().active.length &&
+              !this.groupedItems().closed.length) {
+              Notice({ title: localized($r('app.string.home_search_empty')) })
             }
             if (this.groupedItems().needsYou.length) {
               this.groupHeader(localized($r('app.string.bot_items_group_needs_you')),

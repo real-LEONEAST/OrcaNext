@@ -5,12 +5,16 @@ import { ConnectionState } from '../session/HostSession';
 import { HomePinState } from '../storage/HomeBotPins';
 import { HostProfile } from '../storage/HostStores';
 import { SectionHeader, actionFocus } from './Chrome';
+import { BotCreateSheet } from './BotCreateSheet';
+import { createTargets } from './models/BotCreateTargets';
+import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
 import { ActiveConversationRow } from './AgentFeedSection';
 import { FloatingSearchBar } from './FloatingSearchBar';
 import { watchHomePins } from './HomeBotList';
 import { HomeBotStrip } from './HomeBotStrip';
 import { IconButton, UiIcon } from './IconControls';
 import {
+  filterAgentSessions,
   homeCompactBottomPadding,
   hostSemanticStatus,
   hostSummarySubtitle
@@ -201,7 +205,13 @@ export struct HomePage {
   onAllBots: () => void = () => {};
   onAgentOpen: (row: AgentActivityRow) => void = () => {};
   onAllActivity: () => void = () => {};
-  onSearch: () => void = () => {};
+  onWorkspace: () => void = () => {};
+  onSideChat: (row: HomeBotRow, epoch: number) => void = () => {};
+  @State private query: string = '';
+  @State private startOpen: boolean = false;
+  @State private creatingBot: boolean = false;
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
+  private workspaceAfterDismiss = false;
   onSettings: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   onNeedsYouCount: (count: number) => void = () => {};
@@ -209,14 +219,14 @@ export struct HomePage {
   @State private hosts: HostSnapshot[] = [];
   @State private stripItems: StripItem[] = [];
   @State private catalogReady: boolean = false;
-  private botHosts: HomeBotHost[] = [];
+  @State private botHosts: HomeBotHost[] = [];
   private pins: HomePinState = { keys: [], folded: [] };
   private stopPins?: () => void;
   @State private showFirstPairing: boolean = false;
   @State private showPairingCode: boolean = false;
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   private botCatalog?: HomeBots;
-  private catalogRows: HomeBotRow[] = [];
+  @State private catalogRows: HomeBotRow[] = [];
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
@@ -278,13 +288,127 @@ export struct HomePage {
     }
   }
 
+  private online(): boolean {
+    return this.hosts.some(host => host.state === ConnectionState.Connected);
+  }
+
+  private sideChats(): HomeBotRow[] {
+    return this.catalogRows.filter(row => !row.bot.paused &&
+      this.botHosts.some(host => host.hostId === row.hostId && host.creation?.mobile));
+  }
+
+  private start(): void {
+    if (!this.online()) return;
+    if (!this.sideChats().length) {
+      this.onWorkspace();
+      return;
+    }
+    this.creatingBot = false;
+    this.startOpen = true;
+  }
+
+  private sideChatLabel(row: HomeBotRow): string {
+    const duplicate = this.botHosts.some(host => host.hostName === row.hostName && host.hostId !== row.hostId);
+    return row.bot.name + ' · ' + row.hostName + (duplicate ? ' · ' + row.hostId.slice(-6) : '');
+  }
+
+  private startSideChat(row: HomeBotRow): void {
+    const target = this.botHosts.find(host => host.hostId === row.hostId)?.creation;
+    const current = this.sideChats().find(item => item.key === row.key);
+    if (!this.startOpen || !current || !target?.mobile) return;
+    this.startOpen = false;
+    this.onSideChat(current, target.epoch);
+  }
+
+  private matchingAgents(): AgentActivityRow[] {
+    return filterAgentSessions(this.agentRows, '', this.query, 'recent');
+  }
+
+  private matchingBots(): StripItem[] {
+    const term = this.query.trim().toLowerCase();
+    return this.stripItems.filter(item => [item.name, item.source, item.row?.preview ?? '']
+      .join(' ').toLowerCase().includes(term));
+  }
+
+  private matchingHosts(): HostSnapshot[] {
+    return this.hosts.filter(host => host.profile.name.toLowerCase().includes(this.query.trim().toLowerCase()));
+  }
+
+  @Builder
+  private startButton(label: string, action: () => void) {
+    Button(label, { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 52 })
+      .borderRadius(RADIUS.control).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(action)
+  }
+
+  @Builder
+  private startSheet() {
+    if (this.creatingBot) {
+      BotCreateSheet({ service: this.service, hosts: this.botHosts, onCancel: () => this.startOpen = false,
+        onCreated: (row: HomeBotRow) => {
+          this.startOpen = false;
+          this.refreshBots();
+          this.onBotOpen(row);
+        } })
+    } else {
+      Scroll() {
+        Column({ space: 10 }) {
+          if (this.online()) {
+            this.startButton(localized($r('app.string.ws_new')), () => {
+              this.workspaceAfterDismiss = true;
+              this.startOpen = false;
+            })
+          }
+          if (createTargets(this.botHosts, 'bot').length) {
+            this.startButton(localized($r('app.string.bot_create_new')), () => this.creatingBot = true)
+          }
+          if (this.sideChats().length) {
+            Text($r('app.string.home_start_side')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+            ForEach(this.sideChats(), (row: HomeBotRow) => {
+              this.startButton(this.sideChatLabel(row), () => this.startSideChat(row))
+            }, (row: HomeBotRow) => JSON.stringify([row.key, row.bot.name, row.hostName]))
+          }
+        }.width('100%').constraintSize({ maxWidth: 640 }).padding(SCREEN_INSET)
+          .alignItems(HorizontalAlign.Start)
+      }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+    }
+  }
+
+  @Builder
+  private searchResults() {
+    Column({ space: 10 }) {
+      if (this.matchingBots().length) {
+        HomeBotStrip({ items: this.matchingBots(), loaded: true, service: this.service,
+          onOpen: (key: string) => this.openStripItem(key) })
+      }
+      if (this.matchingAgents().length) {
+        GroupedCard() {
+          ForEach(this.matchingAgents(), (row: AgentActivityRow) => {
+            ActiveConversationRow({ row, onOpen: this.onAgentOpen })
+          }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.time, row.status, row.unread]))
+        }
+      }
+      if (this.matchingHosts().length) {
+        GroupedCard() {
+          ForEach(this.matchingHosts(), (host: HostSnapshot) => {
+            HostRow({ host, service: this.service, onOpen: this.onOpen, onPairAgain: this.onPairAgain,
+              onDiagnostics: this.onDiagnostics, activeCount: this.activeCountForHost(host.profile.hostId) })
+          }, (host: HostSnapshot) => JSON.stringify([host.profile.hostId, host.state, host.profile.name]))
+        }
+      }
+      if (!this.matchingHosts().length && !this.matchingAgents().length && !this.matchingBots().length) {
+        Text($r('app.string.home_search_empty')).fontSize(14).fontColor($r('app.color.orca_muted'))
+      }
+    }.width('100%').padding(SCREEN_INSET)
+  }
+
   private activeCountForHost(hostId: string): number {
     return this.activeRows.filter((row: AgentActivityRow) => row.hostId === hostId).length;
   }
 
   @Builder
   sectionAction(label: string, action: () => void) {
-    Button(label, { type: ButtonType.Normal }).constraintSize({ minHeight: 40 }).fontSize(SECTION_HEADER.fontSize)
+    Button(label, { type: ButtonType.Normal }).constraintSize({ minHeight: 44 }).fontSize(SECTION_HEADER.fontSize)
       .fontWeight(FontWeight.Medium)
       .padding({ left: 8, right: 8 }).borderRadius(RADIUS.control).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
       .onClick(action).hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -326,144 +450,156 @@ export struct HomePage {
         Stack({ alignContent: Alignment.Bottom }) {
           Scroll() {
             Column() {
-              if (!this.catalogReady || this.stripItems.length) {
-                HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady, service: this.service,
-                  onOpen: (key: string) => this.openStripItem(key) })
-              }
-              Column() {
-                if (this.onOpenTasks) {
-                  Column() {
-                    GroupedCard() {
-                      Button({ type: ButtonType.Normal }) {
-                        Row({ space: 12 }) {
-                          Stack({ alignContent: Alignment.Center }) {
-                            UiIcon({ glyph: $r('app.media.ui_list_checks'), iconSize: 19, tint: $r('app.color.orca_accent') })
-                          }.width(20).height(22).flexShrink(0)
-                          Column({ space: 2 }) {
-                            Text('任务')
-                              .fontSize(ROW_TITLE_MEDIUM.fontSize)
-                              .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor($r('app.color.orca_ink'))
-                              .width('100%')
-                            Text('查看 GitHub PR 与 Issue 只读列表')
-                              .fontSize(ROW_SUBTITLE.fontSize)
-                              .lineHeight(lineHeightFp(ROW_SUBTITLE))
-                              .fontColor($r('app.color.orca_muted'))
-                              .width('100%')
-                          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-                          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14)
-                            .fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
-                        }.width('100%').alignItems(VerticalAlign.Center)
-                      }
-                      .width('100%')
-                      .constraintSize({ minHeight: 62 })
-                      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                      .borderRadius(RADIUS.control)
-                      .backgroundColor(Color.Transparent)
-                      .focusBox(actionFocus())
-                      .hoverEffect(HoverEffect.Highlight)
-                      .stateStyles({
-                        pressed: {
-                          .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
-                          .opacity(PRESS_OPACITY)
-                        },
-                        normal: { .scale({ x: 1, y: 1 }).opacity(1) }
-                      })
-                      .accessibilityText('任务')
-                      .onClick(() => {
-                        if (this.onOpenTasks) {
-                          this.onOpenTasks();
+              if (this.query.trim()) {
+                this.searchResults()
+              } else {
+                if (!this.catalogReady || this.stripItems.length) {
+                  HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady, service: this.service,
+                    onOpen: (key: string) => this.openStripItem(key) })
+                }
+                Column() {
+                  if (this.onOpenTasks) {
+                    Column() {
+                      GroupedCard() {
+                        Button({ type: ButtonType.Normal }) {
+                          Row({ space: 12 }) {
+                            Stack({ alignContent: Alignment.Center }) {
+                              UiIcon({ glyph: $r('app.media.ui_list_checks'), iconSize: 19, tint: $r('app.color.orca_accent') })
+                            }.width(20).height(22).flexShrink(0)
+                            Column({ space: 2 }) {
+                              Text($r('app.string.nav_tasks'))
+                                .fontSize(ROW_TITLE_MEDIUM.fontSize)
+                                .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor($r('app.color.orca_ink'))
+                                .width('100%')
+                              Text($r('app.string.home_tasks_hint'))
+                                .fontSize(ROW_SUBTITLE.fontSize)
+                                .lineHeight(lineHeightFp(ROW_SUBTITLE))
+                                .fontColor($r('app.color.orca_muted'))
+                                .width('100%')
+                            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14)
+                              .fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
+                          }.width('100%').alignItems(VerticalAlign.Center)
                         }
-                      })
+                        .width('100%')
+                        .constraintSize({ minHeight: 62 })
+                        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                        .borderRadius(RADIUS.control)
+                        .backgroundColor(Color.Transparent)
+                        .focusBox(actionFocus())
+                        .hoverEffect(HoverEffect.Highlight)
+                        .stateStyles({
+                          pressed: {
+                            .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+                            .opacity(PRESS_OPACITY)
+                          },
+                          normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+                        })
+                        .accessibilityText($r('app.string.nav_tasks'))
+                        .onClick(() => {
+                          if (this.onOpenTasks) {
+                            this.onOpenTasks();
+                          }
+                        })
+                      }
+                    }
+                    .width('100%')
+                    .margin({ bottom: 12 })
+                  }
+                  if (this.activeRows.length) {
+                    SectionHeader({
+                      title: localized($r('app.string.home_active')),
+                      count: this.activeRows.length,
+                      actionLabel: localized($r('app.string.home_view_all_activity')),
+                      onAction: this.onAllActivity
+                    })
+                    GroupedCard() {
+                      ForEach(this.activeRows.map(row => row.key), (key: string, index: number) => {
+                        if (index > 0) {
+                          GroupedDivider({ insetStart: 44 })
+                        }
+                        ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
+                      }, (key: string) => key)
                     }
                   }
-                  .width('100%')
-                  .margin({ bottom: 12 })
-                }
-                if (this.activeRows.length) {
-                  SectionHeader({
-                    title: localized($r('app.string.home_active')),
-                    count: this.activeRows.length,
-                    actionLabel: localized($r('app.string.home_view_all_activity')),
-                    onAction: this.onAllActivity
-                  })
+                  SectionHeader({ title: localized($r('app.string.home_computers')) })
                   GroupedCard() {
-                    ForEach(this.activeRows.map(row => row.key), (key: string, index: number) => {
+                    ForEach(this.hosts.map(host => host.profile.hostId), (id: string, index: number) => {
                       if (index > 0) {
-                        GroupedDivider({ insetStart: 44 })
+                        GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
                       }
-                      ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: this.onAgentOpen })
-                    }, (key: string) => key)
-                  }
-                }
-                SectionHeader({ title: localized($r('app.string.home_computers')) })
-                GroupedCard() {
-                  ForEach(this.hosts.map(host => host.profile.hostId), (id: string, index: number) => {
-                    if (index > 0) {
+                      HostRow({
+                        host: this.hosts.find(host => host.profile.hostId === id)!,
+                        service: this.service,
+                        activeCount: this.activeCountForHost(id),
+                        onOpen: this.onOpen,
+                        onPairAgain: this.onPairAgain,
+                        onDiagnostics: this.onDiagnostics
+                      })
+                    }, (id: string) => id)
+                    if (this.hosts.length) {
                       GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
                     }
-                    HostRow({
-                      host: this.hosts.find(host => host.profile.hostId === id)!,
-                      service: this.service,
-                      activeCount: this.activeCountForHost(id),
-                      onOpen: this.onOpen,
-                      onPairAgain: this.onPairAgain,
-                      onDiagnostics: this.onDiagnostics
-                    })
-                  }, (id: string) => id)
-                  if (this.hosts.length) {
-                    GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
+                    Button({ type: ButtonType.Normal }) {
+                      Row({ space: 12 }) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 17, tint: $r('app.color.orca_accent') })
+                        }.width(16).height(21).flexShrink(0)
+                        Text($r('app.string.home_pair_computer'))
+                          .fontSize(ROW_TITLE_MEDIUM.fontSize)
+                          .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor($r('app.color.orca_accent'))
+                          .layoutWeight(1)
+                      }.width('100%').alignItems(VerticalAlign.Center)
+                    }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                      .borderRadius(RADIUS.control)
+                      .backgroundColor(Color.Transparent)
+                      .accessibilityText(localized($r('app.string.home_pair_computer')))
+                      .onClick(() => this.addComputer())
+                      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+                      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
                   }
-                  Button({ type: ButtonType.Normal }) {
-                    Row({ space: 12 }) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 17, tint: $r('app.color.orca_accent') })
-                      }.width(16).height(21).flexShrink(0)
-                      Text($r('app.string.home_pair_computer'))
-                        .fontSize(ROW_TITLE_MEDIUM.fontSize)
-                        .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor($r('app.color.orca_accent'))
-                        .layoutWeight(1)
-                    }.width('100%').alignItems(VerticalAlign.Center)
-                  }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                    .borderRadius(RADIUS.control)
-                    .backgroundColor(Color.Transparent)
-                    .accessibilityText(localized($r('app.string.home_pair_computer')))
-                    .onClick(() => this.addComputer())
-                    .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-                    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-                }
-                if (!this.activeRows.length) {
-                  Row() {
-                    this.sectionAction(localized($r('app.string.home_view_all_activity')), this.onAllActivity)
-                  }.width('100%').padding({ top: 6 })
-                }
-              }.width('100%').alignItems(HorizontalAlign.Start)
-                .padding({ left: SCREEN_INSET, right: SCREEN_INSET })
+                  if (!this.activeRows.length) {
+                    Row() {
+                      this.sectionAction(localized($r('app.string.home_view_all_activity')), this.onAllActivity)
+                    }.width('100%').padding({ top: 6 })
+                  }
+                }.width('100%').alignItems(HorizontalAlign.Start)
+                  .padding({ left: SCREEN_INSET, right: SCREEN_INSET })
+              }
             }
             .width('100%')
             .constraintSize({ maxWidth: 640 })
-            .padding({ bottom: homeCompactBottomPadding(this.bottomInset, this.wide) })
+            .padding({ bottom: homeCompactBottomPadding(this.bottomInset, false) })
             .alignItems(HorizontalAlign.Start)
           }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
 
-          if (!this.wide) {
-            FloatingSearchBar({
-              placeholder: localized($r('app.string.home_search_sessions')),
-              searchA11y: localized($r('app.string.home_search_sessions')),
-              showFilter: false,
-              showAdd: true,
-              addLabel: localized($r('app.string.action_add_computer')),
-              readOnlyTrigger: true,
-              bottomInset: this.bottomInset,
-              onSearchTap: () => this.onSearch(),
-              onAdd: () => this.addComputer()
-            })
-          }
+          FloatingSearchBar({
+            query: this.query,
+            placeholder: localized($r('app.string.home_search_all')),
+            searchA11y: localized($r('app.string.home_search_all')),
+            showFilter: false, showAdd: this.online(),
+            addLabel: localized(this.sideChats().length ? $r('app.string.home_start') : $r('app.string.ws_new')),
+            bottomInset: this.bottomInset,
+            onQueryChange: (value: string) => this.query = value,
+            onAdd: () => this.start()
+          }).constraintSize({ maxWidth: 640 })
         }.width('100%').layoutWeight(1)
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
+      .bindSheet($$this.startOpen, this.startSheet(), {
+        title: { title: localized(this.creatingBot ? $r('app.string.bot_create_new') : $r('app.string.home_start')) },
+        height: SheetSize.LARGE, showClose: !this.creatingBot, preferType: SheetType.BOTTOM,
+        blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
+        onDisappear: () => {
+          if (this.workspaceAfterDismiss) {
+            this.workspaceAfterDismiss = false;
+            this.onWorkspace();
+          }
+        }
+      })
   }
 }
