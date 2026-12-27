@@ -461,3 +461,44 @@ test('a replacement Bot cannot inherit the prior approval key or accept its old 
   assert.equal(calls.length, 1);
   feed.close();
 });
+
+test('late approval success and failure cannot settle, refence or restart a replacement epoch', async () => {
+  for (const fail of [false, true]) {
+    const pending = Promise.withResolvers();
+    let listener, prompts = [], reads = 0, closed = 0;
+    const sent = [];
+    const journal = (epoch, fence) => ({ sessionId: 's', epoch, fence, liveCursor: { epoch, sequence: 1 },
+      items: [{ itemId: 'same', sequence: 1, revision: 1, body: {
+        kind: 'approval', options: [{ id: 'ok', label: 'OK' }], resolution: { state: 'pending' }
+      } }] });
+    const resolved = fence => ({ ok: true, fence, value: {
+      itemId: 'same', revision: 2, resolution: { state: 'resolved' }
+    } });
+    const rpc = {
+      async readChat() { reads++; return { ok: true, page: journal('old', 1) }; },
+      subscribeChat(_id, fn) { listener = fn; return { async unsubscribe() { closed++; } }; },
+      async respondToPrompt(_id, fence) {
+        sent.push(fence);
+        return sent.length === 1 ? pending.promise : resolved(4);
+      }
+    };
+    const feed = new BotGroupPrompts(rpc, [], 'host/group', rows => { prompts = rows; });
+    feed.sync([{ sessionId: 's', botId: 'a' }]);
+    await Promise.resolve();
+    const old = prompts[0];
+    const submitting = feed.respond(old, 'ok');
+    listener({ type: 'batch', sessionId: 's', page: journal('new', 3), fence: 3 });
+    const current = prompts[0];
+    assert.notEqual(current.key, old.key);
+    if (fail) pending.reject(new Error('late failure'));
+    else pending.resolve(resolved(99));
+    await submitting;
+    assert.equal(reads, 1);
+    assert.equal(closed, 0);
+    assert.deepEqual(prompts, [current]);
+    await feed.respond(current, 'ok');
+    assert.deepEqual(sent, [1, 3]);
+    assert.deepEqual(prompts, []);
+    feed.close();
+  }
+});

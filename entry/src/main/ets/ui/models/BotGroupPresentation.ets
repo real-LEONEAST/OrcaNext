@@ -108,34 +108,27 @@ export interface GroupWindow {
   reload: boolean;
 }
 
-function contiguousStart(rows: GroupMessage[]): number {
-  for (let index = rows.length - 1; index > 0; index--) {
-    if (rows[index - 1].sequence + 1 !== rows[index].sequence) {
-      return index;
-    }
-  }
-  return 0;
-}
-
 export function mergeGroupWindow(group: BotGroup, current: GroupMessage[], hasEarlier: boolean, page: GroupPage,
   before?: number): GroupWindow {
   const recent = page.messages.slice().sort((a, b) => a.sequence - b.sequence);
-  const start = contiguousStart(recent);
-  const reset: GroupWindow = { messages: recent.slice(start), hasEarlier: start > 0 || page.hasEarlier, reload: false };
-  const gap = start > 0 || contiguousStart(current) > 0;
+  const reset: GroupWindow = { messages: recent, hasEarlier: page.hasEarlier, reload: false };
   const changed = groupMemberVersion(group) !== groupMemberVersion(page.group);
   if (before !== undefined) {
-    // An earlier page cannot replace the latest view or introduce a gap in its middle.
-    if (gap || changed || before !== current[0]?.sequence || recent.some(row => row.sequence >= before) ||
-      (recent.length ? recent[recent.length - 1].sequence + 1 !== before : page.hasEarlier) ||
-      recent.some(row => current.some(existing => existing.id === row.id))) {
+    // Sequence numbers are shared by threads. The server's exclusive cursor,
+    // not integer adjacency, establishes where an earlier page attaches.
+    const existing = new Set(current.map(row => row.id));
+    if (changed || before !== current[0]?.sequence ||
+      (recent.length ? recent[recent.length - 1].sequence >= before : page.hasEarlier) ||
+      recent.some(row => existing.has(row.id))) {
       return { messages: [], hasEarlier: false, reload: true };
     }
     return { messages: recent.concat(current), hasEarlier: page.hasEarlier, reload: false };
   }
-  if (gap || changed || !current.length || !recent.length || !page.hasEarlier) {
+  if (changed || !current.length || !recent.length || !page.hasEarlier) {
     return reset;
   }
+  // A tail refresh has no before cursor. Require a matching overlap or
+  // demonstrably adjacent endpoints before retaining cached older rows.
   const boundary = recent[0];
   const overlap = current.findIndex(row => row.sequence === boundary.sequence);
   if (overlap < 0 && current[current.length - 1].sequence + 1 !== boundary.sequence) {

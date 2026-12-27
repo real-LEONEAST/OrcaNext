@@ -8,6 +8,7 @@ import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { InitialGroup } from '../entry/src/main/ets/ui/models/HomeBotList.ets';
 import { KeyedDataSource } from '../entry/src/main/ets/ui/models/KeyedDataSource.ets';
 import { groupFaces } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
+import { BotGroupPrompts } from '../entry/src/main/ets/ui/models/BotGroupPrompts.ets';
 import * as presentation from '../entry/src/main/ets/ui/models/BotGroupPresentation.ets';
 import * as room from '../entry/src/main/ets/ui/models/BotGroupRoom.ets';
 
@@ -32,7 +33,7 @@ function controller(overrides = {}) {
   const js = ts.transpileModule('class Page { ' + methods + ' }', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
-  const deps = { ...presentation, ...room, InitialGroup, ConnectionState, RpcError, matchesGroupPost,
+  const deps = { ...presentation, ...room, BotGroupPrompts, InitialGroup, ConnectionState, RpcError, matchesGroupPost,
     sessionDrafts, watchHomePins: () => () => {}, setInterval: () => -1, clearInterval() {}, SheetSize: { LARGE: 1 },
     $r: id => id, localized: id => id, friendlyError: (_error, fallback) => fallback };
   const Page = Function(...Object.keys(deps), js + ';return Page')(...Object.values(deps));
@@ -274,7 +275,10 @@ test('window retains only matching overlaps and rebuilds on membership, session,
   const earlier = merge(page([2, 1], group(), false), 3);
   assert.deepEqual(seq(earlier), [1, 2, 3, 4, 5]);
   assert.equal(earlier.hasEarlier, false);
-  assert.equal(merge(page([1]), 3).reload, true);
+  assert.deepEqual(seq(merge(page([1]), 3)), [1, 3, 4, 5]);
+  assert.equal(merge(page([1, 3]), 3).reload, true);
+  assert.equal(merge(page([]), 3).reload, true);
+  assert.equal(merge({ ...page([1]), messages: [{ ...message(1), id: 'm5' }] }, 3).reload, true);
   assert.equal(merge(page([2]), 4).reload, true);
   assert.equal(merge(page([2], different), 3).reload, true);
 });
@@ -357,6 +361,7 @@ const groupResources = [
   {"key":"bg_first_message","zh":"还没有消息，发一句话开始群聊吧。","en":"No messages yet. Send the first message.","placeholders":[]},
   {"key":"bg_identity","zh":"部分本机成员无法识别，请核对电脑上的名单。","en":"Some local members could not be identified. Check the roster on the computer.","placeholders":[]},
   {"key":"bg_invalid_name","zh":"请输入群名，最多 64 个 UTF-16 码元，不能包含控制字符。","en":"Enter a name of up to 64 UTF-16 code units without control characters.","placeholders":[]},
+  {"key":"bg_keep_pending","zh":"保留待核对消息，继续输入","en":"Keep pending and write another message","placeholders":[]},
   {"key":"bg_latest","zh":"查看新消息","en":"View new messages","placeholders":[]},
   {"key":"bg_local","zh":"本机 · %s","en":"Local · %s","placeholders":["%s"]},
   {"key":"bg_manage","zh":"管理成员","en":"Manage members","placeholders":[]},
@@ -420,7 +425,7 @@ test('same-id owner echo with a different file reference or image never clears t
   assert.deepEqual(c.attachments, []);
 });
 
-test('earlier pages cannot downgrade the revision, renew a failed write gate or splice across holes', async () => {
+test('earlier pages cannot downgrade the revision, renew a failed write gate or discard rows separated by another thread', async () => {
   const latest = group('g', 5);
   let reads = 0;
   const c = controller({ group: latest, messages: [message(4), message(5)], hasEarlier: true, rpc: () => ({
@@ -446,9 +451,13 @@ test('earlier pages cannot downgrade the revision, renew a failed write gate or 
   assert.equal(c.roomReady, false);
   const merge = (current, incoming, before) =>
     presentation.mergeGroupWindow(latest, current.map(message), true, page(incoming, latest), before);
-  assert.equal(merge([4, 5], [1, 3], 4).reload, true);
-  assert.deepEqual(merge([1, 3, 4], [4, 5]).messages.map(row => row.sequence), [4, 5]);
-  assert.deepEqual(merge([1], [2, 4, 5]).messages.map(row => row.sequence), [4, 5]);
+  // Sequence 2 belongs to a side thread. Preserve 1 through initial read, paging and tail refresh.
+  for (const result of [merge([], [1, 3, 4, 5]), merge([4, 5], [1, 3], 4), merge([1, 3, 4], [4, 5])]) {
+    assert.equal(result.reload, false);
+    assert.deepEqual(result.messages.map(row => row.sequence), [1, 3, 4, 5]);
+  }
+  assert.deepEqual(merge([1], [2, 4, 5]).messages.map(row => row.sequence), [1, 2, 4, 5]);
+  assert.deepEqual(merge([1, 3, 4], [3, 5]).messages.map(row => row.sequence), [3, 5]);
 });
 
 test('client session restores drafts on direct and restored entry, without another host or client seeing them', async () => {
@@ -584,4 +593,187 @@ test('two to three members changes the keys for both existing face slots', () =>
   const two = keys(bots.slice(0, 2));
   const three = keys(bots);
   for (let i = 0; i < 2; i++) assert.notEqual(two[i], three[i]);
+});
+
+test('membership mismatch invalidates approvals and uploads before the replacement tail returns', async () => {
+  const tail = Promise.withResolvers();
+  const a = group('g', 1, ['a']), b = group('g', 2, ['b']);
+  const writes = [], reads = [];
+  const card = { key: 'old', sessionId: 's-a' };
+  let closed = 0;
+  const c = controller({ group: a, messages: [message(3)], hasEarlier: true, prompts: [card], promptKey: card.key,
+    promptFeed: { close() { closed++; }, respond() { writes.push('answer'); } },
+    capabilities: ['bots.group-attachments.v1', 'agent-session.attachments.phone.v1'],
+    draft: 'old draft', attachments: [{ uri: 'photo', image: true }],
+    service: { rpcFor() { writes.push('upload'); } },
+    rpc: () => ({ async read(_id, _thread, before) {
+      reads.push(before);
+      return before ? page([1], b) : tail.promise;
+    }, stop() { writes.push('stop'); }, newThread() { writes.push('thread'); } }) });
+  const old = c.roomCurrent();
+  const loading = c.load(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [3, undefined]);
+  assert.equal(old(), false);
+  assert.equal(c.roomReady, false);
+  assert.equal(closed, 1);
+  assert.equal(c.promptKey, '');
+  assert.deepEqual(c.prompts, []);
+  const request = c.request;
+  c.answer(card, 'ok');
+  await c.send();
+  await c.pickAttachments(true);
+  c.stop();
+  c.newThread();
+  c.beginEdit(a);
+  assert.equal(c.request, request);
+  assert.deepEqual(writes, []);
+  tail.resolve(page([4], b));
+  await loading;
+  assert.equal(c.group, b);
+  assert.equal(c.roomReady, true);
+  assert.equal(old(), false);
+  assert.deepEqual(c.messages.map(row => row.sequence), [4]);
+});
+
+test('A to B to failed read to A never reuses an approval feed identity', async () => {
+  const a = group('g', 1, ['a']), b = group('g', 2, ['b']);
+  const item = { itemId: 'approval', sequence: 1, revision: 1, body: {
+    kind: 'approval', options: [{ id: 'ok', label: 'OK' }], resolution: { state: 'pending' }
+  } };
+  const sent = [];
+  let fence = 0, roster = a;
+  const rpc = {
+    async readChat({ sessionId }) {
+      return { ok: true, page: { sessionId, fence: ++fence, epoch: 'e', items: [item],
+        liveCursor: { epoch: 'e', sequence: 1 } } };
+    },
+    subscribeChat() { return { async unsubscribe() {} }; },
+    async respondToPrompt(...args) {
+      sent.push(args);
+      return { ok: true, value: { itemId: item.itemId, revision: 2, resolution: { state: 'resolved' } } };
+    }
+  };
+  const c = controller({ group: a, capabilities: ['agent-session.structured.v1'], service: { rpcFor: () => rpc },
+    rpc: () => ({ async read() { if (!roster) throw Error('offline'); return page([], roster, false); } }) });
+  await c.load();
+  const old = c.prompts[0];
+  roster = b;
+  await c.load();
+  assert.equal(c.prompts[0].botId, 'b');
+  roster = undefined;
+  await c.load();
+  assert.deepEqual(c.prompts, []);
+  roster = group('g', 3, ['a']);
+  await c.load();
+  assert.equal(c.prompts[0].botId, 'a');
+  assert.notEqual(c.prompts[0].key, old.key);
+  await assert.rejects(c.promptFeed.respond(old, 'ok'), { code: 'group_prompt_changed' });
+  assert.deepEqual(sent, []);
+  await c.promptFeed.respond(c.prompts[0], 'ok');
+  assert.deepEqual(sent.map(args => args.slice(0, 2)), [['s-a', 3]]);
+  c.closePrompts();
+});
+
+test('unconfirmed text can be parked after a conflict and retried unchanged independently of a fresh draft', async () => {
+  const attempts = [];
+  let next = 0, dialog;
+  const groups = {
+    preparePost: (g, threadId, text) => ({ groupId: g.id, threadId, text, messageId: 'id' + ++next, revision: g.revision }),
+    async send(post) {
+      attempts.push(post);
+      if (attempts.length === 1) throw new Error('timeout');
+      if (post.revision === 1) throw new RpcError('conflict', 'stale revision');
+      return true;
+    },
+    async read() { return page([], group('g', 2), false); }
+  };
+  const c = controller({ draft: 'first', rpc: () => groups, service: { rpcFor: () => ({ groups }) },
+    getUIContext: () => ({ showAlertDialog(options) { dialog = options; } }) });
+  await c.send();
+  assert.equal(c.group.revision, 2);
+  const original = c.held;
+  await c.send();
+  assert.equal(c.held, original);
+  c.deferHeld();
+  assert.deepEqual(c.deferred, [original]);
+  assert.equal(c.composerReady(), true);
+  assert.equal(c.draft, '');
+  c.draft = 'second';
+  await c.retryDeferred(original);
+  assert.equal(c.draft, 'second');
+  assert.equal(c.canSend(), true);
+  await c.send();
+  assert.deepEqual(attempts.map(p => [p.messageId, p.revision, p.text]),
+    [...Array(3).fill(['id1', 1, 'first']), ['id2', 2, 'second']]);
+  assert.equal(c.draft, '');
+  assert.deepEqual(c.deferred, [original]);
+  c.confirmDiscard(original, 0);
+  dialog.primaryButton.action();
+  assert.deepEqual(c.deferred, [original]);
+  dialog.secondaryButton.action();
+  assert.deepEqual(c.deferred, []);
+  assert.match(source, /bg_keep_pending[\s\S]*?\.onClick\(\(\) => this\.deferHeld\(\)\)/);
+});
+
+test('late exit of an overlapping room instance cannot overwrite or resurrect pending messages', async () => {
+  const service = { observeHosts: () => () => {} };
+  const enter = async () => {
+    const c = controller({ service, entryMode: 'room', initialGroupId: 'g', restoredGroup: page([1]),
+      rpc: () => ({ read: async () => page([1]) }) });
+    c.aboutToAppear();
+    await c.load();
+    return c;
+  };
+  const older = await enter();
+  older.draft = 'stale';
+  older.held = { messageId: 'stale' };
+  const latest = await enter();
+  latest.draft = 'newer';
+  latest.held = { messageId: 'current' };
+  latest.deferred = [{ messageId: 'parked' }];
+  latest.aboutToDisappear();
+  older.aboutToDisappear();
+  const restored = await enter();
+  assert.equal(restored.draft, 'newer');
+  assert.equal(restored.held.messageId, 'current');
+  assert.equal(restored.deferred[0].messageId, 'parked');
+  const sent = await enter();
+  sent.clearDraft();
+  sent.deferred = [];
+  sent.aboutToDisappear();
+  restored.aboutToDisappear();
+  const empty = await enter();
+  assert.equal(empty.draft, '');
+  assert.equal(empty.held, undefined);
+  assert.deepEqual(empty.deferred, []);
+  empty.aboutToDisappear();
+});
+
+test('image decoder callbacks require both the preview generation and path, even when names repeat', async () => {
+  const c = controller({ capabilities: ['agent-session.attachments.phone.v1'],
+    rpc: () => ({ readImage: async image => image.path }) });
+  const open = path => c.previewImage({ path, name: 'photo.png' });
+  await open('p1');
+  const stale = c.imageDecodeError(c.preview, c.imagePath);
+  await open('p2');
+  stale();
+  c.imageDecodeError(c.preview, 'p1')();
+  assert.equal(c.imageProblem, '');
+  await open('p1');
+  stale();
+  assert.equal(c.imageProblem, '');
+  c.imageDecodeError(c.preview, c.imagePath)();
+  assert.equal(c.imageProblem, 'app.string.bg_image_failed');
+  assert.match(source, /\.onError\(this\.imageDecodeError\(this\.preview, this\.imagePath\)\)/);
+});
+
+test('image-only pending posts show a distinct position, count and basename without host directories', () => {
+  const c = controller();
+  const post = { text: '', images: ['/host/private/cat.png', '/host/private/dog.png'] };
+  const first = c.pendingSummary(post, 0);
+  assert.match(first, /^#1 .*× 2 .*cat\.png$/);
+  assert.doesNotMatch(first, /private/);
+  assert.match(c.pendingSummary(post, 1), /^#2 /);
+  assert.match(c.pendingSummary({ text: '', images: ['D:\\private\\dog.png'] }, 2), /^#3 .*× 1 .*dog\.png$/);
 });

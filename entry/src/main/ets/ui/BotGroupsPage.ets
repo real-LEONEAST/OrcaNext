@@ -24,7 +24,8 @@ import { localized, localizedArgs } from './models/Localized';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
 import { botMentionRank, chatMentionAt, editBotMentions } from './models/ChatMentions';
-import { GroupContact, groupAcceptsAttachments, groupContacts, groupPostRefused, groupPostText,
+import { GroupContact, groupAcceptsAttachments, groupContacts, groupPostHasAttachments, groupPostRefused,
+  groupPostText, groupTranscriptText,
   MAX_GROUP_DRAFT_ATTACHMENTS, uploadGroupAttachments } from './models/BotGroupRoom';
 import { friendlyError } from './models/Presentation';
 
@@ -36,8 +37,14 @@ interface GroupDraft {
   deferred?: GroupPost[];
 }
 
+interface DraftSession {
+  generation: number;
+  owners: Map<string, number>;
+  drafts: Map<string, GroupDraft>;
+}
+
 // Shared only by pages belonging to the same in-memory client session.
-const sessionDrafts = new WeakMap<OrcaClientService, Map<string, GroupDraft>>();
+const sessionDrafts = new WeakMap<OrcaClientService, DraftSession>();
 
 @Component
 export struct BotGroupsPage {
@@ -95,6 +102,9 @@ export struct BotGroupsPage {
   @State private imageSource: string = '';
   @State private imageProblem: string = '';
   private drafts = new Map<string, GroupDraft>();
+  private draftOwners?: Map<string, number>;
+  private instanceGeneration = 0;
+  private imagePath = '';
   @State private deferred: GroupPost[] = [];
   private exiting = false;
   private statusRequest = 0;
@@ -113,8 +123,14 @@ export struct BotGroupsPage {
   aboutToAppear(): void {
     this.alive = true;
     this.exiting = false;
-    this.drafts = sessionDrafts.get(this.service!) ?? new Map<string, GroupDraft>();
-    sessionDrafts.set(this.service!, this.drafts);
+    let session = sessionDrafts.get(this.service!);
+    if (!session) {
+      session = { generation: 0, owners: new Map<string, number>(), drafts: new Map<string, GroupDraft>() };
+      sessionDrafts.set(this.service!, session);
+    }
+    this.instanceGeneration = ++session.generation;
+    this.draftOwners = session.owners;
+    this.drafts = session.drafts;
     this.boundHost = this.hostId;
     this.bindBack?.(() => {
       this.back();
@@ -283,6 +299,8 @@ export struct BotGroupsPage {
   private closePrompts(): void {
     this.promptFeed?.close();
     this.promptFeed = undefined;
+    this.prompts = [];
+    this.promptKey = '';
   }
 
   private roomKey(): string {
@@ -298,6 +316,11 @@ export struct BotGroupsPage {
       return;
     }
     const key = JSON.stringify([hostId, this.group.id, this.thread]);
+    // Keep ownership even after a newer page clears the draft. An old
+    // disappearance must neither overwrite new data nor resurrect a sent post.
+    if (this.draftOwners && this.draftOwners.get(key) !== this.instanceGeneration) {
+      return;
+    }
     if (!this.draft && !this.attachments?.length && !this.contact && !this.held && !this.deferred?.length) {
       this.drafts.delete(key);
       return;
@@ -307,7 +330,11 @@ export struct BotGroupsPage {
   }
 
   private restoreDraft(): void {
-    const draft = this.drafts.get(this.roomKey());
+    const key = this.roomKey();
+    if (this.group && this.draftOwners && (this.draftOwners.get(key) ?? 0) < this.instanceGeneration) {
+      this.draftOwners.set(key, this.instanceGeneration);
+    }
+    const draft = this.drafts.get(key);
     this.draft = draft?.text ?? '';
     this.attachments = draft?.attachments ?? [];
     this.contact = draft?.contact;
@@ -419,6 +446,12 @@ export struct BotGroupsPage {
         const window = mergeGroupWindow(this.group ?? page.group, reset ? [] : this.messages,
           this.hasEarlier, page, before);
         if (window.reload) {
+          // Never allow a write to cancel the authoritative reload and use a
+          // session that the earlier page just showed may no longer belong here.
+          this.roomReady = false;
+          this.closePrompts();
+          this.roomGeneration++;
+          this.picking = false;
           this.loading = false;
           await this.load(false, true, true);
           return;
@@ -471,6 +504,9 @@ export struct BotGroupsPage {
   }
 
   private beginEdit(group?: BotGroup): void {
+    if (group && !this.roomReady) {
+      return;
+    }
     this.request++;
     this.loading = false;
     this.editing = group;
@@ -591,27 +627,65 @@ export struct BotGroupsPage {
       return;
     }
     if (this.held) {
-      // Detach the immutable, already uploaded request from the composer. Never
-      // submit a different body under its id or copy pending text into a new send.
-      this.deferred = [...this.deferred, this.held];
-      this.clearDraft();
-      this.problem = '';
+      this.deferHeld();
     } else {
       this.attachments = this.attachments.filter(item => item.uri !== uri);
     }
   }
 
+  private deferHeld(): void {
+    if (!this.alive || !this.held || this.busy || this.picking) {
+      return;
+    }
+    // The old payload and revision belong to that message id. A fresh draft
+    // starts empty, including when the host has since changed the roster.
+    this.deferred = [...this.deferred, this.held];
+    this.clearDraft();
+    this.problem = '';
+  }
+
+  private pendingSummary(post: GroupPost, index: number): string {
+    const prefix = '#' + (index + 1) + ' · ';
+    const text = groupTranscriptText(post.text, localized($r('app.string.bg_attachment'))).trim();
+    if (!post.images?.length) {
+      return prefix + text;
+    }
+    const file = post.images[0].split(/[\\/]/).pop() ?? '';
+    return prefix + localized($r('app.string.agent22_media_image')) + ' × ' + post.images.length +
+      ' · ' + (text || file);
+  }
+
+  private canRetryDeferred(post: GroupPost): boolean {
+    return this.alive && this.online && this.roomReady && !this.loading && !this.busy && !this.picking &&
+      (!groupPostHasAttachments(post) || groupAcceptsAttachments(this.capabilities, this.group));
+  }
+
   private async retryDeferred(post: GroupPost): Promise<void> {
-    if (!groupAcceptsAttachments(this.capabilities, this.group) ||
-      !this.deferred.some(item => item.messageId === post.messageId)) {
+    const saved = this.deferred.find(item => item.messageId === post.messageId);
+    if (!saved || !this.canRetryDeferred(saved)) {
       return;
     }
     const current = this.roomCurrent();
     await this.perform(localized($r('app.string.bg_send_unconfirmed')), async () => {
-      const confirmed = await this.rpc().send(post);
+      const confirmed = await this.rpc().send(saved);
       if (confirmed && current()) {
-        this.deferred = this.deferred.filter(item => item.messageId !== post.messageId);
+        this.deferred = this.deferred.filter(item => item.messageId !== saved.messageId);
       }
+    });
+  }
+
+  private confirmDiscard(post: GroupPost, index: number): void {
+    const scope = this.roomScope();
+    this.getUIContext().showAlertDialog({
+      title: localized($r('app.string.queue_remove')),
+      message: this.pendingSummary(post, index) + '\n' + localized($r('app.string.pres_send_unconfirmed')),
+      primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
+      secondaryButton: { value: localized($r('app.string.queue_remove')), fontColor: $r('app.color.orca_danger'),
+        action: () => {
+          if (this.alive && !this.busy && scope === this.roomScope()) {
+            this.deferred = this.deferred.filter(item => item.messageId !== post.messageId);
+          }
+        } }
     });
   }
 
@@ -788,6 +862,7 @@ export struct BotGroupsPage {
     }
     const current = this.roomCurrent();
     const preview = ++this.preview;
+    this.imagePath = image.path;
     this.imageTitle = image.name;
     this.imageSource = '';
     this.imageProblem = '';
@@ -802,6 +877,15 @@ export struct BotGroupsPage {
         this.imageProblem = localized($r('app.string.bg_image_preview_failed'));
       }
     }
+  }
+
+  private imageDecodeError(preview: number, path: string): () => void {
+    return () => {
+      if (this.alive && this.sheetOpen && this.sheet === 'image' && preview === this.preview &&
+        path === this.imagePath) {
+        this.imageProblem = localized($r('app.string.bg_image_failed'));
+      }
+    };
   }
 
   private answer(prompt: GroupPrompt, option?: string, answers?: QuestionAnswer[]): void {
@@ -1001,9 +1085,7 @@ export struct BotGroupsPage {
         Notice({ title: this.imageProblem })
       } else if (this.imageSource) {
         Image(this.imageSource).width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
-          .accessibilityText(this.imageTitle).onError(() => {
-            this.imageProblem = localized($r('app.string.bg_image_failed'));
-          })
+          .accessibilityText(this.imageTitle).onError(this.imageDecodeError(this.preview, this.imagePath))
       } else {
         Notice({ title: localized($r('app.string.bg_reading_image')) })
       }
@@ -1198,19 +1280,23 @@ export struct BotGroupsPage {
     if (this.problem && !this.held) {
       Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
     }
-    ForEach(this.deferred, (post: GroupPost) => {
-      Row({ space: 8 }) {
-        Text(localized($r('app.string.one_pending')) + ' · ' + (post.text || localized($r('app.string.bg_attachment'))))
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-          .fontSize(13).fontColor($r('app.color.orca_secondary'))
-        Button(localized($r('app.string.bg_check'))).constraintSize({ minHeight: 44 })
-          .enabled(this.online && !this.loading && !this.busy).onClick(() => this.refresh()).focusBox(actionFocus())
-        Button(localized($r('app.string.retry_with_original'))).constraintSize({ minHeight: 44, maxWidth: '42%' })
-          .enabled(this.online && this.roomReady && !this.loading && !this.busy &&
-            groupAcceptsAttachments(this.capabilities, this.group))
-          .onClick(() => this.retryDeferred(post)).focusBox(actionFocus())
+    ForEach(this.deferred, (post: GroupPost, index: number) => {
+      Column({ space: 4 }) {
+        Text(this.pendingSummary(post, index)).width('100%')
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13)
+          .fontColor($r('app.color.orca_secondary')).copyOption(CopyOptions.LocalDevice)
+        Row({ space: 4 }) {
+          Button(localized($r('app.string.bg_check'))).constraintSize({ minHeight: 44 }).layoutWeight(1)
+            .enabled(this.online && !this.loading && !this.busy).onClick(() => this.refresh()).focusBox(actionFocus())
+          Button(localized($r('app.string.bg_retry_send'))).constraintSize({ minHeight: 44 }).layoutWeight(1.5)
+            .enabled(this.canRetryDeferred(post)).onClick(() => this.retryDeferred(post))
+            .accessibilityText(localized($r('app.string.retry_with_original'))).focusBox(actionFocus())
+          Button(localized($r('app.string.queue_remove'))).constraintSize({ minHeight: 44 }).layoutWeight(1.7)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_danger')).fontSize(13)
+            .enabled(!this.busy).onClick(() => this.confirmDiscard(post, index)).focusBox(actionFocus())
+        }.width('100%')
       }.width('100%')
-    }, (post: GroupPost) => post.messageId)
+    }, (post: GroupPost, index: number) => JSON.stringify([post.messageId, index]))
     if (this.held && !this.busy) {
       Text($r('app.string.bg_send_unconfirmed')).fontSize(13).fontColor($r('app.color.orca_secondary')).width('100%')
       Row({ space: 8 }) {
@@ -1219,6 +1305,9 @@ export struct BotGroupsPage {
         Button(localized($r('app.string.bg_retry_send'))).constraintSize({ minHeight: 44 })
           .enabled(this.canSend() && !this.loading).onClick(() => this.send()).focusBox(actionFocus())
       }
+      Button(localized($r('app.string.bg_keep_pending'))).constraintSize({ minHeight: 44 })
+        .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+        .enabled(!this.picking).onClick(() => this.deferHeld()).focusBox(actionFocus())
     }
     this.contactCompletions()
   }

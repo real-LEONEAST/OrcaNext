@@ -22,6 +22,7 @@ class GroupPromptReader {
   readonly timeline = new ChatTimeline();
   readonly settled = new Map<string, number>();
   epoch = '';
+  epochGeneration = 0;
   work: ChatWorkState = {};
   marker?: CurrentRequestsMarker;
   requestItems?: ChatItem[];
@@ -35,6 +36,9 @@ class GroupPromptReader {
   }
 }
 
+// A failed read can rebuild a feed without changing the page's room scope.
+let nextFeedGeneration = 0;
+
 // One feed per authoritative room, using its host's RuntimeRpc for every member read and answer.
 export class BotGroupPrompts {
   private readonly rpc: RuntimeRpc;
@@ -42,6 +46,7 @@ export class BotGroupPrompts {
   private readonly scope: string;
   private readonly changed: (prompts: GroupPrompt[]) => void;
   private readonly readers = new Map<string, GroupPromptReader>();
+  private readonly feedGeneration = ++nextFeedGeneration;
   private generation = 0;
 
   constructor(rpc: RuntimeRpc, capabilities: string[], scope: string, changed: (prompts: GroupPrompt[]) => void) {
@@ -126,6 +131,7 @@ export class BotGroupPrompts {
       return false;
     }
     if (reader.epoch !== page.epoch) {
+      reader.epochGeneration++;
       reader.settled.clear();
     }
     reader.epoch = page.epoch;
@@ -216,8 +222,8 @@ export class BotGroupPrompts {
   }
 
   private key(reader: GroupPromptReader, item: ChatItem): string {
-    return JSON.stringify([this.scope, reader.member.botId, reader.member.sessionId, reader.generation,
-      reader.epoch, item.itemId, item.revision]);
+    return JSON.stringify([this.scope, this.feedGeneration, reader.member.botId, reader.member.sessionId,
+      reader.generation, reader.epoch, reader.epochGeneration, item.itemId, item.revision]);
   }
 
   private publish(): void {
@@ -249,26 +255,32 @@ export class BotGroupPrompts {
     if (!structured && (!selected || selected.length > 1024)) {
       throw new RpcError('invalid_argument', 'Group request answer is too long');
     }
+    // The same reader may receive a new journal while this RPC is in flight.
+    // Capture the complete card identity, including feed, Bot and journal generation.
+    const submitted = this.key(reader, item);
+    const current = (): boolean => this.current(reader) && reader.retryAt === 0 && this.key(reader, item) === submitted;
     try {
       const result = await this.rpc.respondToPrompt(reader.member.sessionId, reader.timeline.fence, kind,
         item.itemId, item.revision, selected, structured ? answers : undefined);
+      if (!current()) {
+        return;
+      }
       if (!result?.ok || result.value?.itemId !== item.itemId || result.value.revision < item.revision ||
         result.value.resolution?.state !== 'resolved') {
         throw new RpcError('group_prompt_changed', 'The host did not confirm the group request answer');
       }
-      if (this.current(reader)) {
-        reader.timeline.trackFence(result.fence);
-        reader.settled.set(item.itemId, item.revision);
-        this.publish();
-      }
+      reader.timeline.trackFence(result.fence);
+      reader.settled.set(item.itemId, item.revision);
+      this.publish();
     } catch (error) {
-      if (this.current(reader)) {
-        this.remove(reader);
-        const next = new GroupPromptReader(reader.member, ++this.generation);
-        this.readers.set(reader.member.sessionId, next);
-        this.publish();
-        this.open(next);
+      if (!current()) {
+        return;
       }
+      this.remove(reader);
+      const next = new GroupPromptReader(reader.member, ++this.generation);
+      this.readers.set(reader.member.sessionId, next);
+      this.publish();
+      this.open(next);
       throw error as Error;
     }
   }

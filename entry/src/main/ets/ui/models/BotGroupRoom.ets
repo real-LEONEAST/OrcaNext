@@ -1,5 +1,5 @@
 import {
-  BotGroup, GROUP_ATTACHMENTS, GROUP_MAX_IMAGES, GROUP_MAX_IMAGE_BYTES, GroupRemoteReply, isGroupStorePath
+  BotGroup, GROUP_ATTACHMENTS, GROUP_MAX_IMAGES, GROUP_MAX_IMAGE_BYTES, GroupPost, GroupRemoteReply, isGroupStorePath
 } from '../../rpc/BotGroupsRpc';
 import { RpcError } from '../../rpc/RpcConnection';
 import type { DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
@@ -50,18 +50,24 @@ export function groupPostText(group: BotGroup, bots: DesktopBot[], draft: string
   return ('@' + current.name + '\n' + text).trimEnd();
 }
 
+function groupFileReference(line: string): string {
+  if (!line.startsWith('@')) {
+    return '';
+  }
+  const quote = line.charAt(1);
+  const quoted = (quote === '"' || quote === "'") && line.endsWith(quote);
+  const path = quoted ? line.slice(2, -1) : line.slice(1);
+  return isGroupStorePath(path) && workspaceReference(path) === line ? path : '';
+}
+
+export function groupPostHasAttachments(post: GroupPost): boolean {
+  return !!post.images?.length || post.text.split('\n').some(line => !!groupFileReference(line));
+}
+
 export function groupTranscriptText(text: string, attachment: string = '附件'): string {
   return text.split('\n').map(line => {
-    if (!line.startsWith('@')) {
-      return line;
-    }
-    const quote = line.charAt(1);
-    const quoted = (quote === '"' || quote === "'") && line.endsWith(quote);
-    const path = quoted ? line.slice(2, -1) : line.slice(1);
-    if (isGroupStorePath(path) && workspaceReference(path) === line) {
-      return attachment + ' · ' + path.split(/[\\/]/).pop();
-    }
-    return line;
+    const path = groupFileReference(line);
+    return path ? attachment + ' · ' + path.split(/[\\/]/).pop() : line;
   }).join('\n');
 }
 
