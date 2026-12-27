@@ -1,13 +1,16 @@
-import { common, Want } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { bundleManager, common, CompletionHandler, OpenLinkOptions, Want } from '@kit.AbilityKit';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
+import { AboutLinkAttempt, LinkCompletionCallbacks, LinkHost, LinkOpenOptions } from './models/AboutLinks';
 import {
-  APP_AUTHOR_NAME, APP_RELEASES, APP_REPOSITORY, APP_STORE, AppRelease, LATEST_RELEASE_API, parseRelease
+  APP_AUTHOR_NAME, APP_AUTHOR_URL, APP_QINGQI_STORE, APP_RELEASES, APP_REPOSITORY, APP_STORE,
+  APP_UPSTREAM_REPO, AppRelease, LATEST_RELEASE_API, parseRelease
 } from './models/AppRelease';
 import { localized, localizedArgs } from './models/Localized';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
+import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS, SCREEN_INSET } from './theme/Theme';
 import { META, ROW_TITLE, ROW_SUBTITLE, lineHeightFp } from './theme/Typography';
 
@@ -20,10 +23,14 @@ export struct AboutSettings {
   @State private problem: string = '';
   @State private feedback: string = '';
   private generation: number = 0;
+  private linkGeneration: number = 0;
+  private linkBusy: boolean = false;
   private request?: http.HttpRequest;
 
   aboutToDisappear(): void {
     this.generation++;
+    this.linkGeneration++;
+    this.linkBusy = false;
     this.request?.destroy();
     this.request = undefined;
   }
@@ -79,6 +86,52 @@ export struct AboutSettings {
     }
   }
 
+  private async openQingqi(): Promise<void> {
+    if (this.linkBusy) return;
+    const token = ++this.linkGeneration;
+    this.linkBusy = true;
+    this.feedback = '';
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const host: LinkHost = {
+        canOpenLink: (link: string): boolean => bundleManager.canOpenLink(link),
+        openDeepLink: async (link: string, options: LinkOpenOptions): Promise<void> => {
+          const real: OpenLinkOptions = { appLinkingOnly: options.appLinkingOnly };
+          if (options.hideFailureTipDialog !== undefined) {
+            real.hideFailureTipDialog = options.hideFailureTipDialog;
+          }
+          const callbacks: LinkCompletionCallbacks | undefined = options.completionHandler;
+          if (callbacks) {
+            const handler: CompletionHandler = {
+              onRequestSuccess: (elementName: bundleManager.ElementName, message: string): void => {
+                callbacks.onSuccess();
+              },
+              onRequestFailure: (elementName: bundleManager.ElementName, message: string): void => {
+                callbacks.onFailure(message);
+              }
+            };
+            real.completionHandler = handler;
+          }
+          await context.openLink(link, real);
+        },
+        openWeb: async (uri: string): Promise<void> => {
+          const want: Want = { action: 'ohos.want.action.viewData', uri };
+          await context.startAbility(want);
+        },
+        sdkApiVersion: deviceInfo.sdkApiVersion,
+        isActive: (): boolean => token === this.linkGeneration,
+        reportFailure: (): void => {
+          if (token === this.linkGeneration) this.feedback = localized($r('app.string.about_open_failed'));
+        }
+      };
+      await new AboutLinkAttempt(host, APP_QINGQI_STORE, APP_STORE).run();
+    } catch {
+      if (token === this.linkGeneration) this.feedback = localized($r('app.string.about_open_failed'));
+    } finally {
+      if (token === this.linkGeneration) this.linkBusy = false;
+    }
+  }
+
   private async copy(url: string): Promise<void> {
     const token = this.generation;
     try {
@@ -90,7 +143,47 @@ export struct AboutSettings {
   }
 
   @Builder
-  link(label: Resource, url: string) {
+  authorRow() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        Text($r('app.string.about_author')).fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_ink'))
+        Text(APP_AUTHOR_NAME).layoutWeight(1).textAlign(TextAlign.End).fontSize(ROW_TITLE.fontSize)
+          .fontColor($r('app.color.orca_secondary')).copyOption(CopyOptions.LocalDevice)
+        UiIcon({ glyph: $r('app.media.ui_external_link'), iconSize: 14, tint: $r('app.color.orca_secondary') })
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
+      .backgroundColor(Color.Transparent).borderRadius(RADIUS.control).clip(true)
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .accessibilityText(localized($r('app.string.about_author')) + ' ' + APP_AUTHOR_NAME)
+      .accessibilityDescription($r('app.string.about_author_github_hint'))
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+      .onClick(() => this.open(APP_AUTHOR_URL))
+  }
+
+  @Builder
+  qingqiLink() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 6 }) {
+        Column({ space: 4 }) {
+          Row({ space: 6 }) {
+            Text($r('app.string.about_qingqi_store')).fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_ink'))
+            UiIcon({ glyph: $r('app.media.ui_external_link'), iconSize: 14, tint: $r('app.color.orca_secondary') })
+          }
+          Text($r('app.string.about_qingqi_fallback_hint')).fontSize(ROW_SUBTITLE.fontSize)
+            .lineHeight(lineHeightFp(ROW_SUBTITLE)).fontColor($r('app.color.orca_secondary')).width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }.width('100%').padding({ top: 12, bottom: 12, left: 16, right: 16 })
+      .backgroundColor(Color.Transparent).borderRadius(RADIUS.control).clip(true)
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .accessibilityText(localized($r('app.string.about_qingqi_store')) + ' ' +
+        localized($r('app.string.about_qingqi_fallback_hint')))
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+      .onClick(() => this.openQingqi())
+  }
+
+  @Builder
+  link(label: Resource, url: string, hint?: Resource) {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
         Column({ space: 4 }) {
@@ -100,6 +193,10 @@ export struct AboutSettings {
           }
           Text(url).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
             .fontColor($r('app.color.orca_accent')).wordBreak(WordBreak.BREAK_ALL).width('100%')
+          if (hint) {
+            Text(hint).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+              .fontColor($r('app.color.orca_secondary')).width('100%')
+          }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.layoutWeight(1).padding({ top: 12, bottom: 12, left: 16, right: 4 })
         .backgroundColor(Color.Transparent).borderRadius(RADIUS.control).clip(true)
@@ -130,15 +227,15 @@ export struct AboutSettings {
           .fontColor($r('app.color.orca_secondary'))
       }.width('100%').alignItems(HorizontalAlign.Start)
       GroupedCard({ onSheet: this.onSheet }) {
-        Row({ space: 12 }) {
-          Text($r('app.string.about_author')).fontSize(ROW_TITLE.fontSize).fontColor($r('app.color.orca_ink'))
-          Text(APP_AUTHOR_NAME).layoutWeight(1).textAlign(TextAlign.End).fontSize(ROW_TITLE.fontSize)
-            .fontColor($r('app.color.orca_secondary')).copyOption(CopyOptions.LocalDevice)
-        }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
+        this.authorRow()
         GroupedDivider({ insetStart: 16 })
         this.link($r('app.string.about_repository'), APP_REPOSITORY)
         GroupedDivider({ insetStart: 16 })
-        this.link($r('app.string.about_store'), APP_STORE)
+        this.link($r('app.string.about_upstream_repo'), APP_UPSTREAM_REPO)
+        GroupedDivider({ insetStart: 16 })
+        this.qingqiLink()
+        GroupedDivider({ insetStart: 16 })
+        this.link($r('app.string.about_store_web'), APP_STORE, $r('app.string.about_store_web_hint'))
       }
       if (this.feedback) {
         Text(this.feedback).fontSize(ROW_SUBTITLE.fontSize).fontColor($r('app.color.orca_secondary'))
