@@ -78,7 +78,8 @@ import {
   replaceChatMention, visibleBotMentions
 } from './models/ChatMentions';
 import { chatRefusalMessage, friendlyError, sendError } from './models/Presentation';
-import { acceptPromptSuggestion, canShowPromptSuggestion, promptSuggestion } from './models/OfficialParity';
+import { SettingsKeys } from './models/SettingsPrefs';
+import { acceptPromptSuggestion, canShowPromptSuggestion, PROMPT_SUGGESTION, PromptCandidate, PromptSuggestions } from './models/OfficialParity';
 import {
   resolveSurfaceMaterialForPreference, surfaceBlurOptions, surfaceBlurStyle, surfaceBorder, surfaceShadow,
   surfaceSheetBackground, surfaceSheetBlurStyle
@@ -185,6 +186,11 @@ export struct ChatPane {
   @State private changingOption: boolean = false;
   @State private picking: boolean = false;
   @State private dictating: boolean = false;
+  private readonly predictions = new PromptSuggestions();
+  private refreshPredictions?: () => void;
+  @StorageProp(SettingsKeys.chatSuggestions) @Watch('predictionPreference') private predictionsEnabled: boolean = true;
+  @State private candidate?: PromptCandidate = undefined;
+  @State private queuedCount: number = 0;
   @State private suggestionCleared: boolean = true;
   @State private prompts: ChatItem[] = [];
   @State private promptOpen: boolean = false;
@@ -406,6 +412,8 @@ export struct ChatPane {
     this.slow = false;
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
+    this.refreshPredictions = undefined;
+    this.candidate = undefined;
     clearTimeout(this.requestTimer);
     this.requestMarker = undefined;
     this.requestItems = undefined;
@@ -568,13 +576,31 @@ export struct ChatPane {
       if (!this.readOnly) {
         this.loadChatOptions(generation).catch(() => {});
       }
+      // Start the ordinary stream without waiting for a slow status reply. Upgrade once,
+      // from the latest cursor, if that same connection later confirms support.
+      let subscription = 0;
+      let requested = false;
       let ended = false;
-      this.stream = rpc.subscribeChat(this.sessionId, (event, error) => {
-        if (current() && !ended) {
-          ended = !!error || event?.type === 'end';
-          this.receive(event, error);
-        }
-      }, this.timeline.liveCursor);
+      const connect = (): void => {
+        if (!current() || ended) return;
+        const ask = !this.readOnly && this.agent === 'codex' && this.predictionsEnabled &&
+          this.capabilities?.includes(PROMPT_SUGGESTION) === true;
+        if (subscription && ask === requested) return;
+        const ticket = ++subscription;
+        requested = ask;
+        this.stream?.unsubscribe().catch(() => {});
+        this.suggestionCleared = true;
+        this.candidate = undefined;
+        this.predictions?.reset();
+        this.stream = rpc.subscribeChat(session, (event, error, negotiated) => {
+          if (ticket === subscription && current() && !ended) {
+            ended = !!error || event?.type === 'end';
+            this.receive(event, error, requested && negotiated === true);
+          }
+        }, this.timeline.liveCursor, ask);
+      };
+      this.refreshPredictions = connect;
+      connect();
     } catch (error) {
       if (current()) {
         this.receive(undefined, error as Error);
@@ -607,7 +633,7 @@ export struct ChatPane {
     this.work = { working: source.working, latestTurn: source.latestTurn, actionablePromptIds: source.actionablePromptIds };
   }
 
-  private receive(event?: ChatEvent, error?: Error): void {
+  private receive(event?: ChatEvent, error?: Error, negotiated: boolean = false): void {
     if ((event?.sessionId && event.sessionId !== this.sessionId) ||
       (event?.page?.sessionId && event.page.sessionId !== this.sessionId)) {
       return;
@@ -642,6 +668,19 @@ export struct ChatPane {
       // The journal may remove the pending item while the status feed is unavailable.
       const pending = this.asyncQuestion?.itemId || this.draft.pendingQuestion;
       if (pending && event.batch.removedItemIds.includes(pending)) this.showQuestion(undefined);
+    }
+    if (event?.type === 'reset' || (event?.page?.epoch && event.page.epoch !== this.timeline.journalEpoch) ||
+      event?.working || event?.page?.working || event?.batch?.items.some(item => item.body?.role === 'user')) {
+      this.suggestionCleared = true;
+    }
+    if (negotiated && this.predictionsEnabled && event?.type === 'batch' && event.batch &&
+      event.sessionId === this.sessionId && event.promptSuggestion !== undefined) {
+      const next = this.predictions.receive(event.promptSuggestion, this.capabilities, this.draft.version, this.candidate);
+      if (!next || next !== this.candidate) {
+        this.candidate = next;
+        this.suggestionCleared = !next || this.draft.text.length > 0 || this.draft.attachments.length > 0 ||
+          this.draft.composing || this.picking || this.dictating || !!event.working;
+      }
     }
     let rosterOnly = false;
     if (event?.commands !== undefined) {
@@ -1016,6 +1055,7 @@ export struct ChatPane {
     if (!status) return;
     const capabilities = status.capabilities ?? [];
     this.capabilities = capabilities;
+    this.refreshPredictions?.();
     this.phoneAttachments = capabilities.includes('agent-session.attachments.phone.v1');
     this.permissionModes = capabilities.includes('agent-session.permission-modes.v1');
     this.permissionOwn = capabilities.includes('agent-session.permission-own.v1');
@@ -1057,8 +1097,6 @@ export struct ChatPane {
     this.optionsFailed = !options;
     this.chatOptions = options;
     if (this.capabilities) {
-      if (promptSuggestion(this.chatOptions, this.capabilities).length > 0 && this.draft.text.length === 0 &&
-        this.draft.attachments.length === 0) this.suggestionCleared = false;
       this.updateMention(this.draft.text, this.mentionCaret, true);
       if (this.draft.pendingSend && !this.draft.busy) this.checkSend();
     } else if (this.statusFailed) {
@@ -1633,24 +1671,34 @@ export struct ChatPane {
       (!this.draft.text.trim() || composerToken(this.draft.text)?.kind === 'slash');
   }
 
-  private suggestionValue(): string {
-    const value = promptSuggestion(this.chatOptions, this.capabilities);
-    if (!canShowPromptSuggestion(value, this.online, this.readOnly, this.draft.text, this.draft.attachments.length,
-      this.draft.busy || this.picking || this.dictating, !!this.draft.pendingSend, !!this.draft.pendingCommand,
-      this.draft.sending)) {
-      return '';
-    }
-    return this.suggestionCleared ? '' : value;
+  private predictionPreference(): void {
+    this.suggestionCleared = true;
+    this.candidate = undefined;
+    this.refreshPredictions?.();
   }
 
-  private acceptSuggestion(): void {
+  private suggestionValue(): string {
+    const candidate = this.candidate;
+    if (!this.predictionsEnabled || !candidate || this.suggestionCleared || this.agent !== 'codex' ||
+      !this.capabilities?.includes(PROMPT_SUGGESTION) || candidate.edit !== this.draft.version ||
+      !this.active || !this.visible || !this.canWrite || !this.timelineReady() || !this.promptReady ||
+      this.activeEpoch !== this.connectionEpoch || this.problem || this.working || this.hostWorking ||
+      this.queued.length || this.queuedCount > 0 || this.queueBusy || this.editing || this.queuePaused ||
+      this.prompts.length || this.asyncQuestion || this.draft.pendingQuestion || this.lastStatus?.awaitsBlockingQuestion ||
+      this.lastStatus?.awaitsQuestion || this.promptBusy || this.draft.retired || this.draft.composing ||
+      this.optionOpen || this.slashOpen || this.changingOption || this.rewindBusy || this.draft.unconfirmedRewindEpoch) return '';
+    return canShowPromptSuggestion(candidate.text, this.online, this.readOnly, this.draft.text, this.draft.attachments.length,
+      this.draft.busy || this.picking || this.dictating, !!this.draft.pendingSend, !!this.draft.pendingCommand,
+      this.draft.sending) ? candidate.text : '';
+  }
+
+  private acceptSuggestion(token: string): void {
     const value = this.suggestionValue();
-    if (!value) {
-      return;
-    }
-    if (acceptPromptSuggestion(this.draft, value)) {
-      this.suggestionCleared = true;
-    }
+    if (!value || !token || token !== this.candidate?.token) return;
+    const host = this.service!.getHostSnapshot(this.hostId);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== this.connectionEpoch ||
+      host.fault?.action === 'pair' || !this.previewIdentity || pairingScope(host.profile) !== this.previewIdentity) return;
+    if (acceptPromptSuggestion(this.draft, value)) this.suggestionCleared = true;
   }
 
   private composerChanged(text: string, caret: number): void {
@@ -2498,6 +2546,9 @@ export struct ChatPane {
   }
 
   private updateQueue(publication: QueuePublication, snapshot: boolean): void {
+    if (publication.queuedMessageCount !== undefined || snapshot) {
+      this.queuedCount = publication.queuedMessageCount ?? 0;
+    }
     if (publication.queuedMessages !== undefined || snapshot) {
       this.queued = (publication.queuedMessages ?? []).slice().sort((a, b) => a.position - b.position);
       this.queuePaused = !!publication.queuePause;
@@ -3716,7 +3767,8 @@ export struct ChatPane {
             onDictate: () => this.toggleDictation(), onSend: (queue?: boolean) => this.send(queue),
             canPasteImages: this.canPasteImages(),
             suggestion: this.suggestionValue(),
-            onAcceptSuggestion: () => this.acceptSuggestion(),
+            suggestionToken: this.candidate?.token ?? '',
+            onAcceptSuggestion: (token: string) => this.acceptSuggestion(token),
             onImage: (picture: image.PixelMap) => this.pasteImages(picture),
             onPasteImages: () => this.pasteImages(),
             onInput: (value: string, caret: number) => this.composerChanged(value, caret)

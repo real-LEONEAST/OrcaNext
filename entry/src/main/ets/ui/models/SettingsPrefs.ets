@@ -11,6 +11,7 @@ export interface SettingsPrefs {
   terminalKeepScreenOn: boolean;
   chatWrapCode: boolean;
   chatEnterAction: ChatEnterAction;
+  chatSuggestions: boolean;
   chatAutoFollow: boolean;
   chatShowElapsed: boolean;
   browserConnection: TransportPreference;
@@ -28,6 +29,7 @@ export class SettingsKeys {
   static readonly terminalSendEnter = 'orcaTerminalSendEnter';
   static readonly terminalKeepScreenOn = 'orcaTerminalKeepScreenOn';
   static readonly chatWrapCode = 'orcaChatWrapCode';
+  static readonly chatSuggestions = 'orcaChatSuggestions';
   static readonly chatEnterAction = 'orcaChatEnterAction';
   static readonly chatAutoFollow = 'orcaChatAutoFollow';
   static readonly chatShowElapsed = 'orcaChatShowElapsed';
@@ -43,6 +45,7 @@ export const DEFAULT_SETTINGS_PREFS: Readonly<SettingsPrefs> = {
   terminalKeepScreenOn: false,
   chatWrapCode: false,
   chatEnterAction: 'send',
+  chatSuggestions: true,
   chatAutoFollow: true,
   chatShowElapsed: true,
   browserConnection: 'auto',
@@ -69,6 +72,7 @@ export function normalizeSettingsPrefs(input?: Partial<SettingsPrefs> | null,
     terminalSendEnter: flag(input?.terminalSendEnter, base.terminalSendEnter),
     terminalKeepScreenOn: flag(input?.terminalKeepScreenOn, base.terminalKeepScreenOn),
     chatWrapCode: flag(input?.chatWrapCode, base.chatWrapCode),
+    chatSuggestions: flag(input?.chatSuggestions, base.chatSuggestions),
     chatEnterAction: enter === 'send' || enter === 'newline' ? enter : base.chatEnterAction,
     chatAutoFollow: flag(input?.chatAutoFollow, base.chatAutoFollow),
     chatShowElapsed: flag(input?.chatShowElapsed, base.chatShowElapsed),

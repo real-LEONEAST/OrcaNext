@@ -20,12 +20,12 @@ const LEGACY_DEFAULT_TABS = ['bot', 'agents', 'usage', 'activity', 'automation',
 
 const defaults = {
   terminalFontSize: 14, terminalInputMode: 'line', terminalSendEnter: true, terminalKeepScreenOn: false,
-  chatWrapCode: false, chatEnterAction: 'send', chatAutoFollow: true, chatShowElapsed: true,
+  chatWrapCode: false, chatEnterAction: 'send', chatSuggestions: true, chatAutoFollow: true, chatShowElapsed: true,
   browserConnection: 'auto', browserAddressDetails: false, browserConfirmExternal: true
 };
 const custom = {
   terminalFontSize: 15, terminalInputMode: 'direct', terminalSendEnter: false, terminalKeepScreenOn: true,
-  chatWrapCode: true, chatEnterAction: 'newline', chatAutoFollow: false, chatShowElapsed: false,
+  chatWrapCode: true, chatEnterAction: 'newline', chatSuggestions: false, chatAutoFollow: false, chatShowElapsed: false,
   browserConnection: 'relay', browserAddressDetails: true, browserConfirmExternal: false
 };
 
@@ -36,7 +36,7 @@ test('settings use independent defaults, strict booleans and closed enums', () =
   assert.deepEqual(normalizeSettingsPrefs(), defaults);
   assert.deepEqual(normalizeSettingsPrefs({
     terminalFontSize: '12', terminalInputMode: 'raw', terminalSendEnter: 'false', terminalKeepScreenOn: 1,
-    chatWrapCode: 'true', chatEnterAction: 'enter', chatAutoFollow: 0, chatShowElapsed: null,
+    chatWrapCode: 'true', chatEnterAction: 'enter', chatSuggestions: 'yes', chatAutoFollow: 0, chatShowElapsed: null,
     browserConnection: 'proxy', browserAddressDetails: {}, browserConfirmExternal: 'no'
   }), defaults);
   assert.deepEqual(normalizeSettingsPrefs({ chatWrapCode: false, browserConnection: 'lan' }, custom),

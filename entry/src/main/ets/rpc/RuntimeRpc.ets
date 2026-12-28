@@ -564,7 +564,10 @@ export interface ChatBatch {
   submissions?: ChatSubmissionState[];
 }
 
+export interface PromptSuggestion { id: string; text: string }
+
 export interface ChatEvent extends ChatWorkState, QueuePublication {
+  promptSuggestion?: PromptSuggestion | null;
   type: string;
   sessionId?: string;
   backgroundTasks?: Object | null;
@@ -715,7 +718,8 @@ interface BotItemsParams extends BotParams { summary?: boolean; closedCursor?: s
 interface BotItemReadParams { item: string; newest: boolean; before?: string; botId?: string }
 interface BotItemSnoozeParams { items: BotItemSnoozeTarget[]; until: number | null }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
-interface ChatParams { sessionId: string; cursor?: JournalCursor }
+interface SubscribeCapabilities { promptSuggestions: number }
+interface ChatParams { sessionId: string; cursor?: JournalCursor; capabilities?: SubscribeCapabilities }
 interface ChatUnsubscribe { sessionId: string; subscriptionId: string }
 interface AgentActivityParams { limit: number; afterSnapshotId: string | null }
 interface AgentReadParams { paneKeys: string[]; read: boolean; upToTimestamp: number }
@@ -1995,12 +1999,47 @@ export class RuntimeRpc {
     }
   }
 
-  subscribeChat(sessionId: string, listener: (event?: ChatEvent, error?: Error) => void,
-    cursor?: JournalCursor): SessionSubscription {
-    const params: ChatParams = { sessionId, cursor };
-    return this.session.subscribe('agentSession.subscribe', params, 'agentSession.unsubscribe',
-      (id: string): ChatUnsubscribe => ({ sessionId, subscriptionId: id }),
-      (value?: Object, error?: Error) => listener(value as ChatEvent | undefined, error));
+  private rejectedPredictionEpoch = -1;
+
+  subscribeChat(sessionId: string, listener: (event?: ChatEvent, error?: Error, negotiated?: boolean) => void,
+    cursor?: JournalCursor, ask: boolean = false): SessionSubscription {
+    const epoch = this.session.connectionEpoch;
+    let generation = 0;
+    let current: SessionSubscription | undefined;
+    let closed = false;
+    const start = (suggestions: boolean): void => {
+      const version = ++generation;
+      const params: ChatParams = { sessionId, cursor };
+      if (suggestions) params.capabilities = { promptSuggestions: 1 };
+      let received = false;
+      const handle = this.session.subscribe('agentSession.subscribe', params, 'agentSession.unsubscribe',
+        (id: string): ChatUnsubscribe => ({ sessionId, subscriptionId: id }),
+        (value?: Object, error?: Error) => {
+          if (closed || generation !== version || epoch !== this.session.connectionEpoch) return;
+          const code = (error as RpcError | undefined)?.code;
+          if (suggestions && !received && (code === 'invalid_params' || code === 'unsupported_capability' ||
+            code === 'INVALID_PARAMS' || code === 'bad_request')) {
+            this.rejectedPredictionEpoch = epoch;
+            current?.unsubscribe().catch(() => {});
+            try {
+              start(false);
+            } catch (fallback) {
+              listener(undefined, fallback as Error, false);
+            }
+            return;
+          }
+          received = true;
+          listener(value as ChatEvent | undefined, error, suggestions);
+        });
+      if (version === generation) current = handle;
+      else handle.unsubscribe().catch(() => {});
+    };
+    start(ask && this.rejectedPredictionEpoch !== epoch);
+    return { unsubscribe: async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      await current?.unsubscribe();
+    } };
   }
 
   prepareChatMessage(sessionId: string, fence: number, text: string, imagePaths: string[] = [],

@@ -2,6 +2,7 @@ import { image } from '@kit.ImageKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { KeyCode } from '@kit.InputKit';
 import { actionFocus } from './Chrome';
+import { DEFAULT_SETTINGS_PREFS, SettingsKeys } from './models/SettingsPrefs';
 import { ChatDraft } from './models/DetailState';
 import {
   botMentionProjection, chatReferenceRanges, editBotMentions, MentionEdit, rawMentionCaret, visibleMentionCaret
@@ -14,6 +15,8 @@ export struct ChatRichInput {
   @Prop expanded: boolean = false;
   @Prop editable: boolean = true;
   @Prop placeholder: string = '';
+  @StorageProp(SettingsKeys.chatEnterAction) private enterAction: string = DEFAULT_SETTINGS_PREFS.chatEnterAction;
+  @Prop suggestionToken: string = '';
   @Prop suggestionAvailable: boolean = false;
   @Prop canPasteImages: boolean = false;
   onInput: (text: string, caret: number) => void = () => {};
@@ -21,10 +24,11 @@ export struct ChatRichInput {
   onImage: (picture: image.PixelMap) => void = () => {};
   onPasteImages: () => void = () => {};
   onSend: () => void = () => {};
-  onAcceptSuggestion: () => void = () => {};
+  onAcceptSuggestion: (token: string) => void = () => {};
 
   // The span controller supports IME preview text on API 13.
   private readonly input = new RichEditorController();
+  private readonly held = new Set<number>();
   private ready = false;
   private replacing = false;
   private appliedDraft?: ChatDraft;
@@ -32,6 +36,8 @@ export struct ChatRichInput {
   private appliedRaw = '';
 
   aboutToDisappear(): void {
+    this.held.clear();
+    this.draft.composing = false;
     this.ready = false;
     this.appliedDraft = undefined;
   }
@@ -76,7 +82,9 @@ export struct ChatRichInput {
   }
 
   private didChange(): void {
-    if (!this.ready || this.replacing || this.input.getPreviewText()?.value) {
+    if (!this.ready || this.replacing) return;
+    this.draft.composing = !!this.input.getPreviewText()?.value;
+    if (this.draft.composing) {
       return;
     }
     const current = this.input.getSpans().map(span => (span as RichEditorTextSpanResult).value ?? '').join('');
@@ -90,6 +98,7 @@ export struct ChatRichInput {
   }
 
   private acceptChange(change: RichEditorChangeValue): boolean {
+    if (!this.replacing && change.replacedSpans?.some(span => !!span.previewText)) this.draft.composing = true;
     if (!change.replacedImageSpans?.length) {
       return true;
     }
@@ -123,29 +132,35 @@ export struct ChatRichInput {
     }
   }
 
+  private handleKey(event: KeyEvent): boolean {
+    const code = event.keyCode;
+    if (event.type === KeyType.Up) {
+      this.held.delete(code);
+      return false;
+    }
+    if (event.type !== KeyType.Down) return false;
+    if (this.held.has(code)) return true;
+    if (!this.editable || this.draft.composing || this.input.getPreviewText()?.value ||
+      event.getModifierKeyState?.(['shift']) || event.getModifierKeyState?.(['ctrl']) ||
+      event.getModifierKeyState?.(['alt']) || event.getModifierKeyState?.(['meta'])) return false;
+    if (this.suggestionAvailable && this.suggestionToken && !this.draft.text && !this.draft.attachments.length &&
+      (code === KeyCode.KEYCODE_TAB || code === KeyCode.KEYCODE_DPAD_RIGHT)) {
+      this.held.add(code);
+      this.onAcceptSuggestion(this.suggestionToken);
+      return true;
+    }
+    // Preserve the editor's native newline for Shift+Enter, IME confirmation and newline mode.
+    if (code !== KeyCode.KEYCODE_ENTER || this.enterAction !== 'send') return false;
+    this.held.add(code);
+    this.onSend();
+    return true;
+  }
+
   build() {
     RichEditor({ controller: this.input })
       .barState(BarState.Off)
       .onPaste(event => this.pasteImages(event))
-      .onKeyEvent((event: KeyEvent): boolean => {
-        if (event.type !== KeyType.Down) {
-          return false;
-        }
-        if (this.suggestionAvailable &&
-          (event.keyCode === KeyCode.KEYCODE_TAB || event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT)) {
-          this.onAcceptSuggestion();
-          return true;
-        }
-        if (event.keyCode !== KeyCode.KEYCODE_ENTER) {
-          return false;
-        }
-        // Shift+Enter keeps the platform newline; plain Enter sends.
-        if (event.getModifierKeyState?.(['shift'])) {
-          return false;
-        }
-        this.onSend();
-        return true;
-      })
+      .onKeyEvent((event: KeyEvent): boolean => this.handleKey(event))
       .onWillChange(change => this.acceptChange(change))
       .onDidChange(() => this.didChange())
       .onSelectionChange(range => {
@@ -161,7 +176,11 @@ export struct ChatRichInput {
       .padding({ left: 6, right: 6, top: 8, bottom: 8 })
       .backgroundColor(Color.Transparent).borderRadius(10).focusBox(actionFocus())
       .copyOptions(CopyOptions.LocalDevice).enabled(this.editable)
-      .onFocus(() => this.onEditingFocus(true)).onBlur(() => this.onEditingFocus(false))
+      .onFocus(() => this.onEditingFocus(true)).onBlur(() => {
+        this.held.clear();
+        this.draft.composing = false;
+        this.onEditingFocus(false);
+      })
       .onReady(() => {
         this.ready = true;
         this.syncReplacement();

@@ -65,6 +65,7 @@ export class SessionSelection {
 @Observed
 export class ChatDraft {
   readonly disclosures = new DisclosureState();
+  composing = false;
   mounted = 0;
   saved = false;
   storageFailed = false;

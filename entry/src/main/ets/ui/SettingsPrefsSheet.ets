@@ -32,6 +32,7 @@ export struct SettingsPrefsSheet {
   @StorageProp(SettingsKeys.terminalSendEnter) private sendEnter: boolean = DEFAULT_SETTINGS_PREFS.terminalSendEnter;
   @StorageProp(SettingsKeys.terminalKeepScreenOn) private keepScreenOn: boolean = DEFAULT_SETTINGS_PREFS.terminalKeepScreenOn;
   @StorageProp(SettingsKeys.chatWrapCode) private wrapCode: boolean = DEFAULT_SETTINGS_PREFS.chatWrapCode;
+  @StorageProp(SettingsKeys.chatSuggestions) private suggestions: boolean = DEFAULT_SETTINGS_PREFS.chatSuggestions;
   @StorageProp(SettingsKeys.chatEnterAction) private enterAction: string = DEFAULT_SETTINGS_PREFS.chatEnterAction;
   @StorageProp(SettingsKeys.chatAutoFollow) private autoFollow: boolean = DEFAULT_SETTINGS_PREFS.chatAutoFollow;
   @StorageProp(SettingsKeys.chatShowElapsed) private showElapsed: boolean = DEFAULT_SETTINGS_PREFS.chatShowElapsed;
@@ -137,6 +138,9 @@ export struct SettingsPrefsSheet {
       }.width('100%').alignItems(HorizontalAlign.Start)
     }
     GroupedCard({ onSheet: true }) {
+      this.switchRow(this.english ? 'Codex prompt suggestions' : 'Codex 输入预测',
+        () => this.suggestions, (enabled: boolean) => this.save({ chatSuggestions: enabled }))
+      GroupedDivider()
       this.switchRow(this.english ? 'Wrap Markdown code blocks' : 'Markdown 代码块自动换行',
         () => this.wrapCode, (enabled: boolean) => this.save({ chatWrapCode: enabled }))
       GroupedDivider()

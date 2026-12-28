@@ -21,6 +21,7 @@ export interface QueuePause {
 }
 
 export interface QueuePublication {
+  queuedMessageCount?: number;
   queuedMessages?: QueuedMessage[] | null;
   queuePause?: QueuePause | null;
 }
