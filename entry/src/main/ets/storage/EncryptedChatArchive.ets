@@ -41,12 +41,13 @@ export class EncryptedChatArchive implements ChatArchive {
 
   private async legacy(name: string): Promise<Snapshot | undefined> {
     const raw = await this.files.read(name, 1024 * 1024);
-    if (!raw) return undefined;
+    if (raw === undefined) return undefined;
     const record = JSON.parse(raw) as Snapshot;
     const age = Date.now() - record.savedAt;
     if (record.version !== 1 || !Number.isSafeInteger(record.savedAt) || !Array.isArray(record.payload?.tails)) {
-      return undefined;
+      throw new Error('Invalid legacy chat record');
     }
+    if (age < 0) throw new Error('Invalid legacy time');
     if (age >= CACHE_AGE_MS) await this.files.remove(name);
     return age >= 0 && age < CACHE_AGE_MS ? record : undefined;
   }
@@ -65,8 +66,28 @@ export class EncryptedChatArchive implements ChatArchive {
       await this.files.remove(name);
     } else {
       old.payload.tails = kept;
-      await this.files.replace(name, JSON.stringify(old), 1024 * 1024, current);
+      if (!await this.files.replace(name, JSON.stringify(old), 1024 * 1024, current)) {
+        throw new Error('Legacy retirement pending');
+      }
     }
+  }
+
+  private marker(name: string): string {
+    return name.replace('-c2-', '-x2-');
+  }
+
+  private async purge(host: string, scope: string, session: string): Promise<void> {
+    const name = chatName(host, scope, session);
+    const old = legacyName(host, scope);
+    const marker = this.marker(name);
+    // Serialize the barrier, both destructive steps and its release. Recovery
+    // after any interrupted step is idempotent and never returns either copy.
+    if (await this.files.exists(old) || await this.files.exists(name)) {
+      await this.files.invalidateChat(marker);
+      await this.files.remove(name);
+      await this.retire(old, host, scope, session, () => true);
+    }
+    await this.files.remove(marker);
   }
 
   async load(host: string, scope: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined> {
@@ -75,6 +96,10 @@ export class EncryptedChatArchive implements ChatArchive {
       if (!current()) return;
       const name = chatName(host, scope, session);
       const legacy = legacyName(host, scope);
+      if (await this.files.exists(this.marker(name))) {
+        await this.purge(host, scope, session);
+        return;
+      }
       const text = await this.files.read(name, CHAT_DISK_SESSION_BYTES);
       if (!current()) return;
       if (text !== undefined) {
@@ -111,6 +136,8 @@ export class EncryptedChatArchive implements ChatArchive {
     const legacy = legacyName(page.hostId, scope);
     let committed = false;
     await this.files.run(async () => {
+      if (!current()) return;
+      if (await this.files.exists(this.marker(name))) await this.purge(page.hostId, scope, page.sessionId);
       const record: RecordV2 = { version: 2, tail: page };
       committed = await this.files.replace(name, JSON.stringify(record), CHAT_DISK_SESSION_BYTES, current, legacy);
       if (committed) await this.retire(legacy, page.hostId, scope, page.sessionId, current);
@@ -123,13 +150,7 @@ export class EncryptedChatArchive implements ChatArchive {
   }
 
   remove(host: string, scope: string, session: string): Promise<void> {
-    return this.files.run(async () => {
-      try {
-        await this.retire(legacyName(host, scope), host, scope, session, () => true);
-      } finally {
-        await this.files.remove(chatName(host, scope, session));
-      }
-    });
+    return this.files.run(() => this.purge(host, scope, session));
   }
 
   forget(host: string): Promise<void> {

@@ -919,14 +919,19 @@ export class OrcaClientService {
     return Promise.all([previews, drafts]).then(() => {});
   }
 
-  async chatDeleted(host: string, session: string, epoch: number): Promise<void> {
+  async chatDeleted(host: string, session: string, epoch: number): Promise<boolean> {
     const snapshot = this.getHostSnapshot(host);
     const identity = pairingScope(snapshot?.profile);
-    if (!identity || snapshot?.connectionEpoch !== epoch) return;
+    if (!identity || snapshot?.connectionEpoch !== epoch) return false;
     this.sentImages.clear(host, identity, session);
-    this.chatTails.remove(host, session);
-    await Promise.all([this.drafts.remove(host, session), this.chatTails.flush(),
-      snapshots.invalidate(host, snapshotKind('activity', identity))]);
+    const removal = this.chatTails.remove(host, session);
+    try {
+      await Promise.all([this.drafts.remove(host, session), this.chatTails.flush(),
+        snapshots.invalidate(host, snapshotKind('activity', identity))]);
+      return await removal;
+    } catch {
+      return false;
+    }
   }
 
   setForegroundTarget(id: string): void {

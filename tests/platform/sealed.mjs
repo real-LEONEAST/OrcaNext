@@ -13,7 +13,14 @@ Object.assign(fileIo, {
   async mkdir() {},
   async listFile(dir) { return [...files.keys()].filter(k=>k.startsWith(dir+"/")).map(key => key.slice(dir.length + 1)); },
   async stat(path) { return { size: files.get(path).length, mtime: times.get(path) / 1000 }; },
-  async open(path) { return { fd: path }; },
+  async open(path, mode) {
+    // CREATE is observable even for an empty file with no subsequent write.
+    if ((mode & fileIo.OpenMode.CREATE) && !files.has(path)) {
+      files.set(path, Buffer.alloc(0));
+      times.set(path, Date.now());
+    }
+    return { fd: path };
+  },
   async close() {},
   async fsync() {},
   async read(fd, buffer) {

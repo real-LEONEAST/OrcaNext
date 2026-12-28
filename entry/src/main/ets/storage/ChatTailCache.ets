@@ -694,22 +694,24 @@ export class ChatTailCache {
     this.scheduleSave();
   }
 
-  remove(hostId: string, sessionId: string): void {
+  remove(hostId: string, sessionId: string): Promise<boolean> {
     const key = this.key(hostId, sessionId);
     this.leases.delete(key);
-    this.clearPage(hostId, sessionId);
+    return this.clearPage(hostId, sessionId);
   }
 
   // An empty authoritative window removes stale previews but the open conversation remains live.
-  private clearPage(hostId: string, sessionId: string): void {
+  private clearPage(hostId: string, sessionId: string): Promise<boolean> {
     const key = this.key(hostId, sessionId);
     this.loading.delete(key);
     this.dirty.delete(key);
     const identity = this.archive?.identity(hostId);
-    if (this.archive && identity) this.track(this.archive.remove(hostId, identity, sessionId));
+    const removal = this.archive && identity ? this.archive.remove(hostId, identity, sessionId) : Promise.resolve();
+    this.track(removal);
     if (this.delete(key)) {
       this.scheduleSave();
     }
+    return removal.then(() => true, () => false);
   }
 
   private track(job: Promise<void>): void {

@@ -1837,6 +1837,7 @@
     { "name": "photo_destination", "value": "图片预上传至「%s」。移除可取消上传，电脑上可能保留已传副本。" },
     { "name": "photo_not_ready", "value": "图片尚未上传完成。请等待或重试，再点发送。" },
     { "name": "photo_expand", "value": "展开 %d" },
-    { "name": "photo_collapse", "value": "收起" }
+    { "name": "photo_collapse", "value": "收起" },
+    { "name": "chat_cleanup_pending", "value": "电脑上的会话已删除，本机清理未完成。请稍后清除本机预览。" }
   ]
 }

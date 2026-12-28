@@ -167,3 +167,44 @@ test('empty remote history clears stale content without revoking the first actua
   assert.equal(current(), false);
   await cache.flush();
 });
+
+test('deleting with unavailable cipher or failed legacy rewrite leaves only an opaque retry barrier, never a fallback', async () => {
+  const can = globalThis.canIUse;
+  const rename = fileIo.rename;
+  for (const problem of ['cipher', 'rewrite']) {
+    files.clear();
+    times.clear();
+    await legacy();
+    const name = prefix + legacyName(host, scope);
+    const t = open();
+    try {
+      if (problem === 'cipher') globalThis.canIUse = () => false;
+      else {
+        fileIo.rename = async (temp, path) => {
+          if (path === name) throw Error('simulated rewrite failure');
+          await rename(temp, path);
+        };
+        store(t, 'a', 'latest');
+        await t.flush();
+        assert.ok(files.has(v2('a')));
+      }
+      const active = t.lease(host, 'a');
+      assert.equal(await t.remove(host, 'a'), false);
+      assert.equal(active(), false);
+      assert.equal(files.has(v2('a')), false);
+      const barrier = [...files.keys()].find(key => key.includes('-x2-'));
+      assert.ok(barrier);
+      assert.equal(files.get(barrier).length, 0);
+      assert.equal(await load(open(), 'a'), undefined);
+      assert.ok(files.has(barrier));
+    } finally {
+      globalThis.canIUse = can;
+      fileIo.rename = rename;
+    }
+    assert.equal(await load(open(), 'a'), undefined);
+    assert.deepEqual((await v1()).payload.tails.map(row => row.sessionId), ['b']);
+    assert.equal([...files.keys()].some(key => key.includes('-x2-')), false);
+    assert.equal((await load(open(), 'b')).items[0].body.blocks[0].text, 'hidden');
+    assert.equal(await open().remove(host, 'a'), true);
+  }
+});

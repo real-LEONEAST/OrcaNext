@@ -240,6 +240,25 @@ export class SealedDirectory {
     this.legacy.add(name);
   }
 
+  async exists(name: string): Promise<boolean> {
+    await this.scan();
+    return this.index.has(name);
+  }
+
+  // The existence of an empty, opaque file is the deletion barrier. No key,
+  // identifier, plaintext payload or additional cache of content is needed.
+  async invalidateChat(name: string): Promise<void> {
+    if (!name.includes('-x2-')) throw new Error('Invalid retirement marker');
+    if (await this.exists(name)) return;
+    const file = await fs.open(this.path(name), fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
+    try {
+      this.index.set(name, { name, used: Date.now(), size: 0 });
+      await fs.fsync(file.fd);
+    } finally {
+      await fs.close(file);
+    }
+  }
+
   private chat(name: string): boolean {
     return name.includes('-c2-') || name.includes('-p2-') || this.legacy.has(name);
   }
@@ -317,6 +336,12 @@ export class SealedDirectory {
     const victims: DiskEntry[] = [];
     for (const entry of Array.from(this.index.values())) {
       if (entry.name === name) continue;
+      // Never discard a deletion barrier before the corresponding copies are gone.
+      if (entry.name.includes('-x2-')) {
+        total += entry.size;
+        chats += entry.size;
+        continue;
+      }
       if (entry.name !== protect && Date.now() - entry.used >= (this.drafts ? DRAFT_AGE_MS : CACHE_AGE_MS)) {
         await this.remove(entry.name);
         continue;

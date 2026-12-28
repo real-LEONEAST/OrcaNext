@@ -261,9 +261,10 @@ export struct AgentHistorySheet {
     try {
       const result = await this.service!.rpcFor(this.hostId).deleteChat(chat.sessionId);
       if (result.outcome === 'deleted' || result.reason === 'not-found') {
-        await this.service!.chatDeleted(this.hostId, chat.sessionId, epoch);
+        const cleaned = await this.service!.chatDeleted(this.hostId, chat.sessionId, epoch);
         if (this.current(request, epoch)) {
           deleted = true;
+          if (!cleaned) this.problem = localized($r('app.string.chat_cleanup_pending'));
           this.rows = this.rows.filter(value => value.chat?.sessionId !== chat.sessionId);
           this.restartOffers = this.restartOffers.filter(value => value.sessionId !== chat.sessionId);
         }

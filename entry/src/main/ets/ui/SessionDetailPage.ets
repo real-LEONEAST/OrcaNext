@@ -792,7 +792,9 @@ export struct SessionDetailPage {
     try {
       const result = await this.service!.rpcFor(hostId).deleteChat(sessionId);
       if (result.outcome === 'deleted' || result.reason === 'not-found') {
-        await this.service!.chatDeleted(hostId, sessionId, epoch);
+        if (!await this.service!.chatDeleted(hostId, sessionId, epoch)) {
+          problem = localized($r('app.string.chat_cleanup_pending'));
+        }
       } else {
         problem = chatDeleteRefusal(result.reason);
       }
