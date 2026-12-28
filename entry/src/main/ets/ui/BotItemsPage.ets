@@ -210,6 +210,11 @@ export struct BotItemsPage {
     this.activity = { rows: [], earlier: 0, files: [], questionImages: [] };
   }
 
+  private manualRefresh(): void {
+    this.onItemsChanged?.();
+    this.requestRefresh();
+  }
+
   private requestRefresh(): void {
     if (!this.visible) return;
     this.refreshQueued = true;
@@ -672,7 +677,7 @@ export struct BotItemsPage {
         value: localized($r('app.string.action_refresh')),
         action: () => {
           if (this.online() && !this.busy && !this.loading) {
-            this.refresh();
+            this.manualRefresh();
           }
         }
       }
@@ -1514,7 +1519,7 @@ export struct BotItemsPage {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
       if (this.problem) {
-        Notice({ title: this.problem, action: this.online() && !this.busy ? localized($r('app.string.action_refresh')) : '', onAction: () => this.refresh() })
+        Notice({ title: this.problem, action: this.online() && !this.busy ? localized($r('app.string.action_refresh')) : '', onAction: () => this.manualRefresh() })
       }
       Scroll() {
         Column({ space: this.uid ? 8 : 12 }) {
@@ -1554,7 +1559,7 @@ export struct BotItemsPage {
                 }
               }
             } else if (!this.stale && !this.loading && !this.problem && this.online()) {
-              Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
+              Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.manualRefresh() })
             }
             if (this.items.length && !this.groupedItems().needsYou.length && !this.groupedItems().active.length &&
               !this.groupedItems().closed.length) {

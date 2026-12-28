@@ -8,9 +8,9 @@ import {
 import { AgentNotify } from '../app/AgentNotify';
 import { AgentAlert, AgentNotifyTarget, decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import {
-  cachedBotHome, findBotConversation, readBotConversations, readBotDirectory, readBotTabs, readOrOpenBotHome
+  cachedBotHome, findBotConversation, readBotConversations, readBotDirectory, readBotTabsResult, readOrOpenBotHome
 } from '../app/BotConversations';
-import { BotItemCount, BotItemCounts } from '../app/BotItemCounts';
+import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
 import { otherUnreadChats } from '../ui/models/HomeBotStrip';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
@@ -21,7 +21,8 @@ import {
 } from '../rpc/BrowserProtocol';
 import { GroupPage } from '../rpc/BotGroupsRpc';
 import { BotConversation, DesktopBot, Repo, SessionTab, SessionTabs, Worktree } from '../rpc/RuntimeRpc';
-import { ConnectionState } from '../session/HostSession';
+import { ConnectionState, SessionSubscription } from '../session/HostSession';
+import { isPublishedTabSnapshot } from '../ui/models/SessionManagement';
 import { RecoveryStage } from '../session/RecoveryMetrics';
 import { chatMessageText } from '../rpc/AgentMail';
 import { pairingScope } from '../storage/EncryptedSnapshotCache';
@@ -256,7 +257,10 @@ class HostToolsRoute {
   }
 }
 
+let nextBotPage = 0;
+
 class BotCatalogRoute {
+  readonly pageId = ++nextBotPage;
   hostId: string;
   botId: string;
 
@@ -267,6 +271,7 @@ class BotCatalogRoute {
 }
 
 class BotItemsRoute {
+  readonly pageId = ++nextBotPage;
   hostId: string;
   detailBack?: () => void;
   originSessionId: string = '';
@@ -321,6 +326,9 @@ struct BotDetailPage {
   @State private botChats: BotConversation[] = [];
   @State private chatsLoading: boolean = false;
   @Prop needsYouCount: number = 0;
+  @Prop refreshVersion: number = 0;
+  @Prop shownVersion: number = 0;
+  @Prop active: boolean = false;
   onItemsChanged: () => void = () => {};
   private chatsEpoch = -1;
   private visible = false;
@@ -596,6 +604,9 @@ struct BotDetailPage {
           hostId: this.route!.hostId,
           bot: this.route!.bot,
           embedded: true,
+          active: this.active,
+          refreshVersion: this.refreshVersion,
+          shownVersion: this.shownVersion,
           needsOnly: this.needsOnly,
           onNeedsOnly: (needs: boolean) => this.needsOnly = needs,
           onDetail: (back?: () => void) => {
@@ -626,6 +637,10 @@ struct BotDetailPage {
 
 @Component
 struct HomeBotCatalogPage {
+  @Prop active: boolean = false;
+  @Prop sharedNeedsYou: SharedNeedsYou = {};
+  @Prop chatRefreshSignal?: BotSyncChange = undefined;
+  onRefreshCounts: (hostId: string) => void = () => {};
   @Require service?: OrcaClientService = undefined;
   readChanges?: ReadChanges;
   @Require route?: BotCatalogRoute = undefined;
@@ -660,7 +675,9 @@ struct HomeBotCatalogPage {
   }
 
   build() {
-    BotConversationsPage({ service: this.service, hostId: this.hostId, active: true, botId: this.$botId,
+    BotConversationsPage({ service: this.service, hostId: this.hostId, active: this.active, botId: this.$botId,
+      sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
+      onRefreshCounts: () => this.onRefreshCounts(this.hostId),
       readChanges: this.readChanges,
       onSelection: (id: string) => this.selectionChanged(id),
       scrollPosition: this.scrollPosition, showBack: true, onBack: this.onBack,
@@ -718,6 +735,10 @@ struct BotDetail {
   @State private newTabBusy: boolean = false;
   @State private botTabs?: SessionTabs = undefined;
   private tabRequest = 0;
+  private tabStream?: SessionSubscription;
+  private streamGeneration = 0;
+  private pushedFrames = 0;
+  private newTabFrame = 0;
   private pendingTabs?: Promise<SessionTabs | undefined>;
   private pendingSessionId = '';
   @State private chatsLoading: boolean = false;
@@ -753,8 +774,8 @@ struct BotDetail {
     this.homeReady = !this.route!.verifyHome;
     this.setChat(this.route!.chat);
     this.route!.refreshTabs = (shown: boolean) => {
-      if (!shown) {
-        this.cancelTabRead();
+      if (!shown || !this.isCurrentRoute()) {
+        this.stopTabStream();
         this.webTabsRequest++;
         this.webTabsEpoch = -1;
         this.webLoading = false;
@@ -777,7 +798,7 @@ struct BotDetail {
       if (snapshot?.connectionEpoch !== this.epoch || snapshot?.state !== ConnectionState.Connected) {
         this.newTabOpen = false;
         this.newTabBusy = false;
-        this.cancelTabRead();
+        this.stopTabStream();
         this.webTabs = [];
         this.webTabsSupported = false;
         this.webCreateSupported = true;
@@ -807,7 +828,7 @@ struct BotDetail {
   aboutToDisappear(): void {
     this.visible = false;
     this.route!.refreshTabs = undefined;
-    this.cancelTabRead();
+    this.stopTabStream();
     this.publishView();
     this.stopReads?.();
     this.chatsRequest++;
@@ -908,6 +929,63 @@ struct BotDetail {
     this.pendingTabs = undefined;
   }
 
+  private stopTabStream(): void {
+    this.cancelTabRead();
+    this.streamGeneration++;
+    this.tabStream?.unsubscribe().catch(() => {});
+    this.tabStream = undefined;
+  }
+
+  private watchBotTabs(owner: BotTabOwner, worktree: string): void {
+    if (this.tabStream) return;
+    const generation = ++this.streamGeneration;
+    const route = this.route!;
+    const current = (): boolean => generation === this.streamGeneration && this.visible && route.shown &&
+      this.route === route && this.isCurrentRoute() && this.state === ConnectionState.Connected &&
+      sameBotTabOwner(owner, this.tabOwner());
+    try {
+      const stream = this.service!.rpcFor(owner.hostId).subscribeTabs(worktree, (event, error) => {
+        if (!current()) return;
+        if (error || event?.type === 'end') {
+          this.streamGeneration++;
+          this.tabStream?.unsubscribe().catch(() => {});
+          this.tabStream = undefined;
+          return;
+        }
+        if (!event || (event.type !== 'snapshot' && event.type !== 'updated') || !isPublishedTabSnapshot(event) ||
+          (event.worktree && botFolderWorktreeTarget(event.worktree) !== worktree)) return;
+        const frame: SessionTabs = {
+          worktree: event.worktree ?? worktree, publicationEpoch: event.publicationEpoch ?? '',
+          snapshotVersion: event.snapshotVersion ?? 0, tabs: event.tabs!,
+          activeTabId: event.activeTabId ?? null, activeTabType: event.activeTabType ?? null,
+          agentSessionsUnverifiable: event.agentSessionsUnverifiable,
+          clientHostedPagesUnreconciled: event.clientHostedPagesUnreconciled
+        };
+        if (this.applyBotTabs(frame)) this.pushedFrames++;
+      });
+      if (current()) this.tabStream = stream;
+      else stream.unsubscribe().catch(() => {});
+    } catch {
+      // Older hosts may only implement session.tabs.list.
+    }
+  }
+
+  private applyBotTabs(snapshot?: SessionTabs): boolean {
+    const previous = this.botTabs;
+    if (snapshot && previous && snapshot.publicationEpoch === previous.publicationEpoch &&
+      snapshot.snapshotVersion < previous.snapshotVersion) return false;
+    this.route!.tabs = snapshot;
+    this.botTabs = snapshot;
+    if (snapshot && !snapshot.tabs.length) {
+      this.webTabs = [];
+      this.syncViewingTab();
+    } else if (!this.webTabsSupported && this.webTabsWorktree &&
+      this.webTabsWorktree === botFolderWorktreeTarget(this.route!.bot.folderWorkspaceId)) {
+      this.applySessionWebTabs(snapshot, this.webTabsWorktree);
+    }
+    return true;
+  }
+
   private tabOwner(): BotTabOwner {
     return { hostId: this.route!.hostId, folderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
       connectionEpoch: this.epoch };
@@ -917,7 +995,9 @@ struct BotDetail {
     const route = this.route!;
     const owner = this.tabOwner();
     if (!sameBotTabOwner(route.tabOwner, owner)) {
-      this.cancelTabRead();
+      this.stopTabStream();
+      this.webTabs = [];
+      this.webTabsEpoch = -1;
       route.tabOwner = owner;
       route.tabs = undefined;
     }
@@ -933,6 +1013,7 @@ struct BotDetail {
     if (!this.visible || !route.shown || !this.isCurrentRoute() || !worktree || this.state !== ConnectionState.Connected) {
       return Promise.resolve(undefined);
     }
+    this.watchBotTabs(owner, worktree);
     if (this.pendingTabs && this.pendingSessionId === sessionId) {
       return this.pendingTabs;
     }
@@ -953,12 +1034,15 @@ struct BotDetail {
     const chat = route.chat;
     const read = async (): Promise<SessionTabs | undefined> => {
       try {
-        const tabs = await readBotTabs(this.service!.rpcFor(route.hostId), route.bot);
-        if (current()) {
-          route.tabs = tabs;
-          this.botTabs = tabs;
-          return tabs;
-        }
+        const before = this.pushedFrames;
+        const result = await readBotTabsResult(this.service!.rpcFor(route.hostId), route.bot);
+        if (!current()) return undefined;
+        // A push may have changed publication epochs while list was in flight.
+        if (before !== this.pushedFrames) return this.botTabs;
+        if (result.kind === 'placeholder') return undefined;
+        if (result.kind === 'unsupported') this.applyBotTabs(undefined);
+        else if (result.snapshot) this.applyBotTabs(result.snapshot);
+        return this.botTabs;
       } catch {
         // Retain the badge but don't use stale data to restore the chat's agent.
       }
@@ -1035,10 +1119,10 @@ struct BotDetail {
 
   private openSourceChat(chatId: string): void {
     const id = chatId.trim();
-    if (!id || !this.visible || id === this.chat.id || this.state !== ConnectionState.Connected) {
+    if (!id || !this.visible || id === this.chat.id || id === this.chat.liveSessionId || this.state !== ConnectionState.Connected) {
       return;
     }
-    const target = this.botChats.find(chat => chat.id === id);
+    const target = this.botChats.find(chat => chat.id === id) ?? this.botChats.find(chat => chat.liveSessionId === id);
     if (!target) {
       return;
     }
@@ -1047,11 +1131,7 @@ struct BotDetail {
   }
 
   private browserWorktreeId(): string {
-    const chatTree = this.chat.worktreeId ?? '';
-    if (chatTree) {
-      return chatTree;
-    }
-    return botFolderWorktreeTarget(this.route!.bot.folderWorkspaceId);
+    return botFolderWorktreeTarget(this.chat.worktreeId || this.route!.bot.folderWorkspaceId);
   }
 
   private browserUnavailable(): string {
@@ -1091,8 +1171,19 @@ struct BotDetail {
     }
   }
 
+  private applySessionWebTabs(snapshot: SessionTabs | undefined, worktree: string): void {
+    const sources: DrawerSessionTabSource[] = (snapshot?.tabs ?? [])
+      .filter(tab => !tab.closed && (!tab.worktreeId || botFolderWorktreeTarget(tab.worktreeId) === worktree))
+      .map((tab: SessionTab): DrawerSessionTabSource => ({
+        id: tab.id, type: tab.type, title: tab.title, url: tab.url ?? '',
+        browserPageId: tab.browserPageId ?? null, isActive: tab.isActive
+      }));
+    this.webTabs = sessionBrowserTabs(sources);
+    this.syncViewingTab();
+  }
+
   private async loadWebTabs(force: boolean = false): Promise<void> {
-    if (!this.visible || this.state !== ConnectionState.Connected) {
+    if (!this.visible || !this.route!.shown || !this.isCurrentRoute() || this.state !== ConnectionState.Connected) {
       return;
     }
     const worktreeId = this.browserWorktreeId();
@@ -1119,12 +1210,14 @@ struct BotDetail {
     this.webLoading = !this.webTabs.length;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
+      const before = this.pushedFrames;
       const listing = await rpc.browser.listTabs(worktreeId, epoch);
       if (!current()) {
         return;
       }
       this.webTabsSupported = listing.supported;
       if (listing.supported) {
+        if (before !== this.pushedFrames && this.botTabs?.tabs.length === 0) return;
         this.webTabs = mergeDrawerWebTabs(listing.tabs.map((tab: BrowserRemoteTab): DrawerWebTab => ({
           browserPageId: tab.browserPageId,
           title: tab.title,
@@ -1137,24 +1230,13 @@ struct BotDetail {
         return;
       }
       // Older browser APIs share the Bot inventory. Avoid a competing list during reveal or activation.
-      const fallback = folder && botFolderWorktreeTarget(worktreeId) === folder ?
-        (await this.pendingTabs) ?? this.botTabs : await rpc.listTabs(worktreeId).catch(() => undefined);
-      if (!current()) {
-        return;
+      if (folder && worktreeId === folder) {
+        await this.pendingTabs;
+        if (current()) this.applySessionWebTabs(this.botTabs, worktreeId);
+      } else {
+        const fallback = await rpc.listTabs(worktreeId).catch(() => undefined);
+        if (current() && fallback && isPublishedTabSnapshot(fallback)) this.applySessionWebTabs(fallback, worktreeId);
       }
-      const sources: DrawerSessionTabSource[] = (fallback?.tabs ?? [])
-        .filter(tab => !tab.closed && (!tab.worktreeId ||
-          botFolderWorktreeTarget(tab.worktreeId) === botFolderWorktreeTarget(worktreeId)))
-        .map((tab: SessionTab): DrawerSessionTabSource => ({
-          id: tab.id,
-          type: tab.type,
-          title: tab.title,
-          url: tab.url ?? '',
-          browserPageId: tab.browserPageId ?? null,
-          isActive: tab.isActive
-        }));
-      this.webTabs = sessionBrowserTabs(sources);
-      this.syncViewingTab();
     } catch (error) {
       if (current()) {
         this.webNotice = friendlyError(error as Error, '无法读取网页标签');
@@ -1247,6 +1329,7 @@ struct BotDetail {
     if (this.state !== ConnectionState.Connected || this.webCreating || this.newTabBusy) return;
     this.webNotice = '';
     this.setChatsOpen(false);
+    this.newTabFrame = this.pushedFrames;
     this.newTabOpen = true;
   }
 
@@ -1257,6 +1340,7 @@ struct BotDetail {
 
   private botTabResult(route: BotRoute, result: BotTabResult): void {
     if (!this.newTabCurrent(route)) return;
+    const previousOwner = route.tabOwner;
     if (result.bot?.id === route.bot.id) route.bot = result.bot;
     this.syncTabOwner();
     if (result.directory) {
@@ -1264,9 +1348,8 @@ struct BotDetail {
       this.chatsRequest++;
       this.chatsLoading = false;
       this.cancelTabRead();
-      if (result.directory.tabs) {
-        route.tabs = result.directory.tabs;
-        this.botTabs = route.tabs;
+      if (result.directory.tabs && this.newTabFrame === this.pushedFrames) {
+        this.applyBotTabs(result.directory.tabs);
       }
       if (!result.directory.chatsError) {
         this.botChats = result.directory.chats;
@@ -1277,6 +1360,9 @@ struct BotDetail {
     if (result.chat) {
       this.newTabOpen = false;
       this.onSwitchChat(result.chat);
+    } else if (previousOwner && !sameBotTabOwner(previousOwner, this.tabOwner())) {
+      this.loadBotTabs();
+      this.loadWebTabs(true);
     }
   }
 
@@ -1794,8 +1880,14 @@ struct Index {
   @State private agentTruncated: boolean = false;
   @State private agentProblem: string = '';
   @State private homeBots: HomeBotRow[] = [];
-  @State private itemCount?: BotItemCount = undefined;
-  private readonly itemCounts = new BotItemCounts((value?: BotItemCount) => { this.itemCount = value; });
+  @State private sharedNeedsYou: SharedNeedsYou = {};
+  @State private chatRefreshSignal?: BotSyncChange = undefined;
+  @State private visibleBotPage: number = 0;
+  @State private itemVersion: number = 0;
+  @State private pageVisible: boolean = true;
+  private readonly itemCounts = new BotItemCounts(undefined,
+    (counts: SharedNeedsYou, _staleHosts: string[]) => this.homeBotCatalog?.setSharedNeedsYou(counts),
+    (change: BotSyncChange) => this.botChanged(change));
   private countRoute?: BotRoute | BotItemsRoute;
   private readonly paths = new NavPathStack();
   private readonly drafts = new Drafts();
@@ -1899,6 +1991,9 @@ struct Index {
 
   private gateChanged(): void {
     if (this.locked || !this.privacyAgreed) this.launchPreview = undefined;
+    if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
+      this.countRoute.refreshTabs?.(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
+    }
     this.syncVisibleChat();
     this.tryLaunch();
   }
@@ -2086,7 +2181,13 @@ struct Index {
     this.homeBotCatalog = undefined;
   }
 
+  onPageHide(): void {
+    this.pageVisible = false;
+    if (this.countRoute instanceof BotRoute) this.countRoute.refreshTabs?.(false);
+  }
+
   onPageShow(): void {
+    this.pageVisible = true;
     this.pageReturned();
   }
 
@@ -2182,13 +2283,17 @@ struct Index {
   private clientAvailable(): void {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
+      if (this.client) {
+        this.homeBotCatalog = new HomeBots(this.client, (rows: HomeBotRow[]) => this.publishBotCounts(rows));
+        this.homeBotCatalog.setSharedNeedsYou({});
+      }
       this.stopObserving = this.client?.observeHosts(() => {
         this.resumeNotice?.();
         if (this.launchPreview && !this.previewCurrent(this.launchPreview)) this.launchPreview = undefined;
         this.onlineProfiles = this.client!.listHostSnapshots()
           .filter(host => host.state === ConnectionState.Connected).map(host => host.profile);
-        this.syncHomeBots();
         this.syncItemCounts();
+        this.syncHomeBots();
         this.syncVisibleChat();
         if (!this.client!.getHostSnapshot(this.hostId)) {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
@@ -2198,10 +2303,6 @@ struct Index {
         }
       });
       if (this.client) {
-        this.homeBotCatalog = new HomeBots(this.client, (rows: HomeBotRow[]) => {
-          this.homeBots = rows;
-        });
-        this.syncHomeBots();
         let publishedRows: AgentActivityRow[] | undefined = undefined;
         let publishedWorktrees: AgentActivityRow[] | undefined = undefined;
         this.agentFeed = new AgentFeed(this.client, snapshot => {
@@ -2232,6 +2333,39 @@ struct Index {
       this.receivePairing();
       this.receiveAgentClick();
       this.tryLaunch();
+    }
+  }
+
+  // HomeBots already excludes disabled directories and deduplicates valid (host, Bot) rows.
+  private publishBotCounts(rows: HomeBotRow[]): void {
+    this.homeBots = rows;
+    const counts: SharedNeedsYou = {};
+    let total = 0;
+    for (const row of rows) {
+      if (!row.needsYouCount) continue;
+      if (!counts[row.hostId]) counts[row.hostId] = {};
+      counts[row.hostId][row.bot.id] = row.needsYouCount;
+      total += row.needsYouCount;
+    }
+    if (JSON.stringify(counts) !== JSON.stringify(this.sharedNeedsYou)) this.sharedNeedsYou = counts;
+    this.botsBadgeCount = total;
+  }
+
+  private botChanged(change: BotSyncChange): void {
+    const id = change.hostId;
+    const host = this.client?.getHostSnapshot(id);
+    if (!this.isForeground || host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
+    if (change.agentListChanged) this.agentFeed?.refreshHost(id);
+    if (change.catalog && this.client) {
+      this.homeBotCatalog?.sync(this.client.listHostSnapshots(), true, false, false, false, id);
+    }
+    if (change.catalog || change.chatBotIds === undefined || change.chatBotIds.length) {
+      this.chatRefreshSignal = change;
+    }
+    const route = this.countRoute;
+    if (route instanceof BotItemsRoute && route.hostId === id &&
+      (!change.itemBotIds || change.itemBotIds.includes(route.bot.id))) {
+      this.itemVersion = change.version;
     }
   }
 
@@ -2327,11 +2461,11 @@ struct Index {
     this.detailHost = session?.hostId ?? bot?.hostId ?? items?.hostId ?? '';
     this.selectedTree = session?.tree.id ?? '';
     this.selectedBotChat = bot?.chat.id ?? '';
+    if (this.countRoute && this.countRoute instanceof BotRoute && this.countRoute !== bot) this.countRoute.refreshTabs?.(false);
     this.countRoute = bot ?? items;
     this.syncVisibleChat();
-    this.syncItemCounts();
     if (previous === 'bot-items' && bot) {
-      this.itemCounts.refresh();
+      this.itemCounts.refresh(bot.hostId);
     }
     this.reportChrome();
     if (this.launch?.decided) {
@@ -2343,6 +2477,9 @@ struct Index {
     if (!this.isForeground) this.launchPreview = undefined;
     this.syncVisibleChat();
     this.syncItemCounts();
+    if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
+      this.countRoute.refreshTabs?.(this.isForeground && this.pageVisible);
+    }
     if (this.launch) {
       if (this.isForeground) {
         this.tryLaunch();
@@ -2367,6 +2504,9 @@ struct Index {
   }
 
   private destinationVisibility(param: Object, shown: boolean): void {
+    if (param instanceof BotItemsRoute || param instanceof BotCatalogRoute) {
+      if (shown || this.visibleBotPage === param.pageId) this.visibleBotPage = shown ? param.pageId : 0;
+    }
     if (param instanceof SessionRoute || param instanceof BotRoute) {
       param.shown = shown;
       if (!shown && param instanceof BotRoute) param.refreshTabs?.(false);
@@ -2453,19 +2593,11 @@ struct Index {
   }
 
   private syncItemCounts(): void {
-    const route = this.countRoute;
-    if (!route || !this.client || !this.isForeground) {
-      this.itemCounts.stop();
-      return;
-    }
-    const host = this.client.getHostSnapshot(route.hostId);
-    const rpc = host?.state === ConnectionState.Connected ? this.client.rpcFor(route.hostId) : undefined;
-    this.itemCounts.sync(route.hostId, route.bot.id, host?.connectionEpoch ?? 0, rpc);
+    if (this.client) this.itemCounts.syncHosts(this.client.listHostSnapshots(), this.client, this.isForeground);
   }
 
   private needsYouCount(route: BotRoute | BotItemsRoute): number {
-    const current = this.itemCount;
-    return current?.hostId === route.hostId && current.botId === route.bot.id ? current.count : 0;
+    return this.sharedNeedsYou[route.hostId]?.[route.bot.id] ?? 0;
   }
 
   private pageReturned(): void {
@@ -3032,7 +3164,8 @@ struct Index {
 
   @Builder
   feed() {
-    HomePage({ service: this.client, shown: this.shown, inactive: !this.tabInteractive('feed'),
+    HomePage({ service: this.client, shown: this.shown, inactive: !this.tabInteractive('feed') || !this.isForeground || !this.pageVisible,
+      sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
       wide: !this.compact(), bottomInset: this.bottomInset(),
       pairing: this.$pairing,
       agentRows: this.agentRows, activeRows: this.activeAgentRows,
@@ -3046,7 +3179,6 @@ struct Index {
       onSideChat: (row: HomeBotRow, epoch: number) => this.startFeedChat(row, epoch),
       onSettings: () => this.openDetail('settings'),
       onDiagnostics: (id: string) => this.openDiagnostics(id),
-      onNeedsYouCount: (count: number) => this.botsBadgeCount = count,
       onAdd: () => this.openPairing(),
       onPairAgain: (id: string) => this.openPairing(id),
       onOpen: (host: HostProfile) => this.openHost(host),
@@ -3470,7 +3602,9 @@ struct Index {
 
   @Builder
   bots() {
-    BotConversationsPage({ service: this.client, hostId: this.hostId, active: this.tabInteractive('bot'), wide: !this.compact(),
+    BotConversationsPage({ service: this.client, hostId: this.hostId, active: this.tabInteractive('bot') && this.isForeground && this.pageVisible,
+      sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
+      onRefreshCounts: () => this.itemCounts.refresh(), wide: !this.compact(),
       readChanges: this.readChanges,
       bottomInset: this.bottomInset(), botId: this.$botId, refreshVersion: this.botShown,
       onPair: () => this.openPairing(),
@@ -4065,9 +4199,10 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
-          isCurrentRoute: () => this.paths.getParamByIndex(this.paths.size() - 1) === param,
+          isCurrentRoute: () => this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed &&
+            this.paths.getParamByIndex(this.paths.size() - 1) === param,
           needsYouCount: this.needsYouCount(param as BotRoute),
-          onItemsChanged: () => this.itemCounts.refresh(),
+          onItemsChanged: () => this.itemCounts.refresh((param as BotRoute).hostId),
           readChanges: this.readChanges,
           onView: (view?: ViewedPane) => this.viewChanged(param as BotRoute, view),
           drafts: this.drafts, disclosures: this.disclosures, activeTasks: this.agentRows,
@@ -4083,6 +4218,9 @@ struct Index {
       } else if (name === 'home-bot-catalog') {
         HomeBotCatalogPage({ service: this.client, route: param as BotCatalogRoute, scrollPosition: this.botScroll,
           readChanges: this.readChanges,
+          active: this.isForeground && this.pageVisible && this.visibleBotPage === (param as BotCatalogRoute).pageId,
+          sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
+          onRefreshCounts: (id: string) => this.itemCounts.refresh(id),
           onSelection: () => this.rememberPlace(),
           onBack: () => this.popPage(),
           onDetail: (routeName: string, routeParam: Object) => this.openDetail(routeName, routeParam) })
@@ -4098,7 +4236,10 @@ struct Index {
         BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
           readChanges: this.readChanges,
           needsYouCount: this.needsYouCount(param as BotItemsRoute),
-          onItemsChanged: () => this.itemCounts.refresh(),
+          active: this.isForeground && this.pageVisible && this.visibleBotPage === (param as BotItemsRoute).pageId,
+          refreshVersion: this.visibleBotPage === (param as BotItemsRoute).pageId ? this.itemVersion : 0,
+          shownVersion: this.shown,
+          onItemsChanged: () => this.itemCounts.refresh((param as BotItemsRoute).hostId),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),
           onCreateAutomation: () => this.createAutomationFromItems(param as BotItemsRoute),

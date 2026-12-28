@@ -4,6 +4,7 @@ import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
 import { botDrawerTabCount, botTabsNeedingYou, mergeDrawerWebTabs, tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
+import { HomeBots } from '../entry/src/main/ets/app/HomeBots.ets';
 import { BotItemCounts } from '../entry/src/main/ets/app/BotItemCounts.ets';
 import { findBotConversation, readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
 import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
@@ -239,6 +240,7 @@ function router() {
   const source = [
     part('class SessionRoute', '@Component\nstruct BotDetailPage'),
     'class Router {',
+    part('  private publishBotCounts(', '  private syncHomeBots('),
     part('  private syncRoute(', '  private pageReturned('),
     part('  private openBotItems(', '  private openBotItemChat('),
     part('  private async openAgent(', '  private async markRead('),
@@ -253,12 +255,13 @@ function router() {
     pushPathByName: (name, param) => stack.push({ name, param }), pop: () => stack.pop()
   };
   const client = {
+    listHostSnapshots() { return [this.getHostSnapshot('h')]; },
     getHostSnapshot: hostId => ({ profile: { hostId }, state: ConnectionState.Connected, connectionEpoch: 1 }),
     rpcFor: () => ({ listBots: async () => ({ bots: [bot] }) })
   };
   const page = Object.assign(new Router(), {
     paths, client, navigationRequest: 0, reportChrome() {}, notifier() {}, selectHost() {},
-    itemCounts: { stop() {} },
+    itemCounts: { syncHosts() {} },
     openDetail(name, param) {
       paths.pushPathByName(name, param);
       this.syncRoute();
@@ -334,6 +337,8 @@ test('chat and detail share one stream, refresh on return and resubscribe on for
   page.client.rpcFor = () => rpc;
   page.itemCounts = counts;
   page.isForeground = true;
+  page.syncItemCounts();
+  assert.equal(streams.length, 1, 'watch starts at the root before opening a chat');
   stack.push({ name: 'bot-chat', param: { bot, hostId: 'h', chat: { id: 'chat' } } });
   page.syncRoute();
   streams[0].emit({ type: 'ready', subscriptionId: 'chat' });
@@ -351,6 +356,45 @@ test('chat and detail share one stream, refresh on return and resubscribe on for
   page.syncItemCounts();
   assert.equal(streams.length, 2);
   assert.equal(requests.length, 3);
+});
+
+test('root badges use valid enabled catalog rows and route host-scoped refresh events independently', async () => {
+  const { page } = router();
+  const hosts = ['h', 'other', 'off'].map(id => page.client.getHostSnapshot(id));
+  page.client.listHostSnapshots = () => hosts;
+  page.client.rpcFor = id => ({ listBots: async () => ({
+    bots: [bot, bot, { id: 'bad', name: ' ' }], botsEnabled: id !== 'off', needsYou: { b: 99 }
+  }) });
+  page.isForeground = true;
+  const catalog = new HomeBots(page.client, rows => page.publishBotCounts(rows));
+  page.homeBotCatalog = catalog;
+  catalog.setSharedNeedsYou({ h: { b: 2, bad: 8, missing: 7 }, other: { b: 3 }, off: { b: 9 } });
+  catalog.sync(hosts);
+  await settle();
+  assert.equal(page.botsBadgeCount, 5);
+  page.openBotItems('h', bot);
+  assert.equal(page.needsYouCount(page.countRoute), 2);
+  const agents = [];
+  page.agentFeed = { refreshHost: id => agents.push(id) };
+  const event = { hostId: 'h', epoch: 1, version: 1, chatBotIds: [], agentListChanged: false, catalog: false };
+  page.botChanged(event);
+  assert.equal(page.itemVersion, 1);
+  page.botChanged({ ...event, hostId: 'other', version: 2 });
+  page.botChanged({ ...event, epoch: 2, version: 3 });
+  page.botChanged({ ...event, itemBotIds: ['another'], version: 4 });
+  page.botChanged({ ...event, agentListChanged: true, itemBotIds: [], version: 5 });
+  assert.equal(page.itemVersion, 1);
+  assert.equal(page.chatRefreshSignal, undefined);
+  assert.deepEqual(agents, ['h']);
+  page.botChanged({ ...event, itemBotIds: [bot.id], chatBotIds: undefined, version: 6 });
+  assert.equal(page.itemVersion, 6);
+  assert.equal(page.chatRefreshSignal.version, 6);
+  catalog.sync(hosts.slice(1));
+  assert.equal(page.botsBadgeCount, 3);
+  assert.equal(page.needsYouCount(page.countRoute), 0);
+  catalog.setSharedNeedsYou({});
+  assert.equal(page.botsBadgeCount, 0);
+  catalog.stop();
 });
 
 test('route keeps uid, owner, number and question independent of the mail event and an earlier detail', async () => {

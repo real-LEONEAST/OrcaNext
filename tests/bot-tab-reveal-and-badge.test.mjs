@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
-import { readBotConversations, readBotDirectory, readBotTabs } from '../entry/src/main/ets/app/BotConversations.ets';
+import { readBotConversations, readBotDirectory, readBotTabsResult } from '../entry/src/main/ets/app/BotConversations.ets';
 import { BOTS_ITEMS, BOTS_MOBILE, botFolderWorktreeTarget } from '../entry/src/main/ets/rpc/BotRpc.ets';
+import { isPublishedTabSnapshot } from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
@@ -117,6 +118,7 @@ const row = slice(detail, '  private switcherChatRow(', '  chatSwitcherDrawer(')
 const click = slice(row, '.onClick(() => {', '\n      })').split('.onClick(() => {')[1];
 const source = [
   slice(index, 'class SessionRoute', 'class HostToolsRoute'),
+  slice(index, 'let nextBotPage', '@Component\nstruct BotDetailPage'),
   'class Router {',
   slice(index, '  private destinationVisibility(', '  private destinationFocus('),
   slice(index, '  private pageReturned(', '  private replaceBotChat('),
@@ -130,7 +132,7 @@ const source = [
 ].join('\n');
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const bindings = {
-  ConnectionState, BOTS_ITEMS, BOTS_MOBILE, readBotDirectory, readBotTabs, botFolderWorktreeTarget,
+  ConnectionState, BOTS_ITEMS, BOTS_MOBILE, readBotDirectory, readBotTabsResult, isPublishedTabSnapshot, botFolderWorktreeTarget,
   botDrawerTabCount, botChatTab, botTabsNeedingYou, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText,
   $r: key => key.slice('app.string.'.length),
   localizedArgs: (key, count) => (tabBadgeResources.find(entry => entry.key === key)?.en ?? '%d tabs')
@@ -154,6 +156,12 @@ function fixture(initial = snapshot()) {
     return handlers[name](params);
   } }, {});
   rpc.browser.listTabs = async () => ({ supported: false, tabs: [] });
+  const streams = [];
+  rpc.subscribeTabs = (worktree, emit) => {
+    const stream = { worktree, emit, closed: false, async unsubscribe() { this.closed = true; } };
+    streams.push(stream);
+    return stream;
+  };
   const current = { name: 'bot-chat', param: new BotRoute('pc', home, { ...bot }) };
   const router = Object.assign(new Router(), {
     topRoute: current.name, navigationRequest: 0, shown: 0, syncVisibleChat() {}, syncHomeBots() {},
@@ -164,7 +172,7 @@ function fixture(initial = snapshot()) {
   function mount() {
     const route = current.param;
     const page = Object.assign(new Detail(), {
-      route, epoch: 0, chatsRequest: 0, tabRequest: 0, webTabsRequest: 0, botChats: [], webTabs: [],
+      route, epoch: 0, pushedFrames: 0, streamGeneration: 0, chatsRequest: 0, tabRequest: 0, webTabsRequest: 0, botChats: [], webTabs: [],
       isCurrentRoute: () => current.param === route,
       service: { rpcFor: () => rpc, getHostSnapshot: () => host,
         observeHosts(listener) { page.notify = listener; listener(); return () => {}; } },
@@ -178,7 +186,7 @@ function fixture(initial = snapshot()) {
     return page;
   }
   const tabsCalls = () => calls.filter(([name]) => name.startsWith('session.tabs.') || name === 'agentSession.reveal');
-  return { host, current, router, mount, handlers, calls, tabsCalls };
+  return { host, current, router, mount, handlers, calls, tabsCalls, streams };
 }
 
 test('drawer reveal happens once on the replacement route and raises the live badge before the chat tree settles', async () => {
@@ -301,7 +309,7 @@ test('old reveal and activate receipts never trigger a refresh after host, folde
   }
 });
 
-test('a late list cannot overwrite a newer return refresh, and an unpublished frame clears the inventory', async () => {
+test('a late list cannot overwrite a newer return refresh, and an unpublished frame keeps the inventory', async () => {
   const f = fixture();
   const page = f.mount();
   await settle();
@@ -318,8 +326,67 @@ test('a late list cannot overwrite a newer return refresh, and an unpublished fr
   assert.equal(page.botTabs.tabs[1].sessionId, 'new');
   f.handlers['session.tabs.list'] = () => ({ ...snapshot(), publicationEpoch: 'none:client-navigation' });
   await page.loadBotTabs();
-  assert.equal(page.botTabs, undefined);
+  assert.equal(page.botTabs.tabs[1].sessionId, 'new');
+  assert.equal(page.tabsAction().badgeText, '2');
+});
+
+test('a live source ID resolves its catalog chat and the web drawer normalizes a bare Bot folder', async () => {
+  const f = fixture();
+  const page = f.mount();
+  await settle();
+  page.chat = { ...page.chat, worktreeId: 'f' };
+  assert.equal(page.browserWorktreeId(), 'id:folder:f');
+  page.openSourceChat('live');
+  assert.equal(f.current.param.chat.id, side.id);
+});
+
+test('Bot pushes win over late lists, reject old or foreign frames and update web fallback through confirmed zero', async () => {
+  const f = fixture();
+  const page = f.mount();
+  await settle();
+  const list = Promise.withResolvers();
+  f.handlers['session.tabs.list'] = () => list.promise;
+  const pending = page.loadBotTabs();
+  assert.equal(f.streams.length, 1);
+  const { emit, worktree } = f.streams[0];
+  assert.equal(worktree, 'id:folder:f');
+  const pushed = { ...snapshot(agent('live'), { id: 'page', type: 'browser', browserPageId: 'one' }),
+    type: 'updated', snapshotVersion: 4 };
+  emit(pushed);
+  emit({ ...pushed, tabs: [], snapshotVersion: 3 });
+  emit({ ...pushed, tabs: [], publicationEpoch: 'none' });
+  emit({ ...pushed, tabs: [], worktree: 'folder:elsewhere' });
+  list.resolve({ ...snapshot(), publicationEpoch: 'older' });
+  await pending;
+  assert.equal(page.tabsAction().badgeText, '3');
+  assert.equal(page.route.tabs, page.botTabs);
+  assert.deepEqual(page.webTabs.map(row => row.browserPageId), ['one']);
+  emit({ ...pushed, type: 'snapshot', tabs: [], publicationEpoch: 'empty:confirmed' });
+  assert.equal(page.tabsAction().badgeText, '0');
+  assert.deepEqual(page.webTabs, []);
+  f.handlers['session.tabs.list'] = () => { throw new RpcError('unknown_method', 'legacy'); };
+  await page.loadBotTabs();
   assert.equal(page.tabsAction().badgeText, '1');
+});
+
+test('Bot streams close on hide, connection change and leave and ignore detached pushes', async () => {
+  const f = fixture();
+  const page = f.mount();
+  await settle();
+  f.router.destinationVisibility(page.route, false);
+  assert.equal(f.streams[0].closed, true);
+  f.router.destinationVisibility(page.route, true);
+  f.router.pageReturned();
+  await settle();
+  f.host.connectionEpoch++;
+  page.notify();
+  await settle();
+  assert.equal(f.streams.length, 3);
+  assert.equal(f.streams[1].closed, true);
+  f.streams[0].emit({ type: 'updated', ...snapshot(agent('late')) });
+  assert.equal(page.tabsAction().badgeText, '1');
+  page.aboutToDisappear();
+  assert.equal(f.streams[2].closed, true);
 });
 
 test('only the same connection and normalized folder retain a good snapshot across transient failures', async () => {

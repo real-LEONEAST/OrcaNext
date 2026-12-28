@@ -1,3 +1,4 @@
+import { BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentActivityRow } from '../rpc/AgentActivity';
@@ -215,7 +216,8 @@ export struct HomePage {
   private workspaceAfterDismiss = false;
   onSettings: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
-  onNeedsYouCount: (count: number) => void = () => {};
+  @Prop @Watch('syncCounts') sharedNeedsYou: SharedNeedsYou = {};
+  @Prop @Watch('syncChats') chatRefreshSignal?: BotSyncChange = undefined;
   onOpenTasks: (() => void) | undefined = undefined;
   @State private hosts: HostSnapshot[] = [];
   @State private stripItems: StripItem[] = [];
@@ -237,7 +239,9 @@ export struct HomePage {
       this.pins = state;
       this.rebuildStrip();
     });
+    let initialized = false;
     this.botCatalog = new HomeBots(this.service!, (rows, hosts, settled) => {
+      if (!initialized) return;
       this.catalogRows = rows;
       this.botHosts = hosts;
       // Saved computers can still be connecting when the first host snapshot arrives.
@@ -246,15 +250,18 @@ export struct HomePage {
         this.catalogReady = true;
       }
       this.rebuildStrip();
-      this.onNeedsYouCount(rows.reduce((sum, row) => sum + Math.max(0, row.needsYouCount), 0));
     });
+    // Seeding counts publishes an empty catalog before the first host snapshot.
+    this.syncCounts();
+    initialized = true;
     this.stopObserving = this.service!.observeHosts(() => {
       this.hosts = this.service!.listHostSnapshots();
       if (!this.hosts.length && !this.showFirstPairing) {
         this.showPairingCode = false;
         this.showFirstPairing = true;
       }
-      this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
+      if (this.inactive) this.refreshPending = true;
+      else this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
     });
   }
 
@@ -263,6 +270,26 @@ export struct HomePage {
     this.stopObserving?.();
     this.botCatalog?.stop();
     this.botCatalog = undefined;
+  }
+
+  private syncCounts(): void {
+    this.botCatalog?.setSharedNeedsYou(this.sharedNeedsYou);
+  }
+
+  private syncChats(): void {
+    const change = this.chatRefreshSignal;
+    if (!change || !this.botCatalog) return;
+    if (this.inactive) {
+      this.refreshPending = true;
+      return;
+    }
+    const host = this.hosts.find(row => row.profile.hostId === change.hostId);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
+    if (change.catalog) {
+      this.botCatalog.sync(this.hosts, true, true, !!this.onGroupOpen, true, change.hostId);
+    } else if (!change.chatBotIds || change.chatBotIds.length) {
+      this.botCatalog.refreshLive(change.hostId, change.chatBotIds);
+    }
   }
 
   private refreshBots(): void {

@@ -64,7 +64,7 @@ export struct BotConversationsPage {
   onItems: (bot: DesktopBot) => void = () => {};
   onPair: () => void = () => {};
   onCreateGroup: (hostId: string) => void = () => {};
-  @Prop @Watch('refresh') refreshVersion: number = 0;
+  @Prop @Watch('refreshOnReturn') refreshVersion: number = 0;
   @Prop @Watch('syncCounts') sharedNeedsYou?: SharedNeedsYou = undefined;
   @Prop @Watch('syncChats') chatRefreshSignal?: BotSyncChange = undefined;
   onRefreshCounts?: () => void;
@@ -562,6 +562,14 @@ export struct BotConversationsPage {
   private refresh(): void {
     if (!this.visible || !this.active) return;
     this.onRefreshCounts?.();
+    this.refreshOnReturn();
+  }
+
+  private refreshOnReturn(): void {
+    if (!this.visible || !this.active) {
+      this.pendingRefresh = true;
+      return;
+    }
     this.syncCatalog(true);
     if (this.state === ConnectionState.Connected) {
       this.loadBots(true);
@@ -681,7 +689,8 @@ export struct BotConversationsPage {
       if (ids && !ids.includes(bot.id)) continue;
       const version = ++this.nextTree;
       this.summaryReads.set(bot.id, version);
-      if (!this.visible || this.hostId !== host || this.epoch !== epoch) {
+      if (!this.visible || !this.active || this.hostId !== host || this.epoch !== epoch) {
+        if (this.visible && !this.active) this.pendingRefresh = true;
         return;
       }
       try {
@@ -1042,10 +1051,10 @@ export struct BotConversationsPage {
   @Builder
   private conversations(bot: DesktopBot) {
     Column() {
-      if (this.chats.length && this.chatStatus.phase !== 'ready') {
-        Text(this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow' ?
-          $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
-          .fontSize(12).fontColor($r('app.color.orca_muted'))
+      if (this.chats.length && this.chatStatus.phase !== 'ready' &&
+        this.chatStatus.phase !== 'loading' && this.chatStatus.phase !== 'slow') {
+        Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+          .padding({ left: 16, right: 16, top: 6, bottom: 6 })
       } else if (this.botStatus.phase === 'ready') {
         this.botActions(bot)
       }
@@ -1247,11 +1256,12 @@ export struct BotConversationsPage {
           action: localized(this.hostId ? $r('app.string.action_reconnect') : $r('app.string.home_pair_computer')),
           onAction: () => this.hostId ? this.refresh() : this.onPair() })
       } else {
-        if (this.acrossHosts() ? this.homeHosts.some(host => host.stale || host.groupsStale) :
-          this.bots.length > 0 && this.botStatus.phase !== 'ready') {
-          Text(this.botStatus.phase === 'loading' || this.botStatus.phase === 'slow' ?
-            $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
-            .fontSize(12).fontColor($r('app.color.orca_muted'))
+        if (this.acrossHosts() ? this.hasHomeRows() &&
+          this.homeHosts.some(host => !host.syncing && (host.stale || (host.groupsStale && host.groups.length))) :
+          this.bots.length > 0 && this.botStatus.phase !== 'ready' &&
+          this.botStatus.phase !== 'loading' && this.botStatus.phase !== 'slow') {
+          Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+            .padding({ left: 16, right: 16, top: 6, bottom: 6 })
         }
         ReadNotice({ read: this.botStatus, subject: localized($r('app.string.nav_bots')), retry: () => this.refresh() })
         if (!this.acrossHosts() && !this.botsEnabled) {

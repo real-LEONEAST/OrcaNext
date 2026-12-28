@@ -492,7 +492,7 @@ test('inline ask inputs reach BotItemChatCard and canAnswer waits for the real t
   const sourceChat = index.slice(index.indexOf('private openSourceChat(chatId: string): void {'), index.indexOf('private browserWorktreeId('));
   assert.match(sourceChat, /const id = chatId\.trim\(\);/);
   assert.match(sourceChat, /id === this\.chat\.id/);
-  assert.match(sourceChat, /const target = this\.botChats\.find\(chat => chat\.id === id\);/);
+  assert.match(sourceChat, /const target = this\.botChats\.find\(chat => chat\.id === id\) \?\? this\.botChats\.find\(chat => chat\.liveSessionId === id\);/);
   assert.match(sourceChat, /if \(!target\) \{\s*return;\s*\}/);
   assert.match(sourceChat, /this\.onSwitchChat\(target\);/);
   assert.match(index, /if \(ownerBotId && ownerBotId !== bot\.id\)/);

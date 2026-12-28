@@ -188,15 +188,15 @@ test('usage mode labels and unified percent copy keep one visible percent sign i
   }
 });
 
-test('shared reorder hint, silent notification label, and retained navigation keys stay bilingual', () => {
+test('shared reorder hint, tiered notification label, and retained navigation keys stay bilingual', () => {
   const base = strings('base');
   const english = strings('en_US');
   assert.doesNotMatch(base.get('more_reorder_hint'), /底部/);
   assert.doesNotMatch(english.get('more_reorder_hint'), /\bbottom\b/i);
-  assert.match(base.get('settings_system_notifications'), /静默/);
-  assert.match(base.get('settings_system_notifications'), /通知中心/);
-  assert.match(english.get('settings_system_notifications'), /silent/i);
-  assert.match(english.get('settings_system_notifications'), /notification center/i);
+  assert.match(base.get('settings_system_notifications'), /待决事项优先提醒/);
+  assert.match(base.get('settings_system_notifications'), /普通动态低优先级/);
+  assert.match(english.get('settings_system_notifications'), /priority for decisions/i);
+  assert.match(english.get('settings_system_notifications'), /lower priority for updates/i);
   for (const key of ['nav_home']) {
     assert.ok(base.has(key) && english.has(key), key);
   }
