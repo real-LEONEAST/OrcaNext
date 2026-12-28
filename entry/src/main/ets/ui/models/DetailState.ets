@@ -70,6 +70,7 @@ export class ChatDraft {
   storageFailed = false;
   version = 0;
   caret = 0;
+  transferSerial = 0;
   pendingVersion = 0;
   commandVersion = 0;
   loading?: Promise<void>;
@@ -150,14 +151,22 @@ export class ChatDraft {
     this.replaceText('');
   }
 
-  transfer(uri: string, phase: AttachmentPhase, percent: number = 0, uploaded?: UploadedChatAttachment): void {
+  interruptUploads(): void {
+    this.attachments.forEach(item => {
+      if (item.transfer.phase === 'uploading') this.transfer(item.uri, 'queued');
+    });
+  }
+
+  transfer(uri: string, phase: AttachmentPhase, percent: number = 0, uploaded?: UploadedChatAttachment,
+    thumbnail?: string): void {
     if (this.retired) return;
     this.attachments = this.attachments.map(item => {
       if (item.uri !== uri) {
         return item;
       }
       const transfer = nextAttachmentTransfer(item.transfer, phase, percent, uploaded);
-      const next: ChatDraftAttachment = { uri: item.uri, name: item.name, image: item.image, bytes: item.bytes, transfer };
+      const next: ChatDraftAttachment = { uri: item.uri, name: item.name, image: item.image, bytes: item.bytes,
+        destination: item.destination, previewTicket: item.previewTicket, attempt: item.attempt, thumbnail: thumbnail ?? item.thumbnail, transfer };
       return next;
     });
   }

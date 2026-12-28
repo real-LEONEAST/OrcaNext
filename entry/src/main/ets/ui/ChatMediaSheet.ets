@@ -410,6 +410,7 @@ export struct ChatImageThumbnail {
   private visibleFlag: boolean = false;
   private requestId = 0;
   private ticket?: ChatImageTicket = undefined;
+  private loadingTimer = -1;
 
   aboutToDisappear(): void {
     this.visibleFlag = false;
@@ -426,6 +427,7 @@ export struct ChatImageThumbnail {
 
   private unload(): void {
     this.requestId++;
+    clearTimeout(this.loadingTimer);
     this.ticket?.cancel();
     this.ticket = undefined;
     this.picture = undefined;
@@ -449,7 +451,10 @@ export struct ChatImageThumbnail {
       return;
     }
     const request = this.requestId;
-    this.loading = true;
+    // Fast local hits keep a stable frame without flashing a remote loading message.
+    this.loadingTimer = setTimeout(() => {
+      if (request === this.requestId && !this.picture && !this.failed) this.loading = true;
+    }, 150);
     const ticket = reads.request({
       hostId: this.hostId,
       connectionEpoch: this.connectionEpoch,
@@ -493,7 +498,7 @@ export struct ChatImageThumbnail {
     if (this.loading) {
       return localized($r('app.string.tool_loading'));
     }
-    return localized($r('app.string.agent22_media_read_error'));
+    return this.failed ? localized($r('app.string.agent22_media_read_error')) : '';
   }
 
   private openImage(): void {

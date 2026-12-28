@@ -488,6 +488,7 @@ export struct SettingsPage {
     try {
       if (clear) {
         this.service!.clearPathMemory();
+        this.service!.sentImages.clear();
         tails.keepHosts([]);
         await tails.flush();
         await snapshots.clearAll();
@@ -495,6 +496,7 @@ export struct SettingsPage {
       } else {
         const enabled = !this.previewsEnabled;
         await saveSnapshotPreference(this.getUIContext().getHostContext() as common.UIAbilityContext, enabled);
+        if (!enabled) this.service!.sentImages.clear();
         tails.setEnabled(enabled);
         await snapshots.setEnabled(enabled);
       }

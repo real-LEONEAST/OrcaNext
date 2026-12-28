@@ -241,7 +241,7 @@ export class SealedDirectory {
   }
 
   private chat(name: string): boolean {
-    return name.includes('-c2-') || this.legacy.has(name);
+    return name.includes('-c2-') || name.includes('-p2-') || this.legacy.has(name);
   }
 
   private path(name: string): string {
@@ -337,7 +337,7 @@ export class SealedDirectory {
       await this.remove(entry.name);
       total -= entry.size;
       chats -= entry.size;
-      count--;
+      if (entry.name.includes('-c2-')) count--;
     }
     for (const entry of victims) {
       if (total <= TOTAL_BYTES) break;

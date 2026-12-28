@@ -14,6 +14,9 @@ export interface ChatDraftAttachment {
   image: boolean;
   bytes?: ArrayBuffer;
   previewTicket?: number;
+  destination?: string;
+  attempt?: number;
+  thumbnail?: string;
   transfer: AttachmentTransfer;
 }
 

@@ -100,7 +100,7 @@ struct AttachmentChip {
         Text(this.status()).fontSize(11).fontColor(this.item.transfer.phase === 'failed' ?
           $r('app.color.orca_danger') : $r('app.color.orca_muted'))
       }.width(104).alignItems(HorizontalAlign.Start)
-      if (this.item.transfer.phase === 'failed') {
+      if (this.item.transfer.phase === 'failed' || (this.item.image && this.item.transfer.phase === 'queued')) {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(16).fontColor([$r('app.color.orca_accent')])
         }.width(34).height(36).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
@@ -126,6 +126,7 @@ export struct ChatComposer {
   @Prop modelId: string = '';
   @Prop permissionLabel: string = '';
   @Prop contextText: string = '';
+  @Prop photoTarget: string = '';
   @Prop canAttach: boolean = false;
   @Prop canAdd: boolean = false;
   @Prop canOptions: boolean = false;
@@ -370,6 +371,10 @@ export struct ChatComposer {
 
   build() {
     Column({ space: 6 }) {
+      if (this.draft.attachments.some(item => item.image)) {
+        Text(localizedArgs($r('app.string.photo_destination'), this.photoTarget)).fontSize(12)
+          .fontColor($r('app.color.orca_secondary')).width('100%')
+      }
       if (this.draft.attachments.length) {
         Scroll() {
           Row({ space: 6 }) {

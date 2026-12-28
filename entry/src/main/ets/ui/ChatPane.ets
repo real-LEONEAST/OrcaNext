@@ -374,6 +374,7 @@ export struct ChatPane {
   private stopStream(): void {
     this.resetWorkflow();
     this.invalidateTail();
+    this.draft.interruptUploads?.();
     this.questionStream++;
     this.stopChatStatus?.();
     this.stopChatStatus = undefined;
@@ -452,6 +453,12 @@ export struct ChatPane {
   private async readChatImageSource(identity: ChatImageIdentity, active: () => boolean): Promise<string> {
     const rpc = this.imageRpc(identity);
     if (!rpc) return '';
+    const current = (): boolean => active() && this.imageRpc(identity) === rpc &&
+      this.previewIdentity === pairingScope(this.service!.getHostSnapshot(identity.hostId)?.profile);
+    const local = await this.service!.sentImages.read(identity.hostId, this.previewIdentity, identity.sessionId,
+      identity.source, current);
+    if (!current()) return '';
+    if (local) return local;
     return readScopedChatImage(rpc, identity.worktreeId, identity.source,
       () => active() && this.imageRpc(identity) === rpc, identity.allowOutsideWorktree);
   }
@@ -2071,6 +2078,8 @@ export struct ChatPane {
       return;
     }
     const ticket = this.attachmentTicket;
+    const epoch = this.connectionEpoch;
+    const generation = this.generation;
     const model = this.modelRevision;
     const session = this.sessionId;
     const host = this.hostId;
@@ -2091,7 +2100,8 @@ export struct ChatPane {
         attachmentTiming.mark(ticket, AttachmentStage.Returned));
       const current = this.service!.getHostSnapshot(host);
       if (this.visible && this.active && this.online && this.phoneAttachments && current?.state === ConnectionState.Connected &&
-        current.connectionEpoch === this.connectionEpoch && this.sessionId === session && this.hostId === host && this.draft === draft && !draft.retired &&
+        current.connectionEpoch === epoch && epoch === this.connectionEpoch && generation === this.generation &&
+        this.sessionId === session && this.hostId === host && this.draft === draft && !draft.retired &&
         identity && current?.fault?.action !== 'pair' && pairingScope(current?.profile) === identity) {
         const existing = new Set(this.draft.attachments.map(item => item.uri));
         picked.forEach(item => {
@@ -2103,6 +2113,7 @@ export struct ChatPane {
               item.previewTicket = ticket;
               this.draft.attachments = [...this.draft.attachments, item];
               existing.add(item.uri);
+              if (item.image) this.preupload(item);
             }
           }
         });
@@ -2145,6 +2156,7 @@ export struct ChatPane {
       if (this.visible && generation === this.generation && model === this.modelRevision && this.imagesAllowed()) {
         if (attachments.length) {
           this.draft.attachments = [...this.draft.attachments, ...attachments];
+          attachments.forEach(item => this.preupload(item));
         } else {
           this.sendProblem = localized($r('app.string.clipboard_no_image'));
         }
@@ -2402,34 +2414,66 @@ export struct ChatPane {
     this.scheduleBottom();
   }
 
+  private preupload(item: ChatDraftAttachment): void {
+    if (!item.image || !this.imagesAllowed() || !this.canWrite || this.draft.busy || this.draft.pendingSend) return;
+    const host = this.hostId;
+    const session = this.sessionId;
+    const epoch = this.connectionEpoch;
+    const generation = this.generation;
+    const model = this.modelRevision;
+    const draft = this.draft;
+    const rpc = this.service!.rpcFor(host);
+    const active = (): boolean => this.visible && this.active && this.online && host === this.hostId &&
+      session === this.sessionId && epoch === this.connectionEpoch && this.draft === draft && !draft.retired &&
+      generation === this.generation && model === this.modelRevision && this.canWrite && this.imagesAllowed() &&
+      this.service!.rpcFor(host) === rpc;
+    this.transferAttachment(rpc, item, active).catch(() => {
+      if (active() && draft.attachments.some(row => row.uri === item.uri && row.transfer.phase === 'failed')) {
+        this.sendProblem = localized($r('app.string.attach_upload_failed'));
+      }
+    });
+  }
+
   private async transferAttachment(rpc: RuntimeRpc, item: ChatDraftAttachment, active: () => boolean): Promise<void> {
     const draft = this.draft;
     const model = this.modelRevision;
-    const present = (): boolean => this.draft === draft && !draft.retired && draft.attachments.some(row => row.uri === item.uri);
+    const selected = draft.attachments.find(row => row.uri === item.uri);
+    if (!selected || selected.attempt !== item.attempt || selected.transfer.phase === 'uploading' ||
+      !active() || !this.phoneAttachments || (item.image && !this.imagesAllowed())) throw new Error('Attachment unavailable');
+    if (selected.transfer.phase === 'ready') return;
+    const attempt = ++draft.transferSerial;
+    selected.attempt = attempt;
+    selected.destination = JSON.stringify([this.hostId, this.previewIdentity, this.sessionId]);
+    const present = (): boolean => this.draft === draft && !draft.retired &&
+      draft.attachments.some(row => row.uri === item.uri && row.attempt === attempt && row.transfer.phase === 'uploading');
     const valid = (): boolean => active() && present() && this.phoneAttachments &&
       (!item.image || (model === this.modelRevision && this.imagesAllowed()));
-    if (!valid()) throw new Error('attachment unavailable');
-    if (item.transfer.phase === 'ready') return;
     draft.transfer(item.uri, 'uploading');
     try {
-      const stored = await uploadPickedChatAttachment(rpc, this.sessionId, item, valid, (received, total) => {
+      const stored = await uploadPickedChatAttachment(rpc, this.sessionId, selected, valid, (received, total) => {
         if (valid()) draft.transfer(item.uri, 'uploading', total ? Math.floor(received * 100 / total) : 99);
       });
-      if (!valid()) throw new Error('attachment changed');
-      draft.transfer(item.uri, 'ready', 100, stored);
+      if (!valid()) throw new Error('Attachment changed');
+      draft.transfer(item.uri, 'ready', 100, stored, selected.thumbnail);
     } catch (error) {
       if (present()) draft.transfer(item.uri, active() ? 'failed' : 'queued');
-      if (present() || !active()) throw error as Error;
+      throw error as Error;
     }
   }
 
   private async retryAttachment(item: ChatDraftAttachment): Promise<void> {
     if (!this.online || !this.phoneAttachments || this.draft.busy || this.picking || this.dictating ||
-      item.transfer.phase !== 'failed' || (item.image && !this.imagesAllowed())) {
+      (item.transfer.phase !== 'failed' && !(item.image && item.transfer.phase === 'queued')) ||
+      (item.image && !this.imagesAllowed())) {
       return;
     }
     const epoch = this.connectionEpoch;
     const draft = this.draft;
+    if (item.image) {
+      this.sendProblem = '';
+      this.preupload(item);
+      return;
+    }
     draft.busy = true;
     this.sendProblem = '';
     try {
@@ -2574,6 +2618,9 @@ export struct ChatPane {
   private settleSend(message: ChatSendParams): void {
     if (this.draft.pendingSend?.envelope.clientOperationId === message.envelope.clientOperationId) {
       this.draft.pendingSend = undefined;
+      if (!this.cacheCurrent || this.cacheCurrent()) {
+        this.service!.sentImages?.remember(this.hostId, this.previewIdentity, this.sessionId, this.draft.attachments, true);
+      }
       this.draft.acceptSent(this.draft.pendingVersion);
       this.draft.attachments = [];
       this.scheduleBottom();
@@ -2645,7 +2692,12 @@ export struct ChatPane {
       this.sendProblem = localized($r('app.string.send_image_model'));
       return;
     }
-    if (!replay) this.draft.pendingVersion = this.draft.version;
+    if (!replay) {
+      this.draft.pendingVersion = this.draft.version;
+      if (!this.cacheCurrent || this.cacheCurrent()) {
+        this.service!.sentImages?.remember(this.hostId, this.previewIdentity, this.sessionId, this.draft.attachments, false);
+      }
+    }
     this.draft.pendingSend = message;
     this.draft.submitting = true;
     this.draft.sending = true;
@@ -2692,8 +2744,19 @@ export struct ChatPane {
       this.sendProblem = localized($r('app.string.send_image_model'));
       return;
     }
+    const destination = JSON.stringify([this.hostId, this.previewIdentity, this.sessionId]);
+    if (this.draft.attachments.some(item => item.destination && item.destination !== destination)) {
+      this.sendProblem = localized($r('app.string.attach_upload_failed'));
+      return;
+    }
+    if (this.draft.attachments.some(item => item.image &&
+      (item.transfer.phase !== 'ready' || !item.transfer.uploaded?.path))) {
+      this.sendProblem = localized($r('app.string.photo_not_ready'));
+      return;
+    }
     this.suggestionCleared = true;
     const draft = this.draft;
+    const selection = draft.attachments.slice();
     const generation = this.generation;
     const text = this.draft.text;
     const revision = draft.version;
@@ -2702,7 +2765,8 @@ export struct ChatPane {
       return;
     }
     if (this.draft !== draft || draft.retired || generation !== this.generation ||
-      this.draft.busy || this.draft.text !== text || revision !== draft.version || !this.online || !this.canWrite || !this.visible) {
+      this.draft.busy || selection.length !== draft.attachments.length || selection.some((item, index) => item !== draft.attachments[index]) ||
+      this.draft.text !== text || revision !== draft.version || !this.online || !this.canWrite || !this.visible) {
       return;
     }
     const epoch = this.connectionEpoch;
@@ -2711,16 +2775,20 @@ export struct ChatPane {
     this.sendProblem = '';
     try {
       const rpc = this.service!.rpcFor(this.hostId);
-      const active = (): boolean => this.visible && this.online && this.connectionEpoch === epoch &&
+      const active = (): boolean => this.visible && this.active && this.online && this.connectionEpoch === epoch &&
+        destination === JSON.stringify([this.hostId, this.previewIdentity, this.sessionId]) &&
+        this.service!.rpcFor(this.hostId) === rpc &&
         this.draft === draft && !draft.retired && revision === draft.version && generation === this.generation && this.canWrite &&
         (!draft.attachments.some(item => item.image) || (model === this.modelRevision && this.imagesAllowed()));
       for (const item of this.draft.attachments) {
         if (!active()) {
           return;
         }
-        await this.transferAttachment(rpc, item, active);
+        if (!item.image) await this.transferAttachment(rpc, item, active);
       }
-      if (!active() || (!text.trim() && this.draft.attachments.length === 0)) {
+      if (!active() || selection.length !== draft.attachments.length ||
+        selection.some((item, i) => item.uri !== draft.attachments[i].uri || !draft.attachments[i].transfer.uploaded?.path) ||
+        (!text.trim() && this.draft.attachments.length === 0)) {
         return;
       }
       const images: string[] = [];
@@ -3630,6 +3698,7 @@ export struct ChatPane {
               chatPermissionLabel(this.chatOptions.current.permissionMode) : '',
             contextText: this.contextText,
             canOptions: !!this.chatOptions || !!this.contextText,
+            photoTarget: this.service?.getHostSnapshot(this.hostId)?.profile.name ?? '',
             canAdd: this.online && !this.dictating,
             canAttach: this.online && this.phoneAttachments && !this.dictating,
             onAdd: () => this.openOptionPage('add'),

@@ -1,3 +1,5 @@
+import { toBase64 } from '../protocol/Bytes';
+import { PHOTO_BYTES } from '../storage/CachePolicy';
 import { common } from '@kit.AbilityKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -105,17 +107,46 @@ export async function readClipboardImages(limit: number, budget: number): Promis
   return attachments;
 }
 
+async function prepareThumbnail(item: ChatDraftAttachment, fd: number, active: () => boolean): Promise<void> {
+  if (!item.image || !active()) return;
+  let source: image.ImageSource | undefined;
+  let picture: image.PixelMap | undefined;
+  let packer: image.ImagePacker | undefined;
+  try {
+    source = item.bytes ? image.createImageSource(item.bytes) : image.createImageSource(fd);
+    const size = (await source.getImageInfo()).size;
+    if (!active() || !size.width || !size.height || size.width * size.height > 64000000) return;
+    const scale = Math.min(1, 512 / Math.max(size.width, size.height));
+    picture = await source.createPixelMap({ desiredSize: {
+      width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale))
+    } });
+    packer = image.createImagePacker();
+    const bytes = await packer.packToData(picture, { format: 'image/jpeg', quality: 75 });
+    if (active() && bytes.byteLength * 4 / 3 + 128 < PHOTO_BYTES) {
+      item.thumbnail = 'data:image/jpeg;base64,' + toBase64(new Uint8Array(bytes));
+    }
+  } catch {
+    // Thumbnail failure must not turn a committed upload into a retry.
+  } finally {
+    await packer?.release().catch(() => {});
+    await picture?.release().catch(() => {});
+    await source?.release().catch(() => {});
+  }
+}
+
 export async function uploadPickedChatAttachment(rpc: RuntimeRpc, sessionId: string,
   item: ChatDraftAttachment, active: () => boolean,
   progress: (received: number, total: number) => void): Promise<UploadedChatAttachment> {
   const bytes = item.bytes;
   if (bytes) {
     let offset = 0;
-    return await rpc.uploadChatAttachment(sessionId, item.name, bytes.byteLength, async (length: number) => {
+    const stored = await rpc.uploadChatAttachment(sessionId, item.name, bytes.byteLength, async (length: number) => {
       const chunk = new Uint8Array(bytes, offset, length);
       offset += length;
       return chunk;
     }, active, progress);
+    await prepareThumbnail(item, -1, active);
+    return stored;
   }
   const file = await fileIo.open(item.uri, fileIo.OpenMode.READ_ONLY);
   try {
@@ -123,11 +154,13 @@ export async function uploadPickedChatAttachment(rpc: RuntimeRpc, sessionId: str
     if (size > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('Chat attachment is too large');
     }
-    return await rpc.uploadChatAttachment(sessionId, item.name, size, async (length: number) => {
+    const stored = await rpc.uploadChatAttachment(sessionId, item.name, size, async (length: number) => {
       const buffer = new ArrayBuffer(length);
       const received = await fileIo.read(file.fd, buffer);
       return new Uint8Array(buffer, 0, received);
     }, active, progress);
+    await prepareThumbnail(item, file.fd, active);
+    return stored;
   } finally {
     await fileIo.close(file).catch(() => {});
   }

@@ -1,3 +1,4 @@
+import { SentImagePreviews } from '../storage/SentImagePreviews';
 import { Drafts } from '../ui/models/DetailState';
 import { EncryptedDraftStore } from '../storage/EncryptedDraftStore';
 import { common } from '@kit.AbilityKit';
@@ -125,6 +126,7 @@ export class OrcaClientService {
   onMemoryPressure?: () => void;
   onPairingRetired?: (hostId: string) => void;
   onHostRemoved?: (hostId: string) => void;
+  readonly sentImages = new SentImagePreviews();
   readonly drafts = new Drafts();
   readonly chatTails: ChatTailCache;
   private readonly paths: HostPathMemory;
@@ -909,6 +911,7 @@ export class OrcaClientService {
   }
 
   private retireLocalState(host: string): Promise<void> {
+    this.sentImages.clear(host);
     this.chatTails.forget(host);
     this.drafts.retire(host);
     const previews = snapshots.removeHost(host).catch(() => {});
@@ -920,6 +923,7 @@ export class OrcaClientService {
     const snapshot = this.getHostSnapshot(host);
     const identity = pairingScope(snapshot?.profile);
     if (!identity || snapshot?.connectionEpoch !== epoch) return;
+    this.sentImages.clear(host, identity, session);
     this.chatTails.remove(host, session);
     await Promise.all([this.drafts.remove(host, session), this.chatTails.flush(),
       snapshots.invalidate(host, snapshotKind('activity', identity))]);

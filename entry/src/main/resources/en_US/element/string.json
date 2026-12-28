@@ -1833,6 +1833,8 @@
     { "name": "chat_ui_web_site", "value": "Site" },
     { "name": "chat_ui_web_permission_request", "value": "Requested permissions" },
     { "name": "chat_new_below", "value": "New messages" },
-    { "name": "draft_storage_error", "value": "Encrypted draft unavailable. Keep a copy of your text." }
+    { "name": "draft_storage_error", "value": "Encrypted draft unavailable. Keep a copy of your text." },
+    { "name": "photo_destination", "value": "Pre-uploading images to “%s”. Remove to cancel. Copies may remain there." },
+    { "name": "photo_not_ready", "value": "Images are not ready. Wait or retry, then tap Send again." }
   ]
 }

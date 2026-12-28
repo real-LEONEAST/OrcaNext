@@ -164,15 +164,15 @@ import { chatImageFile } from '../entry/src/main/ets/ui/models/AttachmentTransfe
 function attachmentPage() {
   const calls=[];
   const item=name=>({uri:name,name,image:chatImageFile(name),transfer:{phase:'queued',percent:0}});
-  const rpc={prepareChatMessage:(id,f,t,photos)=>({body:{blocks:photos.map(path=>({path,type:'image-ref'}))}}),
+  const rpc={prepareChatMessage:(id,f,t,photos)=>({envelope:{clientOperationId:'one',sessionId:id},body:{blocks:photos.map(path=>({path,type:'image-ref'}))}}),
     sendChat:async()=>{calls.push('submit');return {ok:true};}};
   const actions={pick:async()=>[item('mock.jpg')],upload:async()=>({path:'mock'})};
-  const ui=handlers(pane,'imagesAllowed attachmentHint pickAttachments canPasteImages pasteImages transferAttachment retryAttachment submitChat send rewindBinding loadChatOptions setChatOption',{
+  const ui=handlers(pane,'imagesAllowed attachmentHint pickAttachments canPasteImages pasteImages preupload transferAttachment retryAttachment submitChat send settleSend rewindBinding loadChatOptions setChatOption',{
     visible:true,active:true,online:true,phoneAttachments:true,previewIdentity:identity,hostId:'h',sessionId:'chat',
     connectionEpoch:1,canWrite:true,generation:1,modelRevision:0,draft:new ChatDraft(),timeline:{fence:2,journalEpoch:'j',trackFence:noop},
     optionsRequest:0,optionsBinding:'',getUIContext:()=>({getHostContext:noop}),
     service:{getHostSnapshot:()=>({state:ConnectionState.Connected,connectionEpoch:1,profile}),rpcFor:()=>rpc},
-    handleCommand:async()=>false,queueWhileBusy:()=>false,settlePublishedSend:noop,settleSend:noop,
+    handleCommand:async()=>false,queueWhileBusy:()=>false,settlePublishedSend:noop,scheduleBottom:noop,
     renderTimeline:noop,wantsCommands:()=>false
   },{attachmentTiming,AttachmentStage,MAX_DRAFT_ATTACHMENTS:5,friendlyError:String,
     pickChatAttachments:async()=>{calls.push('pick');return actions.pick();},
@@ -187,10 +187,13 @@ test('D5 pending, denied, supported and confirmed legacy options guard photos wi
     const permitted=capability===true || capability===undefined;
     await ui.pickAttachments(true);
     assert.equal(ui.canPasteImages(),permitted);
-    assert.equal(calls.length,Number(permitted));
+    assert.equal(calls.filter(c=>c==='pick').length,Number(permitted));
+    assert.equal(calls.filter(c=>c==='upload').length,Number(permitted));
     actions.pick=async()=>[item('file.PNG'),item('doc.txt')];
     await ui.pickAttachments(false);
     assert.deepEqual(ui.draft.attachments.map(row=>row.name),permitted?['mock.jpg','file.PNG','doc.txt']:['doc.txt']);
+    await new Promise(setImmediate);
+    assert.equal(calls.filter(c=>c==='upload').length,permitted?2:0);
     await ui.send();
     assert.equal(calls.filter(c=>c==='upload').length,permitted?3:1);
     assert.equal(calls.at(-1),'submit');
@@ -219,12 +222,13 @@ test('D5 stale model replies, picker, transfer, retry and final image send canno
   allow(true);
   ui.draft.attachments=[item('photo.webp')];
   actions.upload=()=>upload.promise;
+  ui.preupload(ui.draft.attachments[0]);
   const sending=ui.send();
   await new Promise(setImmediate);
   assert.deepEqual(calls,['pick','upload']);
   allow(false);
   upload.resolve({path:'photo'});
-  await sending;
+  await sending;await new Promise(setImmediate);
   assert.deepEqual(ui.draft.attachments[0].transfer,{phase:'queued',percent:0});
   ui.draft.attachments[0].transfer={phase:'failed',percent:0};
   await ui.retryAttachment(ui.draft.attachments[0]);
@@ -512,4 +516,47 @@ test('D7 deadlines and frames from hidden, abandoned or reconnected streams cann
   assert.deepEqual(stopped, [0,1,2,3], 'old observers cannot keep the new connection subscribed');
   close();
   assert.deepEqual(stopped, [0,1,2,3]);
+});
+
+test('pre-upload edits remain live, early tap never queues; partial retry and out-of-order receipts preserve order',async()=>{
+  const {ui,calls,actions,item,allow,rpc}=attachmentPage();allow(true);
+  const first=Promise.withResolvers(), second=Promise.withResolvers();
+  actions.pick=async()=>[item('a.png'),item('b.png')];
+  const attempts=[first,second];actions.upload=()=>attempts.shift().promise;
+  let sent,finish=Promise.withResolvers();
+  rpc.prepareChatMessage=(id,f,text,photos)=>({body:{blocks:photos.map(path=>({type:'image-ref',path}))},envelope:{sessionId:id,clientOperationId:'one'},text});
+  rpc.sendChat=async msg=>{calls.push('submit');sent=msg;return finish.promise};
+  await ui.pickAttachments(true);
+  assert.deepEqual(calls,['pick','upload','upload']);assert.equal(ui.draft.busy,false);
+  ui.draft.editText('multi');await ui.send();assert.match(ui.sendProblem,/photo_not_ready/);
+  second.resolve({path:'second'});first.reject(Error('broken'));await new Promise(setImmediate);
+  assert.deepEqual(ui.draft.attachments.map(x=>x.transfer.phase),['failed','ready']);
+  await ui.send();assert.equal(calls.includes('submit'),false);
+  actions.upload=async()=>({path:'first'});await ui.retryAttachment(ui.draft.attachments[0]);
+  await new Promise(setImmediate);assert.equal(calls.includes('submit'),false);
+  const pending=ui.send();await ui.send();await new Promise(setImmediate);
+  assert.equal(calls.filter(x=>x==='submit').length,1);
+  assert.deepEqual(sent.body.blocks.map(x=>x.path),['first','second']);assert.equal(sent.text,'multi');
+  assert.equal(calls.filter(x=>x==='upload').length,3);
+  ui.draft.editText('edited while sending');finish.resolve({ok:true});await pending;
+  assert.equal(ui.draft.text,'edited while sending');
+  assert.equal(ui.draft.pendingSend,undefined);
+});
+test('pre-upload cannot claim a replacement URI, switched host, chat, epoch, model, retired draft or canceled item',async()=>{
+  for(const mode of ['uri','host','session','epoch','model','unpair','remove']){
+    const {ui,calls,actions,allow}=attachmentPage();allow(true);
+    const old=Promise.withResolvers();actions.upload=()=>old.promise;await ui.pickAttachments(true);
+    const selected=ui.draft;
+    if(mode==='uri'||mode==='remove')selected.attachments=[];
+    if(mode==='uri'){actions.upload=async()=>({path:'fresh'});await ui.pickAttachments(true)}
+    if(mode==='host')ui.hostId='other';
+    if(mode==='session')ui.sessionId='other';
+    if(mode==='epoch')ui.connectionEpoch++;
+    if(mode==='model')ui.modelRevision++;
+    if(mode==='unpair')selected.retire();
+    old.resolve({path:'stale'});await new Promise(setImmediate);
+    assert.equal(selected.attachments.some(x=>x.transfer.uploaded?.path==='stale'),false,mode);
+    if(mode==='uri')assert.equal(selected.attachments[0].transfer.uploaded.path,'fresh');
+    assert.equal(calls.includes('submit'),false);
+  }
 });
