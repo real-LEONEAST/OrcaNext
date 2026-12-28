@@ -50,6 +50,10 @@ export class EncryptedChatArchive implements ChatArchive {
     return matches.length === 1 ? pairingScope(matches[0].profile) : '';
   }
 
+  homeTarget(host: string, scope: string, bot: string): string | undefined {
+    return this.files === snapshots.files ? snapshots.homeTarget(host, scope, bot) : undefined;
+  }
+
   async home(host: string, scope: string, bot: string): Promise<string> {
     if (this.files !== snapshots.files || this.identity(host) !== scope) return '';
     const mapping = await snapshots.read(host, snapshotKind('home', scope, bot));

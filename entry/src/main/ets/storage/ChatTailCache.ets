@@ -32,6 +32,7 @@ export interface CachedChatTail {
 
 export interface ChatArchive {
   identity(host: string): string;
+  homeTarget(host: string, scope: string, bot: string): string | undefined;
   home(host: string, scope: string, bot: string): Promise<string>;
   load(host: string, pairing: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined>;
   save(page: CachedChatTail, current: () => boolean): Promise<boolean>;
@@ -627,7 +628,10 @@ export class ChatTailCache {
     tabId: string = '', homeBotId: string = ''): CachedChatTail | undefined {
     if (!pairing || (!sessionId && !worktreeId && !homeBotId) ||
       (this.archive && this.archive.identity(hostId) !== pairing)) return undefined;
+    const mapped = homeBotId ? this.archive?.homeTarget(hostId, pairing, homeBotId) : undefined;
+    if (homeBotId && this.archive && !sessionId && !mapped) return undefined;
     return this.pages().reverse().find(page =>
+      (mapped === undefined || mapped === page.sessionId) &&
       page.hostId === hostId && pairing === page.pairing && (!sessionId || sessionId === page.sessionId) &&
       (!worktreeId || page.location?.worktreeId === worktreeId) && (!tabId || page.location?.tabId === tabId) &&
       (!homeBotId || page.homeBotId === homeBotId));

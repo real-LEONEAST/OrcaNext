@@ -1018,9 +1018,14 @@ export struct ChatPane {
     const location: ChatCacheLocation | undefined = this.cacheTabId && this.worktreeId ?
       { tabId: this.cacheTabId, worktreeId: this.worktreeId } : undefined;
     if (!this.draft.retired && (!this.cacheCurrent || this.cacheCurrent())) {
+      // A late frame from the former home can update its own history only.
+      const home = this.botHome && !this.readOnly && this.botId ?
+        snapshots.homeTarget(this.hostId, this.previewIdentity, this.botId) : undefined;
+      const publishHome = this.botHome && !this.readOnly && !!this.botId &&
+        (home === undefined || home === this.sessionId);
       this.service!.chatTails.write(this.hostId, this.sessionId, this.timeline.journalEpoch,
-        ordered, location, this.botHome && !this.readOnly ? this.botId : undefined, this.previewIdentity);
-      if (this.botHome && !this.readOnly && this.botId && this.savedHome !== this.sessionId && this.canWrite) {
+        ordered, location, publishHome ? this.botId : undefined, this.previewIdentity);
+      if (publishHome && this.savedHome !== this.sessionId && this.canWrite) {
         this.savedHome = this.sessionId;
         snapshots.write(this.hostId, snapshotKind('home', this.previewIdentity, this.botId), { home: this.sessionId });
       }

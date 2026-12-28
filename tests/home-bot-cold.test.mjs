@@ -96,3 +96,43 @@ test('a stalled read enters pending detail once and supplies the same unverified
   assert.equal(calls.length, 1);
   interceptRead();
 });
+
+import {bindBotDirectory,readBotDirectory} from '../entry/src/main/ets/app/BotConversations.ets';
+async function publishHome(ctx,next,gate) {
+  const rpc={listBotConversations:async()=>({chats:next?[{id:'stable',home:true,liveSessionId:next,closed:false}]:[]})};
+  bindBotDirectory(rpc,'h',ctx.scope,ctx.host.connectionEpoch,()=>true);
+  await readBotDirectory(rpc,ctx.row('a').bot,false,undefined,gate??Promise.resolve(undefined));
+}
+for(const next of ['live-a','next',''])test('an authoritative home, including an empty value, wins over a warm page: '+next,async()=>{
+  const ctx=await fixture(),{page,row,calls,scope,client}=ctx;
+  page.openHomeBot(row('a'));
+  await settle();
+  assert.equal(calls[0].id,'live-a');
+  const writer=await openChatTailCache({cacheDir:'/home'},{list:()=>[ctx.host]});
+  writer.write('h','next','E',[{itemId:'q',sequence:1,revision:1,body:{kind:'message',role:'user',text:'second'}}],
+    undefined,'a',scope);
+  await writer.flush();
+  await publishHome(ctx,next);
+  let reads=0;
+  interceptRead(()=>reads++);
+  page.openHomeBot(row('a'));
+  if(next==='live-a')assert.equal(calls[1].id,'live-a');
+  await settle();
+  assert.deepEqual(calls.map(c=>[c.id,c.verify]),[['live-a',true],[next,true]]);
+  assert.equal(reads,next==='next'?1:0);
+  assert.equal(!!client.chatTails.localPreview('h',scope,'live-a','','','a'),next==='live-a');
+  interceptRead();
+});
+test('a home clear during delayed tail hydration cannot bind the old target even in the same epoch',async()=>{
+  const ctx=await fixture(),gate=Promise.withResolvers(),began=Promise.withResolvers();
+  let n=0;
+  interceptRead(()=>{if(++n===2){began.resolve();return gate.promise}});
+  ctx.page.openHomeBot(ctx.row('a'));
+  await began.promise;
+  await publishHome(ctx,'');
+  gate.resolve();
+  await settle();
+  interceptRead();
+  assert.deepEqual(ctx.calls.map(c=>[c.id,c.verify]),[['',true]]);
+  assert.equal(ctx.client.chatTails.localPreview('h',ctx.scope,'live-a','','','a'),undefined);
+});

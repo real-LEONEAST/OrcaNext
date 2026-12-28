@@ -559,6 +559,15 @@ export class EncryptedSnapshotCache {
     }
   }
 
+  // Empty is an authoritative removal. Undefined means the mapping has not
+  // been loaded, and a home shortcut must resolve it before using a warm tail.
+  homeTarget(host: string, scope: string, bot: string): string | undefined {
+    if (!this.enabled || !host || !scope || !bot) return '';
+    const entry = this.memory.get(digest(host) + '-' + digest(snapshotKind('home', scope, bot)));
+    if (!entry) return undefined;
+    return validTime(entry.savedAt) ? (JSON.parse(entry.text) as Snapshot).payload.home ?? '' : '';
+  }
+
   async read(hostId: string, kind: string): Promise<Snapshot | undefined> {
     if (!this.enabled || !hostId || !kind) return undefined;
     const name = digest(hostId) + '-' + digest(kind);
