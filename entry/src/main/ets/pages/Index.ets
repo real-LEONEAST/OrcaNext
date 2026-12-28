@@ -412,7 +412,7 @@ struct BotDetailPage {
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
       this.transport = snapshot?.connectionTransport;
-      if (this.settingsScope && !this.settingsProblem && !this.settingsScope.current()) {
+      if (this.active && this.settingsScope && !this.settingsProblem && !this.settingsScope.current()) {
         // Keep the original write lock until its request settles, even if this host reconnects.
         this.settingsProblem = this.settingsScope.writing || this.state === ConnectionState.Connected ?
           t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。') : localized($r('app.string.bot_wait_connection'));
@@ -457,7 +457,7 @@ struct BotDetailPage {
   }
 
   private openBotSettings(): void {
-    if (!this.visible || this.botSettingsOpen) return;
+    if (!this.visible || !this.active || this.botSettingsOpen) return;
     this.syncSettingsTarget();
     const hostId = this.settingsDraft.hostId;
     const botId = this.settingsDraft.botId;
@@ -471,7 +471,7 @@ struct BotDetailPage {
       try {
         const rpc = this.service!.rpcFor(hostId);
         this.settingsScope = new BotUpkeepScope(hostId, botId, this.epoch, rpc, scope => {
-          if (!this.visible || !this.botSettingsOpen || this.settingsProblem || scope !== this.settingsScope) return false;
+          if (!this.visible || !this.active || !this.botSettingsOpen || this.settingsProblem || scope !== this.settingsScope) return false;
           const host = this.service!.getHostSnapshot(this.route!.hostId);
           return host?.state === ConnectionState.Connected &&
             scope.matches(this.route!.hostId, this.route!.bot.id, host.connectionEpoch);
@@ -505,6 +505,9 @@ struct BotDetailPage {
 
   private metaChanged(): void {
     if (this.active) {
+      if (this.settingsScope && !this.settingsProblem && !this.settingsScope.current()) {
+        this.settingsProblem = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
+      }
       this.loadMeta(true);
     } else {
       this.chatsRequest++;
@@ -582,7 +585,7 @@ struct BotDetailPage {
   @Builder
   botSettingsSheet() {
     BotManagementSheet({
-      scope: this.settingsScope,
+      scope: this.settingsScope, active: this.active,
       readOnlyReason: this.settingsProblem,
       page: $settingsPage,
       draft: $settingsDraft,

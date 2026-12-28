@@ -135,6 +135,7 @@ function component(name, extras = {}) {
   const inputs = { ...model, t, BOTS_MOBILE, ConnectionState: { Idle: 0, Connected: 1 }, DismissReason: { PRESS_BACK: 'back' },
     $r: key => key, localized: key => key, ...extras };
   const instance = Function(...Object.keys(inputs), js + '\nreturn new Component();')(...Object.values(inputs));
+  if (name === 'BotDetailPage' || name === 'BotManagementSheet') instance.active = true;
   instance.getUIContext = () => ({ showAlertDialog: dialog => { instance.dialog = dialog; } });
   return instance;
 }
@@ -825,4 +826,66 @@ test('sheet wiring, accessible diff colors and local-only failure text', () => {
       assert.ok((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5, mode + ' ' + pair);
     }
   }
+});
+
+test('D6 retained settings pause timers and invalidate queued events, reads and detached client streams', async()=>{
+  const {sheet,rpc,timers}=await manager();
+  rpc.result=view({running:true});
+  await sheet.readTidy();
+  const previous=rpc.event;
+  previous({type:'botsChanged'});
+  assert.equal(timers.size,2);
+  const callbacks=[...timers.values()];
+  const count=rpc.getCount;
+  sheet.active=false;
+  sheet.presenceChanged();
+  assert.equal(timers.size,0);
+  assert.equal(rpc.closed,true);
+  await sheet.readTidy();
+  previous({type:'botsChanged'});
+  assert.equal(rpc.getCount,count);
+  assert.equal(timers.size,0);
+  const gate=Promise.withResolvers();
+  const read=rpc.getBotTidyUp;
+  rpc.getBotTidyUp=()=>{rpc.getCount++;return gate.promise;};
+  sheet.active=true;
+  sheet.presenceChanged();
+  sheet.presenceChanged();
+  previous({type:'botsChanged'});
+  for(const fn of callbacks)fn();
+  assert.equal(rpc.getCount,count+1);
+  assert.equal(timers.size,0);
+  sheet.active=false;
+  sheet.presenceChanged();
+  rpc.getBotTidyUp=read;
+  sheet.active=true;
+  sheet.presenceChanged();
+  await setImmediate();
+  gate.resolve({tidyUp:view({running:false})});
+  await setImmediate();
+  assert.equal(sheet.view.running,true);
+  assert.equal(timers.size,1);
+  assert.equal(rpc.getCount,count+2);
+  sheet.aboutToDisappear();
+  assert.equal(timers.size,0);
+});
+test('D6 a hidden retained settings owner cannot authorize a poll, and idle resumption does not poll',async()=>{
+  const {page,open,notify}=detailPage();
+  await open();
+  const scope=page.settingsScope;
+  assert.equal(scope.current(),true);
+  page.active=false;
+  page.metaChanged();
+  notify();
+  assert.equal(scope.current(),false);
+  assert.equal(page.settingsProblem,'');
+  page.active=true;
+  page.metaChanged();
+  assert.equal(scope.current(),true);
+  const {sheet,rpc,timers}=await manager();
+  sheet.active=false; sheet.presenceChanged();
+  sheet.active=true; sheet.presenceChanged();
+  await setImmediate();
+  assert.equal(rpc.getCount,1);
+  assert.equal(timers.size,0);
 });
