@@ -220,6 +220,8 @@ interface DiskEntry {
 export class SealedDirectory {
   private readonly index = new Map<string, DiskEntry>();
   private readonly legacy = new Set<string>();
+  private readonly evictionChecks = new Map<string, (name: string) => Promise<void>>();
+  private readonly legacyByPrefix = new Map<string, string>();
   private indexed = false;
   private pending: Promise<void> = Promise.resolve();
   private readonly directory: string;
@@ -236,8 +238,29 @@ export class SealedDirectory {
     return result;
   }
 
-  registerLegacy(name: string): void {
+  registerLegacy(name: string, prefix: string, beforeDrop: (name: string) => Promise<void>): void {
     this.legacy.add(name);
+    this.legacyByPrefix.set(prefix, name);
+    this.evictionChecks.set(prefix, beforeDrop);
+  }
+
+  // A committed v2 record can be the only proof that its v1 copy is obsolete.
+  // Resolve any collision on the same disk lane before dropping that proof.
+  private async evict(name: string): Promise<boolean> {
+    if (name.includes('-c2-')) {
+      const prefix = name.slice(0, name.lastIndexOf('-') + 1);
+      const legacy = this.legacyByPrefix.get(prefix);
+      if (legacy && this.index.has(legacy)) {
+        try {
+          await this.evictionChecks.get(prefix)!(name);
+        } catch {
+          // Protect this particular record and try another victim.
+          return false;
+        }
+      }
+    }
+    await this.remove(name);
+    return true;
   }
 
   async exists(name: string): Promise<boolean> {
@@ -343,8 +366,7 @@ export class SealedDirectory {
         continue;
       }
       if (entry.name !== protect && Date.now() - entry.used >= (this.drafts ? DRAFT_AGE_MS : CACHE_AGE_MS)) {
-        await this.remove(entry.name);
-        continue;
+        if (await this.evict(entry.name)) continue;
       }
       total += entry.size;
       if (this.chat(entry.name)) chats += entry.size;
@@ -359,7 +381,7 @@ export class SealedDirectory {
     for (const entry of victims) {
       if (chats <= CHAT_DISK_TOTAL_BYTES && count <= CHAT_DISK_SESSION_LIMIT) break;
       if (!this.chat(entry.name) || this.legacy.has(entry.name)) continue;
-      await this.remove(entry.name);
+      if (!await this.evict(entry.name)) continue;
       total -= entry.size;
       chats -= entry.size;
       if (entry.name.includes('-c2-')) count--;
@@ -367,7 +389,7 @@ export class SealedDirectory {
     for (const entry of victims) {
       if (total <= TOTAL_BYTES) break;
       if (!this.index.has(entry.name) || this.legacy.has(entry.name)) continue;
-      await this.remove(entry.name);
+      if (!await this.evict(entry.name)) continue;
       total -= entry.size;
     }
     if (total > TOTAL_BYTES || chats > CHAT_DISK_TOTAL_BYTES || count > CHAT_DISK_SESSION_LIMIT) {
@@ -394,7 +416,13 @@ export class SealedDirectory {
         await fs.close(file);
       }
       if (!current()) return false;
-      await this.reserve(name, sealed.length, protect);
+      // Eviction may shrink a legacy aggregate. Shrinking cannot raise either
+      // budget, and must not start another round of eviction recursively.
+      if (!this.legacy.has(name) || !this.index.has(name)) {
+        await this.reserve(name, sealed.length, protect);
+      } else if (sealed.length > this.index.get(name)!.size) {
+        return false;
+      }
       if (!current()) return false;
       await fs.rename(temp, path);
       this.index.set(name, { name, size: sealed.length, used: Date.now() });

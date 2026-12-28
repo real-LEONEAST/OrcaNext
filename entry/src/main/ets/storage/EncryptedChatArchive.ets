@@ -27,11 +27,22 @@ function validated(page: CachedChatTail, host: string, scope: string, session: s
 export class EncryptedChatArchive implements ChatArchive {
   private readonly files: SealedDirectory;
   private readonly hosts: HostStore;
+  private legacyRevision = 0;
 
   constructor(files: SealedDirectory, hosts: HostStore) {
     this.files = files;
     this.hosts = hosts;
-    hosts.list().forEach(entry => files.registerLegacy(legacyName(entry.profile.hostId, pairingScope(entry.profile))));
+    hosts.list().forEach(entry => {
+      const host = entry.profile.hostId;
+      const scope = pairingScope(entry.profile);
+      const legacy = legacyName(host, scope);
+      files.registerLegacy(legacy, digest(host) + '-c2-' + digest(scope) + '-', async (name: string) => {
+        const old = await this.legacy(legacy);
+        const match = old?.payload.tails?.find(row => row?.hostId === host && row.pairing === scope &&
+          typeof row.sessionId === 'string' && chatName(host, scope, row.sessionId) === name);
+        if (match) await this.retire(legacy, host, scope, match.sessionId, () => true, old);
+      });
+    });
   }
 
   identity(host: string): string {
@@ -62,6 +73,7 @@ export class EncryptedChatArchive implements ChatArchive {
     const pages = old.payload.tails!;
     const kept = pages.filter(p => p?.hostId !== host || p?.pairing !== scope || p?.sessionId !== session);
     if (kept.length === pages.length) return;
+    this.legacyRevision++;
     if (!kept.length) {
       await this.files.remove(name);
     } else {
@@ -111,7 +123,7 @@ export class EncryptedChatArchive implements ChatArchive {
           await this.retire(legacy, host, scope, session, current);
         } else if (Date.now() - (record.tail?.savedAt ?? Date.now()) >= CACHE_AGE_MS) {
           await this.retire(legacy, host, scope, session, current);
-          await this.files.remove(name);
+          if (current()) await this.files.remove(name);
         }
         return;
       }
@@ -122,9 +134,11 @@ export class EncryptedChatArchive implements ChatArchive {
         if (match && (!result || match.savedAt! > result.savedAt!)) result = match;
       }
       if (!result || !current()) return;
+      const revision = this.legacyRevision;
       const record: RecordV2 = { version: 2, tail: result };
       if (await this.files.replace(name, JSON.stringify(record), CHAT_DISK_SESSION_BYTES, current, legacy)) {
-        await this.retire(legacy, host, scope, session, current, old);
+        // Reserving space may have retired another sibling in this same aggregate.
+        await this.retire(legacy, host, scope, session, current, revision === this.legacyRevision ? old : undefined);
       }
     }).catch(() => {});
     return current() ? result : undefined;

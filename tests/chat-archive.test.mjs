@@ -208,3 +208,48 @@ test('deleting with unavailable cipher or failed legacy rewrite leaves only an o
     assert.equal(await open().remove(host, 'a'), true);
   }
 });
+
+test('capacity eviction retires a superseded legacy copy first, including a restart between the two commits', async () => {
+  const rename = fileIo.rename;
+  for (const stillFailing of [true, false]) {
+    files.clear();
+    times.clear();
+    await legacy();
+    const old = prefix + legacyName(host, scope);
+    fileIo.rename = async (from, to) => {
+      if (to === old) throw Error('legacy replacement blocked');
+      await rename(from, to);
+    };
+    try {
+      const cache = open();
+      store(cache, 'a', 'NEW');
+      await cache.flush();
+      assert.ok(files.has(v2('a')) && files.has(old));
+      times.set(v2('a'), Date.now() - 10000);
+      if (!stillFailing) fileIo.rename = rename;
+      const cold = open();
+      for (let i = 0; i < 24; i++) store(cold, 'new' + i);
+      await cold.flush();
+      assert.equal(files.has(v2('a')), stillFailing);
+      assert.equal([...files.keys()].filter(n => n.includes('-c2-')).length, 24);
+    } finally { fileIo.rename = rename; }
+    const hit = await load(open(), 'a');
+    assert.equal(hit?.items[0].body.blocks[0].text, stillFailing ? 'NEW' : undefined);
+    assert.equal((await load(open(), 'b')).items[0].body.blocks[0].text, 'hidden');
+  }
+});
+
+test('migrating B under pressure cannot reinsert a stale A from the pre-eviction aggregate', async () => {
+  const initial = open();
+  store(initial, 'a', 'NEW');
+  for (let i = 0; i < 23; i++) store(initial, 'n' + i);
+  await initial.flush();
+  await legacy();
+  times.set(v2('a'), Date.now() - 10000);
+  const migrated = await load(open(), 'b');
+  assert.equal(migrated.items[0].body.blocks[0].text, 'hidden');
+  assert.equal(files.has(v2('a')), false);
+  assert.equal(await load(open(), 'a'), undefined);
+  assert.equal(await v1(), undefined);
+  assert.equal(files.size, 24);
+});
