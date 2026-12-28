@@ -396,7 +396,7 @@ export class HostSession {
     }
   }
 
-  onForeground(): void {
+  onForeground(started?: number): void {
     this.backgrounded = false;
     if (this.stopped || !this.automatic || !this.online) {
       return;
@@ -407,11 +407,11 @@ export class HostSession {
     }
     if (this.current === ConnectionState.Connected && this.connection?.isOpen) {
       this.stopProbes();
-      this.diagnostics.recovery.begin(RecoveryTrigger.Foreground);
+      this.diagnostics.recovery.begin(RecoveryTrigger.Foreground, started);
       this.probe(this.connection, true);
     } else if (this.current === ConnectionState.Reconnecting) {
       if (!this.attempt) {
-        this.diagnostics.recovery.begin(RecoveryTrigger.Foreground);
+        this.diagnostics.recovery.begin(RecoveryTrigger.Foreground, started);
       }
       this.resume();
     }

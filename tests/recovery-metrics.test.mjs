@@ -4,7 +4,7 @@ import {
   ConnectionDiagnostics, DiagnosticPreference, DiagnosticStatus, setDiagnosticsRecording
 } from '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
 import {
-  RecoveryMetrics, RecoveryFailure, RecoveryStage, RecoveryTrigger
+  launchTiming, LaunchResult, RecoveryMetrics, RecoveryFailure, RecoveryStage, RecoveryTrigger
 } from '../entry/src/main/ets/session/RecoveryMetrics.ets';
 
 function start(t) {
@@ -185,4 +185,40 @@ test('only whitelisted outcomes and numbers reach the report and mutable summary
   assert.match(report, /P50\/P95/);
   assert.match(report, /重复发送（含手动重试）　1/);
   assert.doesNotMatch(report + JSON.stringify(metrics.summary()), /private-name|secret|token|192\.0\.2|ws:\/\//);
+});
+
+test('startup includes cache opening, records a single safe reason and separates subscription and connection reuse', t => {
+  const tick = start(t);
+  const log = new ConnectionDiagnostics();
+  launchTiming.begin(1000);
+  tick(180);
+  log.recovery.begin(RecoveryTrigger.ColdStart, 1000);
+  launchTiming.interactive();
+  tick(20);
+  launchTiming.decide('private');
+  launchTiming.decide(LaunchResult.Preview);
+  tick(9);
+  launchTiming.visible();
+  tick(2000);
+  launchTiming.visible();
+  launchTiming.decide(LaunchResult.Expired);
+  log.recovery.success('lan', true);
+  assert.equal(log.recovery.summary().latest.elapsedMs, 2209);
+  for (const replaced of [true, false, false]) {
+    log.recovery.begin(RecoveryTrigger.Foreground);
+    tick(12);
+    log.recovery.success('relay', replaced);
+    tick(5);
+    log.markRecovery(RecoveryStage.TabsReady);
+  }
+  const metrics = log.recovery.summary();
+  assert.equal(metrics.reused, 2);
+  assert.equal(metrics.reconnected, 1);
+  assert.equal(metrics.latest.timings.at(-1).elapsedMs, 17);
+  const report = log.report(DiagnosticStatus.Ready, DiagnosticPreference.Auto);
+  assert.match(report, /本地页面显示.*209 ms/);
+  assert.match(report, /命中聊天缓存.*20 ms/);
+  assert.doesNotMatch(report, /private|已过期/);
+  setDiagnosticsRecording(false);
+  assert.deepEqual(launchTiming.report(), []);
 });

@@ -319,7 +319,7 @@ test('same-epoch drawer and items-directory reads discard late older trees and n
       return pending.promise;
     } };
     const page = component(text, [name], {
-      visible: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0,
+      visible: true, active: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0,
       route: { hostId: 'a', chat, bot }, service: { rpcFor: () => rpc },
       publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
     }, { BOTS_ITEMS: 'items' });

@@ -1,3 +1,4 @@
+import { launchTiming, LaunchResult } from '../session/RecoveryMetrics';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import type { OrcaClientService } from '../app/OrcaClientService';
@@ -20,6 +21,7 @@ export class LaunchPlaceStore {
   private settled = false;
   private counting = false;
   private revision = 0;
+  private missing = LaunchResult.Empty;
   private suspension = 0;
   private deadlineTimer = -1;
   private stableTimer = -1;
@@ -44,8 +46,10 @@ export class LaunchPlaceStore {
     try {
       const prefs = await this.opening;
       const raw = await prefs?.get(KEY, '');
+      this.missing = !prefs ? LaunchResult.Storage : raw === '' ? LaunchResult.Empty : LaunchResult.Invalid;
       return typeof raw === 'string' ? decodeLaunchPlace(raw) : undefined;
     } catch {
+      this.missing = LaunchResult.Storage;
       return undefined;
     }
   }
@@ -56,6 +60,7 @@ export class LaunchPlaceStore {
 
   // Sticky, even after Index consumes a Want or closes the sheet it opened.
   cancel(): void {
+    if (!this.settled) launchTiming.decide(LaunchResult.Canceled);
     this.revision++;
     this.settled = true;
     clearTimeout(this.deadlineTimer);
@@ -137,10 +142,12 @@ export class LaunchPlaceStore {
       return;
     }
     this.started = true;
+    launchTiming.interactive();
     const deadline = uptime() + DECISION_MS;
     const active = (): boolean => !this.settled && allowed() && uptime() < deadline;
     const fallback = (): void => {
       if (!this.settled) {
+        if (uptime() >= deadline) launchTiming.decide(LaunchResult.Timeout);
         // Only navigation expires. Keep the previous location until the UI reports its next route.
         this.cancel();
       }
@@ -150,22 +157,29 @@ export class LaunchPlaceStore {
       const saved = await this.initial;
       if (!active()) return;
       if (!saved || !canRestore(saved, Date.now())) {
+        launchTiming.decide(!saved ? this.missing : saved.attempts >= 2 ? LaunchResult.Unstable :
+          saved.leftAt > Date.now() ? LaunchResult.Invalid : LaunchResult.Expired);
         // Forget invalid, expired and repeatedly interrupted routes, independently of network timeouts.
         this.cancel();
         this.remember({ tab: 'feed', kind: 'tab' });
         return;
       }
-      if (saved.kind === 'tab' && saved.tab === 'feed') return;
+      if (saved.kind === 'tab' && saved.tab === 'feed') {
+        launchTiming.decide(LaunchResult.Home);
+        return;
+      }
       const revision = this.revision;
       const current = (): boolean => this.revision === revision && !this.removed.has(saved.hostId ?? '');
       const target = await localLaunch(saved, client, current);
       if (!active() || !target?.current()) {
+        if (active()) launchTiming.decide(LaunchResult.Identity);
         return;
       }
       const attempt = launchRecord(saved, saved.leftAt, saved.attempts + 1)!;
       this.counting = true;
       await this.enqueue(JSON.stringify(attempt));
       if (!active() || !target.current()) {
+        if (active()) launchTiming.decide(LaunchResult.Identity);
         return;
       }
       this.counting = false;
@@ -177,8 +191,11 @@ export class LaunchPlaceStore {
           this.remember(attempt, true);
         }
       }, STABLE_MS);
+      launchTiming.decide(target.preview ? LaunchResult.Preview :
+        saved.kind === 'tab' ? LaunchResult.Root : LaunchResult.Parent);
       apply(saved, target);
     } catch {
+      launchTiming.decide(LaunchResult.Storage);
       // An unreadable preference, failed attempt flush or unavailable cache leaves the original home intact.
     } finally {
       fallback();

@@ -23,7 +23,7 @@ import { GroupPage } from '../rpc/BotGroupsRpc';
 import { BotConversation, DesktopBot, Repo, SessionTab, SessionTabs, Worktree } from '../rpc/RuntimeRpc';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { isPublishedTabSnapshot } from '../ui/models/SessionManagement';
-import { RecoveryStage } from '../session/RecoveryMetrics';
+import { launchTiming, RecoveryStage } from '../session/RecoveryMetrics';
 import { pairingScope } from '../storage/EncryptedSnapshotCache';
 import { CachedChatTail } from '../storage/ChatTailCache';
 import { AppLock } from '../security/AppLock';
@@ -368,7 +368,7 @@ struct BotDetailPage {
   @Prop needsYouCount: number = 0;
   @Prop refreshVersion: number = 0;
   @Prop shownVersion: number = 0;
-  @Prop active: boolean = false;
+  @Prop @Watch('metaChanged') active: boolean = false;
   onItemsChanged: () => void = () => {};
   private chatsEpoch = -1;
   private visible = false;
@@ -380,7 +380,7 @@ struct BotDetailPage {
     this.activeTab = this.route!.initialTab || 'items';
     this.chatsEpoch = -1;
     this.stopReads = this.readChanges?.observe(change => {
-      if (this.present && change.epoch === this.epoch && affectsBot(change, this.route!.hostId, this.route!.bot)) {
+      if (this.active && change.epoch === this.epoch && affectsBot(change, this.route!.hostId, this.route!.bot)) {
         this.loadMeta(true);
       }
     });
@@ -479,8 +479,17 @@ struct BotDetailPage {
     this.botSettingsOpen = false;
   }
 
+  private metaChanged(): void {
+    if (this.active) {
+      this.loadMeta(true);
+    } else {
+      this.chatsRequest++;
+      this.chatsLoading = false;
+    }
+  }
+
   private async loadMeta(force: boolean = false): Promise<void> {
-    if (!this.visible || !this.present || !this.isCurrentRoute() || this.state !== ConnectionState.Connected ||
+    if (!this.visible || !this.active || this.state !== ConnectionState.Connected ||
       (!force && this.chatsEpoch === this.epoch)) {
       return;
     }
@@ -843,7 +852,7 @@ struct BotDetail {
       this.loadWebTabs();
     };
     this.stopReads = this.readChanges?.observe(change => {
-      if (change.epoch === this.epoch && affectsBot(change, this.route!.hostId, this.route!.bot)) {
+      if (this.present && change.epoch === this.epoch && affectsBot(change, this.route!.hostId, this.route!.bot)) {
         this.loadBotChats(true);
       }
     });
@@ -1030,6 +1039,9 @@ struct BotDetail {
     const previous = this.botTabs;
     if (snapshot && previous && snapshot.publicationEpoch === previous.publicationEpoch &&
       snapshot.snapshotVersion < previous.snapshotVersion) return false;
+    if (snapshot && this.present && this.tabStream && isPublishedTabSnapshot(snapshot)) {
+      this.service?.diagnosticsFor?.(this.route!.hostId).markRecovery(RecoveryStage.TabsReady);
+    }
     this.route!.tabs = snapshot;
     this.botTabs = snapshot;
     if (snapshot && !snapshot.tabs.length) {
@@ -1127,7 +1139,8 @@ struct BotDetail {
   }
 
   private async loadBotChats(force: boolean = false): Promise<void> {
-    if (!this.visible || this.state !== ConnectionState.Connected || (!force && this.chatsEpoch === this.epoch)) {
+    if (!this.visible || !this.present || !this.isCurrentRoute() || this.state !== ConnectionState.Connected ||
+      (!force && this.chatsEpoch === this.epoch)) {
       return;
     }
     const route = this.route!;
@@ -4423,6 +4436,7 @@ struct Index {
     .onShown(() => {
       this.destinationVisibility(param, true);
       this.pageReturned();
+      if (this.interactive()) launchTiming.visible();
     })
   }
 
@@ -4741,6 +4755,9 @@ struct Index {
     }
     .width('100%').height('100%')
     .onSizeChange(() => this.windowSafeArea()?.contentResized())
+    .onVisibleAreaChange([0], (visible: boolean) => {
+      if (visible && this.interactive()) launchTiming.visible();
+    })
     .bindSheet($$this.sheetOpen, this.pairingContent(), {
       title: { title: localized($r('app.string.home_pair_computer')) },
       showClose: true,

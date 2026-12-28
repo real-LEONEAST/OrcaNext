@@ -1,3 +1,4 @@
+import { RecoveryStage } from '../session/RecoveryMetrics';
 import { pairingScope } from '../storage/EncryptedSnapshotCache';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { ViewedPane, VisibleTail } from '../app/ViewedActivity';
@@ -454,6 +455,7 @@ export struct SessionDetailPage {
       this.publishView();
       return;
     }
+    if (this.present && this.stream) this.service?.diagnosticsFor?.(this.hostId).markRecovery(RecoveryStage.TabsReady);
     this.publishedTabs = (event.tabs ?? []).filter(tab => !tab.closed && (!tab.worktreeId ||
       tab.worktreeId === this.worktree!.id || tab.worktreeId === 'id:' + this.worktree!.id));
     this.tabs = reconcilePublishedTabs(event, this.tabs).filter(tab => !tab.closed && (!tab.worktreeId ||

@@ -14,7 +14,7 @@ import {
   ConnectionDiagnostics, ConnectionFault, DiagnosticCode, DiagnosticStage, connectionFault, diagnosticChannel
 } from '../session/ConnectionDiagnostics';
 import { RelaySession, initialRelayRecord } from '../session/RelaySession';
-import { initializeRecoveryClock, RecoveryFailure, RecoveryTrigger } from '../session/RecoveryMetrics';
+import { initializeRecoveryClock, recoveryClock, RecoveryFailure, RecoveryTrigger } from '../session/RecoveryMetrics';
 import {
   PairingAttempt, PairingAttemptError, pairingAttemptId, readPairingAttempt, savePairingAttempt
 } from '../session/PairingRecovery';
@@ -836,7 +836,7 @@ export class OrcaClientService {
     return await ready;
   }
 
-  async connectSavedHosts(): Promise<void> {
+  async connectSavedHosts(started?: number): Promise<void> {
     await Promise.all(this.hosts.list().map(async stored => {
       const id = stored.profile.hostId;
       if (!stored.manualDisconnect && !this.manual.has(id) && !this.operations.has(id)) {
@@ -847,7 +847,7 @@ export class OrcaClientService {
           }
           return;
         }
-        if (!this.connections.has(id)) this.diagnosticsFor(id).recovery.begin(RecoveryTrigger.ColdStart);
+        if (!this.connections.has(id)) this.diagnosticsFor(id).recovery.begin(RecoveryTrigger.ColdStart, started);
         await this.ensureConnection(stored).catch(() => {});
       }
     }));
@@ -925,7 +925,7 @@ export class OrcaClientService {
     });
   }
 
-  onForeground(): void {
+  onForeground(started: number = recoveryClock()): void {
     if (this.resumeOthers) return;
     if (this.backgrounded) {
       const query = this.network.reading;
@@ -933,7 +933,7 @@ export class OrcaClientService {
         const current = ++this.lifecycle;
         query.then(() => {
           if (current === this.lifecycle) {
-            this.onForeground();
+            this.onForeground(started);
           }
         });
         return;
@@ -949,10 +949,10 @@ export class OrcaClientService {
       if (entry.resumeRead) {
         const saved = this.findHost(id);
         if (saved.manualDisconnect) return;
-        this.diagnosticsFor(id).recovery.begin(RecoveryTrigger.Foreground);
+        this.diagnosticsFor(id).recovery.begin(RecoveryTrigger.Foreground, started);
         this.ensureConnection(saved, true).catch(() => {});
       } else {
-        entry.session?.onForeground();
+        entry.session?.onForeground(started);
       }
     };
     if (!primary) {

@@ -1,5 +1,6 @@
 import { Configuration, UIAbility, Want } from '@kit.AbilityKit';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { launchTiming } from '../session/RecoveryMetrics';
+import { BusinessError, deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -28,8 +29,11 @@ export default class EntryAbility extends UIAbility {
   private appLock?: AppLock;
   private language?: AppLanguageStore;
   private launch?: LaunchPlaceStore;
+  private started = 0;
 
   onCreate(want: Want): void {
+    this.started = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+    launchTiming.begin(this.started);
     bindResourceManager(this.context.resourceManager);
     this.launch = new LaunchPlaceStore(this.context);
     this.ui.setOrCreate('orcaLaunchPlace', this.launch);
@@ -176,7 +180,7 @@ export default class EntryAbility extends UIAbility {
         this.ui.setOrCreate('orcaClient', client);
         this.ui.setOrCreate('clientFailed', false);
         this.ui.setOrCreate('clientReady', true);
-        client.connectSavedHosts();
+        client.connectSavedHosts(this.started);
       }
     }).catch(() => {
       this.ui.setOrCreate('clientFailed', true);
