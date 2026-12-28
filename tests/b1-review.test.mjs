@@ -903,3 +903,37 @@ for(const reason of ['current','readOnly','permission','rpc','draft','session','
     assert.equal(draft.busy,false);
   });
 }
+
+for(const outcome of ['current','stale','stale-error','denied','reload'])for(const key of ['model','goal','compact','mcp','continue','approval','queue','stop']){
+  test('a completed '+key+' action cannot act on another binding: '+outcome,async()=>{
+    const calls=[],gate=Promise.withResolvers(),draft=new ChatDraft();
+    const rpc={}, run=async()=>{calls.push('action');return gate.promise};
+    for(const method of ['setChatOption','changeThreadGoal','conversationCommand','chatMcp','continueChat','respondToPrompt','writeQueue','cancelChat'])rpc[method]=run;
+    const approval={itemId:'item',revision:1,body:{kind:'approval',options:[{id:'allow'}]}};
+    const ui=handlers(pane,'setChatOption changeGoal submitCommand requestMcp continueWork respond queueAction stopWork',{
+      service:{rpcFor:()=>rpc},sessionId:'s',online:true,visible:true,active:true,connectionEpoch:3,generation:1,
+      chatCurrent:()=>valid,canWrite:true,draft,chatOptions:{threadGoal:true},capabilities:['goal','mcp','continue'],
+      canChangeOption:()=>true,canStopWork:()=>true,continueTurnId:'t',working:key==='stop',promptReady:true,prompts:[approval],
+      settledPrompts:new Map(),setPrompts:()=>calls.push('approved'),onReplace:()=>calls.push('navigate'),invalidateTail:noop,
+      timeline:{trackFence:()=>calls.push('fence')},loadChatOptions:async()=>{calls.push('options');ui.optionsBinding='ok'},
+      load:async()=>calls.push('reload'),deliveryUncertain:()=>false
+    },{PHONE_THREAD_GOAL:'goal',CHAT_MCP:'mcp',PHONE_CONTINUE:'continue',friendlyError:String,sendError:String});
+    let valid=true;
+    const action={model:()=>ui.setChatOption('model','a'),goal:()=>ui.changeGoal({kind:'set',objective:'a'}),
+      compact:()=>ui.submitCommand({envelope:{sessionId:'s'}}),mcp:()=>ui.requestMcp({}),continue:()=>ui.continueWork(),
+      approval:()=>ui.respond(approval,'allow'),queue:()=>ui.queueAction('cancel','m'),stop:()=>ui.stopWork()};
+    const pending=action[key]();assert.deepEqual(calls,['action']);
+    if(outcome.startsWith('stale'))valid=false;
+    if(outcome==='denied')ui.canWrite=false;
+    if(outcome==='reload'){ui.generation++;ui.chatCurrent=()=>true}
+    if(outcome==='stale-error')gate.reject(Error('offline'));
+    else gate.resolve({ok:true,fence:9,status:'ok',outcome:'continued',value:{state:'completed',
+      replacementSessionId:'next',itemId:'item',revision:1,resolution:{state:'resolved'}}});
+    await pending;
+    const expected={model:['fence','options'],goal:['fence','options'],compact:['navigate'],mcp:[],
+      continue:[],approval:['fence','approved'],queue:['fence'],stop:['fence']};
+    assert.deepEqual(calls,['action',...(outcome==='current'?expected[key]:[])]);
+    assert.equal(!!ui.mcp,key==='mcp'&&outcome==='current');
+    assert.equal(ui.continueRequested==='t',key==='continue'&&outcome==='current');
+  });
+}

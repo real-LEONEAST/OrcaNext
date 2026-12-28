@@ -412,6 +412,16 @@ export struct ChatPane {
     this.mentionBots = undefined;
     this.mentionBotsRead = undefined;
     this.generation++;
+    // Old completions must never unlock controls already acquired by the next load.
+    this.promptBusy = false;
+    this.workBusy = false;
+    this.goalBusy = false;
+    this.changingOption = false;
+    this.mcpBusy = false;
+    this.queueBusy = false;
+    this.skippingQuestion = false;
+    this.rewindBusy = false;
+    this.rewindStatusChecking = false;
     clearTimeout(this.slowTimer);
     this.slow = false;
     this.stream?.unsubscribe().catch(() => {});
@@ -891,7 +901,11 @@ export struct ChatPane {
       return;
     }
     const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => generation === this.generation && (!owner || owner()) &&
+      this.canWrite && !this.readOnly && this.active !== false;
     this.promptProblem = '';
+    if (!valid()) return;
     this.promptBusy = true;
     try {
       const rpc = this.service!.rpcFor(this.hostId);
@@ -903,7 +917,7 @@ export struct ChatPane {
       }
       const result = await rpc.respondToPrompt(this.sessionId, this.timeline.fence, kind, item.itemId, item.revision,
         selected, structured ? answers : undefined);
-      if (generation !== this.generation) {
+      if (!valid()) {
         return;
       }
       this.timeline.trackFence(result?.fence);
@@ -913,16 +927,18 @@ export struct ChatPane {
         this.setPrompts(this.prompts.filter(prompt => prompt.itemId !== item.itemId || prompt.revision > item.revision));
       } else {
         await this.load();
+        if (generation + 1 !== this.generation || (this.chatCurrent && !this.chatCurrent())) return;
         this.promptProblem = localized($r('app.string.prompt_not_accepted'));
       }
     } catch (error) {
-      if (generation === this.generation) {
+      if (valid()) {
         await this.load();
+        if (generation + 1 !== this.generation || (this.chatCurrent && !this.chatCurrent())) return;
         this.promptProblem = error instanceof RpcError && ['timeout', 'disconnected'].includes(error.code) ?
           localized($r('app.string.prompt_no_confirm')) : friendlyError(error as Error, localized($r('app.string.prompt_process_failed')));
       }
     } finally {
-      this.promptBusy = false;
+      if (generation === this.generation) this.promptBusy = false;
     }
   }
 
@@ -937,23 +953,27 @@ export struct ChatPane {
     }
     this.suggestionCleared = true;
     const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => generation === this.generation && (!owner || owner()) &&
+      this.canWrite && !this.readOnly && this.active !== false;
+    if (!valid()) return;
     this.workBusy = true;
     this.sendProblem = '';
     try {
       const result = await this.service!.rpcFor(this.hostId).cancelChat(this.sessionId, this.timeline.fence,
         this.stopTurnId || undefined);
-      if (generation === this.generation) {
+      if (valid()) {
         this.timeline.trackFence(result?.fence);
         if (result?.ok !== true) {
           this.sendProblem = localized($r('app.string.send_stop_failed'));
         }
       }
     } catch (error) {
-      if (generation === this.generation) {
+      if (valid()) {
         this.sendProblem = friendlyError(error as Error, localized($r('app.string.send_stop_unknown')));
       }
     } finally {
-      this.workBusy = false;
+      if (generation === this.generation) this.workBusy = false;
     }
   }
 
@@ -965,11 +985,15 @@ export struct ChatPane {
       return;
     }
     const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => generation === this.generation && (!owner || owner()) &&
+      this.canWrite && !this.readOnly && this.active !== false;
+    if (!valid()) return;
     this.workBusy = true;
     this.sendProblem = '';
     try {
       const result = await this.service!.rpcFor(this.hostId).continueChat(this.sessionId, turn);
-      if (generation === this.generation) {
+      if (valid()) {
         if (result?.outcome === 'continued' || result?.outcome === 'pending') {
           this.continueRequested = turn;
         } else if (result?.outcome === 'unknown') {
@@ -980,11 +1004,11 @@ export struct ChatPane {
         }
       }
     } catch (error) {
-      if (generation === this.generation) {
+      if (valid()) {
         this.sendProblem = friendlyError(error as Error, localized($r('app.string.send_continue_unknown')));
       }
     } finally {
-      this.workBusy = false;
+      if (generation === this.generation) this.workBusy = false;
     }
   }
 
@@ -1079,6 +1103,7 @@ export struct ChatPane {
   }
 
   private async loadCapabilities(generation: number): Promise<void> {
+    if (generation !== this.generation || (this.chatCurrent && !this.chatCurrent())) return;
     const request = ++this.statusRead;
     const rpc = this.service!.rpcFor(this.hostId);
     const session = this.sessionId;
@@ -1116,6 +1141,7 @@ export struct ChatPane {
   }
 
   private async loadChatOptions(generation: number): Promise<void> {
+    if (generation !== this.generation || (this.chatCurrent && !this.chatCurrent())) return;
     const request = ++this.optionsRequest;
     this.optionsFailed = false;
     this.optionsBinding = '';
@@ -1463,7 +1489,7 @@ export struct ChatPane {
         $r('app.string.send_recorded_unknown'));
     } finally {
       draft.busy = false;
-      this.skippingQuestion = false;
+      if (generation === this.generation) this.skippingQuestion = false;
     }
   }
 
@@ -1499,11 +1525,15 @@ export struct ChatPane {
       return;
     }
     const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => generation === this.generation && (!owner || owner()) &&
+      this.canWrite && !this.readOnly && this.active !== false;
+    if (!valid()) return;
     this.goalBusy = true;
     this.sendProblem = '';
     try {
       const result = await this.service!.rpcFor(this.hostId).changeThreadGoal(this.sessionId, this.timeline.fence, change);
-      if (generation === this.generation) {
+      if (valid()) {
         this.timeline.trackFence(result.fence);
         if (!result.ok) {
           this.sendProblem = chatRefusalMessage(result.refusal?.code);
@@ -1511,26 +1541,30 @@ export struct ChatPane {
         await this.loadChatOptions(generation);
       }
     } catch {
-      if (generation === this.generation) {
+      if (valid()) {
         this.sendProblem = localized($r('app.string.agent22_goal_unknown'));
         await this.loadChatOptions(generation);
       }
     } finally {
-      this.goalBusy = false;
+      if (generation === this.generation) this.goalBusy = false;
     }
   }
 
   private async requestMcp(operation: McpOperation): Promise<void> {
     if ((this.chatCurrent && !this.chatCurrent()) ||
-      !this.online || this.mcpBusy || !this.capabilities?.includes(CHAT_MCP)) {
+      this.readOnly || !this.canWrite || !this.online || this.mcpBusy || !this.capabilities?.includes(CHAT_MCP)) {
       return;
     }
     const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => generation === this.generation && (!owner || owner()) &&
+      this.canWrite && !this.readOnly && this.active !== false;
+    if (!valid()) return;
     this.mcpBusy = true;
     this.sendProblem = '';
     try {
       const result = await this.service!.rpcFor(this.hostId).chatMcp(this.sessionId, operation);
-      if (generation === this.generation) {
+      if (valid()) {
         if (result.status === 'failed') {
           this.sendProblem = result.message || localized($r('app.string.agent22_mcp_failed'));
         } else {
@@ -1539,11 +1573,11 @@ export struct ChatPane {
         }
       }
     } catch {
-      if (generation === this.generation) {
+      if (valid()) {
         this.sendProblem = localized($r('app.string.agent22_mcp_unknown'));
       }
     } finally {
-      this.mcpBusy = false;
+      if (generation === this.generation) this.mcpBusy = false;
     }
   }
 
@@ -1554,7 +1588,11 @@ export struct ChatPane {
       return false;
     }
     const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => generation === this.generation && (!owner || owner()) &&
+      this.canWrite && !this.readOnly && this.active !== false;
     const version = this.windowVersion;
+    if (!valid()) return false;
     this.changingOption = true;
     if (key === 'model') {
       this.modelRevision++;
@@ -1565,7 +1603,7 @@ export struct ChatPane {
     this.sendProblem = '';
     try {
       const result = await this.service!.rpcFor(this.hostId).setChatOption(this.sessionId, this.timeline.fence, key, value);
-      if (generation !== this.generation) {
+      if (!valid()) {
         return false;
       }
       if (version === this.windowVersion) {
@@ -1573,7 +1611,7 @@ export struct ChatPane {
       }
       if (result.ok) {
         await this.loadChatOptions(generation);
-        return true;
+        return valid();
       } else {
         this.sendProblem = chatRefusalMessage(result.refusal?.code);
         if (result.refusal?.code === 'agent_session_checkpoint_stale') {
@@ -1581,12 +1619,12 @@ export struct ChatPane {
         }
       }
     } catch (error) {
-      if (this.visible) {
+      if (valid()) {
         this.sendProblem = friendlyError(error as Error, localized($r('app.string.switch_failed')));
       }
     } finally {
-      this.changingOption = false;
-      if (key === 'model' && generation === this.generation && !this.optionsBinding && !this.optionsFailed) {
+      if (generation === this.generation) this.changingOption = false;
+      if (key === 'model' && valid() && !this.optionsBinding && !this.optionsFailed) {
         this.loadChatOptions(generation).catch(() => {});
       }
     }
@@ -2024,12 +2062,15 @@ export struct ChatPane {
   }
 
   private async chooseOption(key: string, value: string, close: boolean = true): Promise<void> {
-    const text = this.draft.text;
-    if (await this.setChatOption(key, value)) {
+    const draft = this.draft;
+    const version = draft.version;
+    const owner = this.chatCurrent;
+    const text = draft.text;
+    if (await this.setChatOption(key, value) && (!owner || owner()) && draft === this.draft) {
       if (close) {
         this.optionOpen = false;
       }
-      if (text === this.draft.text && commandInput(text)?.name === key) {
+      if (version === draft.version && text === this.draft.text && commandInput(text)?.name === key) {
         this.draft.replaceText('');
       }
     }
@@ -2082,7 +2123,11 @@ export struct ChatPane {
       }
     } else if (name === 'plan' || name === 'default') {
       if (this.chatOptions?.current.interactionMode && !input.argument) {
-        if (await this.setChatOption('interactionMode', name) && this.draft.text === text) {
+        const draft = this.draft;
+        const version = draft.version;
+        const owner = this.chatCurrent;
+        if (await this.setChatOption('interactionMode', name) && (!owner || owner()) && this.draft === draft &&
+          version === draft.version && this.draft.text === text) {
           this.draft.replaceText('');
         }
       } else {
@@ -2109,43 +2154,52 @@ export struct ChatPane {
   }
 
   private async submitCommand(command: ConversationCommand): Promise<void> {
-    if ((this.chatCurrent && !this.chatCurrent()) ||
-      this.draft.busy || !this.online || !this.canWrite || command.envelope.sessionId !== this.sessionId) {
+    const draft = this.draft;
+    if (draft.retired || this.readOnly || (this.chatCurrent && !this.chatCurrent()) ||
+      draft.busy || !this.online || !this.canWrite || command.envelope.sessionId !== this.sessionId) {
       return;
     }
-    const retry = this.draft.pendingCommand !== undefined;
+    const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => generation === this.generation && (!owner || owner()) &&
+      this.canWrite && !this.readOnly && this.active !== false;
+    const retry = draft.pendingCommand !== undefined;
+    if (retry && draft.pendingCommand !== command) return;
     const epoch = this.connectionEpoch;
-    if (!retry) this.draft.commandVersion = this.draft.version;
-    this.draft.pendingCommand = command;
-    this.draft.busy = true;
-    this.draft.sending = true;
+    if (!retry) draft.commandVersion = draft.version;
+    if (!valid()) return;
+    draft.pendingCommand = command;
+    draft.busy = true;
+    draft.sending = true;
     try {
       const result = await this.service!.rpcFor(this.hostId).conversationCommand(command);
+      if (draft.retired || draft.pendingCommand !== command) return;
       const code = result.refusal?.code;
       if (result.value?.state === 'unknown' || code === 'agent_session_operation_unknown' ||
         code === 'agent_session_operation_in_progress' || (retry && code === 'agent_session_operation_expired')) {
-        this.sendProblem = localized($r('app.string.cmd_unconfirmed'));
+        if (valid()) this.sendProblem = localized($r('app.string.cmd_unconfirmed'));
         return;
       }
-      this.draft.pendingCommand = undefined;
+      draft.pendingCommand = undefined;
       if (result.ok && result.value?.state === 'completed' && !result.value.error) {
-        this.draft.acceptSent(this.draft.commandVersion);
-        this.sendProblem = '';
-        if (this.visible && epoch === this.connectionEpoch && result.value.replacementSessionId) {
+        draft.acceptSent(draft.commandVersion);
+        if (valid()) this.sendProblem = '';
+        if (valid() && this.visible && epoch === this.connectionEpoch && result.value.replacementSessionId) {
           this.invalidateTail();
           this.onReplace(result.value.replacementSessionId);
         }
       } else {
-        this.sendProblem = result.value?.error ? localized($r('app.string.cmd_agent_incomplete')) : chatRefusalMessage(code);
+        if (valid()) this.sendProblem = result.value?.error ? localized($r('app.string.cmd_agent_incomplete')) : chatRefusalMessage(code);
       }
     } catch (error) {
+      if (draft.retired || draft.pendingCommand !== command) return;
       if (!this.deliveryUncertain(error as Error)) {
-        this.draft.pendingCommand = undefined;
+        draft.pendingCommand = undefined;
       }
-      this.sendProblem = sendError(error as Error, localized($r('app.string.cmd_execute_failed')));
+      if (valid()) this.sendProblem = sendError(error as Error, localized($r('app.string.cmd_execute_failed')));
     } finally {
-      this.draft.busy = false;
-      this.draft.sending = false;
+      draft.busy = false;
+      draft.sending = false;
     }
   }
 
@@ -2662,14 +2716,19 @@ export struct ChatPane {
     if ((this.chatCurrent && !this.chatCurrent()) || !this.online || !this.canWrite || this.queueBusy || !this.visible) {
       return false;
     }
+    const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => generation === this.generation && (!owner || owner()) &&
+      this.canWrite && !this.readOnly && this.active !== false;
     const epoch = this.connectionEpoch;
     const editing = method === 'agentSession.queuedMessageUpdate' ? this.editing : undefined;
+    if (!valid()) return false;
     this.queueBusy = true;
     this.queueProblem = '';
     try {
       const result = await this.service!.rpcFor(this.hostId).writeQueue(this.sessionId, this.timeline.fence,
         method, messageId, beforeMessageId, editing, editing ? this.queueText.trimEnd() : undefined);
-      if (!this.visible || !this.online || this.connectionEpoch !== epoch) {
+      if (!valid() || !this.visible || !this.online || this.connectionEpoch !== epoch || (editing && editing !== this.editing)) {
         return false;
       }
       this.timeline.trackFence(result.fence);
@@ -2686,10 +2745,10 @@ export struct ChatPane {
       }
       return true;
     } catch (error) {
-      this.queueProblem = sendError(error as Error, localized($r('app.string.queue_op_failed')));
+      if (valid()) this.queueProblem = sendError(error as Error, localized($r('app.string.queue_op_failed')));
       return false;
     } finally {
-      this.queueBusy = false;
+      if (generation === this.generation) this.queueBusy = false;
     }
   }
 
@@ -2762,8 +2821,9 @@ export struct ChatPane {
   }
 
   private async saveQueueEdit(): Promise<void> {
-    if (this.editing && this.queueText.trim() &&
-      await this.queueAction('agentSession.queuedMessageUpdate', this.editing.messageId)) {
+    const editing = this.editing;
+    if (editing && this.queueText.trim() &&
+      await this.queueAction('agentSession.queuedMessageUpdate', editing.messageId) && this.editing === editing) {
       this.closeQueueEdit();
     }
   }
