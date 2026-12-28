@@ -548,14 +548,19 @@ export class ChatTailCache {
       this.writing.add(page);
       const current = (): boolean => this.enabled && this.dirty.get(key) === page &&
         disk.identity(page.hostId) === page.pairing;
-      work.push(disk.save(page, current).then(() => {
+      work.push(disk.save(page, current).then((committed: boolean) => {
         this.writing.delete(page);
-        if (this.dirty.get(key) === page) this.dirty.delete(key);
+        if ((committed || !current()) && this.dirty.get(key) === page) this.dirty.delete(key);
+      }, (error: Error) => {
+        this.writing.delete(page);
+        if (!current() && this.dirty.get(key) === page) this.dirty.delete(key);
+        throw error;
       }));
     });
     const prior = this.pending;
-    this.pending = Promise.all([prior, ...work]).then(() => {});
-    return this.pending;
+    const batch = Promise.all([prior, ...work]).then(() => {});
+    this.pending = batch.catch(() => {});
+    return batch;
   }
 
   private pinned = '';

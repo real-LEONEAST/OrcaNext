@@ -380,3 +380,83 @@ test('an older read-only archive can still release a late hydration after a live
   await c.flush();
   assert.equal(c.read(host,'a').items[0].body.blocks[0].text,'authoritative');
 });
+
+test('flush retries dirty chat tails and reading positions after transient save failures without reviving cleared entries', async()=>{
+  const can=globalThis.canIUse;
+  const point={epoch:'E',follow:false,itemId:'m',part:0,offset:-12,previous:'',next:''};
+  const c=open();
+  try{
+    globalThis.canIUse=()=>false;
+    store(c,'a','pending-tail');
+    c.savePosition(host,scope,'a',point);
+    await c.flush();
+    assert.equal(files.has(v2('a')),false);
+  }finally{
+    globalThis.canIUse=can;
+  }
+  await c.flush();
+  const restored=await load(open(),'a');
+  assert.equal(restored?.items[0].body.blocks[0].text,'pending-tail');
+  assert.deepEqual(restored?.position,point);
+
+  // Removing or disabling after a failed write must drop the pending dirty entry and never revive it.
+  for(const stop of ['remove','disable']){
+    files.clear();
+    times.clear();
+    const failing=open();
+    try{
+      globalThis.canIUse=()=>false;
+      store(failing,'a','must-stay-gone');
+      await failing.flush();
+      if(stop==='remove')await failing.remove(host,'a');
+      else failing.setEnabled(false);
+    }finally{
+      globalThis.canIUse=can;
+    }
+    if(stop==='disable')failing.setEnabled(true);
+    await failing.flush();
+    assert.equal(await load(open(),'a'),undefined);
+    assert.equal(files.has(v2('a')),false);
+  }
+});
+
+test('flush clears writing guard when archive.save rejects and retries on the next flush', async()=>{
+  let attempts=0;
+  const saved=[];
+  const c=new ChatTailCache('',undefined,{
+    identity:()=>scope,homeTarget:()=>undefined,home:async()=>'',
+    load:async()=>undefined,
+    save:async(page,current)=>{
+      attempts++;
+      if(attempts===1)throw Error('transient reject');
+      if(!current())return false;
+      saved.push(page.sessionId);
+      return true;
+    },
+    remove:async()=>{},retryRemoval:async()=>{},forget:async()=>{},touch:()=>{}
+  });
+  store(c,'a','after-reject');
+  await assert.rejects(c.flush(),/transient reject/);
+  await c.flush();
+  assert.equal(attempts,2);
+  assert.deepEqual(saved,['a']);
+});
+
+test('flush persists a new authoritative tail on the follow-up flush after clearing a stale deletion barrier', async()=>{
+  const can=globalThis.canIUse;
+  await legacy();
+  const c=open();
+  try{
+    globalThis.canIUse=()=>false;
+    assert.equal(await c.remove(host,'a'),false);
+  }finally{
+    globalThis.canIUse=can;
+  }
+  assert.ok([...files.keys()].some(key=>key.includes('-x2-')));
+  // A fresh authoritative tail arrives before the stale marker was retired.
+  store(c,'a','fresh-after-barrier');
+  await c.flush();
+  assert.equal([...files.keys()].some(key=>key.includes('-x2-')),false);
+  await c.flush();
+  assert.equal((await load(open(),'a'))?.items[0].body.blocks[0].text,'fresh-after-barrier');
+});
