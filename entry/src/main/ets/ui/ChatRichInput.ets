@@ -37,14 +37,14 @@ export struct ChatRichInput {
 
   aboutToDisappear(): void {
     this.held.clear();
-    this.draft.composing = false;
     this.ready = false;
+    this.draft.finishComposition();
     this.appliedDraft = undefined;
   }
 
   private syncReplacement(): void {
     const request = this.draft.replacement;
-    if (!this.ready || (this.draft === this.appliedDraft && request === this.appliedReplacement)) {
+    if (!this.ready || this.draft.composing || this.input.getPreviewText()?.value || (this.draft === this.appliedDraft && request === this.appliedReplacement)) {
       return;
     }
     const raw = this.draft.text;
@@ -83,18 +83,20 @@ export struct ChatRichInput {
 
   private didChange(): void {
     if (!this.ready || this.replacing) return;
-    this.draft.composing = !!this.input.getPreviewText()?.value;
-    if (this.draft.composing) {
+    if (this.input.getPreviewText()?.value) {
+      this.draft.composing = true;
       return;
     }
     const current = this.input.getSpans().map(span => (span as RichEditorTextSpanResult).value ?? '').join('');
     const edit = editBotMentions(this.appliedRaw, current);
     if (edit.raw === this.appliedRaw) {
+      this.draft.finishComposition();
       return;
     }
     this.appliedRaw = edit.raw;
     const caret = this.input.getCaretOffset();
     this.onInput(edit.raw, caret >= 0 ? rawMentionCaret(botMentionProjection(edit.raw), caret) : edit.caret);
+    this.draft.finishComposition();
   }
 
   private acceptChange(change: RichEditorChangeValue): boolean {
@@ -178,7 +180,7 @@ export struct ChatRichInput {
       .copyOptions(CopyOptions.LocalDevice).enabled(this.editable)
       .onFocus(() => this.onEditingFocus(true)).onBlur(() => {
         this.held.clear();
-        this.draft.composing = false;
+        this.draft.finishComposition();
         this.onEditingFocus(false);
       })
       .onReady(() => {

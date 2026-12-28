@@ -66,6 +66,7 @@ export class SessionSelection {
 export class ChatDraft {
   readonly disclosures = new DisclosureState();
   composing = false;
+  private deferred?: MentionEdit;
   mounted = 0;
   saved = false;
   storageFailed = false;
@@ -130,6 +131,7 @@ export class ChatDraft {
 
   retire(): void {
     this.retired = true;
+    this.deferred = undefined;
     this.owner?.editors.delete(this);
     this.owner = undefined;
     this.editors.forEach(copy => copy.retire());
@@ -152,6 +154,10 @@ export class ChatDraft {
 
   restore(text: string, caret: number): void {
     if (this.retired || this.version || this.text) return;
+    if (this.composing) {
+      this.deferred = { raw: text, caret };
+      return;
+    }
     this.saved = true;
     this.text = text;
     this.caret = caret;
@@ -159,6 +165,19 @@ export class ChatDraft {
     if (!this.pendingSend && !this.pendingCommand && !this.busy) {
       this.editors.forEach(copy => copy.restore(text, caret));
     }
+  }
+
+  finishComposition(): void {
+    this.composing = false;
+    const deferred = this.deferred;
+    if (!deferred || this.retired) return;
+    // Wait for the editor to finish the change callback. A committed edit
+    // (including clearing the text) always wins before a cancelled IME restore.
+    Promise.resolve().then(() => {
+      if (this.deferred !== deferred || this.composing || this.retired) return;
+      this.deferred = undefined;
+      this.restore(deferred.raw, deferred.caret);
+    });
   }
 
   moveCaret(caret: number): void {
@@ -170,6 +189,7 @@ export class ChatDraft {
 
   editText(text: string, caret: number = text.length): void {
     if (this.retired) return;
+    this.deferred = undefined;
     this.version++;
     this.saved = false;
     this.text = text;
