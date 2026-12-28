@@ -36,6 +36,7 @@ export interface ChatArchive {
   load(host: string, pairing: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined>;
   save(page: CachedChatTail, current: () => boolean): Promise<boolean>;
   remove(host: string, pairing: string, session: string): Promise<void>;
+  retryRemoval(host: string, pairing: string, session: string): Promise<void>;
   retryRemovals(): Promise<void>;
   forget(host: string): Promise<void>;
   touch(host: string, pairing: string, session: string): void;
@@ -707,6 +708,10 @@ export class ChatTailCache {
     this.bytes += entry.bytes;
     this.markDirty(key);
     this.scheduleSave();
+  }
+
+  retryRemoval(host: string, pairing: string, session: string): Promise<void> {
+    return this.archive?.retryRemoval(host, pairing, session) ?? Promise.resolve();
   }
 
   remove(hostId: string, sessionId: string): Promise<boolean> {

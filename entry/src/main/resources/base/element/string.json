@@ -1839,6 +1839,7 @@
     { "name": "photo_not_ready", "value": "图片尚未上传完成。请等待或重试，再点发送。" },
     { "name": "photo_expand", "value": "展开 %d" },
     { "name": "photo_collapse", "value": "收起" },
-    { "name": "chat_cleanup_pending", "value": "电脑上的会话已删除，本机清理未完成。请稍后清除本机预览。" }
+    { "name": "chat_cleanup_done", "value": "该会话的本机数据已清理。" },
+    { "name": "chat_cleanup_pending", "value": "电脑上的会话已删除。本机清理未完成，请重试。重试只会处理该会话的残留数据。" }
   ]
 }

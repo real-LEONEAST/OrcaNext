@@ -789,10 +789,12 @@ export struct SessionDetailPage {
     }
     this.tabActionBusy = true;
     let problem = '';
+    let cleanupPending = false;
     try {
       const result = await this.service!.rpcFor(hostId).deleteChat(sessionId);
       if (result.outcome === 'deleted' || result.reason === 'not-found') {
         if (!await this.service!.chatDeleted(hostId, sessionId, epoch)) {
+          cleanupPending = true;
           problem = localized($r('app.string.chat_cleanup_pending'));
         }
       } else {
@@ -804,7 +806,22 @@ export struct SessionDetailPage {
       this.tabActionBusy = false;
     }
     if (this.visible && scope === this.tabScope() && this.connectedTo(hostId, epoch)) {
-      if (problem) {
+      if (cleanupPending) {
+        const retry = (): void => {
+          if (!this.visible || scope !== this.tabScope() || !this.connectedTo(hostId, epoch)) return;
+          this.service!.retryChatCleanup(hostId, sessionId, epoch).then(ok => {
+            if (!this.visible || scope !== this.tabScope() || !this.connectedTo(hostId, epoch)) return;
+            if (!ok) showRetry();
+            else this.getUIContext().getPromptAction().showToast({ message: localized($r('app.string.chat_cleanup_done')) });
+          });
+        };
+        const showRetry = (): void => {
+          this.getUIContext().showAlertDialog({ title: localized($r('app.string.agent22_delete_action')), message: problem,
+            primaryButton: { value: localized($r('app.string.action_done')), action: () => {} },
+            secondaryButton: { value: localized($r('app.string.action_retry')), action: retry } });
+        };
+        showRetry();
+      } else if (problem) {
         this.getUIContext().showAlertDialog({ title: localized($r('app.string.agent22_delete_action')), message: problem,
           confirm: { value: localized($r('app.string.action_done')), action: () => {} } });
       }

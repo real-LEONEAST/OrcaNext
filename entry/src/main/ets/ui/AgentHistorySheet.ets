@@ -42,6 +42,7 @@ export struct AgentHistorySheet {
   @State private restartLoading: boolean = false;
   @State private restartProblem: string = '';
   @State private restartShown: number = HISTORY_PAGE_SIZE;
+  private retryDeletion?: () => Promise<void>;
   private visible = false;
   private startedEpoch = 0;
   private request = 0;
@@ -103,6 +104,7 @@ export struct AgentHistorySheet {
     const request = ++this.request;
     const epoch = this.epoch;
     this.loading = true;
+    this.retryDeletion = undefined;
     this.problem = '';
     if (this.canResume) {
       this.readRestartOffers();
@@ -256,6 +258,7 @@ export struct AgentHistorySheet {
     }
     const request = ++this.request;
     this.opening = row.id;
+    this.retryDeletion = undefined;
     this.problem = '';
     let deleted = false;
     try {
@@ -264,7 +267,18 @@ export struct AgentHistorySheet {
         const cleaned = await this.service!.chatDeleted(this.hostId, chat.sessionId, epoch);
         if (this.current(request, epoch)) {
           deleted = true;
-          if (!cleaned) this.problem = localized($r('app.string.chat_cleanup_pending'));
+          if (!cleaned) {
+            this.problem = localized($r('app.string.chat_cleanup_pending'));
+            const host = this.hostId;
+            this.retryDeletion = async (): Promise<void> => {
+              if (!this.current(request, epoch)) return;
+              const ok = await this.service!.retryChatCleanup(host, chat.sessionId, epoch);
+              if (!this.current(request, epoch)) return;
+              if (ok) this.retryDeletion = undefined;
+              this.problem = ok ? localized($r('app.string.chat_cleanup_done')) :
+                localized($r('app.string.chat_cleanup_pending'));
+            };
+          }
           this.rows = this.rows.filter(value => value.chat?.sessionId !== chat.sessionId);
           this.restartOffers = this.restartOffers.filter(value => value.sessionId !== chat.sessionId);
         }
@@ -294,6 +308,7 @@ export struct AgentHistorySheet {
     const request = ++this.request;
     const epoch = this.epoch;
     this.opening = row.id;
+    this.retryDeletion = undefined;
     this.problem = '';
     try {
       const rpc = this.service!.rpcFor(this.hostId);
@@ -393,7 +408,8 @@ export struct AgentHistorySheet {
       } else if (this.unavailable) {
         Notice({ title: this.unavailable })
       } else if (this.problem) {
-        Notice({ title: this.problem })
+        Notice({ title: this.problem, action: this.retryDeletion ? localized($r('app.string.action_retry')) : '',
+          onAction: () => { this.retryDeletion?.(); } })
       } else if (this.warning) {
         Notice({ title: this.warning })
       }

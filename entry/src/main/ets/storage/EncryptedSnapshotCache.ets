@@ -276,6 +276,19 @@ export class SealedDirectory {
     return this.removals.has(marker) || await this.exists(marker);
   }
 
+  retryRemoval(marker: string): Promise<void> {
+    return this.run(async () => {
+      const retry = this.removals.get(marker);
+      if (retry) await retry();
+    });
+  }
+
+  async draftBarriers(): Promise<string[]> {
+    if (!this.drafts) return [];
+    await this.scan();
+    return Array.from(this.index.keys()).filter(name => /^[0-9a-f]{64}-x2-[0-9a-f]{64}-[0-9a-f]{64}$/.test(name));
+  }
+
   retryRemovals(): Promise<void> {
     if (!this.removals.size) return Promise.resolve();
     return this.run(async () => {

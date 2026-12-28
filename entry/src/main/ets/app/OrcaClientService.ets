@@ -934,6 +934,22 @@ export class OrcaClientService {
     }
   }
 
+  // Local retry only. An already settled deletion has no work left, even if
+  // a fresh draft has since been created at this address.
+  async retryChatCleanup(host: string, session: string, epoch: number): Promise<boolean> {
+    const snapshot = this.getHostSnapshot(host);
+    const identity = pairingScope(snapshot?.profile);
+    if (!identity || snapshot?.connectionEpoch !== epoch) return false;
+    try {
+      await Promise.all([this.chatTails.retryRemoval(host, identity, session),
+        this.drafts.storage?.retryRemoval(host, identity, session),
+        snapshots.invalidate(host, snapshotKind('activity', identity))]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   setForegroundTarget(id: string): void {
     if (id !== this.foregroundTarget) this.resumeOthers?.();
     this.foregroundTarget = id;

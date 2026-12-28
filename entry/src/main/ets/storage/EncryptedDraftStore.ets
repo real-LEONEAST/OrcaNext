@@ -22,10 +22,28 @@ export class EncryptedDraftStore {
 
   constructor(filesDir: string) {
     this.files = new SealedDirectory(filesDir ? filesDir + '/orca-drafts-v1' : '', true);
+    // Restart recovery reads opaque filenames only. Never decrypt other drafts.
+    if (filesDir) this.files.run(async () => {
+      for (const marker of await this.files.draftBarriers()) {
+        await this.purge(marker.replace('-x2-', '-d1-')).catch(() => {});
+      }
+    }).catch(() => {});
   }
 
   private name(host: string, scope: string, session: string): string {
     return digest(host) + '-d1-' + digest(scope) + '-' + digest(session);
+  }
+
+  private purge(name: string): Promise<void> {
+    return this.files.retireFiles(name.replace('-d1-', '-x2-'), [name], () => this.files.remove(name));
+  }
+
+  private async recover(name: string): Promise<void> {
+    if (await this.files.blocked(name.replace('-d1-', '-x2-'))) await this.purge(name);
+  }
+
+  retryRemoval(host: string, scope: string, session: string): Promise<void> {
+    return this.files.run(() => this.recover(this.name(host, scope, session)));
   }
 
   bind(host: string, scope: string, session: string, draft: ChatDraft): void {
@@ -45,6 +63,8 @@ export class EncryptedDraftStore {
       return draft.loading!;
     };
     draft.loading = this.files.run(async () => {
+      if (draft.retired || draft.version) return;
+      await this.recover(name);
       if (draft.retired || draft.version) return;
       const text = await this.files.read(name, DRAFT_TOTAL_BYTES);
       if (draft.retired || draft.version || draft.text) return;
@@ -71,6 +91,7 @@ export class EncryptedDraftStore {
   flush(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = -1;
+    this.files.retryRemovals();
     // Process clears and smaller replacements first so they can free budget for other edits.
     const changes = Array.from(this.dirty.entries()).sort((a, b) => a[1].record.text.length - b[1].record.text.length);
     changes.forEach(pair => {
@@ -81,6 +102,8 @@ export class EncryptedDraftStore {
       const draft = change.draft;
       const current = (): boolean => this.dirty.get(name) === change && !draft.retired;
       this.files.run(async () => {
+        if (!current()) return;
+        await this.recover(name);
         if (!current()) return;
         if (!change.record.text) await this.files.remove(name);
         else if (!await this.files.replace(name, JSON.stringify(change.record), DRAFT_TOTAL_BYTES, current)) {
@@ -102,7 +125,7 @@ export class EncryptedDraftStore {
   remove(host: string, scope: string, session: string): Promise<void> {
     const name = this.name(host, scope, session);
     this.dirty.delete(name);
-    return this.files.run(() => this.files.remove(name));
+    return this.files.run(() => this.purge(name));
   }
 
   forget(host: string): Promise<void> {

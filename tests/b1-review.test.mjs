@@ -669,3 +669,64 @@ test('single PixelMap uses the same target gates and never falls back to reading
   assert.deepEqual(ui.draft.attachments.map(x=>x.uri),['single.png']);
   assert.deepEqual(calls,['upload']);
 });
+
+for(const entry of ['history','detail'])test('only the locally deleted session is retried via '+entry,async t=>{
+  const {fileIo}=await import('@kit.CoreFileKit');
+  const {files}=await import('./platform/sealed.mjs');
+  const {OrcaClientService}=await import('../entry/src/main/ets/app/OrcaClientService.ets');
+  const {EncryptedDraftStore}=await import('../entry/src/main/ets/storage/EncryptedDraftStore.ets');
+  const {ChatTailCache}=await import('../entry/src/main/ets/storage/ChatTailCache.ets');
+  files.clear();
+  const drafts=new Drafts();
+  drafts.storage=new EncryptedDraftStore('/private/retry');
+  drafts.bind('h',identity);
+  const edit=async id=>{
+    const d=drafts.chat('h',id,identity);
+    await d.loading;
+    d.editText(id);
+    await drafts.storage.flush();
+  };
+  await edit('a');
+  const target=[...files.keys()].find(k=>k.includes('-d1-'));
+  await edit('b');
+  let denied=true,calls=0;
+  const unlink=fileIo.unlink;
+  t.mock.method(fileIo,'unlink',async name=>{
+    if(denied && name===target)throw Error('no unlink');
+    await unlink(name);
+  });
+  const service=Object.assign(Object.create(OrcaClientService.prototype),{drafts,chatTails:new ChatTailCache(),
+    sentImages:{clear:noop},getHostSnapshot:()=>({profile,connectionEpoch:3}),
+    rpcFor:()=>({deleteChat:async()=>{calls++;return {outcome:'deleted'}}})});
+  const tab={sessionId:'a',id:'tab'},row={id:'row',chat:tab};
+  let retry,feedback='',host;
+  const state={service,hostId:'h',visible:true,selectedId:'tab',tabs:[tab],capabilities:['del'],
+    connectedTo:()=>true,tabScope:()=>'',refresh:noop,current:()=>true,request:0,canDelete:true,rows:[row],restartOffers:[],
+    getUIContext:()=>({showAlertDialog:options=>{feedback=options.message;retry=options.secondaryButton.action},
+      getPromptAction:()=>({showToast:opts=>feedback=opts.message})})};
+  if(entry==='history'){
+    host=handlers(read('ui/AgentHistorySheet'),'delete',state);
+    await host.delete(row,3);
+    retry=host.retryDeletion;
+    assert.deepEqual(host.rows,[]);
+  } else {
+    host=handlers(detail,'deleteChat',state,{publishedTab:()=>true,PHONE_DELETE:'del'});
+    await host.deleteChat(tab,'',3);
+  }
+  const status=()=>entry==='history'?host.problem:feedback;
+  assert.equal(status(),'app.string.chat_cleanup_pending');
+  assert.ok(files.has(target));
+  assert.equal(await service.retryChatCleanup('h','a',2),false);
+  await retry();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(status(),'app.string.chat_cleanup_pending');
+  denied=false;
+  await retry();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(status(),'app.string.chat_cleanup_done');
+  assert.equal(files.has(target),false);
+  assert.equal(calls,1);
+  assert.equal(files.size,1);
+  await edit('a');
+  await retry();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(files.size,2);
+  assert.equal(calls,1);
+});

@@ -199,3 +199,33 @@ test('failed save after a linked edit can be retried from the visible editor aft
   const reboot=await get();
   assert.deepEqual([copy.storageFailed,reboot.text,reboot.caret],[false,'edited',2]);
 });
+
+test('a failed draft unlink survives restart and ordinary clear, unrelated drafts remain encrypted and readable',async t=>{
+  const book=open(),a=await get(book);
+  a.editText('draft-a');await book.storage.flush();
+  const first=[...files.keys()][0];
+  (await get(book,'h','b')).editText('draft-b');await book.storage.flush();
+  const other=[...files.keys()].find(key=>key!==first);
+  const untouched=files.get(other);
+  const unlink=fileIo.unlink;
+  let denied=true;
+  t.mock.method(fileIo,'unlink',async key=>{
+    if(key===first&&denied)throw Error('denied');
+    await unlink(key);
+  });
+  await assert.rejects(book.remove('h','session'));
+  assert.ok(a.retired);
+  const cache=new EncryptedSnapshotCache();cache.bind('/private/cache');
+  await cache.clearAll();await cache.setEnabled(false);
+  assert.equal(files.size,3);
+  const reboot=open(), blocked=await get(reboot);
+  assert.ok(blocked.storageFailed);
+  assert.equal(blocked.text,'');
+  assert.equal((await get(reboot,'h','b')).text,'draft-b');
+  denied=false;
+  const retry=open();
+  await retry.storage.flush();
+  assert.equal(files.size,1);
+  assert.equal(files.get(other),untouched);
+  assert.equal((await get(retry)).text,'');
+});

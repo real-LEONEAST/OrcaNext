@@ -171,6 +171,10 @@ export class EncryptedChatArchive implements ChatArchive {
     return this.files.run(() => this.purge(host, scope, session));
   }
 
+  retryRemoval(host: string, scope: string, session: string): Promise<void> {
+    return this.files.retryRemoval(this.marker(chatName(host, scope, session)));
+  }
+
   retryRemovals(): Promise<void> {
     return this.files.retryRemovals();
   }

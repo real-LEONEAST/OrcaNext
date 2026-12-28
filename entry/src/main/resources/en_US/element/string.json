@@ -1839,6 +1839,7 @@
     { "name": "photo_not_ready", "value": "Images are not ready. Wait or retry, then tap Send again." },
     { "name": "photo_expand", "value": "Show %d" },
     { "name": "photo_collapse", "value": "Collapse" },
-    { "name": "chat_cleanup_pending", "value": "The conversation was deleted on the computer. Local cleanup is incomplete. Clear local previews later." }
+    { "name": "chat_cleanup_done", "value": "Local cleanup for this conversation is complete." },
+    { "name": "chat_cleanup_pending", "value": "The conversation was deleted on the computer. Retry to finish cleaning up its remaining local data." }
   ]
 }
