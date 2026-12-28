@@ -8,6 +8,7 @@ import {
   CHAT_CACHE_BYTES, CHAT_CACHE_SESSIONS, ChatTailCache,
 } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { CHAT_NETWORK_PAGE_SIZE } from '../entry/src/main/ets/storage/CachePolicy.ets';
+import './platform/sealed.mjs';
 import { openChatTailCache } from '../entry/src/main/ets/storage/HarmonyStores.ets';
 import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import {
@@ -79,13 +80,14 @@ test('the Harmony cache reopens with the last page, strictly scoped by host, ses
   const secondHost = 'fixture-secondary';
   const profiles = [host, secondHost].map(hostId => ({ hostId, publicKeyB64: hostId + '-key' }));
   const hosts = { list: () => profiles.map(profile => ({ profile })) };
-  const cache = await openChatTailCache({}, hosts);
+  const cache = await openChatTailCache({cacheDir:'/private/test'}, hosts);
   cache.write(host, 'chat', 'journal', Array.from({ length: 70 }, (_, index) => message(index + 1, 'primary')),
     workspace, undefined, pairingScope(profiles[0]));
   cache.write(secondHost, 'chat', 'journal', [message(1, 'secondary')], workspace, 'bot', pairingScope(profiles[1]));
   await cache.flush();
 
-  const reopened = await openChatTailCache({}, hosts);
+  const reopened = await openChatTailCache({cacheDir:'/private/test'}, hosts);
+  for (const p of profiles) await reopened.hydrate(p.hostId, pairingScope(p), 'chat');
   assert.equal(reopened.read(host, 'chat').items.length, 70);
   assert.equal(reopened.read(host, 'chat').items[0].sequence, 1);
   assert.equal(words(reopened.read(secondHost, 'chat').items[0]), 'secondary');
@@ -104,7 +106,8 @@ test('the Harmony cache reopens with the last page, strictly scoped by host, ses
   assert.equal(cachedBotHome(reopened, secondHost, bot).liveSessionId, 'new-home');
   reopened.keepHosts([secondHost]);
   await reopened.flush();
-  const pruned = await openChatTailCache({}, hosts);
+  const pruned = await openChatTailCache({cacheDir:'/private/test'}, hosts);
+  for (const p of profiles) await pruned.hydrate(p.hostId, pairingScope(p), 'chat');
   assert.equal(pruned.read(host, 'chat'), undefined);
   assert.equal(words(pruned.read(secondHost, 'chat').items[0]), 'secondary');
 });

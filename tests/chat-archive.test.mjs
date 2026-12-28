@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileIo } from '@kit.CoreFileKit';
+import { files, times, failRename, interceptRead } from './platform/sealed.mjs';
+import { EncryptedSnapshotCache, pairingScope, snapshotKind } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+import { EncryptedChatArchive, legacyName, chatName } from '../entry/src/main/ets/storage/EncryptedChatArchive.ets';
+import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
+
+const host='h', profile={hostId:host,publicKeyB64:'a'}, scope=pairingScope(profile);
+const hosts={list:()=>[{profile}]};
+const prefix='/private/cache/orca-snapshots-v1/';
+function disk(){const dev=new EncryptedSnapshotCache();dev.bind('/private/cache');return dev;}
+function open(dev=disk()){return new ChatTailCache('',undefined,new EncryptedChatArchive(dev.files,hosts))}
+const items=(text='hidden')=>[{itemId:'msg',sequence:1,revision:1,body:{kind:'message',role:'user',text}}];
+const store=(c,s,text)=>c.write(host,s,'E',items(text),undefined,undefined,scope);
+const load=(c,s)=>c.hydrate(host,scope,s);
+const legacy=async()=>disk().write(host,snapshotKind('tails',scope),{tails:['a','b'].map(sessionId=>({
+  hostId:host,pairing:scope,sessionId,savedAt:Date.now(),items:items(),epoch:'E'
+}))});
+const v1=()=>disk().read(host,snapshotKind('tails',scope));
+const v2=s=>prefix+chatName(host,scope,s);
+test.beforeEach(()=>{files.clear(); times.clear(); failRename(false); interceptRead(); profile.publicKeyB64='a'});
+test('migration fails closed, resumes per session and preserves unread sisters', async()=>{
+  await legacy();
+  const old=files.get(prefix+legacyName(host,scope));
+  failRename(true);
+  assert.equal((await load(open(),'a')).sessionId,'a');
+  assert.equal(files.size,1);assert.equal(files.get(prefix+legacyName(host,scope)),old);
+  failRename(false);
+  assert.equal((await load(open(),'a')).sessionId,'a');
+  assert.ok(files.has(v2('a')));
+  assert.deepEqual((await v1()).payload.tails.map(p=>p.sessionId),['b']);
+  assert.equal((await load(open(),'b')).sessionId,'b');
+  assert.equal(await v1(),undefined);
+});
+test('newer format wins interruption between commit and legacy retirement, damaged sibling isolated',async()=>{
+  const c=open();store(c,'a','current');await c.flush();
+  await legacy();
+  assert.match(JSON.stringify(await load(open(),'a')),/current/);
+  assert.deepEqual((await v1()).payload.tails.map(p=>p.sessionId),['b']);
+  files.get(v2('a'))[20]^=1;
+  const reopened=open();
+  assert.equal(await load(reopened,'a'),undefined);
+  assert.equal((await load(reopened,'b')).sessionId,'b');
+});
+test('one read per target, unchanged siblings never rewritten, no rescans',async t=>{
+  const seed=open();store(seed,'a');store(seed,'b');await seed.flush();
+  const sibling=files.get(v2('b'));
+  const spy=t.mock.method(fileIo,'listFile');
+  const c=open();
+  let reads=0;interceptRead(()=>reads++);
+  assert.equal(reads,0);
+  const results=await Promise.all([load(c,'a'),load(c,'a')]);
+  assert.equal(results[0],results[1]);assert.equal(reads,1);
+  for(let i=0;i<6;i++){store(c,'a','new'+i);await c.flush()}
+  assert.equal(spy.mock.callCount(),1);assert.equal(files.get(v2('b')),sibling);
+  for(const [path,data] of files){assert.ok(!data.includes('hidden'));assert.ok(!path.includes('session'))}
+});
+test('live, delete, unpair and clear supersede a delayed migration and in-flight writes',async()=>{
+  for(const event of ['live','delete','identity','clear']){
+    files.clear();profile.publicKeyB64='a';await legacy();
+    const c=open(),started=Promise.withResolvers(),gate=Promise.withResolvers();
+    interceptRead(()=>{started.resolve();return gate.promise});
+    const read=load(c,'a');await started.promise;
+    if(event==='live')store(c,'a','live');
+    if(event==='delete')c.remove(host,'a');
+    if(event==='identity')profile.publicKeyB64='new';
+    if(event==='clear')c.keepHosts([]);
+    gate.resolve();assert.equal(await read,undefined);await c.flush();interceptRead();
+    if(event==='live')assert.match(JSON.stringify(await load(open(),'a')),/live/);
+    else assert.equal(await load(open(),'a'),undefined);
+  }
+});
+test('disk LRU keeps recently opened record through eviction, memory count is independent',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1700000000000});
+  const c=open();
+  for(let i=0;i<24;i++){store(c,'s'+i);await c.flush();t.mock.timers.tick(2000)}
+  assert.equal(files.size,24);assert.equal(c.pages().length,8);
+  assert.ok(await load(c,'s0'));t.mock.timers.tick(2000);store(c,'s24');await c.flush();
+  assert.equal(files.size,24);assert.ok(files.has(v2('s0')));assert.ok(!files.has(v2('s1')));
+  assert.ok([...files.values()].every(v=>v.length<=512*1024));
+});
+test('clear while fsync is pending cannot restore a record',async t=>{
+  const c=open(),start=Promise.withResolvers(),gate=Promise.withResolvers();
+  t.mock.method(fileIo,'fsync',async()=>{start.resolve();await gate.promise});
+  store(c,'a');const first=c.flush();await start.promise;c.keepHosts([]);
+  gate.resolve();await first;await c.flush();assert.equal(files.size,0);
+});

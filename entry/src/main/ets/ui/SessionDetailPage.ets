@@ -225,6 +225,16 @@ export struct SessionDetailPage {
     if (host?.fault?.action === 'pair') return;
     const page = this.service!.chatTails.localPreview(this.hostId, pairingScope(host?.profile), target,
       this.worktree!.id, this.selectedId);
+    if (!page && target) {
+      const identity = pairingScope(host?.profile);
+      this.service!.chatTails.hydrate(this.hostId, identity, target).then(hit => {
+        if (hit?.location && this.visible && this.identity === identity && !this.publishedChats &&
+          !this.views.length && this.seekingPane && sessionIdForPane(this.seekingPane) === target &&
+          hit.location.worktreeId === this.worktree?.id && (!this.selectedId || hit.location.tabId === this.selectedId)) {
+          this.applyChatPreview(hit.sessionId, hit.location.tabId, identity, true);
+        }
+      });
+    }
     if (page?.location) {
       this.selectedId = page.location.tabId;
       this.previewSession = page.sessionId;
@@ -232,6 +242,14 @@ export struct SessionDetailPage {
       this.activeDraft = this.drafts.chat(this.hostId, page.sessionId, pairingScope(host?.profile));
       this.views = [{ kind: 'chat', target: page.sessionId, key: JSON.stringify([this.selectedId, 'chat', page.sessionId]) }];
     }
+  }
+
+  private applyChatPreview(session: string, tab: string, identity: string, exact: boolean): void {
+    this.selectedId = tab;
+    this.previewSession = session;
+    if (exact) this.exactSession = session;
+    this.activeDraft = this.drafts.chat(this.hostId, session, identity);
+    this.views = [{ kind: 'chat', target: session, key: JSON.stringify([tab, 'chat', session]) }];
   }
 
   private updatePresence(shown: boolean): void {

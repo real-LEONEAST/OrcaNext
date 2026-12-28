@@ -281,6 +281,20 @@ export struct ChatPane {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.previewIdentity = host?.state === ConnectionState.Failed || host?.fault?.action === 'pair' ?
       '' : pairingScope(host?.profile);
+    this.showPreview();
+    this.syncConnection();
+    const hostId = this.hostId;
+    const session = this.sessionId;
+    const pairing = this.previewIdentity;
+    const version = this.windowVersion;
+    this.service!.chatTails.hydrate(hostId, pairing, session).then(() => {
+      if (this.visible && hostId === this.hostId && session === this.sessionId && pairing === this.previewIdentity &&
+        version === this.windowVersion && !this.draft.retired &&
+        pairingScope(this.service!.getHostSnapshot(hostId)?.profile) === pairing) this.showPreview();
+    });
+  }
+
+  private showPreview(): void {
     const cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
       this.cacheTabId ? this.worktreeId : '', this.cacheTabId, this.botHome ? this.botId : '');
     if (cached && !this.timeline.journalEpoch) {
@@ -288,7 +302,6 @@ export struct ChatPane {
       this.renderTimeline(false, true);
       if (this.messageCount) this.service!.diagnosticsFor(this.hostId).markRecovery(RecoveryStage.OldContentVisible);
     }
-    this.syncConnection();
   }
 
   aboutToDisappear(): void {

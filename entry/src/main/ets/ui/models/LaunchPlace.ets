@@ -197,6 +197,8 @@ export async function localLaunchPreview(place: LaunchPlace, client: OrcaClientS
   };
   if (!current()) return undefined;
   if (place.kind === 'session' && place.sessionId) {
+    await client.chatTails.hydrate(id, identity, place.sessionId);
+    if (!current()) return undefined;
     const page = client.chatTails.localPreview(id, identity, place.sessionId);
     return page?.location ? page : undefined;
   }
@@ -207,11 +209,14 @@ export async function localLaunchPreview(place: LaunchPlace, client: OrcaClientS
   if (matches?.length === 1) {
     const chat = matches[0];
     if (chat.closed || !validId(chat.liveSessionId || chat.id)) return undefined;
+    await client.chatTails.hydrate(id, identity, chat.liveSessionId || chat.id);
+    if (!current()) return undefined;
     return client.chatTails.localPreview(id, identity, chat.liveSessionId || chat.id, '', '',
       chat.home ? place.botId : '');
   }
   if (directory) return undefined;
   const mapping = await snapshots.read(id, snapshotKind('home', identity, place.botId));
+  if (current() && mapping?.payload.home === place.chatId) await client.chatTails.hydrate(id, identity, place.chatId);
   return current() && mapping?.payload.home === place.chatId ?
     client.chatTails.localPreview(id, identity, place.chatId, '', '', place.botId) : undefined;
 }

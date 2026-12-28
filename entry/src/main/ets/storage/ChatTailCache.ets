@@ -4,7 +4,7 @@ import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatContentFields, ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 import { AutomationSnapshot, readAutomationMessage } from '../ui/models/AutomationMessage';
 
-import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES, CHAT_PERSISTED_ITEM_LIMIT, WRITE_DELAY_MS } from './CachePolicy';
+import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES, CHAT_MEMORY_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES, CHAT_PERSISTED_ITEM_LIMIT, WRITE_DELAY_MS } from './CachePolicy';
 
 // The serialized array codec is only for legacy v1 import/export.
 export const CHAT_CACHE_SESSIONS = 12;
@@ -26,6 +26,20 @@ export interface CachedChatTail {
   items: ChatItem[];
   location?: ChatCacheLocation;
   homeBotId?: string;
+}
+
+export interface ChatArchive {
+  identity(host: string): string;
+  load(host: string, pairing: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined>;
+  save(page: CachedChatTail, current: () => boolean): Promise<boolean>;
+  remove(host: string, pairing: string, session: string): Promise<void>;
+  forget(host: string): Promise<void>;
+  touch(host: string, pairing: string, session: string): void;
+}
+
+interface Hydration {
+  host: string;
+  promise?: Promise<CachedChatTail | undefined>;
 }
 
 interface CacheEntry {
@@ -451,6 +465,60 @@ function previewItem(item: ChatItem): ChatItem | undefined {
 }
 
 export class ChatTailCache {
+  private readonly loading = new Map<string, Hydration>();
+  private readonly knownHosts = new Set<string>();
+  private readonly dirty = new Map<string, CachedChatTail>();
+  private readonly archive?: ChatArchive;
+
+  hydrate(host: string, pairing: string, session: string): Promise<CachedChatTail | undefined> {
+    const disk = this.archive;
+    if (!this.enabled || !pairing || !validId(session) || (disk && disk.identity(host) !== pairing)) {
+      return Promise.resolve(undefined);
+    }
+    const key = this.key(host, session);
+    const hit = this.localPreview(host, pairing, session) ?? this.dirty.get(key);
+    if (hit?.pairing === pairing && this.current(hit)) {
+      this.read(host, session);
+      return Promise.resolve(hit);
+    }
+    if (!disk) return Promise.resolve(undefined);
+    const inflight = this.loading.get(key);
+    if (inflight?.promise) return inflight.promise;
+    this.knownHosts.add(host);
+    const job: Hydration = { host };
+    this.loading.set(key, job);
+    const current = (): boolean => this.enabled && this.loading.get(key) === job && disk.identity(host) === pairing;
+    job.promise = disk.load(host, pairing, session, current).then(page => {
+      if (!current() || !page || page.hostId !== host || page.sessionId !== session || page.pairing !== pairing ||
+        !this.current(page)) return undefined;
+      this.restore([page]);
+      return this.localPreview(host, pairing, session);
+    }).catch(() => undefined).finally(() => {
+      if (this.loading.get(key) === job) this.loading.delete(key);
+    });
+    return job.promise;
+  }
+
+  private markDirty(key: string): void {
+    const entry = this.entries.get(key);
+    if (this.archive && entry) this.dirty.set(key, entry.page);
+  }
+
+  private persist(): Promise<void> {
+    const disk = this.archive!;
+    const work: Promise<void>[] = [];
+    this.dirty.forEach((page, key) => {
+      const current = (): boolean => this.enabled && this.dirty.get(key) === page &&
+        disk.identity(page.hostId) === page.pairing;
+      work.push(disk.save(page, current).then(() => {
+        if (this.dirty.get(key) === page) this.dirty.delete(key);
+      }));
+    });
+    const prior = this.pending;
+    this.pending = Promise.all([prior, ...work]).then(() => {});
+    return this.pending;
+  }
+
   private enabled = true;
   private readonly entries = new Map<string, CacheEntry>();
   private readonly previews = new WeakMap<ChatItem, PreviewItem>();
@@ -459,7 +527,8 @@ export class ChatTailCache {
   private timer = -1;
   private pending: Promise<void> = Promise.resolve();
 
-  constructor(serialized: string = '', save?: SaveChatCache) {
+  constructor(serialized: string = '', save?: SaveChatCache, archive?: ChatArchive) {
+    this.archive = archive;
     this.save = save;
     if (!serialized || utf8(serialized).length > CHAT_CACHE_BYTES) {
       return;
@@ -513,6 +582,7 @@ export class ChatTailCache {
     const key = this.key(hostId, sessionId);
     const entry = this.entries.get(key);
     if (entry && !this.current(entry.page)) return undefined;
+    if (entry?.page.pairing) this.archive?.touch(hostId, entry.page.pairing, sessionId);
     if (entry && key !== this.newestKey()) {
       this.entries.delete(key);
       this.entries.set(key, entry);
@@ -535,13 +605,19 @@ export class ChatTailCache {
   write(hostId: string, sessionId: string, epoch: string, items: ChatItem[], location?: ChatCacheLocation,
     homeBotId?: string, pairing?: string): void {
     if (!this.enabled) return;
+    if (this.archive && (!pairing || this.archive.identity(hostId) !== pairing)) return;
+    const key = this.key(hostId, sessionId);
+    this.knownHosts.add(hostId);
+    this.loading.delete(key);
     let changed = false;
     if (homeBotId && validId(homeBotId) && validId(sessionId) && validId(epoch)) {
       this.entries.forEach(entry => {
         const page = entry.page;
         if (page.hostId === hostId && page.sessionId !== sessionId && page.homeBotId === homeBotId) {
-          page.homeBotId = undefined;
-          entry.encoded = JSON.stringify(page);
+          entry.page = { hostId: page.hostId, sessionId: page.sessionId, pairing: page.pairing,
+            location: page.location, epoch: page.epoch, savedAt: page.savedAt, items: page.items };
+          entry.encoded = JSON.stringify(entry.page);
+          this.markDirty(this.key(page.hostId, page.sessionId));
           this.bytes -= entry.bytes;
           entry.bytes = utf8(entry.encoded).length + 1;
           this.bytes += entry.bytes;
@@ -549,18 +625,45 @@ export class ChatTailCache {
         }
       });
     }
-    if (this.store(hostId, sessionId, epoch, items, location, homeBotId, pairing) || changed) {
+    if (this.store(hostId, sessionId, epoch, items, location, homeBotId, pairing)) {
+      if (!this.entries.has(key)) this.remove(hostId, sessionId);
+      else this.markDirty(key);
+      changed = true;
+    }
+    if (changed) {
       this.scheduleSave();
     }
   }
 
   remove(hostId: string, sessionId: string): void {
-    if (this.delete(this.key(hostId, sessionId))) {
+    const key = this.key(hostId, sessionId);
+    this.loading.delete(key);
+    this.dirty.delete(key);
+    const identity = this.archive?.identity(hostId);
+    if (this.archive && identity) this.track(this.archive.remove(hostId, identity, sessionId));
+    if (this.delete(key)) {
       this.scheduleSave();
     }
   }
 
+  private track(job: Promise<void>): void {
+    this.pending = Promise.all([this.pending, job]).then(() => {}).catch(() => {});
+  }
+
+  forget(host: string): void {
+    this.knownHosts.delete(host);
+    this.loading.forEach((job, key) => { if (job.host === host) this.loading.delete(key); });
+    this.dirty.forEach((page, key) => { if (page.hostId === host) this.dirty.delete(key); });
+    this.entries.forEach((entry, key) => { if (entry.page.hostId === host) this.delete(key); });
+    if (this.archive) this.track(this.archive.forget(host));
+  }
+
   keepHosts(hostIds: string[]): void {
+    if (this.archive) {
+      this.knownHosts.forEach(host => { if (!hostIds.includes(host)) this.forget(host); });
+      hostIds.forEach(host => this.knownHosts.add(host));
+      return;
+    }
     let changed = false;
     this.entries.forEach((entry, key) => {
       if (!hostIds.includes(entry.page.hostId)) {
@@ -575,6 +678,7 @@ export class ChatTailCache {
   flush(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = -1;
+    if (this.archive) return this.persist();
     const serialized = '[' + Array.from(this.entries.values()).map(entry => entry.encoded).join(',') + ']';
     const write = this.pending.then(() => this.save?.(serialized));
     this.pending = write.catch(() => {});
@@ -630,7 +734,9 @@ export class ChatTailCache {
     const bytes = utf8(encoded).length + 1;
     this.entries.set(key, { page, encoded, bytes });
     this.bytes += bytes;
-    while (this.entries.size > CHAT_CACHE_SESSIONS || this.bytes > CHAT_CACHE_BYTES) {
+    const countLimit = this.archive ? CHAT_MEMORY_SESSION_LIMIT : CHAT_CACHE_SESSIONS;
+    const byteLimit = this.archive ? CHAT_DISK_TOTAL_BYTES : CHAT_CACHE_BYTES;
+    while (this.entries.size > countLimit || this.bytes > byteLimit) {
       this.delete(Array.from(this.entries.keys())[0]);
     }
     return true;
@@ -674,7 +780,7 @@ export class ChatTailCache {
   }
 
   private scheduleSave(): void {
-    if (this.save && this.timer === -1) {
+    if ((this.archive || this.save) && this.timer === -1) {
       this.timer = setTimeout(() => this.flush().catch(() => {}), WRITE_DELAY_MS);
     }
   }
