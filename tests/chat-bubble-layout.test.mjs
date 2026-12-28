@@ -46,7 +46,7 @@ test('user bubbles get one explicit 85% right-aligned content zone with an adapt
 
 test('only available actions sit under the colored bubble, with compact desktop and touch targets', () => {
   const branch = message.slice(message.indexOf('  message() {'), message.indexOf('  messageSections() {'));
-  assert.match(branch, /this\.messageSections\(\)\s*\}\s*\.alignItems\(HorizontalAlign\.Start\)[^]*?\.borderRadius\(RADIUS\.bubble\)\s*if \(this\.showUserActions\(\)\) \{\s*this\.userActionsBar\(\)\s*\}\s*\}\.width\('85%'\)\.alignItems\(HorizontalAlign\.End\)/);
+  assert.match(branch, /this\.messageSections\(\)\s*\}\s*\.alignItems\(HorizontalAlign\.Start\)[^]*?\.borderRadius\(RADIUS\.bubble\)\s*\}\s*if \(this\.showUserActions\(\)\) \{\s*this\.userActionsBar\(\)\s*\}\s*\}\.width\('85%'\)\.alignItems\(HorizontalAlign\.End\)/);
   const target = message.slice(message.indexOf('  userAction('), message.indexOf('  userActionsBar() {'));
   assert.match(target, /SymbolGlyph\(glyph\)\.fontSize\(15\)/);
   assert.match(target, /\.width\(desktopTitleDevice\(deviceInfo.deviceType\) \? 34 : 42\)/);

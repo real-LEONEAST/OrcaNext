@@ -95,7 +95,7 @@ struct AttachmentChip {
           .onAppear(() => attachmentTiming.mark(this.item.previewTicket ?? 0, AttachmentStage.Preview))
       }
       Column({ space: 2 }) {
-        Text(this.item.name).fontSize(12).fontColor($r('app.color.orca_ink')).maxLines(1)
+        Text(this.item.image ? localized($r('app.string.agent22_media_image')) : this.item.name).fontSize(12).fontColor($r('app.color.orca_ink')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         Text(this.status()).fontSize(11).fontColor(this.item.transfer.phase === 'failed' ?
           $r('app.color.orca_danger') : $r('app.color.orca_muted'))

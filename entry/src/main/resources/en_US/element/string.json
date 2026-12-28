@@ -1835,6 +1835,8 @@
     { "name": "chat_new_below", "value": "New messages" },
     { "name": "draft_storage_error", "value": "Encrypted draft unavailable. Keep a copy of your text." },
     { "name": "photo_destination", "value": "Pre-uploading images to “%s”. Remove to cancel. Copies may remain there." },
-    { "name": "photo_not_ready", "value": "Images are not ready. Wait or retry, then tap Send again." }
+    { "name": "photo_not_ready", "value": "Images are not ready. Wait or retry, then tap Send again." },
+    { "name": "photo_expand", "value": "Show %d" },
+    { "name": "photo_collapse", "value": "Collapse" }
   ]
 }

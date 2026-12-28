@@ -1835,6 +1835,8 @@
     { "name": "chat_new_below", "value": "有新消息" },
     { "name": "draft_storage_error", "value": "无法保存或读取加密草稿，请先保留当前输入。" },
     { "name": "photo_destination", "value": "图片预上传至「%s」。移除可取消上传，电脑上可能保留已传副本。" },
-    { "name": "photo_not_ready", "value": "图片尚未上传完成。请等待或重试，再点发送。" }
+    { "name": "photo_not_ready", "value": "图片尚未上传完成。请等待或重试，再点发送。" },
+    { "name": "photo_expand", "value": "展开 %d" },
+    { "name": "photo_collapse", "value": "收起" }
   ]
 }

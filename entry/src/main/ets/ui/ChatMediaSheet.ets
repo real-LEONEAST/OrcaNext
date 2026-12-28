@@ -395,6 +395,7 @@ export struct BotItemPicture {
 // Message and table images share the visible-only, bounded queue owned by ChatPane.
 @Component
 export struct ChatImageThumbnail {
+  @Prop showName: boolean = true;
   @Require @Prop @Watch('onMediaChanged') media: ChatMediaRef;
   imageReads?: ChatImageReads<image.PixelMap> = undefined;
   @Prop @Watch('onConnectionChanged') hostId: string = '';
@@ -487,6 +488,7 @@ export struct ChatImageThumbnail {
   }
 
   private displayName(): string {
+    if (!this.showName) return localized($r('app.string.agent22_media_image'));
     const name = safeImageFileName(this.media.title, this.media.source);
     return name || localized($r('app.string.agent22_media_image'));
   }
@@ -543,9 +545,11 @@ export struct ChatImageThumbnail {
       } else {
         this.placeholderFrame()
       }
-      Text(this.displayName()).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
-        .fontColor($r('app.color.orca_secondary')).maxLines(2)
-        .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').accessibilityLevel('no')
+      if (this.showName) {
+        Text(this.displayName()).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
+          .fontColor($r('app.color.orca_secondary')).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').accessibilityLevel('no')
+      }
     }.width('100%').constraintSize({ maxWidth: 200 }).alignItems(HorizontalAlign.Start)
       .onVisibleAreaChange([0], (visible: boolean) => {
         if (visible === this.visibleFlag) {
