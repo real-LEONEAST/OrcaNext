@@ -274,7 +274,7 @@ test('visible detail coalesces invalidations behind list, paging and write, reta
   }, {
     service: { getHostSnapshot: () => current, rpcFor: () => rpc }, scope: snapshotKind('items', pairingScope(current.profile), bot.id),
     active: true, visible: true, token: 0, state: current.state, hostId: 'A', bot, epoch: 1, uid: 'uid',
-    seen: 0, items: [], selected: [], askSession: () => session
+    seen: 0, items: [], selected: [], askSession: () => session, positionAfterLayout() {}
   });
   const initial = Promise.withResolvers();
   gates.push(initial);

@@ -512,7 +512,7 @@ test('shared file rows preserve the extension and full accessible name, with one
   const code = readFileSync(new URL('../entry/src/main/ets/ui/BotItemAttachments.ets', import.meta.url), 'utf8');
   const view = code.slice(code.indexOf('export struct BotItemAttachments'));
   const row = view.slice(view.indexOf('  build()'));
-  assert.equal(row.match(/\.bindMenu\(this\.fileMenu\(\)\)/g).length, 2);
+  assert.equal(row.match(/\.bindMenu\((?:this\.menuOpen, )?this\.fileMenu\(\)/g).length, 2);
   assert.match(row, /iconSize: 20[^]*?Text\(this\.file\.name\)[^]*?\.maxLines\(1\)[^]*?ellipsisMode\(EllipsisMode\.CENTER\)/);
   assert.match(row, /layoutWeight\(1\)[^]*?accessibilityText\(this\.file\.name\)/);
   assert.match(row, /ui_ellipsis[^]*?width\(44\)\.height\(44\)[^]*?backgroundColor\(Color\.Transparent\)/);

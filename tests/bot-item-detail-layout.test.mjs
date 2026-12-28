@@ -134,7 +134,7 @@ test('recommendation has its own measured label, independent of the risk warning
 });
 
 test('detail has one navigation row, a merged status menu, grouped content and no wrapping capsule actions', () => {
-  const header = section(page, '  build() {', '      Scroll() {');
+  const header = section(page, '  build() {', '      Scroll(this.itemScroll) {');
   const back = section(header, '} else if (this.uid) {', '      if (!this.uid) {');
   assert.match(back, /chevron_left[^]*?bot_items[^]*?Blank\(\)[^]*?Text\(this\.detailNumber\(\)\)/);
   assert.doesNotMatch(back, /sliders_horizontal|filterMenu|ws_projects/);
@@ -170,7 +170,7 @@ test('detail has one navigation row, a merged status menu, grouped content and n
   assert.match(editor, /TextArea\([^]*?maxLength\(8000\)[^]*?maxHeight: 150[^]*?backgroundColor\(Color\.Transparent\)/);
   assert.match(editor, /ui_arrow_up[^]*?width\(38\)\.height\(38\)[^]*?width\(44\)\.height\(44\)[^]*?bot_post_note/);
   assert.match(editor, /bot_retry_note[^]*?bot_end_confirm[^]*?orca_composer_border[^]*?borderRadius\(RADIUS\.floating\)/);
-  assert.match(page, /Scroll\(\)[^]*?\.scrollBar\(BarState\.Off\)[^]*?this\.detailComposer\(item\)/);
+  assert.match(page, /Scroll\(this\.itemScroll\)[^]*?\.scrollBar\(BarState\.Off\)[^]*?this\.detailComposer\(item\)/);
   assert.doesNotMatch(section(page, '  itemDetail() {', '  detailComposer('), /noteEditor|commentBody|card\.ask\.files/);
   assert.match(detail, /item_ui_checking[^]*?action_retry[^]*?BotQuestionPreview[^]*?item_ui_original[^]*?if \(this\.rawOpen\)[^]*?Text\(this\.questionText/);
 });

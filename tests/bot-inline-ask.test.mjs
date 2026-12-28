@@ -504,7 +504,7 @@ function detailView(session, fetchItem, overrides = {}) {
     beginAskRead, projectItemActivity, retainEarlierEvents: decisions.retainEarlierEvents,
     $r: key => key, localized: key => key
   }, { uid: item.uid, bot: { id: 'bot' }, hostId: 'host', epoch: 2, token: 7, visible: true,
-    askSession: () => session, fetchItem, ...overrides });
+    askSession: () => session, fetchItem, positionAfterLayout() {}, ...overrides });
 }
 
 test('detail reads begun before a newer chat read or draft edit reuse exactly the matching live snapshot', async () => {
@@ -633,7 +633,7 @@ test('loading earlier history rechecks the old head stamp and retains overlappin
   read(session, replacement);
   await view.readItem(item.uid, 7, 'e10');
   assert.equal(view.detailAsk.eventId, 'e20');
-  assert.equal(view.earlierOpen, true);
+  assert.equal(view.activity.earlier, 0);
   assert.deepEqual(view.page.events.map(e => e.id), ['e7', 'e10', 'e20']);
   assert.equal(view.page.earlierCursor, 'e7');
   assert.equal(decisions.retainEarlierEvents({ ...replacement, events: [event('e20')] }, loaded).events.length, 1);

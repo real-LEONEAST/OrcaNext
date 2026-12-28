@@ -37,7 +37,7 @@ const closed = { item: { ...item, status: 'waiting', question: null, lastEventId
 const ids = view => view.rows.map(row => row.event.id);
 const session = () => new BotAskSession('test-host', 'demo');
 
-test('E:1–4 keeps one question and two reachable files before and after expanding earlier activity', () => {
+test('E:1–4 keeps one question and two reachable files in a short activity window', () => {
   const source = structuredClone(pending);
   for (const waitingAsk of [undefined, 'e3']) {
     const s = session();
@@ -54,7 +54,7 @@ test('E:1–4 keeps one question and two reachable files before and after expand
     assert.equal(canSendDecision(card, submission, []), true);
     assert.equal(submission.text, options[3].label);
     const view = projectItemActivity(pending, card);
-    assert.equal(view.earlier, 2);
+    assert.equal(view.earlier, 0);
     assert.deepEqual(ids(view), ['e1', 'e2', 'e3']);
     assert.equal(view.rows[0].kind, 'made');
     assert.equal(view.rows[0].body, '');
