@@ -824,3 +824,21 @@ for (const phase of ['initial','event','older','submit']) {
     });
   }
 }
+
+for (const valid of [false,true])test('a pending host change also gates side actions and obsolete queue releases: current='+valid,async()=>{
+  const calls=[];
+  const rpc={
+    continueChat:async()=>{calls.push('continue');return {outcome:'continued'}},
+    chatMcp:async()=>{calls.push('mcp');return {}},
+    holdQueueEdit:async()=>{calls.push('release')},
+    readCurrentRequests:async()=>{calls.push('requests')}
+  };
+  const ui=handlers(pane,'continueWork requestMcp closeQueueEdit loadRequests',{
+    chatCurrent:()=>valid,online:true,visible:true,canWrite:true,continueTurnId:'turn',sessionId:'s',
+    requestMarker:{version:2},capabilities:['continue','mcp'],generation:1,
+    editing:{editId:'old'},service:{rpcFor:()=>rpc}
+  },{PHONE_CONTINUE:'continue',CHAT_MCP:'mcp',friendlyError:String});
+  await ui.continueWork();await ui.requestMcp({});ui.closeQueueEdit();
+  await ui.loadRequests(ui.requestMarker,false);
+  assert.deepEqual(calls,valid?['continue','mcp','release','requests']:[]);
+});

@@ -96,8 +96,12 @@ function fixture() {
     }
   };
   const rpc = new RuntimeRpc(host, random);
+  const profile = { hostId: 'A', publicKeyB64: 'fixture-A' };
+  const snapshot = { profile, connectionEpoch: 1, state: 'ready' };
   const ui = Object.assign(new Pane(), {
-    service: { rpcFor: () => rpc, chatRequested: noop }, loadCapabilities: async () => {}, timeline: new ChatTimeline(), generation: 0, windowVersion: 0, workflows: [],
+    previewIdentity: pairingScope(profile),
+    service: { rpcFor: () => rpc, chatRequested: noop,
+      getHostSnapshot: id => id === snapshot.profile.hostId ? snapshot : undefined }, loadCapabilities: async () => {}, timeline: new ChatTimeline(), generation: 0, windowVersion: 0, workflows: [],
     online: true, visible: true, activeEpoch: 1, connectionEpoch: 1, sessionId, hostId: 'A', follow: true, tailEpoch: 0,
     tail: { pause: noop }, messageCount: 1, settledPrompts: new Map(), contentVersion: 0, readOnly: false,
     closeQueueEdit: noop, cancelSheetSearch: noop, clearMentions: noop, stopElapsedTimer: noop,
@@ -105,7 +109,7 @@ function fixture() {
     renderTimeline(scroll) { renders.push(scroll); this.canWrite = this.timeline.fence > 0; },
     onVisibleTail: info => visible.push(info)
   });
-  return { ui, host, calls, frames, visible, renders };
+  return { ui, host, snapshot, calls, frames, visible, renders };
 }
 
 test('History and snapshot/reset are full replacements. Top-level null wins. Loading older cannot replace the tail', async () => {
@@ -213,7 +217,7 @@ test('A roster sharing a turn update keeps input available, a closed subscriptio
 });
 
 test('Host, connection, session, generation, offline and denied subscriptions fence out late replies', async () => {
-  const { ui, frames, host, calls } = fixture();
+  const { ui, frames, host, calls, snapshot } = fixture();
   await ui.load();
   for (const key of ['hostId', 'sessionId', 'connectionEpoch', 'generation']) {
     const old = ui[key];
@@ -230,6 +234,9 @@ test('Host, connection, session, generation, offline and denied subscriptions fe
   ui.hostId = 'B';
   ui.online = true;
   ui.connectionEpoch = ui.activeEpoch = 2;
+  snapshot.profile = {hostId:'B', publicKeyB64:'fixture-B'};
+  snapshot.connectionEpoch = 2;
+  ui.previewIdentity = pairingScope(snapshot.profile);
   host.tail = page(undefined);
   await ui.load();
   frames[0](batch(live('old host')));

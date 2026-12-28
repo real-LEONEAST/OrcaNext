@@ -189,7 +189,7 @@ export struct ChatPane {
   private readonly predictions = new PromptSuggestions();
   private refreshPredictions?: () => void;
   // Host state can change before ArkUI delivers the corresponding property update.
-  private chatCurrent?: () => boolean;
+  private chatCurrent?: (releasing?: boolean) => boolean;
   @StorageProp(SettingsKeys.chatSuggestions) @Watch('predictionPreference') private predictionsEnabled: boolean = true;
   @State private candidate?: PromptCandidate = undefined;
   @State private queuedCount: number = 0;
@@ -532,8 +532,8 @@ export struct ChatPane {
     const identity = this.previewIdentity;
     const draft = this.draft;
     let bound: RuntimeRpc | undefined;
-    const current = (): boolean => {
-      if (!this.visible || !this.online || connection !== this.connectionEpoch || host !== this.hostId ||
+    const current = (releasing: boolean = false): boolean => {
+      if ((!this.visible && !releasing) || !this.online || connection !== this.connectionEpoch || host !== this.hostId ||
         session !== this.sessionId || generation !== this.generation || draft !== this.draft || draft.retired ||
         !identity || identity !== this.previewIdentity) return false;
       const live = this.service!.getHostSnapshot(host);
@@ -791,7 +791,8 @@ export struct ChatPane {
   private async loadRequests(marker: CurrentRequestsMarker, retry: boolean): Promise<void> {
     const generation = this.generation;
     const active = (): boolean => this.visible && this.online && generation === this.generation &&
-      this.requestMarker?.version === marker.version;
+      (!this.chatCurrent || this.chatCurrent()) && this.requestMarker?.version === marker.version;
+    if (!active()) return;
     try {
       const pending = await this.service!.rpcFor(this.hostId).readCurrentRequests(marker, active);
       if (pending && active()) {
@@ -956,7 +957,8 @@ export struct ChatPane {
 
   private async continueWork(): Promise<void> {
     const turn = this.continueTurnId;
-    if (!turn || this.continueRequested === turn || !this.canWrite || this.workBusy ||
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      !turn || this.continueRequested === turn || !this.canWrite || this.workBusy ||
       this.working || this.hostWorking || !this.capabilities?.includes(PHONE_CONTINUE)) {
       return;
     }
@@ -1098,7 +1100,7 @@ export struct ChatPane {
       this.stopChatStatus = rpc.observeChatStatus(this.sessionId, (status?: ChatStatus, confirmed: boolean = true) => {
         if (stream === this.questionStream && generation === this.generation && connection === this.connectionEpoch &&
           host === this.hostId && session === this.sessionId && this.visible && this.online &&
-          !this.draft.retired && this.service!.rpcFor(this.hostId) === rpc) {
+          !this.draft.retired && (!this.chatCurrent || this.chatCurrent()) && this.service!.rpcFor(this.hostId) === rpc) {
           this.showQuestion(status, confirmed);
           this.rewindBlocked = !!status?.rewindBlockedReason;
           if (this.rewindBlocked) this.rewindOpen = false;
@@ -1421,7 +1423,7 @@ export struct ChatPane {
     const revision = this.questionVersion;
     const journal = this.journalEpoch;
     const current = (): boolean => this.visible && this.active && this.online && generation === this.generation &&
-      !draft.retired && revision === this.questionVersion && journal === this.journalEpoch &&
+      (!this.chatCurrent || this.chatCurrent()) && !draft.retired && revision === this.questionVersion && journal === this.journalEpoch &&
       this.asyncQuestion === question && this.questionKey(question) === key;
     const handled = (): void => {
       if (draft.retired) return;
@@ -1517,7 +1519,8 @@ export struct ChatPane {
   }
 
   private async requestMcp(operation: McpOperation): Promise<void> {
-    if (!this.online || this.mcpBusy || !this.capabilities?.includes(CHAT_MCP)) {
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      !this.online || this.mcpBusy || !this.capabilities?.includes(CHAT_MCP)) {
       return;
     }
     const generation = this.generation;
@@ -2682,7 +2685,8 @@ export struct ChatPane {
       return;
     }
     const rpc = this.service!.rpcFor(this.hostId);
-    const edit = rpc.prepareQueueEdit(this.sessionId, message);
+    const editSession = this.sessionId;
+    const edit = rpc.prepareQueueEdit(editSession, message);
     if (!edit) {
       return;
     }
@@ -2692,8 +2696,10 @@ export struct ChatPane {
       const lease = await rpc.holdQueueEdit(this.sessionId, edit, 'acquire');
       if (lease.status !== 'held') {
         this.queueProblem = localized($r('app.string.queue_message_changed'));
-      } else if (!this.visible || generation !== this.generation) {
-        await rpc.holdQueueEdit(this.sessionId, edit, 'release').catch(() => {});
+      } else if (!this.visible || generation !== this.generation || (this.chatCurrent && !this.chatCurrent())) {
+        if (!this.chatCurrent || this.chatCurrent(true)) {
+          await rpc.holdQueueEdit(editSession, edit, 'release').catch(() => {});
+        }
       } else {
         this.editing = edit;
         this.queueText = edit.originalText;
@@ -2709,11 +2715,11 @@ export struct ChatPane {
 
   private renewQueueEdit(rpc: RuntimeRpc, edit: QueueEdit, remainingMs?: number): void {
     this.queueLeaseTimer = setTimeout(async () => {
-      if (this.editing?.editId !== edit.editId) {
+      if (this.editing?.editId !== edit.editId || (this.chatCurrent && !this.chatCurrent())) {
         return;
       }
       const lease = await rpc.holdQueueEdit(this.sessionId, edit, 'renew').catch(() => undefined);
-      if (this.editing?.editId !== edit.editId) {
+      if (this.editing?.editId !== edit.editId || (this.chatCurrent && !this.chatCurrent())) {
         return;
       }
       if (lease?.status === 'held') {
@@ -2732,7 +2738,7 @@ export struct ChatPane {
     if (clearText) {
       this.queueText = '';
     }
-    if (edit && this.online) {
+    if (edit && this.online && (!this.chatCurrent || this.chatCurrent(true))) {
       try {
         this.service!.rpcFor(this.hostId).holdQueueEdit(this.sessionId, edit, 'release').catch(() => {});
       } catch (_) {
