@@ -3162,9 +3162,22 @@ struct Index {
     }
   }
 
+  private refreshHome(): void {
+    // Both services schedule their own reads. Start each even if the other fails.
+    try {
+      this.agentFeed?.refresh();
+    } catch {
+    }
+    try {
+      this.itemCounts.refresh();
+    } catch {
+    }
+  }
+
   @Builder
   feed() {
     HomePage({ service: this.client, shown: this.shown, inactive: !this.tabInteractive('feed') || !this.isForeground || !this.pageVisible,
+      onRefresh: () => this.refreshHome(),
       sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
       wide: !this.compact(), bottomInset: this.bottomInset(),
       pairing: this.$pairing,

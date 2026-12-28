@@ -78,13 +78,15 @@ test('P2 UI components wire decisions, read-only Bot files, segmented shell, exp
   const itemsPage = read('entry/src/main/ets/ui/BotItemsPage.ets');
   const listCard = itemsPage.slice(itemsPage.indexOf('  needsYouCard('), itemsPage.indexOf('  compactItemRow('));
   const detail = itemsPage.slice(itemsPage.indexOf('  itemDetail() {'), itemsPage.indexOf('  build() {'));
-  for (const builder of [listCard, detail]) {
-    assert.match(builder, /BotItemDecisionCard\(\{/);
-    assert.match(builder, /onSubmit: .*this\.submitDecisionReply\(/);
-  }
+  const listAsk = itemsPage.slice(itemsPage.indexOf('struct BotListAsk'));
+  assert.match(listCard, /BotListAsk\(\{[^]*?onSubmit: .*this\.submitDecisionReply\(card, false\)/);
+  assert.doesNotMatch(listCard, /BotItemDecisionCard\(\{/);
+  assert.match(listAsk, /onSubmit: \(\) => this\.onSubmit\(card\)/);
+  assert.match(detail, /onSubmit: .*this\.submitDecisionReply\(card, true\)/);
   const card = read('entry/src/main/ets/ui/BotItemDecisionCard.ets');
   const chat = read('entry/src/main/ets/ui/BotItemChatCard.ets');
-  for (const builder of [listCard, detail, chat]) {
+  for (const builder of [listAsk, detail, chat]) {
+    assert.match(builder, /BotItemDecisionCard\(\{/);
     assert.match(builder, /ask: card\.ask,[^]*?answers: card\.answers/);
     assert.match(builder, /isCurrent: \(\) =>/);
     assert.doesNotMatch(builder, /\.ask!|ask: (?:this\.detailAsk|this\.answers\.ask)/);

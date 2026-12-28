@@ -366,7 +366,7 @@ test('working ring merges duplicate starts and retries after a failed animation 
   ring.paused = false;
   ring.syncAnimation();
   assert.equal(ring.running, true);
-  assert.match(source, /\.onVisibleAreaChange\(\[0\], \(visible: boolean\) => \{[\s\S]*?if \(visible\) \{\s*this\.syncAnimation\(\);/);
+  assert.match(source, /\.onVisibleAreaChange\(\[0\], \(visible: boolean\) => \{\s*this\.visibilityChanged\(visible\);\s*\}\)/);
 });
 
 test('a tap resolves the latest row by host, kind and id after refresh or a host switch; the first load stays settled', async () => {
