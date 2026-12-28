@@ -294,3 +294,24 @@ test('preview does not report a pending save as failed, actual failure exposes w
   assert.equal(notice(),undefined);
   assert.equal((await get()).text,'new');
 });
+
+for(const action of ['compact','clear'])for(const outcome of ['confirm','deny','pending']){
+  test('new preview and restart survive '+action+' '+outcome,async()=>{
+    const d=open(),live=await get(d);
+    live.editText('/'+action);await d.storage.flush();
+    live.busy=true;
+    const version=live.commandVersion=live.version;
+    live.pendingCommand={command:action};
+    const copy=d.preview('h','session','a');
+    copy.editText('new');await d.storage.flush();
+    assert.equal(d.preview('h','session','a').text,'new');
+    if(outcome!=='pending')live.pendingCommand=undefined;
+    if(outcome==='confirm')live.acceptSent(version);
+    live.busy=false;
+    assert.equal(copy.holdPreview(),false);
+    assert.equal(live.text,'new');
+    assert.equal((await get()).text,'new');
+    copy.editText('');await d.storage.flush();
+    assert.equal((await get()).text,'');
+  });
+}

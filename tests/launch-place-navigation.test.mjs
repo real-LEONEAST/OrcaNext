@@ -865,3 +865,29 @@ for(const value of ['replacement',''])test('opening-session preserves a new edit
   assert.equal(copy.pendingSend,undefined);
   assert.equal(live.pendingSend,undefined);
 });
+
+for(const preview of [true,false])test('directory result cannot discard an independent editor before a versioned choice '+preview,async t=>{
+  const {env,page}=fixture(t);
+  cache(env);
+  const live=page.drafts.chat(hostId,session.sessionId,pairingScope(env.host.profile));
+  const gate=Promise.withResolvers();
+  env.before=key=>key==='tree'?gate.promise:undefined;
+  const opening=page.openAgent({hostId,paneKey:chatPaneKey(session.sessionId),worktreeId:env.tree.id});
+  const copy=page.openingDraft;
+  copy.editText('mine');
+  live.editText('other');
+  gate.resolve();
+  await opening;
+  assert.equal(page.stack.at(-1).name,'opening-session');
+  assert.ok(copy.previewConflict);
+  const version=copy.originalVersion;
+  live.editText('newer');
+  copy.choosePreview(preview,version);
+  assert.deepEqual([copy.text,copy.originalText,copy.previewConflict],['mine','newer',true]);
+  copy.choosePreview(preview,copy.originalVersion);
+  assert.equal(copy.holdPreview(),false);
+  assert.equal(live.text,preview?'mine':'newer');
+  assert.equal(copy.text,live.text);
+  await page.resolveAgent(page.stack.at(-1).param);
+  assert.equal(page.stack.at(-1).name,'session');
+});

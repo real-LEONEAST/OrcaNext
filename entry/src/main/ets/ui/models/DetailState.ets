@@ -73,6 +73,7 @@ export class ChatDraft {
   // Keep the preview dirty until its linked save settles. Pending edits
   // during an older send are not storage errors.
   awaitingPreviewSave = false;
+  awaitingCommandSave = false;
   retryStorage?: () => Promise<void>;
   private readonly editors = new Set<ChatDraft>();
   private owner?: ChatDraft;
@@ -85,7 +86,8 @@ export class ChatDraft {
   linkPreview(source: ChatDraft): void {
     this.owner = source;
     this.ownerVersion = source.version;
-    this.waitingForSentClear = !!source.pendingSend && source.pendingVersion === source.version;
+    this.waitingForSentClear = (!!source.pendingSend && source.pendingVersion === source.version) ||
+      (!!source.pendingCommand && source.commandVersion === source.version);
     this.observePreview();
     this.onEdit = () => this.forwardEdit();
     this.retryStorage = async (): Promise<void> => {
@@ -103,7 +105,8 @@ export class ChatDraft {
     if (this.waitingForSentClear && source.acceptedVersion === this.ownerVersion &&
       source.version === this.ownerVersion + 1 && !source.text) this.ownerVersion = source.version;
     this.previewConflict = source.version !== this.ownerVersion;
-    this.unsyncedEdit = this.previewConflict || !!source.pendingCommand || (source.busy && !source.pendingSend);
+    this.unsyncedEdit = this.previewConflict || (source.busy && !source.pendingSend && !source.pendingCommand);
+    this.awaitingCommandSave = false;
     this.awaitingPreviewSave = false;
     if (this.unsyncedEdit) {
       this.storageFailed = true;
@@ -115,7 +118,43 @@ export class ChatDraft {
     source.replaceText(this.text, this.caret);
     this.ownerVersion = source.version;
     this.awaitingPreviewSave = !!source.pendingSend && !source.storageFailed && !!source.retryStorage;
-    this.storageFailed = source.storageFailed || !!source.pendingSend;
+    this.awaitingCommandSave = !!source.pendingCommand && !source.storageFailed && !!source.retryStorage;
+    this.storageFailed = source.storageFailed || !!source.pendingSend || this.awaitingCommandSave;
+  }
+
+  // Directory results can beat the deferred write callback. Compare the
+  // actual versions here before allowing either preview route to disappear.
+  holdPreview(): boolean {
+    if (this.composing) return true;
+    if (!this.owner || this.retired) return false;
+    this.observePreview();
+    return this.previewConflict || this.unsyncedEdit;
+  }
+
+  get originalText(): string {
+    return this.owner?.text ?? '';
+  }
+
+  get originalVersion(): number {
+    return this.owner?.version ?? -1;
+  }
+
+  choosePreview(usePreview: boolean, version: number): void {
+    const source = this.owner;
+    if (!source || source.retired || this.retired || !this.previewConflict || this.composing ||
+      source.composing || version !== source.version) return;
+    this.ownerVersion = version;
+    this.waitingForSentClear = false;
+    this.previewConflict = false;
+    this.unsyncedEdit = false;
+    if (usePreview) {
+      this.forwardEdit();
+    } else {
+      this.text = source.text;
+      this.caret = source.caret;
+      this.replacement = { raw: this.text, caret: this.caret };
+      this.storageFailed = source.storageFailed;
+    }
   }
 
   observePreview(): void {
@@ -127,7 +166,9 @@ export class ChatDraft {
     this.owner.editors.add(this);
     if (this.version && this.ownerVersion !== this.owner.version) this.previewConflict = true;
     if (this.owner.saved || this.owner.storageFailed || this.previewConflict) this.awaitingPreviewSave = false;
-    this.storageFailed = this.unsyncedEdit || this.owner.storageFailed || this.previewConflict || this.awaitingPreviewSave;
+    if (this.owner.saved || this.owner.storageFailed || this.previewConflict) this.awaitingCommandSave = false;
+    this.storageFailed = this.unsyncedEdit || this.owner.storageFailed || this.previewConflict ||
+      this.awaitingPreviewSave || this.awaitingCommandSave;
   }
 
   releasePreview(): void {
@@ -139,6 +180,7 @@ export class ChatDraft {
     this.editors.forEach(copy => {
       if (copy.version && copy.ownerVersion !== this.version) copy.previewConflict = true;
       copy.awaitingPreviewSave = false;
+      copy.awaitingCommandSave = false;
       copy.storageFailed = failed || copy.unsyncedEdit || copy.previewConflict;
     });
   }
@@ -359,7 +401,8 @@ export class Drafts {
       return copy;
     }
     copy.linkPreview(source);
-    if (!source.pendingCommand && source.text && ((!source.pendingSend && !source.busy) ||
+    if (source.text && ((!source.pendingSend && !source.pendingCommand && !source.busy) ||
+      (source.pendingCommand && source.commandVersion !== source.version) ||
       (source.pendingSend && source.pendingVersion !== source.version))) {
       copy.restore(source.text, source.caret);
     }

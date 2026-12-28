@@ -3766,15 +3766,33 @@ export struct ChatPane {
   }
 
   @Builder
+  previewChoice(version: number) {
+    Column({ space: SPACING.sm }) {
+      Text(this.draft.originalText || localized($r('app.string.draft_empty')))
+        .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.InApp)
+      Row({ space: SPACING.sm }) {
+        Button(localized($r('app.string.draft_keep_source'))).layoutWeight(1)
+          .onClick(() => this.draft.choosePreview(false, version))
+        Button(localized($r('app.string.draft_keep_preview'))).layoutWeight(1)
+          .onClick(() => this.draft.choosePreview(true, version))
+      }.width('100%')
+    }.padding(SPACING.sm)
+  }
+
+  @Builder
   deliveryNotices() {
     Column({ space: SPACING.sm }) {
       if (this.draft.storageFailed) {
         if (!this.draft.awaitingPreviewSave) {
           Notice({ title: this.draft.previewConflict ? localized($r('app.string.draft_preview_conflict')) :
-            localized($r('app.string.draft_storage_error')),
+            this.draft.awaitingCommandSave ? localized($r('app.string.draft_saving')) :
+              localized($r('app.string.draft_storage_error')),
             action: !this.draft.previewConflict && this.draft.retryStorage ? localized($r('app.string.action_retry')) : '',
             onAction: () => { this.draft.retryStorage?.(); } })
         }
+      }
+      if (this.draft.previewConflict) {
+        this.previewChoice(this.draft.originalVersion)
       }
       if (this.sendProblem) {
         Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')

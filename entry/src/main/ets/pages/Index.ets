@@ -2384,6 +2384,7 @@ struct Index {
       return;
     }
     // The offline composer has no actions. Transfer only text, never a queued send or attachment.
+    if (preview && this.launchDraft.holdPreview()) return;
     if (preview && this.launchDraft.text &&
       (place.kind === 'bot-chat' ? target.bot?.id === place.botId && target.chat?.id === place.chatId :
         place.sessionId === preview.sessionId)) {
@@ -3619,6 +3620,10 @@ struct Index {
       route.target = target;
       route.targetEpoch = host.connectionEpoch;
       route.targetTime = opening.time;
+      if (opening.preview && this.openingDraft.holdPreview()) {
+        this.openingProblem = localized($r('app.string.draft_finish_preview'));
+        return;
+      }
       if (opening.preview && this.openingDraft.text &&
         (!match || (match.chat.liveSessionId ?? match.chat.id) === opening.preview.sessionId)) {
         this.drafts.transferPreview(target.hostId, opening.preview.sessionId, opening.identity, this.openingDraft);
