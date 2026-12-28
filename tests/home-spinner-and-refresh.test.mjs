@@ -160,6 +160,33 @@ test('HomePage wraps its main Scroll in Refresh, keeps BarState.Off and uses the
   assert.match(home, /const reads: Promise<void>\[\] = \[\];[\s\S]*?await Promise\.all\(reads\);[\s\S]*?finally \{[\s\S]*?this\.finishPullRefresh\(\);/);
 });
 
+test('Index starts both shared refreshes even when one service or HomeBots fails', async () => {
+  const index = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const feed = index.slice(index.indexOf('  feed() {'), index.indexOf('  allActivity() {'));
+  assert.match(feed, /HomePage\(\{[^]*?inactive: !this\.tabInteractive\('feed'\) \|\| !this\.isForeground \|\| !this\.pageVisible,/);
+  assert.match(feed, /onRefresh: \(\) => this\.refreshHome\(\)/);
+  const method = index.match(/^  private refreshHome\(\): void \{[^]*?^  }/m)[0];
+  const js = ts.transpileModule('class Index {\n' + method + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const host = Function(js + '\nreturn new Index();')();
+  for (const failure of ['bots', 'feed', 'counts']) {
+    const calls = [];
+    const start = name => () => {
+      calls.push(name);
+      if (name === failure) throw new Error(name);
+    };
+    host.agentFeed = { refresh: start('feed') };
+    host.itemCounts = { refresh: start('counts') };
+    const timers = fakeTimers();
+    const page = homeHarness({ botCatalog: { sync: start('bots') }, onRefresh: () => host.refreshHome() }, timers);
+    await page.runPullRefresh();
+    assert.deepEqual(calls.sort(), ['bots', 'counts', 'feed']);
+    assert.equal(page.pullRefreshing, false);
+    assert.equal(timers.pending.size, 0);
+  }
+});
+
 test('HomePage pull-to-refresh refreshes HomeBots and calls the AgentFeed/counts refresh hook, then clears the spinner on success or rejection', async () => {
   const calls = [];
   const reads = [];
