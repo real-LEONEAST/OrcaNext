@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { files, times } from './platform/sealed.mjs';
+import { EncryptedDraftStore } from '../entry/src/main/ets/storage/EncryptedDraftStore.ets';
+import { ChatDraft, Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 
@@ -123,5 +125,41 @@ for(const mode of ['valid','rpc','epoch','pair','hidden']) {
     if(mode==='hidden')ui.visible=false;
     gate.resolve({supported:true});await job;
     assert.deepEqual(calls,mode==='valid'?['create','created']:[]);
+  });
+}
+
+for(const outcome of ['accepted','refused','dropped'])for(const edit of ['mine','clear','both']) {
+  test('real command receipt, preview and sealed restart '+outcome+' '+edit,async()=>{
+    files.clear();times.clear();
+    const open=()=>{const b=new Drafts();b.storage=new EncryptedDraftStore('/private/files');return b};
+    const book=open(),draft=book.chat('h','s','id');
+    await draft.loading;draft.editText('/compact');await book.storage.flush();
+    const gate=Promise.withResolvers(),calls=[];
+    const rpc={conversationCommand:()=>{calls.push('command');return gate.promise},sendChat:()=>calls.push('send')};
+    const ui=handlers(pane,'submitCommand',{
+      visible:true,online:true,canWrite:true,active:true,sessionId:'s',hostId:'h',draft,connectionEpoch:1,generation:1,
+      chatCurrent:()=>ui.visible,service:{rpcFor:()=>rpc},onReplace:()=>calls.push('replace'),
+      deliveryUncertain:()=>true,invalidateTail:()=>calls.push('drop')
+    });
+    const job=ui.submitCommand({envelope:{sessionId:'s'}});ui.visible=false;
+    const copy=book.preview('h','s','id');copy.editText('next');
+    if(edit==='clear')copy.editText('');
+    if(edit==='both')draft.editText('elsewhere');
+    if(outcome==='dropped')gate.reject(Error('offline'));
+    else gate.resolve({ok:outcome==='accepted',value:{state:'completed',replacementSessionId:'other'}});
+    await job;await book.storage.flush();
+    assert.deepEqual(calls,['command']);
+    assert.equal(copy.holdPreview(),edit==='both');
+    if(edit==='both'){
+      assert.deepEqual([copy.text,copy.originalText],['next','elsewhere']);
+      copy.choosePreview(true,copy.originalVersion);
+    }
+    assert.equal(draft.text,edit==='clear'?'':'next');
+    if(edit!=='clear')copy.editText('after');
+    await book.storage.flush();
+    const restored=open().chat('h','s','id');await restored.loading;
+    assert.equal(restored.text,edit==='clear'?'':'after');
+    assert.equal(restored.pendingCommand,undefined);
+    assert.deepEqual(calls,['command']);
   });
 }

@@ -891,3 +891,24 @@ for(const preview of [true,false])test('directory result cannot discard an indep
   await page.resolveAgent(page.stack.at(-1).param);
   assert.equal(page.stack.at(-1).name,'session');
 });
+
+for(const keep of [true,false])test('startup verification waits for composition and an explicit draft choice '+keep, async t=>{
+  const {env,page}=fixture(t);
+  cache(env);
+  const live=page.drafts.chat(hostId,session.sessionId,pairingScope(env.host.profile));
+  env.host.state=ConnectionState.Idle;
+  page.tryLaunch();await settle();
+  const copy=page.launchDraft;
+  copy.composing=true;
+  env.host.state=ConnectionState.Connected;
+  page.checkLaunch();await settle();
+  assert.equal(page.stack[0].name,'launch-preview');
+  copy.composing=false;copy.editText('here');live.editText('there');
+  page.checkLaunch();await settle();
+  assert.equal(page.stack[0].name,'launch-preview');
+  assert.equal(copy.previewConflict,true);
+  copy.choosePreview(keep,copy.originalVersion);
+  page.checkLaunch();await settle();
+  assert.equal(page.stack[0].name,'session');
+  assert.equal(live.text,keep?'here':'there');
+});
