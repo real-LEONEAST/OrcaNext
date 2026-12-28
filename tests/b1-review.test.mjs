@@ -158,3 +158,80 @@ test('D3 a replacement in the same connection revokes the old target before pend
   await loading;
   assert.equal(actions.length,3);
 });
+
+import { attachmentTiming, AttachmentStage } from '../entry/src/main/ets/session/RecoveryMetrics.ets';
+import { chatImageFile } from '../entry/src/main/ets/ui/models/AttachmentTransfer.ets';
+function attachmentPage() {
+  const calls=[];
+  const item=name=>({uri:name,name,image:chatImageFile(name),transfer:{phase:'queued',percent:0}});
+  const rpc={prepareChatMessage:(id,f,t,photos)=>({body:{blocks:photos.map(path=>({path,type:'image-ref'}))}}),
+    sendChat:async()=>{calls.push('submit');return {ok:true};}};
+  const actions={pick:async()=>[item('mock.jpg')],upload:async()=>({path:'mock'})};
+  const ui=handlers(pane,'imagesAllowed attachmentHint pickAttachments canPasteImages pasteImages transferAttachment retryAttachment submitChat send rewindBinding loadChatOptions setChatOption',{
+    visible:true,active:true,online:true,phoneAttachments:true,previewIdentity:identity,hostId:'h',sessionId:'chat',
+    connectionEpoch:1,canWrite:true,generation:1,modelRevision:0,draft:new ChatDraft(),timeline:{fence:2,journalEpoch:'j',trackFence:noop},
+    optionsRequest:0,optionsBinding:'',getUIContext:()=>({getHostContext:noop}),
+    service:{getHostSnapshot:()=>({state:ConnectionState.Connected,connectionEpoch:1,profile}),rpcFor:()=>rpc},
+    handleCommand:async()=>false,queueWhileBusy:()=>false,settlePublishedSend:noop,settleSend:noop,
+    renderTimeline:noop,wantsCommands:()=>false
+  },{attachmentTiming,AttachmentStage,MAX_DRAFT_ATTACHMENTS:5,friendlyError:String,
+    pickChatAttachments:async()=>{calls.push('pick');return actions.pick();},
+    uploadPickedChatAttachment:async()=>{calls.push('upload');return actions.upload();}});
+  const allow=acceptsImages=>{ui.chatOptions={current:{},acceptsImages};ui.optionsBinding=ui.rewindBinding();};
+  return {ui,calls,actions,item,rpc,allow};
+}
+test('D5 pending, denied, supported and confirmed legacy options guard photos without blocking ordinary files',async()=>{
+  for(const capability of ['pending',false,true,undefined]) {
+    const {ui,calls,actions,item,allow}=attachmentPage();
+    if(capability!=='pending')allow(capability);
+    const permitted=capability===true || capability===undefined;
+    await ui.pickAttachments(true);
+    assert.equal(ui.canPasteImages(),permitted);
+    assert.equal(calls.length,Number(permitted));
+    actions.pick=async()=>[item('file.PNG'),item('doc.txt')];
+    await ui.pickAttachments(false);
+    assert.deepEqual(ui.draft.attachments.map(row=>row.name),permitted?['mock.jpg','file.PNG','doc.txt']:['doc.txt']);
+    await ui.send();
+    assert.equal(calls.filter(c=>c==='upload').length,permitted?3:1);
+    assert.equal(calls.at(-1),'submit');
+  }
+});
+test('D5 stale model replies, picker, transfer, retry and final image send cannot cross a capability change',async()=>{
+  const {ui,calls,actions,item,rpc,allow}=attachmentPage();
+  const options=Promise.withResolvers(),picker=Promise.withResolvers(),upload=Promise.withResolvers();
+  allow(true);
+  rpc.readChatOptions=()=>options.promise;
+  const waiting=ui.loadChatOptions(1);
+  assert.equal(ui.imagesAllowed(),false);
+  rpc.readChatOptions=async()=>({current:{},acceptsImages:false});
+  await ui.loadChatOptions(1);
+  options.resolve({current:{},acceptsImages:true});
+  await waiting;
+  assert.equal(ui.imagesAllowed(),false);
+  allow(true);
+  actions.pick=()=>picker.promise;
+  const pending=ui.pickAttachments(true);
+  rpc.setChatOption=async()=>({ok:true});
+  await ui.setChatOption('model','changed');
+  picker.resolve([item('picture.png')]);
+  await pending;
+  assert.deepEqual(ui.draft.attachments,[]);
+  allow(true);
+  ui.draft.attachments=[item('photo.webp')];
+  actions.upload=()=>upload.promise;
+  const sending=ui.send();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,['pick','upload']);
+  allow(false);
+  upload.resolve({path:'photo'});
+  await sending;
+  assert.deepEqual(ui.draft.attachments[0].transfer,{phase:'queued',percent:0});
+  ui.draft.attachments[0].transfer={phase:'failed',percent:0};
+  await ui.retryAttachment(ui.draft.attachments[0]);
+  await ui.submitChat(rpc,{body:{blocks:[{type:'image-ref'}]}},true);
+  await ui.send();
+  assert.deepEqual(calls,['pick','upload']);
+  allow(true);
+  ui.connectionEpoch++;
+  assert.equal(ui.imagesAllowed(),false);
+});

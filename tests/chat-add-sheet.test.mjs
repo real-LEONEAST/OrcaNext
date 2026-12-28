@@ -154,7 +154,8 @@ test('add rows mount before history/options/status and repeated opens do not ref
   const pending = ui.loadCapabilities(1);
   const add = section(pane, '@Builder\n  composerAddOptions()', '@Builder\n  composerSessionSettings()');
   assert.doesNotMatch(add.slice(0, add.indexOf('attach_file')), /if \(this\.(phoneAttachments|capabilities|online)\)/);
-  for (const row of ['photo', 'file']) assert.match(add, new RegExp('attach_' + row + ".*?this\\.attachmentHint\\(\\), this\\.online && this\\.phoneAttachments"));
+  assert.match(add, /attach_photo.*?this\.attachmentHint\(true\), this\.online && this\.phoneAttachments && this\.imagesAllowed\(\)/);
+  assert.match(add, /attach_file.*?this\.attachmentHint\(\), this\.online && this\.phoneAttachments,/);
   for (const cached of [false, true]) {
     ui.chatOptions = cached ? { acceptsImages: true } : undefined;
     ui.optionOpen = false;
