@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
-import { botDrawerTabCount, mergeDrawerWebTabs, tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
+import { botDrawerTabCount, botTabsNeedingYou, mergeDrawerWebTabs, tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 import { BotItemCounts } from '../entry/src/main/ets/app/BotItemCounts.ets';
 import { findBotConversation, readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
 import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
@@ -414,7 +414,7 @@ test('the drawer badge reflects the current chat and deduplicated web pages, nev
   const js = ts.transpileModule('class Header { ' + method + ' }', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
-  const deps = { botDrawerTabCount, tabBadgeText, botItemsLabel: String, localizedArgs: (_, count) => String(count), $r: id => id };
+  const deps = { botDrawerTabCount, botTabsNeedingYou, tabBadgeText, botItemsLabel: String, localizedArgs: (_, count) => String(count), $r: id => id };
   const header = Function(...Object.keys(deps), js + '\nreturn new Header()')(...Object.values(deps));
   const page = { browserPageId: 'web', index: 0 };
   Object.assign(header, { supportsItems: true, chat: { id: 'current' }, needsYouCount: 11, route: { bot: { folderWorkspaceId: 'w' } },

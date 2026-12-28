@@ -11,6 +11,7 @@ import {
   botSideChatAgents, launchBotTab, sameBotTabRequest
 } from '../entry/src/main/ets/ui/models/BotSideChatAgents.ets';
 import { hasAuthoritativeTabRead } from '../entry/src/main/ets/ui/models/SessionManagement.ets';
+import { sameBotTabOwner } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 
 const bot = { id: 'bot', name: 'Tester', agent: 'codex', folderWorkspaceId: 'w' };
 const snapshot = { worktree: 'folder:w', publicationEpoch: 'published', tabs: [
@@ -241,8 +242,8 @@ test('sheet ignores late reads, stale confirmations, double taps and a delayed w
 });
 
 test('the Bot drawer reconciles an uncertain write without switching and accepts receipts only on its own sheet', () => {
-  const page = handlers('../pages/Index', '  private openNewTab()', '  @Builder', { ConnectionState });
-  const route = { bot, shown: true }, actions = [];
+  const page = handlers('../pages/Index', '  private cancelTabRead()', '  @Builder', { ConnectionState, sameBotTabOwner });
+  const route = { hostId: 'h', bot, shown: true }, actions = [];
   Object.assign(page, { route, visible: true, epoch: 7, state: ConnectionState.Connected, chatsRequest: 2,
     setChatsOpen: open => actions.push(['drawer', open]), publishView: () => actions.push(['update']),
     onSwitchChat: chat => actions.push(['switch', chat.id, page.newTabOpen]) });

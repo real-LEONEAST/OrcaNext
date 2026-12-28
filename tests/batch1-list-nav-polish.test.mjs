@@ -195,7 +195,7 @@ test('HomePage, BotConversationsPage, DetailHeader, AutomationsPage, SettingsPag
   assert.match(detail, /@Prop showBottomBorder: boolean = false;/);
   assert.match(detail, /NAV_TITLE/);
   assert.match(detail, /NAV_SUBTITLE/);
-  assert.match(detail, /border\(\{ width: 1\.5, color: \$r\('app\.color\.orca_ink'\) \}\)/);
+  assert.match(detail, /border\(\{ width: 2, color: \$r\('app\.color\.orca_ink'\) \}\)/);
   assert.match(detail, /TABULAR_NUMS_FEATURE/);
   assert.doesNotMatch(detail, /'\· ' \+ connectionLabel\(this\.state, this\.transport\)/);
 

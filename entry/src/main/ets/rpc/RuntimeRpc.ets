@@ -1167,6 +1167,23 @@ export class RuntimeRpc {
     }
   }
 
+  async revealBotChat(sessionId: string, folderWorkspaceId: string): Promise<void> {
+    const folder = folderWorkspaceId.trim().replace(/^(?:id:)?folder:/, '');
+    if (!folder || !sessionId.trim()) {
+      throw new RpcError('protocol', 'Missing Bot session or folder');
+    }
+    await this.revealAgentSession({ sessionId, workspaceId: 'folder:' + folder });
+  }
+
+  async activateSessionTab(worktree: string, tabId: string): Promise<void> {
+    const target = worktree.trim();
+    const params: Record<string, string | boolean> = {
+      'worktree': target.startsWith('id:') ? target : 'id:' + target,
+      'tabId': tabId, 'navigation': 'caller', 'notifyClients': false, 'intent': 'user'
+    };
+    await this.session.call('session.tabs.activate', params, this.readTimeout, false);
+  }
+
   async agentCatalog(): Promise<AgentCatalog> {
     return await this.session.call('agentSession.agents', undefined, this.readTimeout, false) as AgentCatalog;
   }

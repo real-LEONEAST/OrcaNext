@@ -321,7 +321,7 @@ test('same-epoch drawer and items-directory reads discard late older trees and n
     const page = component(text, [name], {
       visible: true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0,
       route: { hostId: 'a', chat, bot }, service: { rpcFor: () => rpc },
-      publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}
+      publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
     }, { BOTS_ITEMS: 'items' });
     const old = page[name]();
     await settle();
