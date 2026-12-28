@@ -143,7 +143,7 @@ struct StripButton {
         }
       }.width('100%')
     }
-    .width(this.cellWidth).padding({ left: 2, right: 2 }).borderRadius(RADIUS.surface).clip(true)
+    .width(this.cellWidth).padding({ left: 4, right: 4 }).borderRadius(RADIUS.surface)
     .backgroundColor(Color.Transparent)
     .accessibilityText(this.label())
     .focusBox(actionFocus())

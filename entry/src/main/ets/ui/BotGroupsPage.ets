@@ -1804,7 +1804,7 @@ export struct BotGroupsPage {
               action: () => this.showSheet('attachments') })
           }
           TextArea({ text: this.draft, placeholder: localized($r('app.string.bg_input_placeholder')), controller: this.groupInput })
-            .id('group-input-' + this.roomKey()).maxLength(100000).borderRadius(RADIUS.control)
+            .barState(BarState.Off).id('group-input-' + this.roomKey()).maxLength(100000).borderRadius(RADIUS.control)
             .constraintSize({ minHeight: 46, maxHeight: 120 }).layoutWeight(1).enabled(this.composerReady())
             .onChange(text => {
               this.mentionCaret = editBotMentions(this.draft, text).caret;

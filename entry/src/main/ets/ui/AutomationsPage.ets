@@ -605,7 +605,7 @@ export struct AutomationsPage {
               Column({ space: 6 }) {
                 Text($r('app.string.auto_what_it_does')).fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
                 TextArea({ text: this.formPrompt, placeholder: localized($r('app.string.auto_prompt_placeholder')) })
-                  .maxLength(12000).height(132).fontSize(16)
+                  .barState(BarState.Off).maxLength(12000).height(132).fontSize(16)
                   .fontColor($r('app.color.orca_ink')).placeholderColor($r('app.color.orca_muted'))
                   .padding(12)
                   .backgroundColor($r('app.color.orca_raised'))

@@ -21,7 +21,7 @@ struct PromptText {
 
   build() {
     TextArea({ text: this.initialText, placeholder: this.placeholder })
-      .constraintSize({ minHeight: 48, maxHeight: 136 }).width('100%').accessibilityText(localized($r('app.string.prompt_input_answer')))
+      .barState(BarState.Off).constraintSize({ minHeight: 48, maxHeight: 136 }).width('100%').accessibilityText(localized($r('app.string.prompt_input_answer')))
       .fontSize(MESSAGE_INPUT.fontSize).lineHeight(lineHeightFp(MESSAGE_INPUT))
       .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_answer_row'))
       .borderRadius(RADIUS.control)
