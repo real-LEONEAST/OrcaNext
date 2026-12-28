@@ -256,6 +256,7 @@ class BotRoute {
   chat: BotConversation;
   bot: DesktopBot;
   verifyHome: boolean;
+  homePreview?: Promise<BotConversation | undefined>;
   restoreEpoch = 0;
   tabOwner?: BotTabOwner;
   tabs?: SessionTabs;
@@ -956,6 +957,14 @@ struct BotDetail {
     this.webTabsWorktree = '';
     this.homeReady = !this.route!.verifyHome;
     this.setChat(this.route!.chat);
+    const route = this.route!;
+    route.homePreview?.then(chat => {
+      if (!chat?.liveSessionId || !this.visible || this.route !== route || !this.isCurrentRoute() ||
+        this.homeReady || !route.verifyHome || this.chat.id || !this.service!.chatTails.localPreview(
+          route.hostId, route.identity, chat.liveSessionId, '', '', route.bot.id)) return;
+      this.setChat(chat);
+      route.chat = chat;
+    });
     this.route!.refreshDirectory = () => this.loadBotChats(true);
     this.route!.refreshTabs = (shown: boolean) => {
       const active = shown && this.visible && this.route!.shown && this.isCurrentRoute();
@@ -3445,14 +3454,54 @@ struct Index {
     if (!this.interactive()) return;
     const host = this.client!.getHostSnapshot(row.hostId);
     if (!host || host.fault?.action === 'pair') return;
-    const cached = cachedBotHome(this.client!.chatTails, row.hostId, row.bot, undefined, pairingScope(host.profile));
+    const client = this.client!;
+    const id = row.hostId;
+    const bot = row.bot.id;
+    const identity = pairingScope(host.profile);
+    if (!identity || (row.pairing && row.pairing !== identity)) return;
+    this.launch?.cancel();
+    const request = (this.navigationRequest ?? 0) + 1;
+    this.navigationRequest = request;
+    const epoch = host.connectionEpoch;
+    const cache = client.chatTails;
+    const cached = cachedBotHome(cache, id, row.bot, undefined, identity);
     this.agentProblem = '';
-    this.showHomeBot(row, cached ?? pendingBotHome(row.bot), true);
+    const reading = cached || this.onlineProfiles?.some(profile => profile.hostId === id) ?
+      undefined : cache.hydrateHome(id, identity, bot);
+    if (!reading) {
+      this.showHomeBot(row, cached ?? pendingBotHome(row.bot), true);
+      return;
+    }
+    const sameTarget = (): boolean => {
+      const now = client.getHostSnapshot(id);
+      return this.client === client && row.hostId === id && row.bot.id === bot &&
+        now?.connectionEpoch === epoch && now?.fault?.action !== 'pair' && pairingScope(now?.profile) === identity;
+    };
+    const preview = reading.then((page): BotConversation | undefined => {
+      if (!page || !sameTarget()) return undefined;
+      const result = cachedBotHome(cache, id, row.bot, undefined, identity);
+      return result?.liveSessionId === page.sessionId ? result : undefined;
+    }).catch(() => undefined);
+    let opened = false;
+    const enter = (chat?: BotConversation): void => {
+      if (opened || request !== this.navigationRequest || !this.interactive() || !sameTarget()) return;
+      opened = true;
+      this.showHomeBot(row, chat ?? pendingBotHome(row.bot), true, chat ? undefined : preview);
+    };
+    // A slow local read must not trap the user on the home page. The destination
+    // can consume the same promise while it is waiting for online verification.
+    const timer = setTimeout(() => enter(), cache.previewGraceMs);
+    preview.then(chat => {
+      clearTimeout(timer);
+      enter(chat);
+    });
   }
 
-  private showHomeBot(row: HomeBotRow, chat?: BotConversation, verifyHome: boolean = false): void {
+  private showHomeBot(row: HomeBotRow, chat?: BotConversation, verifyHome: boolean = false,
+    preview?: Promise<BotConversation | undefined>): void {
     const name = chat ? 'home-bot-chat' : 'home-bot-catalog';
     const param = chat ? new BotRoute(row.hostId, chat, row.bot, verifyHome) : new BotCatalogRoute(row.hostId, row.bot.id);
+    if (param instanceof BotRoute) param.homePreview = preview;
     if (param instanceof BotRoute && param.chat.id === param.chat.liveSessionId) {
       param.stableChatId = '';
     }

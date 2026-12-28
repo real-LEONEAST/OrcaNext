@@ -18,6 +18,7 @@ interface SyncState {
 }
 
 export interface HomeBotRow extends SyncState {
+  pairing?: string;
   key: string;
   hostId: string;
   hostName: string;
@@ -401,7 +402,7 @@ export class HomeBots {
           const needsYouCount = Number.isFinite(count) ? Math.max(0, count) : 0;
           const live = stale ? undefined : catalog.live.get(bot.id);
           rows.set(key, {
-            key, hostId, hostName: catalog.name, bot, stale, syncing, lastSyncedAt,
+            key, hostId, pairing: catalog.identity, hostName: catalog.name, bot, stale, syncing, lastSyncedAt,
             needsYou: needsYouCount > 0 || live?.liveState === 'needs-you',
             needsYouCount,
             workingCount: live?.workingCount ?? 0,

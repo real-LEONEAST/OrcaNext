@@ -1,7 +1,7 @@
 import { CachedChatTail, ChatArchive, ChatTailCache } from './ChatTailCache';
 import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES } from './CachePolicy';
 import type { HostStore } from './HostStores';
-import { digest, pairingScope, SealedDirectory, Snapshot, snapshotKind } from './EncryptedSnapshotCache';
+import { digest, pairingScope, SealedDirectory, Snapshot, snapshotKind, snapshots } from './EncryptedSnapshotCache';
 
 interface RecordV2 {
   version: number;
@@ -48,6 +48,12 @@ export class EncryptedChatArchive implements ChatArchive {
   identity(host: string): string {
     const matches = this.hosts.list().filter(row => row.profile.hostId === host);
     return matches.length === 1 ? pairingScope(matches[0].profile) : '';
+  }
+
+  async home(host: string, scope: string, bot: string): Promise<string> {
+    if (this.files !== snapshots.files || this.identity(host) !== scope) return '';
+    const mapping = await snapshots.read(host, snapshotKind('home', scope, bot));
+    return this.files === snapshots.files && this.identity(host) === scope ? mapping?.payload.home ?? '' : '';
   }
 
   private async legacy(name: string): Promise<Snapshot | undefined> {

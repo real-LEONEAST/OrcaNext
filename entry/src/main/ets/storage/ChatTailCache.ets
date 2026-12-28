@@ -5,7 +5,7 @@ import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatContentFields, ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 import { AutomationSnapshot, readAutomationMessage } from '../ui/models/AutomationMessage';
 
-import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES, CHAT_MEMORY_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES, CHAT_PERSISTED_ITEM_LIMIT, WRITE_DELAY_MS } from './CachePolicy';
+import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES, CHAT_MEMORY_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES, CHAT_PERSISTED_ITEM_LIMIT, PREVIEW_GRACE_MS, WRITE_DELAY_MS } from './CachePolicy';
 
 // The serialized array codec is only for legacy v1 import/export.
 export const CHAT_CACHE_SESSIONS = 12;
@@ -32,6 +32,7 @@ export interface CachedChatTail {
 
 export interface ChatArchive {
   identity(host: string): string;
+  home(host: string, scope: string, bot: string): Promise<string>;
   load(host: string, pairing: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined>;
   save(page: CachedChatTail, current: () => boolean): Promise<boolean>;
   remove(host: string, pairing: string, session: string): Promise<void>;
@@ -481,6 +482,19 @@ export class ChatTailCache {
   private readonly dirty = new Map<string, CachedChatTail>();
   private readonly writing = new Set<CachedChatTail>();
   private readonly archive?: ChatArchive;
+
+  readonly previewGraceMs = PREVIEW_GRACE_MS;
+
+  hydrateHome(host: string, pairing: string, bot: string): Promise<CachedChatTail | undefined> | undefined {
+    const disk = this.archive;
+    if (!this.enabled || !disk || !pairing || !validId(bot) || disk.identity(host) !== pairing) return undefined;
+    return disk.home(host, pairing, bot).then(async (session: string): Promise<CachedChatTail | undefined> => {
+      if (!validId(session) || !this.enabled || disk.identity(host) !== pairing) return undefined;
+      const page = await this.hydrate(host, pairing, session);
+      if (!page || page.homeBotId !== bot || page.pairing !== pairing || page.sessionId !== session) return undefined;
+      return this.localPreview(host, pairing, session, '', '', bot);
+    });
+  }
 
   hydrate(host: string, pairing: string, session: string): Promise<CachedChatTail | undefined> {
     const disk = this.archive;
