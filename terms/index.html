@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+  <title>OrcaNext 用户协议</title>
+  <style>
+:root {
+  color-scheme: light dark;
+  --paper: #fff;
+  --ink: #111418;
+  --text: #292e35;
+  --muted: #58616e;
+  --rule: #dde3ea;
+  --blue: #0a51d6;
+  --alert: #865311;
+  --signal: #bd8231;
+  font-family: "HarmonyOS Sans SC", "HarmonyOS Sans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-size: 100%;
+  line-break: strict;
+  overflow-wrap: anywhere;
+  background: var(--paper);
+  color: var(--text);
+}
+* { box-sizing: border-box; }
+body, p, h1, h2, dl, dd, ol { margin: 0; }
+body {
+  line-height: 1.87;
+  padding: max(1.55rem, env(safe-area-inset-top)) max(5.7vw, env(safe-area-inset-right)) max(2rem, env(safe-area-inset-bottom)) max(5.7vw, env(safe-area-inset-left));
+}
+main { max-width: 43rem; margin-inline: auto; }
+article, header, nav, section, dl > div { min-width: 0; }
+h1, h2, strong, dd { color: var(--ink); font-weight: 700; }
+.eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .4rem .8rem;
+  line-height: 1.55;
+  color: var(--muted);
+  font-size: .875rem;
+}
+.eyebrow strong { display: inline-flex; align-items: center; color: var(--blue); gap: .6em; letter-spacing: .035em; }
+.eyebrow strong::before { content: ""; inline-size: 1.25em; height: .18em; background: currentColor; flex-shrink: 0; }
+h1 { font-size: clamp(1.78rem, 1.14rem + 3vw, 2.5rem); line-height: 1.32; margin-block: .5em .6em; letter-spacing: -.025em; text-wrap: balance; }
+h1 span { display: inline-block; max-width: 100%; }
+dl {
+  border-block: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 5em), 1fr));
+  gap: .7rem 1rem;
+  padding-block: .9rem;
+  font-size: .9rem;
+  line-height: 1.55;
+}
+dt { color: var(--muted); }
+dd { font-weight: 500; margin-top: .14em; font-size: 1.04em; }
+.lead { margin-top: 1.23em; }
+@media screen { .lead strong { display: inline-block; max-width: 100%; } }
+.risk { padding-inline-start: .95em; margin-block-start: 1em; border-inline-start: .18em solid var(--signal); }
+.risk strong { color: var(--alert); }
+p { text-wrap: pretty; }
+p + p { margin-top: .76em; }
+nav { margin-top: 1.65rem; border-block: 1px solid var(--rule); padding-block: .9rem; }
+nav h2 { font-size: .86rem; font-weight: 500; color: var(--muted); line-height: 1.6; }
+ol { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.25em), 1fr)); gap: .05em .55em; font-size: .9375rem; margin-top: .32em; }
+a { text-decoration: none; color: var(--blue); text-underline-offset: .22em; }
+a:focus-visible { outline: .13em solid var(--blue); outline-offset: .16em; border-radius: .12em; }
+a:hover { text-decoration: underline; }
+nav a { display: flex; gap: .6em; align-items: baseline; padding-block: .61em; line-height: 1.55; }
+nav b, h2 b { font-family: "HarmonyOS Sans", "Segoe UI", Arial, sans-serif; font-variant-numeric: tabular-nums; }
+nav b { flex-shrink: 0; white-space: nowrap; color: var(--muted); font-size: .86em; font-weight: 500; }
+.full, li.other { display: none; }
+section { margin-block-start: 1.95em; scroll-margin-top: 1.4em; }
+section + section { padding-block-start: 1.95em; border-block-start: 1px solid var(--rule); }
+section h2 { display: flex; align-items: baseline; gap: .6em; font-size: 1.25em; line-height: 1.48; margin-bottom: .7em; text-wrap: balance; }
+h2 b { color: var(--blue); font-size: .79em; font-weight: 600; }
+section:focus-visible, body:focus-visible { outline: none; }
+section:focus-visible h2 b, section:target h2 b { text-decoration: underline; text-decoration-thickness: .12em; text-underline-offset: .29em; }
+footer { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .9em; border-top: 1px solid var(--rule); margin-top: 2.5rem; padding-top: 1.1rem; color: var(--muted); font-size: .9rem; }
+footer a { padding-block: .55em; }
+@media screen and (min-width: 23em) { body { font-size: 1.0625rem; } }
+@media screen and (min-width: 40em) {
+  body { padding-block: 3.5rem; }
+  dl { font-size: .9375rem; }
+  dl > div { display: flex; align-items: baseline; gap: .72em; flex-wrap: wrap; }
+  dd { margin-top: 0; }
+  section { margin-block-start: 2.25em; }
+  section + section { padding-block-start: 2.25em; }
+  section h2 { font-size: 1.36em; }
+  nav ol { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media screen and (min-width: 68em) {
+  body { padding: 4.25rem 4vw; }
+  main { max-width: 62rem; display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 43rem); grid-template-rows: auto 1fr; column-gap: 4.5rem; }
+  header, article { grid-column: 2; }
+  nav { grid-column: 1; grid-row: 1 / 3; align-self: start; margin: 0; padding: 0 1.2rem 0 0; border: 0; border-right: 1px solid var(--rule); }
+  nav h2 { color: var(--ink); font-weight: 700; font-size: 1rem; }
+  nav ol { display: block; margin-top: 1.1rem; }
+  nav a { color: var(--text); gap: .9em; padding-block: .69em; }
+  nav a:hover, nav a:focus-visible { color: var(--blue); }
+  li.other { display: list-item; }
+  .full { display: inline; }
+  .short { display: none; }
+  article { border-top: 1px solid var(--rule); margin-top: 2.25em; }
+}
+@media screen and (min-width: 68em) and (min-height: 44em) {
+  nav { position: sticky; top: 2.1rem; }
+}
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    --paper: #101215;
+    --ink: #f5f6f8;
+    --text: #d9dde3;
+    --muted: #aab3c0;
+    --rule: #333941;
+    --blue: #87b4ff;
+    --alert: #ffcd87;
+    --signal: #cb944f;
+  }
+}
+@media (forced-colors: active) {
+  a { text-decoration: underline; }
+  .risk { border-color: CanvasText; }
+}
+@page {
+  size: A4;
+  margin: 19mm 21mm 20mm;
+  @bottom-left { content: "OrcaNext 用户协议　 /　华为版 0.4.2"; color: #585f6b; font: 9pt "Microsoft YaHei", sans-serif; }
+  @bottom-right { content: counter(page) "  /  " counter(pages); color: #505b6b; font: 9pt "Segoe UI", sans-serif; }
+}
+@media print {
+  :root { color-scheme: light; --text: #16191e; }
+  body { padding: 0; font-size: 10.8pt; line-height: 1.59; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  main { max-width: none; display: block; }
+  nav, footer { display: none; }
+  h1 { font-size: 23pt; margin: 7pt 0 9pt; }
+  .eyebrow { font-size: 10pt; }
+  dl { font-size: 10pt; padding: 6pt 0; }
+  dl > div { display: flex; gap: 9pt; align-items: baseline; }
+  dd { margin: 0; }
+  .lead { margin-top: 9pt; }
+  .risk { margin-top: 6pt; }
+  section, section + section { padding: 0; margin-top: 14pt; border: none; }
+  section:nth-of-type(4), section:nth-of-type(8) { break-before: page; margin-top: 0; }
+  section h2 { font-size: 14pt; margin-bottom: 5pt; break-after: avoid; }
+  p { break-inside: avoid; orphans: 2; widows: 2; }
+  p + p { margin-top: 5pt; }
+  section:target h2 b { text-decoration: none; }
+}
+  article p a{text-decoration:underline;overflow-wrap:anywhere}
+@media screen and (max-width:39.99em){dl{grid-template-columns:1fr 1fr}dl>div:first-child{grid-column:1/-1;display:flex;align-items:baseline;gap:.7em}}
+@media print{dl{grid-template-columns:1fr 1fr 1fr}dl>div{gap:5pt}article a{color:#10468b}}
+@media screen and (min-width:40em) and (max-width:47em){dl>div{display:block}}
+@media screen and (min-width:68em) and (max-height:49em){nav{position:static}}
+</style>
+</head>
+<body id="top" tabindex="-1">
+  <main>
+    <header>
+      <div class="eyebrow"><strong>中国大陆</strong><span>华为应用市场版　0.4.2（1000014）</span></div>
+      <h1><span>OrcaNext</span> <span>用户协议</span></h1>
+      <dl>
+        <div><dt>运营者</dt><dd>徐钰森</dd></div>
+        <div><dt>发布日期</dt><dd>2026年12月28日</dd></div>
+        <div><dt>生效日期</dt><dd>2026年12月28日</dd></div>
+      </dl>
+      <p class="lead">本协议仅适用于中国大陆的 OrcaNext 华为版 0.4.2，不追溯替换旧版。<strong>阅读本页不会签署协议。</strong></p>
+      <p class="risk"><strong>远程操作可能改动或删除文件，第三方服务也可能产生费用。</strong> 断开后任务仍可能继续。重试前请先在电脑上核对结果。</p>
+    </header>
+    <nav aria-label="条款导航">
+      <h2><span class="short">常用条款</span><span class="full">用户协议目录</span></h2>
+      <ol><li class="other"><a href="#s01"><b>01</b><span class="full">服务范围与签署</span></a></li>
+<li><a href="#s02"><b>02</b><span class="full">配对与凭据</span><span class="short">配对与凭据</span></a></li>
+<li><a href="#s03"><b>03</b><span class="full">直连与中转</span><span class="short">直连与中转</span></a></li>
+<li><a href="#s04"><b>04</b><span class="full">远程操作与审批</span><span class="short">操作与审批</span></a></li>
+<li><a href="#s05"><b>05</b><span class="full">文件、外部服务与费用</span><span class="short">服务与费用</span></a></li>
+<li class="other"><a href="#s06"><b>06</b><span class="full">AI 输出与标识</span></a></li>
+<li class="other"><a href="#s07"><b>07</b><span class="full">内容权利与开源许可</span></a></li>
+<li><a href="#s08"><b>08</b><span class="full">停止使用与解除配对</span><span class="short">解除配对</span></a></li>
+<li><a href="#s09"><b>09</b><span class="full">个人信息与撤回同意</span><span class="short">撤回同意</span></a></li>
+<li class="other"><a href="#s10"><b>10</b><span class="full">协议更新与责任</span></a></li>
+<li class="other"><a href="#s11"><b>11</b><span class="full">争议处理与联系</span></a></li>
+</ol>
+    </nav>
+    <article aria-label="用户协议正文">
+<section id="s01" tabindex="-1" aria-labelledby="t01">
+<h2 id="t01"><b>01</b><span>服务范围与签署</span></h2>
+<p>OrcaNext 是独立开发的第三方开源鸿蒙客户端。本协议由您与上方所列的运营者（下称“我们”）订立。Orca 桌面端和模型服务由各自的提供方运营。</p>
+<p>您无需注册 OrcaNext 账号。远程操作需要一台保持在线并运行兼容版 Orca 桌面端的电脑。您可查看会话、工作区和文件，发送消息或处理审批请求。具体功能取决于两端版本、网络、配置和您的权限。</p>
+<p><strong>华为系统负责提示签署隐私政策，并在用户协议关联后提示签署用户协议。</strong> 您可以在「设置」中分别阅读两份文件。若无法打开，请点「重新查询」，仍无法阅读时请暂停使用并联系服务方。</p>
+<p>您可以拒绝并退出。未签齐、需重签或系统状态无法核实时，客户端暂停远程操作。阅读本页不会代替系统签署。</p>
+<p><strong>首发服务仅面向年满 14 周岁（含 14 周岁）的用户。未满 14 周岁的用户不在首发服务范围内。未成年人须事先获得监护人同意，方可使用本服务。</strong></p>
+</section>
+<section id="s02" tabindex="-1" aria-labelledby="t02">
+<h2 id="t02"><b>02</b><span>配对与凭据</span></h2>
+<p><strong>请只连接自己的电脑或经授权使用的电脑。</strong> 请遵守所在组织的安全要求，确认配对码来源可信，核对地址和连接方式后再配对。请勿转发配对码、二维码或配对链接。请妥善保管密码和密钥。</p>
+<p>保存凭据后，客户端可以自动重连。<strong>启用应用锁后，实际锁定会关闭活动连接，停止配对探测。</strong> 解锁后会尝试恢复符合条件的连接，手动断开的电脑仍保持断开。未启用应用锁时，切到后台可能保留连接。</p>
+<p>应用锁不为资料额外加密。若设备遗失或凭据泄露，请尽快在电脑端撤销授权并检查操作记录。</p>
+</section>
+<section id="s03" tabindex="-1" aria-labelledby="t03">
+<h2 id="t03"><b>03</b><span>直连与中转</span></h2>
+<p>直连需要设备互通。<strong>只想直连，请生成只含直连信息的码，核对页面仅显示「局域网直连」。</strong> 若还显示「支持官方中转」，请换码。</p>
+<p>含中转信息时，首次配对和自动重连可能短时并行尝试两条路径。中转需电脑端登录并启用。中转服务可能在境外处理来源 IP、连接时间和路由标识。即使直连成功，也可能准备中转凭据。</p>
+<p>在「设置」的「电脑连接偏好」中，打开对应电脑的「…」菜单，改为「仅局域网」会限制该电脑的连接路径。已有连接可能重建，中转资料仍可能保留，电脑自身仍可联网。</p>
+</section>
+<section id="s04" tabindex="-1" aria-labelledby="t04">
+<h2 id="t04"><b>04</b><span>远程操作与审批</span></h2>
+<p>发送任务、批准请求或输入终端命令，都可能让电脑立即执行操作。例如，批准清理目录可能删除其中的文件，批准运行工具可能把项目内容发给外部服务。请先备份重要资料，再核对目标电脑、工作区、指令和授权范围。</p>
+<p><strong>选择「自动审批」或「完全访问（不询问）」后，助手可能不再逐项征求您的确认。</strong> 可选模式取决于电脑端和助手。看不清影响时，请先拒绝请求或暂停操作，到电脑端核实。</p>
+<p>网络中断或没有收到回复时，操作可能已完成。重复发送可能再次执行，或重复消耗第三方服务额度。若需停止任务，请在电脑端检查并停止相应任务，确认最终状态。</p>
+</section>
+<section id="s05" tabindex="-1" aria-labelledby="t05">
+<h2 id="t05"><b>05</b><span>文件、外部服务与费用</span></h2>
+<p>发送的文件和远程网页输入会传到配对电脑，包括您提交的网页登录信息。电脑可能按配置将消息、文件或项目内容交给模型、工具或网站。打开链接或分享文件前，请核对目标网站、接收应用和文件内容，勿运行来源不明的文件。</p>
+<p>桌面端、中转、模型、工具和网站由各自的提供方运营，可能按各自条款计费。<strong>若您或所在组织已开通付费服务，使用相关功能可能消耗额度或产生费用。</strong> 请核对使用的账号、套餐和计费规则。运营商网络流量费按您与运营商的约定另行结算。</p>
+<p><strong>现阶段，OrcaNext 华为版客户端可免费下载和使用，应用内不收费。</strong> 本应用不设应用内购买、订阅或扣款项目，也不代收上述第三方服务费用。如本客户端收费安排发生变化，我们将按第 10 条提前说明。</p>
+</section>
+<section id="s06" tabindex="-1" aria-labelledby="t06">
+<h2 id="t06"><b>06</b><span>AI 输出与标识</span></h2>
+<p>电脑端配置的 AI 助手可能给出错误的说明、代码或命令。执行、采用或发布前，请核对事实、来源、使用许可和运行结果。不要仅凭助手回复判断操作已成功。</p>
+<p><strong>对外发布生成内容时，请主动声明其来源，并使用发布平台的标识功能。</strong> 请保留原有的生成内容提示和文件标识，不得恶意删除、篡改、伪造或隐匿。复制文字、另存或分享文件时，请先检查标识是否保留。没有标识也不能据此判断内容出自人工。</p>
+</section>
+<section id="s07" tabindex="-1" aria-labelledby="t07">
+<h2 id="t07"><b>07</b><span>内容权利与开源许可</span></h2>
+<p>使用本应用不会转让您对项目和文件原有的权利。请只处理有权使用的资料，不得越权访问、破坏系统、传播违法内容，或侵害他人隐私、商业秘密和知识产权。</p>
+<p>OrcaNext 的开源代码按 MIT 许可原样提供。复制或分发全部代码或其中的实质部分时，请保留版权和许可声明。第三方组件和素材适用各自许可。本协议不限制开源许可授予您的权利。</p>
+</section>
+<section id="s08" tabindex="-1" aria-labelledby="t08">
+<h2 id="t08"><b>08</b><span>停止使用与解除配对</span></h2>
+<p><strong>「断开」会暂停该电脑的连接并保留配对。</strong> 如需继续，选「重新连接」。若要解除配对，请同时处理本机记录和电脑端授权。</p>
+<p><strong>在本机</strong>，进入「设置」的「电脑连接偏好」，点电脑旁的「…」，确认「删除电脑」。成功后移除该条目及连接凭据。重新使用需要重新配对。如删除失败，请重试并在电脑端核查。</p>
+<p><strong>在电脑端</strong>，请另行撤销该设备的授权并核实结果，必要时联系管理员。设备遗失时请优先撤销授权。</p>
+<p>删除后部分防降级公钥等记录可能保留。要一并清除各电脑的预览和选路记录，可在「设置」点「清除预览和网络记忆」。这些操作都不能撤销已执行的命令或保证停止电脑任务。请另行管理电脑文件、另存和分享的副本。</p>
+</section>
+<section id="s09" tabindex="-1" aria-labelledby="t09">
+<h2 id="t09"><b>09</b><span>个人信息与撤回同意</span></h2>
+<p>另行提供的<a href="../privacy/">《OrcaNext 隐私政策》</a>说明个人信息处理方式和权利行使途径。您可依法查阅、复制、更正或请求删除个人信息，限制或拒绝相关处理。对需要您同意的处理，您有权撤回同意。</p>
+<p>在「设置」的「隐私政策」中点「撤回同意」，再点「确认撤回并退出」。客户端先停止会话、重连和通知，再向系统申请撤回。核实成功后退出。未确认时按提示重试，重新打开时按系统提示操作。</p>
+<p><strong>撤回会保留配对和应用锁设置，也不会自动清空磁盘资料。</strong> 如需清理，可先按第 08 条操作。撤回不影响先前基于同意所作处理的效力。</p>
+</section>
+<section id="s10" tabindex="-1" aria-labelledby="t10">
+<h2 id="t10"><b>10</b><span>协议更新与责任</span></h2>
+<p>如需修改协议，我们会说明变更内容和生效日期。涉及费用、授权范围或责任等重要变化时，我们会在生效前显著提示，并在依法需要时重新征得您的同意。您可拒绝变更并停止使用。阅读或继续使用本身不代表同意新条款。</p>
+<p>网络、电脑状态或第三方服务变化可能导致延迟、中断或结果未同步。发生损失时，各方依法承担相应责任。<strong>本协议不排除或限制您的法定消费者权益，也不免除我们依法应承担的责任。</strong></p>
+</section>
+<section id="s11" tabindex="-1" aria-labelledby="t11">
+<h2 id="t11"><b>11</b><span>争议处理与联系</span></h2>
+<p>本协议适用中华人民共和国法律。法律另有强制性规定的，依照其规定。发生争议时，您可与我们协商，依法申请调解、向有关部门投诉，或向有管辖权的人民法院起诉。</p>
+<p><strong>服务与投诉邮箱</strong>　<a href="mailto:leoneast@foxmail.com">leoneast@foxmail.com</a>。您可来信要求解释条款、反馈问题、投诉或提出权利请求。请只提供处理问题所需的信息，不要发送配对码、密码或项目机密。</p>
+<p><strong>自收到您的隐私权利请求或投诉之日起，我们将在 15 个工作日内受理并处理。</strong>必要的身份核验不改变起算时间。</p>
+<p>结案后，我们即删除普通来信和附件中不再需要的部分。仅依法必须保留或处理争议所需的部分除外。</p>
+</section>
+<footer><a href="../privacy/">OrcaNext 隐私政策</a><a href="#top">返回页首 ↑</a></footer>
+    </article>
+  </main>
+</body>
+</html>
