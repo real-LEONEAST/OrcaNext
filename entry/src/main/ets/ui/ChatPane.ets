@@ -161,6 +161,7 @@ export struct ChatPane {
   @State private skippingQuestion: boolean = false;
   @State private questionChoice: number = -1;
   private lastStatus?: ChatStatus;
+  private questionVersion = 0;
   private stopChatStatus?: () => void;
   @State private goalText: string = '';
   @State private liveGoal: ThreadGoal | null = null;
@@ -1205,6 +1206,7 @@ export struct ChatPane {
     const question = currentAsyncQuestion(status, this.sessionId, row?.preview ? undefined : row?.item);
     if (JSON.stringify(this.asyncQuestion) !== JSON.stringify(question)) {
       this.questionChoice = -1;
+      this.questionVersion++;
       this.asyncQuestion = question;
     }
   }
@@ -2529,22 +2531,19 @@ export struct ChatPane {
     Column({ space: 6 }) {
       Text(question.header || localized($r('app.string.agent22_question_title')))
         .fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
-      Scroll() {
-        Column({ space: 6 }) {
-          Text(question.text).fontSize(15).fontColor($r('app.color.orca_ink')).width('100%')
-          ForEach(question.options ?? [], (choice: AsyncChoice, index: number) => {
-            Button({ type: ButtonType.Normal }) {
-              Text((this.questionChoice === index ? '◉ ' : '○ ') + choice.label +
-                (choice.description ? '\n' + choice.description : '')).width('100%').fontSize(14)
-                .fontColor($r('app.color.orca_ink'))
-            }.width('100%').constraintSize({ minHeight: 40 }).padding(8).borderRadius(10)
-              .backgroundColor(this.questionChoice === index ? $r('app.color.orca_soft_accent') : $r('app.color.orca_panel'))
-              .enabled(this.questionReady(question)).onClick(() => {
-                if (this.questionReady(question)) this.questionChoice = index;
-              })
-          }, (choice: AsyncChoice, index: number) => JSON.stringify([index, question, this.generation]))
-        }.width('100%')
-      }.constraintSize({ maxHeight: 210 }).scrollBar(BarState.Off)
+      // The composer dock already scrolls. Keep one scroll owner for the card and input.
+      Text(question.text).fontSize(15).fontColor($r('app.color.orca_ink')).width('100%')
+      ForEach(question.options ?? [], (choice: AsyncChoice, index: number) => {
+        Button({ type: ButtonType.Normal }) {
+          Text((this.questionChoice === index ? '◉ ' : '○ ') + choice.label +
+            (choice.description ? '\n' + choice.description : '')).width('100%').fontSize(14)
+            .fontColor($r('app.color.orca_ink'))
+        }.width('100%').constraintSize({ minHeight: 40 }).padding(8).borderRadius(10)
+          .backgroundColor(this.questionChoice === index ? $r('app.color.orca_soft_accent') : $r('app.color.orca_panel'))
+          .enabled(this.questionReady(question)).onClick(() => {
+            if (this.questionReady(question)) this.questionChoice = index;
+          })
+      }, (choice: AsyncChoice, index: number) => JSON.stringify([index, this.questionVersion, this.generation]))
       Row({ space: 8 }) {
         if (this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
           Button($r('app.string.agent22_question_skip')).enabled(this.questionReady(question))

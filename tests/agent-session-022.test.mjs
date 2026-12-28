@@ -443,7 +443,7 @@ function questionFixture() {
   const host = { state: ConnectionState.Connected, connectionEpoch: 2, profile: { hostId: 'h', publicKeyB64: 'paired' } };
   const gate = Promise.withResolvers();
   const { rpc, calls } = mockRpc(() => gate.promise);
-  Object.assign(ui, { messages: new Map(), visible: true, active: true, online: true, canWrite: true, promptReady: true, prompts: [],
+  Object.assign(ui, { messages: new Map(), questionVersion: 0, visible: true, active: true, online: true, canWrite: true, promptReady: true, prompts: [],
     hostId: 'h', sessionId: 'chat', journalEpoch: 'j', timeline: { journalEpoch: 'j', fence: 8, trackFence() {} },
     generation: 1, connectionEpoch: 2, activeEpoch: 2, capabilities: [SKIP_ASYNC_QUESTIONS], draft: new ChatDraft(),
     previewIdentity: pairingScope(host.profile), service: { getHostSnapshot: () => host, rpcFor: () => rpc }, queueWhileBusy: () => false });
@@ -457,8 +457,12 @@ test('question send and skip check identity, current revision, active prompt and
     const { ui, calls, gate, host } = questionFixture();
     const first = ui.asyncQuestion;
     ui.questionChoice = 1;
+    const revision = ui.questionVersion;
+    ui.showQuestion(waiting);
+    assert.equal(ui.questionVersion, revision);
     ui.showQuestion({ ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, header: 'revision' } });
     assert.equal(ui.questionChoice, -1);
+    assert.equal(ui.questionVersion, revision + 1);
     await ui.answerQuestion(first, skip);
     const question = ui.asyncQuestion;
     ui.questionChoice = 1;
