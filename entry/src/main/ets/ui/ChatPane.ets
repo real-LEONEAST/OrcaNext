@@ -3716,8 +3716,9 @@ export struct ChatPane {
   deliveryNotices() {
     Column({ space: SPACING.sm }) {
       if (this.draft.storageFailed) {
-        Notice({ title: localized($r('app.string.draft_storage_error')),
-          action: this.draft.retryStorage ? localized($r('app.string.action_retry')) : '',
+        Notice({ title: this.draft.previewConflict ? localized($r('app.string.draft_preview_conflict')) :
+          localized($r('app.string.draft_storage_error')),
+          action: !this.draft.previewConflict && this.draft.retryStorage ? localized($r('app.string.action_retry')) : '',
           onAction: () => { this.draft.retryStorage?.(); } })
       }
       if (this.sendProblem) {

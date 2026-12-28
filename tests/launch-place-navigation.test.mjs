@@ -837,3 +837,31 @@ test('D2 a legacy summary without a pane opens a backable placeholder without re
   await page.openAgent({...target,previewPairing:'stale',paneKey:chatPaneKey('A')},env.tree);
   assert.equal(page.stack.length,0);
 });
+
+for(const value of ['replacement',''])test('opening-session preserves a new edit through the old send callback and route swap: '+value,async t=>{
+  const {env,page}=fixture(t);
+  cache(env);
+  const scope=pairingScope(env.host.profile);
+  const live=page.drafts.chat(hostId,session.sessionId,scope);
+  live.editText('sent');
+  live.busy=true;
+  live.pendingVersion=live.version;
+  const message=live.pendingSend={envelope:{clientOperationId:'op'}};
+  const gate=Promise.withResolvers();
+  env.before=key=>key==='tree'?gate.promise:undefined;
+  const opening=page.openAgent({hostId,paneKey:chatPaneKey(session.sessionId),worktreeId:env.tree.id});
+  assert.equal(page.stack.at(-1).name,'opening-session');
+  const copy=page.openingDraft;
+  copy.editText('first');
+  copy.editText(value);
+  const pane=source('ui/ChatPane');
+  const sender=methods(part(pane,'  private settleSend(', '  private settlePublishedSend('));
+  Object.assign(sender,{draft:live,service:{},scheduleBottom:()=>{}}).settleSend(message);
+  live.busy=false;
+  gate.resolve();
+  await opening;
+  assert.equal(page.stack.at(-1).name,'session');
+  assert.equal(page.drafts.chat(hostId,session.sessionId,scope).text,value);
+  assert.equal(copy.pendingSend,undefined);
+  assert.equal(live.pendingSend,undefined);
+});

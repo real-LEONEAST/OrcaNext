@@ -73,11 +73,44 @@ export class ChatDraft {
   retryStorage?: () => Promise<void>;
   private readonly editors = new Set<ChatDraft>();
   private owner?: ChatDraft;
+  private ownerVersion = 0;
+  private acceptedVersion = -1;
+  private waitingForSentClear = false;
+  private unsyncedEdit = false;
+  previewConflict = false;
 
   linkPreview(source: ChatDraft): void {
     this.owner = source;
-    this.retryStorage = source.retryStorage;
+    this.ownerVersion = source.version;
+    this.waitingForSentClear = !!source.pendingSend && source.pendingVersion === source.version;
     this.observePreview();
+    this.onEdit = () => this.forwardEdit();
+    this.retryStorage = async (): Promise<void> => {
+      if (this.retired || source.retired) return;
+      if (this.unsyncedEdit) this.forwardEdit();
+      if (!this.unsyncedEdit) await source.retryStorage?.();
+    };
+  }
+
+  private forwardEdit(): void {
+    const source = this.owner;
+    if (!source || source.retired || this.retired) return;
+    // The only intervening version a preview may cross is the empty edit
+    // produced by acceptance of the exact message pending when it opened.
+    if (this.waitingForSentClear && source.acceptedVersion === this.ownerVersion &&
+      source.version === this.ownerVersion + 1 && !source.text) this.ownerVersion = source.version;
+    this.previewConflict = source.version !== this.ownerVersion;
+    this.unsyncedEdit = this.previewConflict || !!source.pendingCommand || (source.busy && !source.pendingSend);
+    if (this.unsyncedEdit) {
+      this.storageFailed = true;
+      return;
+    }
+    // The prepared RPC owns an immutable body. Advancing the draft immediately
+    // protects both a new edit and an intentional clear from the old receipt.
+    this.waitingForSentClear = false;
+    source.replaceText(this.text, this.caret);
+    this.ownerVersion = source.version;
+    this.storageFailed = source.storageFailed || !!source.pendingSend;
   }
 
   observePreview(): void {
@@ -87,7 +120,7 @@ export class ChatDraft {
       return;
     }
     this.owner.editors.add(this);
-    this.storageFailed = this.owner.storageFailed;
+    this.storageFailed = this.unsyncedEdit || this.owner.storageFailed;
   }
 
   releasePreview(): void {
@@ -96,7 +129,10 @@ export class ChatDraft {
 
   storageResult(failed: boolean): void {
     this.storageFailed = failed;
-    this.editors.forEach(copy => copy.storageFailed = failed);
+    this.editors.forEach(copy => {
+      if (copy.version && copy.ownerVersion !== this.version) copy.previewConflict = true;
+      copy.storageFailed = failed || copy.unsyncedEdit || copy.previewConflict;
+    });
   }
   version = 0;
   caret = 0;
@@ -205,6 +241,7 @@ export class ChatDraft {
 
   acceptSent(version: number): void {
     if (this.retired || this.version !== version) return;
+    this.acceptedVersion = version;
     this.fileReferences = [];
     this.replaceText('');
   }
@@ -300,28 +337,16 @@ export class Drafts {
       return copy;
     }
     copy.linkPreview(source);
-    const version = source.version;
-    const restore = (): void => {
-      if (!source.retired && !source.pendingSend && !source.pendingCommand && !source.busy && source.text) {
-        copy.restore(source.text, source.caret);
-      }
-    };
-    restore();
+    if (!source.pendingCommand && source.text && ((!source.pendingSend && !source.busy) ||
+      (source.pendingSend && source.pendingVersion !== source.version))) {
+      copy.restore(source.text, source.caret);
+    }
     copy.loading = source.loading;
-    let expected = version;
-    copy.onEdit = () => {
-      if (source.retired || source.version !== expected || source.pendingSend || source.pendingCommand || source.busy) {
-        copy.storageFailed = true;
-        return;
-      }
-      source.replaceText(copy.text, copy.caret);
-      expected = source.version;
-    };
     return copy;
   }
 
   transferPreview(host: string, target: string, scope: string, preview: ChatDraft): void {
-    if (!preview.text || !preview.version || preview.retired) return;
+    if (!preview.text || !preview.version || preview.retired || preview.previewConflict) return;
     const draft = this.chat(host, target, scope);
     const version = preview.version;
     const apply = (): void => {

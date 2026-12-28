@@ -129,3 +129,73 @@ test('preview can retry a read, newer user input and changed pairing remain auth
   assert.equal(preview.retryStorage, undefined);
   await d.storage.flush();
 });
+
+for (const timing of ['before','after','refused']) {
+  for (const value of ['', '新输入🙂', 'sent']) {
+    test('preview edits cross only the original receipt, timing=' + timing + ' length=' + value.length, async () => {
+      const book=open(), source=await get(book);
+      source.editText('sent');
+      await book.storage.flush();
+      const sent = source.pendingVersion = source.version;
+      source.pendingSend={body:{text:'sent'}};
+      source.busy=true;
+      const copy=book.preview('h','session','a');
+      copy.mounted++;
+      const settle=()=>{
+        assert.equal(source.pendingSend.body.text,'sent');
+        source.pendingSend=undefined;
+        if(timing!=='refused')source.acceptSent(sent);
+        source.busy=false;
+      };
+      if(timing==='after')settle();
+      copy.editText('first');
+      copy.editText(value, value.length);
+      assert.equal(copy.pendingSend,undefined);
+      await book.storage.flush();
+      assert.equal((await get()).text,value);
+      if(timing!=='after')settle();
+      book.transferPreview('h','session','a',copy);
+      await copy.retryStorage();
+      await book.storage.flush();
+      assert.equal(copy.storageFailed,false);
+      assert.equal((await get(book)).text,value);
+      assert.equal((await get()).text,value);
+    });
+  }
+}
+test('an unrelated save cannot clear a conflict or make an ABA edit overwrite the verified draft', async()=>{
+  const book=open(),source=await get(book);
+  source.editText('first');
+  source.pendingSend={};
+  source.pendingVersion=source.version;
+  const copy=book.preview('h','session','a');
+  const sent=source.version;
+  source.editText('newer');
+  source.editText('first');
+  source.pendingSend=undefined;
+  source.acceptSent(sent);
+  copy.editText('uncommitted');
+  await book.storage.flush();
+  await copy.retryStorage();
+  assert.ok(copy.storageFailed && copy.previewConflict);
+  assert.equal(copy.text,'uncommitted');
+  assert.equal((await get()).text,'first');
+});
+test('failed save after a linked edit can be retried from the visible editor after acknowledgement', async()=>{
+  const book=open(),source=await get(book);
+  source.editText('sent');
+  await book.storage.flush();
+  const sent=source.pendingVersion=source.version;
+  source.pendingSend={};
+  const copy=book.preview('h','session','a');
+  copy.editText('edited',2);
+  source.pendingSend=undefined;
+  source.acceptSent(sent);
+  failRename(true);
+  await book.storage.flush();
+  assert.equal(copy.storageFailed,true);
+  failRename(false);
+  await copy.retryStorage();
+  const reboot=await get();
+  assert.deepEqual([copy.storageFailed,reboot.text,reboot.caret],[false,'edited',2]);
+});
