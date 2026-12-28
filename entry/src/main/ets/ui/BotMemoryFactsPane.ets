@@ -607,7 +607,7 @@ export struct BotMemoryFactsPane {
           Text(this.editMeta()).fontSize(META.fontSize).fontColor($r('app.color.orca_muted')).width('100%')
         }
         TextArea({ text: this.editDraft, placeholder: t('bot_memory_fact_edit_placeholder', '输入新的正文') })
-          .height(120).width('100%').maxLength(20000).enabled(!this.writing)
+          .barState(BarState.Off).height(120).width('100%').maxLength(20000).enabled(!this.writing)
           .onChange((value: string) => { this.editDraft = value; })
         if (this.editDraft.trim().length === 0) {
           Text(t('bot_memory_fact_blank_hint', '正文不能为空白。')).fontSize(META.fontSize)
