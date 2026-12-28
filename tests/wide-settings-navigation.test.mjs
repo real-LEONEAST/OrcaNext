@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
-import { replaceTopDetail } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { activeSection, replaceTopDetail } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { launchTab } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
 import { moveTabOrderItem, parseHiddenTabs, parseTabOrder, resolveCompactBottomTabs, resolveMoreSheetTabs, resolveRailTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import { LIST_DIVIDER_WIDTH, RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
@@ -40,12 +40,12 @@ function router(width) {
   };
   const page = handlers(index, ['compact', 'expanded', 'listWidth', 'windowChanged', 'handleBottomTabTap',
     'openMoreTab', 'openDetail', 'changeSection', 'popPage', 'onBackPress', 'syncRoute',
-    'expandedDesktop', 'showRail', 'needsFullTitle', 'desktopDetailStart', 'chromeColor'], {
-    widthClass, RAIL_WIDTH, LIST_DIVIDER_WIDTH, wideLayout, fitsTitleBesideRail, resolveChromeSurface,
+    'expandedDesktop', 'showRail', 'needsFullTitle', 'desktopDetailStart', 'chromeColor', 'rememberTab', 'rootTab'], {
+    widthClass, RAIL_WIDTH, LIST_DIVIDER_WIDTH, wideLayout, activeSection, fitsTitleBesideRail, resolveChromeSurface,
     $r: key => key.split('.').at(-1), replaceTopDetail, parseHiddenTabs, isBotChatRoute: () => false
   });
   return Object.assign(page, {
-    paths, stack, metrics: { width, height: 800 }, topRoute: '', section: 'feed', navigationRequest: 0,
+    paths, stack, metrics: { width, height: 800 }, topRoute: '', section: 'feed', mountedTabs: ['feed'], navigationRequest: 0,
     tabOrder: () => parseTabOrder(), finishMore() { this.moreOpen = false; },
     syncVisibleChat() {}, syncItemCounts() {}, reportChrome() {}, tryLaunch() {}
   });
@@ -141,7 +141,8 @@ test('medium navigation is available over full pages, inside lists and inside th
   assert.equal(router(1040).listWidth(999), 340);
   assert.equal(index.match(/SettingsPage\(\{/g)?.length, 1);
   assert.match(index, /name === 'settings'\) \{\s+SettingsPage\(\{[^]*?wide: !this\.compact\(\)[^]*?listWidth: this\.listWidth\(\), listDivider: this\.listDivider, mediumNavigation: this\.mediumNavigation/);
-  assert.match(index, /wideLayout\(this\.section, this\.topRoute\) === 'list'\) \{\s+this\.wideList\(\)\s+this\.listDivider\(\)/);
+  assert.match(index, /if \(!this\.compact\(\)\) \{\s+this\.wideList\(\)\s+if \(wideLayout\(this\.section, this\.topRoute\) === 'list'\) \{\s+this\.listDivider\(\)/);
+  assert.match(index, /wideList\(\) \{[^]*?\.visibility\(wideLayout\(this\.section, this\.topRoute\) === 'list' \? Visibility\.Visible : Visibility\.None\)/);
   assert.match(index, /wideLayout\(this\.section, this\.topRoute\) === 'full'\) \{\s+this\.mediumNavigation\(\)/);
   assert.match(index, /mediumNavigation\(\) \{\s+if \(!this\.expanded\(\) && !this\.compact\(\)\)[^]*?this\.primaryNavItems\(\)/);
   assert.match(index, /wideList\(\) \{\s+Column\(\) \{\s+this\.mediumNavigation\(\)/);

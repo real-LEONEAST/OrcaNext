@@ -822,7 +822,7 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
     let unavailable = false;
     let emit;
     const now = Date.now();
-    const notice = { type: 'notification', source: 'agent-task-complete', title: name, body: 'Ready',
+    const notice = { type: 'notification', source: 'agent-task-complete', agentState: state, title: name, body: 'Ready',
       worktreeId: 'fixture-worktree', paneKey, notificationSeq: 1, notificationEpoch: 'epoch', emittedAt: now,
       notificationId: 'same-id' };
     return {
@@ -902,6 +902,8 @@ test('agent feed reads two paired hosts and reconciles live, missed and dismisse
   await feed.markRead(ready, ready.time);
   await until(() => !snapshot.rows.find(row => row.hostId === second.hostId).unread);
   assert.equal(snapshot.rows.find(row => row.hostId === first.hostId).unread, true);
+  assert.equal(snapshot.notices.length, 2, 'reading a pane does not dismiss pending prompts');
+  feed.dismiss(snapshot.notices.find(row => row.hostId === second.hostId).key);
   assert.equal(snapshot.notices.length, 1);
   assert.equal(a.requests.some(request => request.method === 'agentActivity.setRead'), false);
   hostA.dismiss();

@@ -3,15 +3,16 @@ import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { AgentNotice } from '../rpc/AgentActivity';
-import { AgentNotifyTarget, agentNotifyId, encodeAgentNotifyTarget } from './AgentNotifyHint';
+import type { AgentTarget } from '../rpc/AgentActivity';
+import {
+  AgentAlert, AgentNotifyTarget, agentNotifyId, encodeAgentNotifyTarget, requiresOwnerAction, STATUS_NOTIFICATION_ID
+} from './AgentNotifyHint';
 import { t } from '../ui/models/Localizer';
 
 const STORE_NAME = 'orcanext-agent-notify';
 const ENABLED_KEY = 'systemNotifications';
 const PERMISSION_ASKED_KEY = 'permissionAsked';
 const SILENT_MIGRATED_KEY = 'silentStatusMigrated';
-const STATUS_NOTIFICATION_ID = 7001;
 const DOMAIN = 0x0000;
 const TAG = 'OrcaNext';
 
@@ -35,6 +36,8 @@ export class AgentNotify {
   private statusDesired?: StatusNotice = undefined;
   private statusSignature = '';
   private statusPump: Promise<boolean> | undefined = undefined;
+  // A reservation also covers the interval between creating a WantAgent and publishing it.
+  private readonly eventIds = new Map<number, string>();
 
   private constructor(context: common.UIAbilityContext, prefs: preferences.Preferences, enabled: boolean,
     asked: boolean, migrated: boolean) {
@@ -55,7 +58,20 @@ export class AgentNotify {
     } catch {
       migrated = false;
     }
-    return new AgentNotify(context, prefs, stored === true, asked === true, migrated);
+    const notify = new AgentNotify(context, prefs, stored === true, asked === true, migrated);
+    try {
+      // Notifications can outlive this ability. Reserve legacy IDs too, even without a key.
+      const active = await notificationManager.getActiveNotifications();
+      for (const item of active) {
+        if (item.id && item.id !== STATUS_NOTIFICATION_ID) {
+          const key = item.extraInfo?.['orcaEvent'] as string | undefined;
+          notify.eventIds.set(item.id, key ?? '');
+        }
+      }
+    } catch {
+      // A system service failure must not prevent the app or its settings from opening.
+    }
+    return notify;
   }
 
   enabled(): boolean {
@@ -74,7 +90,9 @@ export class AgentNotify {
     this.enabledValue = value;
     if (!value) {
       this.resetStatusTracking();
-      await this.clear();
+      // Only an explicit opt-out clears the whole notification center for this app.
+      this.eventIds.clear();
+      await notificationManager.cancelAll().catch(() => {});
     }
     return true;
   }
@@ -108,7 +126,7 @@ export class AgentNotify {
     }
   }
 
-  async syncStatus(running: number, pending: number, target?: AgentNotifyTarget): Promise<void> {
+  async syncStatus(running: number, pending: number, target?: AgentTarget): Promise<void> {
     this.statusRevision++;
     if (!this.enabledValue || running + pending === 0) {
       this.statusDesired = undefined;
@@ -128,30 +146,50 @@ export class AgentNotify {
     await this.driveStatus();
   }
 
-  async post(notice: AgentNotice): Promise<void> {
+  private reserveId(notice: AgentAlert): number {
+    for (const entry of this.eventIds) {
+      if (entry[1] === notice.key) return entry[0];
+    }
+    let id = agentNotifyId(notice);
+    while (id === STATUS_NOTIFICATION_ID || this.eventIds.has(id)) {
+      id = id === 2147483647 ? 1 : id + 1;
+    }
+    this.eventIds.set(id, notice.key);
+    return id;
+  }
+
+  async post(notice: AgentAlert): Promise<void> {
     if (!this.enabledValue) {
       return;
     }
-    const id = agentNotifyId(notice);
-    const hint = encodeAgentNotifyTarget(notice);
+    const id = this.reserveId(notice);
+    const hint = encodeAgentNotifyTarget(notice, notice.key);
+    const important = requiresOwnerAction(notice);
     try {
       const agent = await this.agentFor(id, hint);
-      if (!this.enabledValue) {
+      if (!this.enabledValue || this.eventIds.get(id) !== notice.key) {
         return;
       }
       const request: notificationManager.NotificationRequest = {
         id,
+        extraInfo: { 'orcaEvent': notice.key },
         content: {
           notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-          normal: { title: 'Agent 需要你处理', text: '打开 OrcaNext 查看并处理。' }
+          normal: {
+            title: important ? t('push_status_pending', 'Agent 需要你处理') : t('nav_activity', '动态'),
+            text: t('push_status_open', '打开 OrcaNext 查看进度')
+          }
         },
-        notificationSlotType: notificationManager.SlotType.CONTENT_INFORMATION,
+        // The system creates missing slots on first publish. Respect existing user settings.
+        notificationSlotType: important ? notificationManager.SlotType.SERVICE_INFORMATION :
+          notificationManager.SlotType.CONTENT_INFORMATION,
         wantAgent: agent,
         isAlertOnce: true,
+        // Independent entries, no group or expiry. A tap removes only this delivery.
         tapDismissed: true
       };
       await notificationManager.publish(request);
-      if (!this.enabledValue) {
+      if (!this.enabledValue || !this.eventIds.has(id)) {
         await notificationManager.cancel(id).catch(() => {});
       }
     } catch (error) {
@@ -161,14 +199,15 @@ export class AgentNotify {
   }
 
   cancel(target: AgentNotifyTarget): void {
-    notificationManager.cancel(agentNotifyId(target)).catch((error: BusinessError) => {
-      hilog.debug(DOMAIN, TAG, 'Notification already cleared (%{public}d)', error.code);
-    });
-  }
-
-  async clear(): Promise<void> {
-    await notificationManager.cancel(STATUS_NOTIFICATION_ID).catch(() => {});
-    await notificationManager.cancelAll().catch(() => {});
+    if (!target.key) return;
+    for (const entry of this.eventIds) {
+      if (entry[1] !== target.key) continue;
+      this.eventIds.delete(entry[0]);
+      notificationManager.cancel(entry[0]).catch((error: BusinessError) => {
+        hilog.debug(DOMAIN, TAG, 'Notification already cleared (%{public}d)', error.code);
+      });
+      return;
+    }
   }
 
   private resetStatusTracking(): void {

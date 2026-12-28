@@ -122,7 +122,7 @@ test('FloatingSearchBar replaces hamburger icon with Lucide ui_list_filter, uses
 test('Index.ets removes native Select from agentsSection, migrates segments to SegmentedControl, and flattens drawer', () => {
   const index = read('entry/src/main/ets/pages/Index.ets');
   const agentsStart = index.indexOf('agentsSection(');
-  const botsStart = index.indexOf('bots(active: boolean)');
+  const botsStart = index.indexOf('  bots() {');
   assert.ok(agentsStart > 0 && botsStart > agentsStart);
   const agentsCode = index.slice(agentsStart, botsStart);
   assert.doesNotMatch(agentsCode, /\bSelect\(/, 'agentsSection must not contain native Select dropdowns');
