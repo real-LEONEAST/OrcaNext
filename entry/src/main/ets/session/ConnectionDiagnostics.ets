@@ -1,4 +1,4 @@
-import { launchTiming, RECOVERY_TRIGGERS, RecoveryMetrics, RecoveryStage, RecoverySummary, setRecoveryRecording } from './RecoveryMetrics';
+import { attachmentTiming, launchTiming, RECOVERY_TRIGGERS, RecoveryMetrics, RecoveryStage, RecoverySummary, setRecoveryRecording } from './RecoveryMetrics';
 import { HandshakeError } from '../crypto/ClientHandshake';
 import { RpcError, SocketHandshakeError } from '../rpc/RpcConnection';
 import { LocalStorageError, assetCode } from '../storage/HostStores';
@@ -252,7 +252,7 @@ export class ConnectionDiagnostics {
       (event.reason ? ' · ' + event.reason : '') + (event.nativeCode ? ' · ' + event.nativeCode : ''));
     const metrics = this.recovery.summary();
     const last = metrics.latest;
-    const recovery = launchTiming.report();
+    const recovery = launchTiming.report().concat(attachmentTiming.report());
     if (last) {
       recovery.push('最近恢复　' + last.trigger + ' · ' + last.elapsedMs + ' ms · ' +
         (last.channel ?? last.failure ?? '已取消') + ' · 首次业务响应 (ms) ' + (last.businessMs ?? '—'));

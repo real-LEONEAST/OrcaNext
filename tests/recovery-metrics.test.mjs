@@ -222,3 +222,24 @@ test('startup includes cache opening, records a single safe reason and separates
   setDiagnosticsRecording(false);
   assert.deepEqual(launchTiming.report(), []);
 });
+
+import { attachmentTiming, AttachmentStage } from '../entry/src/main/ets/session/RecoveryMetrics.ets';
+test('add menu, picker and preview stages use only allowlisted numbers, isolate stale callbacks and reset on opt-out', t => {
+  const tick = start(t);
+  const stale = attachmentTiming.begin();
+  tick(80);
+  const id = attachmentTiming.begin();
+  attachmentTiming.mark(stale, AttachmentStage.Menu);
+  attachmentTiming.mark(id, 'invalid');
+  for (const [stage, ms] of [[AttachmentStage.Menu, 15], [AttachmentStage.Photo, 1], [AttachmentStage.File, 0],
+    [AttachmentStage.Picker, 200], [AttachmentStage.Returned, 3000], [AttachmentStage.Preview, 24]]) {
+    tick(ms);
+    attachmentTiming.mark(id, stage);
+  }
+  attachmentTiming.mark(id, AttachmentStage.Menu);
+  assert.deepEqual(attachmentTiming.report().map(line => Number(line.match(/(\d+) ms/)[1])), [15,16,16,216,3216,3240]);
+  setDiagnosticsRecording(false);
+  setDiagnosticsRecording(true);
+  attachmentTiming.mark(id, AttachmentStage.Photo);
+  assert.deepEqual(attachmentTiming.report(), []);
+});

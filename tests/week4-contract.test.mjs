@@ -89,7 +89,7 @@ function fixture() {
   };
   const rpc = new RuntimeRpc(host, random);
   const ui = Object.assign(new Pane(), {
-    service: { rpcFor: () => rpc }, timeline: new ChatTimeline(), generation: 0, windowVersion: 0, workflows: [],
+    service: { rpcFor: () => rpc, chatRequested: noop }, loadCapabilities: async () => {}, timeline: new ChatTimeline(), generation: 0, windowVersion: 0, workflows: [],
     online: true, visible: true, activeEpoch: 1, connectionEpoch: 1, sessionId, hostId: 'A', follow: true, tailEpoch: 0,
     tail: { pause: noop }, messageCount: 1, settledPrompts: new Map(), contentVersion: 0, readOnly: false,
     closeQueueEdit: noop, cancelSheetSearch: noop, clearMentions: noop, stopElapsedTimer: noop,

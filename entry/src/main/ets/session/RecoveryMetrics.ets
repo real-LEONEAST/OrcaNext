@@ -148,6 +148,43 @@ class LaunchTiming {
 }
 
 export const launchTiming = new LaunchTiming();
+
+export enum AttachmentStage {
+  Menu = '菜单出现', Photo = '照片项出现', File = '文件项出现', Picker = '调用系统选择器',
+  Returned = '选择器返回', Preview = '附件预览'
+}
+
+const ATTACHMENT_STAGES = [AttachmentStage.Menu, AttachmentStage.Photo, AttachmentStage.File, AttachmentStage.Picker,
+  AttachmentStage.Returned, AttachmentStage.Preview];
+
+// Keep only the latest tap. A previous picker or delayed thumbnail cannot mark a newer sample.
+class AttachmentTiming {
+  private sequence = 0;
+  private start = 0;
+  private stages = new Map<AttachmentStage, number>();
+
+  begin(): number {
+    this.stages.clear();
+    this.sequence++;
+    this.start = recoveryClock();
+    return recording ? this.sequence : 0;
+  }
+
+  mark(ticket: number, stage: AttachmentStage): void {
+    if (!recording || !ticket || ticket !== this.sequence || !ATTACHMENT_STAGES.includes(stage) ||
+      this.stages.has(stage)) return;
+    const elapsed = recoveryClock() - this.start;
+    if (Number.isSafeInteger(elapsed) && elapsed >= 0) this.stages.set(stage, elapsed);
+  }
+
+  report(): string[] {
+    if (!recording) return [];
+    return ATTACHMENT_STAGES.filter(stage => this.stages.has(stage))
+      .map(stage => '加号至' + stage + '　' + this.stages.get(stage) + ' ms');
+  }
+}
+
+export const attachmentTiming = new AttachmentTiming();
 // Only retain collectors while a deadline or temporary deduplication entry exists.
 const active = new Set<RecoveryMetrics>();
 
@@ -155,6 +192,7 @@ export function setRecoveryRecording(enabled: boolean): void {
   recording = enabled;
   if (!enabled) {
     launchTiming.begin();
+    attachmentTiming.begin();
     active.forEach(metrics => metrics.stop());
   }
 }

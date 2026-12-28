@@ -1,3 +1,4 @@
+import { attachmentTiming, AttachmentStage } from '../session/RecoveryMetrics';
 import { LengthMetrics } from '@kit.ArkUI';
 import { IconListRow, UiIcon } from './IconControls';
 import { actionFocus } from './Chrome';
@@ -86,10 +87,12 @@ struct AttachmentChip {
     Row({ space: 5 }) {
       if (this.item.image && !this.thumbnailFailed && (this.preview || !this.thumbnailBytes)) {
         Image(this.preview ?? this.item.uri).width(32).height(32).borderRadius(5).objectFit(ImageFit.Cover)
+          .onComplete(() => attachmentTiming.mark(this.item.previewTicket ?? 0, AttachmentStage.Preview))
           .onError(() => this.thumbnailFailed = true).accessibilityLevel('no')
       } else {
         SymbolGlyph(this.item.image ? $r('sys.symbol.picture') : $r('sys.symbol.paperclip'))
           .fontSize(16).fontColor([$r('app.color.orca_muted')])
+          .onAppear(() => attachmentTiming.mark(this.item.previewTicket ?? 0, AttachmentStage.Preview))
       }
       Column({ space: 2 }) {
         Text(this.item.name).fontSize(12).fontColor($r('app.color.orca_ink')).maxLines(1)

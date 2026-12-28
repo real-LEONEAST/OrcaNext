@@ -133,3 +133,44 @@ test('photo and file pickers still open only after the option sheet disappears',
   assert.match(closed, /const action = this\.afterOptionClose;\s*this\.afterOptionClose = undefined;\s*if \(this\.visible\) \{\s*action\?\.\(\);\s*\}/);
   assert.match(pane, /onDisappear: \(\) => this\.optionClosed\(\)/);
 });
+
+import ts from 'typescript';
+import { CHAT_STATUS_FEED } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
+import { attachmentTiming } from '../entry/src/main/ets/session/RecoveryMetrics.ets';
+test('add rows mount before history/options/status and repeated opens do not refetch commands', async () => {
+  const handlers = ['openOptionPage', 'wantsCommands', 'loadCapabilities', 'attachmentHint'].map(name =>
+    pane.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
+  const js = ts.transpileModule('class Add {\n' + handlers.join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const deps = { CHAT_STATUS_FEED, attachmentTiming, $r: String, localized: String };
+  const ui = Function(...Object.keys(deps), js + 'return new Add();')(...Object.values(deps));
+  const gate = Promise.withResolvers();
+  const rpc = { status: () => gate.promise };
+  Object.assign(ui, { visible: true, online: true, statusRead: 0, generation: 1, sessionId: 'chat',
+    getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }) }), cancelSheetSearch() {},
+    timelineReady: () => false, loadCommands: () => assert.fail('unrelated command RPC'),
+    service: { rpcFor: () => rpc } });
+  const pending = ui.loadCapabilities(1);
+  const add = section(pane, '@Builder\n  composerAddOptions()', '@Builder\n  composerSessionSettings()');
+  assert.doesNotMatch(add.slice(0, add.indexOf('attach_file')), /if \(this\.(phoneAttachments|capabilities|online)\)/);
+  for (const row of ['photo', 'file']) assert.match(add, new RegExp('attach_' + row + ".*?this\\.attachmentHint\\(\\), this\\.online && this\\.phoneAttachments"));
+  for (const cached of [false, true]) {
+    ui.chatOptions = cached ? { acceptsImages: true } : undefined;
+    ui.optionOpen = false;
+    ui.openOptionPage('add');
+    assert.equal(ui.optionOpen, true);
+    assert.equal(ui.optionKind, 'add');
+    assert.equal(ui.attachmentHint(), 'app.string.loading');
+  }
+  gate.resolve({ capabilities: ['agent-session.attachments.phone.v1'] });
+  await pending;
+  assert.equal(ui.phoneAttachments, true);
+  assert.equal(ui.attachmentHint(), '');
+  const stale = ui.loadCapabilities(1);
+  ui.generation++;
+  ui.phoneAttachments = false;
+  await stale;
+  assert.equal(ui.phoneAttachments, false);
+  assert.match(pane, /const tailRequest = rpc\.readChat[^]*?this\.loadCapabilities\(generation\)[^]*?await tailRequest/);
+});

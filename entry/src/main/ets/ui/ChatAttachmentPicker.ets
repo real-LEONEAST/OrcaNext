@@ -9,7 +9,7 @@ import { util } from '@kit.ArkTS';
 import { ChatDraftAttachment, chatImageFile } from './models/AttachmentTransfer';
 
 export async function pickChatAttachments(context: common.UIAbilityContext, images: boolean,
-  limit: number): Promise<ChatDraftAttachment[]> {
+  limit: number, returned?: () => void): Promise<ChatDraftAttachment[]> {
   let uris: string[];
   if (images) {
     const options = new photoAccessHelper.PhotoSelectOptions();
@@ -22,6 +22,7 @@ export async function pickChatAttachments(context: common.UIAbilityContext, imag
     options.maxSelectNumber = limit;
     uris = await new picker.DocumentViewPicker(context).select(options);
   }
+  returned?.();
   return uris.map((uri: string, index: number): ChatDraftAttachment => {
     let name: string;
     try {
