@@ -438,7 +438,7 @@ export struct ChatPane {
     if (this.tailEpoch && this.tailEpoch !== this.connectionEpoch) {
       this.invalidateTail();
     }
-    if (this.visible && this.online && this.previewIdentity &&
+    if (this.visible && this.online && !this.draft.retired && this.previewIdentity &&
       pairingScope(this.service?.getHostSnapshot(this.hostId)?.profile) === this.previewIdentity) {
       if (this.connectionEpoch !== 0 && this.activeEpoch !== this.connectionEpoch) {
         this.activeEpoch = this.connectionEpoch;
@@ -1951,7 +1951,7 @@ export struct ChatPane {
       const picked = await pickChatAttachments(context, images, limit, () =>
         attachmentTiming.mark(ticket, AttachmentStage.Returned));
       const current = this.service!.getHostSnapshot(host);
-      if (this.visible && this.sessionId === session && this.hostId === host && this.draft === draft &&
+      if (this.visible && this.sessionId === session && this.hostId === host && this.draft === draft && !draft.retired &&
         identity && current?.fault?.action !== 'pair' && pairingScope(current?.profile) === identity) {
         const existing = new Set(this.draft.attachments.map(item => item.uri));
         picked.forEach(item => {
@@ -2397,7 +2397,7 @@ export struct ChatPane {
 
   private async checkSend(retry: boolean = false): Promise<void> {
     const pending = this.draft.pendingSend;
-    if (!pending || this.draft.busy || !this.online || pending.envelope.sessionId !== this.sessionId ||
+    if (!pending || this.draft.retired || this.draft.busy || !this.online || pending.envelope.sessionId !== this.sessionId ||
       this.settlePublishedSend()) {
       return;
     }
@@ -2414,7 +2414,8 @@ export struct ChatPane {
           return;
         }
       }
-      if (retry && this.visible && this.online && this.connectionEpoch === epoch && this.canWrite) {
+      if (retry && this.visible && this.online && this.connectionEpoch === epoch && this.canWrite &&
+        this.draft === draft && !draft.retired && draft.pendingSend === pending && this.service!.rpcFor(this.hostId) === rpc) {
         await this.submitChat(rpc, pending, true);
       } else {
         this.sendProblem = localized($r('app.string.send_result_unknown'));
@@ -2436,11 +2437,14 @@ export struct ChatPane {
   private async submitChat(rpc: RuntimeRpc, message: ChatSendParams, replay: boolean): Promise<void> {
     const version = this.windowVersion;
     const epoch = this.connectionEpoch;
+    const draft = this.draft;
+    if (draft.retired) return;
     this.draft.pendingSend = message;
     this.draft.submitting = true;
     this.draft.sending = true;
     try {
       const result = await rpc.sendChat(message);
+      if (draft !== this.draft || draft.retired) return;
       if (version === this.windowVersion && this.visible && this.online && this.connectionEpoch === epoch) {
         this.timeline.trackFence(result.fence);
       }
@@ -2460,18 +2464,19 @@ export struct ChatPane {
         }
       }
     } catch (error) {
+      if (draft !== this.draft || draft.retired) return;
       if (!this.deliveryUncertain(error as Error)) {
         this.draft.pendingSend = undefined;
       }
       this.sendProblem = sendError(error as Error, localized($r('app.string.send_rejected_draft_kept')));
     } finally {
-      this.draft.sending = false;
-      this.draft.submitting = false;
+      draft.sending = false;
+      draft.submitting = false;
     }
   }
 
   private async send(queue?: boolean): Promise<void> {
-    if (this.readOnly || !this.online || !this.canWrite || this.draft.busy || this.picking || this.dictating || this.rewindBusy ||
+    if (this.draft.retired || this.readOnly || !this.online || !this.canWrite || this.draft.busy || this.picking || this.dictating || this.rewindBusy ||
       this.changingOption || this.goalBusy || this.draft.pendingSend || this.draft.pendingCommand ||
       (!this.draft.text.trim() && this.draft.attachments.length === 0)) {
       return;
@@ -2481,11 +2486,14 @@ export struct ChatPane {
       return;
     }
     this.suggestionCleared = true;
+    const draft = this.draft;
+    const generation = this.generation;
     const text = this.draft.text;
     if (await this.handleCommand(text)) {
       return;
     }
-    if (this.draft.busy || this.draft.text !== text || !this.online || !this.canWrite || !this.visible) {
+    if (this.draft !== draft || draft.retired || generation !== this.generation ||
+      this.draft.busy || this.draft.text !== text || !this.online || !this.canWrite || !this.visible) {
       return;
     }
     const epoch = this.connectionEpoch;
@@ -2494,7 +2502,8 @@ export struct ChatPane {
     this.sendProblem = '';
     try {
       const rpc = this.service!.rpcFor(this.hostId);
-      const active = (): boolean => this.visible && this.online && this.connectionEpoch === epoch;
+      const active = (): boolean => this.visible && this.online && this.connectionEpoch === epoch &&
+        this.draft === draft && !draft.retired && generation === this.generation;
       for (const item of this.draft.attachments) {
         if (!active()) {
           return;
@@ -2520,9 +2529,9 @@ export struct ChatPane {
         this.sendProblem = friendlyError(error as Error, localized($r('app.string.send_prepare_failed')));
       }
     } finally {
-      this.draft.sending = false;
-      this.draft.busy = false;
-      this.settlePublishedSend();
+      draft.sending = false;
+      draft.busy = false;
+      if (draft === this.draft && !draft.retired) this.settlePublishedSend();
     }
   }
 

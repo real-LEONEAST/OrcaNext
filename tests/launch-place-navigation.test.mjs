@@ -499,10 +499,10 @@ test('real detail handlers bypass the preview and active tab, and return to feed
     part(detail, '  aboutToAppear()', '  private adoptCreatedSession()'),
     part(detail, '  private applyTabSnapshot(', '  private targetReady()'),
     part(detail, '  private select(tab?', '  @Builder')
-  ].join('\n'), { parseAgentViewPreference: () => 'tui', publishedSession, publishedTab, reconcilePublishedTabs });
+  ].join('\n'), { pairingScope, parseAgentViewPreference: () => 'tui', publishedSession, publishedTab, reconcilePublishedTabs });
   Object.assign(view, {
     hostId, restoredTabs: route.restoredTabs, restoredSessionId: route.publishedSessionId, worktree: route.tree,
-    service: { observeHosts() {} }, selection: route.selection, drafts: { chat: (_, id) => ({ id }) },
+    service: { observeHosts() {}, getHostSnapshot: () => env.host }, selection: route.selection, drafts: { chat: (_, id) => ({ id }) },
     views: [], tabs: [], epoch: '', version: -1, selectedId: '',
     onSelection(id) { selected.push(id); page.sessionSelected(route, id); },
     onRestoreMissing() { page.restoreMissing(route); },

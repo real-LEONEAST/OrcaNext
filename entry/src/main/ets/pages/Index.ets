@@ -980,7 +980,7 @@ struct BotDetail {
       this.webTabs = [];
       this.webNotice = '';
     }
-    if (chat.id) this.draft = this.drafts.chat(this.route!.hostId, chat.liveSessionId ?? chat.id);
+    if (chat.id) this.draft = this.drafts.chat(this.route!.hostId, chat.liveSessionId ?? chat.id, this.route!.identity);
     this.chat = chat;
   }
 
@@ -2233,7 +2233,7 @@ struct Index {
     if (preview && this.launchDraft.text &&
       (place.kind === 'bot-chat' ? target.bot?.id === place.botId && target.chat?.id === place.chatId :
         place.sessionId === preview.sessionId)) {
-      const draft = this.drafts.chat(id, target.chat?.liveSessionId ?? target.chat?.id ?? place.sessionId!);
+      const draft = this.drafts.chat(id, target.chat?.liveSessionId ?? target.chat?.id ?? place.sessionId!, preview.pairing);
       if (!draft.text) draft.editText(this.launchDraft.text);
     }
     this.pendingLaunch = undefined;
@@ -2381,6 +2381,7 @@ struct Index {
     this.resumeNotice?.();
     this.viewed.leave();
     this.launch?.dispose();
+    if (this.client) this.client.onPairingRetired = undefined;
     this.itemCounts.stop();
     this.stopObserving?.();
     this.agentFeed?.stop();
@@ -2498,14 +2499,49 @@ struct Index {
     return this.getUIContext().getSharedLocalStorage()?.get<WindowSafeArea>('orcaWindowSafeArea');
   }
 
+  private discardHostPages(id: string): void {
+    const indexes: number[] = [];
+    for (let i = 0; i < this.paths.size(); i++) {
+      const route = this.paths.getParamByIndex(i);
+      if ((route instanceof SessionRoute || route instanceof BotRoute || route instanceof BotItemsRoute ||
+        route instanceof OpeningSession || route instanceof BotCatalogRoute || route instanceof HostToolsRoute) &&
+        route.hostId === id) {
+        indexes.push(i);
+        if (route instanceof OpeningSession) {
+          route.generation++;
+          this.openingDraft.retire();
+        }
+        if (route instanceof SessionRoute || route instanceof BotRoute) route.refreshTabs?.(false);
+      }
+    }
+    if (indexes.length) {
+      this.navigationRequest++;
+      this.paths.removeByIndexes(indexes);
+      this.syncRoute();
+    }
+    if (this.pendingLaunch?.place.hostId === id) {
+      this.launchDraft.retire();
+      this.exitPreview(this.pendingLaunch);
+    }
+  }
+
   private clientAvailable(): void {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
       if (this.client) {
+        this.client.onPairingRetired = (id: string) => {
+          this.drafts.retire(id);
+          this.discardHostPages(id);
+        };
         this.homeBotCatalog = new HomeBots(this.client, (rows: HomeBotRow[]) => this.publishBotCounts(rows));
         this.homeBotCatalog.setSharedNeedsYou({});
       }
       this.stopObserving = this.client?.observeHosts(() => {
+        this.client!.listHostSnapshots().forEach(snapshot => {
+          const id = snapshot.profile.hostId;
+          const identity = snapshot.fault?.action === 'pair' ? '' : pairingScope(snapshot.profile);
+          if (this.drafts.bind(id, identity)) this.discardHostPages(id);
+        });
         this.resumeNotice?.();
         const detail = this.sessionRoute ?? (this.countRoute instanceof BotRoute ? this.countRoute : undefined);
         if (detail) {
@@ -2968,7 +3004,7 @@ struct Index {
     if (source.hostId !== items.hostId || source.bot.id !== items.bot.id || source.chat.closed ||
       source.chat.liveSessionId !== items.originSessionId || host?.state !== ConnectionState.Connected ||
       host.connectionEpoch !== items.originEpoch) return;
-    const draft = this.drafts.chat(items.hostId, items.originSessionId);
+    const draft = this.drafts.chat(items.hostId, items.originSessionId, source.identity);
     if (!draft.text.length && !draft.attachments.length && !draft.fileReferences.length && !draft.pendingSend &&
       !draft.pendingCommand && !draft.busy && !draft.sending && !draft.submitting && !draft.unconfirmedRewindEpoch) {
       draft.replaceText(localized($r('app.string.bot_automation_prompt')));
@@ -3345,7 +3381,7 @@ struct Index {
       route.targetTime = opening.time;
       if (opening.preview && this.openingDraft.text &&
         (!match || (match.chat.liveSessionId ?? match.chat.id) === opening.preview.sessionId)) {
-        const draft = this.drafts.chat(target.hostId, opening.preview.sessionId);
+        const draft = this.drafts.chat(target.hostId, opening.preview.sessionId, opening.identity);
         if (!draft.text) draft.editText(this.openingDraft.text);
       }
       this.paths.replacePath({ name: match ? 'bot-chat' : 'session', param: route }, false);

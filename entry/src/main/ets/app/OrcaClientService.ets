@@ -120,6 +120,7 @@ const DETAIL_PRIORITY_MS = 750;
 
 export class OrcaClientService {
   static openFailure?: LocalStorageError;
+  onPairingRetired?: (hostId: string) => void;
   onHostRemoved?: (hostId: string) => void;
   readonly chatTails: ChatTailCache;
   private readonly paths: HostPathMemory;
@@ -629,6 +630,10 @@ export class OrcaClientService {
         throw storageError(error as Error, 'Could not save the paired host', 'catalog', 'write');
       }
       this.checkOperation(operation);
+      if (previous) {
+        // A new credential can retain both the public key and the device id.
+        try { this.onPairingRetired?.(hostId); } catch { /* The stored credential is already committed. */ }
+      }
       // Publish the replacement before any asynchronous cleanup, without exposing an idle host in between.
       this.release(hostId);
       const retiring = this.retiring.get(hostId);
@@ -874,6 +879,7 @@ export class OrcaClientService {
         await this.removeCredentials(slot);
       }
       await this.hosts.remove(hostId);
+      try { this.onPairingRetired?.(hostId); } catch { /* Removal is committed. */ }
       this.manual.delete(hostId);
       this.paths.clear(hostId);
       try {

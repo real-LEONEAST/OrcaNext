@@ -190,6 +190,7 @@ export struct SessionDetailPage {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.identity = pairingScope(this.service?.getHostSnapshot?.(this.hostId)?.profile);
     this.selectedId = this.selection.tabId;
     this.mode = this.selection.tabId ? this.selection.mode :
       (parseAgentViewPreference(this.defaultAgentView) === 'tui' ? 'terminal' : 'chat');
@@ -227,7 +228,7 @@ export struct SessionDetailPage {
     if (page?.location) {
       this.selectedId = page.location.tabId;
       this.previewSession = page.sessionId;
-      this.activeDraft = this.drafts.chat(this.hostId, page.sessionId);
+      this.activeDraft = this.drafts.chat(this.hostId, page.sessionId, pairingScope(host?.profile));
       this.views = [{ kind: 'chat', target: page.sessionId, key: JSON.stringify([this.selectedId, 'chat', page.sessionId]) }];
     }
   }
@@ -1044,7 +1045,7 @@ export struct SessionDetailPage {
       JSON.stringify([this.selectedId, kind, target]);
     if (key !== this.views[0]?.key) {
       if (kind === 'chat') {
-        this.activeDraft = this.drafts.chat(this.hostId, target!);
+        this.activeDraft = this.drafts.chat(this.hostId, target!, this.identity || '');
       }
       this.views = [{ kind, target: target ?? '', key }];
     }

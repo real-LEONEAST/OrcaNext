@@ -73,17 +73,33 @@ export class ChatDraft {
   pendingCommand?: ConversationCommand = undefined;
   unconfirmedRewindEpoch: string = '';
   handledQuestion: string = '';
+  retired: boolean = false;
+
+  retire(): void {
+    this.retired = true;
+    this.text = '';
+    this.replacement = undefined;
+    this.fileReferences = [];
+    this.attachments = [];
+    this.pendingSend = undefined;
+    this.pendingCommand = undefined;
+    this.unconfirmedRewindEpoch = '';
+    this.handledQuestion = '';
+  }
 
   editText(text: string): void {
+    if (this.retired) return;
     this.text = text;
   }
 
   replaceText(text: string, caret: number = text.length): void {
+    if (this.retired) return;
     this.text = text;
     this.replacement = { raw: text, caret };
   }
 
   transfer(uri: string, phase: AttachmentPhase, percent: number = 0, uploaded?: UploadedChatAttachment): void {
+    if (this.retired) return;
     this.attachments = this.attachments.map(item => {
       if (item.uri !== uri) {
         return item;
@@ -96,29 +112,65 @@ export class ChatDraft {
 }
 
 export class Drafts {
-  private readonly chats = new Map<string, ChatDraft>();
-  private readonly terminals = new Map<string, string>();
+  private readonly chats = new Map<string, Map<string, ChatDraft>>();
+  private readonly terminals = new Map<string, Map<string, string>>();
+  private readonly scopes = new Map<string, string>();
+  private readonly revisions = new Map<string, number>();
 
-  chat(host: string, target: string): ChatDraft {
-    const key = detailKey(host, target);
-    let draft = this.chats.get(key);
+  revision(host: string): number {
+    return this.revisions.get(host) ?? 0;
+  }
+
+  bind(host: string, scope: string): boolean {
+    if (this.scopes.get(host) === scope) return false;
+    const replaced = this.scopes.has(host) || this.chats.has(host) || this.terminals.has(host);
+    if (replaced) this.retire(host);
+    this.scopes.set(host, scope);
+    return replaced;
+  }
+
+  retire(host: string): void {
+    this.chats.get(host)?.forEach(draft => draft.retire());
+    this.chats.delete(host);
+    this.terminals.delete(host);
+    this.scopes.set(host, '');
+    this.revisions.set(host, this.revision(host) + 1);
+  }
+
+  chat(host: string, target: string, scope?: string): ChatDraft {
+    // An old page cannot rebind its host. Only the service observer owns that transition.
+    const current = this.scopes.get(host);
+    if (scope === '' || current === '' || (scope !== undefined && current !== undefined && current !== scope)) {
+      const invalid = new ChatDraft();
+      invalid.retire();
+      return invalid;
+    }
+    if (scope && current === undefined) this.scopes.set(host, scope);
+    let bucket = this.chats.get(host);
+    if (!bucket) {
+      bucket = new Map<string, ChatDraft>();
+      this.chats.set(host, bucket);
+    }
+    let draft = bucket.get(target);
     if (!draft) {
       draft = new ChatDraft();
-      this.chats.set(key, draft);
+      bucket.set(target, draft);
     }
     return draft;
   }
 
   terminal(host: string, target: string): string {
-    return this.terminals.get(detailKey(host, target)) ?? '';
+    return this.terminals.get(host)?.get(target) ?? '';
   }
 
-  saveTerminal(host: string, target: string, text: string): void {
-    const key = detailKey(host, target);
-    if (text) {
-      this.terminals.set(key, text);
-    } else {
-      this.terminals.delete(key);
+  saveTerminal(host: string, target: string, text: string, revision: number = this.revision(host)): void {
+    if (revision !== this.revision(host) || this.scopes.get(host) === '') return;
+    let bucket = this.terminals.get(host);
+    if (!bucket) {
+      bucket = new Map<string, string>();
+      this.terminals.set(host, bucket);
     }
+    if (text) bucket.set(target, text);
+    else bucket.delete(target);
   }
 }

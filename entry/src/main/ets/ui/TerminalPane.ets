@@ -142,7 +142,10 @@ export struct TerminalPane {
   @State private keyDraft: string = '';
   @State private keyError: string = '';
 
+  private draftRevision = 0;
+
   aboutToAppear(): void {
+    this.draftRevision = this.drafts?.revision(this.hostId) ?? 0;
     this.draft = this.drafts?.terminal(this.hostId, this.terminal) ?? '';
     this.visible = true;
     this.openIntentPending = true;
@@ -190,7 +193,7 @@ export struct TerminalPane {
 
   private saveDraft(): void {
     if (this.visible) {
-      this.drafts?.saveTerminal(this.hostId, this.terminal, this.draft);
+      this.drafts?.saveTerminal(this.hostId, this.terminal, this.draft, this.draftRevision);
     }
   }
 
