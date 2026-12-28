@@ -421,7 +421,7 @@ test('images of every role route before the generic button and list keys reload 
   assert.ok(markdownAt > -1 && imageAt > markdownAt && mediaAt > imageAt && disclosureAt > mediaAt);
   assert.match(body, /ChatImageThumbnail\(\{ media: this\.imageMedia\(index\), imageReads: this\.imageReads,\s*hostId: this\.hostId, sessionId: this\.sessionId, worktreeId: this\.worktreeId,\s*connectionEpoch: this\.connectionEpoch, online: this\.online,\s*canOpenMedia: this\.canOpenMedia, onMedia: this\.onMedia \}\)/);
   assert.match(body, /Button\(this\.row\.value\.sections\[index\]\.title \+ ' · ' \+ this\.row\.value\.sections\[index\]\.media!\.title[\s\S]*?this\.onMedia\(this\.row\.value\.sections\[index\]\.media!\)/);
-  assert.match(body, /\}, \(index: number\) => JSON\.stringify\(\[index, this\.row\.value\.sections\[index\]\.kind,\s*this\.row\.value\.sections\[index\]\.media\?\.kind \?\? '', this\.row\.value\.sections\[index\]\.media\?\.source \?\? '',\s*this\.row\.value\.sections\[index\]\.media\?\.title \?\? ''\]\)\)/);
+  assert.match(body, /\}, \(index: number\) => JSON\.stringify\(\[index, this\.row\.value\.sections\[index\]\.kind,\s*this\.row\.value\.sections\[index\]\.media\?\.kind \?\? '', this\.row\.value\.sections\[index\]\.media\?\.source \?\? '',\s*this\.row\.value\.sections\[index\]\.media\?\.title \?\? '',\s*this\.row\.value\.sections\[index\]\.media\?\.allowOutsideWorktree === true\]\)\)/);
   assert.match(message, /section\.media\.kind !== 'image' && this\.canOpenMedia[\s\S]*?agent22_media_open_visual/);
   assert.doesNotMatch(message, /agent22_media_open_image/);
   const mail = message.slice(message.indexOf('struct ChatMailRow'), message.indexOf('export struct ChatMessage'));
