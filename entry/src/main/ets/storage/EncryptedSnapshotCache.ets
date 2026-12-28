@@ -393,12 +393,18 @@ export class SealedDirectory {
     await this.scan();
     // A failed clear (including preview disable) must leave all barriers in
     // place until every matching data file has actually been removed.
+    // A newer tail also shadows its legacy row after interrupted migration.
+    // Remove every possible v1 aggregate before dropping those newer records,
+    // even during startup before the host list has registered legacy names.
+    const tails: string[] = [];
     const barriers: string[] = [];
     for (const name of Array.from(this.index.keys())) {
       if (!name.startsWith(prefix)) continue;
       if (name.includes('-x2-')) barriers.push(name);
+      else if (name.includes('-c2-')) tails.push(name);
       else await this.remove(name);
     }
+    for (const tail of tails) await this.remove(tail);
     for (const marker of barriers) await this.remove(marker);
     for (const marker of Array.from(this.removals.keys())) {
       if (marker.startsWith(prefix)) this.removals.delete(marker);

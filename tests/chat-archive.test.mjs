@@ -344,3 +344,27 @@ for (const disable of [false,true]) {
     });
   }
 }
+
+for(const action of ['clear','disable'])test('an interrupted '+action+' must not revive a superseded v1 even without a deletion marker',async t=>{
+  await legacy();
+  const dev=disk(),c=open(dev),aggregate=prefix+legacyName(host,scope);
+  const rename=fileIo.rename,list=fileIo.listFile,unlink=fileIo.unlink;
+  t.mock.method(fileIo,'rename',async (temp,name)=>{
+    if(name===aggregate)throw Error('interrupted retirement');
+    return rename(temp,name);
+  });
+  store(c,'a','replacement');
+  await c.flush();
+  assert.ok(files.has(v2('a')) && files.has(aggregate));
+  t.mock.restoreAll();
+  t.mock.method(fileIo,'listFile',async dir=>(await list(dir)).sort((x,y)=>Number(y.includes('-c2-'))-Number(x.includes('-c2-'))));
+  t.mock.method(fileIo,'unlink',async name=>{
+    if(name===aggregate)throw Error('failed clear');
+    return unlink(name);
+  });
+  await assert.rejects(action==='clear'?dev.clearAll():dev.setEnabled(false));
+  t.mock.restoreAll();
+  const restart=open();
+  assert.equal((await load(restart,'a'))?.items[0].body.blocks[0].text,'replacement');
+  assert.equal((await load(restart,'b')).sessionId,'b');
+});
