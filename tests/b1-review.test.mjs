@@ -777,3 +777,50 @@ for(const change of ['rpc','draft','epoch','writable','none'])test('a returned p
   assert.equal(old.attachments.length,change==='none'?1:0);
   assert.equal(ui.draft.attachments.length,change==='none'?1:0);
 });
+
+for (const phase of ['initial','event','older','submit']) {
+  for (const change of ['none','epoch','pair','rpc','retired']) {
+    test('live host changes before ArkUI property delivery: '+phase+' / '+change,async()=>{
+      const {ui,allow,calls,rpc}=attachmentPage();
+      const gate=Promise.withResolvers(),began=Promise.withResolvers();
+      const host={profile,state:ConnectionState.Connected,connectionEpoch:ui.connectionEpoch};
+      const handled=[];
+      const wait=async step=>{if(phase===step){began.resolve();await gate.promise}};
+      let push;
+      rpc.readChat=async params=>{
+        await wait(params.direction==='tail'?'initial':'older');
+        return {ok:true,page:{sessionId:ui.sessionId,epoch:'e',items:[]},fence:7};
+      };
+      rpc.subscribeChat=(_id,cb)=>{push=cb;return {unsubscribe:async()=>{}}};
+      const extracted=handlers(pane,'load older',{}, {CHAT_NETWORK_PAGE_SIZE:50});
+      ui.service.getHostSnapshot=()=>host;
+      ui.service.chatRequested=noop;
+      Object.assign(ui,{load:extracted.load,older:extracted.older,stopStream:noop,follow:true,
+        loadCapabilities:async()=>{},rememberPromptEpoch:noop,replaceWorkState:noop,updateQueue:noop,replaceWorkflow:noop,
+        renderTimeline:()=>{ui.canWrite=true},remoteTailChanged:noop,onReady:noop,loadChatOptions:async()=>{},
+        receive:(_event,error)=>{assert.ifError(error);handled.push('event')},windowVersion:0,reportTail:noop,
+        handleCommand:async()=>{await wait('submit');return false},
+        tail:{pause:noop},timeline:{fence:7,olderCursor:{},reset:()=>handled.push('initial'),trackFence:noop,
+          prepend:()=>{handled.push('older');return true}}});
+      allow(true);
+      const first=ui.load();
+      if(phase!=='initial')await first;
+      if(phase==='submit')ui.draft.editText('keep');
+      const action=phase==='initial'?first:phase==='older'?ui.older():phase==='submit'?ui.send():undefined;
+      if(phase!=='event')await began.promise;
+      if(change==='rpc'){const next={...rpc};ui.service.rpcFor=()=>next}
+      if(change==='epoch')host.connectionEpoch++;
+      if(change==='pair')host.profile={...profile,cacheIncarnation:'changed'};
+      if(change==='retired')ui.draft.retire();
+      if(phase==='event')push({type:'batch'});
+      gate.resolve();
+      await action;
+      const valid=change==='none';
+      assert.deepEqual(handled,phase==='initial'&&!valid?[]:
+        valid&&['older','event'].includes(phase)?['initial',phase]:['initial']);
+      assert.deepEqual(calls,phase==='submit'&&valid?['submit']:[]);
+      if(phase==='initial'&&!valid){assert.equal(push,undefined);assert.equal(ui.canWrite,false)}
+      if(phase==='submit'&&!valid&&change!=='retired')assert.equal(ui.draft.text,'keep');
+    });
+  }
+}

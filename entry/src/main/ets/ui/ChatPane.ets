@@ -188,6 +188,8 @@ export struct ChatPane {
   @State private dictating: boolean = false;
   private readonly predictions = new PromptSuggestions();
   private refreshPredictions?: () => void;
+  // Host state can change before ArkUI delivers the corresponding property update.
+  private chatCurrent?: () => boolean;
   @StorageProp(SettingsKeys.chatSuggestions) @Watch('predictionPreference') private predictionsEnabled: boolean = true;
   @State private candidate?: PromptCandidate = undefined;
   @State private queuedCount: number = 0;
@@ -415,6 +417,7 @@ export struct ChatPane {
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
     this.refreshPredictions = undefined;
+    this.chatCurrent = () => false;
     this.candidate = undefined;
     clearTimeout(this.requestTimer);
     this.requestMarker = undefined;
@@ -485,7 +488,8 @@ export struct ChatPane {
   }
 
   private timelineReady(): boolean {
-    return !!this.journalEpoch && this.journalEpoch === this.timeline.journalEpoch && !this.loading;
+    return !!this.journalEpoch && this.journalEpoch === this.timeline.journalEpoch && !this.loading &&
+      (!this.chatCurrent || this.chatCurrent());
   }
 
   private canAnswerItems(): boolean {
@@ -525,8 +529,23 @@ export struct ChatPane {
     const session = this.sessionId;
     const connection = this.connectionEpoch;
     if (this.cacheCurrent) this.cacheCurrent = this.service!.chatTails.lease(host, session);
-    const current = (): boolean => this.visible && this.online && connection === this.connectionEpoch &&
-      host === this.hostId && session === this.sessionId && generation === this.generation;
+    const identity = this.previewIdentity;
+    const draft = this.draft;
+    let bound: RuntimeRpc | undefined;
+    const current = (): boolean => {
+      if (!this.visible || !this.online || connection !== this.connectionEpoch || host !== this.hostId ||
+        session !== this.sessionId || generation !== this.generation || draft !== this.draft || draft.retired ||
+        !identity || identity !== this.previewIdentity) return false;
+      const live = this.service!.getHostSnapshot(host);
+      if (live?.state !== ConnectionState.Connected || live.connectionEpoch !== connection ||
+        live.fault?.action === 'pair' || pairingScope(live.profile) !== identity) return false;
+      try {
+        return !bound || this.service!.rpcFor(host) === bound;
+      } catch {
+        return false;
+      }
+    };
+    this.chatCurrent = current;
     this.loading = !this.timeline.journalEpoch;
     if (this.loading) {
       this.slowTimer = setTimeout(() => {
@@ -550,6 +569,8 @@ export struct ChatPane {
     this.permissionOwn = false;
     try {
       const rpc = this.service!.rpcFor(this.hostId);
+      bound = rpc;
+      if (!current()) return;
       const tailRequest = rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: CHAT_NETWORK_PAGE_SIZE });
       this.service!.chatRequested(host);
       if (!this.readOnly) this.loadCapabilities(generation).catch(() => {});
@@ -860,7 +881,8 @@ export struct ChatPane {
 
   private async respond(item: ChatItem, option?: string, answers?: QuestionAnswer[]): Promise<void> {
     const kind = item.body.kind;
-    if (this.readOnly || !this.online || !this.canWrite || !this.promptReady || this.promptBusy ||
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      this.readOnly || !this.online || !this.canWrite || !this.promptReady || this.promptBusy ||
       !this.prompts.some(prompt => prompt.itemId === item.itemId && prompt.revision === item.revision) ||
       (kind === 'approval' && !item.body.options?.some(choice => choice.id === option))) {
       return;
@@ -902,7 +924,7 @@ export struct ChatPane {
   }
 
   private canStopWork(): boolean {
-    return this.online && this.canWrite && !this.workBusy &&
+    return (!this.chatCurrent || this.chatCurrent()) && this.online && this.canWrite && !this.workBusy &&
       (!!this.stopTurnId || this.capabilities?.includes(CONVERSATION_STOP) === true);
   }
 
@@ -1058,7 +1080,8 @@ export struct ChatPane {
     const session = this.sessionId;
     this.statusFailed = false;
     const status = await rpc.status().catch(() => undefined);
-    if (request !== this.statusRead || generation !== this.generation || !this.visible || !this.online ||
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      request !== this.statusRead || generation !== this.generation || !this.visible || !this.online ||
       this.problem || this.sessionId !== session || this.service!.rpcFor(this.hostId) !== rpc) return;
     this.statusFailed = !status;
     if (!status) return;
@@ -1095,7 +1118,8 @@ export struct ChatPane {
     const binding = this.rewindBinding();
     const rpc = this.service!.rpcFor(this.hostId);
     const options = await rpc.readChatOptions(this.sessionId).catch(() => undefined);
-    if (generation !== this.generation || request !== this.optionsRequest || !this.visible || !this.online || this.problem) {
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      generation !== this.generation || request !== this.optionsRequest || !this.visible || !this.online || this.problem) {
       return;
     }
     if (binding !== this.rewindBinding()) {
@@ -1519,7 +1543,8 @@ export struct ChatPane {
   }
 
   private async setChatOption(key: string, value: string): Promise<boolean> {
-    if (!this.online || !this.canWrite || this.draft.busy || this.changingOption ||
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      !this.online || !this.canWrite || this.draft.busy || this.changingOption ||
       this.draft.pendingSend || this.draft.pendingCommand) {
       return false;
     }
@@ -1855,7 +1880,8 @@ export struct ChatPane {
   }
 
   private canChangeOption(): boolean {
-    return this.online && this.canWrite && !this.draft.busy && !this.changingOption && !this.rewindBusy && !this.goalBusy &&
+    return (!this.chatCurrent || this.chatCurrent()) &&
+      this.online && this.canWrite && !this.draft.busy && !this.changingOption && !this.rewindBusy && !this.goalBusy &&
       !this.draft.pendingSend && !this.draft.pendingCommand;
   }
 
@@ -2078,7 +2104,8 @@ export struct ChatPane {
   }
 
   private async submitCommand(command: ConversationCommand): Promise<void> {
-    if (this.draft.busy || !this.online || !this.canWrite || command.envelope.sessionId !== this.sessionId) {
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      this.draft.busy || !this.online || !this.canWrite || command.envelope.sessionId !== this.sessionId) {
       return;
     }
     const retry = this.draft.pendingCommand !== undefined;
@@ -2119,7 +2146,8 @@ export struct ChatPane {
 
   // Only a completed options reply for this exact window may use the legacy missing-field default.
   private imagesAllowed(): boolean {
-    if (!this.visible || !this.active || !this.online || !this.phoneAttachments || this.changingOption ||
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      !this.visible || !this.active || !this.online || !this.phoneAttachments || this.changingOption ||
       this.draft.retired || !this.optionsBinding || this.optionsBinding !== this.rewindBinding() ||
       !this.chatOptions?.current || (this.chatOptions.acceptsImages !== undefined && this.chatOptions.acceptsImages !== true)) {
       return false;
@@ -2298,7 +2326,8 @@ export struct ChatPane {
 
   private async older(restoring: boolean = false): Promise<void> {
     const cursor = this.timeline.olderCursor;
-    if (!cursor || this.loadingOlder || !this.online) {
+    const current = this.chatCurrent;
+    if (!cursor || this.loadingOlder || !this.online || (current && !current())) {
       return;
     }
     const generation = this.generation;
@@ -2313,7 +2342,7 @@ export struct ChatPane {
     try {
       const result = await this.service!.rpcFor(this.hostId).readChat(
         { sessionId: this.sessionId, direction: 'before', cursor, limit: CHAT_NETWORK_PAGE_SIZE });
-      if (generation !== this.generation || version !== this.windowVersion) {
+      if (generation !== this.generation || version !== this.windowVersion || (current && !current())) {
         return;
       }
       if (!result.ok || (result.page.sessionId && result.page.sessionId !== this.sessionId) ||
@@ -2613,7 +2642,7 @@ export struct ChatPane {
   }
 
   private async queueAction(method: string, messageId?: string, beforeMessageId?: string | null): Promise<boolean> {
-    if (!this.online || !this.canWrite || this.queueBusy || !this.visible) {
+    if ((this.chatCurrent && !this.chatCurrent()) || !this.online || !this.canWrite || this.queueBusy || !this.visible) {
       return false;
     }
     const epoch = this.connectionEpoch;
@@ -2648,7 +2677,8 @@ export struct ChatPane {
   }
 
   private async startQueueEdit(message: QueuedMessage): Promise<void> {
-    if (!this.online || !this.canWrite || this.queueBusy || this.editing || !this.capabilities?.includes(QUEUE_EDIT)) {
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      !this.online || !this.canWrite || this.queueBusy || this.editing || !this.capabilities?.includes(QUEUE_EDIT)) {
       return;
     }
     const rpc = this.service!.rpcFor(this.hostId);
@@ -2749,7 +2779,8 @@ export struct ChatPane {
 
   private async checkSend(retry: boolean = false): Promise<void> {
     const pending = this.draft.pendingSend;
-    if (!pending || this.draft.retired || this.draft.busy || !this.online || pending.envelope.sessionId !== this.sessionId ||
+    if ((this.chatCurrent && !this.chatCurrent()) ||
+      !pending || this.draft.retired || this.draft.busy || !this.online || pending.envelope.sessionId !== this.sessionId ||
       this.settlePublishedSend()) {
       return;
     }
@@ -2790,7 +2821,7 @@ export struct ChatPane {
     const version = this.windowVersion;
     const epoch = this.connectionEpoch;
     const draft = this.draft;
-    if (draft.retired) return;
+    if (draft.retired || (this.chatCurrent && !this.chatCurrent())) return;
     if (message.body.blocks.some(block => block.type === 'image-ref') && !this.imagesAllowed()) {
       this.sendProblem = localized($r('app.string.send_image_model'));
       return;
@@ -2838,7 +2869,9 @@ export struct ChatPane {
   }
 
   private async send(queue?: boolean): Promise<void> {
-    if (this.draft.retired || this.readOnly || !this.online || !this.canWrite || this.draft.busy || this.picking || this.dictating || this.rewindBusy ||
+    const current = this.chatCurrent;
+    if ((current && !current()) || this.draft.retired ||
+      this.readOnly || !this.online || !this.canWrite || this.draft.busy || this.picking || this.dictating || this.rewindBusy ||
       this.changingOption || this.goalBusy || this.draft.pendingSend || this.draft.pendingCommand ||
       (!this.draft.text.trim() && this.draft.attachments.length === 0)) {
       return;
@@ -2867,7 +2900,7 @@ export struct ChatPane {
     if (await this.handleCommand(text)) {
       return;
     }
-    if (this.draft !== draft || draft.retired || generation !== this.generation ||
+    if ((current && !current()) || this.draft !== draft || draft.retired || generation !== this.generation ||
       this.draft.busy || selection.length !== draft.attachments.length || selection.some((item, index) => item !== draft.attachments[index]) ||
       this.draft.text !== text || revision !== draft.version || !this.online || !this.canWrite || !this.visible) {
       return;
@@ -2878,8 +2911,8 @@ export struct ChatPane {
     this.sendProblem = '';
     try {
       const rpc = this.service!.rpcFor(this.hostId);
-      const active = (): boolean => this.visible && this.active && this.online && this.connectionEpoch === epoch &&
-        destination === JSON.stringify([this.hostId, this.previewIdentity, this.sessionId]) &&
+      const active = (): boolean => (!current || current()) && this.visible && this.active && this.online &&
+        this.connectionEpoch === epoch && destination === JSON.stringify([this.hostId, this.previewIdentity, this.sessionId]) &&
         this.service!.rpcFor(this.hostId) === rpc &&
         this.draft === draft && !draft.retired && revision === draft.version && generation === this.generation && this.canWrite &&
         (!draft.attachments.some(item => item.image) || (model === this.modelRevision && this.imagesAllowed()));
@@ -2966,7 +2999,7 @@ export struct ChatPane {
   }
 
   private canManageQueue(): boolean {
-    return this.online && this.canWrite && !this.queueBusy && !this.editing;
+    return (!this.chatCurrent || this.chatCurrent()) && this.online && this.canWrite && !this.queueBusy && !this.editing;
   }
 
   private queueMenu(message: QueuedMessage, index: number): MenuElement[] {
