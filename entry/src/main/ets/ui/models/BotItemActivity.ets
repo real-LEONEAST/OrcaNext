@@ -17,9 +17,24 @@ export interface ItemActivityRow {
 
 export interface ItemActivity {
   rows: ItemActivityRow[];
+  // Index of the first rendered row. Keep the full projection for files and history.
   earlier: number;
   files: BotAttachmentFile[];
   questionImages: BotItemImage[];
+}
+
+export const ACTIVITY_BATCH = 25;
+
+// Keep the first visible event in the window across overlapping RPC pages and live appends.
+// Only slide an unexpanded tail while the reader is following the latest messages.
+function activityStart(rows: ItemActivityRow[], previous?: ItemActivity, older: boolean = false,
+  following: boolean = true): number {
+  const tail = Math.max(0, rows.length - ACTIVITY_BATCH);
+  if (!previous || !previous.rows.length) return tail;
+  if (!older && following && previous.rows.length - previous.earlier <= ACTIVITY_BATCH) return tail;
+  const first = previous.rows[previous.earlier].event.id;
+  const index = rows.findIndex(row => row.event.id === first);
+  return index < 0 ? tail : Math.max(0, index - (older ? ACTIVITY_BATCH : 0));
 }
 
 export function itemStatusText(status: string): string {
@@ -51,7 +66,8 @@ function pairedStatus(event: BotItemEvent, previous: BotItemEvent | undefined, q
 
 // Projection is strictly local to one host and page. No mutation, filtering or
 // folding of the event history used for pagination, receipts and decision replay.
-export function projectItemActivity(page: BotItemPage, ask?: BotDecisionSet, closed: boolean = false): ItemActivity {
+export function projectItemActivity(page: BotItemPage, ask?: BotDecisionSet, closed: boolean = false,
+  loaded?: ItemActivity, older: boolean = false, following: boolean = true): ItemActivity {
   const item = page.item;
   const target = closed || item.status === 'done' || item.status === 'canceled' ? '' :
     item.waitingAsk || item.question?.eventId || '';
@@ -61,7 +77,6 @@ export function projectItemActivity(page: BotItemPage, ask?: BotDecisionSet, clo
   const questions = new Set<string>();
   const rows: ItemActivityRow[] = [];
   const sources: BotComment[] = [];
-  let earlier = 0;
   let previous: BotItemEvent | undefined;
   let lastStatus: BotItemEvent | undefined;
   for (const event of page.events) {
@@ -91,7 +106,6 @@ export function projectItemActivity(page: BotItemPage, ask?: BotDecisionSet, clo
     const files = uniqueBotFiles([comment, context].concat(decisions.map(decision =>
       extractBotItemAttachments(decision.question))));
     sources.push({ cleanText: '', files });
-    if (isTarget && current) earlier = rows.length;
     // The decision card walks open slots only. Keep previously answered
     // prompts in the read-only history, without reprinting the current ask.
     const history = !isTarget ? decisions : current ?
@@ -102,7 +116,8 @@ export function projectItemActivity(page: BotItemPage, ask?: BotDecisionSet, clo
   }
   if (item.question && typeof item.question.text === 'string') sources.push(extractBotItemAttachments(item.question.text));
   if (current?.files) sources.push({ cleanText: '', files: current.files.slice() });
-  return { rows, earlier, files: uniqueBotFiles(sources), questionImages: botAttachmentImages(pictures) };
+  return { rows, earlier: activityStart(rows, loaded, older, following),
+    files: uniqueBotFiles(sources), questionImages: botAttachmentImages(pictures) };
 }
 
 // A live question has one owner. Never substring-replace a generated mail

@@ -56,6 +56,8 @@ export struct BotItemAttachments {
   @Prop @Watch('sourceChanged') connectionEpoch: number = 0;
   @Prop @Watch('sourceChanged') online: boolean = false;
   @Prop @Watch('sourceChanged') supported: boolean = false;
+  onPreview?: (file: BotAttachmentFile) => boolean;
+  @State private menuOpen: boolean = false;
   @State private busy: boolean = false;
   @State private canceled: boolean = false;
   @State private retry: boolean = false;
@@ -95,6 +97,7 @@ export struct BotItemAttachments {
   private detach(): void {
     const partial = this.delivery?.release();
     this.delivery = undefined;
+    this.menuOpen = false;
     this.busy = false;
     this.retry = false;
     this.canceled = false;
@@ -191,6 +194,12 @@ export struct BotItemAttachments {
     return [this.message, size].filter(value => value).join(' · ');
   }
 
+  private openFile(): void {
+    if (!this.visible || !this.online || !this.supported || this.busy ||
+      !this.delivery?.matches(this.source()) || !this.delivery.connected()) return;
+    if (!this.onPreview?.(this.file)) this.menuOpen = true;
+  }
+
   private fileMenu(): MenuElement[] {
     const source = this.source();
     const run = (share: boolean): void => {
@@ -225,7 +234,9 @@ export struct BotItemAttachments {
       }.layoutWeight(1).constraintSize({ minHeight: this.status() ? 60 : 48, minWidth: 0 })
         .padding({ top: 6, bottom: 6 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
         .accessibilityText(this.file.name).accessibilityDescription(this.status()).focusBox(actionFocus())
-        .enabled(!this.busy && this.online && this.supported).bindMenu(this.fileMenu())
+        .enabled(!this.busy && this.online && this.supported)
+        .onClick(() => this.openFile())
+        .bindMenu(this.menuOpen, this.fileMenu(), { onDisappear: () => this.menuOpen = false })
       if (this.busy) {
         Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
           .constraintSize({ minHeight: 44, minWidth: 44 }).padding(0).borderRadius(RADIUS.control)
