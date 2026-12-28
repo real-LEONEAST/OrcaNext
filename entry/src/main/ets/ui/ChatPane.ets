@@ -2152,6 +2152,7 @@ export struct ChatPane {
     this.sendProblem = '';
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const rpc = this.service!.rpcFor(host);
       attachmentTiming.mark(ticket, AttachmentStage.Picker);
       const picked = await pickChatAttachments(context, images, limit, () =>
         attachmentTiming.mark(ticket, AttachmentStage.Returned));
@@ -2159,11 +2160,15 @@ export struct ChatPane {
       if (this.visible && this.active && this.online && this.phoneAttachments && current?.state === ConnectionState.Connected &&
         current.connectionEpoch === epoch && epoch === this.connectionEpoch && generation === this.generation &&
         this.sessionId === session && this.hostId === host && this.draft === draft && !draft.retired &&
-        identity && current?.fault?.action !== 'pair' && pairingScope(current?.profile) === identity) {
+        !draft.busy && !draft.pendingSend && !draft.pendingCommand && !this.readOnly && !this.dictating &&
+        identity && identity === this.previewIdentity && current?.fault?.action !== 'pair' &&
+        pairingScope(current?.profile) === identity && this.service!.rpcFor(host) === rpc) {
         const existing = new Set(this.draft.attachments.map(item => item.uri));
         picked.forEach(item => {
           if (!existing.has(item.uri)) {
-            if (item.image && (model !== this.modelRevision || !this.imagesAllowed())) {
+            if (draft.attachments.length >= MAX_DRAFT_ATTACHMENTS) {
+              this.sendProblem = localized($r('app.string.attach_limit'));
+            } else if (item.image && (!this.canWrite || model !== this.modelRevision || !this.imagesAllowed())) {
               this.sendProblem = this.chatOptions?.acceptsImages === false ?
                 localized($r('app.string.attach_no_image_model')) : localized($r('app.string.state_unavailable'));
             } else {

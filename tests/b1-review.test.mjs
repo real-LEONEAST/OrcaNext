@@ -759,3 +759,21 @@ for(const remaining of [0,1,3,5])test('system paste keeps the accepted prefix an
   assert.deepEqual(calls,Array(count).fill('upload'));
   assert.equal(ui.sendProblem,count===3?'':'app.string.clipboard_partial '+count+' '+(3-count));
 });
+
+for(const change of ['rpc','draft','epoch','writable','none'])test('a returned photo selection is bound to its initiating UI and RPC: '+change,async()=>{
+  const {ui,actions,item,calls,allow,rpc}=attachmentPage();
+  allow(true);
+  const gate=Promise.withResolvers();
+  actions.pick=()=>gate.promise;
+  const old=ui.draft,task=ui.pickAttachments(true);
+  if(change==='draft')ui.draft=new ChatDraft();
+  if(change==='epoch')ui.connectionEpoch++;
+  if(change==='writable')ui.canWrite=false;
+  const current={...rpc};
+  if(change==='rpc')ui.service.rpcFor=()=>current;
+  gate.resolve([item('picked.png')]);
+  await task;
+  assert.deepEqual(calls,change==='none'?['pick','upload']:['pick']);
+  assert.equal(old.attachments.length,change==='none'?1:0);
+  assert.equal(ui.draft.attachments.length,change==='none'?1:0);
+});
