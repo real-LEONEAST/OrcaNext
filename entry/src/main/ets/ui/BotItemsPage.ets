@@ -681,11 +681,13 @@ export struct BotItemsPage {
     this.busy = true;
     try {
       const tree = await this.service!.rpcFor(this.hostId).readBotChatTree(this.bot!.id);
-      const row = tree.chats.find(chat => chat.chatId === item.chat.id && !chat.run);
+      const matches = tree.chats.filter(chat => chat.chatId === item.chat.id && !chat.run);
+      const row = matches[0];
       if (token !== this.token || this.currentDetail(item.uid)?.chat?.id !== item.chat.id) {
         return;
       }
-      if (!row) {
+      if (!row || row.closed || matches.length !== 1 || tree.chats.some(other => !other.run && other !== row &&
+        (other.liveSessionId ?? other.chatId) === (row.liveSessionId ?? row.chatId))) {
         this.problem = localized($r('app.string.bot_chat_missing'));
         return;
       }
@@ -1732,10 +1734,11 @@ export struct BotItemsPage {
                 ForEach(this.visibleAsks(), (ask: BotChatAsk) => {
                   Notice({ title: ask.title || localized($r('app.string.bot_tab_chat')), detail: ask.question,
                     action: localized($r('app.string.bot_tab_chat')), onAction: () => {
-                      const current = this.visibleAsks().find(row => row.key === ask.key);
+                      const current = this.visibleAsks().find(row => row.key === ask.key &&
+                        row.chat.id === ask.chat.id && row.chat.liveSessionId === ask.chat.liveSessionId);
                       if (this.active && this.online() && current) this.onChat(current.chat);
                     } })
-                }, (ask: BotChatAsk) => JSON.stringify([ask.key, ask.title, ask.question]))
+                }, (ask: BotChatAsk) => JSON.stringify([ask.key, ask.chat.id, ask.chat.liveSessionId, ask.title, ask.question]))
                 ForEach(this.groupedItems().needsYou, (item: BotItem) => {
                   this.needsYouCard(item)
                 }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))

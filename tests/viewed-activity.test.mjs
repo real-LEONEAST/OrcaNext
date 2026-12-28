@@ -320,7 +320,7 @@ test('same-epoch drawer and items-directory reads discard late older trees and n
       reads.push(pending);
       return pending.promise;
     } };
-    const page = component(text, [name], {
+    const page = component(text, name === 'loadBotChats' ? [name,'acceptTarget'] : [name], {
       visible: true, active: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0, chatIdentity: 'paired',
       route: { hostId: 'a', chat, bot }, service: { rpcFor: () => rpc },
       publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
@@ -575,9 +575,9 @@ test('a restored Bot on a new connection waits through partial failure and close
     if (!entries) throw Error('timeout');
     return { chats: entries };
   } };
-  const page = component(botDetail, ['loadBotChats'], {
+  const page = component(botDetail, ['loadBotChats','acceptTarget'], {
     visible: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 2, chatsEpoch: -1,
-    chatsRequest: 0, route, service: { rpcFor: () => rpc }, verifiedEpoch: -1, onBack() { closed++; },
+    chatsRequest: 0, route, service: { rpcFor: () => rpc }, verifiedEpoch: -1, stopTabStream() {}, onBack() { closed++; },
     publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
   }, { BOTS_ITEMS: 'items' });
   await page.loadBotChats();

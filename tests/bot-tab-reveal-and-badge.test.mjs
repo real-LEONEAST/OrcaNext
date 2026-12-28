@@ -1,3 +1,4 @@
+import { verifiedBotChat } from '../entry/src/main/ets/app/ViewedActivity.ets';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -131,7 +132,7 @@ const source = [
   '  click(item) {', click, '}', '}'
 ].join('\n');
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const bindings = {
+const bindings = { verifiedBotChat,
   ConnectionState, BOTS_ITEMS, BOTS_MOBILE, readBotDirectory, readBotTabsResult, isPublishedTabSnapshot, botFolderWorktreeTarget,
   botDrawerTabCount, botChatTab, botTabsNeedingYou, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText,
   $r: key => key.slice('app.string.'.length),

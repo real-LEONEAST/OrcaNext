@@ -155,7 +155,8 @@ async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean, item
 }
 
 export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
-  selected?: BotConversation, pendingTabs?: Promise<SessionTabs | undefined>): Promise<BotDirectory> {
+  selected?: BotConversation, pendingTabs?: Promise<SessionTabs | undefined>,
+  onTree?: (chats: BotConversation[]) => void): Promise<BotDirectory> {
   const scope = directories.get(rpc);
   const ticket = (scope?.requests.get(bot.id) ?? 0) + 1;
   scope?.requests.set(bot.id, ticket);
@@ -171,6 +172,7 @@ export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile:
     // A partial read must never replace a verified directory or its cached preview.
     return { chats: [], chatsError: error as Error, tabs };
   }
+  onTree?.(chats);
   const tabs = await published;
   for (const chat of chats) {
     restoreAgent(rpc, bot, chat, tabs, selected);

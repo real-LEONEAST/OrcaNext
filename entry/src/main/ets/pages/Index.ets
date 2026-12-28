@@ -249,6 +249,8 @@ class BotRoute {
   shown = false;
   obscured = false;
   targetEpoch?: number;
+  selectionEpoch = -1;
+  refreshDirectory?: () => void;
   stableChatId: string;
   visibleSessionId: string = '';
   chat: BotConversation;
@@ -313,6 +315,7 @@ class BotCatalogRoute {
 }
 
 class BotItemsRoute {
+  identity = '';
   readonly pageId = ++nextBotPage;
   hostId: string;
   detailBack?: () => void;
@@ -708,7 +711,11 @@ struct BotDetailPage {
           initialQuestionId: this.route!.questionId,
           onItemsChanged: () => { this.loadMeta(true); this.onItemsChanged(); },
           onAutomations: (bot: DesktopBot) => this.onAutomations(bot),
-          onChat: (chat: BotConversation) => this.onChat(chat),
+          onChat: (chat: BotConversation) => {
+            const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
+            if (this.active && this.visible && this.route!.identity === this.chatIdentity &&
+              this.bot.id === this.route!.bot.id && snapshot?.connectionEpoch === this.epoch) this.onChat(chat);
+          },
           onBack: this.onBack
         }).layoutWeight(1)
       }
@@ -863,11 +870,14 @@ struct BotDetail {
     this.webTabsWorktree = '';
     this.homeReady = !this.route!.verifyHome;
     this.setChat(this.route!.chat);
+    this.route!.refreshDirectory = () => this.loadBotChats(true);
     this.route!.refreshTabs = (shown: boolean) => {
       const active = shown && this.visible && this.route!.shown && this.isCurrentRoute();
       if (this.present === active && (!active || this.tabStream || this.pendingTabs)) return;
       this.present = active;
       if (!active) {
+        this.verifiedEpoch = -1;
+        this.route!.selectionEpoch = -1;
         this.homeEpoch = -1;
         this.homeRequest++;
         this.chatsRequest++;
@@ -929,6 +939,7 @@ struct BotDetail {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.route!.refreshDirectory = undefined;
     this.route!.refreshTabs = undefined;
     this.stopTabStream();
     this.publishView();
@@ -941,7 +952,7 @@ struct BotDetail {
   private publishView(): void {
     const route = this.route!;
     const live = this.chat.liveSessionId;
-    if (!this.present || !this.visible || !this.homeReady || this.viewingPage || !live || this.readOnly() ||
+    if (this.verifiedEpoch !== this.epoch || !this.present || !this.visible || !this.homeReady || this.viewingPage || !live || this.readOnly() ||
       this.state !== ConnectionState.Connected) {
       this.pane = undefined;
       this.onView();
@@ -1154,7 +1165,8 @@ struct BotDetail {
       }
       return undefined;
     };
-    if (route.selectTab && !route.restored && !route.verifyHome && !chat.closed && sessionId &&
+    if ((this.verifiedEpoch === this.epoch || route.selectionEpoch === this.epoch) &&
+      route.selectTab && !route.restored && !route.verifyHome && !chat.closed && sessionId &&
       (!chat.worktreeId || botFolderWorktreeTarget(chat.worktreeId) === worktree)) {
       // A direct open from the catalog has no previous drawer inventory.
       if (!this.botTabs) await read();
@@ -1174,6 +1186,24 @@ struct BotDetail {
       if (!current()) return undefined;
     }
     return read();
+  }
+
+  // Called as soon as the tree arrives, even when the parallel tabs request is still pending.
+  private acceptTarget(chats: BotConversation[]): boolean {
+    const route = this.route!;
+    if (route.verifyHome || !route.chat?.liveSessionId || route.chat.closed ||
+      verifiedBotChat(route.bot, route.chat, chats)) return true;
+    this.verifiedEpoch = -1;
+    route.selectionEpoch = -1;
+    route.selectTab = false;
+    this.present = false;
+    this.chatsRequest++;
+    this.chatsLoading = false;
+    this.pane = undefined;
+    this.stopTabStream();
+    this.publishView();
+    this.onBack();
+    return false;
   }
 
   private async loadBotChats(force: boolean = false): Promise<void> {
@@ -1202,14 +1232,14 @@ struct BotDetail {
         this.capabilities = caps;
       }
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
-      const directory = await readBotDirectory(rpc, route.bot, mobile, undefined, pendingTabs);
-      if (current() && !directory.chatsError) {
+      const directory = await readBotDirectory(rpc, route.bot, mobile, undefined, pendingTabs, chats => {
+        if (current()) this.acceptTarget(chats);
+      });
+      if (current() && !directory.chatsError && this.acceptTarget(directory.chats)) {
         this.botChats = directory.chats;
-        if (route.restoreEpoch && route.restoreEpoch !== epoch && !verifiedBotChat(route.bot, route.chat, directory.chats)) {
-          this.onBack();
-          return;
-        }
         this.verifiedEpoch = epoch;
+        route.selectionEpoch = epoch;
+        if (route.selectTab && !route.verifyHome && !route.restored && !route.chat.closed) this.loadBotTabs();
         this.publishView();
         // Opening a home conversation can return a live session id. Save the catalog id once known.
         const stable = this.catalogChatId(route.chat);
@@ -1463,6 +1493,7 @@ struct BotDetail {
         this.applyBotTabs(result.directory.tabs);
       }
       if (!result.directory.chatsError) {
+        if (!this.acceptTarget(result.directory.chats)) return;
         this.botChats = result.directory.chats;
         this.verifiedEpoch = this.epoch;
         this.publishView();
@@ -1848,8 +1879,7 @@ struct BotDetail {
             this.homeEpoch = -1;
             this.verifyHome();
           } })
-        } else if (this.route!.restoreEpoch && this.route!.restoreEpoch !== this.epoch &&
-          this.verifiedEpoch !== this.epoch && !this.chatsLoading) {
+        } else if (this.homeReady && !this.readOnly() && this.verifiedEpoch !== this.epoch && !this.chatsLoading) {
           Notice({ title: localized($r('app.string.bot_chats_read_failed')), action: localized($r('app.string.action_retry')),
             onAction: () => this.loadBotChats(true) })
         }
@@ -1897,7 +1927,7 @@ struct BotDetail {
               worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
               disclosures: this.disclosures, active: this.present,
               online: this.present && this.homeReady && this.state === ConnectionState.Connected &&
-                (!this.route!.restoreEpoch || this.route!.restoreEpoch === this.epoch || this.verifiedEpoch === this.epoch),
+                (this.readOnly() || this.verifiedEpoch === this.epoch),
               connectionEpoch: this.epoch,
               activeTasks: this.activeTasks,
               canOpenTask: true,
@@ -2623,6 +2653,8 @@ struct Index {
       this.chatRefreshSignal = change;
     }
     const route = this.countRoute;
+    if (route instanceof BotRoute && route.hostId === id && route.shown &&
+      (change.catalog || !change.chatBotIds || change.chatBotIds.includes(route.bot.id))) route.refreshDirectory?.();
     if (route instanceof BotItemsRoute && route.hostId === id &&
       (!change.itemBotIds || change.itemBotIds.includes(route.bot.id) ||
         change.chatBotIds === undefined || change.chatBotIds.includes(route.bot.id))) {
@@ -2734,7 +2766,7 @@ struct Index {
     if (this.countRoute && this.countRoute instanceof BotRoute && this.countRoute !== bot) this.countRoute.refreshTabs?.(false);
     if (this.sessionRoute && this.sessionRoute !== session) this.sessionRoute.refreshTabs?.(false);
     this.sessionRoute = session;
-    const detail = session ?? bot;
+    const detail = session ?? bot ?? items;
     if (detail && !detail.identity && this.client) detail.identity = pairingScope(this.client.getHostSnapshot(detail.hostId)?.profile);
     this.countRoute = bot ?? items;
     this.syncVisibleChat();
@@ -2924,7 +2956,9 @@ struct Index {
       return;
     }
     this.navigationRequest++;
-    this.paths.replacePath({ name: routeName, param: new BotRoute(route.hostId, chat, route.bot, false, route) }, false);
+    const next = new BotRoute(route.hostId, chat, route.bot, false, route);
+    next.selectionEpoch = route.selectionEpoch;
+    this.paths.replacePath({ name: routeName, param: next }, false);
     this.syncRoute();
   }
 
@@ -3013,19 +3047,33 @@ struct Index {
   }
 
   private openBotItemChat(itemsRoute: BotItemsRoute, chat: BotConversation): void {
+    const host = this.client?.getHostSnapshot(itemsRoute.hostId);
+    if (!this.interactive() || this.paths.getParamByIndex(this.paths.size() - 1) !== itemsRoute ||
+      !itemsRoute.identity || host?.state !== ConnectionState.Connected || host.fault?.action === 'pair' ||
+      pairingScope(host.profile) !== itemsRoute.identity || !verifiedBotChat(itemsRoute.bot, chat, [chat])) return;
     this.navigationRequest++;
+    const next = new BotRoute(itemsRoute.hostId, chat, itemsRoute.bot);
+    next.identity = itemsRoute.identity;
     if (this.paths.size() >= 2) {
       const prevName = this.paths.getAllPathName()[this.paths.size() - 2];
       const prevParam = isBotChatRoute(prevName) ?
         this.paths.getParamByIndex(this.paths.size() - 2) as BotRoute : undefined;
-      if (prevParam && prevParam.hostId === itemsRoute.hostId &&
-        prevParam.bot.id === itemsRoute.bot.id && prevParam.chat.id === chat.id) {
-        this.paths.pop();
+      if (prevParam && prevParam.hostId === itemsRoute.hostId && prevParam.bot.id === itemsRoute.bot.id &&
+        (prevParam.stableChatId || prevParam.chat.id) === chat.id) {
+        if (prevParam.identity === next.identity && !prevParam.chat.closed &&
+          prevParam.chat.liveSessionId === chat.liveSessionId &&
+          verifiedBotChat(prevParam.bot, prevParam.chat, [chat])) {
+          this.paths.pop();
+        } else {
+          // Drop the obsolete destination without exposing it, even for one transition frame.
+          this.paths.removeByIndexes([this.paths.size() - 2]);
+          this.paths.replacePath({ name: prevName, param: next }, false);
+        }
         this.syncRoute();
         return;
       }
     }
-    this.paths.pushPathByName('bot-chat', new BotRoute(itemsRoute.hostId, chat, itemsRoute.bot));
+    this.paths.pushPathByName('bot-chat', next);
     this.syncRoute();
   }
 

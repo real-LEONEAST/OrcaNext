@@ -104,3 +104,57 @@ test('D2 published A is required even when B is newer, active, first or reuses t
     assert.equal(page.publishedChats,!ambiguous);
   }
 });
+
+import { verifiedBotChat } from '../entry/src/main/ets/app/ViewedActivity.ets';
+import { readBotDirectory } from '../entry/src/main/ets/app/BotConversations.ets';
+import { BOTS_ITEMS, BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
+const bot = {id:'bot',folderWorkspaceId:'f'};
+const old = {id:'stable',liveSessionId:'one',worktreeId:'f'};
+const next = {...old,liveSessionId:'two'};
+test('D3 the stack reuses only the same pairing, Bot, stable and live chat', () => {
+  class BotRoute {constructor(hostId,chat,bot) {Object.assign(this,{hostId,chat,bot,identity});}}
+  const items={hostId:'h',bot,identity};
+  for (const kind of ['same','live','pair','stale','other','different','closed']) {
+    const previous=new BotRoute('h',old,bot);
+    if(kind==='pair') previous.identity='other';
+    if(kind==='other') previous.bot={...bot,id:'other'};
+    if(kind==='different') previous.chat={...old,id:'prior'};
+    const stack=[previous,items];
+    const page=handlers(index,'openBotItemChat',{
+      client:{getHostSnapshot:()=>({state:ConnectionState.Connected,profile})},navigationRequest:0,
+      interactive:()=>true,syncRoute:noop,paths:{size:()=>stack.length,getParamByIndex:i=>stack[i],
+        getAllPathName:()=>['bot-chat','bot-items'],pop:()=>stack.pop(),
+        removeByIndexes:([i])=>stack.splice(i,1),replacePath:({param})=>stack.splice(-1,1,param),
+        pushPathByName:(_,route)=>stack.push(route)}
+    },{BotRoute,isBotChatRoute:n=>n==='bot-chat',verifiedBotChat});
+    page.openBotItemChat(kind==='stale'?{...items}:items,kind==='live'?next:kind==='closed'?{...old,closed:true}:old);
+    if(kind==='stale'||kind==='closed') {assert.deepEqual(stack,[previous,items]);continue;}
+    assert.equal(stack.length,kind==='other'||kind==='different'?3:1);
+    assert.equal(stack.at(-1)===previous,kind==='same');
+    assert.equal(stack.at(-1).identity,identity);
+    assert.equal(stack.at(-1).chat.liveSessionId,kind==='live'?'two':'one');
+  }
+});
+test('D3 a replacement in the same connection revokes the old target before pending tabs resolve',async()=>{
+  const pending=Promise.withResolvers();
+  const route={hostId:'h',bot,chat:old,selectTab:true,selectionEpoch:1};
+  const rpc={status:async()=>({capabilities:[BOTS_MOBILE]}),readBotChatTree:async()=>({
+    chats:[{chatId:'stable',liveSessionId:'two'}]})};
+  const actions=[];
+  const page=handlers(index,'loadBotChats acceptTarget',{
+    visible:true,present:true,isCurrentRoute:()=>true,state:ConnectionState.Connected,route,epoch:1,
+    chatsEpoch:1,verifiedEpoch:1,chatsRequest:0,pane:{},service:{rpcFor:()=>rpc},
+    stopTabStream:()=>actions.push('stop'),publishView:()=>actions.push('leave'),onBack:()=>actions.push('back'),
+    loadBotTabs:()=>pending.promise
+  },{readBotDirectory,BOTS_ITEMS,BOTS_MOBILE,verifiedBotChat});
+  const loading=page.loadBotChats(true);
+  await new Promise(setImmediate);
+  assert.equal(page.verifiedEpoch,-1);
+  assert.equal(page.present,false);
+  assert.equal(page.pane,undefined);
+  assert.equal(route.selectTab,false);
+  assert.deepEqual(actions,['stop','leave','back']);
+  pending.resolve(undefined);
+  await loading;
+  assert.equal(actions.length,3);
+});
