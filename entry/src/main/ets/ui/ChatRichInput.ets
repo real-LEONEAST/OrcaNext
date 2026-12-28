@@ -125,6 +125,7 @@ export struct ChatRichInput {
 
   build() {
     RichEditor({ controller: this.input })
+      .barState(BarState.Off)
       .onPaste(event => this.pasteImages(event))
       .onKeyEvent((event: KeyEvent): boolean => {
         if (event.type !== KeyType.Down) {

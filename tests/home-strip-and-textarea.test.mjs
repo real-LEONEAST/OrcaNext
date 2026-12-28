@@ -120,6 +120,14 @@ test('every non-exempt ArkUI TextArea hides its own scrollbar once', t => {
   assert.equal(errors.length, 0, errors.join('\n'));
 });
 
+test('the chat composer RichEditor hides its own scrollbar', () => {
+  const file = 'ui/ChatRichInput.ets';
+  const source = readFileSync(new URL('../entry/src/main/ets/' + file, import.meta.url), 'utf8');
+  const editors = scan(source, file, 'RichEditor');
+  assert.equal(editors.length, 1);
+  assert.equal(editors[0].error, null);
+});
+
 test('scanner balances nested TextArea arguments and rejects missing, duplicate or visible barState', () => {
   const [valid] = scan(`TextArea({ text: f(({ a: ')' })), controller: this.input })
     .id('x').barState(
