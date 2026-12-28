@@ -329,7 +329,10 @@ test('page checks linked question, reads UID before list and notifies the parent
   const page = readFileSync(new URL('../entry/src/main/ets/ui/BotItemsPage.ets', import.meta.url), 'utf8');
   assert.match(page, /this\.uid = this\.initialItemUid\?\.trim\(\)/);
   assert.match(page, /this\.targetQuestion = this\.initialQuestionId\?\.trim\(\)/);
-  assert.match(page, /this\.detailAsk\?\.eventId !== this\.targetQuestion/);
+  // ArkUI dropped the handwritten getter in Release while leaving its reads in place.
+  assert.match(page, /private detailAsk\(\): BotDecisionSet \| undefined/);
+  assert.doesNotMatch(page, /this\.detailAsk\b(?!\()/);
+  assert.match(page, /this\.detailAsk\(\)\?\.eventId !== this\.targetQuestion/);
   assert.match(page, /await this\.readItem\(this\.uid, token\)[\s\S]*?await rpc\.readBotItems/);
   assert.match(page, /await this\.refresh\(\);\s*if \(current\(\)\) this\.onItemsChanged\?\.\(\)/);
 });
