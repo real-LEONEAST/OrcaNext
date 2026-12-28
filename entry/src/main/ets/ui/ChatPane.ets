@@ -11,7 +11,7 @@ import {
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { ChatMediaSheet, decodeChatThumbnail } from './ChatMediaSheet';
 import {
-  ChatImageDecoded, ChatImageIdentity, ChatImageReads, chatImageWorktreeId, readScopedChatImage
+  ChatImageDecoded, ChatImageIdentity, ChatImageReads, chatImageWorktreeId, immutableChatAttachment, readScopedChatImage
 } from './models/ChatImageReads';
 import { attachmentRpc } from './models/AttachmentDelivery';
 import { PendingRewindNotice, RewindConfirmation } from './ChatRewindPanel';
@@ -439,7 +439,8 @@ export struct ChatPane {
 
   private imageRpc(identity: ChatImageIdentity): RuntimeRpc | undefined {
     if (!this.visible || !this.online || this.hostId !== identity.hostId || this.sessionId !== identity.sessionId ||
-      this.connectionEpoch !== identity.connectionEpoch || this.imageWorktreeId() !== identity.worktreeId) {
+      this.connectionEpoch !== identity.connectionEpoch || this.imageWorktreeId() !== identity.worktreeId ||
+      !this.previewIdentity || this.previewIdentity !== pairingScope(this.service!.getHostSnapshot(identity.hostId)?.profile)) {
       return undefined;
     }
     return attachmentRpc(this.service!, identity.hostId, identity.connectionEpoch);
@@ -461,12 +462,13 @@ export struct ChatPane {
   private async readChatImageSource(identity: ChatImageIdentity, active: () => boolean): Promise<string> {
     const rpc = this.imageRpc(identity);
     if (!rpc) return '';
-    const current = (): boolean => active() && this.imageRpc(identity) === rpc &&
-      this.previewIdentity === pairingScope(this.service!.getHostSnapshot(identity.hostId)?.profile);
-    const local = await this.service!.sentImages.read(identity.hostId, this.previewIdentity, identity.sessionId,
-      identity.source, current);
-    if (!current()) return '';
-    if (local) return local;
+    const current = (): boolean => active() && this.imageRpc(identity) === rpc;
+    if (immutableChatAttachment(identity.source)) {
+      const local = await this.service!.sentImages.read(identity.hostId, this.previewIdentity, identity.sessionId,
+        identity.source, current);
+      if (!current()) return '';
+      if (local) return local;
+    }
     return readScopedChatImage(rpc, identity.worktreeId, identity.source,
       () => active() && this.imageRpc(identity) === rpc, identity.allowOutsideWorktree);
   }

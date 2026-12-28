@@ -11,7 +11,7 @@ import { attachmentProblem } from './AttachmentSave';
 import { BotItemAttachments } from './BotItemAttachments';
 import { Notice, actionFocus } from './Chrome';
 import { attachmentRpc, attachmentStatus } from './models/AttachmentDelivery';
-import { ChatImageReads, ChatImageTicket, readScopedChatImage, safeImageFileName } from './models/ChatImageReads';
+import { ChatImageReads, ChatImageTicket, immutableChatAttachment, readScopedChatImage, safeImageFileName } from './models/ChatImageReads';
 import type { ChatMediaRef } from './models/ChatMarkdown';
 import { clampPanOffset, doubleTapZoom, ImageZoom, MIN_SCALE, pinchZoom } from './models/ImageZoom';
 import { DISCLOSURE_MS, motionAnimateParam, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
@@ -453,9 +453,13 @@ export struct ChatImageThumbnail {
     }
     const request = this.requestId;
     // Fast local hits keep a stable frame without flashing a remote loading message.
-    this.loadingTimer = setTimeout(() => {
-      if (request === this.requestId && !this.picture && !this.failed) this.loading = true;
-    }, 150);
+    if (immutableChatAttachment(media.source)) {
+      this.loadingTimer = setTimeout(() => {
+        if (request === this.requestId && !this.picture && !this.failed) this.loading = true;
+      }, 150);
+    } else {
+      this.loading = true;
+    }
     const ticket = reads.request({
       hostId: this.hostId,
       connectionEpoch: this.connectionEpoch,
