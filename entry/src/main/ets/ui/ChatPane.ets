@@ -255,6 +255,7 @@ export struct ChatPane {
   private requestMarker?: CurrentRequestsMarker;
   private requestItems?: ChatItem[];
   private requestTimer = -1;
+  private speechRequest = 0;
   private queueLeaseTimer = -1;
   private queueOwner?: (release: boolean) => boolean;
   private journalEpoch: string = '';
@@ -402,6 +403,11 @@ export struct ChatPane {
     this.optionsFailed = false;
     this.catalogRequest++;
     this.catalogLoading = false;
+    if (this.dictating) {
+      this.speechRequest++;
+      this.dictating = false;
+      this.dictation.cancel();
+    }
     this.closeQueueEdit();
     this.cancelSheetSearch();
     clearTimeout(this.commandTimer);
@@ -1178,6 +1184,10 @@ export struct ChatPane {
   }
 
   private async loadModelCatalog(): Promise<void> {
+    const owner = this.chatCurrent;
+    const valid = (): boolean => (!owner || owner()) && this.active !== false && this.visible && this.online &&
+      !this.readOnly && this.canWrite;
+    if (!valid()) return;
     if (!this.online || !this.agent || !this.capabilities?.some(value =>
       [MODEL_CATALOG, MODEL_SAVED, MODEL_PROGRESS, MODEL_EFFORTS].includes(value))) {
       return;
@@ -1189,7 +1199,7 @@ export struct ChatPane {
     this.catalogLoading = true;
     try {
       let result = await rpc.modelCatalog(params);
-      for (let attempt = 0; request === this.catalogRequest; attempt++) {
+      for (let attempt = 0; request === this.catalogRequest && valid(); attempt++) {
         if (result.origin !== 'unknown') {
           this.catalog = result;
         }
@@ -1258,7 +1268,8 @@ export struct ChatPane {
     }
     try {
       const result = await this.service!.rpcFor(this.hostId).rewindCheckpoint(this.sessionId, id);
-      if (scope === this.rewindScope && generation === this.generation && this.rewindOpen) {
+      if (scope === this.rewindScope && generation === this.generation && this.rewindOpen &&
+        (!this.chatCurrent || this.chatCurrent()) && this.canWrite) {
         this.rewindFiles = result.canRestoreFiles;
       }
     } catch {
@@ -1291,6 +1302,12 @@ export struct ChatPane {
     }
     const generation = this.generation;
     this.rewindOpen = false;
+    const draft = this.draft;
+    const version = draft.version;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => this.draft === draft && !draft.retired && this.visible && this.online &&
+      this.active !== false && this.canWrite && !this.readOnly && (!owner || owner());
+    if (!valid()) return;
     this.rewindBusy = true;
     this.draft.busy = true;
     this.rewindCheckedEpoch = '';
@@ -1301,30 +1318,29 @@ export struct ChatPane {
       const result = await this.service!.rpcFor(this.hostId).rewindChat(this.sessionId, this.timeline.fence, {
         itemId: item.itemId, expectedEpoch
       });
+      if (!valid()) return;
       if (result?.ok === false && result.refusal?.code &&
         !['agent_session_operation_unknown', 'agent_session_operation_expired'].includes(result.refusal.code)) {
         this.draft.unconfirmedRewindEpoch = '';
-        if (this.visible) {
+        if (valid()) {
           this.sendProblem = chatRefusalMessage(result.refusal.code);
         }
       } else if (result?.ok === true && result.value?.itemId === item.itemId && result.value.epoch &&
         result.value.epoch !== expectedEpoch) {
         this.draft.unconfirmedRewindEpoch = '';
         this.service!.chatTails.remove(this.hostId, this.sessionId);
-        restoreRewindDraft(this.draft, item, MAX_DRAFT_ATTACHMENTS, localized($r('app.string.agent22_media_image')));
-      } else if (this.visible) {
+        if (draft.version === version) restoreRewindDraft(draft, item, MAX_DRAFT_ATTACHMENTS, localized($r('app.string.agent22_media_image')));
+      } else if (valid()) {
         this.sendProblem = localized($r('app.string.agent22_rewind_unknown'));
       }
     } catch {
-      if (this.visible) {
+      if (valid()) {
         this.sendProblem = localized($r('app.string.agent22_rewind_unknown'));
       }
     } finally {
-      if (this.online && this.visible && generation === this.generation) {
-        await this.load();
-      }
-      this.rewindBusy = false;
-      this.draft.busy = false;
+      draft.busy = false;
+      if (generation === this.generation) this.rewindBusy = false;
+      if (valid() && generation === this.generation) await this.load();
     }
   }
 
@@ -1338,6 +1354,12 @@ export struct ChatPane {
     if (!pending || !this.online || this.rewindBusy || this.rewindStatusChecking) {
       return;
     }
+    const draft = this.draft;
+    const generation = this.generation;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => this.draft === draft && !draft.retired && this.visible && this.online &&
+      this.active !== false && this.canWrite && !this.readOnly && (!owner || owner());
+    if (!valid()) return;
     const connection = this.connectionEpoch;
     this.rewindCheckedEpoch = '';
     this.rewindStatusChecking = true;
@@ -1345,7 +1367,7 @@ export struct ChatPane {
     try {
       const result = await this.service!.rpcFor(this.hostId)
         .readChat({ sessionId: this.sessionId, direction: 'tail', limit: 1 });
-      if (!this.visible || !this.online || connection !== this.connectionEpoch ||
+      if (!valid() || !this.visible || !this.online || connection !== this.connectionEpoch ||
         pending !== this.draft.unconfirmedRewindEpoch) {
         return;
       }
@@ -1362,12 +1384,12 @@ export struct ChatPane {
         this.rewindCheckedConnection = connection;
       } else {
         await this.load();
-        this.rewindStatusFailed = !!this.draft.unconfirmedRewindEpoch;
+        if (valid()) this.rewindStatusFailed = !!this.draft.unconfirmedRewindEpoch;
       }
     } catch {
-      this.rewindStatusFailed = true;
+      if (valid()) this.rewindStatusFailed = true;
     } finally {
-      this.rewindStatusChecking = false;
+      if (generation === this.generation) this.rewindStatusChecking = false;
     }
   }
 
@@ -1375,6 +1397,10 @@ export struct ChatPane {
     if (!this.canReleasePendingRewind()) {
       return;
     }
+    const draft = this.draft;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => this.draft === draft && !draft.retired && this.visible && this.online &&
+      this.active !== false && this.canWrite && !this.readOnly && (!owner || owner());
     const connection = this.connectionEpoch;
     const pending = this.draft.unconfirmedRewindEpoch;
     this.getUIContext().showAlertDialog({
@@ -1382,7 +1408,7 @@ export struct ChatPane {
       message: localized($r('app.string.agent22_rewind_release_confirm')),
       primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
       secondaryButton: { value: localized($r('app.string.agent22_rewind_release')), action: () => {
-        if (this.visible && connection === this.connectionEpoch &&
+        if (valid() && connection === this.connectionEpoch &&
           pending === this.draft.unconfirmedRewindEpoch && this.canReleasePendingRewind()) {
           this.draft.unconfirmedRewindEpoch = '';
           this.rewindCheckedEpoch = '';
@@ -1698,6 +1724,10 @@ export struct ChatPane {
   }
 
   private async loadCommands(attempt: number = 0): Promise<void> {
+    const owner = this.chatCurrent;
+    const valid = (): boolean => (!owner || owner()) && this.active !== false && this.visible && this.online &&
+      !this.readOnly && this.canWrite;
+    if (!valid()) return;
     const request = ++this.commandRequest;
     if (this.readOnly || !this.online || !this.visible || !this.wantsCommands()) {
       return;
@@ -1705,7 +1735,7 @@ export struct ChatPane {
     this.commandsLoading = true;
     try {
       const reply = await this.service!.rpcFor(this.hostId).chatCommands(this.sessionId);
-      if (request !== this.commandRequest || !this.wantsCommands()) {
+      if (!valid() || request !== this.commandRequest || !this.wantsCommands()) {
         return;
       }
       if (reply.commands) {
@@ -1713,7 +1743,7 @@ export struct ChatPane {
       }
       if (reply.commandsPending && attempt < 3) {
         this.commandTimer = setTimeout(() => {
-          if (request === this.commandRequest && this.wantsCommands()) {
+          if (valid() && request === this.commandRequest && this.wantsCommands()) {
             this.loadCommands(attempt + 1);
           }
         }, 700);
@@ -1807,7 +1837,8 @@ export struct ChatPane {
     }
     this.mentionCaret = caret;
     this.clearMentions();
-    if (!this.visible || !this.online || this.readOnly || this.draft.busy ||
+    if ((this.chatCurrent && !this.chatCurrent()) || !this.canWrite ||
+      !this.visible || !this.online || this.readOnly || this.draft.busy ||
       this.draft.pendingSend || this.draft.pendingCommand) {
       return;
     }
@@ -1822,9 +1853,13 @@ export struct ChatPane {
       this.matchBots(mention, request);
     }
     if (this.worktreeId && !/\s/.test(mention.query)) {
+      const owner = this.chatCurrent;
+      const valid = (): boolean => request === this.fileRequest && (!owner || owner()) &&
+        this.active !== false && this.visible && this.online && this.canWrite && !this.readOnly;
       this.fileTimer = setTimeout(() => {
+        if (!valid()) return;
         this.service!.rpcFor(this.hostId).workspace.searchFiles('id:' + this.worktreeId, mention.query).then(paths => {
-          if (this.visible && this.online && request === this.fileRequest) {
+          if (valid()) {
             this.fileMatches = paths;
           }
         }).catch(() => {});
@@ -1839,6 +1874,10 @@ export struct ChatPane {
   }
 
   private async matchBots(mention: ChatMention, request: number): Promise<void> {
+    const owner = this.chatCurrent;
+    const valid = (): boolean => (!owner || owner()) && this.active !== false && this.visible && this.online &&
+      !this.readOnly && this.canWrite;
+    if (!valid()) return;
     if (this.mentionBots) {
       this.showMatchingBots(this.mentionBots, mention.query);
       return;
@@ -1849,7 +1888,7 @@ export struct ChatPane {
     this.mentionBotsRead = reading;
     try {
       const bots = await reading;
-      if (generation === this.generation) {
+      if (valid() && generation === this.generation) {
         this.mentionBots = bots;
         if (request === this.fileRequest) {
           this.showMatchingBots(bots, mention.query);
@@ -1890,6 +1929,11 @@ export struct ChatPane {
   }
 
   private async insertFileReference(path: string): Promise<void> {
+    const owner = this.chatCurrent;
+    const valid = (): boolean => (!owner || owner()) && this.active !== false && this.visible && this.online &&
+      !this.readOnly && this.canWrite;
+    if (!valid()) return;
+    const version = this.draft.version;
     const text = this.draft.text;
     const mention = this.mention;
     const request = this.fileRequest;
@@ -1898,7 +1942,7 @@ export struct ChatPane {
     }
     try {
       const exists = await this.service!.rpcFor(this.hostId).workspace.fileExists('id:' + this.worktreeId, path);
-      if (!this.visible || request !== this.fileRequest || text !== this.draft.text) {
+      if (!valid() || !this.canApplyMention() || version !== this.draft.version || request !== this.fileRequest || text !== this.draft.text) {
         return;
       }
       if (exists) {
@@ -1908,7 +1952,7 @@ export struct ChatPane {
         this.sendProblem = localized($r('app.string.file_not_found'));
       }
     } catch (error) {
-      if (this.visible && request === this.fileRequest) {
+      if (valid() && request === this.fileRequest) {
         this.sendProblem = friendlyError(error as Error, localized($r('app.string.file_ref_failed')));
       }
     }
@@ -1997,6 +2041,10 @@ export struct ChatPane {
   }
 
   private searchSheetFiles(query: string): void {
+    const owner = this.chatCurrent;
+    const valid = (): boolean => (!owner || owner()) && this.active !== false && this.visible && this.online &&
+      !this.readOnly && this.canWrite;
+    if (!valid()) return;
     this.cancelSheetSearch();
     this.sheetLoading = true;
     const request = this.sheetRequest;
@@ -2004,12 +2052,13 @@ export struct ChatPane {
     const selector = 'id:' + this.worktreeId;
     this.sheetTimer = setTimeout(async () => {
       try {
+        if (!valid() || request !== this.sheetRequest || !this.optionOpen) return;
         const paths = await rpc.searchFiles(selector, query.trim());
-        if (request === this.sheetRequest && this.optionOpen && this.online) {
+        if (valid() && request === this.sheetRequest && this.optionOpen && this.online) {
           this.sheetFiles = paths;
         }
       } catch (error) {
-        if (request === this.sheetRequest) {
+        if (valid() && request === this.sheetRequest) {
           this.sheetStatus = friendlyError(error as Error, localized($r('app.string.file_read_failed')));
         }
       } finally {
@@ -2021,14 +2070,19 @@ export struct ChatPane {
   }
 
   private async addSheetFile(path: string): Promise<void> {
+    const owner = this.chatCurrent;
+    const valid = (): boolean => (!owner || owner()) && this.active !== false && this.visible && this.online &&
+      !this.readOnly && this.canWrite;
+    if (!valid()) return;
     const request = this.sheetRequest;
+    const version = this.draft.version;
     const text = this.draft.text;
     if (!this.online || !this.worktreeId || this.draft.busy || this.draft.pendingSend || this.draft.pendingCommand) {
       return;
     }
     try {
       const exists = await this.service!.rpcFor(this.hostId).workspace.fileExists('id:' + this.worktreeId, path);
-      if (request !== this.sheetRequest || !this.optionOpen || !this.online || text !== this.draft.text ||
+      if (!valid() || version !== this.draft.version || request !== this.sheetRequest || !this.optionOpen || !this.online || text !== this.draft.text ||
         this.draft.busy || this.draft.pendingSend || this.draft.pendingCommand) {
         return;
       }
@@ -2041,7 +2095,7 @@ export struct ChatPane {
         this.sheetStatus = localized($r('app.string.file_not_found'));
       }
     } catch (error) {
-      if (request === this.sheetRequest && this.optionOpen) {
+      if (valid() && request === this.sheetRequest && this.optionOpen) {
         this.sheetStatus = friendlyError(error as Error, localized($r('app.string.file_ref_failed')));
       }
     }
@@ -2363,24 +2417,31 @@ export struct ChatPane {
       this.dictation.finish();
       return;
     }
+    const owner = this.chatCurrent;
+    const valid = (): boolean => (!owner || owner()) && this.active !== false && this.visible && this.online &&
+      !this.readOnly && this.canWrite;
+    if (!valid()) return;
+    const draft = this.draft;
+    const request = this.speechRequest = (this.speechRequest ?? 0) + 1;
+    const listening = (): boolean => request === this.speechRequest && draft === this.draft && !draft.retired;
     this.dictating = true;
     this.suggestionCleared = true;
     this.sendProblem = '';
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.dictation.start(context, (text: string) => {
-      if (this.visible) {
+      if (listening() && valid() && !draft.busy && !draft.composing) {
         const before = this.draft.text.trimEnd();
         this.draft.replaceText(before ? before + ' ' + text : text);
       }
     }, () => {
-      this.dictating = false;
+      if (listening()) this.dictating = false;
     }, (message: string) => {
-      if (this.visible) {
+      if (listening() && valid()) {
         this.dictating = false;
         this.sendProblem = message;
       }
     }).catch(() => {
-      this.dictating = false;
+      if (listening()) this.dictating = false;
     });
   }
 
@@ -2841,15 +2902,15 @@ export struct ChatPane {
     }
   }
 
-  private settleSend(message: ChatSendParams): void {
-    if (this.draft.pendingSend?.envelope.clientOperationId === message.envelope.clientOperationId) {
-      this.draft.pendingSend = undefined;
-      if (!this.cacheCurrent || this.cacheCurrent()) {
-        this.service!.sentImages?.remember(this.hostId, this.previewIdentity, this.sessionId, this.draft.attachments, true);
+  private settleSend(message: ChatSendParams, draft: ChatDraft = this.draft, present: boolean = true): void {
+    if (!draft.retired && draft.pendingSend?.envelope.clientOperationId === message.envelope.clientOperationId) {
+      draft.pendingSend = undefined;
+      if (present && (!this.cacheCurrent || this.cacheCurrent())) {
+        this.service!.sentImages?.remember(this.hostId, this.previewIdentity, this.sessionId, draft.attachments, true);
       }
-      this.draft.acceptSent(this.draft.pendingVersion);
-      this.draft.attachments = [];
-      this.scheduleBottom();
+      draft.acceptSent(draft.pendingVersion);
+      draft.attachments = [];
+      if (present) this.scheduleBottom();
     }
   }
 
@@ -2878,6 +2939,10 @@ export struct ChatPane {
       return;
     }
     const draft = this.draft;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => this.draft === draft && !draft.retired && this.visible && this.online &&
+      this.active !== false && this.canWrite && !this.readOnly && (!owner || owner());
+    if (!valid()) return;
     const epoch = this.connectionEpoch;
     this.draft.busy = true;
     try {
@@ -2885,22 +2950,22 @@ export struct ChatPane {
       if (this.capabilities?.includes(SEND_RECORDED)) {
         const answer = await rpc.chatSendRecorded(this.sessionId, pending.envelope.clientOperationId);
         if (answer.recorded) {
-          this.settleSend(pending);
-          this.sendProblem = localized($r('app.string.send_recorded'));
+          this.settleSend(pending, draft, valid());
+          if (valid()) this.sendProblem = localized($r('app.string.send_recorded'));
           return;
         }
       }
-      if (retry && this.visible && this.online && this.connectionEpoch === epoch && this.canWrite &&
+      if (retry && valid() && this.visible && this.online && this.connectionEpoch === epoch && this.canWrite &&
         this.draft === draft && !draft.retired && draft.pendingSend === pending && this.service!.rpcFor(this.hostId) === rpc) {
         await this.submitChat(rpc, pending, true);
       } else {
-        this.sendProblem = localized($r('app.string.send_result_unknown'));
+        if (valid()) this.sendProblem = localized($r('app.string.send_result_unknown'));
       }
     } catch (error) {
-      this.sendProblem = sendError(error as Error, localized($r('app.string.send_check_failed')));
+      if (valid()) this.sendProblem = sendError(error as Error, localized($r('app.string.send_check_failed')));
     } finally {
       draft.busy = false;
-      this.settlePublishedSend();
+      if (valid()) this.settlePublishedSend();
     }
   }
 
@@ -2914,9 +2979,12 @@ export struct ChatPane {
     const version = this.windowVersion;
     const epoch = this.connectionEpoch;
     const draft = this.draft;
-    if (draft.retired || (this.chatCurrent && !this.chatCurrent())) return;
+    const owner = this.chatCurrent;
+    const valid = (): boolean => this.draft === draft && !draft.retired && this.visible && this.online &&
+      this.active !== false && this.canWrite && !this.readOnly && (!owner || owner());
+    if (!valid()) return;
     if (message.body.blocks.some(block => block.type === 'image-ref') && !this.imagesAllowed()) {
-      this.sendProblem = localized($r('app.string.send_image_model'));
+      if (valid()) this.sendProblem = localized($r('app.string.send_image_model'));
       return;
     }
     if (!replay) {
@@ -2930,31 +2998,31 @@ export struct ChatPane {
     this.draft.sending = true;
     try {
       const result = await rpc.sendChat(message);
-      if (draft !== this.draft || draft.retired) return;
-      if (version === this.windowVersion && this.visible && this.online && this.connectionEpoch === epoch) {
+      if (draft.retired || draft.pendingSend !== message) return;
+      if (valid() && version === this.windowVersion && this.visible && this.online && this.connectionEpoch === epoch) {
         this.timeline.trackFence(result.fence);
       }
       if (result.ok) {
-        this.settleSend(message);
-        this.sendProblem = '';
+        this.settleSend(message, draft, valid());
+        if (valid()) this.sendProblem = '';
       } else {
         const code = result.refusal?.code;
         const uncertain = !code || code === 'agent_session_operation_unknown' ||
           code === 'agent_session_operation_in_progress' || (replay && code === 'agent_session_operation_expired');
         if (!uncertain) {
-          this.draft.pendingSend = undefined;
+          draft.pendingSend = undefined;
         }
-        this.sendProblem = chatRefusalMessage(code);
-        if (code === 'agent_session_checkpoint_stale' && this.visible && this.online) {
+        if (valid()) this.sendProblem = chatRefusalMessage(code);
+        if (valid() && code === 'agent_session_checkpoint_stale' && this.visible && this.online) {
           await this.load();
         }
       }
     } catch (error) {
-      if (draft !== this.draft || draft.retired) return;
+      if (draft.retired || draft.pendingSend !== message) return;
       if (!this.deliveryUncertain(error as Error)) {
-        this.draft.pendingSend = undefined;
+        draft.pendingSend = undefined;
       }
-      this.sendProblem = sendError(error as Error, localized($r('app.string.send_rejected_draft_kept')));
+      if (valid()) this.sendProblem = sendError(error as Error, localized($r('app.string.send_rejected_draft_kept')));
     } finally {
       draft.sending = false;
       draft.submitting = false;
@@ -3007,7 +3075,7 @@ export struct ChatPane {
       const active = (): boolean => (!current || current()) && this.visible && this.active && this.online &&
         this.connectionEpoch === epoch && destination === JSON.stringify([this.hostId, this.previewIdentity, this.sessionId]) &&
         this.service!.rpcFor(this.hostId) === rpc &&
-        this.draft === draft && !draft.retired && revision === draft.version && generation === this.generation && this.canWrite &&
+        this.draft === draft && !this.readOnly && !draft.retired && revision === draft.version && generation === this.generation && this.canWrite &&
         (!draft.attachments.some(item => item.image) || (model === this.modelRevision && this.imagesAllowed()));
       for (const item of this.draft.attachments) {
         if (!active()) {
@@ -3032,13 +3100,13 @@ export struct ChatPane {
         queue !== false && this.queueWhileBusy());
       await this.submitChat(rpc, message, false);
     } catch (error) {
-      if (this.visible) {
+      if (this.visible && draft === this.draft && (!current || current())) {
         this.sendProblem = friendlyError(error as Error, localized($r('app.string.send_prepare_failed')));
       }
     } finally {
       draft.sending = false;
       draft.busy = false;
-      if (draft === this.draft && !draft.retired) this.settlePublishedSend();
+      if (draft === this.draft && !draft.retired && (!current || current())) this.settlePublishedSend();
     }
   }
 
