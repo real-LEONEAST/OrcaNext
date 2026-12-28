@@ -73,6 +73,9 @@ export class ChatDraft {
   pendingCommand?: ConversationCommand = undefined;
   unconfirmedRewindEpoch: string = '';
   handledQuestion: string = '';
+  questionEpoch: string = '';
+  pendingQuestion: string = '';
+  retiredQuestions: Set<string> = new Set<string>();
   retired: boolean = false;
 
   retire(): void {
@@ -85,6 +88,9 @@ export class ChatDraft {
     this.pendingCommand = undefined;
     this.unconfirmedRewindEpoch = '';
     this.handledQuestion = '';
+    this.questionEpoch = '';
+    this.pendingQuestion = '';
+    this.retiredQuestions.clear();
   }
 
   editText(text: string): void {

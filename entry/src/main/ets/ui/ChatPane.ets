@@ -162,6 +162,7 @@ export struct ChatPane {
   @State private questionChoice: number = -1;
   private lastStatus?: ChatStatus;
   private questionVersion = 0;
+  private questionStream = 0;
   private stopChatStatus?: () => void;
   @State private goalText: string = '';
   @State private liveGoal: ThreadGoal | null = null;
@@ -335,6 +336,7 @@ export struct ChatPane {
   private stopStream(): void {
     this.resetWorkflow();
     this.invalidateTail();
+    this.questionStream++;
     this.stopChatStatus?.();
     this.stopChatStatus = undefined;
     this.asyncQuestion = undefined;
@@ -573,6 +575,7 @@ export struct ChatPane {
     }
     if (event?.type === 'snapshot' || event?.type === 'reset') {
       this.resetWorkflow();
+      if (event.type === 'reset') this.rememberPromptEpoch(event.page?.epoch || this.journalEpoch, true);
       if (!event.page?.epoch || !Array.isArray(event.page.items)) {
         this.invalidateTail();
         return;
@@ -585,6 +588,9 @@ export struct ChatPane {
         !this.timeline.apply(event.batch, event.fence)) {
         return;
       }
+    }
+    if (event?.batch && this.asyncQuestion && event.batch.removedItemIds.includes(this.asyncQuestion.itemId)) {
+      this.showQuestion(undefined);
     }
     let rosterOnly = false;
     if (event?.commands !== undefined) {
@@ -701,7 +707,27 @@ export struct ChatPane {
     }
   }
 
-  private rememberPromptEpoch(epoch: string): void {
+  private rememberPromptEpoch(epoch: string, reset: boolean = false): void {
+    const previous = this.draft.questionEpoch || this.journalEpoch;
+    if (reset || (previous && previous !== epoch)) {
+      const pending = this.draft.pendingQuestion || this.asyncQuestion?.itemId;
+      if (pending) this.draft.retiredQuestions.add(pending);
+      this.draft.pendingQuestion = '';
+      this.asyncQuestion = undefined;
+      this.questionChoice = -1;
+      this.lastStatus = undefined;
+      this.questionVersion++;
+      this.questionStream++;
+      this.promptReady = false;
+      this.requestMarker = undefined;
+      this.requestItems = undefined;
+      if (this.stopChatStatus) {
+        this.stopChatStatus();
+        this.stopChatStatus = undefined;
+        this.loadCapabilities(this.generation).catch(() => {});
+      }
+    }
+    this.draft.questionEpoch = epoch;
     if (this.draft.unconfirmedRewindEpoch && this.draft.unconfirmedRewindEpoch !== epoch) {
       this.draft.unconfirmedRewindEpoch = '';
     }
@@ -850,6 +876,8 @@ export struct ChatPane {
       next.set(item.itemId, { item, sections: cached?.item === item ? cached.sections : chatSections(item.body),
         preview: this.timeline.isPreview(item.itemId), pageStart: this.timeline.startsPage(item.itemId) });
     }
+    const questionId = this.asyncQuestion?.itemId;
+    if (!preview && questionId && this.messages.has(questionId) && !next.has(questionId)) this.showQuestion(undefined);
     this.messages = next;
     if (!preview && this.lastStatus?.awaitsQuestion) this.showQuestion(this.lastStatus);
     const liveTurn = !preview && !this.readOnly ? this.updateWork(ordered) : '';
@@ -934,8 +962,13 @@ export struct ChatPane {
     this.permissionModes = capabilities.includes('agent-session.permission-modes.v1');
     this.permissionOwn = capabilities.includes('agent-session.permission-own.v1');
     if (!this.stopChatStatus && capabilities.includes(CHAT_STATUS_FEED)) {
+      const stream = this.questionStream;
+      const connection = this.connectionEpoch;
+      const host = this.hostId;
       this.stopChatStatus = rpc.observeChatStatus(this.sessionId, (status?: ChatStatus) => {
-        if (generation === this.generation && this.visible && this.online && this.service!.rpcFor(this.hostId) === rpc) {
+        if (stream === this.questionStream && generation === this.generation && connection === this.connectionEpoch &&
+          host === this.hostId && session === this.sessionId && this.visible && this.online &&
+          !this.draft.retired && this.service!.rpcFor(this.hostId) === rpc) {
           this.showQuestion(status);
           this.rewindBlocked = !!status?.rewindBlockedReason;
           if (this.rewindBlocked) this.rewindOpen = false;
@@ -1201,10 +1234,16 @@ export struct ChatPane {
   }
 
   private showQuestion(status?: ChatStatus): void {
+    if (this.draft.retired) return;
+    const blockedChanged = !!this.lastStatus?.awaitsBlockingQuestion !== !!status?.awaitsBlockingQuestion;
+    const previous = this.asyncQuestion?.itemId;
+    if (previous && previous !== status?.awaitsQuestion?.itemId) this.draft.retiredQuestions.add(previous);
     this.lastStatus = status;
     const row = this.messages.get(status?.awaitsQuestion?.itemId ?? '');
-    const question = currentAsyncQuestion(status, this.sessionId, row?.preview ? undefined : row?.item);
-    if (JSON.stringify(this.asyncQuestion) !== JSON.stringify(question)) {
+    const candidate = currentAsyncQuestion(status, this.sessionId, row?.preview ? undefined : row?.item);
+    const question = candidate && !this.draft.retiredQuestions.has(candidate.itemId) ? candidate : undefined;
+    if (this.journalEpoch) this.draft.pendingQuestion = question?.itemId ?? '';
+    if (blockedChanged || JSON.stringify(this.asyncQuestion) !== JSON.stringify(question)) {
       this.questionChoice = -1;
       this.questionVersion++;
       this.asyncQuestion = question;
@@ -1212,11 +1251,12 @@ export struct ChatPane {
   }
 
   private questionKey(question: AsyncQuestion): string {
-    return JSON.stringify([this.previewIdentity, this.sessionId, this.journalEpoch, question.itemId]);
+    return JSON.stringify([this.previewIdentity, this.sessionId, question.itemId]);
   }
 
   private questionReady(question: AsyncQuestion): boolean {
-    return this.visible && this.active && !this.readOnly && this.timelineReady() && this.promptReady &&
+    return !!question && !this.draft.retired && !this.lastStatus?.awaitsBlockingQuestion &&
+      !this.draft.retiredQuestions.has(question.itemId) && this.visible && this.active && !this.readOnly && this.timelineReady() && this.promptReady &&
       !this.prompts.length && !this.promptBusy && this.canChangeOption() && !this.skippingQuestion &&
       !this.problem && !!this.previewIdentity && this.activeEpoch === this.connectionEpoch &&
       this.timeline.fence > 0 && this.asyncQuestion === question && question.itemId !== this.skippedQuestion &&
@@ -1233,8 +1273,16 @@ export struct ChatPane {
     const generation = this.generation;
     const draft = this.draft;
     const key = this.questionKey(question);
+    const revision = this.questionVersion;
+    const journal = this.journalEpoch;
     const current = (): boolean => this.visible && this.active && this.online && generation === this.generation &&
+      !draft.retired && revision === this.questionVersion && journal === this.journalEpoch &&
       this.asyncQuestion === question && this.questionKey(question) === key;
+    const handled = (): void => {
+      if (draft.retired) return;
+      draft.handledQuestion = key;
+      draft.retiredQuestions.add(question.itemId);
+    };
     this.skippingQuestion = true;
     draft.busy = true;
     this.sendProblem = '';
@@ -1243,7 +1291,7 @@ export struct ChatPane {
       if (skip) {
         const result = await rpc.skipAsyncQuestions(this.sessionId, question.itemId);
         if (result.ok) {
-          draft.handledQuestion = key;
+          handled();
           if (current()) this.skippedQuestion = question.itemId;
         } else if (current()) {
           this.sendProblem = localized($r('app.string.agent22_question_unknown'));
@@ -1254,14 +1302,14 @@ export struct ChatPane {
         const result = await rpc.sendChat(message, false);
         const code = result.refusal?.code;
         if (result.ok || !code || code === 'agent_session_operation_unknown' ||
-          code === 'agent_session_operation_in_progress') draft.handledQuestion = key;
+          code === 'agent_session_operation_in_progress') handled();
         if (current()) {
           this.timeline.trackFence(result.fence);
           if (!result.ok) this.sendProblem = chatRefusalMessage(code);
         }
       }
     } catch (error) {
-      if (this.deliveryUncertain(error as Error)) draft.handledQuestion = key;
+      if (this.deliveryUncertain(error as Error)) handled();
       if (current()) this.sendProblem = localized(skip ? $r('app.string.agent22_question_unknown') :
         $r('app.string.send_recorded_unknown'));
     } finally {
@@ -3345,7 +3393,7 @@ export struct ChatPane {
             canRelease: this.canReleasePendingRewind(), checkFailed: this.rewindStatusFailed,
             onCheck: () => this.checkPendingRewind(), onRelease: () => this.confirmPendingRewindRelease() })
         }
-        if (this.asyncQuestion && this.asyncQuestion.itemId !== this.skippedQuestion && !this.prompts.length &&
+        if (!this.lastStatus?.awaitsBlockingQuestion && this.asyncQuestion && this.asyncQuestion.itemId !== this.skippedQuestion && !this.prompts.length &&
           this.draft.handledQuestion !== this.questionKey(this.asyncQuestion)) {
           this.questionCard(this.asyncQuestion)
         }

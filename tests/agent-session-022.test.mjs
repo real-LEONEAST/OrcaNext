@@ -1,3 +1,4 @@
+import { CHAT_STATUS_FEED } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -431,14 +432,14 @@ test('only structured choices from the same live question can become selectable'
   }
 });
 
-function questionFixture() {
-  const handlers = ['showQuestion', 'questionKey', 'questionReady', 'answerQuestion', 'timelineReady',
+function questionFixture(seed = true) {
+  const handlers = ['rememberPromptEpoch', 'receive', 'replaceWorkState', 'loadCapabilities', 'showQuestion', 'questionKey', 'questionReady', 'answerQuestion', 'timelineReady',
     'canChangeOption', 'deliveryUncertain'].map(name =>
     paneSource.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
   const js = ts.transpileModule('class Chat {\n' + handlers.join('\n') + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
-  const imports = { ...dependencies, currentAsyncQuestion, questionReply, SKIP_ASYNC_QUESTIONS, pairingScope, ConnectionState, RpcError };
+  const imports = { ...dependencies, CHAT_STATUS_FEED, currentAsyncQuestion, questionReply, SKIP_ASYNC_QUESTIONS, pairingScope, ConnectionState, RpcError };
   const ui = Function(...Object.keys(imports), js + 'return new Chat();')(...Object.values(imports));
   const host = { state: ConnectionState.Connected, connectionEpoch: 2, profile: { hostId: 'h', publicKeyB64: 'paired' } };
   const gate = Promise.withResolvers();
@@ -448,7 +449,7 @@ function questionFixture() {
     generation: 1, connectionEpoch: 2, activeEpoch: 2, capabilities: [SKIP_ASYNC_QUESTIONS], draft: new ChatDraft(),
     previewIdentity: pairingScope(host.profile), service: { getHostSnapshot: () => host, rpcFor: () => rpc }, queueWhileBusy: () => false });
   ui.draft.text = 'unrelated draft';
-  ui.showQuestion(waiting);
+  if (seed) ui.showQuestion(waiting);
   return { ui, gate, calls, host };
 }
 
@@ -494,7 +495,8 @@ test('question send and skip check identity, current revision, active prompt and
 });
 
 test('status snapshots, updates and removals are isolated from closed streams and uncertain sends never replay', async () => {
-  const { ui, calls, gate } = questionFixture();
+  // Start with the real stream's initial pending value. A synthetic earlier question would be revoked by removal.
+  const { ui, calls, gate } = questionFixture(false);
   const listeners = [];
   let releases = 0;
   const rpc = new RuntimeRpc({ subscribe(_m, _p, _u, _a, cb) {
@@ -513,6 +515,7 @@ test('status snapshots, updates and removals are isolated from closed streams an
   listeners[0]({ type: 'status', session: waiting });
   assert.equal(ui.asyncQuestion, undefined);
   listeners[1]({ type: 'status', session: waiting });
+  assert.equal(ui.asyncQuestion.options.length, 3);
   ui.questionChoice = 2;
   const pending = ui.answerQuestion(ui.asyncQuestion, false);
   listeners[1]({ type: 'removed', sessionIds: ['chat'] });
@@ -524,4 +527,52 @@ test('status snapshots, updates and removals are isolated from closed streams an
   await ui.answerQuestion(ui.asyncQuestion, false);
   assert.equal(calls.length, 1);
   end();
+});
+
+test('D4 reset and removal retire both stale controls and replayed status even out of order', async () => {
+  for (const mode of ['new-journal','same-journal','snapshot','removed','blocking','answered']) {
+    const { ui, calls, gate }=questionFixture();
+    const old=ui.asyncQuestion;
+    ui.questionChoice=1;
+    let listener,unsub=0;
+    const rpc=ui.service.rpcFor();
+    rpc.status=async()=>({capabilities:[CHAT_STATUS_FEED,SKIP_ASYNC_QUESTIONS]});
+    rpc.observeChatStatus=(_,cb)=>{listener=cb;return ()=>unsub++;};
+    Object.assign(ui,{statusRead:0,questionStream:0,settledPrompts:new Map(),windowVersion:0,
+      follow:true,loading:false,resetWorkflow(){},updateQueue(){},replaceWorkflow(){},remoteTailChanged(){},
+      renderTimeline(){this.promptReady=true;},timeline:{...ui.timeline,apply:()=>true,
+        reset(page,fence){this.journalEpoch=page.epoch;this.fence=fence;}}});
+    await ui.loadCapabilities(1);
+    const stale=listener;
+    if(mode==='answered') {
+      gate.resolve({ok:true,fence:10});
+      await ui.answerQuestion(old,false);
+    }
+    if(mode==='blocking') {
+      listener({...waiting,awaitsBlockingQuestion:{itemId:'blocking',text:'first'}});
+      assert.equal(ui.questionReady(ui.asyncQuestion),false);
+      await ui.answerQuestion(ui.asyncQuestion,true);
+      listener(waiting);
+      assert.notEqual(ui.asyncQuestion,old);
+    } else if(mode==='removed') {
+      ui.receive({batch:{items:[],removedItemIds:['ask'],cursor:{sequence:2,epoch:'j'}}});
+      listener(waiting);
+      assert.equal(ui.asyncQuestion,undefined);
+    } else {
+      ui.receive({type:mode==='snapshot'?'snapshot':'reset',page:{epoch:mode==='same-journal'?'j':'next',items:[]},fence:11});
+      await new Promise(setImmediate);
+      assert.equal(unsub,1);
+      stale({...waiting,awaitsQuestion:{...waiting.awaitsQuestion,itemId:'other'}});
+      listener(waiting);
+      assert.equal(ui.asyncQuestion,undefined);
+    }
+    assert.equal(ui.questionChoice,-1);
+    ui.questionChoice=1;
+    await ui.answerQuestion(old,true);
+    await ui.answerQuestion(old,false);
+    assert.equal(calls.length,mode==='answered'?1:0);
+    listener({...waiting,awaitsQuestion:{...waiting.awaitsQuestion,itemId:'fresh'}});
+    assert.equal(ui.questionReady(ui.asyncQuestion),true);
+    assert.equal(ui.questionChoice,-1);
+  }
 });
