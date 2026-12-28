@@ -1959,8 +1959,8 @@ export class RuntimeRpc {
     return { envelope: this.chatEnvelope(sessionId, fence, 'agentSession.send', fields), body, delivery };
   }
 
-  async sendChat(message: ChatSendParams): Promise<ChatSendResult> {
-    return await this.session.call('agentSession.send', message, 90000) as ChatSendResult;
+  async sendChat(message: ChatSendParams, extendOnKeepalive: boolean = true): Promise<ChatSendResult> {
+    return await this.session.call('agentSession.send', message, 90000, extendOnKeepalive) as ChatSendResult;
   }
 
   async chatSendRecorded(sessionId: string, clientMessageId: string): Promise<RecordedSend> {

@@ -72,6 +72,7 @@ export class ChatDraft {
   pendingSend?: ChatSendParams = undefined;
   pendingCommand?: ConversationCommand = undefined;
   unconfirmedRewindEpoch: string = '';
+  handledQuestion: string = '';
 
   editText(text: string): void {
     this.text = text;

@@ -15,7 +15,7 @@ import { attachmentRpc } from './models/AttachmentDelivery';
 import { PendingRewindNotice, RewindConfirmation } from './ChatRewindPanel';
 import { canReleaseRewind, restoreRewindDraft } from './models/ChatRewind';
 import {
-  AsyncQuestion, CHAT_MCP, CHAT_STATUS_FEED, ChatStatus, GoalChange, McpOperation, McpResult, McpServer,
+  AsyncChoice, AsyncQuestion, currentAsyncQuestion, questionReply, CHAT_MCP, CHAT_STATUS_FEED, ChatStatus, GoalChange, McpOperation, McpResult, McpServer,
   MODEL_CATALOG, MODEL_EFFORTS, MODEL_PROGRESS, MODEL_SAVED, ModelCatalogParams, ModelCatalogResult,
   PHONE_REWIND, PHONE_THREAD_GOAL, REWIND_FILES, SKIP_ASYNC_QUESTIONS, ThreadGoal, currentThreadGoal,
   mergeCatalogModels, rewindFloor, rewindTargets
@@ -159,6 +159,8 @@ export struct ChatPane {
   @State private asyncQuestion?: AsyncQuestion = undefined;
   @State private skippedQuestion: string = '';
   @State private skippingQuestion: boolean = false;
+  @State private questionChoice: number = -1;
+  private lastStatus?: ChatStatus;
   private stopChatStatus?: () => void;
   @State private goalText: string = '';
   @State private liveGoal: ThreadGoal | null = null;
@@ -332,6 +334,8 @@ export struct ChatPane {
     this.stopChatStatus?.();
     this.stopChatStatus = undefined;
     this.asyncQuestion = undefined;
+    this.questionChoice = -1;
+    this.lastStatus = undefined;
     this.streamingKey = '';
     this.turnStartedAt = 0;
     this.turnDetailsOpen = false;
@@ -842,6 +846,7 @@ export struct ChatPane {
         preview: this.timeline.isPreview(item.itemId), pageStart: this.timeline.startsPage(item.itemId) });
     }
     this.messages = next;
+    if (!preview && this.lastStatus?.awaitsQuestion) this.showQuestion(this.lastStatus);
     const liveTurn = !preview && !this.readOnly ? this.updateWork(ordered) : '';
     const display = transcriptRows(Array.from(next.values()), !!this.botId, !preview && this.working, liveTurn);
     if (!preview && this.optionsBinding && this.optionsBinding !== this.rewindBinding()) {
@@ -938,13 +943,10 @@ export struct ChatPane {
       this.phoneAttachments = capabilities.includes('agent-session.attachments.phone.v1');
       this.permissionModes = capabilities.includes('agent-session.permission-modes.v1');
       this.permissionOwn = capabilities.includes('agent-session.permission-own.v1');
-      if (!this.stopChatStatus && capabilities.includes(CHAT_STATUS_FEED) &&
-        (capabilities.includes(SKIP_ASYNC_QUESTIONS) || capabilities.includes(PHONE_REWIND))) {
+      if (!this.stopChatStatus && capabilities.includes(CHAT_STATUS_FEED)) {
         this.stopChatStatus = rpc.observeChatStatus(this.sessionId, (status?: ChatStatus) => {
-          if (generation === this.generation) {
-            const question = status?.awaitsQuestion;
-            this.asyncQuestion = question?.itemId && question.text &&
-              question.itemId !== status?.asyncQuestionsSkippedThrough ? question : undefined;
+          if (generation === this.generation && this.visible && this.online && this.service!.rpcFor(this.hostId) === rpc) {
+            this.showQuestion(status);
             this.rewindBlocked = !!status?.rewindBlockedReason;
             if (this.rewindBlocked) this.rewindOpen = false;
           }
@@ -1184,23 +1186,71 @@ export struct ChatPane {
     });
   }
 
-  private async skipQuestion(): Promise<void> {
-    const itemId = this.asyncQuestion?.itemId;
-    if (!itemId || this.skippingQuestion || !this.canWrite || !this.online || !this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
-      return;
+  private showQuestion(status?: ChatStatus): void {
+    this.lastStatus = status;
+    const row = this.messages.get(status?.awaitsQuestion?.itemId ?? '');
+    const question = currentAsyncQuestion(status, this.sessionId, row?.preview ? undefined : row?.item);
+    if (JSON.stringify(this.asyncQuestion) !== JSON.stringify(question)) {
+      this.questionChoice = -1;
+      this.asyncQuestion = question;
     }
+  }
+
+  private questionKey(question: AsyncQuestion): string {
+    return JSON.stringify([this.previewIdentity, this.sessionId, this.journalEpoch, question.itemId]);
+  }
+
+  private questionReady(question: AsyncQuestion): boolean {
+    return this.visible && this.active && !this.readOnly && this.timelineReady() && this.promptReady &&
+      !this.prompts.length && !this.promptBusy && this.canChangeOption() && !this.skippingQuestion &&
+      !this.problem && !!this.previewIdentity && this.activeEpoch === this.connectionEpoch &&
+      this.timeline.fence > 0 && this.asyncQuestion === question && question.itemId !== this.skippedQuestion &&
+      this.draft.handledQuestion !== this.questionKey(question);
+  }
+
+  private async answerQuestion(question: AsyncQuestion, skip: boolean): Promise<void> {
+    if (!this.questionReady(question) || (skip && !this.capabilities?.includes(SKIP_ASYNC_QUESTIONS))) return;
+    const text = questionReply(question, this.questionChoice);
+    if (!skip && !text) return;
+    const host = this.service!.getHostSnapshot(this.hostId);
+    if (host?.state !== ConnectionState.Connected || host.fault?.action === 'pair' ||
+      host.connectionEpoch !== this.connectionEpoch || pairingScope(host.profile) !== this.previewIdentity) return;
     const generation = this.generation;
+    const draft = this.draft;
+    const key = this.questionKey(question);
+    const current = (): boolean => this.visible && this.active && this.online && generation === this.generation &&
+      this.asyncQuestion === question && this.questionKey(question) === key;
     this.skippingQuestion = true;
+    draft.busy = true;
+    this.sendProblem = '';
     try {
-      if ((await this.service!.rpcFor(this.hostId).skipAsyncQuestions(this.sessionId, itemId)).ok &&
-        generation === this.generation) {
-        this.skippedQuestion = itemId;
+      const rpc = this.service!.rpcFor(this.hostId);
+      if (skip) {
+        const result = await rpc.skipAsyncQuestions(this.sessionId, question.itemId);
+        if (result.ok) {
+          draft.handledQuestion = key;
+          if (current()) this.skippedQuestion = question.itemId;
+        } else if (current()) {
+          this.sendProblem = localized($r('app.string.agent22_question_unknown'));
+        }
+      } else {
+        // Use an independent operation with a bounded deadline. Never replace, send or settle the composer's draft.
+        const message = rpc.prepareChatMessage(this.sessionId, this.timeline.fence, text, [], [], this.queueWhileBusy());
+        const result = await rpc.sendChat(message, false);
+        const code = result.refusal?.code;
+        if (result.ok || !code || code === 'agent_session_operation_unknown' ||
+          code === 'agent_session_operation_in_progress') draft.handledQuestion = key;
+        if (current()) {
+          this.timeline.trackFence(result.fence);
+          if (!result.ok) this.sendProblem = chatRefusalMessage(code);
+        }
       }
-    } catch {
-      if (generation === this.generation) {
-        this.sendProblem = localized($r('app.string.agent22_question_unknown'));
-      }
+    } catch (error) {
+      if (this.deliveryUncertain(error as Error)) draft.handledQuestion = key;
+      if (current()) this.sendProblem = localized(skip ? $r('app.string.agent22_question_unknown') :
+        $r('app.string.send_recorded_unknown'));
     } finally {
+      draft.busy = false;
       this.skippingQuestion = false;
     }
   }
@@ -2449,6 +2499,41 @@ export struct ChatPane {
   }
 
   @Builder
+  questionCard(question: AsyncQuestion) {
+    Column({ space: 6 }) {
+      Text(question.header || localized($r('app.string.agent22_question_title')))
+        .fontSize(13).fontColor($r('app.color.orca_muted')).width('100%')
+      Scroll() {
+        Column({ space: 6 }) {
+          Text(question.text).fontSize(15).fontColor($r('app.color.orca_ink')).width('100%')
+          ForEach(question.options ?? [], (choice: AsyncChoice, index: number) => {
+            Button({ type: ButtonType.Normal }) {
+              Text((this.questionChoice === index ? '◉ ' : '○ ') + choice.label +
+                (choice.description ? '\n' + choice.description : '')).width('100%').fontSize(14)
+                .fontColor($r('app.color.orca_ink'))
+            }.width('100%').constraintSize({ minHeight: 40 }).padding(8).borderRadius(10)
+              .backgroundColor(this.questionChoice === index ? $r('app.color.orca_soft_accent') : $r('app.color.orca_panel'))
+              .enabled(this.questionReady(question)).onClick(() => {
+                if (this.questionReady(question)) this.questionChoice = index;
+              })
+          }, (choice: AsyncChoice, index: number) => JSON.stringify([index, question, this.generation]))
+        }.width('100%')
+      }.constraintSize({ maxHeight: 210 })
+      Row({ space: 8 }) {
+        if (this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
+          Button($r('app.string.agent22_question_skip')).enabled(this.questionReady(question))
+            .onClick(() => this.answerQuestion(question, true))
+        }
+        Blank()
+        if (question.options?.length) {
+          Button($r('app.string.composer_send')).enabled(this.questionChoice >= 0 && this.questionReady(question))
+            .onClick(() => this.answerQuestion(question, false))
+        }
+      }.width('100%')
+    }.width('100%').constraintSize({ maxWidth: 780 }).padding(10)
+  }
+
+  @Builder
   promptSheet() {
     Scroll() {
       Column({ space: 10 }) {
@@ -3216,11 +3301,9 @@ export struct ChatPane {
             canRelease: this.canReleasePendingRewind(), checkFailed: this.rewindStatusFailed,
             onCheck: () => this.checkPendingRewind(), onRelease: () => this.confirmPendingRewindRelease() })
         }
-        if (this.asyncQuestion && this.asyncQuestion.itemId !== this.skippedQuestion &&
-          this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
-          Notice({ title: localized($r('app.string.agent22_question_title')), detail: this.asyncQuestion.text,
-            action: this.canWrite && this.online && !this.skippingQuestion ? localized($r('app.string.agent22_question_skip')) : '',
-            onAction: () => this.skipQuestion() })
+        if (this.asyncQuestion && this.asyncQuestion.itemId !== this.skippedQuestion && !this.prompts.length &&
+          this.draft.handledQuestion !== this.questionKey(this.asyncQuestion)) {
+          this.questionCard(this.asyncQuestion)
         }
         if (this.draft.pendingSend && !this.draft.submitting) {
           Notice({ title: localized($r('app.string.chat_pending_review')), action: this.online && !this.draft.busy && this.canWrite ? localized($r('app.string.chat_confirm_retry')) : '',

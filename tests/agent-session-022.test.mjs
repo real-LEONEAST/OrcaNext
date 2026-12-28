@@ -403,3 +403,121 @@ test('status reads join only within the same connection and Bot summaries bound 
     { botId: 'b', summary: true, closedCursor: 'page', closedOnly: true }]);
   assert.ok(items.calls.every(c => c.queue === false && c.timeout > 0));
 });
+
+import { currentAsyncQuestion, questionReply, SKIP_ASYNC_QUESTIONS } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
+import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+
+const waiting = { sessionId: 'chat', awaitsQuestion: { itemId: 'ask', text: 'Pick\none?', singlePick: true,
+  options: [{ label: 'Alpha' }, { label: 'Beta', description: 'Second' }, { label: 'Gamma' }] } };
+test('only structured choices from the same live question can become selectable', () => {
+  const prompt = currentAsyncQuestion(waiting, 'chat');
+  assert.equal(prompt.options.length, 3);
+  assert.equal(questionReply(prompt, 1), '> Pick one?\n\nBeta');
+  assert.equal(questionReply(prompt, -1), '');
+  assert.equal(currentAsyncQuestion(waiting, 'other'), undefined);
+  assert.equal(currentAsyncQuestion({ ...waiting, asyncQuestionsSkippedThrough: 'ask' }, 'chat'), undefined);
+  const old = { sessionId: 'chat', awaitsQuestion: { itemId: 'ask', text: 'Pick A or B?' } };
+  const row = { itemId: 'ask', body: { kind: 'message', role: 'assistant', blocks: [{ type: 'tool-call',
+    name: 'request_user_input_async', input: JSON.stringify({ questions: [{ title: 'Pick A or B?', options: ['A', 'B'] }] }) }] } };
+  assert.equal(currentAsyncQuestion(old, 'chat').options, undefined);
+  assert.deepEqual(currentAsyncQuestion(old, 'chat', row).options.map(choice => choice.label), ['A', 'B']);
+  for (const bad of [{ ...row, itemId: 'other' }, { ...row, agentId: 'worker' }, { ...row, shortened: true },
+    { ...row, body: { ...row.body, blocks: [...row.body.blocks, ...row.body.blocks] } }]) {
+    assert.equal(currentAsyncQuestion(old, 'chat', bad).options, undefined);
+  }
+  for (const options of [[], [{ label: 'a' }, { label: 'a' }], [{}], ['Only'], [null]]) {
+    assert.equal(currentAsyncQuestion({ ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, options } }, 'chat').options, undefined);
+  }
+});
+
+function questionFixture() {
+  const handlers = ['showQuestion', 'questionKey', 'questionReady', 'answerQuestion', 'timelineReady',
+    'canChangeOption', 'deliveryUncertain'].map(name =>
+    paneSource.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
+  const js = ts.transpileModule('class Chat {\n' + handlers.join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const imports = { ...dependencies, currentAsyncQuestion, questionReply, SKIP_ASYNC_QUESTIONS, pairingScope, ConnectionState, RpcError };
+  const ui = Function(...Object.keys(imports), js + 'return new Chat();')(...Object.values(imports));
+  const host = { state: ConnectionState.Connected, connectionEpoch: 2, profile: { hostId: 'h', publicKeyB64: 'paired' } };
+  const gate = Promise.withResolvers();
+  const { rpc, calls } = mockRpc(() => gate.promise);
+  Object.assign(ui, { messages: new Map(), visible: true, active: true, online: true, canWrite: true, promptReady: true, prompts: [],
+    hostId: 'h', sessionId: 'chat', journalEpoch: 'j', timeline: { journalEpoch: 'j', fence: 8, trackFence() {} },
+    generation: 1, connectionEpoch: 2, activeEpoch: 2, capabilities: [SKIP_ASYNC_QUESTIONS], draft: new ChatDraft(),
+    previewIdentity: pairingScope(host.profile), service: { getHostSnapshot: () => host, rpcFor: () => rpc }, queueWhileBusy: () => false });
+  ui.draft.text = 'unrelated draft';
+  ui.showQuestion(waiting);
+  return { ui, gate, calls, host };
+}
+
+test('question send and skip check identity, current revision, active prompt and duplicate taps without settling a draft', async () => {
+  for (const skip of [false, true]) {
+    const { ui, calls, gate, host } = questionFixture();
+    const first = ui.asyncQuestion;
+    ui.questionChoice = 1;
+    ui.showQuestion({ ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, header: 'revision' } });
+    assert.equal(ui.questionChoice, -1);
+    await ui.answerQuestion(first, skip);
+    const question = ui.asyncQuestion;
+    ui.questionChoice = 1;
+    for (const [field, value] of [['active', false], ['prompts', [{}]], ['canWrite', false], ['online', false],
+      ['readOnly', true], ['promptReady', false], ['activeEpoch', 3]]) {
+      const original = ui[field];
+      ui[field] = value;
+      await ui.answerQuestion(question, skip);
+      ui[field] = original;
+    }
+    host.profile.publicKeyB64 = 'other';
+    await ui.answerQuestion(question, skip);
+    host.profile.publicKeyB64 = 'paired';
+    assert.equal(calls.length, 0);
+    const pending = ui.answerQuestion(question, skip);
+    await ui.answerQuestion(question, !skip);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, skip ? 'agentSession.skipAsyncQuestions' : 'agentSession.send');
+    assert.equal(calls[0].queue, false);
+    if (skip) assert.deepEqual(calls[0].params, { sessionId: 'chat', itemId: 'ask' });
+    else assert.deepEqual(calls[0].params.body.blocks, [{ type: 'text', text: '> Pick one?\n\nBeta' }]);
+    gate.resolve({ ok: true, fence: 9 });
+    await pending;
+    await ui.answerQuestion(question, skip);
+    assert.equal(calls.length, 1);
+    assert.equal(ui.draft.text, 'unrelated draft');
+    assert.equal(ui.draft.busy, false);
+  }
+});
+
+test('status snapshots, updates and removals are isolated from closed streams and uncertain sends never replay', async () => {
+  const { ui, calls, gate } = questionFixture();
+  const listeners = [];
+  let releases = 0;
+  const rpc = new RuntimeRpc({ subscribe(_m, _p, _u, _a, cb) {
+    listeners.push(cb);
+    return { unsubscribe: async () => { releases++; } };
+  } }, {});
+  const attach = () => rpc.observeChatStatus('chat', status => ui.showQuestion(status));
+  const stop = attach();
+  listeners[0]({ type: 'snapshot', sessions: [waiting] });
+  assert.equal(ui.asyncQuestion.options.length, 3);
+  listeners[0]({ type: 'status', session: { ...waiting, asyncQuestionsSkippedThrough: 'ask' } });
+  assert.equal(ui.asyncQuestion, undefined);
+  stop();
+  assert.equal(releases, 1);
+  const end = attach();
+  listeners[0]({ type: 'status', session: waiting });
+  assert.equal(ui.asyncQuestion, undefined);
+  listeners[1]({ type: 'status', session: waiting });
+  ui.questionChoice = 2;
+  const pending = ui.answerQuestion(ui.asyncQuestion, false);
+  listeners[1]({ type: 'removed', sessionIds: ['chat'] });
+  assert.equal(ui.asyncQuestion, undefined);
+  gate.reject(new Error('timeout'));
+  await pending;
+  listeners[1]({ type: 'snapshot', sessions: [waiting] });
+  ui.questionChoice = 2;
+  await ui.answerQuestion(ui.asyncQuestion, false);
+  assert.equal(calls.length, 1);
+  end();
+});
