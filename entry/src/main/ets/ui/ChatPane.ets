@@ -2200,7 +2200,7 @@ export struct ChatPane {
     const pictures: image.PixelMap[] | undefined = source === undefined ? undefined :
       Array.isArray(source) ? source : [source];
     const limit = MAX_DRAFT_ATTACHMENTS - draft.attachments.length;
-    if (limit <= 0 || (pictures && pictures.length > limit)) {
+    if (pictures && (limit <= 0 || pictures.length > limit)) {
       this.sendProblem = localized($r('app.string.attach_limit'));
       return;
     }
@@ -2223,6 +2223,7 @@ export struct ChatPane {
       total + (item.bytes?.byteLength ?? 0), 0);
     try {
       const attachments: ChatDraftAttachment[] = [];
+      let omitted = 0;
       if (pictures) {
         for (const picture of pictures) {
           if (!current()) return;
@@ -2234,7 +2235,7 @@ export struct ChatPane {
           attachments.push(item);
         }
       } else {
-        attachments.push(...await readClipboardImages(limit, budget));
+        attachments.push(...await readClipboardImages(limit, budget, count => { omitted = count; }));
       }
       if (!current()) return;
       const seen = new Set(draft.attachments.map(item => item.uri));
@@ -2244,8 +2245,11 @@ export struct ChatPane {
         seen.add(item.uri);
         selected.push(item);
       }
+      if (omitted) {
+        this.sendProblem = localizedArgs($r('app.string.clipboard_partial'), selected.length, omitted);
+      }
       if (!selected.length) {
-        this.sendProblem = localized($r('app.string.clipboard_no_image'));
+        if (!omitted) this.sendProblem = localized($r('app.string.clipboard_no_image'));
         return;
       }
       if (selected.length + draft.attachments.length > MAX_DRAFT_ATTACHMENTS) {

@@ -82,21 +82,31 @@ async function readClipboardImageFile(uri: string, name: string, budget: number)
   }
 }
 
-export async function readClipboardImages(limit: number, budget: number): Promise<ChatDraftAttachment[]> {
+export async function readClipboardImages(limit: number, budget: number,
+  onOmitted?: (count: number) => void): Promise<ChatDraftAttachment[]> {
   const data = await pasteboard.getSystemPasteboard().getData();
   const attachments: ChatDraftAttachment[] = [];
   const seen = new Set<string>();
-  for (let index = 0; index < data.getRecordCount() && attachments.length < limit; index++) {
+  let omitted = 0;
+  for (let index = 0; index < data.getRecordCount(); index++) {
     const record = data.getRecord(index);
     let attachment: ChatDraftAttachment | undefined;
     if (record.mimeType === pasteboard.MIMETYPE_PIXELMAP && record.pixelMap) {
+      if (attachments.length >= limit) {
+        omitted++;
+        continue;
+      }
       attachment = await packClipboardImage(record.pixelMap, '粘贴图片 ' + (attachments.length + 1).toString() + '.png',
         budget);
     } else if (record.uri?.startsWith('file://') && !seen.has(record.uri)) {
       const name = new fileUri.FileUri(record.uri).name;
       if (chatImageFile(name)) {
-        attachment = await readClipboardImageFile(record.uri, name, budget);
         seen.add(record.uri);
+        if (attachments.length >= limit) {
+          omitted++;
+          continue;
+        }
+        attachment = await readClipboardImageFile(record.uri, name, budget);
       }
     }
     if (attachment) {
@@ -104,6 +114,7 @@ export async function readClipboardImages(limit: number, budget: number): Promis
       attachments.push(attachment);
     }
   }
+  if (omitted) onOmitted?.(omitted);
   return attachments;
 }
 

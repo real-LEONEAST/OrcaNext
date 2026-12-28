@@ -175,6 +175,7 @@ function attachmentPage() {
     handleCommand:async()=>false,queueWhileBusy:()=>false,settlePublishedSend:noop,scheduleBottom:noop,
     renderTimeline:noop,wantsCommands:()=>false
   },{attachmentTiming,AttachmentStage,MAX_DRAFT_ATTACHMENTS:5,friendlyError:String,
+    localizedArgs:(key,...args)=>[key,...args].join(' '),
     CHAT_ATTACHMENT_MAX_BYTES:32,packClipboardImage:(...args)=>actions.pack(...args),
     readClipboardImages:(...args)=>actions.clipboard(...args),
     pickChatAttachments:async()=>{calls.push('pick');return actions.pick();},
@@ -729,4 +730,32 @@ for(const entry of ['history','detail'])test('only the locally deleted session i
   await retry();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(files.size,2);
   assert.equal(calls,1);
+});
+
+for(const remaining of [0,1,3,5])test('system paste keeps the accepted prefix and reports omitted image counts, free='+remaining,async()=>{
+  const {ui,actions,item,calls,allow}=attachmentPage();
+  allow(true);
+  ui.draft.editText('kept');
+  ui.draft.attachments=Array.from({length:5-remaining},(_,i)=>item('prior'+i+'.png'));
+  const picker=read('ui/ChatAttachmentPicker');
+  const body=picker.match(/export async function readClipboardImages[^]*?^}/m)[0].replace('export ','');
+  const js=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const records=[{mimeType:1,text:'text'},{mimeType:2,pixelMap:1},{uri:'file://a.png'},
+    {uri:'file://a.png'},{uri:'file://b.bin'},{mimeType:2,pixelMap:2}];
+  let reads=0;
+  const packed=[];
+  const board={MIMETYPE_PIXELMAP:2,getSystemPasteboard:()=>({getData:async()=>{
+    reads++;return {getRecordCount:()=>records.length,getRecord:i=>records[i]};
+  }})};
+  const pack=async id=>{packed.push(id);return {...item(id+'.png'),bytes:new ArrayBuffer(4)}};
+  actions.clipboard=Function('pasteboard','packClipboardImage','fileUri','chatImageFile','readClipboardImageFile',
+    js+';return readClipboardImages')(board,pack,{FileUri:class{constructor(uri){this.name=uri}}},chatImageFile,pack);
+  await ui.pasteImages();
+  const count=Math.min(remaining,3);
+  assert.equal(reads,1);
+  assert.deepEqual(packed,[1,'file://a.png',2].slice(0,count));
+  assert.equal(ui.draft.attachments.length,5-remaining+count);
+  assert.equal(ui.draft.text,'kept');
+  assert.deepEqual(calls,Array(count).fill('upload'));
+  assert.equal(ui.sendProblem,count===3?'':'app.string.clipboard_partial '+count+' '+(3-count));
 });

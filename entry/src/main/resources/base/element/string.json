@@ -307,6 +307,7 @@
     { "name": "attach_picker_failed", "value": "无法打开附件选择器，请重试。" },
     { "name": "chat_no_image", "value": "当前对话无法添加图片。" },
     { "name": "clipboard_no_image", "value": "剪贴板里没有可添加的图片。" },
+    { "name": "clipboard_partial", "value": "已添加 %d 张图片，因附件数量限制还有 %d 张未添加。" },
     { "name": "clipboard_failed", "value": "无法添加剪贴板图片，请尝试从照片或文件选取。" },
     { "name": "history_updated", "value": "电脑上的历史窗口已更新，可重新读取。" },
     { "name": "history_load_failed", "value": "无法加载更早消息，请重试。" },

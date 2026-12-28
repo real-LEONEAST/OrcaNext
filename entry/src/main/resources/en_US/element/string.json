@@ -307,6 +307,7 @@
     { "name": "attach_picker_failed", "value": "Unable to open the attachment picker. Try again." },
     { "name": "chat_no_image", "value": "Images cannot be added to this conversation." },
     { "name": "clipboard_no_image", "value": "The clipboard has no image to add." },
+    { "name": "clipboard_partial", "value": "Added %d images. The attachment limit prevented adding %d more." },
     { "name": "clipboard_failed", "value": "Unable to add the clipboard image. Pick one from photos or files." },
     { "name": "history_updated", "value": "The history window on the computer changed. Reload it." },
     { "name": "history_load_failed", "value": "Unable to load earlier messages. Try again." },
