@@ -24,8 +24,6 @@ import { BotConversation, DesktopBot, Repo, SessionTab, SessionTabs, Worktree } 
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { isPublishedTabSnapshot } from '../ui/models/SessionManagement';
 import { RecoveryStage } from '../session/RecoveryMetrics';
-import { chatMessageText } from '../rpc/AgentMail';
-import { pairingScope } from '../storage/EncryptedSnapshotCache';
 import { CachedChatTail } from '../storage/ChatTailCache';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
@@ -85,7 +83,7 @@ import {
 } from '../ui/models/DetailState';
 import { localized, localizedArgs } from '../ui/models/Localized';
 import { resolveSessionBot } from '../ui/models/SessionIdentity';
-import { launchRoot, launchTab, LaunchPlace, LaunchRoute, VerifiedLaunch } from '../ui/models/LaunchPlace';
+import { launchDenied, launchRoot, launchTab, LaunchPlace, LaunchRoute, LocalLaunch, VerifiedLaunch, verifyLaunch } from '../ui/models/LaunchPlace';
 import { t } from '../ui/models/Localizer';
 import { connectionLabel, friendlyError } from '../ui/models/Presentation';
 import { ChromeSurface, resolveChromeSurface } from '../ui/models/TopBarChrome';
@@ -198,6 +196,20 @@ class SessionRoute {
   constructor(hostId: string, tree: Worktree) {
     this.hostId = hostId;
     this.tree = tree;
+  }
+}
+
+class PendingLaunch {
+  readonly place: LaunchPlace;
+  readonly local: LocalLaunch;
+  readonly request: number;
+  checking = 0;
+  epoch = 0;
+
+  constructor(place: LaunchPlace, local: LocalLaunch, request: number) {
+    this.place = place;
+    this.local = local;
+    this.request = request;
   }
 }
 
@@ -1905,6 +1917,8 @@ struct Index {
   private resumeNotice?: () => void;
   private launch?: LaunchPlaceStore;
   @State private launchPreview?: CachedChatTail = undefined;
+  @State private launchDraft: ChatDraft = new ChatDraft();
+  private pendingLaunch?: PendingLaunch;
   private launchStarted = false;
   private chosenBot = '';
   private openingBotKey = '';
@@ -1990,7 +2004,7 @@ struct Index {
   }
 
   private gateChanged(): void {
-    if (this.locked || !this.privacyAgreed) this.launchPreview = undefined;
+    this.checkLaunch();
     if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
       this.countRoute.refreshTabs?.(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
     }
@@ -2013,49 +2027,113 @@ struct Index {
       !this.topRoute && !this.paths.size() && !this.pairing && !this.agentClick && !this.pairingUri && this.interactive();
     if (this.launchStarted || !allowed()) return;
     this.launchStarted = true;
-    // The preview has no route, read receipts or composer. Only restore may navigate.
-    this.launch.preview(this.client, allowed).then(page => {
-      if (page && allowed() && !this.launch?.decided && this.previewCurrent(page) && this.previewText(page)) {
-        this.launchPreview = page;
-      }
-    }).catch(() => {});
     this.launch.restore(this.client, allowed, () => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
-      (place, target) => this.applyLaunch(place, target));
+      (place, local) => {
+        if (!allowed() || !local.current()) return;
+        const id = place.hostId;
+        if (id) {
+          this.client!.selectHost(id);
+          this.hostId = id;
+        }
+        this.section = place.tab;
+        if (place.kind !== 'tab') {
+          const pending = new PendingLaunch(place, local, request);
+          this.pendingLaunch = pending;
+          if (local.preview) {
+            this.launchPreview = local.preview;
+            this.paths.pushPath({ name: 'launch-preview', param: pending }, false);
+          }
+        }
+        this.syncRoute();
+        this.checkLaunch();
+      });
   }
 
-  private previewCurrent(page: CachedChatTail): boolean {
-    const host = this.client?.getHostSnapshot(page.hostId);
-    return !!page.pairing && host?.state !== ConnectionState.Failed && host?.fault?.action !== 'pair' &&
-      pairingScope(host?.profile) === page.pairing;
+  private launchCurrent(pending: PendingLaunch): boolean {
+    if (!pending.local.current()) return false;
+    const page = pending.local.preview;
+    return !page || this.client?.chatTails.localPreview(page.hostId, page.pairing!, page.sessionId) === page;
   }
 
-  private previewText(page: CachedChatTail): string {
-    for (let i = page.items.length - 1; i >= 0; i--) {
-      const text = chatMessageText(page.items[i].body).trim();
-      if (text) return text.slice(0, 280);
-    }
-    return '';
-  }
-
-  private applyLaunch(place: LaunchPlace, target: VerifiedLaunch): void {
+  private exitPreview(pending: PendingLaunch): void {
+    if (this.pendingLaunch !== pending) return;
+    this.pendingLaunch = undefined;
     this.launchPreview = undefined;
-    const id = place.hostId ?? '';
-    if (id) {
-      this.client!.selectHost(id);
-      this.hostId = id;
+    this.launchDraft = new ChatDraft();
+    if (this.paths.size() && this.paths.getParamByIndex(this.paths.size() - 1) === pending) this.paths.pop(false);
+    this.syncRoute();
+  }
+
+  private checkLaunch(): void {
+    const pending = this.pendingLaunch;
+    if (!pending) return;
+    if (!this.launchCurrent(pending) || pending.request !== this.navigationRequest) {
+      this.exitPreview(pending);
+      return;
     }
-    this.section = place.tab;
+    const client = this.client!;
+    const id = pending.place.hostId!;
+    const host = client.getHostSnapshot(id);
+    const eligible = (): boolean => this.pendingLaunch === pending && pending.request === this.navigationRequest &&
+      this.interactive() && !this.agentClick && !this.pairingUri && !this.pairing && this.section === pending.place.tab &&
+      (pending.local.preview ? this.paths.size() === 1 && this.paths.getParamByIndex(0) === pending : !this.paths.size());
+    if (!eligible() || host?.state !== ConnectionState.Connected || !host.connectionEpoch) {
+      pending.epoch = 0;
+      pending.checking++;
+      return;
+    }
+    if (pending.epoch === host.connectionEpoch) return;
+    pending.epoch = host.connectionEpoch;
+    const check = ++pending.checking;
+    const foreground = this.launch?.backgroundVersion;
+    const rpc = client.rpcFor(id);
+    const current = (): boolean => {
+      const latest = client.getHostSnapshot(id);
+      return this.launch?.backgroundVersion === foreground && pending.checking === check && eligible() && this.launchCurrent(pending) &&
+        latest?.state === ConnectionState.Connected && latest.connectionEpoch === pending.epoch && client.rpcFor(id) === rpc;
+    };
+    const invalid = (): void => {
+      if (current()) this.exitPreview(pending);
+    };
+    verifyLaunch(pending.place, client, current, invalid).then(target => {
+      if (target && target.current()) this.applyLaunch(pending, target);
+    }).catch((error: Error) => {
+      if (launchDenied(error)) invalid();
+    }).finally(() => {
+      if (pending.checking === check) pending.epoch = 0;
+    });
+  }
+
+  private applyLaunch(pending: PendingLaunch, target: VerifiedLaunch): void {
+    const place = pending.place;
+    const id = place.hostId!;
+    const preview = pending.local.preview;
+    if (preview?.location && place.kind === 'session' && preview.location.worktreeId !== target.tree?.id) {
+      this.exitPreview(pending);
+      return;
+    }
+    // The offline composer has no actions. Transfer only text, never a queued send or attachment.
+    if (preview && this.launchDraft.text) {
+      const draft = this.drafts.chat(id, target.chat?.liveSessionId ?? target.chat?.id ?? place.sessionId!);
+      if (!draft.text) draft.editText(this.launchDraft.text);
+    }
+    this.pendingLaunch = undefined;
+    this.launchPreview = undefined;
+    this.launchDraft = new ChatDraft();
     if (place.kind === 'session') {
       const session = new SessionRoute(id, target.tree!);
       session.restored = true;
       session.publishedSessionId = place.sessionId!;
       session.restoredTabs = target.tabs;
-      this.paths.pushPath({ name: 'session', param: session }, false);
+      if (preview) this.paths.replacePath({ name: 'session', param: session }, false);
+      else this.paths.pushPath({ name: 'session', param: session }, false);
     } else if (place.kind === 'bot-chat') {
       const chat = new BotRoute(id, target.chat!, target.bot!);
       chat.restored = true;
       chat.selectTab = false;
-      this.paths.pushPath({ name: place.tab === 'feed' ? 'home-bot-chat' : 'bot-chat', param: chat }, false);
+      const name = place.tab === 'feed' ? 'home-bot-chat' : 'bot-chat';
+      if (preview) this.paths.replacePath({ name, param: chat }, false);
+      else this.paths.pushPath({ name, param: chat }, false);
     } else if (place.kind === 'bot') {
       if (place.tab === 'bot') {
         this.chosenBot = place.botId!;
@@ -2072,6 +2150,11 @@ struct Index {
   }
 
   private currentPlace(): LaunchRoute {
+    const pending = this.pendingLaunch;
+    if (pending && pending.request === this.navigationRequest && pending.local.current() &&
+      (pending.local.preview ? this.paths.getParamByIndex(this.paths.size() - 1) === pending : !this.paths.size())) {
+      return pending.place;
+    }
     const names = this.paths.getAllPathName();
     const tab = launchTab(this.section, names);
     const top = names.pop() ?? '';
@@ -2289,7 +2372,7 @@ struct Index {
       }
       this.stopObserving = this.client?.observeHosts(() => {
         this.resumeNotice?.();
-        if (this.launchPreview && !this.previewCurrent(this.launchPreview)) this.launchPreview = undefined;
+        this.checkLaunch();
         this.onlineProfiles = this.client!.listHostSnapshots()
           .filter(host => host.state === ConnectionState.Connected).map(host => host.profile);
         this.syncItemCounts();
@@ -2445,7 +2528,6 @@ struct Index {
   }
 
   private syncRoute(): void {
-    this.launchPreview = undefined;
     const previous = this.topRoute;
     this.topRoute = this.paths.getAllPathName().pop() ?? '';
     if (previous === 'settings' && this.topRoute !== 'settings') {
@@ -2474,7 +2556,7 @@ struct Index {
   }
 
   private foregroundChanged(): void {
-    if (!this.isForeground) this.launchPreview = undefined;
+    this.checkLaunch();
     this.syncVisibleChat();
     this.syncItemCounts();
     if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
@@ -2483,7 +2565,7 @@ struct Index {
     if (this.launch) {
       if (this.isForeground) {
         this.tryLaunch();
-      } else {
+      } else if (!this.pendingLaunch) {
         this.navigationRequest++;
         this.launch.cancel();
       }
@@ -4193,7 +4275,19 @@ struct Index {
   @Builder
   detailBody(name: string, param: Object) {
     Column() {
-      if (name === 'session') {
+      if (name === 'launch-preview') {
+        if (this.launchPreview && !this.locked && this.privacyAgreed && this.launchCurrent(param as PendingLaunch)) {
+          DetailHeader({ title: localized($r('app.string.cache_sync_read_only')), readOnly: true,
+            state: this.client?.getHostSnapshot(this.launchPreview.hostId)?.state ?? ConnectionState.Idle,
+            onBack: () => this.popPage(), onRefresh: () => this.checkLaunch(),
+            quickActions: [{ label: localized($r('app.string.action_refresh')), glyph: $r('sys.symbol.arrow_clockwise'),
+              action: () => this.checkLaunch() }] })
+          ChatPane({ service: this.client, hostId: this.launchPreview.hostId, sessionId: this.launchPreview.sessionId,
+            worktreeId: this.launchPreview.location?.worktreeId ?? '', cacheTabId: this.launchPreview.location?.tabId ?? '',
+            botId: (param as PendingLaunch).place.botId ?? '', botHome: !!this.launchPreview.homeBotId,
+            draft: this.launchDraft, disclosures: this.disclosures, online: false, connectionEpoch: 0 }).layoutWeight(1)
+        }
+      } else if (name === 'session') {
         SessionDetailPage({ service: this.client, hostId: (param as SessionRoute).hostId,
           restoredTabs: (param as SessionRoute).restoredTabs,
           restoredSessionId: (param as SessionRoute).restoredTabs ? (param as SessionRoute).publishedSessionId : '',
@@ -4394,7 +4488,6 @@ struct Index {
     }.width('100%').layoutWeight(1)
     .onTouch((event: TouchEvent) => {
       // Child menus and sheets on the feed may not have a route of their own.
-      if (event.type === TouchType.Down) this.launchPreview = undefined;
       if (event.type === TouchType.Down && this.launch && !this.launch.decided && this.interactive()) {
         this.navigationRequest++;
         this.launch.cancel();
@@ -4455,21 +4548,6 @@ struct Index {
           backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
           onWillDismiss: (action: DismissSheetAction) => this.dismissMore(action)
         })
-      if (this.launchPreview && this.interactive() && !this.topRoute && this.section === 'feed' &&
-        !this.agentProblem && !this.agentNotices.length) {
-        Column({ space: 6 }) {
-          Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
-          Text(this.previewText(this.launchPreview)).fontSize(15).fontColor($r('app.color.orca_ink'))
-            .maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis })
-        }.width('100%').constraintSize({ maxWidth: Math.min(460, Math.max(0, this.metrics.width - 24)) })
-          .alignItems(HorizontalAlign.Start).padding(14).backgroundColor($r('app.color.orca_panel'))
-          .borderRadius(RADIUS.control).margin({ top: this.feedbackTopOffset() })
-          .onAppear(() => {
-            const page = this.launchPreview;
-            if (page) this.client?.diagnosticsFor(page.hostId).markRecovery(RecoveryStage.OldContentVisible);
-          })
-          .onClick(() => { this.launchPreview = undefined; this.launch?.cancel(); })
-      }
       if (this.canShowFeedback() && (this.agentProblem || this.agentNotices.length)) {
         Column() {
           this.agentFeedback()

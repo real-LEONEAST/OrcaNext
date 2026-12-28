@@ -2,9 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import {
-  canRestore, decodeLaunchPlace, launchRecord, LaunchPlace, LaunchRoute, sameLaunchRoute, localLaunchPreview, VerifiedLaunch, verifyLaunch
+  canRestore, decodeLaunchPlace, launchRecord, LaunchPlace, LaunchRoute, sameLaunchRoute, localLaunch, LocalLaunch
 } from '../ui/models/LaunchPlace';
-import type { CachedChatTail } from './ChatTailCache';
 import { snapshots } from './EncryptedSnapshotCache';
 
 const KEY = 'orca:launchPlace:v1';
@@ -20,6 +19,8 @@ export class LaunchPlaceStore {
   private started = false;
   private settled = false;
   private counting = false;
+  private revision = 0;
+  private suspension = 0;
   private deadlineTimer = -1;
   private stableTimer = -1;
   private readonly removed = new Set<string>();
@@ -54,6 +55,7 @@ export class LaunchPlaceStore {
 
   // Sticky, even after Index consumes a Want or closes the sheet it opened.
   cancel(): void {
+    this.revision++;
     this.settled = true;
     clearTimeout(this.deadlineTimer);
     // A later intent can arrive while put/flush is still in flight. Queue its safe root after
@@ -106,8 +108,13 @@ export class LaunchPlaceStore {
     });
   }
 
+  get backgroundVersion(): number {
+    return this.suspension;
+  }
+
   background(): void {
-    this.cancel();
+    this.suspension++;
+    if (!this.settled) this.cancel();
     if (this.last) {
       this.remember(this.last, true);
     }
@@ -118,17 +125,9 @@ export class LaunchPlaceStore {
     clearTimeout(this.stableTimer);
   }
 
-  // A navigation timeout settles restore(), not a preview already shown by the caller.
-  async preview(client: OrcaClientService, allowed: () => boolean): Promise<CachedChatTail | undefined> {
-    const saved = await this.initial;
-    if (!saved || !saved.hostId) return undefined;
-    const current = (): boolean => !this.settled && allowed() && !this.removed.has(saved.hostId!);
-    return localLaunchPreview(saved, client, current);
-  }
-
   // The read starts in onCreate. The budget starts only at the first interactive foreground.
   async restore(client: OrcaClientService, allowed: () => boolean, uptime: () => number,
-    apply: (place: LaunchPlace, target: VerifiedLaunch) => void): Promise<void> {
+    apply: (place: LaunchPlace, target: LocalLaunch) => void): Promise<void> {
     if (this.started || this.settled || !allowed()) {
       return;
     }
@@ -152,19 +151,21 @@ export class LaunchPlaceStore {
         return;
       }
       if (saved.kind === 'tab' && saved.tab === 'feed') return;
-      const current = (): boolean => active() && !this.removed.has(saved.hostId ?? '');
-      const target = await verifyLaunch(saved, client, current);
-      if (!target || !target.current()) {
+      const revision = this.revision;
+      const current = (): boolean => this.revision === revision && !this.removed.has(saved.hostId ?? '');
+      const target = await localLaunch(saved, client, current);
+      if (!active() || !target?.current()) {
         return;
       }
       const attempt = launchRecord(saved, saved.leftAt, saved.attempts + 1)!;
       this.counting = true;
       await this.enqueue(JSON.stringify(attempt));
-      if (!target.current()) {
+      if (!active() || !target.current()) {
         return;
       }
       this.counting = false;
-      this.cancel();
+      this.settled = true;
+      clearTimeout(this.deadlineTimer);
       this.last = attempt;
       this.stableTimer = setTimeout(() => {
         if (this.last === attempt) {
@@ -173,7 +174,7 @@ export class LaunchPlaceStore {
       }, STABLE_MS);
       apply(saved, target);
     } catch {
-      // An unreadable preference, failed attempt flush or unavailable RPC leaves the original home intact.
+      // An unreadable preference, failed attempt flush or unavailable cache leaves the original home intact.
     } finally {
       fallback();
     }

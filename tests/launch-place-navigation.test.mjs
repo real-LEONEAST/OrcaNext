@@ -5,16 +5,17 @@ import { readFileSync } from 'node:fs';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
 import { preferences } from './platform/storage.mjs';
+import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { LaunchPlaceStore } from '../entry/src/main/ets/storage/LaunchPlaceStore.ets';
-import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+import { snapshots, pairingScope, snapshotKind } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { chatMessageText } from '../entry/src/main/ets/rpc/AgentMail.ets';
-import { replaceTopDetail, SessionSelection } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { ChatDraft, Drafts, replaceTopDetail, SessionSelection } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import {
-  launchRoot, launchTab, publishedSession, verifyLaunch
+  launchDenied, launchRoot, launchTab, publishedSession, verifyLaunch
 } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
 import { publishedTab, reconcilePublishedTabs } from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 
@@ -82,6 +83,7 @@ function desktop() {
     groups: { list: read('groups'), read: read('history') }
   };
   env.client = {
+    chatTails: new ChatTailCache(),
     listHosts: () => env.hosts,
     getHostSnapshot: id => id === hostId ? env.host : undefined,
     rpcFor(id) { assert.equal(id, hostId); return env.rpc; },
@@ -104,16 +106,16 @@ function router(env, launch) {
   ].join('\n');
   const page = methods(handlers, {
     SessionSelection, ConnectionState, launchRoot, launchTab, parseHiddenTabs, decodeAgentNotifyTarget: JSON.parse,
-    pairingScope, chatMessageText,
+    verifyLaunch, launchDenied, ChatDraft,
     systemDateTime: { getUptime: Date.now, TimeType: { STARTUP: 0 } }, WorkspaceFilters: class {}
   }, part(index, 'class SessionRoute', '@Component\nstruct BotDetailPage'));
   const stack = [];
   const paths = {
     getAllPathName: () => stack.map(p => p.name), size: () => stack.length, getParamByIndex: i => stack[i]?.param,
-    pushPath: path => stack.push(path), clear: () => stack.splice(0), pop: () => stack.pop()
+    replacePath: path => stack.splice(-1, 1, path), pushPath: path => stack.push(path), clear: () => stack.splice(0), pop: () => stack.pop()
   };
   return Object.assign(page, {
-    launch, stack, paths, navigationRequest: 0, section: 'feed', topRoute: '', isForeground: true, locked: false,
+    launch, stack, paths, launchDraft: new ChatDraft(), drafts: new Drafts(), pageVisible: true, navigationRequest: 0, section: 'feed', topRoute: '', isForeground: true, locked: false,
     privacyChecked: true, privacyAgreed: true, securityReady: true, security: { privacyAccepted: () => true },
     client: env.client, clientReady: true, metrics: { width: 420, height: 780 }, compact: () => true, tabOrder: () => [],
     hostId: 'other', agentClick: '', pairingUri: '', reportChrome() {}, syncVisibleChat() {}, syncItemCounts() {}
@@ -221,27 +223,114 @@ test('no name matching, no reconnect. Identity, directory, RPC reference and aut
   }
 });
 
-test('Index previews a scoped tail in parallel without navigation, and removes it on verified restore', async t => {
+function cache(env, id = session.sessionId, homeBotId) {
+  const identity = pairingScope(env.host.profile);
+  env.client.chatTails.write(hostId, id, 'epoch', [{ itemId: 'msg', revision: 1, sequence: 1,
+    body: { kind: 'message', role: 'assistant', text: 'Last reply' } }],
+    homeBotId ? undefined : { worktreeId: env.tree.id, tabId: targetTab.id }, homeBotId, identity);
+}
+
+test('one scoped offline route with a draft survives slow status, then promotes in place after verification', async t => {
   const { env, page, writes } = fixture(t);
   const gate = Promise.withResolvers();
   env.before = key => key === 'status' ? gate.promise : undefined;
-  const identity = pairingScope(env.host.profile);
-  env.client.chatTails = new ChatTailCache();
-  env.client.chatTails.write(hostId, session.sessionId, 'epoch', [{ itemId: 'msg', revision: 1, sequence: 1,
-    body: { kind: 'message', role: 'assistant', text: 'Last reply' } }],
-    { worktreeId: env.tree.id, tabId: targetTab.id }, undefined, identity);
+  cache(env);
   page.tryLaunch();
   await settle();
-  assert.equal(page.previewText(page.launchPreview), 'Last reply');
+  assert.equal(chatMessageText(page.launchPreview.items[0].body), 'Last reply');
   assert.deepEqual(env.calls, [['status']]);
-  assert.deepEqual([page.stack, env.selected, writes], [[], [], []]);
+  assert.equal(page.stack[0].name, 'launch-preview');
+  assert.deepEqual(env.selected, [hostId]);
+  assert.deepEqual(writes, [{ ...session, attempts: 1 }]);
+  assert.equal(page.launchCurrent(page.pendingLaunch), true);
   env.host.profile.publicKeyB64 = 'replacement';
-  assert.equal(page.previewCurrent(page.launchPreview), false);
+  assert.equal(page.launchCurrent(page.pendingLaunch), false);
   env.host.profile.publicKeyB64 = 'original-key';
+  page.launchDraft.editText('local draft');
+  t.mock.timers.tick(6000);
+  await settle();
+  assert.equal(page.stack[0].name, 'launch-preview');
+  assert.equal(writes.at(-1).attempts, 0);
+  const preview = part(index, "if (name === 'launch-preview')", "} else if (name === 'session')");
+  assert.match(preview, /ChatPane[^]*draft: this.launchDraft[^]*online: false, connectionEpoch: 0/);
+  assert.doesNotMatch(preview, /onVisibleTail|onOpenItem|onView|onReady|markRead/);
   gate.resolve();
   await settle();
   assert.equal(page.launchPreview, undefined);
+  assert.equal(page.stack.length, 1);
   assert.equal(page.stack[0].param.publishedSessionId, session.sessionId);
+  assert.equal(page.drafts.chat(hostId, session.sessionId).text, 'local draft');
+});
+
+test('offline and timed-out previews remain readable, confirmed absence exits to the safe parent', async t => {
+  const { env, page } = fixture(t);
+  cache(env);
+  env.host.state = ConnectionState.Idle;
+  page.tryLaunch();
+  await settle();
+  assert.deepEqual(env.calls, []);
+  assert.equal(page.stack[0].name, 'launch-preview');
+  env.host.state = ConnectionState.Connected;
+  env.before = async () => { throw new RpcError('timeout', 'slow'); };
+  page.checkLaunch();
+  await settle();
+  assert.equal(page.stack[0].name, 'launch-preview');
+  env.before = undefined;
+  env.activity.worktrees = [];
+  page.checkLaunch();
+  await settle();
+  assert.deepEqual(page.stack, []);
+  assert.equal(page.section, 'agents');
+  assert.equal(page.launchPreview, undefined);
+});
+
+for (const reason of ['permission_denied', 'repaired', 'removed', 'cleared', 'missing-tab']) {
+  test('local preview cannot survive ' + reason, async t => {
+    const { env, page } = fixture(t);
+    cache(env);
+    const gate = Promise.withResolvers();
+    env.before = async key => {
+      if (key === 'status') await gate.promise;
+      if (reason === 'permission_denied') throw new RpcError(reason, 'denied');
+    };
+    page.tryLaunch();
+    await settle();
+    assert.equal(page.stack.length, 1);
+    if (reason === 'repaired') env.host.profile.pairedDeviceId = 'new';
+    if (reason === 'removed') env.hosts.pop();
+    if (reason === 'cleared') env.client.chatTails.keepHosts([]);
+    if (reason === 'missing-tab') env.tabs.tabs.pop();
+    page.checkLaunch();
+    gate.resolve();
+    await settle();
+    assert.equal(page.launchPreview, undefined);
+    assert.deepEqual(page.stack, []);
+  });
+}
+
+test('Bot preview needs exact scoped directory and a matching tail, verifies the stable id before enabling actions', async t => {
+  const { env, page } = fixture(t, chat);
+  const identity = pairingScope(env.host.profile);
+  const key = snapshotKind('chats', identity, bot.botId);
+  t.mock.method(snapshots, 'read', async (id, kind) => {
+    assert.equal(id, hostId);
+    assert.equal(kind, key);
+    return { payload: { chats: [{ id: chat.chatId, liveSessionId: 'original-live', home: true }] } };
+  });
+  cache(env, 'original-live', bot.botId);
+  env.host.state = ConnectionState.Reconnecting;
+  page.tryLaunch();
+  await settle();
+  assert.equal(page.launchPreview.sessionId, 'original-live');
+  assert.deepEqual(env.calls, []);
+  page.launchDraft.editText('draft');
+  env.host.state = ConnectionState.Connected;
+  page.checkLaunch();
+  await settle();
+  assert.equal(page.stack.length, 1);
+  assert.equal(page.stack[0].param.chat.liveSessionId, 'live-now');
+  assert.equal(page.stack[0].param.selectTab, false);
+  assert.equal(page.drafts.chat(hostId, 'live-now').text, 'draft');
 });
 
 test('only first interactive foreground counts. At 999ms one exact detail opens over its logical root', async t => {
@@ -264,7 +353,8 @@ test('only first interactive foreground counts. At 999ms one exact detail opens 
   page.tryLaunch();
   await settle();
   t.mock.timers.tick(999);
-  assert.deepEqual(writes, []);
+  assert.deepEqual(writes, [{ ...session, attempts: 1 }]);
+  assert.equal(launch.decided, true);
   gate.resolve();
   await settle();
   page.tryLaunch();
@@ -282,7 +372,7 @@ test('only first interactive foreground counts. At 999ms one exact detail opens 
   assert.equal(writes.at(-1).kind, 'tab');
 });
 
-test('at exactly 1s slow network is out of budget and late results cannot overwrite a new page', async t => {
+test('missing mapping shows its safe root and late network results cannot overwrite a new page', async t => {
   const { env, launch, page, writes } = fixture(t);
   const gate = Promise.withResolvers();
   env.before = () => gate.promise;
@@ -290,7 +380,8 @@ test('at exactly 1s slow network is out of budget and late results cannot overwr
   await settle();
   t.mock.timers.tick(1000);
   assert.equal(launch.decided, true);
-  assert.equal(page.section, 'feed');
+  assert.equal(page.section, 'agents');
+  assert.deepEqual(page.stack, []);
   page.changeSection('activity');
   gate.resolve();
   await settle();
@@ -300,24 +391,44 @@ test('at exactly 1s slow network is out of budget and late results cannot overwr
   assert.equal(writes.at(-1).tab, 'activity');
 });
 
-test('wait briefly for an already connecting host and recheck epoch after the attempt flush', async t => {
+test('exactly 1s is too late for pending local I/O, and no online request or selection can escape', async t => {
   const { env, launch, page, prefs } = fixture(t);
-  env.host.state = ConnectionState.Connecting;
   const gate = Promise.withResolvers();
   prefs.flush = () => gate.promise;
+  cache(env);
   page.tryLaunch();
   await settle();
   assert.deepEqual(env.calls, []);
+  t.mock.timers.tick(1000);
+  assert.equal(launch.decided, true);
+  gate.resolve();
+  await settle();
+  assert.deepEqual([page.stack, env.calls, env.selected], [[], [], []]);
+});
+
+test('a connecting host starts no poll, authenticates on host signal and rechecks epoch after tabs', async t => {
+  const { env, page } = fixture(t);
+  env.host.state = ConnectionState.Connecting;
+  const gate = Promise.withResolvers();
+  env.before = key => key === 'tabs' ? gate.promise : undefined;
+  page.tryLaunch();
+  await settle();
+  t.mock.timers.tick(1500);
+  assert.deepEqual(env.calls, []);
+  assert.equal(page.section, 'agents');
   env.host.state = ConnectionState.Connected;
-  t.mock.timers.tick(25);
+  page.checkLaunch();
+  page.checkLaunch();
   await settle();
   assert.equal(env.calls.at(-1)[0], 'tabs');
   env.host.connectionEpoch++;
   gate.resolve();
   await settle();
-  assert.equal(launch.decided, true);
   assert.deepEqual(page.stack, []);
-  assert.deepEqual(env.selected, []);
+  assert.deepEqual(env.selected, [hostId]);
+  page.checkLaunch();
+  await settle();
+  assert.equal(page.stack.length, 1);
 });
 
 test('Want precedence is sticky before and after consumption. Preserve the separate 20s notification path', async t => {
