@@ -268,18 +268,72 @@ export class SealedDirectory {
     return this.index.has(name);
   }
 
-  // The existence of an empty, opaque file is the deletion barrier. No key,
-  // identifier, plaintext payload or additional cache of content is needed.
-  async invalidateChat(name: string): Promise<void> {
+  // All operations below run in this directory's serialized disk queue. Remember
+  // the intent even when the medium cannot create any file. Never hold content.
+  private readonly removals = new Map<string, () => Promise<void>>();
+
+  async blocked(marker: string): Promise<boolean> {
+    return this.removals.has(marker) || await this.exists(marker);
+  }
+
+  retryRemovals(): Promise<void> {
+    if (!this.removals.size) return Promise.resolve();
+    return this.run(async () => {
+      for (const retry of Array.from(this.removals.values())) {
+        await retry().catch(() => {});
+      }
+    });
+  }
+
+  async retireFiles(marker: string, names: string[], removeCopies: () => Promise<void>): Promise<void> {
+    const attempt = async (): Promise<void> => {
+      await this.scan();
+      let staged = false;
+      if (names.some(name => this.index.has(name))) {
+        staged = await this.invalidate(marker);
+        await removeCopies();
+      }
+      await this.remove(marker);
+      this.removals.delete(marker);
+      if (staged) throw new Error('Deletion recovered after a storage failure');
+    };
+    this.removals.set(marker, attempt);
+    await attempt();
+  }
+
+  // A zero-byte marker contains no plaintext. Re-sync even an existing marker:
+  // its directory entry may have survived a previous failed fsync.
+  private async invalidate(name: string): Promise<boolean> {
     if (!name.includes('-x2-')) throw new Error('Invalid retirement marker');
-    if (await this.exists(name)) return;
-    const file = await fs.open(this.path(name), fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
+    const path = this.path(name);
+    const flags = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY;
+    let file: fs.File;
+    try {
+      file = await fs.open(path, flags);
+    } catch {
+      // If direct creation failed, try publishing a synced empty file atomically.
+      const temp = path + '.tmp';
+      try {
+        const staged = await fs.open(temp, flags | fs.OpenMode.TRUNC);
+        try {
+          await fs.fsync(staged.fd);
+        } finally {
+          await fs.close(staged);
+        }
+        await fs.rename(temp, path);
+        this.index.set(name, { name, used: Date.now(), size: 0 });
+        return true;
+      } finally {
+        await fs.unlink(temp).catch(() => {});
+      }
+    }
     try {
       this.index.set(name, { name, used: Date.now(), size: 0 });
       await fs.fsync(file.fd);
     } finally {
       await fs.close(file);
     }
+    return false;
   }
 
   private chat(name: string): boolean {

@@ -100,12 +100,10 @@ export class EncryptedChatArchive implements ChatArchive {
     const marker = this.marker(name);
     // Serialize the barrier, both destructive steps and its release. Recovery
     // after any interrupted step is idempotent and never returns either copy.
-    if (await this.files.exists(old) || await this.files.exists(name)) {
-      await this.files.invalidateChat(marker);
+    await this.files.retireFiles(marker, [old, name], async () => {
       await this.files.remove(name);
       await this.retire(old, host, scope, session, () => true);
-    }
-    await this.files.remove(marker);
+    });
   }
 
   async load(host: string, scope: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined> {
@@ -114,7 +112,7 @@ export class EncryptedChatArchive implements ChatArchive {
       if (!current()) return;
       const name = chatName(host, scope, session);
       const legacy = legacyName(host, scope);
-      if (await this.files.exists(this.marker(name))) {
+      if (await this.files.blocked(this.marker(name))) {
         await this.purge(host, scope, session);
         return;
       }
@@ -157,7 +155,7 @@ export class EncryptedChatArchive implements ChatArchive {
     let committed = false;
     await this.files.run(async () => {
       if (!current()) return;
-      if (await this.files.exists(this.marker(name))) await this.purge(page.hostId, scope, page.sessionId);
+      if (await this.files.blocked(this.marker(name))) await this.purge(page.hostId, scope, page.sessionId);
       const record: RecordV2 = { version: 2, tail: page };
       committed = await this.files.replace(name, JSON.stringify(record), CHAT_DISK_SESSION_BYTES, current, legacy);
       if (committed) await this.retire(legacy, page.hostId, scope, page.sessionId, current);
@@ -171,6 +169,10 @@ export class EncryptedChatArchive implements ChatArchive {
 
   remove(host: string, scope: string, session: string): Promise<void> {
     return this.files.run(() => this.purge(host, scope, session));
+  }
+
+  retryRemovals(): Promise<void> {
+    return this.files.retryRemovals();
   }
 
   forget(host: string): Promise<void> {

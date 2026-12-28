@@ -253,3 +253,63 @@ test('migrating B under pressure cannot reinsert a stale A from the pre-eviction
   assert.equal(await v1(), undefined);
   assert.equal(files.size, 24);
 });
+
+for (const format of ['v1', 'v2', 'dual']) {
+  for (const failure of ['create', 'sync']) {
+    test('delete survives a completely unwritable barrier until ' + failure + ' recovers, ' + format, async t => {
+      if (format !== 'v2') await legacy();
+      const c = open();
+      if (format !== 'v1') {
+        if (format === 'dual') {
+          const rename = fileIo.rename;
+          t.mock.method(fileIo, 'rename', async (tmp, dest) => {
+            if (dest === prefix + legacyName(host,scope)) throw Error('old busy');
+            return rename(tmp,dest);
+          });
+        }
+        store(c,'a','new');
+        if (format === 'v2') store(c,'b','sibling');
+        await c.flush();
+        t.mock.restoreAll();
+      }
+      const marker = v2('a').replace('-c2-', '-x2-');
+      const method = failure === 'sync' ? 'fsync' : 'open';
+      const op = fileIo[method];
+      let denied = 0;
+      t.mock.method(fileIo, method, async (name,...args) => {
+        if (name.startsWith(marker)) { denied++; throw Error('offline volume') }
+        return op(name,...args);
+      });
+      const old = c.lease(host,'a');
+      assert.equal(await c.remove(host,'a'),false);
+      assert.equal(old(),false);
+      assert.equal(await load(c,'a'),undefined);
+      assert.equal(await load(c,'a'),undefined);
+      assert.ok(denied >= 3);
+      assert.equal(c.localPreview(host,scope,'a'),undefined);
+      t.mock.restoreAll();
+      await c.flush();
+      assert.equal(files.has(marker),false);
+      const restart = open();
+      assert.equal(await load(restart,'a'),undefined);
+      assert.equal((await load(restart,'b')).sessionId,'b');
+    });
+  }
+}
+test('one rejected direct create uses a synced temporary marker without exposing the old record',async t=>{
+  await legacy();
+  const op=fileIo.open;
+  const seen=[];
+  t.mock.method(fileIo,'open',async (name,...args)=>{
+    if(name.includes('-x2-')) {
+      seen.push(name.endsWith('.tmp'));
+      if(!name.endsWith('.tmp')) throw Error('cannot create');
+    }
+    return op(name,...args);
+  });
+  const c=open();
+  assert.equal(await c.remove(host,'a'),false);
+  assert.deepEqual(seen,[false,true]);
+  assert.equal(await load(open(),'a'),undefined);
+  assert.equal((await load(open(),'b')).sessionId,'b');
+});
