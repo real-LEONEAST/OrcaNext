@@ -1,5 +1,6 @@
 import { cachedBotHome, openBotHomeConversation, previewBotDirectory, readBotConversations } from '../app/BotConversations';
 import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
+import type { BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
 import { affectsBot, ReadChange, ReadChanges } from '../app/ViewedActivity';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -64,6 +65,10 @@ export struct BotConversationsPage {
   onPair: () => void = () => {};
   onCreateGroup: (hostId: string) => void = () => {};
   @Prop @Watch('refresh') refreshVersion: number = 0;
+  @Prop @Watch('syncCounts') sharedNeedsYou?: SharedNeedsYou = undefined;
+  @Prop @Watch('syncChats') chatRefreshSignal?: BotSyncChange = undefined;
+  onRefreshCounts?: () => void;
+  private pendingRefresh = false;
   @State private createOpen: boolean = false;
   @State private createKind: BotCreateKind = 'bot';
   private menuHosts?: HomeBotHost[];
@@ -132,6 +137,7 @@ export struct BotConversationsPage {
         this.syncHomeSearch();
       });
     }
+    this.syncCounts();
     this.stopObserving = this.service!.observeHosts(() => this.syncHost());
     this.stopReads = this.readChanges?.observe(change => this.refreshRead(change));
   }
@@ -163,6 +169,46 @@ export struct BotConversationsPage {
       this.searchScope = '';
     }
     this.catalog?.sync(this.service!.listHostSnapshots(), refresh, true, !!this.onGroupOpen);
+  }
+
+  private syncCounts(): void {
+    this.catalog?.setSharedNeedsYou(this.sharedNeedsYou);
+    if (this.sharedNeedsYou) {
+      this.needsYou = this.sharedNeedsYou[this.hostId] ?? {};
+      this.filtersChanged();
+    }
+  }
+
+  private syncChats(): void {
+    const change = this.chatRefreshSignal;
+    if (!change || !this.visible) return;
+    if (!this.active) {
+      this.pendingRefresh = true;
+      return;
+    }
+    const id = change.hostId;
+    const host = this.service!.getHostSnapshot(id);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch ||
+      (!this.acrossHosts() && id !== this.hostId)) return;
+    if (change.catalog) {
+      this.catalog?.sync(this.service!.listHostSnapshots(), true, true, !!this.onGroupOpen, true, id);
+      if (this.hostId === id) this.loadBots(true);
+    }
+    const ids = change.chatBotIds;
+    if (ids && !ids.length) return;
+    if (!change.catalog) {
+      this.catalog?.refreshLive(id, ids);
+      if (!this.catalog && this.capabilities.includes(BOTS_MOBILE)) {
+        this.loadBotSummaries(this.bots, ids);
+      }
+    }
+    const matching = this.acrossHosts() ?
+      this.homeRows.filter(row => row.hostId === id && !row.stale).map(row => row.bot) : this.bots;
+    for (const bot of matching) {
+      if (ids && !ids.includes(bot.id)) continue;
+      if (!this.query.trim() && (id !== this.hostId || bot.id !== this.botId || change.catalog)) continue;
+      this.refreshRead({ hostId: id, epoch: change.epoch, botId: bot.id, worktreeId: 'folder:' + bot.folderWorkspaceId });
+    }
   }
 
   private cancelReads(): void {
@@ -209,7 +255,9 @@ export struct BotConversationsPage {
       this.creationNotice(this.createBusy ? $r('app.string.remembered_write_unknown_roster') : $r('app.string.agent_problem_target_changed'));
       this.resetCreation();
     }
-    this.syncCatalog(false);
+    const resume = this.pendingRefresh;
+    this.pendingRefresh = false;
+    this.syncCatalog(resume);
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
     const identity = this.state === ConnectionState.Failed || host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
@@ -234,7 +282,7 @@ export struct BotConversationsPage {
     }
     if (identity && epoch) {
       this.problem = '';
-      this.loadBots(false);
+      this.loadBots(resume);
     } else {
       this.problem = host?.lastError ? friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
     }
@@ -279,7 +327,7 @@ export struct BotConversationsPage {
         this.capabilities = listing.capabilities ?? [];
         this.botsEnabled = listing.botsEnabled !== false;
         this.bots = listing.bots;
-        this.needsYou = listing.needsYou ?? {};
+        this.needsYou = this.sharedNeedsYou ? this.sharedNeedsYou[this.hostId] ?? {} : listing.needsYou ?? {};
         this.botSummaries = {};
         if (!this.catalog && this.capabilities.includes(BOTS_MOBILE)) {
           this.loadBotSummaries(listing.bots);
@@ -513,6 +561,7 @@ export struct BotConversationsPage {
 
   private refresh(): void {
     if (!this.visible || !this.active) return;
+    this.onRefreshCounts?.();
     this.syncCatalog(true);
     if (this.state === ConnectionState.Connected) {
       this.loadBots(true);
@@ -621,20 +670,25 @@ export struct BotConversationsPage {
     }
   }
 
-  private async loadBotSummaries(bots: DesktopBot[]): Promise<void> {
+  private readonly summaryReads = new Map<string, number>();
+
+  private async loadBotSummaries(bots: DesktopBot[], ids?: string[]): Promise<void> {
     const host = this.hostId;
     const epoch = this.epoch;
     const rpc = this.service!.rpcFor(host);
+    const identity = this.directoryIdentity;
     for (const bot of bots.slice(0, 12)) {
+      if (ids && !ids.includes(bot.id)) continue;
+      const version = ++this.nextTree;
+      this.summaryReads.set(bot.id, version);
       if (!this.visible || this.hostId !== host || this.epoch !== epoch) {
         return;
       }
       try {
         const tree = await rpc.readBotChatTree(bot.id);
-        if (!this.visible || this.hostId !== host || this.epoch !== epoch) {
-          return;
-        }
-        const summary = summarizeBotLive(tree.chats ?? [], this.needsYou[bot.id] ?? 0);
+        if (!this.visible || this.hostId !== host || this.epoch !== epoch || this.directoryIdentity !== identity) return;
+        if (this.summaryReads.get(bot.id) !== version) continue;
+        const summary = summarizeBotLive(tree.chats ?? [], 0);
         const next: Record<string, BotLiveSummary> = {};
         for (const key of Object.keys(this.botSummaries)) {
           next[key] = this.botSummaries[key];

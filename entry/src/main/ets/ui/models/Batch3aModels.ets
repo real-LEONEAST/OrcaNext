@@ -1,8 +1,10 @@
+import { BotItemEvents, isBotItemUnread } from '../../rpc/BotRpc';
+
 /** Pure helpers for Batch 3a RPC parity. */
 export type AgentViewMode = 'chat' | 'tui';
 export const AGENT_VIEW_PREFERENCE_KEY = 'agent-default-view';
 export interface ClosedItemsSummary { closed: number; added: number }
-export interface ClosedItemRow { lastEventId?: string; seenEventId?: string; status?: string }
+export interface ClosedItemRow extends BotItemEvents { seenEventId?: string; status?: string }
 export interface BotUpdatePatchInput { name?: string; enabled?: boolean; model?: string; computerId?: string }
 export interface UnreadValue { unread?: boolean }
 export function parseAgentViewPreference(value: Object | null | undefined): AgentViewMode {
@@ -22,14 +24,10 @@ export function formatCount(value: number | null | undefined): string {
 export function closedItemsSummary(items: ClosedItemRow[], seenEventId?: string): ClosedItemsSummary {
   const closedRows = items.filter(item => item.status === 'closed' || item.status === 'done' || item.status === 'canceled');
   const closed = closedRows.length;
-  const seen = itemEventNumber(seenEventId ?? '');
-  const added = closedRows.filter(item => itemEventNumber(item.lastEventId ?? '') > seen).length;
+  const added = closedRows.filter(item => isBotItemUnread(item, seenEventId ?? '')).length;
   return { closed, added };
 }
 
-function itemEventNumber(id: string): number {
-  return /^e[0-9]+$/.test(id) ? Number(id.slice(1)) : 0;
-}
 export interface BotUpdatePayload { botId: string; name?: string; enabled?: boolean; model?: string; computerId?: string }
 export function buildBotUpdatePayload(botId: string, patch: BotUpdatePatchInput): BotUpdatePayload {
   const result: BotUpdatePayload = { botId };
