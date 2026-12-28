@@ -209,10 +209,14 @@ export async function localLaunchPreview(place: LaunchPlace, client: OrcaClientS
   if (matches?.length === 1) {
     const chat = matches[0];
     if (chat.closed || !validId(chat.liveSessionId || chat.id)) return undefined;
-    await client.chatTails.hydrate(id, identity, chat.liveSessionId || chat.id);
+    const session = chat.liveSessionId || chat.id;
+    await client.chatTails.hydrate(id, identity, session);
     if (!current()) return undefined;
-    return client.chatTails.localPreview(id, identity, chat.liveSessionId || chat.id, '', '',
-      chat.home ? place.botId : '');
+    const page = client.chatTails.localPreview(id, identity, session, '', '', chat.home ? place.botId : '');
+    if (page || !chat.home || snapshots.homeTarget(id, identity, place.botId) !== undefined) return page;
+    const home = await snapshots.read(id, snapshotKind('home', identity, place.botId));
+    return current() && home?.payload.home === session ?
+      client.chatTails.localPreview(id, identity, session, '', '', place.botId) : undefined;
   }
   if (directory) return undefined;
   const mapping = await snapshots.read(id, snapshotKind('home', identity, place.botId));

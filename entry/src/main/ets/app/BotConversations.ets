@@ -36,6 +36,7 @@ class DirectoryScope {
   readonly identity: string;
   readonly epoch: number;
   readonly requests = new Map<string, number>();
+  readonly homeRequests = new Map<string, number>();
   readonly current: () => boolean;
 
   constructor(hostId: string, identity: string, epoch: number, current: () => boolean) {
@@ -160,6 +161,8 @@ export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile:
   const scope = directories.get(rpc);
   const ticket = (scope?.requests.get(bot.id) ?? 0) + 1;
   scope?.requests.set(bot.id, ticket);
+  const homeTicket = (scope?.homeRequests.get(bot.id) ?? 0) + 1;
+  scope?.homeRequests.set(bot.id, homeTicket);
   const published = (pendingTabs ?? readBotTabs(rpc, bot)).catch(() => undefined);
   let chats: BotConversation[];
   try {
@@ -180,8 +183,10 @@ export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile:
   if (scope && directories.get(rpc) === scope && scope.requests.get(bot.id) === ticket && scope.current()) {
     snapshots.write(scope.hostId, snapshotKind('chats', scope.identity, bot.id), { chats });
     const home = chats.find(chat => chat.home && !chat.closed);
-    snapshots.write(scope.hostId, snapshotKind('home', scope.identity, bot.id),
-      { home: home?.liveSessionId ?? home?.sessionId ?? '' });
+    if (scope.homeRequests.get(bot.id) === homeTicket) {
+      snapshots.write(scope.hostId, snapshotKind('home', scope.identity, bot.id),
+        { home: home?.liveSessionId ?? home?.sessionId ?? '' });
+    }
   }
   return { chats, tabs };
 }
@@ -291,26 +296,35 @@ function missingBotMethod(error: Error): boolean {
 
 export async function readOrOpenBotHome(rpc: RuntimeRpc, bot: DesktopBot,
   current: () => boolean): Promise<BotConversation | undefined> {
+  const scope = directories.get(rpc);
+  const ticket = (scope?.homeRequests.get(bot.id) ?? 0) + 1;
+  scope?.homeRequests.set(bot.id, ticket);
+  const valid = (): boolean => current() && (!scope || (directories.get(rpc) === scope &&
+    scope.homeRequests.get(bot.id) === ticket && scope.current()));
+  const publish = (chat?: BotConversation): BotConversation | undefined => {
+    if (!valid()) return undefined;
+    if (scope) {
+      const home = chat && !chat.closed ? chat.liveSessionId ?? chat.sessionId ?? '' : '';
+      snapshots.write(scope.hostId, snapshotKind('home', scope.identity, bot.id), { home });
+    }
+    return chat;
+  };
   const status = await rpc.status().catch(() => undefined);
-  if (!current()) {
-    return undefined;
-  }
+  if (!valid()) return undefined;
   if (status?.capabilities?.includes(BOTS_MOBILE)) {
     try {
-      return await openBotHomeConversation(rpc, bot);
+      return publish(await openBotHomeConversation(rpc, bot));
     } catch (error) {
       if (!missingBotMethod(error as Error)) {
         throw error as Error;
       }
     }
   }
-  if (!current()) {
-    return undefined;
-  }
+  if (!valid()) return undefined;
   try {
     // Old hosts only expose bots.chats and may not support session.tabs.list.
     const chats = await readChats(rpc, bot, false);
-    return chats.find(chat => chat.home && !chat.closed) ?? chats.find(chat => chat.home);
+    return publish(chats.find(chat => chat.home && !chat.closed) ?? chats.find(chat => chat.home));
   } catch (error) {
     if (!missingBotMethod(error as Error)) {
       throw error as Error;

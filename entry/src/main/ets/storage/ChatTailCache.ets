@@ -630,7 +630,7 @@ export class ChatTailCache {
     if (!pairing || (!sessionId && !worktreeId && !homeBotId) ||
       (this.archive && this.archive.identity(hostId) !== pairing)) return undefined;
     const mapped = homeBotId ? this.archive?.homeTarget(hostId, pairing, homeBotId) : undefined;
-    if (homeBotId && this.archive && !sessionId && !mapped) return undefined;
+    if (homeBotId && this.archive && !mapped) return undefined;
     return this.pages().reverse().find(page =>
       (mapped === undefined || mapped === page.sessionId) &&
       page.hostId === hostId && pairing === page.pairing && (!sessionId || sessionId === page.sessionId) &&

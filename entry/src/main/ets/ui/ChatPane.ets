@@ -1,6 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { ReadingAnchor, capturePosition } from './models/ReadingAnchor';
-import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
+import { pairingScope, snapshots } from '../storage/EncryptedSnapshotCache';
 import { attachmentTiming, AttachmentStage, RecoveryStage } from '../session/RecoveryMetrics';
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
@@ -280,7 +280,6 @@ export struct ChatPane {
   private activeEpoch = 0;
   private cacheCurrent?: () => boolean;
   private previewIdentity = '';
-  private savedHome = '';
   private slowTimer = -1;
   @State private slow: boolean = false;
   @State private follow: boolean = true;
@@ -1068,17 +1067,14 @@ export struct ChatPane {
     const location: ChatCacheLocation | undefined = this.cacheTabId && this.worktreeId ?
       { tabId: this.cacheTabId, worktreeId: this.worktreeId } : undefined;
     if (!this.draft.retired && (!this.cacheCurrent || this.cacheCurrent())) {
-      // A late frame from the former home can update its own history only.
+      // Only a verified directory or open-home reply owns the Bot mapping.
+      // A stream can tag its tail on a known match, never publish a mapping.
       const home = this.botHome && !this.readOnly && this.botId ?
         snapshots.homeTarget(this.hostId, this.previewIdentity, this.botId) : undefined;
       const publishHome = this.botHome && !this.readOnly && !!this.botId &&
-        (home === undefined || home === this.sessionId);
+        home === this.sessionId;
       this.service!.chatTails.write(this.hostId, this.sessionId, this.timeline.journalEpoch,
         ordered, location, publishHome ? this.botId : undefined, this.previewIdentity);
-      if (publishHome && this.savedHome !== this.sessionId && this.canWrite) {
-        this.savedHome = this.sessionId;
-        snapshots.write(this.hostId, snapshotKind('home', this.previewIdentity, this.botId), { home: this.sessionId });
-      }
     }
     if (scroll) {
       this.scheduleBottom();

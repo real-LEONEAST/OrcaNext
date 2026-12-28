@@ -136,3 +136,30 @@ test('a home clear during delayed tail hydration cannot bind the old target even
   assert.deepEqual(ctx.calls.map(c=>[c.id,c.verify]),[['',true]]);
   assert.equal(ctx.client.chatTails.localPreview('h',ctx.scope,'live-a','','','a'),undefined);
 });
+
+import {readOrOpenBotHome} from '../entry/src/main/ets/app/BotConversations.ets';
+for(const next of ['next','','live-a'])test('a late open-home reply cannot restore an evicted directory mapping '+next,async()=>{
+  const {page,client,row,scope,calls}=await fixture();
+  const bot=row('a').bot,gate=Promise.withResolvers(),started=Promise.withResolvers();
+  let first=true;
+  const rpc={status:async()=>({}),listBotConversations:async()=>{
+    if(first){first=false;started.resolve();await gate.promise;return {chats:[{id:'old',liveSessionId:'live-a',home:true}]}}
+    return {chats:next?[{id:'verified',liveSessionId:next,home:true}]:[]}
+  }};
+  bindBotDirectory(rpc,'h',scope,1);
+  const opening=readOrOpenBotHome(rpc,bot,()=>true);await started.promise;
+  await readBotDirectory(rpc,bot,false,undefined,Promise.resolve(undefined));
+  await snapshots.files.run(async()=>{});
+  snapshots.memory.clear();
+  assert.equal(snapshots.homeTarget('h',scope,'a'),undefined);
+  gate.resolve();assert.equal(await opening,undefined);
+  await snapshots.files.run(async()=>{});
+  assert.equal((await snapshots.read('h',snapshotKind('home',scope,'a'))).payload.home,next);
+  if(next==='live-a'){
+    page.openHomeBot(row('a'));await settle();assert.equal(calls[0].id,next);
+    snapshots.memory.clear();assert.equal(client.chatTails.localPreview('h',scope,next,'','','a'),undefined);
+    page.openHomeBot(row('a'));await settle();assert.equal(calls[1].id,next);
+  }
+  const verified=await readOrOpenBotHome(rpc,bot,()=>true);
+  assert.equal(verified?.liveSessionId,next||undefined);
+});
