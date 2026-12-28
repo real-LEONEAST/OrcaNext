@@ -430,6 +430,11 @@ test('only structured choices from the same live question can become selectable'
   for (const options of [[], [{ label: 'a' }, { label: 'a' }], [{}], ['Only'], [null]]) {
     assert.equal(currentAsyncQuestion({ ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, options } }, 'chat').options, undefined);
   }
+  const withInput = input => ({ ...row, body: { ...row.body, blocks: [{ type: 'tool-call', name: 'request_user_input_async', input }] } });
+  assert.deepEqual(currentAsyncQuestion(old, 'chat', withInput({ questions: [{ title: 'Pick A or B?', options: ['A', 'B'] }] })).options.map(choice => choice.label), ['A', 'B']);
+  for (const input of [undefined, null, 'null', '{bad json', '[]', { questions: [null] }, { questions: [{ title: 'Pick A or B?', options: 'not-array' }] }]) {
+    assert.equal(currentAsyncQuestion(old, 'chat', withInput(input)).options, undefined);
+  }
 });
 
 function questionFixture(seed = true) {

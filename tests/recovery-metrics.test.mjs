@@ -243,3 +243,14 @@ test('add menu, picker and preview stages use only allowlisted numbers, isolate 
   attachmentTiming.mark(id, AttachmentStage.Photo);
   assert.deepEqual(attachmentTiming.report(), []);
 });
+
+import { readFileSync } from 'node:fs';
+test('ConnectionDiagnosticsSheet initializes all required RecoverySummary fields including reused and reconnected', () => {
+  const sheet = readFileSync(new URL('../entry/src/main/ets/ui/ConnectionDiagnosticsSheet.ets', import.meta.url), 'utf8');
+  const match = sheet.match(/@State private recovery: RecoverySummary = (\{[^}]+\});/);
+  assert.ok(match, 'missing initial RecoverySummary state');
+  const initial = Function('return (' + match[1] + ');')();
+  assert.deepEqual(initial, { count: 0, canceled: 0, duplicates: 0, reused: 0, reconnected: 0 });
+  const definedKeys = Object.entries(new RecoveryMetrics().summary()).filter(([, v]) => v !== undefined).map(([k]) => k).sort();
+  assert.deepEqual(Object.keys(initial).sort(), definedKeys);
+});

@@ -912,3 +912,45 @@ for(const keep of [true,false])test('startup verification waits for composition 
   assert.equal(page.stack[0].name,'session');
   assert.equal(live.text,keep?'here':'there');
 });
+
+test('discardHostPages ignores undefined and unrelated nav params while retiring target host routes', () => {
+  class SessionRoute { constructor(hostId) { this.hostId = hostId; this.calls = []; this.refreshTabs = shown => this.calls.push(shown); } }
+  class BotRoute { constructor(hostId) { this.hostId = hostId; this.refreshTabs = () => {}; } }
+  class BotItemsRoute { constructor(hostId) { this.hostId = hostId; } }
+  class OpeningSession { constructor(hostId) { this.hostId = hostId; this.generation = 0; } }
+  class BotCatalogRoute { constructor(hostId) { this.hostId = hostId; } }
+  class HostToolsRoute { constructor(hostId) { this.hostId = hostId; } }
+  const source = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const fn = source.match(/^  private discardHostPages\([^]*?^  }/m)?.[0];
+  assert.ok(fn);
+  const js = ts.transpileModule('class Page {\n' + fn + '\n}', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const Page = Function('SessionRoute', 'BotRoute', 'BotItemsRoute', 'OpeningSession', 'BotCatalogRoute', 'HostToolsRoute', js + '\nreturn Page;')(
+    SessionRoute, BotRoute, BotItemsRoute, OpeningSession, BotCatalogRoute, HostToolsRoute);
+  const kept = new SessionRoute('h2');
+  const dropped = new SessionRoute('h1');
+  const opening = new OpeningSession('h1');
+  const stack = [undefined, { unrelated: true }, dropped, kept, opening];
+  let retired = 0;
+  let synced = 0;
+  const page = Object.assign(new Page(), {
+    detailCount: { hostId: 'h1' },
+    navigationRequest: 0,
+    openingDraft: { retire: () => { retired++; } },
+    launchDraft: { retire: () => { retired++; } },
+    syncRoute: () => { synced++; },
+    exitPreview: () => {},
+    paths: {
+      size: () => stack.length,
+      getParamByIndex: i => stack[i],
+      removeByIndexes: idxs => { for (const i of idxs.sort((a, b) => b - a)) stack.splice(i, 1); }
+    }
+  });
+  page.discardHostPages('h1');
+  assert.equal(page.detailCount, undefined);
+  assert.equal(opening.generation, 1);
+  assert.equal(retired, 1);
+  assert.equal(synced, 1);
+  assert.deepEqual(dropped.calls, [false]);
+  assert.deepEqual(kept.calls, []);
+  assert.deepEqual(stack, [undefined, { unrelated: true }, kept]);
+});

@@ -73,7 +73,7 @@ function toolChoices(question: AsyncQuestion, item?: ChatItem): AsyncChoice[] | 
   try {
     const input = calls[0].input;
     const parsed = (typeof input === 'string' ? JSON.parse(input) : input) as AsyncToolInput | undefined;
-    if (!Array.isArray(parsed?.questions) || parsed.questions.length !== 1) return undefined;
+    if (!parsed || !Array.isArray(parsed.questions) || parsed.questions.length !== 1) return undefined;
     const entry = parsed.questions[0];
     if (entry?.title !== question.text || !Array.isArray(entry.options)) return undefined;
     return entry.options.map((label: string): AsyncChoice => ({ label }));

@@ -2661,7 +2661,7 @@ struct Index {
     if (this.detailCount?.hostId === id) this.detailCount = undefined;
     const indexes: number[] = [];
     for (let i = 0; i < this.paths.size(); i++) {
-      const route = this.paths.getParamByIndex(i);
+      const route = this.paths.getParamByIndex(i) as Object | undefined;
       if ((route instanceof SessionRoute || route instanceof BotRoute || route instanceof BotItemsRoute ||
         route instanceof OpeningSession || route instanceof BotCatalogRoute || route instanceof HostToolsRoute) &&
         route.hostId === id) {
@@ -3537,7 +3537,7 @@ struct Index {
       this.openDetail('session', route, fromNotice);
       return;
     }
-    const top = this.paths.size() ? this.paths.getParamByIndex(this.paths.size() - 1) : undefined;
+    const top = this.paths.size() ? this.paths.getParamByIndex(this.paths.size() - 1) as Object | undefined : undefined;
     if (top instanceof OpeningSession && top.hostId === target.hostId &&
       top.target.worktreeId === target.worktreeId && top.target.paneKey === target.paneKey) return;
     const identity = pairingScope(host.profile);
