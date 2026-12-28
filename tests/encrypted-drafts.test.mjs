@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fileIo} from '@kit.CoreFileKit';
+import {files,times,failRename,interceptRead} from './platform/sealed.mjs';
+import {Drafts} from '../entry/src/main/ets/ui/models/DetailState.ets';
+import {EncryptedDraftStore} from '../entry/src/main/ets/storage/EncryptedDraftStore.ets';
+import {EncryptedSnapshotCache} from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+
+const open=()=>{const d=new Drafts();d.storage=new EncryptedDraftStore('/private/files');return d};
+const get=async(d=open(),host='h',session='session',scope='a')=>{
+  const draft=d.chat(host,session,scope);await draft.loading;return draft;
+};
+test.beforeEach(()=>{files.clear();times.clear();failRename(false);interceptRead()});
+test('typing coalesces, Unicode and caret survive restart; no RPC, queue, grant, attachments or plain text',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1700000000000});
+  const d=open(),draft=await get(d),text='第一行\nsecond🙂';
+  draft.editText('before');draft.replaceText(text,2);draft.moveCaret(3);
+  draft.attachments=[{uri:'private://photo',bytes:new ArrayBuffer(99)}];
+  draft.pendingSend={};draft.pendingCommand={};draft.pendingQuestion='ask';
+  t.mock.timers.tick(599);assert.equal(files.size,0);
+  t.mock.timers.tick(1);await d.storage.flush();
+  assert.equal(files.size,1);
+  const [path,bytes]=[...files][0];assert.ok(!path.includes('session'));assert.ok(!bytes.includes(text));
+  const ordinary=new EncryptedSnapshotCache();ordinary.bind('/private/cache');
+  await ordinary.clearAll();await ordinary.setEnabled(false);
+  const restored=await get();
+  assert.equal(restored.text,text);assert.equal(restored.replacement.caret,3);
+  assert.deepEqual(restored.attachments,[]);assert.equal(restored.pendingSend,undefined);
+  assert.equal(restored.pendingCommand,undefined);assert.equal(restored.pendingQuestion,'');
+  assert.equal((await get(open(),'other')).text,'');assert.equal((await get(open(),'h','session','b')).text,'');
+  t.mock.timers.tick(30*86400000);assert.equal((await get()).text,'');assert.equal(files.size,0);
+});
+test('late read cannot overwrite edits and late send cannot clear a newer same-text version',async()=>{
+  const d=open();(await get(d)).editText('old');await d.storage.flush();
+  const start=Promise.withResolvers(),gate=Promise.withResolvers();
+  interceptRead(()=>{start.resolve();return gate.promise});
+  const next=open(),draft=next.chat('h','session','a');await start.promise;
+  draft.editText('new');gate.resolve();await draft.loading;assert.equal(draft.text,'new');
+  const version=draft.version;draft.replaceText('new');draft.acceptSent(version);
+  await next.storage.flush();assert.equal((await get()).text,'new');
+  draft.acceptSent(draft.version);await next.storage.flush();assert.equal((await get()).text,'');
+});
+test('budget, rename failure, unavailable crypto retain all existing valid drafts and current input',async t=>{
+  const d=open(),a=await get(d),b=await get(d,'h','bot-live');
+  a.editText('A'.repeat(3*1024*1024));await d.storage.flush();
+  const original=[...files.values()][0];assert.ok(original);
+  b.editText('B'.repeat(1024*1024));await d.storage.flush();
+  assert.equal(b.storageFailed,true);assert.equal(b.text.length,1024*1024);assert.equal(files.size,1);
+  assert.equal([...files.values()][0],original);assert.equal((await get()).text.length,a.text.length);
+  failRename(true);a.editText('changed');await d.storage.flush();assert.equal(a.storageFailed,true);
+  failRename(false);const fail=t.mock.method(globalThis,'canIUse',()=>false);
+  await d.storage.flush();assert.equal(files.size,1);assert.equal([...files.values()][0],original);
+  fail.mock.restore();await d.storage.flush();assert.equal(a.storageFailed,false);assert.equal((await get()).text,'changed');
+  assert.equal((await get(open(),'h','bot-live')).text.length,1024*1024);
+});
+test('delete and re-pair retire writes during fsync, same host and session can start fresh',async t=>{
+  const d=open(),draft=await get(d);
+  const gate=Promise.withResolvers(),start=Promise.withResolvers();
+  t.mock.method(fileIo,'fsync',async()=>{start.resolve();await gate.promise});
+  draft.editText('old');const pending=d.storage.flush();await start.promise;
+  d.bind('h','b');const clear=d.storage.forget('h');gate.resolve();await pending;await clear;
+  assert.equal(files.size,0);assert.equal(draft.retired,true);
+  const next=await get(d,'h','session','b');next.editText('next');await d.storage.flush();assert.equal(files.size,1);
+  await d.remove('h','session');assert.equal(files.size,0);next.editText('late');await d.storage.flush();assert.equal(files.size,0);
+});
+test('separate preview cannot resurrect operations or replace newer verified Bot text', async()=>{
+  const d=open(),live=await get(d,'h','live');live.editText('existing');await d.storage.flush();
+  const other=open(),p=other.preview('h','prior','a');p.editText('typed');
+  other.transferPreview('h','live','a',p);assert.equal((await get(other,'h','live')).text,'existing');
+  const original=other.chat('h','prior','a');original.pendingSend={};original.attachments=[{}];
+  const shadow=other.preview('h','prior','a');assert.equal(shadow.pendingSend,undefined);assert.deepEqual(shadow.attachments,[]);
+  await other.storage.flush();
+});

@@ -1,3 +1,5 @@
+import { Drafts } from '../ui/models/DetailState';
+import { EncryptedDraftStore } from '../storage/EncryptedDraftStore';
 import { common } from '@kit.AbilityKit';
 import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
 import { buildDeviceKeyRegistration, defaultDeviceLabel, REGISTER_DEVICE_KEY_METHOD } from '../crypto/DeviceKey';
@@ -123,6 +125,7 @@ export class OrcaClientService {
   onMemoryPressure?: () => void;
   onPairingRetired?: (hostId: string) => void;
   onHostRemoved?: (hostId: string) => void;
+  readonly drafts = new Drafts();
   readonly chatTails: ChatTailCache;
   private readonly paths: HostPathMemory;
   private readonly manual = new Set<string>();
@@ -197,8 +200,10 @@ export class OrcaClientService {
       return cache;
     });
     chatTails.keepHosts(hosts.list().map(host => host.profile.hostId));
-    return new OrcaClientService(hosts, new AssetCredentialStore(), new SystemRandom(),
+    const client = new OrcaClientService(hosts, new AssetCredentialStore(), new SystemRandom(),
       (endpoint: string) => new LanWebSocketTransport(endpoint), chatTails);
+    client.drafts.storage = new EncryptedDraftStore(context.filesDir);
+    return client;
   }
 
   parsePairing(input: string): PairingOffer | null {
@@ -915,6 +920,7 @@ export class OrcaClientService {
   }
 
   onBackground(): void {
+    this.drafts.storage?.flush();
     this.lifecycle++;
     this.resumeOthers = undefined;
     clearTimeout(this.resumeTimer);

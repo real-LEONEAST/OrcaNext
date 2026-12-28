@@ -2154,7 +2154,7 @@ struct Index {
   private sessionRoute?: SessionRoute;
   private countRoute?: BotRoute | BotItemsRoute;
   private readonly paths = new NavPathStack();
-  private readonly drafts = new Drafts();
+  private drafts = new Drafts();
   private readonly disclosures = new DisclosureState();
   private readonly botScroll = new BotListPosition();
   private client?: OrcaClientService;
@@ -2298,6 +2298,7 @@ struct Index {
           this.pendingLaunch = pending;
           this.launch!.onSuperseded = () => this.exitPreview(pending);
           if (local.preview) {
+            this.launchDraft = this.drafts.preview(local.preview.hostId, local.preview.sessionId, local.preview.pairing!);
             this.launchPreview = local.preview;
             this.paths.pushPath({ name: 'launch-preview', param: pending }, false);
           }
@@ -2375,8 +2376,8 @@ struct Index {
     if (preview && this.launchDraft.text &&
       (place.kind === 'bot-chat' ? target.bot?.id === place.botId && target.chat?.id === place.chatId :
         place.sessionId === preview.sessionId)) {
-      const draft = this.drafts.chat(id, target.chat?.liveSessionId ?? target.chat?.id ?? place.sessionId!, preview.pairing);
-      if (!draft.text) draft.editText(this.launchDraft.text);
+      this.drafts.transferPreview(id, target.chat?.liveSessionId ?? target.chat?.id ?? place.sessionId!,
+        preview.pairing!, this.launchDraft);
     }
     this.pendingLaunch = undefined;
     this.launch!.onSuperseded = undefined;
@@ -2675,6 +2676,7 @@ struct Index {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
       if (this.client) {
+        this.drafts = this.client.drafts;
         this.client.onMemoryPressure = () => this.drafts.trim(1);
         this.client.onPairingRetired = (id: string) => {
           this.drafts.retire(id);
@@ -3494,7 +3496,8 @@ struct Index {
     if (host.state === ConnectionState.Connected) this.selectHost(host.profile);
     const opening = new OpeningSession(target, identity, fromNotice, workspace, cutoff,
       preview && (preview.location?.worktreeId === target.worktreeId || (!target.previewPairing && !preview.location)) ? preview : undefined);
-    this.openingDraft = new ChatDraft();
+    this.openingDraft = opening.preview ?
+      this.drafts.preview(opening.hostId, opening.preview.sessionId, opening.identity) : new ChatDraft();
     this.openingProblem = '';
     this.openDetail('opening-session', opening, fromNotice);
     opening.entering = false;
@@ -3568,8 +3571,7 @@ struct Index {
       route.targetTime = opening.time;
       if (opening.preview && this.openingDraft.text &&
         (!match || (match.chat.liveSessionId ?? match.chat.id) === opening.preview.sessionId)) {
-        const draft = this.drafts.chat(target.hostId, opening.preview.sessionId, opening.identity);
-        if (!draft.text) draft.editText(this.openingDraft.text);
+        this.drafts.transferPreview(target.hostId, opening.preview.sessionId, opening.identity, this.openingDraft);
       }
       this.paths.replacePath({ name: match ? 'bot-chat' : 'session', param: route }, false);
       this.syncRoute();

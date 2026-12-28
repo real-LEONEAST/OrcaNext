@@ -1832,6 +1832,7 @@
     { "name": "chat_ui_remove_member", "value": "Remove" },
     { "name": "chat_ui_web_site", "value": "Site" },
     { "name": "chat_ui_web_permission_request", "value": "Requested permissions" },
-    { "name": "chat_new_below", "value": "New messages" }
+    { "name": "chat_new_below", "value": "New messages" },
+    { "name": "draft_storage_error", "value": "Encrypted draft unavailable. Keep a copy of your text." }
   ]
 }

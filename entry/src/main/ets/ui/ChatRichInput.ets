@@ -68,7 +68,7 @@ export struct ChatRichInput {
         this.input.addTextSpan(projection.text.slice(end), { style: normal });
       }
       this.input.setTypingStyle(normal);
-      const caret = request?.raw === raw ? request.caret : raw.length;
+      const caret = this.draft.caret;
       this.input.setCaretOffset(visibleMentionCaret(projection, caret));
     } finally {
       this.replacing = false;
@@ -148,6 +148,12 @@ export struct ChatRichInput {
       })
       .onWillChange(change => this.acceptChange(change))
       .onDidChange(() => this.didChange())
+      .onSelectionChange(range => {
+        if (this.ready && !this.replacing && !this.input.getPreviewText()?.value &&
+          range.start !== undefined && range.start === range.end && this.appliedRaw === this.draft.text) {
+          this.draft.moveCaret(rawMentionCaret(botMentionProjection(this.appliedRaw), range.start));
+        }
+      })
       .enablePreviewText(true)
       .placeholder(this.placeholder || '随心输入', { fontColor: $r('app.color.orca_weak'), font: { size: MESSAGE_INPUT.fontSize } })
       .accessibilityText('对话消息').width('100%')

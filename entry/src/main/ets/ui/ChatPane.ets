@@ -319,6 +319,7 @@ export struct ChatPane {
   aboutToDisappear(): void {
     if (this.reader.dragging || this.follow) this.rememberReading();
     this.reader.cancel();
+    this.service!.drafts.storage?.flush();
     this.service!.chatTails.flush().catch(() => {});
     this.visible = false;
     this.draft.mounted = Math.max(0, this.draft.mounted - 1);
@@ -2008,6 +2009,7 @@ export struct ChatPane {
     }
     const retry = this.draft.pendingCommand !== undefined;
     const epoch = this.connectionEpoch;
+    if (!retry) this.draft.commandVersion = this.draft.version;
     this.draft.pendingCommand = command;
     this.draft.busy = true;
     this.draft.sending = true;
@@ -2021,7 +2023,7 @@ export struct ChatPane {
       }
       this.draft.pendingCommand = undefined;
       if (result.ok && result.value?.state === 'completed' && !result.value.error) {
-        this.draft.replaceText('');
+        this.draft.acceptSent(this.draft.commandVersion);
         this.sendProblem = '';
         if (this.visible && epoch === this.connectionEpoch && result.value.replacementSessionId) {
           this.invalidateTail();
@@ -2562,8 +2564,7 @@ export struct ChatPane {
   private settleSend(message: ChatSendParams): void {
     if (this.draft.pendingSend?.envelope.clientOperationId === message.envelope.clientOperationId) {
       this.draft.pendingSend = undefined;
-      this.draft.fileReferences = [];
-      this.draft.replaceText('');
+      this.draft.acceptSent(this.draft.pendingVersion);
       this.draft.attachments = [];
       this.scheduleBottom();
     }
@@ -2634,6 +2635,7 @@ export struct ChatPane {
       this.sendProblem = localized($r('app.string.send_image_model'));
       return;
     }
+    if (!replay) this.draft.pendingVersion = this.draft.version;
     this.draft.pendingSend = message;
     this.draft.submitting = true;
     this.draft.sending = true;
@@ -2684,12 +2686,13 @@ export struct ChatPane {
     const draft = this.draft;
     const generation = this.generation;
     const text = this.draft.text;
+    const revision = draft.version;
     const model = this.modelRevision;
     if (await this.handleCommand(text)) {
       return;
     }
     if (this.draft !== draft || draft.retired || generation !== this.generation ||
-      this.draft.busy || this.draft.text !== text || !this.online || !this.canWrite || !this.visible) {
+      this.draft.busy || this.draft.text !== text || revision !== draft.version || !this.online || !this.canWrite || !this.visible) {
       return;
     }
     const epoch = this.connectionEpoch;
@@ -2699,7 +2702,7 @@ export struct ChatPane {
     try {
       const rpc = this.service!.rpcFor(this.hostId);
       const active = (): boolean => this.visible && this.online && this.connectionEpoch === epoch &&
-        this.draft === draft && !draft.retired && generation === this.generation && this.canWrite &&
+        this.draft === draft && !draft.retired && revision === draft.version && generation === this.generation && this.canWrite &&
         (!draft.attachments.some(item => item.image) || (model === this.modelRevision && this.imagesAllowed()));
       for (const item of this.draft.attachments) {
         if (!active()) {
@@ -3545,6 +3548,10 @@ export struct ChatPane {
   @Builder
   deliveryNotices() {
     Column({ space: SPACING.sm }) {
+      if (this.draft.storageFailed) {
+        Text($r('app.string.draft_storage_error')).fontSize(13).fontColor($r('app.color.orca_danger'))
+          .constraintSize({ maxWidth: 780 }).padding(SPACING.sm)
+      }
       if (this.sendProblem) {
         Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
           .constraintSize({ maxWidth: 780 }).padding(SPACING.md)

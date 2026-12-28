@@ -399,7 +399,7 @@ export struct ChatComposer {
           suggestionAvailable: this.suggestionVisible(),
           onAcceptSuggestion: this.onAcceptSuggestion,
           onInput: (raw: string, caret: number) => {
-            this.draft.editText(raw);
+            this.draft.editText(raw, caret);
             this.onInput(raw, caret);
           },
           onEditingFocus: (focused: boolean) => this.setFocused(focused),

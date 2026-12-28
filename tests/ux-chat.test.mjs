@@ -68,7 +68,7 @@ test('the native editor leaves IME preview and caret edits in the input, and rel
   const onNativeEdit = editor.slice(editor.indexOf('private didChange'), editor.indexOf('private acceptChange'));
   assert.match(onNativeEdit, /this\.onInput\(edit\.raw/);
   assert.doesNotMatch(onNativeEdit, /deleteSpans|addTextSpan|setCaretOffset|syncReplacement/);
-  assert.match(source('ui/ChatComposer.ets'), /this\.draft\.editText\(raw\)/);
+  assert.match(source('ui/ChatComposer.ets'), /this\.draft\.editText\(raw, caret\)/);
   assert.match(source('ui/ChatPromptCard.ets'), /TextArea\(\{ text: this\.initialText/);
   assert.match(source('ui/WorkspaceCreateSheet.ets'), /TextInput\(\{ text: this\.nameSeed/);
   assert.doesNotMatch(source('ui/ChatPane.ets'), /TextArea\(\{ text: visibleBotMentions\(this\.queueText\)/);

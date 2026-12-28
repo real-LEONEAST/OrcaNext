@@ -1,3 +1,4 @@
+import type { EncryptedDraftStore } from '../../storage/EncryptedDraftStore';
 import { CHAT_MEMORY_SESSION_LIMIT } from '../../storage/CachePolicy';
 import type { ChatSendParams, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
 import type { ConversationCommand } from '../../rpc/ChatCommands';
@@ -66,6 +67,14 @@ export class ChatDraft {
   readonly disclosures = new DisclosureState();
   mounted = 0;
   saved = false;
+  storageFailed = false;
+  version = 0;
+  caret = 0;
+  pendingVersion = 0;
+  commandVersion = 0;
+  loading?: Promise<void>;
+  onEdit?: () => void;
+  onStored?: () => void;
   text: string = '';
   replacement?: MentionEdit = undefined;
   fileReferences: string[] = [];
@@ -83,13 +92,15 @@ export class ChatDraft {
   retired: boolean = false;
 
   releasable(): boolean {
-    return !this.mounted && (!this.text || this.saved) && !this.attachments.length && !this.pendingCommand &&
+    return !this.mounted && !this.storageFailed && (this.saved || (!this.version && !this.text)) && !this.attachments.length && !this.pendingCommand &&
       !this.pendingSend && !this.busy && !this.sending && !this.pendingQuestion && !this.unconfirmedRewindEpoch &&
       !this.retiredQuestions.size && !this.handledQuestion;
   }
 
   retire(): void {
     this.retired = true;
+    this.onEdit = undefined;
+    this.onStored = undefined;
     this.text = '';
     this.replacement = undefined;
     this.fileReferences = [];
@@ -103,17 +114,40 @@ export class ChatDraft {
     this.retiredQuestions.clear();
   }
 
-  editText(text: string): void {
+  restore(text: string, caret: number): void {
+    if (this.retired || this.version || this.text) return;
+    this.saved = true;
+    this.text = text;
+    this.caret = caret;
+    this.replacement = { raw: text, caret };
+  }
+
+  moveCaret(caret: number): void {
+    if (this.retired || !this.text || caret === this.caret || caret < 0 || caret > this.text.length) return;
+    this.caret = caret;
+    this.saved = false;
+    this.onEdit?.();
+  }
+
+  editText(text: string, caret: number = text.length): void {
     if (this.retired) return;
+    this.version++;
     this.saved = false;
     this.text = text;
+    this.caret = Math.max(0, Math.min(text.length, caret));
+    this.onEdit?.();
   }
 
   replaceText(text: string, caret: number = text.length): void {
     if (this.retired) return;
-    this.saved = false;
-    this.text = text;
-    this.replacement = { raw: text, caret };
+    this.editText(text, caret);
+    this.replacement = { raw: text, caret: this.caret };
+  }
+
+  acceptSent(version: number): void {
+    if (this.retired || this.version !== version) return;
+    this.fileReferences = [];
+    this.replaceText('');
   }
 
   transfer(uri: string, phase: AttachmentPhase, percent: number = 0, uploaded?: UploadedChatAttachment): void {
@@ -130,6 +164,7 @@ export class ChatDraft {
 }
 
 export class Drafts {
+  storage?: EncryptedDraftStore;
   private readonly recent = new Map<ChatDraft, string[]>();
   private readonly chats = new Map<string, Map<string, ChatDraft>>();
   private readonly terminals = new Map<string, Map<string, string>>();
@@ -177,11 +212,64 @@ export class Drafts {
     if (!draft) {
       draft = new ChatDraft();
       bucket.set(target, draft);
+      const identity = this.scopes.get(host);
+      if (identity && this.storage) {
+        this.storage.bind(host, identity, target, draft);
+        draft.onStored = () => this.trim();
+      }
     }
     this.recent.delete(draft);
     this.recent.set(draft, [host, target]);
     this.trim(CHAT_MEMORY_SESSION_LIMIT, draft);
     return draft;
+  }
+
+  // A preview editor exposes only text, even if the live draft has an unresolved operation.
+  preview(host: string, target: string, scope: string): ChatDraft {
+    const copy = new ChatDraft();
+    const source = this.chat(host, target, scope);
+    if (source.retired) {
+      copy.retire();
+      return copy;
+    }
+    const version = source.version;
+    const restore = (): void => {
+      if (!source.retired && !source.pendingSend && !source.pendingCommand && !source.busy && source.text) {
+        copy.restore(source.text, source.caret);
+      }
+    };
+    restore();
+    source.loading?.then(restore);
+    let expected = version;
+    copy.onEdit = () => {
+      if (source.retired || source.version !== expected || source.pendingSend || source.pendingCommand || source.busy) return;
+      source.replaceText(copy.text, copy.caret);
+      expected = source.version;
+    };
+    return copy;
+  }
+
+  transferPreview(host: string, target: string, scope: string, preview: ChatDraft): void {
+    if (!preview.text || !preview.version || preview.retired) return;
+    const draft = this.chat(host, target, scope);
+    const version = preview.version;
+    const apply = (): void => {
+      if (!draft.retired && !draft.text && !draft.version && !draft.storageFailed && !preview.retired &&
+        preview.version === version) draft.replaceText(preview.text, preview.caret);
+    };
+    if (draft.loading) draft.loading.then(apply);
+    else apply();
+  }
+
+  remove(host: string, target: string): Promise<void> {
+    const draft = this.chats.get(host)?.get(target);
+    if (draft) {
+      this.recent.delete(draft);
+      this.chats.get(host)?.delete(target);
+      draft.retire();
+    }
+    const scope = this.scopes.get(host);
+    return scope && this.storage ? this.storage.remove(host, scope, target) : Promise.resolve();
   }
 
   trim(limit: number = CHAT_MEMORY_SESSION_LIMIT, keep?: ChatDraft): void {

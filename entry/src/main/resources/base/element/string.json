@@ -1832,6 +1832,7 @@
     { "name": "chat_ui_remove_member", "value": "移除" },
     { "name": "chat_ui_web_site", "value": "站点" },
     { "name": "chat_ui_web_permission_request", "value": "请求权限" },
-    { "name": "chat_new_below", "value": "有新消息" }
+    { "name": "chat_new_below", "value": "有新消息" },
+    { "name": "draft_storage_error", "value": "无法保存或读取加密草稿，请先保留当前输入。" }
   ]
 }
