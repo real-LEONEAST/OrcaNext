@@ -14,6 +14,7 @@ export interface ChatImageIdentity {
   sessionId: string;
   worktreeId: string;
   source: string;
+  allowOutsideWorktree?: boolean;
 }
 
 export interface ChatImageDecoded<P> {
@@ -96,7 +97,7 @@ class ChatImageClaim<P> {
 
 export function chatImageKey(identity: ChatImageIdentity): string {
   return JSON.stringify([identity.hostId, identity.connectionEpoch, identity.sessionId, identity.worktreeId,
-    identity.source]);
+    identity.source, identity.allowOutsideWorktree === true]);
 }
 
 // Bot chat rows carry the raw folder id. RuntimeRpc adds the outer "id:" itself.
@@ -125,6 +126,9 @@ export function allowedChatImageSource(source: string): boolean {
     return false;
   }
   const path = source.replace(/\\/g, '/');
+  if (path.startsWith('//') || !/\.(png|jpe?g|gif|webp|avif|bmp|tiff?|heic|heif|ico)$/i.test(path)) {
+    return false;
+  }
   if (/(?:^|\/)agent-session-attachments(?:\/|$)/i.test(path)) {
     return path.split('/').includes('agent-session-attachments') && immutableChatAttachment(source);
   }
@@ -137,22 +141,23 @@ export function allowedChatImageSource(source: string): boolean {
   if (/(?:^|\/)orca-browser-screenshots(?:\/|$)/i.test(path)) {
     return browserScreenshot(path);
   }
-  return !local.startsWith('/') || /\.(png|jpe?g|gif|webp|avif|bmp|tiff?|heic|heif|ico)$/i.test(local);
+  return true;
 }
 
-// The host image API can read outside a checkout. For automatic previews, verify the workspace
-// boundary first, except for Orca browser screenshots and opaque attachment-store references.
-export async function readScopedChatImage(rpc: RuntimeRpc, worktreeId: string, source: string,
-  active: () => boolean): Promise<string> {
+// Only a host image operation can delegate the absolute-path check to the host.
+// Inline data and opaque attachment-store references use separate routes.
+export async function readScopedChatImage(rpc: RuntimeRpc, worktree: string, source: string,
+  active: () => boolean, allowOutsideWorktree: boolean = false): Promise<string> {
   if (!active() || !allowedChatImageSource(source)) {
     return '';
   }
+  const worktreeId = chatImageWorktreeId(worktree, '');
   if (!source.startsWith('data:') && !immutableChatAttachment(source)) {
     if (!worktreeId) {
       return '';
     }
     const path = source.replace(/\\/g, '/');
-    if (/^(?:[a-z]:)?\//i.test(path) && !browserScreenshot(path)) {
+    if (allowOutsideWorktree !== true && /^(?:[a-z]:)?\//i.test(path)) {
       const tree = await rpc.readWorktree(worktreeId);
       const root = tree.path.replace(/\\/g, '/').replace(/\/$/, '');
       if (!active() || tree.id !== worktreeId || !root || !path.startsWith(root + '/')) {

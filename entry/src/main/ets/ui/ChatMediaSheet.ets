@@ -4,7 +4,7 @@ import { image } from '@kit.ImageKit';
 import { fromBase64, toBase64, utf8 } from '../protocol/Bytes';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import { BotAttachmentFile, botAttachmentFile } from '../rpc/BotItemAttachments';
-import { ChatMediaRef, visualDocument, visualNavigationAllowed } from '../rpc/ChatMedia';
+import { visualDocument, visualNavigationAllowed } from '../rpc/ChatMedia';
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { attachmentProblem } from './AttachmentSave';
@@ -12,6 +12,7 @@ import { BotItemAttachments } from './BotItemAttachments';
 import { Notice, actionFocus } from './Chrome';
 import { attachmentRpc, attachmentStatus } from './models/AttachmentDelivery';
 import { ChatImageReads, ChatImageTicket, readScopedChatImage, safeImageFileName } from './models/ChatImageReads';
+import type { ChatMediaRef } from './models/ChatMarkdown';
 import { RADIUS } from './theme/Theme';
 import { CHAT_META, lineHeightFp } from './theme/Typography';
 
@@ -136,7 +137,7 @@ export struct ChatMediaSheet {
           this.problem = localized($r('app.string.agent22_media_empty_visual'));
         }
       } else {
-        const data = await readScopedChatImage(rpc, this.worktreeId, media.source, active);
+        const data = await readScopedChatImage(rpc, this.worktreeId, media.source, active, media.allowOutsideWorktree);
         if (active() && data) {
           await this.decode(data, active);
         } else if (active()) {
@@ -332,7 +333,8 @@ export struct ChatImageThumbnail {
       connectionEpoch: this.connectionEpoch,
       sessionId: this.sessionId,
       worktreeId: this.worktreeId,
-      source: media.source
+      source: media.source,
+      allowOutsideWorktree: media.allowOutsideWorktree
     }, true, true, {
       onLoaded: (pixel: image.PixelMap) => {
         if (request !== this.requestId) {

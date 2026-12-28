@@ -7,7 +7,6 @@ import {
   CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatHistory, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc
 } from '../rpc/RuntimeRpc';
 import { BOTS_MOBILE } from '../rpc/BotRpc';
-import { ChatMediaRef } from '../rpc/ChatMedia';
 import { ChatMediaSheet, decodeChatThumbnail } from './ChatMediaSheet';
 import {
   ChatImageDecoded, ChatImageIdentity, ChatImageReads, chatImageWorktreeId, readScopedChatImage
@@ -69,7 +68,7 @@ import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
 import { CHAT_TAIL_LIMIT, ChatCacheLocation } from '../storage/ChatTailCache';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
-import { chatSections } from './models/ChatMarkdown';
+import { ChatMediaRef, chatSections } from './models/ChatMarkdown';
 import { ChatTimeline } from './models/ChatTimeline';
 import {
   botMentionRank, botMentionToken, ChatMention, chatMentionAt, editBotMentions, fileMentionLabel,
@@ -402,7 +401,8 @@ export struct ChatPane {
   private async readChatImageSource(identity: ChatImageIdentity, active: () => boolean): Promise<string> {
     const rpc = this.imageRpc(identity);
     if (!rpc) return '';
-    return readScopedChatImage(rpc, identity.worktreeId, identity.source, () => active() && this.imageRpc(identity) === rpc);
+    return readScopedChatImage(rpc, identity.worktreeId, identity.source,
+      () => active() && this.imageRpc(identity) === rpc, identity.allowOutsideWorktree);
   }
 
   private async decodeChatThumbnailSource(data: string,
