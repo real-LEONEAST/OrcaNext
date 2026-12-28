@@ -443,11 +443,11 @@ export struct ChatPane {
 
   private openMedia(media: ChatMediaRef): void {
     if (this.online && this.visible) {
-      const rpc = attachmentRpc(this.service!, this.hostId, this.connectionEpoch);
-      if (!rpc) return;
-      this.mediaRpc = rpc;
       const identity: ChatImageIdentity = { hostId: this.hostId, sessionId: this.sessionId,
         connectionEpoch: this.connectionEpoch, worktreeId: this.imageWorktreeId(), source: media.source };
+      const rpc = this.imageRpc(identity);
+      if (!rpc) return;
+      this.mediaRpc = rpc;
       this.mediaImageCurrent = (): boolean => this.imageRpc(identity) === rpc;
       this.media = media;
       this.mediaOpen = true;
