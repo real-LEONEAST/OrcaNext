@@ -2544,7 +2544,7 @@ export struct ChatPane {
               })
           }, (choice: AsyncChoice, index: number) => JSON.stringify([index, question, this.generation]))
         }.width('100%')
-      }.constraintSize({ maxHeight: 210 })
+      }.constraintSize({ maxHeight: 210 }).scrollBar(BarState.Off)
       Row({ space: 8 }) {
         if (this.capabilities?.includes(SKIP_ASYNC_QUESTIONS)) {
           Button($r('app.string.agent22_question_skip')).enabled(this.questionReady(question))

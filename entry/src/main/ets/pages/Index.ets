@@ -254,6 +254,7 @@ class BotRoute {
   chat: BotConversation;
   bot: DesktopBot;
   verifyHome: boolean;
+  restoreEpoch = 0;
   tabOwner?: BotTabOwner;
   tabs?: SessionTabs;
   selectTab: boolean;
@@ -790,7 +791,7 @@ struct BotDetail {
   private stopReads?: () => void;
   private chatsRequest = 0;
   @State private present: boolean = false;
-  private verifiedEpoch = -1;
+  @State private verifiedEpoch: number = -1;
   private pane?: ViewedPane;
   private visibleId = '';
   @Require route?: BotRoute = undefined;
@@ -1204,6 +1205,10 @@ struct BotDetail {
       const directory = await readBotDirectory(rpc, route.bot, mobile, undefined, pendingTabs);
       if (current() && !directory.chatsError) {
         this.botChats = directory.chats;
+        if (route.restoreEpoch && route.restoreEpoch !== epoch && !verifiedBotChat(route.bot, route.chat, directory.chats)) {
+          this.onBack();
+          return;
+        }
         this.verifiedEpoch = epoch;
         this.publishView();
         // Opening a home conversation can return a live session id. Save the catalog id once known.
@@ -1843,6 +1848,10 @@ struct BotDetail {
             this.homeEpoch = -1;
             this.verifyHome();
           } })
+        } else if (this.route!.restoreEpoch && this.route!.restoreEpoch !== this.epoch &&
+          this.verifiedEpoch !== this.epoch && !this.chatsLoading) {
+          Notice({ title: localized($r('app.string.bot_chats_read_failed')), action: localized($r('app.string.action_retry')),
+            onAction: () => this.loadBotChats(true) })
         }
         if (!this.viewingPage && this.homeReady && this.chat.home && this.verifiedEpoch === this.epoch &&
           otherUnreadChats(this.route!.hostId, this.route!.bot, this.chat, this.botChats, this.activeTasks)) {
@@ -1887,7 +1896,8 @@ struct BotDetail {
               botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
               worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
               disclosures: this.disclosures, active: this.present,
-              online: this.present && this.homeReady && this.state === ConnectionState.Connected,
+              online: this.present && this.homeReady && this.state === ConnectionState.Connected &&
+                (!this.route!.restoreEpoch || this.route!.restoreEpoch === this.epoch || this.verifiedEpoch === this.epoch),
               connectionEpoch: this.epoch,
               activeTasks: this.activeTasks,
               canOpenTask: true,
@@ -2107,6 +2117,7 @@ struct Index {
 
   private gateChanged(): void {
     this.checkLaunch();
+    this.syncItemCounts();
     this.sessionRoute?.refreshTabs?.(true);
     this.syncPolling();
     if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
@@ -2219,7 +2230,9 @@ struct Index {
       return;
     }
     // The offline composer has no actions. Transfer only text, never a queued send or attachment.
-    if (preview && this.launchDraft.text) {
+    if (preview && this.launchDraft.text &&
+      (place.kind === 'bot-chat' ? target.bot?.id === place.botId && target.chat?.id === place.chatId :
+        place.sessionId === preview.sessionId)) {
       const draft = this.drafts.chat(id, target.chat?.liveSessionId ?? target.chat?.id ?? place.sessionId!);
       if (!draft.text) draft.editText(this.launchDraft.text);
     }
@@ -2237,6 +2250,7 @@ struct Index {
     } else if (place.kind === 'bot-chat') {
       const chat = new BotRoute(id, target.chat!, target.bot!);
       chat.restored = true;
+      chat.restoreEpoch = this.client!.getHostSnapshot(id)?.connectionEpoch ?? -1;
       chat.selectTab = false;
       const name = place.tab === 'feed' ? 'home-bot-chat' : 'bot-chat';
       if (preview) this.paths.replacePath({ name, param: chat }, false);
@@ -2377,6 +2391,7 @@ struct Index {
   onPageHide(): void {
     this.pageVisible = false;
     this.syncPolling();
+    this.syncItemCounts();
     this.sessionRoute?.refreshTabs?.(false);
     this.checkLaunch();
     this.syncVisibleChat();
@@ -2387,6 +2402,7 @@ struct Index {
     this.pageVisible = true;
     this.pageReturned();
     this.syncPolling();
+    this.syncItemCounts();
     this.tryLaunch();
     this.checkLaunch();
   }
@@ -2834,7 +2850,9 @@ struct Index {
   }
 
   private syncItemCounts(): void {
-    if (this.client) this.itemCounts.syncHosts(this.client.listHostSnapshots(), this.client, this.isForeground && this.pageVisible && !this.locked && !this.client.delayingRefresh);
+    if (!this.client) return;
+    this.itemCounts.syncHosts(this.client.listHostSnapshots(), this.client,
+      this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed && !this.client.delayingRefresh);
   }
 
   private needsYouCount(route: BotRoute | BotItemsRoute): number {
@@ -3375,8 +3393,8 @@ struct Index {
       const prior = this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute;
       const target = param.target?.paneKey;
       if (prior.hostId === param.hostId && prior.tree.id === param.tree.id &&
-        (!target || target === prior.target?.paneKey || (!!prior.publishedSessionId &&
-          sessionIdForPane(target) === prior.publishedSessionId))) {
+        (!target || (prior.publishedSessionId ? sessionIdForPane(target) === prior.publishedSessionId :
+          target === prior.target?.paneKey))) {
         this.activateRestored(prior);
         return;
       }
@@ -4552,7 +4570,8 @@ struct Index {
       } else if (name === 'home-bot-catalog') {
         HomeBotCatalogPage({ service: this.client, route: param as BotCatalogRoute, scrollPosition: this.botScroll,
           readChanges: this.readChanges,
-          active: this.isForeground && this.pageVisible && this.visibleBotPage === (param as BotCatalogRoute).pageId,
+          active: this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed &&
+            this.visibleBotPage === (param as BotCatalogRoute).pageId,
           sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
           onRefreshCounts: (id: string) => this.itemCounts.refresh(id),
           onSelection: () => this.rememberPlace(),
@@ -4570,7 +4589,8 @@ struct Index {
         BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
           readChanges: this.readChanges,
           needsYouCount: this.needsYouCount(param as BotItemsRoute),
-          active: this.isForeground && this.pageVisible && this.visibleBotPage === (param as BotItemsRoute).pageId,
+          active: this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed &&
+            this.visibleBotPage === (param as BotItemsRoute).pageId,
           refreshVersion: this.visibleBotPage === (param as BotItemsRoute).pageId ? this.itemVersion : 0,
           shownVersion: this.shown,
           onItemsChanged: () => this.itemCounts.refresh((param as BotItemsRoute).hostId),
@@ -4676,6 +4696,9 @@ struct Index {
           }
           .hideTitleBar(true).mode(NavigationMode.Stack)
           .navDestination(this.destination).width('100%').layoutWeight(1)
+          .onVisibleAreaChange([0], (visible: boolean) => {
+            if (visible && this.interactive()) launchTiming.visible();
+          })
           .onNavBarStateChange(visible => {
             if (visible) {
               this.pageReturned();
@@ -4793,9 +4816,6 @@ struct Index {
     }
     .width('100%').height('100%')
     .onSizeChange(() => this.windowSafeArea()?.contentResized())
-    .onVisibleAreaChange([0], (visible: boolean) => {
-      if (visible && this.interactive()) launchTiming.visible();
-    })
     .bindSheet($$this.sheetOpen, this.pairingContent(), {
       title: { title: localized($r('app.string.home_pair_computer')) },
       showClose: true,

@@ -567,3 +567,28 @@ test('items join live questions with the owned tree independently from slow tabs
   assert.equal(stopped, 2);
   assert.deepEqual(page.asks.map(a => a.key), ['worker:w']);
 });
+
+test('a restored Bot on a new connection waits through partial failure and closes on authoritative removal', async () => {
+  const route = { hostId: 'a', bot, chat, restoreEpoch: 1 };
+  let closed = 0, entries;
+  const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE] }), readBotChatTree: async () => {
+    if (!entries) throw Error('timeout');
+    return { chats: entries };
+  } };
+  const page = component(botDetail, ['loadBotChats'], {
+    visible: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 2, chatsEpoch: -1,
+    chatsRequest: 0, route, service: { rpcFor: () => rpc }, verifiedEpoch: -1, onBack() { closed++; },
+    publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
+  }, { BOTS_ITEMS: 'items' });
+  await page.loadBotChats();
+  assert.equal(page.verifiedEpoch, -1);
+  assert.equal(closed, 0);
+  entries = [{ chatId: chat.id, liveSessionId: live, origin: 'home' }];
+  await page.loadBotChats(true);
+  assert.equal(page.verifiedEpoch, 2);
+  entries = [];
+  page.epoch++;
+  await page.loadBotChats();
+  assert.equal(closed, 1);
+  assert.notEqual(page.verifiedEpoch, page.epoch);
+});
