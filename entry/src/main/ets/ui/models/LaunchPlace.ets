@@ -12,6 +12,9 @@ import type { PrimarySection } from './DetailState';
 import { isPublishedTabSnapshot } from './SessionManagement';
 import { isReorderableTabId, ReorderableTabId } from './TabOrder';
 
+const RESTORE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_ATTEMPTS = 2;
+
 export type LaunchTab = 'feed' | ReorderableTabId;
 export type LaunchKind = 'tab' | 'session' | 'bot' | 'bot-chat' | 'group';
 
@@ -71,7 +74,7 @@ function validId(id?: string): boolean {
 // Project explicitly in both directions. Never serialize a route object from NavPathStack.
 export function launchRecord(route: LaunchRoute, leftAt: number, attempts: number): LaunchPlace | undefined {
   if (!route || (route.tab !== 'feed' && !isReorderableTabId(route.tab)) ||
-    !Number.isSafeInteger(leftAt) || leftAt < 0 || !Number.isInteger(attempts) || attempts < 0 || attempts > 2) {
+    !Number.isSafeInteger(leftAt) || leftAt < 0 || !Number.isInteger(attempts) || attempts < 0 || attempts > MAX_ATTEMPTS) {
     return undefined;
   }
   const record: LaunchPlace = { tab: route.tab, kind: route.kind, leftAt, attempts };
@@ -129,7 +132,8 @@ export function decodeLaunchPlace(raw: string): LaunchPlace | undefined {
 }
 
 export function canRestore(place: LaunchPlace, now: number): boolean {
-  return place.attempts < 2 && now >= place.leftAt && now - place.leftAt <= 4 * 60 * 60 * 1000;
+  return Number.isSafeInteger(now) && place.attempts < MAX_ATTEMPTS && now >= place.leftAt &&
+    now - place.leftAt <= RESTORE_TTL_MS;
 }
 
 export function sameLaunchRoute(a: LaunchRoute, b: LaunchRoute): boolean {
