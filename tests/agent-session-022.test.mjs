@@ -503,7 +503,7 @@ test('status snapshots, updates and removals are isolated from closed streams an
     listeners.push(cb);
     return { unsubscribe: async () => { releases++; } };
   } }, {});
-  const attach = () => rpc.observeChatStatus('chat', status => ui.showQuestion(status));
+  const attach = () => rpc.observeChatStatus('chat', (status, confirmed) => ui.showQuestion(status, confirmed));
   const stop = attach();
   listeners[0]({ type: 'snapshot', sessions: [waiting] });
   assert.equal(ui.asyncQuestion.options.length, 3);
@@ -515,6 +515,11 @@ test('status snapshots, updates and removals are isolated from closed streams an
   listeners[0]({ type: 'status', session: waiting });
   assert.equal(ui.asyncQuestion, undefined);
   listeners[1]({ type: 'status', session: waiting });
+  assert.equal(ui.asyncQuestion, undefined);
+  listeners[1]({ type: 'snapshot', sessions: [waiting] });
+  assert.equal(ui.asyncQuestion, undefined, 'a confirmed skip receipt cannot be replayed');
+  const fresh = { ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, itemId: 'fresh' } };
+  listeners[1]({ type: 'status', session: fresh });
   assert.equal(ui.asyncQuestion.options.length, 3);
   ui.questionChoice = 2;
   const pending = ui.answerQuestion(ui.asyncQuestion, false);
@@ -522,7 +527,7 @@ test('status snapshots, updates and removals are isolated from closed streams an
   assert.equal(ui.asyncQuestion, undefined);
   gate.reject(new Error('timeout'));
   await pending;
-  listeners[1]({ type: 'snapshot', sessions: [waiting] });
+  listeners[1]({ type: 'snapshot', sessions: [fresh] });
   ui.questionChoice = 2;
   await ui.answerQuestion(ui.asyncQuestion, false);
   assert.equal(calls.length, 1);
@@ -586,4 +591,110 @@ test('D4 transcript removal before the first matching status cannot resurrect a 
   assert.equal(ui.asyncQuestion,undefined);
   await ui.answerQuestion(waiting.awaitsQuestion,true);
   assert.equal(calls.length,0);
+});
+
+function recoveringQuestion() {
+  const draft = new ChatDraft();
+  const frames = [], calls = [];
+  const wire = { connectionEpoch: 2, subscribe(_method, _params, _un, _args, receive) {
+    frames.push(receive);
+    return { unsubscribe: async () => {} };
+  }};
+  const rpc = new RuntimeRpc(wire, {});
+  rpc.status = async () => ({ capabilities: [CHAT_STATUS_FEED, SKIP_ASYNC_QUESTIONS] });
+  rpc.prepareChatMessage = (sessionId, fence, text) => ({ sessionId, fence, text });
+  rpc.sendChat = async message => { calls.push(message); return { ok: true, fence: message.fence }; };
+  rpc.skipAsyncQuestions = async (_session, id) => { calls.push({ skip: id }); return { ok: true }; };
+  async function enter(epoch = 'j') {
+    const { ui, host } = questionFixture(false);
+    Object.assign(ui, { draft, statusRead: 0, questionStream: 0, settledPrompts: new Map() });
+    ui.service.rpcFor = () => rpc;
+    ui.rememberPromptEpoch(epoch);
+    ui.timeline.journalEpoch = epoch;
+    ui.promptReady = true;
+    await ui.loadCapabilities(ui.generation);
+    return { ui, host };
+  }
+  return { frames, calls, draft, enter };
+}
+
+for (const close of ['leave', 'error', 'end']) {
+  test('D4 a new snapshot restores the unanswered question exactly once after ' + close, async () => {
+    const { frames, calls, draft, enter } = recoveringQuestion();
+    const { ui: first } = await enter();
+    frames[0]({ type: 'snapshot', sessions: [waiting] });
+    const old = first.asyncQuestion;
+    assert.equal(first.questionReady(old), true);
+    first.questionChoice = 1;
+    if (close === 'error') frames[0](undefined, new Error('temporary'));
+    if (close === 'end') frames[0]({ type: 'end' });
+    if (close !== 'leave') {
+      assert.equal(first.questionChoice, -1);
+      assert.equal(first.asyncQuestion, undefined);
+      assert.equal(first.lastStatus, undefined);
+      assert.equal(first.questionReady(old), false);
+      await first.answerQuestion(old, true);
+      await first.answerQuestion(old, false);
+    }
+    first.active = false;
+    first.stopChatStatus();
+    assert.equal(draft.pendingQuestion, 'ask');
+    assert.equal(draft.retiredQuestions.has('ask'), false);
+    const { ui } = await enter();
+    assert.equal(frames.length, 2);
+    frames[0]({ type: 'removed', sessionIds: ['chat'] });
+    frames[1]({ type: 'status', session: waiting });
+    assert.equal(ui.asyncQuestion, undefined, 'delta alone cannot reauthorize');
+    frames[1]({ type: 'snapshot', sessions: [waiting] });
+    assert.equal(ui.questionChoice, -1);
+    const current = ui.asyncQuestion;
+    assert.equal(current.itemId, old.itemId);
+    assert.notEqual(current, old);
+    assert.equal(ui.questionReady(current), true);
+    ui.questionChoice = 1;
+    await ui.answerQuestion(old, false);
+    await ui.answerQuestion(old, true);
+    assert.equal(calls.length, 0);
+    await Promise.all([ui.answerQuestion(current, false), ui.answerQuestion(current, false), ui.answerQuestion(current, true)]);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].text, /Beta$/);
+    frames[1]({ type: 'snapshot', sessions: [waiting] });
+    assert.equal(ui.asyncQuestion, undefined);
+    ui.stopChatStatus();
+    const { ui: again } = await enter();
+    frames[2]({ type: 'snapshot', sessions: [waiting] });
+    assert.equal(again.asyncQuestion, undefined, 'settled question stays retired');
+    frames[2]({ type: 'status', session: { ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, itemId: 'next' } } });
+    assert.equal(again.questionReady(again.asyncQuestion), true);
+    await again.answerQuestion(again.asyncQuestion, true);
+    assert.deepEqual(calls[1], { skip: 'next' });
+    again.stopChatStatus();
+  });
+}
+
+test('D4 a gap cannot bypass withdrawal, removal, reset, changed pairing or blocking prompts', async () => {
+  for (const mode of ['withdrawn', 'empty', 'removed', 'reset', 'identity', 'blocked']) {
+    const { frames, calls, enter } = recoveringQuestion();
+    const { ui: first } = await enter();
+    frames[0]({ type: 'snapshot', sessions: [waiting] });
+    const old = first.asyncQuestion;
+    frames[0](undefined, new Error('temporary'));
+    first.stopChatStatus();
+    const { ui, host } = await enter(mode === 'reset' ? 'j2' : 'j');
+    if (mode === 'removed') frames[1]({ type: 'removed', sessionIds: ['chat'] });
+    if (mode === 'empty') frames[1]({ type: 'snapshot', sessions: [] });
+    if (mode === 'withdrawn') frames[1]({ type: 'snapshot', sessions: [{ sessionId: 'chat' }] });
+    if (mode === 'identity') host.profile.pairedDeviceId = 'different';
+    const entry = mode === 'blocked' ? { ...waiting, awaitsBlockingQuestion: { itemId: 'first', text: 'block' } } : waiting;
+    frames[1]({ type: 'snapshot', sessions: [entry] });
+    if (!['identity', 'blocked'].includes(mode)) assert.equal(ui.asyncQuestion, undefined, mode);
+    if (mode === 'blocked') assert.equal(ui.questionReady(ui.asyncQuestion), false);
+    ui.questionChoice = 1;
+    for (const question of [old, ui.asyncQuestion]) {
+      await ui.answerQuestion(question, false);
+      await ui.answerQuestion(question, true);
+    }
+    assert.deepEqual(calls, [], mode);
+    ui.stopChatStatus();
+  }
 });

@@ -969,11 +969,11 @@ export struct ChatPane {
       const stream = this.questionStream;
       const connection = this.connectionEpoch;
       const host = this.hostId;
-      this.stopChatStatus = rpc.observeChatStatus(this.sessionId, (status?: ChatStatus) => {
+      this.stopChatStatus = rpc.observeChatStatus(this.sessionId, (status?: ChatStatus, confirmed: boolean = true) => {
         if (stream === this.questionStream && generation === this.generation && connection === this.connectionEpoch &&
           host === this.hostId && session === this.sessionId && this.visible && this.online &&
           !this.draft.retired && this.service!.rpcFor(this.hostId) === rpc) {
-          this.showQuestion(status);
+          this.showQuestion(status, confirmed);
           this.rewindBlocked = !!status?.rewindBlockedReason;
           if (this.rewindBlocked) this.rewindOpen = false;
         }
@@ -1240,11 +1240,22 @@ export struct ChatPane {
     });
   }
 
-  private showQuestion(status?: ChatStatus): void {
+  private showQuestion(status?: ChatStatus, confirmed: boolean = true): void {
     if (this.draft.retired) return;
+    if (!confirmed) {
+      // Keep just the pending ID for journal invalidation. Neither the selection nor its callbacks survive a gap.
+      this.lastStatus = undefined;
+      this.asyncQuestion = undefined;
+      this.questionChoice = -1;
+      this.questionVersion++;
+      return;
+    }
     const blockedChanged = !!this.lastStatus?.awaitsBlockingQuestion !== !!status?.awaitsBlockingQuestion;
-    const previous = this.asyncQuestion?.itemId;
+    const previous = this.asyncQuestion?.itemId || this.draft.pendingQuestion;
     if (previous && previous !== status?.awaitsQuestion?.itemId) this.draft.retiredQuestions.add(previous);
+    if (status?.sessionId === this.sessionId && status.asyncQuestionsSkippedThrough) {
+      this.draft.retiredQuestions.add(status.asyncQuestionsSkippedThrough);
+    }
     this.lastStatus = status;
     const row = this.messages.get(status?.awaitsQuestion?.itemId ?? '');
     const candidate = currentAsyncQuestion(status, this.sessionId, row?.preview ? undefined : row?.item);

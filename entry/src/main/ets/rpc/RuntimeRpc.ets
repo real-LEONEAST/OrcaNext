@@ -752,7 +752,7 @@ export class RuntimeRpc {
   private chatStatusReady = false;
   private chatStatusFailed = false;
   private chatStatuses = new Map<string, ChatStatus>();
-  private chatStatusListeners = new Set<() => void>();
+  private chatStatusListeners = new Set<(event?: ChatStatusEvent) => void>();
   readonly workspace: WorkspaceRpc;
   readonly groups: BotGroupsRpc;
   readonly botFactsTools: BotFactsToolsRpc;
@@ -1756,12 +1756,18 @@ export class RuntimeRpc {
     return imageData(mimeType, parts.join(''));
   }
 
-  observeChatStatus(sessionId: string, listener: (status?: ChatStatus) => void): () => void {
-    return this.observeChatStatuses(statuses => listener(statuses.get(sessionId)));
+  observeChatStatus(sessionId: string, listener: (status: ChatStatus | undefined, confirmed: boolean) => void): () => void {
+    return this.observeChatStatuses((statuses, ready, failed, event) => {
+      // Only a complete snapshot or an explicit removal can establish that a question is gone.
+      const removed = event?.type === 'removed' && event.sessionIds?.includes(sessionId) === true;
+      listener(statuses.get(sessionId), removed || (ready && !failed));
+    });
   }
 
-  observeChatStatuses(listener: (statuses: Map<string, ChatStatus>, ready: boolean, failed: boolean) => void): () => void {
-    const notify = (): void => listener(this.chatStatuses, this.chatStatusReady, this.chatStatusFailed);
+  observeChatStatuses(listener: (statuses: Map<string, ChatStatus>, ready: boolean, failed: boolean,
+    event?: ChatStatusEvent) => void): () => void {
+    const notify = (event?: ChatStatusEvent): void =>
+      listener(this.chatStatuses, this.chatStatusReady, this.chatStatusFailed, event);
     if (!this.chatStatusStream) {
       this.chatStatusReady = false;
       this.chatStatusFailed = false;
@@ -1787,7 +1793,7 @@ export class RuntimeRpc {
           } else if (event?.type === 'removed') {
             event.sessionIds?.forEach(id => this.chatStatuses.delete(id));
           }
-          this.chatStatusListeners.forEach(read => read());
+          this.chatStatusListeners.forEach(read => read(error ? undefined : event));
         });
     }
     this.chatStatusListeners.add(notify);
