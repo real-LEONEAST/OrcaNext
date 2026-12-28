@@ -9,7 +9,7 @@ import {
 import { AgentNotify } from '../app/AgentNotify';
 import { AgentAlert, AgentNotifyTarget, decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import {
-  BotChatAsk, botChatAsks, cachedBotHome, findBotConversation, pendingBotHome, readBotConversations, readBotDirectory, readBotTabsResult, readOrOpenBotHome
+  BotChatAsk, botChatAsks, cachedBotHome, findBotConversation, pendingBotHome, readBotConversations, readBotDirectory, readBotTabsResult, resolveBotHome
 } from '../app/BotConversations';
 import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
@@ -1108,9 +1108,10 @@ struct BotDetail {
     const current = (): boolean => check === this.homeRequest && this.visible && this.present &&
       this.route === route && this.isCurrentRoute() && this.state === ConnectionState.Connected && this.epoch === epoch;
     try {
-      const chat = await readOrOpenBotHome(this.service!.rpcFor(route.hostId), route.bot, current);
+      const result = await resolveBotHome(this.service!.rpcFor(route.hostId), route.bot, current);
       if (current()) {
-        if (chat) {
+        if (result.kind === 'ready' && result.chat) {
+          const chat = result.chat;
           this.setChat(chat);
           route.chat = chat;
           route.stableChatId = this.catalogChatId(chat);
@@ -1122,8 +1123,11 @@ struct BotDetail {
           }
           this.onResolved();
           this.loadWebTabs();
-        } else {
+        } else if (result.kind === 'missing') {
           this.homeProblem = localized($r('app.string.bot_home_missing'));
+        } else if (result.conflict) {
+          this.homeEpoch = -1;
+          this.homeProblem = localized($r('app.string.bot_home_sync_failed'));
         }
       }
     } catch (error) {

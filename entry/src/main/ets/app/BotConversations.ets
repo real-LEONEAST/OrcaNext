@@ -37,6 +37,8 @@ class DirectoryScope {
   readonly epoch: number;
   readonly requests = new Map<string, number>();
   readonly homeRequests = new Map<string, number>();
+  readonly homeVersions = new Map<string, number>();
+  readonly homeValues = new Map<string, string>();
   readonly current: () => boolean;
 
   constructor(hostId: string, identity: string, epoch: number, current: () => boolean) {
@@ -184,8 +186,10 @@ export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile:
     snapshots.write(scope.hostId, snapshotKind('chats', scope.identity, bot.id), { chats });
     const home = chats.find(chat => chat.home && !chat.closed);
     if (scope.homeRequests.get(bot.id) === homeTicket) {
-      snapshots.write(scope.hostId, snapshotKind('home', scope.identity, bot.id),
-        { home: home?.liveSessionId ?? home?.sessionId ?? '' });
+      const target = home?.liveSessionId ?? home?.sessionId ?? '';
+      snapshots.write(scope.hostId, snapshotKind('home', scope.identity, bot.id), { home: target });
+      scope.homeVersions.set(bot.id, (scope.homeVersions.get(bot.id) ?? 0) + 1);
+      scope.homeValues.set(bot.id, target);
     }
   }
   return { chats, tabs };
@@ -294,23 +298,52 @@ function missingBotMethod(error: Error): boolean {
   return error instanceof RpcError && ['method_not_found', 'method_not_supported', 'unknown_method'].includes(error.code);
 }
 
-export async function readOrOpenBotHome(rpc: RuntimeRpc, bot: DesktopBot,
-  current: () => boolean): Promise<BotConversation | undefined> {
+export interface BotHomeResult {
+  kind: 'ready' | 'missing' | 'superseded';
+  chat?: BotConversation;
+  conflict?: boolean;
+}
+
+function botHomeTarget(chat?: BotConversation): string {
+  return chat && !chat.closed ? chat.liveSessionId ?? chat.sessionId ?? '' : '';
+}
+
+function supersededHome(conflict: boolean = false): BotHomeResult {
+  return { kind: 'superseded', conflict };
+}
+
+// Separates home snapshot write ordering (homeRequests) from whether the active
+// page can adopt a live open/read reply. A concurrent directory read that only
+// started does not invalidate a live open; a newer committed mapping that
+// disagrees with the reply prevents stale opens and cache overwrites.
+export async function resolveBotHome(rpc: RuntimeRpc, bot: DesktopBot,
+  current: () => boolean, requireCacheOwnership: boolean = false): Promise<BotHomeResult> {
   const scope = directories.get(rpc);
   const ticket = (scope?.homeRequests.get(bot.id) ?? 0) + 1;
   scope?.homeRequests.set(bot.id, ticket);
-  const valid = (): boolean => current() && (!scope || (directories.get(rpc) === scope &&
-    scope.homeRequests.get(bot.id) === ticket && scope.current()));
-  const publish = (chat?: BotConversation): BotConversation | undefined => {
-    if (!valid()) return undefined;
+  const seenVersion = scope?.homeVersions.get(bot.id) ?? 0;
+  const scopeValid = (): boolean => !scope || (directories.get(rpc) === scope && scope.current());
+  const ownsCache = (): boolean => !scope || (directories.get(rpc) === scope &&
+    scope.homeRequests.get(bot.id) === ticket && scope.current());
+  const valid = (): boolean => current() && (requireCacheOwnership ? ownsCache() : scopeValid());
+  const conflictsWithCommitted = (target: string): boolean => !!scope && !ownsCache() &&
+    (scope.homeVersions.get(bot.id) ?? 0) !== seenVersion && scope.homeValues.get(bot.id) !== target;
+  const publish = (chat?: BotConversation): BotHomeResult => {
+    if (!valid()) return supersededHome();
+    const target = botHomeTarget(chat);
     if (scope) {
-      const home = chat && !chat.closed ? chat.liveSessionId ?? chat.sessionId ?? '' : '';
-      snapshots.write(scope.hostId, snapshotKind('home', scope.identity, bot.id), { home });
+      if (ownsCache()) {
+        snapshots.write(scope.hostId, snapshotKind('home', scope.identity, bot.id), { home: target });
+        scope.homeVersions.set(bot.id, (scope.homeVersions.get(bot.id) ?? 0) + 1);
+        scope.homeValues.set(bot.id, target);
+      } else if (conflictsWithCommitted(target)) {
+        return supersededHome(true);
+      }
     }
-    return chat;
+    return chat ? { kind: 'ready', chat } : { kind: 'missing' };
   };
   const status = await rpc.status().catch(() => undefined);
-  if (!valid()) return undefined;
+  if (!valid()) return supersededHome();
   if (status?.capabilities?.includes(BOTS_MOBILE)) {
     try {
       return publish(await openBotHomeConversation(rpc, bot));
@@ -320,7 +353,7 @@ export async function readOrOpenBotHome(rpc: RuntimeRpc, bot: DesktopBot,
       }
     }
   }
-  if (!valid()) return undefined;
+  if (!valid()) return supersededHome();
   try {
     // Old hosts only expose bots.chats and may not support session.tabs.list.
     const chats = await readChats(rpc, bot, false);
@@ -329,6 +362,14 @@ export async function readOrOpenBotHome(rpc: RuntimeRpc, bot: DesktopBot,
     if (!missingBotMethod(error as Error)) {
       throw error as Error;
     }
-    return undefined;
+    if (!valid()) return supersededHome();
+    if (conflictsWithCommitted('')) return supersededHome(true);
+    return { kind: 'missing' };
   }
+}
+
+export async function readOrOpenBotHome(rpc: RuntimeRpc, bot: DesktopBot,
+  current: () => boolean): Promise<BotConversation | undefined> {
+  const result = await resolveBotHome(rpc, bot, current, true);
+  return result.kind === 'ready' ? result.chat : undefined;
 }
