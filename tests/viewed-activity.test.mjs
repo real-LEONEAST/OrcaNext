@@ -319,7 +319,7 @@ test('same-epoch drawer and items-directory reads discard late older trees and n
       return pending.promise;
     } };
     const page = component(text, [name], {
-      visible: true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0,
+      visible: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0,
       route: { hostId: 'a', chat, bot }, service: { rpcFor: () => rpc },
       publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
     }, { BOTS_ITEMS: 'items' });
@@ -500,7 +500,7 @@ test('cached Bot home and a web tab do not qualify. A verified home uses its dir
   const opened = { ...chat, id: live };
   const route = { bot, hostId: 'a', chat: opened };
   const page = component(botDetail, ['publishView', 'paneVisibility', 'readOnly'], {
-    visible: true, visibleId: '', epoch: 1, verifiedEpoch: 1, state: connected, route, chat: opened,
+    visible: true, present: true, visibleId: '', epoch: 1, verifiedEpoch: 1, state: connected, route, chat: opened,
     homeReady: false, botChats: [{ ...chat, activityUnread: true, unseen: true }],
     onView(view) { if (view) f.sync(view); else f.controller.leave(); }
   });

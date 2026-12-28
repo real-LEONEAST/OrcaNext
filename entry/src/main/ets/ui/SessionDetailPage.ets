@@ -104,6 +104,9 @@ export struct SessionDetailPage {
   @Prop createdAgent: string = '';
   @Prop restoredSessionId: string = '';
   restoredTabs?: SessionTabs;
+  isCurrentRoute: () => boolean = () => false;
+  bindVisibility?: (handler?: (shown: boolean) => void) => void;
+  @State private present: boolean = false;
   onSelection: (id: string) => void = () => {};
   onRestoreMissing: () => void = () => {};
   onBack: () => void = () => {};
@@ -199,6 +202,7 @@ export struct SessionDetailPage {
     } else if (!this.exactSession) {
       this.restoreChatPreview();
     }
+    this.bindVisibility?.((shown: boolean) => this.updatePresence(shown));
     this.stopObserving = this.service!.observeHosts(() => this.ensureTabs());
   }
 
@@ -225,6 +229,24 @@ export struct SessionDetailPage {
       this.activeDraft = this.drafts.chat(this.hostId, page.sessionId);
       this.views = [{ kind: 'chat', target: page.sessionId, key: JSON.stringify([this.selectedId, 'chat', page.sessionId]) }];
     }
+  }
+
+  private updatePresence(shown: boolean): void {
+    const active = shown && this.visible && this.isCurrentRoute();
+    if (active === this.present) return;
+    this.present = active;
+    if (active) {
+      this.ensureTabs();
+      return;
+    }
+    this.capabilityRequest++;
+    this.startedEpoch = 0;
+    this.tabsReady = false;
+    this.loading = false;
+    this.stopTabs();
+    this.cancelBrowserFocus();
+    this.pane = undefined;
+    this.publishView();
   }
 
   private ensureTabs(): void {
@@ -254,6 +276,11 @@ export struct SessionDetailPage {
       this.tabsClosed();
     }
     this.connectionEpoch = host?.connectionEpoch ?? 0;
+    if (!this.visible || !this.isCurrentRoute()) {
+      this.updatePresence(false);
+      return;
+    }
+    this.present = true;
     if (this.state === ConnectionState.Connected) {
       if (this.launchOnOpen && !this.createdSessionId && !this.launchSuggested && this.canLaunch()) {
         this.launchSuggested = true;
@@ -302,6 +329,7 @@ export struct SessionDetailPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.bindVisibility?.();
     this.selectionVersion++;
     this.publishView();
     this.stopObserving?.();
@@ -331,6 +359,7 @@ export struct SessionDetailPage {
   }
 
   private async loadTabs(): Promise<void> {
+    if (!this.present || !this.isCurrentRoute() || this.state !== ConnectionState.Connected) return;
     this.stopTabs();
     this.startedEpoch = this.connectionEpoch;
     const generation = this.generation;
@@ -353,7 +382,7 @@ export struct SessionDetailPage {
       const rpc = this.service!.rpcFor(this.hostId);
       try {
         this.stream = rpc.subscribeTabs(worktree, (event, error) => {
-          if (generation !== this.generation) {
+          if (generation !== this.generation || !this.present || !this.isCurrentRoute()) {
             return;
           }
           if (error || event?.type === 'end') {
@@ -373,7 +402,7 @@ export struct SessionDetailPage {
         this.problem = friendlyError(error as Error, localized($r('app.string.session_sync_tabs_failed')));
       }
       const snapshot = await rpc.listTabs(worktree);
-      if (generation === this.generation && !received) {
+      if (generation === this.generation && this.present && this.isCurrentRoute() && !received) {
         if (isPublishedTabSnapshot(snapshot)) {
           this.applyTabSnapshot(snapshot);
         } else if (this.exactSession && !this.views.length) {
@@ -1276,7 +1305,7 @@ export struct SessionDetailPage {
       this.manageTabSheet()
     } else if (this.detailSheet === 'history') {
       AgentHistorySheet({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
-        path: historyWorkspacePath(this.worktree), online: this.state === ConnectionState.Connected,
+        path: historyWorkspacePath(this.worktree), online: this.present && this.state === ConnectionState.Connected,
         epoch: this.connectionEpoch, unavailable: this.historyReason(),
         canReveal: this.capabilities?.includes(REVEAL_AGENT_SESSION) === true,
         canResume: this.capabilities?.includes(PHONE_RESTART_RESUME) === true,
@@ -1333,7 +1362,7 @@ export struct SessionDetailPage {
         onVisibleTail: (info: VisibleTail) => {
           if (view) this.visibleTail(view, info);
         },
-        online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
+        online: this.present && this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch })
         .layoutWeight(1)
         .onVisibleAreaChange([0], (visible: boolean) => {
           if (view) this.viewVisibility(view, visible);
@@ -1371,7 +1400,7 @@ export struct SessionDetailPage {
     WorkspaceTools({ service: this.service, tree: this.worktree, hostId: this.hostId, initialMode: this.toolsMode,
       caps: this.worktree?.isArchived ? [] : this.capabilities ?? [],
       guard: (check: () => boolean) => this.canCloseFiles = check,
-      requestedDiff: this.requestedDiff, online: this.state === ConnectionState.Connected, epoch: this.connectionEpoch,
+      requestedDiff: this.requestedDiff, online: this.present && this.state === ConnectionState.Connected, epoch: this.connectionEpoch,
       canReference: this.mode === 'chat' && !!this.selected?.sessionId && !this.activeDraft.busy &&
         !this.activeDraft.pendingSend && !this.activeDraft.pendingCommand,
       onReference: (path: string) => this.referenceFile(path) })
@@ -1524,7 +1553,7 @@ export struct SessionDetailPage {
                 onVisibleTail: (info: VisibleTail) => this.visibleTail(view, info),
                 canOpenBotItem: this.capabilities?.includes(BOTS_ITEMS) === true,
                 onOpenItem: this.onOpenItem,
-                online: this.state === ConnectionState.Connected && this.tabsReady &&
+                active: this.present, online: this.present && this.state === ConnectionState.Connected && this.tabsReady &&
                   (this.publishedChats || this.created?.sessionId === view.target) && this.selected?.sessionId === view.target,
                 connectionEpoch: this.connectionEpoch })
                 .onVisibleAreaChange([0], (visible: boolean) => this.viewVisibility(view, visible))
@@ -1532,7 +1561,7 @@ export struct SessionDetailPage {
             } else if (view.kind === 'browser') {
               BrowserPane({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
                 pageId: view.target, tab: this.selected, unavailable: this.browserViewReason(),
-                online: this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch,
+                online: this.present && this.state === ConnectionState.Connected, connectionEpoch: this.connectionEpoch,
                 pagePrompts: this.capabilities?.includes(BROWSER_PAGE_PROMPTS) === true,
                 historyState: this.capabilities?.includes(BROWSER_HISTORY) === true,
                 canStop: this.capabilities?.includes(BROWSER_STOP) === true })

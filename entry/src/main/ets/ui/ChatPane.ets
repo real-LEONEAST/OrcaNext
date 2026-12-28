@@ -110,6 +110,7 @@ export struct ChatPane {
   @Prop caps: string[] = [];
   onItemsChanged: () => void = () => {};
   onSourceChat: (chatId: string) => void = () => {};
+  @Prop @Watch('syncElapsedTimer') active: boolean = true;
   @Prop @Watch('syncElapsedTimer') activeTasks: AgentActivityRow[] = [];
   @Prop canOpenTask: boolean = false;
   onDiff: (path: string) => void = () => {};
@@ -302,7 +303,7 @@ export struct ChatPane {
   }
 
   private syncElapsedTimer(): void {
-    const needsTick = this.visible && (this.working || this.runningSubtasks().length > 0);
+    const needsTick = this.active && this.visible && (this.working || this.runningSubtasks().length > 0);
     if (needsTick) {
       this.nowTick = Date.now();
       if (this.elapsedTimer === -1) {

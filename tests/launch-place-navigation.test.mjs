@@ -759,3 +759,60 @@ test('pending Bot lookup is backable, offline stays retryable, cold and warm hom
   assert.equal(page.stack[0].param.chat.id, 'warm');
   assert.deepEqual(env.calls, []);
 });
+
+test('ordinary session subscribes only while shown, drops retired frames and resumes once per connection', async t => {
+  const { env } = fixture(t);
+  const view = methods(part(detail, '  private updatePresence(', '  private applyTabSnapshot('),
+    { ConnectionState, pairingScope, isPublishedTabSnapshot: () => true });
+  const streams = [], frames = [];
+  const list = Promise.withResolvers();
+  const rpc = {
+    listTabs: () => list.promise,
+    subscribeTabs(tree, emit) {
+      assert.equal(tree, 'id:' + env.tree.id);
+      const stream = { emit, closed: 0, async unsubscribe() { this.closed++; } };
+      streams.push(stream);
+      return stream;
+    }
+  };
+  env.client.rpcFor = () => rpc;
+  let shown = false;
+  Object.assign(view, { hostId, worktree: env.tree, service: env.client, visible: true, present: false,
+    state: ConnectionState.Connected, generation: 0, startedEpoch: 0, connectionEpoch: 4, capabilityRequest: 0,
+    selectionVersion: 0, isCurrentRoute: () => shown, tabsClosed() {}, readCapabilities() {}, cancelBrowserFocus() {},
+    publishView() {}, views: [{ kind: 'chat', target: 'wanted' }], applyTabs: event => frames.push(event),
+    applyTabSnapshot: () => assert.fail('late list') });
+  view.ensureTabs();
+  assert.equal(streams.length, 0);
+  shown = true;
+  view.updatePresence(true);
+  view.updatePresence(true);
+  view.ensureTabs();
+  assert.equal(streams.length, 1);
+  const frame = { type: 'snapshot', ...env.tabs };
+  streams[0].emit(frame);
+  for (const ms of [10000, 600000, 10]) {
+    shown = false;
+    view.updatePresence(false);
+    view.ensureTabs();
+    t.mock.timers.tick(ms);
+    assert.equal(view.views[0].target, 'wanted');
+    streams.at(-1).emit(frame);
+    assert.equal(streams.at(-1).closed, 1);
+    shown = true;
+    view.updatePresence(true);
+    view.updatePresence(true);
+    assert.equal(streams.filter(s => !s.closed).length, 1);
+  }
+  env.host.connectionEpoch++;
+  view.ensureTabs();
+  view.ensureTabs();
+  assert.equal(streams.length, 5);
+  assert.equal(streams.filter(s => !s.closed).length, 1);
+  streams.at(-1).emit(frame);
+  list.resolve(env.tabs);
+  await settle();
+  assert.deepEqual(frames, [frame, frame]);
+  view.aboutToDisappear();
+  assert.equal(streams.every(s => s.closed === 1), true);
+});
