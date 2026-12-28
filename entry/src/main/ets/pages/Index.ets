@@ -8,7 +8,7 @@ import {
 import { AgentNotify } from '../app/AgentNotify';
 import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import {
-  cachedBotHome, findBotConversation, readBotConversations, readBotDirectory, readOrOpenBotHome
+  cachedBotHome, findBotConversation, readBotConversations, readBotDirectory, readBotTabs, readOrOpenBotHome
 } from '../app/BotConversations';
 import { BotItemCount, BotItemCounts } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
@@ -56,14 +56,18 @@ import { conversationTitle } from '../ui/models/BotSearch';
 import { BotTabResult } from '../ui/models/BotSideChatAgents';
 import { BotUpkeepScope, upkeepError } from '../ui/models/BotUpkeep';
 import {
+  BotTabOwner,
   DrawerSessionTabSource,
   DrawerWebTab,
   closeFallbackTarget,
   compactAddress,
+  botChatTab,
   botDrawerTabCount,
+  botTabsNeedingYou,
   drawerTabTitle,
   mergeDrawerWebTabs,
   normalizeNewTabUrl,
+  sameBotTabOwner,
   sessionBrowserTabs,
   tabBadgeText
 } from '../ui/models/DrawerTabs';
@@ -199,15 +203,24 @@ class BotRoute {
   chat: BotConversation;
   bot: DesktopBot;
   verifyHome: boolean;
+  tabOwner?: BotTabOwner;
+  tabs?: SessionTabs;
+  selectTab: boolean;
+  refreshTabs?: (shown: boolean) => void;
   target?: AgentTarget;
   targetTime?: number;
 
-  constructor(hostId: string, chat: BotConversation, bot: DesktopBot, verifyHome: boolean = false) {
+  constructor(hostId: string, chat: BotConversation, bot: DesktopBot, verifyHome: boolean = false,
+    previous?: BotRoute) {
     this.hostId = hostId;
     this.stableChatId = verifyHome || chat.closed ? '' : chat.id;
     this.chat = chat;
     this.bot = bot;
     this.verifyHome = verifyHome;
+    // replacePath creates a new detail page. Carry the inventory, never the old page's pending requests.
+    this.tabOwner = previous?.tabOwner;
+    this.tabs = previous?.tabs;
+    this.selectTab = !!previous || !chat.home;
   }
 }
 
@@ -667,6 +680,7 @@ struct BotDetail {
   private pane?: ViewedPane;
   private visibleId = '';
   @Require route?: BotRoute = undefined;
+  isCurrentRoute: () => boolean = () => false;
   onBack: () => void = () => {};
   onReplace: (id: string) => void = () => {};
   onResolved: () => void = () => {};
@@ -694,6 +708,9 @@ struct BotDetail {
   @State @Watch('publishView') private newTabOpen: boolean = false;
   @State private newTabBusy: boolean = false;
   @State private botTabs?: SessionTabs = undefined;
+  private tabRequest = 0;
+  private pendingTabs?: Promise<SessionTabs | undefined>;
+  private pendingSessionId = '';
   @State private chatsLoading: boolean = false;
   @Prop needsYouCount: number = 0;
   @State private capabilities: string[] = [];
@@ -726,6 +743,21 @@ struct BotDetail {
     this.webTabsWorktree = '';
     this.homeReady = !this.route!.verifyHome;
     this.setChat(this.route!.chat);
+    this.route!.refreshTabs = (shown: boolean) => {
+      if (!shown) {
+        this.cancelTabRead();
+        this.webTabsRequest++;
+        this.webTabsEpoch = -1;
+        this.webLoading = false;
+        return;
+      }
+      if (this.chatsEpoch !== this.epoch) {
+        this.loadBotChats();
+      } else {
+        this.loadBotTabs();
+      }
+      this.loadWebTabs();
+    };
     this.stopReads = this.readChanges?.observe(change => {
       if (change.epoch === this.epoch && affectsBot(change, this.route!.hostId, this.route!.bot)) {
         this.loadBotChats(true);
@@ -736,7 +768,7 @@ struct BotDetail {
       if (snapshot?.connectionEpoch !== this.epoch || snapshot?.state !== ConnectionState.Connected) {
         this.newTabOpen = false;
         this.newTabBusy = false;
-        this.botTabs = undefined;
+        this.cancelTabRead();
         this.webTabs = [];
         this.webTabsSupported = false;
         this.webCreateSupported = true;
@@ -753,15 +785,20 @@ struct BotDetail {
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
       this.transport = snapshot?.connectionTransport;
+      this.syncTabOwner();
       this.publishView();
       this.verifyHome();
-      this.loadBotChats();
-      this.loadWebTabs();
+      if (this.route!.shown) {
+        this.loadBotChats();
+        this.loadWebTabs();
+      }
     });
   }
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.route!.refreshTabs = undefined;
+    this.cancelTabRead();
     this.publishView();
     this.stopReads?.();
     this.chatsRequest++;
@@ -857,6 +894,89 @@ struct BotDetail {
     return matches.length === 1 ? matches[0].id : '';
   }
 
+  private cancelTabRead(): void {
+    this.tabRequest++;
+    this.pendingTabs = undefined;
+  }
+
+  private tabOwner(): BotTabOwner {
+    return { hostId: this.route!.hostId, folderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
+      connectionEpoch: this.epoch };
+  }
+
+  private syncTabOwner(): BotTabOwner {
+    const route = this.route!;
+    const owner = this.tabOwner();
+    if (!sameBotTabOwner(route.tabOwner, owner)) {
+      this.cancelTabRead();
+      route.tabOwner = owner;
+      route.tabs = undefined;
+    }
+    this.botTabs = route.tabs;
+    return owner;
+  }
+
+  private loadBotTabs(): Promise<SessionTabs | undefined> {
+    const route = this.route!;
+    const owner = this.syncTabOwner();
+    const sessionId = route.chat.liveSessionId || route.chat.id;
+    const worktree = botFolderWorktreeTarget(owner.folderWorkspaceId);
+    if (!this.visible || !route.shown || !this.isCurrentRoute() || !worktree || this.state !== ConnectionState.Connected) {
+      return Promise.resolve(undefined);
+    }
+    if (this.pendingTabs && this.pendingSessionId === sessionId) {
+      return this.pendingTabs;
+    }
+    const request = ++this.tabRequest;
+    const current = (): boolean => request === this.tabRequest && this.visible && this.route === route &&
+      route.shown && this.isCurrentRoute() && this.state === ConnectionState.Connected &&
+      sameBotTabOwner(owner, this.tabOwner()) && (route.chat.liveSessionId || route.chat.id) === sessionId;
+    this.pendingSessionId = sessionId;
+    this.pendingTabs = this.refreshBotTabs(worktree, sessionId, current).finally(() => {
+      if (request === this.tabRequest) this.pendingTabs = undefined;
+    });
+    return this.pendingTabs;
+  }
+
+  private async refreshBotTabs(worktree: string, sessionId: string,
+    current: () => boolean): Promise<SessionTabs | undefined> {
+    const route = this.route!;
+    const chat = route.chat;
+    const read = async (): Promise<SessionTabs | undefined> => {
+      try {
+        const tabs = await readBotTabs(this.service!.rpcFor(route.hostId), route.bot);
+        if (current()) {
+          route.tabs = tabs;
+          this.botTabs = tabs;
+          return tabs;
+        }
+      } catch {
+        // Retain the badge but don't use stale data to restore the chat's agent.
+      }
+      return undefined;
+    };
+    if (route.selectTab && !route.restored && !route.verifyHome && !chat.closed && sessionId &&
+      (!chat.worktreeId || botFolderWorktreeTarget(chat.worktreeId) === worktree)) {
+      // A direct open from the catalog has no previous drawer inventory.
+      if (!this.botTabs) await read();
+      if (!current()) return undefined;
+      route.selectTab = false;
+      const tab = botChatTab(worktree, this.botTabs, chat);
+      try {
+        const rpc = this.service!.rpcFor(route.hostId);
+        if (tab) {
+          await rpc.activateSessionTab(worktree, tab.id);
+        } else {
+          await rpc.revealBotChat(sessionId, route.bot.folderWorkspaceId!);
+        }
+      } catch {
+        // Older hosts can still display the local conversation without a navigation RPC.
+      }
+      if (!current()) return undefined;
+    }
+    return read();
+  }
+
   private async loadBotChats(force: boolean = false): Promise<void> {
     if (!this.visible || this.state !== ConnectionState.Connected || (!force && this.chatsEpoch === this.epoch)) {
       return;
@@ -870,6 +990,8 @@ struct BotDetail {
       this.state === ConnectionState.Connected && this.epoch === epoch;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
+      // Publish the badge independently of status and chat-tree latency. Share the same read for agent restoration.
+      const pendingTabs = this.loadBotTabs();
       const status = await rpc.status().catch(() => undefined);
       if (!current()) {
         return;
@@ -880,10 +1002,9 @@ struct BotDetail {
         this.capabilities = caps;
       }
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
-      const directory = await readBotDirectory(rpc, route.bot, mobile);
-      if (current()) {
+      const directory = await readBotDirectory(rpc, route.bot, mobile, undefined, pendingTabs);
+      if (current() && !directory.chatsError) {
         this.botChats = directory.chats;
-        this.botTabs = directory.tabs;
         this.verifiedEpoch = epoch;
         this.publishView();
         // Opening a home conversation can return a live session id. Save the catalog id once known.
@@ -980,7 +1101,10 @@ struct BotDetail {
     this.webTabsWorktree = worktreeId;
     const request = ++this.webTabsRequest;
     const route = this.route!;
-    const current = (): boolean => this.visible && this.route === route && this.epoch === epoch &&
+    const hostId = route.hostId;
+    const folder = botFolderWorktreeTarget(route.bot.folderWorkspaceId);
+    const current = (): boolean => this.visible && this.route === route && this.isCurrentRoute() &&
+      route.hostId === hostId && botFolderWorktreeTarget(route.bot.folderWorkspaceId) === folder && this.epoch === epoch &&
       this.state === ConnectionState.Connected && request === this.webTabsRequest &&
       this.browserWorktreeId() === worktreeId;
     this.webLoading = !this.webTabs.length;
@@ -1003,18 +1127,23 @@ struct BotDetail {
         this.syncViewingTab();
         return;
       }
-      const fallback = await rpc.listTabs(worktreeId).catch(() => undefined);
+      // Older browser APIs share the Bot inventory. Avoid a competing list during reveal or activation.
+      const fallback = folder && botFolderWorktreeTarget(worktreeId) === folder ?
+        (await this.pendingTabs) ?? this.botTabs : await rpc.listTabs(worktreeId).catch(() => undefined);
       if (!current()) {
         return;
       }
-      const sources: DrawerSessionTabSource[] = (fallback?.tabs ?? []).map((tab: SessionTab): DrawerSessionTabSource => ({
-        id: tab.id,
-        type: tab.type,
-        title: tab.title,
-        url: tab.url ?? '',
-        browserPageId: tab.browserPageId ?? null,
-        isActive: tab.isActive
-      }));
+      const sources: DrawerSessionTabSource[] = (fallback?.tabs ?? [])
+        .filter(tab => !tab.closed && (!tab.worktreeId ||
+          botFolderWorktreeTarget(tab.worktreeId) === botFolderWorktreeTarget(worktreeId)))
+        .map((tab: SessionTab): DrawerSessionTabSource => ({
+          id: tab.id,
+          type: tab.type,
+          title: tab.title,
+          url: tab.url ?? '',
+          browserPageId: tab.browserPageId ?? null,
+          isActive: tab.isActive
+        }));
       this.webTabs = sessionBrowserTabs(sources);
       this.syncViewingTab();
     } catch (error) {
@@ -1120,14 +1249,21 @@ struct BotDetail {
   private botTabResult(route: BotRoute, result: BotTabResult): void {
     if (!this.newTabCurrent(route)) return;
     if (result.bot?.id === route.bot.id) route.bot = result.bot;
+    this.syncTabOwner();
     if (result.directory) {
       // An earlier drawer refresh must not overwrite the tree read after the write.
       this.chatsRequest++;
       this.chatsLoading = false;
-      this.botChats = result.directory.chats;
-      this.botTabs = result.directory.tabs;
-      this.verifiedEpoch = this.epoch;
-      this.publishView();
+      this.cancelTabRead();
+      if (result.directory.tabs) {
+        route.tabs = result.directory.tabs;
+        this.botTabs = route.tabs;
+      }
+      if (!result.directory.chatsError) {
+        this.botChats = result.directory.chats;
+        this.verifiedEpoch = this.epoch;
+        this.publishView();
+      }
     }
     if (result.chat) {
       this.newTabOpen = false;
@@ -1239,9 +1375,17 @@ struct BotDetail {
   }
 
   private tabsAction(): HeaderQuickAction {
-    const count = botDrawerTabCount(this.route!.bot.folderWorkspaceId ?? '', this.botTabs, this.webTabs, this.chat);
+    const folder = this.route!.bot.folderWorkspaceId ?? '';
+    const count = botDrawerTabCount(folder, this.botTabs, this.webTabs, this.chat);
+    const needsYou = botTabsNeedingYou(folder, this.botTabs);
+    let label = count === 1 ? localizedArgs($r('app.string.bot_tab_count_one'), count) :
+      localizedArgs($r('app.string.bot_tab_count'), count);
+    if (needsYou > 0) {
+      label += needsYou === 1 ? localizedArgs($r('app.string.bot_tab_needs_you_one'), needsYou) :
+        localizedArgs($r('app.string.bot_tab_needs_you_other'), needsYou);
+    }
     return {
-      label: localizedArgs($r('app.string.bot_tab_count'), count),
+      label,
       badgeText: tabBadgeText(count),
       action: () => this.setChatsOpen(true)
     };
@@ -1315,6 +1459,9 @@ struct BotDetail {
           this.onSwitchChat(item);
         } else if (this.viewingPage) {
           this.showChat();
+          this.route!.selectTab = true;
+          this.cancelTabRead();
+          this.loadBotTabs();
         }
         this.setChatsOpen(false);
       })
@@ -1799,6 +1946,7 @@ struct Index {
     } else if (place.kind === 'bot-chat') {
       const chat = new BotRoute(id, target.chat!, target.bot!);
       chat.restored = true;
+      chat.selectTab = false;
       this.paths.pushPath({ name: place.tab === 'feed' ? 'home-bot-chat' : 'bot-chat', param: chat }, false);
     } else if (place.kind === 'bot') {
       if (place.tab === 'bot') {
@@ -2187,6 +2335,7 @@ struct Index {
   private destinationVisibility(param: Object, shown: boolean): void {
     if (param instanceof SessionRoute || param instanceof BotRoute) {
       param.shown = shown;
+      if (!shown && param instanceof BotRoute) param.refreshTabs?.(false);
       this.syncVisibleChat();
     }
   }
@@ -2287,6 +2436,7 @@ struct Index {
 
   private pageReturned(): void {
     this.syncRoute();
+    if (this.countRoute instanceof BotRoute && this.countRoute.shown) this.countRoute.refreshTabs?.(true);
     this.shown++;
     this.agentFeed?.refresh();
     this.syncHomeBots(true);
@@ -2312,7 +2462,7 @@ struct Index {
       return;
     }
     this.navigationRequest++;
-    this.paths.replacePath({ name: routeName, param: new BotRoute(route.hostId, chat, route.bot, false) }, false);
+    this.paths.replacePath({ name: routeName, param: new BotRoute(route.hostId, chat, route.bot, false, route) }, false);
     this.syncRoute();
   }
 
@@ -3835,6 +3985,7 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
+          isCurrentRoute: () => this.paths.getParamByIndex(this.paths.size() - 1) === param,
           needsYouCount: this.needsYouCount(param as BotRoute),
           onItemsChanged: () => this.itemCounts.refresh(),
           readChanges: this.readChanges,
