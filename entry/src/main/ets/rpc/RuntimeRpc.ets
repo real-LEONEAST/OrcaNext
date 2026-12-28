@@ -9,10 +9,11 @@ import { TasksRpc } from './TasksRpc';
 import type { BrowserTabInfo } from './BrowserProtocol';
 import { RandomSource } from '../crypto/Random';
 import { sha256 } from '../crypto/vendor/noble/sha2';
-import { fromBase64, toBase64, toHex, utf8 } from '../protocol/Bytes';
+import { decodeCanonicalBase64, toBase64, toHex, utf8 } from '../protocol/Bytes';
 import { botAttachmentFile } from './BotItemAttachments';
 import { HostDescriptor } from '../protocol/PairingOffer';
 import { ConnectionState, HostSession, SessionSubscription } from '../session/HostSession';
+import { recoveryClock } from '../session/RecoveryMetrics';
 import { TransportType } from '../transport/Transport';
 import { ChatContextUsage, ChatOptions, ChatOptionValues } from './ChatComposerOptions';
 import { AgentActivityReply, AgentNotificationEvent, clearAgentActivity, NotificationCatchup, NotificationCursor } from './AgentActivity';
@@ -1481,11 +1482,16 @@ export class RuntimeRpc {
   // The host-bound RPC object survives reconnects. Pin the authenticated socket and the runtime
   // that supplied this view. Chunk replies do not carry the envelope's host metadata.
   async downloadAttachment(path: string, runtimeId: string, connectionEpoch: number, active: () => boolean,
-    write: (bytes: Uint8Array) => Promise<number>, progress: (received: number, size: number) => void): Promise<number> {
+    write: (bytes: Uint8Array) => Promise<number>, progress: (received: number, size: number) => void,
+    now: () => number = recoveryClock): Promise<number> {
     if (!botAttachmentFile(path)) {
       throw new RpcError('invalid_path', 'Invalid attachment');
     }
+    let failure: Error | undefined;
     const check = (): void => {
+      if (failure) {
+        throw failure;
+      }
       if (!active()) {
         throw new RpcError('canceled', 'Attachment request canceled');
       }
@@ -1505,49 +1511,84 @@ export class RuntimeRpc {
       }
     };
     await verifyHost();
+    const concurrency = 2;
+    const slowRangeMs = 4000;
+    let window = 1;
     let snapshot: string | undefined = undefined;
     let size = -1;
-    let offset = 0;
-    do {
+    const readChunk = async (offset: number): Promise<Uint8Array> => {
       check();
       const params: AttachmentParams = { path, offset, length: ATTACHMENT_RANGE_BYTES };
       if (snapshot) {
         params.expectedSnapshot = snapshot;
       }
+      const started = now();
       const page = await this.readAttachmentPage(params);
+      const serviceMs = now() - started;
       check();
       if (typeof page?.snapshot !== 'string' || !/^[a-f0-9]{64}$/.test(page.snapshot) ||
         (snapshot !== undefined && (page.snapshot !== snapshot || size !== page.size))) {
         throw new RpcError('attachment_changed', 'Attachment changed');
       }
-      snapshot = page.snapshot;
-      size = page.size;
+      if (offset === 0) {
+        snapshot = page.snapshot;
+        size = page.size;
+      }
       if (!Number.isSafeInteger(size) || size < 0 || size > CHAT_ATTACHMENT_MAX_BYTES) {
         throw new RpcError('attachment_size', 'Invalid attachment size');
       }
       const expected = Math.min(ATTACHMENT_RANGE_BYTES, size - offset);
       if (expected <= 0 || page.bytesRead !== expected || page.eof !== (offset + expected === size) ||
-        typeof page.contentBase64 !== 'string' || page.contentBase64.length !== Math.ceil(expected / 3) * 4 ||
-        base64Size(page.contentBase64) !== expected) {
+        typeof page.contentBase64 !== 'string' || page.contentBase64.length !== Math.ceil(expected / 3) * 4) {
         throw new RpcError('attachment_incomplete', 'Invalid attachment chunk');
       }
       let bytes: Uint8Array;
       try {
-        bytes = fromBase64(page.contentBase64);
+        bytes = decodeCanonicalBase64(page.contentBase64);
       } catch {
         throw new RpcError('attachment_incomplete', 'Invalid attachment encoding');
       }
       if (bytes.byteLength !== expected) {
         throw new RpcError('attachment_incomplete', 'Invalid attachment length');
       }
-      const written = await write(bytes);
-      check();
-      if (written !== expected) {
-        throw new RpcError('attachment_write', 'Incomplete cache write');
-      }
-      offset += written;
-      progress(offset, size);
-    } while (offset < size);
+      window = serviceMs < slowRangeMs ? concurrency : 1;
+      return bytes;
+    };
+
+    // The first full range pins the snapshot. Keep later reads in offset order, even on a slow link.
+    const pending: Promise<Uint8Array>[] = [];
+    let nextOffset = 0;
+    let offset = 0;
+    try {
+      do {
+        check();
+        while (pending.length < window && (nextOffset === 0 || nextOffset < size)) {
+          const chunk = readChunk(nextOffset);
+          // A sibling can fail even while a cache write is in progress.
+          chunk.catch((error: Error) => { failure = failure ?? error; });
+          pending.push(chunk);
+          nextOffset += ATTACHMENT_RANGE_BYTES;
+        }
+        // Surface a failed later range immediately, but only write the head of the queue.
+        if (pending.length > 1) {
+          await Promise.race(pending);
+        }
+        const bytes = await pending[0];
+        check();
+        const expected = bytes.byteLength;
+        const written = await write(bytes);
+        check();
+        if (written !== expected) {
+          throw new RpcError('attachment_write', 'Incomplete cache write');
+        }
+        pending.shift();
+        offset += written;
+        progress(offset, size);
+      } while (offset < size);
+    } catch (error) {
+      failure = failure ?? error as Error;
+      throw failure;
+    }
     if (offset !== size) {
       throw new RpcError('attachment_incomplete', 'Incomplete attachment');
     }
