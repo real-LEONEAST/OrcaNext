@@ -368,3 +368,15 @@ for(const action of ['clear','disable'])test('an interrupted '+action+' must not
   assert.equal((await load(restart,'a'))?.items[0].body.blocks[0].text,'replacement');
   assert.equal((await load(restart,'b')).sessionId,'b');
 });
+
+test('an older read-only archive can still release a late hydration after a live tail wins', async()=>{
+  const gate=Promise.withResolvers();
+  const c=new ChatTailCache('',undefined,{identity:()=>scope,load:()=>gate.promise,
+    save:async()=>true,touch:()=>{},forget:async()=>{}});
+  const reading=load(c,'a');
+  store(c,'a','authoritative');
+  gate.resolve({hostId:host,sessionId:'a',epoch:'E',pairing:scope,items:items('old'),savedAt:Date.now()});
+  assert.equal(await reading,undefined);
+  await c.flush();
+  assert.equal(c.read(host,'a').items[0].body.blocks[0].text,'authoritative');
+});

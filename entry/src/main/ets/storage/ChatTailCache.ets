@@ -38,7 +38,7 @@ export interface ChatArchive {
   save(page: CachedChatTail, current: () => boolean): Promise<boolean>;
   remove(host: string, pairing: string, session: string): Promise<void>;
   retryRemoval(host: string, pairing: string, session: string): Promise<void>;
-  retryRemovals(): Promise<void>;
+  retryRemovals?(): Promise<void>;
   forget(host: string): Promise<void>;
   touch(host: string, pairing: string, session: string): void;
 }
@@ -541,7 +541,8 @@ export class ChatTailCache {
 
   private persist(): Promise<void> {
     const disk = this.archive!;
-    const work: Promise<void>[] = [disk.retryRemovals()];
+    const work: Promise<void>[] = [];
+    if (disk.retryRemovals) work.push(disk.retryRemovals());
     this.dirty.forEach((page, key) => {
       if (this.writing.has(page)) return;
       this.writing.add(page);
