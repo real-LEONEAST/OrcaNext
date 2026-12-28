@@ -141,8 +141,8 @@ export struct ChatRichInput {
     if (event.type !== KeyType.Down) return false;
     if (this.held.has(code)) return true;
     if (!this.editable || this.draft.composing || this.input.getPreviewText()?.value ||
-      event.getModifierKeyState?.(['shift']) || event.getModifierKeyState?.(['ctrl']) ||
-      event.getModifierKeyState?.(['alt']) || event.getModifierKeyState?.(['meta'])) return false;
+      event.getModifierKeyState?.(['Shift']) || event.getModifierKeyState?.(['Ctrl']) ||
+      event.getModifierKeyState?.(['Alt']) || event.metaKey === 1) return false;
     if (this.suggestionAvailable && this.suggestionToken && !this.draft.text && !this.draft.attachments.length &&
       (code === KeyCode.KEYCODE_TAB || code === KeyCode.KEYCODE_DPAD_RIGHT)) {
       this.held.add(code);

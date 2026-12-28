@@ -416,7 +416,11 @@ test('Rightward gesture, Tab and right arrow only fill an empty draft. IME, modi
     const input = Object.assign(new Editor(), { held: new Set(), editable: true, draft: ui.draft,
       input: { getPreviewText: () => ({ value: '' }) }, suggestionAvailable: true, suggestionToken: ui.candidate.token,
       onAcceptSuggestion: token => ui.acceptSuggestion(token), onSend: () => sent++, enterAction: 'newline' });
-    const press = (keyCode, mod = '', type = 1) => input.handleKey({ keyCode, type, getModifierKeyState: keys => keys.includes(mod) });
+    const press = (keyCode, mod = '', type = 1) => input.handleKey({ keyCode, type, metaKey: Number(mod === 'meta'),
+      getModifierKeyState: ([name]) => {
+        assert.ok(['Shift', 'Ctrl', 'Alt'].includes(name));
+        return name.toLowerCase() === mod;
+      } });
     for (const sample of [[100,-45,1,600],[9,45,1,500],[50,18,1,200],[50,50,60,500]]) assert.equal(acceptsSwipe(...sample), false);
     assert.equal(acceptsSwipe(30,16,2,450), true);
     assert.equal(press(1, 'shift'), false);
@@ -437,6 +441,8 @@ test('Rightward gesture, Tab and right arrow only fill an empty draft. IME, modi
     assert.equal(press(3), false);
     input.enterAction = 'send';
     assert.equal(press(3, 'shift'), false);
+    assert.equal(press(3, 'meta'), false);
+    assert.equal(press(3, 'alt'), false);
     input.input.getPreviewText = () => ({ value: 'pin' });
     assert.equal(press(3), false);
     assert.equal(sent, 0);

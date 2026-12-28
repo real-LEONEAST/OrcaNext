@@ -187,6 +187,8 @@ export struct ChatComposer {
     }
   }
 
+  private swipeStart = -1;
+
   private suggestionVisible(): boolean {
     return !this.draft.composing && this.suggestion.length > 0 && this.draft.text.length === 0 && this.draft.attachments.length === 0 &&
       !this.draft.busy && !this.draft.sending && !this.draft.pendingSend && !this.draft.pendingCommand &&
@@ -211,10 +213,14 @@ export struct ChatComposer {
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
     }.width('100%').padding({ left: 10, right: 4, top: 4, bottom: 4 }).borderRadius(RADIUS.control)
       .backgroundColor($r('app.color.orca_raised'))
-      .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 16 }).onActionEnd((event: GestureEvent) => {
-        const start = (event.fingerList[0]?.globalX ?? 0) - event.offsetX;
-        if (acceptsSwipe(start, event.offsetX, event.offsetY, event.velocityX)) this.onAcceptSuggestion(token);
-      }))
+      .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 16 })
+        .onActionStart((event: GestureEvent) => {
+          this.swipeStart = (event.fingerList[0]?.globalX ?? 0) - event.offsetX;
+        })
+        .onActionEnd((event: GestureEvent) => {
+          if (acceptsSwipe(this.swipeStart, event.offsetX, event.offsetY, event.velocityX)) this.onAcceptSuggestion(token);
+          this.swipeStart = -1;
+        }))
   }
 
   @Builder
