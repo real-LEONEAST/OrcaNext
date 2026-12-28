@@ -1,3 +1,4 @@
+import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { OrcaClientService } from '../app/OrcaClientService';
 import { AgentChoice, AgentCreateParams, agentTitle } from '../rpc/AgentControl';
 import { RpcError } from '../rpc/RpcConnection';
@@ -49,13 +50,27 @@ export struct AgentLaunchSheet {
     }
     const hostId = this.hostId;
     const worktree = this.worktreeId;
-    const current = (): boolean => this.visible && this.isCurrent() && request === this.requestSeq &&
-      this.hostId === hostId && this.worktreeId === worktree;
+    const epoch = this.connectionGeneration;
+    const draft = this.draft;
+    let bound: RuntimeRpc | undefined;
+    const current = (): boolean => {
+      const host = this.service!.getHostSnapshot(hostId);
+      try {
+        return this.visible && this.isCurrent() && request === this.requestSeq && this.draft === draft &&
+          this.hostId === hostId && this.worktreeId === worktree && host?.state === ConnectionState.Connected &&
+          host.connectionEpoch === epoch && host.fault?.action !== 'pair' &&
+          (!bound || this.service!.rpcFor(hostId) === bound);
+      } catch {
+        return false;
+      }
+    };
+    if (!current()) return;
     this.loading = true;
     this.choices = [];
     this.catalogProblem = '';
     try {
-      const result = await this.service!.rpcFor(this.hostId).agentCatalog();
+      bound = this.service!.rpcFor(hostId);
+      const result = await bound.agentCatalog();
       if (!current()) {
         return;
       }
@@ -99,10 +114,16 @@ export struct AgentLaunchSheet {
     const token = ++this.requestSeq;
     const draft = this.draft;
     const retry = draft.pending !== undefined;
+    let bound: RuntimeRpc | undefined;
     const current = (): boolean => {
       const host = this.service!.getHostSnapshot(hostId);
-      return this.visible && token === this.requestSeq && this.isCurrent() && this.hostId === hostId &&
-        this.worktreeId === worktreeId && host?.state === ConnectionState.Connected && host.connectionEpoch === epoch;
+      try {
+        return this.visible && token === this.requestSeq && this.isCurrent() && this.hostId === hostId &&
+          this.worktreeId === worktreeId && this.draft === draft && host?.state === ConnectionState.Connected &&
+          host.connectionEpoch === epoch && host.fault?.action !== 'pair' && (!bound || this.service!.rpcFor(hostId) === bound);
+      } catch {
+        return false;
+      }
     };
     if (!current()) {
       return;
@@ -111,6 +132,7 @@ export struct AgentLaunchSheet {
     draft.problem = '';
     try {
       const rpc = this.service!.rpcFor(hostId);
+      bound = rpc;
       if (draft.pending) {
         // Checking an uncertain result is a read, even if the tab has not been published yet.
         const pending = draft.pending;

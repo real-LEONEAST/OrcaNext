@@ -11,7 +11,7 @@ import { BOTS_ITEMS } from '../rpc/BotRpc';
 import {
   BROWSER_FLOATING_WORKSPACE, BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP
 } from '../rpc/BrowserProtocol';
-import { SessionTab, SessionTabs, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
+import { RuntimeRpc, SessionTab, SessionTabs, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { TERMINAL_CREATE_REPLAY } from '../rpc/TerminalStream';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
@@ -332,8 +332,10 @@ export struct SessionDetailPage {
     const epoch = this.connectionEpoch;
     this.capabilitiesFailed = false;
     try {
-      const status = await this.service!.rpcFor(hostId).status();
-      if (request === this.capabilityRequest && this.connectedTo(hostId, epoch)) {
+      if (!this.connectedTo(hostId, epoch)) return;
+      const rpc = this.service!.rpcFor(hostId);
+      const status = await rpc.status();
+      if (request === this.capabilityRequest && this.connectedTo(hostId, epoch) && this.service!.rpcFor(hostId) === rpc) {
         this.capabilities = status.capabilities ?? [];
       }
     } catch (_) {
@@ -346,7 +348,8 @@ export struct SessionDetailPage {
   private connectedTo(hostId: string, epoch: number): boolean {
     const host = this.service!.getHostSnapshot(hostId);
     return this.visible && hostId === this.hostId && host?.state === ConnectionState.Connected &&
-      host.connectionEpoch === epoch;
+      host.connectionEpoch === epoch && host.fault?.action !== 'pair' && !!this.identity &&
+      pairingScope(host.profile) === this.identity;
   }
 
   aboutToDisappear(): void {
@@ -382,10 +385,23 @@ export struct SessionDetailPage {
 
   private async loadTabs(): Promise<void> {
     if (!this.present || !this.isCurrentRoute() || this.state !== ConnectionState.Connected) return;
+    const host = this.hostId;
+    const epoch = this.connectionEpoch;
+    if (!this.connectedTo(host, epoch)) return;
     this.stopTabs();
     this.startedEpoch = this.connectionEpoch;
     const generation = this.generation;
     const worktree = 'id:' + this.worktree!.id;
+    let bound: RuntimeRpc | undefined;
+    const current = (): boolean => {
+      if (generation !== this.generation || !this.present || !this.isCurrentRoute() ||
+        !this.connectedTo(host, epoch) || 'id:' + this.worktree?.id !== worktree) return false;
+      try {
+        return !bound || this.service!.rpcFor(host) === bound;
+      } catch {
+        return false;
+      }
+    };
     this.epoch = '';
     this.version = -1;
     this.tabsReady = false;
@@ -393,7 +409,7 @@ export struct SessionDetailPage {
     this.loading = this.views.length === 0;
     if (this.loading) {
       this.slowTimer = setTimeout(() => {
-        if (generation === this.generation) {
+        if (current()) {
           this.slow = true;
         }
       }, 4000);
@@ -402,9 +418,10 @@ export struct SessionDetailPage {
     let received = false;
     try {
       const rpc = this.service!.rpcFor(this.hostId);
+      bound = rpc;
       try {
         this.stream = rpc.subscribeTabs(worktree, (event, error) => {
-          if (generation !== this.generation || !this.present || !this.isCurrentRoute()) {
+          if (!current()) {
             return;
           }
           if (error || event?.type === 'end') {
@@ -423,8 +440,9 @@ export struct SessionDetailPage {
       } catch (error) {
         this.problem = friendlyError(error as Error, localized($r('app.string.session_sync_tabs_failed')));
       }
+      if (!current()) return;
       const snapshot = await rpc.listTabs(worktree);
-      if (generation === this.generation && this.present && this.isCurrentRoute() && !received) {
+      if (current() && !received) {
         if (isPublishedTabSnapshot(snapshot)) {
           this.applyTabSnapshot(snapshot);
         } else if (this.exactSession && !this.views.length) {
@@ -432,11 +450,11 @@ export struct SessionDetailPage {
         }
       }
     } catch (error) {
-      if (generation === this.generation && !received) {
+      if (current() && !received) {
         this.problem = friendlyError(error as Error, localized($r('app.string.session_read_tabs_failed')));
       }
     } finally {
-      if (generation === this.generation) {
+      if (current()) {
         this.stopSlowTimer();
         this.loading = false;
       }
@@ -789,11 +807,12 @@ export struct SessionDetailPage {
     }
     this.tabActionBusy = true;
     let problem = '';
+    const identity = this.identity;
     let cleanupPending = false;
     try {
       const result = await this.service!.rpcFor(hostId).deleteChat(sessionId);
       if (result.outcome === 'deleted' || result.reason === 'not-found') {
-        if (!await this.service!.chatDeleted(hostId, sessionId, epoch)) {
+        if (!await this.service!.chatDeleted(hostId, sessionId, epoch, identity)) {
           cleanupPending = true;
           problem = localized($r('app.string.chat_cleanup_pending'));
         }
@@ -1189,7 +1208,8 @@ export struct SessionDetailPage {
     if (this.agentOpen) {
       AgentLaunchSheet({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
         connectionGeneration: this.connectionEpoch, draft: this.launchDraft,
-        isCurrent: () => this.visible && this.agentOpen && this.tabsOpen && this.canLaunch(),
+        isCurrent: () => this.agentOpen && this.tabsOpen && this.canLaunch() && this.isCurrentRoute() &&
+          this.connectedTo(this.hostId, this.connectionEpoch),
         onCreated: (sessionId: string, agent: string) => this.createdSession(sessionId, agent) })
     } else if (this.launchOpen) {
       NewTabSheet({
@@ -1349,7 +1369,7 @@ export struct SessionDetailPage {
     if (this.detailSheet === 'tab') {
       this.manageTabSheet()
     } else if (this.detailSheet === 'history') {
-      AgentHistorySheet({ service: this.service, hostId: this.hostId, worktreeId: this.worktree!.id,
+      AgentHistorySheet({ service: this.service, hostId: this.hostId, identity: this.identity, worktreeId: this.worktree!.id,
         path: historyWorkspacePath(this.worktree), online: this.present && this.state === ConnectionState.Connected,
         epoch: this.connectionEpoch, unavailable: this.historyReason(),
         canReveal: this.capabilities?.includes(REVEAL_AGENT_SESSION) === true,

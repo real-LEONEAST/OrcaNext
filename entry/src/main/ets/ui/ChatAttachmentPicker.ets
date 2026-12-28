@@ -170,7 +170,7 @@ export async function uploadPickedChatAttachment(rpc: RuntimeRpc, sessionId: str
   try {
     check();
     const size = (await fileIo.stat(file.fd)).size;
-    check();
+    // RuntimeRpc checks active before Start, preserving its disconnected error.
     if (size > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('Chat attachment is too large');
     }

@@ -919,10 +919,10 @@ export class OrcaClientService {
     return Promise.all([previews, drafts]).then(() => {});
   }
 
-  async chatDeleted(host: string, session: string, epoch: number): Promise<boolean> {
+  async chatDeleted(host: string, session: string, epoch: number, expected?: string): Promise<boolean> {
     const snapshot = this.getHostSnapshot(host);
     const identity = pairingScope(snapshot?.profile);
-    if (!identity || snapshot?.connectionEpoch !== epoch) return false;
+    if (!identity || (expected && identity !== expected) || snapshot?.connectionEpoch !== epoch) return false;
     this.sentImages.clear(host, identity, session);
     const removal = this.chatTails.remove(host, session);
     try {

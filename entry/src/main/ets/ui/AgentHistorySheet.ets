@@ -1,6 +1,7 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { RpcError } from '../rpc/RpcConnection';
-import { SessionTabs } from '../rpc/RuntimeRpc';
+import { pairingScope } from '../storage/EncryptedSnapshotCache';
+import { RuntimeRpc, SessionTabs } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
 import { Notice, actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
@@ -21,6 +22,7 @@ const HISTORY_PAGE_SIZE = 40;
 export struct AgentHistorySheet {
   @Require service?: OrcaClientService = undefined;
   @Prop hostId: string = '';
+  @Prop identity: string = '';
   @Prop worktreeId: string = '';
   @Prop path: string = '';
   @Prop @Watch('connectionChanged') online: boolean = false;
@@ -94,7 +96,17 @@ export struct AgentHistorySheet {
   private current(request: number, epoch: number): boolean {
     const host = this.service!.getHostSnapshot(this.hostId);
     return this.visible && request === this.request && host?.state === ConnectionState.Connected &&
-      host.connectionEpoch === epoch;
+      host.connectionEpoch === epoch && host.fault?.action !== 'pair' && this.online && !!this.identity &&
+      pairingScope(host.profile) === this.identity;
+  }
+
+  private ownsHistory(rpc: RuntimeRpc, hostId: string, workspace: string): boolean {
+    if (hostId !== this.hostId || workspace !== this.worktreeId || this.unavailable) return false;
+    try {
+      return this.service!.rpcFor(hostId) === rpc;
+    } catch {
+      return false;
+    }
   }
 
   private async load(force: boolean): Promise<void> {
@@ -109,10 +121,16 @@ export struct AgentHistorySheet {
     if (this.canResume) {
       this.readRestartOffers();
     }
+    const host = this.hostId;
+    const workspace = this.worktreeId;
+    let rpc: RuntimeRpc | undefined;
+    const valid = (): boolean => this.current(request, epoch) &&
+      (!rpc || this.ownsHistory(rpc, host, workspace));
     try {
-      const rpc = this.service!.rpcFor(this.hostId);
+      if (!valid()) return;
+      rpc = this.service!.rpcFor(host);
       const result = await rpc.listAgentHistory(this.path, force);
-      if (!this.current(request, epoch)) {
+      if (!valid()) {
         return;
       }
       if (result.cancelled) {
@@ -126,12 +144,12 @@ export struct AgentHistorySheet {
         localized($r('app.string.aux_history_unreadable'))) : '';
       this.shown = HISTORY_PAGE_SIZE;
     } catch (error) {
-      if (this.current(request, epoch)) {
+      if (valid()) {
         this.problem = missingSessionMethod(error as Error) ? localized($r('app.string.aux_update_for_history')) :
           friendlyError(error as Error, localized($r('app.string.aux_history_read_failed')));
       }
     } finally {
-      if (this.current(request, epoch)) {
+      if (valid()) {
         this.loading = false;
       }
     }
@@ -155,17 +173,24 @@ export struct AgentHistorySheet {
     const request = this.restartRequest;
     const epoch = this.epoch;
     this.restartLoading = true;
+    const host = this.hostId;
+    const workspace = this.worktreeId;
+    let rpc: RuntimeRpc | undefined;
+    const valid = (): boolean => this.restartCurrent(request, epoch) &&
+      (!rpc || this.ownsHistory(rpc, host, workspace));
     try {
-      const result = await this.service!.rpcFor(this.hostId).restartOffers();
-      if (this.restartCurrent(request, epoch)) {
+      if (!valid()) return;
+      rpc = this.service!.rpcFor(host);
+      const result = await rpc.restartOffers();
+      if (valid()) {
         this.showRestartOffers(workspaceRestartOffers(result, this.worktreeId));
       }
     } catch {
-      if (this.restartCurrent(request, epoch)) {
+      if (valid()) {
         this.showRestartOffers();
       }
     } finally {
-      if (this.restartCurrent(request, epoch)) {
+      if (valid()) {
         this.restartLoading = false;
       }
     }
@@ -178,12 +203,21 @@ export struct AgentHistorySheet {
     const selected = this.restartOffers.map(row => row.sessionId);
     const epoch = this.epoch;
     const request = this.restartRequest;
+    const host = this.hostId;
+    const workspace = this.worktreeId;
+    let rpc: RuntimeRpc;
+    if (!this.current(this.request, epoch)) return;
+    try {
+      rpc = this.service!.rpcFor(host);
+    } catch {
+      return;
+    }
     this.getUIContext().showAlertDialog({
       title: localized($r('app.string.agent22_restart_action')),
       message: localizedArgs($r('app.string.agent22_restart_confirm'), selected.length),
       primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
       secondaryButton: { value: localized($r('app.string.agent22_restart_action')), action: () => {
-        if (this.restartCurrent(request, epoch)) {
+        if (this.restartCurrent(request, epoch) && this.ownsHistory(rpc, host, workspace)) {
           this.resume(selected);
         }
       } }
@@ -204,27 +238,33 @@ export struct AgentHistorySheet {
     this.opening = 'restart';
     this.resetRestart();
     let acknowledged = false;
+    const host = this.hostId;
+    const workspace = this.worktreeId;
+    let rpc: RuntimeRpc | undefined;
+    const valid = (): boolean => this.current(request, epoch) &&
+      (!rpc || this.ownsHistory(rpc, host, workspace));
     try {
-      const rpc = this.service!.rpcFor(this.hostId);
+      if (!valid()) return;
+      rpc = this.service!.rpcFor(host);
       const result = await rpc.resumeChats(ids);
       acknowledged = true;
-      if (!this.current(request, epoch) || !this.canResume) {
+      if (!valid() || !this.canResume) {
         return;
       }
       const offers = workspaceRestartOffers(result, this.worktreeId) ??
         workspaceRestartOffers(await rpc.restartOffers(), this.worktreeId);
-      if (this.current(request, epoch)) {
+      if (valid() && this.canResume) {
         this.showRestartOffers(offers);
       }
     } catch {
-      if (this.current(request, epoch)) {
+      if (valid()) {
         this.showRestartOffers();
         if (!acknowledged) {
           this.restartProblem = localized($r('app.string.agent22_restart_unknown'));
         }
       }
     } finally {
-      if (this.current(request, epoch)) {
+      if (valid()) {
         this.opening = '';
       }
     }
@@ -241,12 +281,23 @@ export struct AgentHistorySheet {
       return;
     }
     const epoch = this.epoch;
+    const host = this.hostId;
+    const workspace = this.worktreeId;
+    let rpc: RuntimeRpc;
+    if (!this.current(this.request, epoch)) return;
+    try {
+      rpc = this.service!.rpcFor(host);
+    } catch {
+      return;
+    }
     this.getUIContext().showAlertDialog({
       title: localized($r('app.string.agent22_delete_title')),
       message: localizedArgs($r('app.string.agent22_delete_message'), row.title),
       primaryButton: { value: localized($r('app.string.action_cancel')), action: () => {} },
       secondaryButton: { value: localized($r('app.string.agent22_delete_action')), fontColor: $r('app.color.orca_danger'),
-        action: () => this.delete(row, epoch) }
+        action: () => {
+          if (this.ownsHistory(rpc, host, workspace)) this.delete(row, epoch);
+        } }
     });
   }
 
@@ -260,11 +311,13 @@ export struct AgentHistorySheet {
     this.opening = row.id;
     this.retryDeletion = undefined;
     this.problem = '';
+    const hostId = this.hostId;
+    const identity = this.identity;
     let deleted = false;
     try {
       const result = await this.service!.rpcFor(this.hostId).deleteChat(chat.sessionId);
       if (result.outcome === 'deleted' || result.reason === 'not-found') {
-        const cleaned = await this.service!.chatDeleted(this.hostId, chat.sessionId, epoch);
+        const cleaned = await this.service!.chatDeleted(hostId, chat.sessionId, epoch, identity);
         if (this.current(request, epoch)) {
           deleted = true;
           if (!cleaned) {
@@ -310,14 +363,20 @@ export struct AgentHistorySheet {
     this.opening = row.id;
     this.retryDeletion = undefined;
     this.problem = '';
+    const host = this.hostId;
+    const workspace = this.worktreeId;
+    let rpc: RuntimeRpc | undefined;
+    const valid = (): boolean => this.current(request, epoch) &&
+      (!rpc || this.ownsHistory(rpc, host, workspace));
     try {
-      const rpc = this.service!.rpcFor(this.hostId);
+      if (!valid()) return;
+      rpc = this.service!.rpcFor(host);
       await rpc.revealAgentSession(chat);
-      if (!this.current(request, epoch)) {
+      if (!valid() || !this.canReveal) {
         return;
       }
       const snapshot = await rpc.listTabs('id:' + this.worktreeId);
-      if (!this.current(request, epoch)) {
+      if (!valid() || !this.canReveal) {
         return;
       }
       if (!hasAuthoritativeTabRead(snapshot, 'agent-session') ||
@@ -326,14 +385,14 @@ export struct AgentHistorySheet {
         this.problem = localized($r('app.string.aux_tab_not_published'));
       }
     } catch (error) {
-      if (this.current(request, epoch)) {
+      if (valid()) {
         this.problem = missingSessionMethod(error as Error) ||
           (error instanceof RpcError && error.code === 'structured_agent_session_unsupported') ?
           localized($r('app.string.aux_resume_on_desktop')) :
         friendlyError(error as Error, localized($r('app.string.aux_open_history_failed')));
       }
     } finally {
-      if (this.current(request, epoch)) {
+      if (valid()) {
         this.opening = '';
       }
     }

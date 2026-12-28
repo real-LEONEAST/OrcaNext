@@ -68,3 +68,60 @@ for(const op of ['models','commands','mention','file','voice','rewind','refusal'
     });
   }
 }
+
+const profile={hostId:'h',publicKeyB64:'synthetic'};
+for(const mode of ['valid','rpc','epoch','pair','hidden']) {
+  test('history reveal cannot fetch tabs or navigate after '+mode, async()=>{
+    const calls=[],gate=Promise.withResolvers();
+    const host={profile:{...profile},state:ConnectionState.Connected,connectionEpoch:3};
+    let rpc={revealAgentSession:()=>gate.promise,listTabs:async()=>{calls.push('tabs');return {tabs:[{type:'agent-session',sessionId:'s'}]}}};
+    const ui=handlers(read('ui/AgentHistorySheet'),'open current ownsHistory',{
+      service:{rpcFor:()=>rpc,getHostSnapshot:()=>host},canReveal:true,online:true,visible:true,
+      hostId:'h',worktreeId:'w',identity:pairingScope(profile),request:1,epoch:3,
+      onOpened:()=>{calls.push('opened');return true}
+    },{hasAuthoritativeTabRead:()=>true});
+    const job=ui.open({id:'r',chat:{workspaceId:'w',sessionId:'s'}});
+    if(mode==='rpc')rpc={...rpc};
+    if(mode==='epoch')host.connectionEpoch++;
+    if(mode==='pair')host.profile.cacheIncarnation='other';
+    if(mode==='hidden')ui.visible=false;
+    ui.opening='active';
+    gate.resolve();await job;
+    assert.equal(ui.opening,mode==='valid'?'':'active');
+    assert.deepEqual(calls,mode==='valid'?['tabs','opened']:[]);
+  });
+  test('workspace parent rejects delayed tabs and old stream after '+mode, async()=>{
+    const calls=[],gate=Promise.withResolvers(),host={profile:{...profile},state:ConnectionState.Connected,connectionEpoch:3};
+    let emit,rpc={listTabs:()=>gate.promise,subscribeTabs:(_w,cb)=>{emit=cb;return {}}};
+    const ui=handlers(read('ui/SessionDetailPage'),'loadTabs connectedTo',{
+      service:{rpcFor:()=>rpc,getHostSnapshot:()=>host},visible:true,present:true,state:ConnectionState.Connected,
+      hostId:'h',worktree:{id:'w'},identity:pairingScope(profile),connectionEpoch:3,generation:1,
+      views:[{}],stopTabs:noop,stopSlowTimer:noop,isCurrentRoute:()=>true,publishView:noop,
+      applyTabSnapshot:()=>calls.push('read'),applyTabs:()=>calls.push('stream')
+    },{isPublishedTabSnapshot:()=>true,friendlyError:String});
+    const job=ui.loadTabs();
+    if(mode==='rpc')rpc={...rpc};
+    if(mode==='epoch')host.connectionEpoch++;
+    if(mode==='pair')host.profile.cacheIncarnation='other';
+    if(mode==='hidden')ui.visible=false;
+    gate.resolve({});await job;emit({type:'snapshot'});
+    assert.deepEqual(calls,mode==='valid'?['read','stream']:[]);
+  });
+  test('agent creation never follows an obsolete preflight into a new workspace '+mode,async()=>{
+    const calls=[],gate=Promise.withResolvers(),host={profile:{...profile},state:ConnectionState.Connected,connectionEpoch:3};
+    let rpc={readAgentCreateSupport:()=>gate.promise,prepareAgentCreate:()=>({agent:'a',envelope:{sessionId:'s'}}),
+      createAgent:async()=>{calls.push('create');return {ok:true,value:{sessionId:'s'}}}};
+    const ui=handlers(read('ui/AgentLaunchSheet'),'submit finish',{
+      service:{rpcFor:()=>rpc,getHostSnapshot:()=>host},visible:true,connectionGeneration:3,
+      hostId:'h',worktreeId:'w',requestSeq:1,isCurrent:()=>true,draft:{},selected:'a',
+      onCreated:()=>calls.push('created')
+    });
+    const job=ui.submit();
+    if(mode==='rpc')rpc={...rpc};
+    if(mode==='epoch')host.connectionEpoch++;
+    if(mode==='pair')host.fault={action:'pair'};
+    if(mode==='hidden')ui.visible=false;
+    gate.resolve({supported:true});await job;
+    assert.deepEqual(calls,mode==='valid'?['create','created']:[]);
+  });
+}
