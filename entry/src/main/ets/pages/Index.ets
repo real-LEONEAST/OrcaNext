@@ -2058,6 +2058,7 @@ struct Index {
   private gateChanged(): void {
     this.checkLaunch();
     this.sessionRoute?.refreshTabs?.(true);
+    this.syncPolling();
     if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
       this.countRoute.refreshTabs?.(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
     }
@@ -2325,6 +2326,7 @@ struct Index {
 
   onPageHide(): void {
     this.pageVisible = false;
+    this.syncPolling();
     this.sessionRoute?.refreshTabs?.(false);
     this.checkLaunch();
     this.syncVisibleChat();
@@ -2334,6 +2336,7 @@ struct Index {
   onPageShow(): void {
     this.pageVisible = true;
     this.pageReturned();
+    this.syncPolling();
     this.tryLaunch();
     this.checkLaunch();
   }
@@ -2446,6 +2449,7 @@ struct Index {
         this.checkLaunch();
         this.onlineProfiles = this.client!.listHostSnapshots()
           .filter(host => host.state === ConnectionState.Connected).map(host => host.profile);
+        this.syncPolling();
         this.syncItemCounts();
         this.syncHomeBots();
         this.syncVisibleChat();
@@ -2482,7 +2486,7 @@ struct Index {
           this.syncAgentStatus(snapshot.rows);
           this.syncVisibleChat();
         }, (notice: AgentAlert) => this.deliverNotice(notice), this.readChanges);
-        this.agentFeed.start();
+        this.agentFeed.start(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
       }
       this.receivePairing();
       this.receiveAgentClick();
@@ -2524,7 +2528,8 @@ struct Index {
   }
 
   private syncHomeBots(refresh: boolean = false): void {
-    if (!this.client || !this.homeBotCatalog) {
+    if (!this.client || !this.homeBotCatalog || !this.pageVisible || !this.isForeground || this.locked ||
+      !this.privacyAgreed || this.client.delayingRefresh) {
       return;
     }
     this.homeBotCatalog.sync(this.client.listHostSnapshots(), refresh);
@@ -2620,6 +2625,7 @@ struct Index {
     const opening = this.topRoute === 'opening-session' ?
       this.paths.getParamByIndex(this.paths.size() - 1) as OpeningSession : undefined;
     this.detailHost = session?.hostId ?? bot?.hostId ?? items?.hostId ?? opening?.hostId ?? '';
+    this.client?.setForegroundTarget?.(this.detailHost || this.pendingLaunch?.place.hostId || '');
     this.selectedTree = session?.tree.id ?? '';
     this.selectedBotChat = bot?.chat.id ?? '';
     if (this.countRoute && this.countRoute instanceof BotRoute && this.countRoute !== bot) this.countRoute.refreshTabs?.(false);
@@ -2641,6 +2647,7 @@ struct Index {
   private foregroundChanged(): void {
     if (this.pendingLaunch) this.checkLaunch();
     this.sessionRoute?.refreshTabs?.(this.isForeground);
+    this.syncPolling();
     this.syncVisibleChat();
     this.syncItemCounts();
     if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
@@ -2767,8 +2774,16 @@ struct Index {
       !this.diagnosticsOpen && !this.moreOpen && !this.sessionFilterOpen && !this.workspaceStartOpen;
   }
 
+  private syncPolling(): void {
+    if (this.isForeground && this.pageVisible && this.privacyAgreed && !this.locked && !this.client?.delayingRefresh) {
+      this.agentFeed?.resumePolling();
+    } else {
+      this.agentFeed?.pausePolling();
+    }
+  }
+
   private syncItemCounts(): void {
-    if (this.client) this.itemCounts.syncHosts(this.client.listHostSnapshots(), this.client, this.isForeground);
+    if (this.client) this.itemCounts.syncHosts(this.client.listHostSnapshots(), this.client, this.isForeground && this.pageVisible && !this.locked && !this.client.delayingRefresh);
   }
 
   private needsYouCount(route: BotRoute | BotItemsRoute): number {
@@ -2910,7 +2925,8 @@ struct Index {
   }
 
   private resumeAgentFeed(): void {
-    this.agentFeed?.refresh();
+    this.syncPolling();
+    if (this.client?.delayingRefresh || !this.isForeground || !this.pageVisible || this.locked) return;
     this.syncHomeBots(true);
     this.syncAgentStatus(this.agentRows);
   }
@@ -4513,6 +4529,8 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (name === 'bot-groups') {
         BotGroupsPage({ service: this.client, hostId: (param as HostToolsRoute).hostId,
+          active: this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed &&
+            this.topRoute === name && this.paths.getParamByIndex(this.paths.size() - 1) === param,
           entryMode: (param as HostToolsRoute).entryMode,
           initialGroupId: (param as HostToolsRoute).groupId,
           restoredGroup: (param as HostToolsRoute).restoredGroup,

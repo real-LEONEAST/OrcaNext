@@ -299,7 +299,7 @@ test('openAgent routes a verified notification to the Bot and keeps normal sessi
 test('banner visibility follows actual chat panes, top route, background and lock state', () => {
   const { page, stack } = router();
   let current;
-  page.agentFeed = { setVisibleChat: chat => { current = chat; } };
+  page.agentFeed = { resumePolling() {}, pausePolling() {}, setVisibleChat: chat => { current = chat; } };
   page.privacyAgreed = page.isForeground = true;
   const session = { hostId: 'h', tree: { id: 'tree' } };
   stack.push({ name: 'session', param: session });

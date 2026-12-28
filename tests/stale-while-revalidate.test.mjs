@@ -200,3 +200,43 @@ test('local route preview needs matching pairing, location, unlock and journal, 
   assert.equal(await localLaunchPreview(place, client, () => true), undefined);
   await chatTails.flush();
 });
+
+test('pausing activity keeps the same rows and notification stream with zero background polls', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 120000 });
+  let reads = 0, streams = 0, closed = 0, latest;
+  const rpc = {
+    async readAgentActivity() {
+      reads++;
+      return { worktrees: [{ worktreeId: 'w', repoId: 'repo', displayName: 'Project',
+        agents: [{ paneKey: 'pane', state: 'working', activity: { title: 'Live', sortAt: 100, listed: true } }] }] };
+    },
+    subscribeNotifications() { streams++; return { async unsubscribe() { closed++; } }; }
+  };
+  const service = { listHostSnapshots: () => [host(1)], rpcFor: () => rpc,
+    observeHosts(cb) { cb(); return () => {}; } };
+  const feed = new AgentFeed(service, value => latest = value);
+  feed.start();
+  feed.start();
+  await tick();
+  for (const duration of [10000, 600000, 600000]) {
+    const before = reads;
+    const rows = latest.rows;
+    assert.equal(rows.length, 1);
+    feed.pausePolling();
+    feed.pausePolling();
+    feed.refresh();
+    t.mock.timers.tick(duration);
+    await tick();
+    assert.equal(latest.rows, rows);
+    assert.deepEqual([reads, streams, closed], [before, 1, 0]);
+    feed.resumePolling();
+    feed.resumePolling();
+    await tick();
+    assert.equal(reads, before + 1);
+    t.mock.timers.tick(12000);
+    await tick();
+    assert.equal(reads, before + 2);
+  }
+  feed.stop();
+  assert.equal(closed, 1);
+});

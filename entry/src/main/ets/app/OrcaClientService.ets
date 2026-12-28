@@ -116,6 +116,8 @@ function withTransport(stored: StoredHost, preference?: TransportPreference, rou
     pairingAttemptId: stored.pairingAttemptId, manualDisconnect: stored.manualDisconnect };
 }
 
+const DETAIL_PRIORITY_MS = 750;
+
 export class OrcaClientService {
   static openFailure?: LocalStorageError;
   onHostRemoved?: (hostId: string) => void;
@@ -126,6 +128,9 @@ export class OrcaClientService {
   private selection = 0;
   private backgrounded = false;
   private lifecycle = 0;
+  private foregroundTarget = '';
+  private resumeTimer = -1;
+  private resumeOthers?: () => void;
   private readonly connections = new Map<string, HostConnection>();
   private readonly diagnostics = new Map<string, ConnectionDiagnostics>();
   private readonly operations = new Map<string, HostOperation>();
@@ -889,8 +894,23 @@ export class OrcaClientService {
     }
   }
 
+  setForegroundTarget(id: string): void {
+    if (id !== this.foregroundTarget) this.resumeOthers?.();
+    this.foregroundTarget = id;
+  }
+
+  get delayingRefresh(): boolean {
+    return !!this.resumeOthers;
+  }
+
+  chatRequested(id: string): void {
+    if (id === this.foregroundTarget) this.resumeOthers?.();
+  }
+
   onBackground(): void {
     this.lifecycle++;
+    this.resumeOthers = undefined;
+    clearTimeout(this.resumeTimer);
     this.backgrounded = true;
     this.connections.forEach((entry, id) => {
       if (!entry.session && entry.ready) {
@@ -906,6 +926,7 @@ export class OrcaClientService {
   }
 
   onForeground(): void {
+    if (this.resumeOthers) return;
     if (this.backgrounded) {
       const query = this.network.reading;
       if (query) {
@@ -920,15 +941,38 @@ export class OrcaClientService {
       this.network.flush();
     }
     this.backgrounded = false;
-    this.connections.forEach((entry, id) => {
+    const cycle = this.lifecycle;
+    const target = this.foregroundTarget;
+    const primary = this.connections.get(target);
+    const resume = (entry: HostConnection, id: string): void => {
+      if (this.manual.has(id) || this.connections.get(id) !== entry || this.backgrounded || this.lifecycle !== cycle) return;
       if (entry.resumeRead) {
         const saved = this.findHost(id);
+        if (saved.manualDisconnect) return;
         this.diagnosticsFor(id).recovery.begin(RecoveryTrigger.Foreground);
         this.ensureConnection(saved, true).catch(() => {});
       } else {
         entry.session?.onForeground();
       }
-    });
+    };
+    if (!primary) {
+      this.connections.forEach(resume);
+      return;
+    }
+    // The current chat releases the other hosts when its tail request starts. A terminal,
+    // a locked screen or a stalled host must not starve the rest of the directory.
+    const waiting = new Map(this.connections);
+    waiting.delete(target);
+    const finish = (): void => {
+      if (this.resumeOthers !== finish || cycle !== this.lifecycle) return;
+      this.resumeOthers = undefined;
+      clearTimeout(this.resumeTimer);
+      waiting.forEach(resume);
+      this.publish();
+    };
+    this.resumeOthers = finish;
+    this.resumeTimer = setTimeout(finish, DETAIL_PRIORITY_MS);
+    resume(primary, target);
   }
 
   disconnectHost(hostId: string): Promise<void> {
@@ -970,6 +1014,8 @@ export class OrcaClientService {
 
   disconnectAll(): Promise<void> {
     this.lifecycle++;
+    clearTimeout(this.resumeTimer);
+    this.resumeOthers = undefined;
     this.network.stop();
     this.selection++;
     this.selectedId = undefined;

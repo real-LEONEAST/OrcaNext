@@ -480,7 +480,9 @@ export struct ChatPane {
     this.permissionOwn = false;
     try {
       const rpc = this.service!.rpcFor(this.hostId);
-      const result = await rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: CHAT_TAIL_LIMIT });
+      const tailRequest = rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: CHAT_TAIL_LIMIT });
+      this.service!.chatRequested(host);
+      const result = await tailRequest;
       if (!current()) {
         return;
       }

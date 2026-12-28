@@ -41,7 +41,7 @@ function controller(overrides = {}) {
     $r: id => id, localized: id => id, friendlyError: (_error, fallback) => fallback };
   const Page = Function(...Object.keys(deps), js + ';return Page')(...Object.values(deps));
   return Object.assign(new Page(), {
-    hostId: 'host', boundHost: 'host', connection: 1, request: 0, editRequest: 0, rosterRequest: 0, preview: 0,
+    active: true, hostId: 'host', boundHost: 'host', connection: 1, request: 0, editRequest: 0, rosterRequest: 0, preview: 0,
     workFeed: new room.GroupWorkFeed(), closedIds: [], roomGeneration: 1, alive: true, online: true, initialGroup: new InitialGroup(), group: group(),
     messages: [], bots, botsReady: true, roomReady: true, thread: '', busy: false, drafts: new Map(), revisions: new Map(),
     draft: '', attachments: [], capabilities: [], deferred: [], statusRequest: 0, sheetBatch: 0,

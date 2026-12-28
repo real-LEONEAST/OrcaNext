@@ -133,6 +133,7 @@ export class AgentFeed {
   private visibleChat?: VisibleAgentChat;
   private stopObserving?: () => void;
   private timer = -1;
+  private paused = false;
   private readonly service: OrcaClientService;
   private readonly publish: (snapshot: FeedSnapshot) => void;
   private readonly onNotice?: (notice: AgentAlert) => void;
@@ -147,15 +148,32 @@ export class AgentFeed {
     this.changes = changes;
   }
 
-  start(): void {
+  start(poll: boolean = true): void {
+    if (this.stopObserving) return;
+    this.paused = !poll;
     this.stopObserving = this.service.observeHosts(() => this.syncHosts());
+    if (poll) this.resumePolling();
+  }
+
+  // Notifications and last good rows outlive the timer, including while the ability is backgrounded.
+  pausePolling(): void {
+    this.paused = true;
+    clearInterval(this.timer);
+    this.timer = -1;
+  }
+
+  resumePolling(): void {
+    if (!this.stopObserving || this.timer !== -1) return;
+    const refresh = this.paused;
+    this.paused = false;
     this.timer = setInterval(() => this.refresh(), POLL_INTERVAL);
+    if (refresh) this.refresh();
   }
 
   stop(): void {
     this.stopObserving?.();
     this.stopObserving = undefined;
-    clearInterval(this.timer);
+    this.pausePolling();
     this.online.forEach(host => host.stream?.unsubscribe().catch(() => {}));
     this.previews.clear();
     this.online.clear();
@@ -164,6 +182,7 @@ export class AgentFeed {
   }
 
   refresh(): void {
+    if (this.paused) return;
     if (this.reconnecting.size > 0) {
       this.update();
     }
@@ -355,7 +374,7 @@ export class AgentFeed {
   }
 
   private async loadRows(id: string, host: OnlineHost): Promise<void> {
-    if (host.loading || host.unavailable) {
+    if (this.paused || host.loading || host.unavailable) {
       return;
     }
     host.loading = true;

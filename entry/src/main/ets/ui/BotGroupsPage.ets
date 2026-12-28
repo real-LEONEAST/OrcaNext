@@ -141,6 +141,7 @@ export struct BotGroupsPage {
   private roomGeneration = 0;
   private preview = 0;
   private request = 0;
+  @Prop @Watch('pollingChanged') active: boolean = true;
   private timer = -1;
 
   aboutToAppear(): void {
@@ -182,8 +183,20 @@ export struct BotGroupsPage {
     }
     this.stopPins = watchHomePins(this.getUIContext(), state => { if (this.alive) { this.pins = state; } });
     this.stopWatching = this.service!.observeHosts(() => this.syncHost());
+    this.syncTimer();
+  }
+
+  private pollingChanged(): void {
+    this.syncHost();
+    this.syncTimer();
+  }
+
+  private syncTimer(): void {
+    clearInterval(this.timer);
+    this.timer = -1;
+    if (!this.alive || !this.active) return;
     this.timer = setInterval(() => {
-      if (this.alive && (this.group || this.directId) && !this.editorOpen && !this.busy && !this.picking) {
+      if (this.alive && this.active && (this.group || this.directId) && !this.editorOpen && !this.busy && !this.picking) {
         this.load(false, true);
       }
     }, 4500);
@@ -232,7 +245,7 @@ export struct BotGroupsPage {
   }
 
   private syncHost(): void {
-    if (!this.alive) {
+    if (!this.alive || !this.active) {
       return;
     }
     const snapshot = this.service!.getHostSnapshot(this.hostId);

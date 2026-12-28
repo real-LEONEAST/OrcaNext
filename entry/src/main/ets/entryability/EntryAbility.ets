@@ -70,8 +70,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    const resume = this.backgrounded;
     this.backgrounded = false;
-    this.client?.onForeground();
+    if (resume) this.client?.onForeground();
     this.ui.setOrCreate('orcaIsForeground', true);
     this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
     this.maybeRequestNotifyPermission();
