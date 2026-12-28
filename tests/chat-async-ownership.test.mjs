@@ -7,6 +7,7 @@ import { EncryptedDraftStore } from '../entry/src/main/ets/storage/EncryptedDraf
 import { ChatDraft, Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 
 const read = path => readFileSync(new URL('../entry/src/main/ets/' + path + '.ets', import.meta.url), 'utf8').replaceAll('\r','');
 const pane = read('ui/ChatPane');
@@ -72,6 +73,57 @@ for(const op of ['models','commands','mention','file','voice','rewind','refusal'
 }
 
 const profile={hostId:'h',publicKeyB64:'synthetic'};
+for (const name of ['fixture.txt', 'fixture.png']) {
+  for (const change of ['reconnect', 'replace RPC']) {
+    test(`attachment retry keeps the upload on its original connection: ${name}, ${change}`, async () => {
+      const start = Promise.withResolvers();
+      const calls = [];
+      const session = epoch => ({
+        connectionEpoch: epoch,
+        async call(method, params) {
+          // Record before replying. The caller intentionally ignores abort errors.
+          calls.push([this.connectionEpoch, method, params.uploadId ?? params.sessionId]);
+          if (method.endsWith('.uploadStart')) return start.promise;
+          if (method.endsWith('.uploadAppend')) return { receivedBytes: 1 };
+          if (method.endsWith('.uploadCommit')) return { path: 'stored', byteLength: 1 };
+        }
+      });
+      const original = session(3);
+      let rpc = new RuntimeRpc(original, {});
+      const draft = new ChatDraft();
+      const item = { uri: name, name, image: name.endsWith('.png'), transfer: { phase: 'failed', percent: 0 } };
+      draft.attachments = [item];
+      const ui = handlers(pane, 'retryAttachment preupload transferAttachment', {
+        draft, visible: true, active: true, online: true, canWrite: true, phoneAttachments: true,
+        hostId: 'h', sessionId: 's', previewIdentity: pairingScope(profile), connectionEpoch: 3,
+        service: { rpcFor: () => rpc }, imagesAllowed: () => true
+      }, {
+        friendlyError: String,
+        uploadPickedChatAttachment: (owner, id, file, active, progress) =>
+          owner.uploadChatAttachment(id, file.name, 1, async () => Uint8Array.of(1), active, progress)
+      });
+      // Photo retry starts a background pre-upload. Wait for that exact transfer, too.
+      const transfer = ui.transferAttachment.bind(ui);
+      let pending;
+      ui.transferAttachment = (...args) => (pending = transfer(...args));
+      const retry = ui.retryAttachment(item);
+      const expected = [[3, 'agentSessionAttachment.uploadStart', 's']];
+      assert.deepEqual(calls, expected);
+      if (change === 'reconnect') {
+        original.connectionEpoch++;
+      } else {
+        rpc = new RuntimeRpc(session(4), {});
+        expected.push([3, 'agentSessionAttachment.uploadAbort', 'original-upload']);
+      }
+      start.resolve({ uploadId: 'original-upload' });
+      await retry;
+      await assert.rejects(pending, { code: 'disconnected' });
+      assert.deepEqual(calls, expected);
+      assert.notEqual(draft.attachments[0].transfer.phase, 'ready');
+    });
+  }
+}
+
 for(const mode of ['valid','rpc','epoch','pair','hidden']) {
   test('history reveal cannot fetch tabs or navigate after '+mode, async()=>{
     const calls=[],gate=Promise.withResolvers();
