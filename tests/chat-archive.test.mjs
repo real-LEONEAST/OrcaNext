@@ -460,3 +460,131 @@ test('flush persists a new authoritative tail on the follow-up flush after clear
   await c.flush();
   assert.equal((await load(open(),'a'))?.items[0].body.blocks[0].text,'fresh-after-barrier');
 });
+
+test('sustained failures bound dirty backlog count, bytes and per-flush retry work while keeping revisited and pinned tails', async()=>{
+  const rename=fileIo.rename;
+  let attempts=0;
+  const order=[];
+  let recovering=false;
+  const c=open();
+  const save=c.archive.save.bind(c.archive);
+  c.archive.save=(page,current)=>{
+    if(recovering)order.push(page.sessionId);
+    return save(page,current);
+  };
+  fileIo.rename=async(...args)=>{attempts++;if(args[1].includes('-c2-')&&!recovering)throw Error('sustained outage');return rename(...args)};
+  try{
+    c.pin(host,'pinned');
+    store(c,'pinned','stay-pinned');
+    await c.flush();
+    for(let i=1;i<=48;i++){
+      store(c,'s'+i,'msg-'+i);
+      await c.flush();
+    }
+    // One attempt per new session instead of quadratic backlog retries.
+    assert.ok(attempts<=55,'expected O(N) attempts during sustained failure, got '+attempts);
+    assert.equal(c.dirty.size,24);
+    assert.equal(c.dirty.has(JSON.stringify([host,'pinned'])),true);
+    // Revisit s1 with newer message; it must move to newest end and survive recovery.
+    store(c,'s1','msg-91');
+    c.savePosition(host,scope,'s1',{epoch:'E',follow:false,itemId:'m',part:0,offset:-91,previous:'',next:''});
+    await c.flush();
+    const beforeEmpty=attempts;
+    await c.flush();
+    assert.ok(attempts-beforeEmpty<=1,'empty retry flush must probe at most one backlog entry');
+    recovering=true;
+    await c.flush();
+    assert.equal(c.dirty.size,0);
+    assert.equal(c.writing.size,0);
+    assert.equal(order.at(-1),'s1');
+    assert.ok(order.includes('pinned'));
+    const s1=await load(open(),'s1');
+    assert.equal(s1?.items[0].body.blocks[0].text,'msg-91');
+    assert.equal(s1?.position?.offset,-91);
+    assert.equal((await load(open(),'pinned'))?.items[0].body.blocks[0].text,'stay-pinned');
+  }finally{
+    fileIo.rename=rename;
+  }
+});
+
+test('dirty queue enforces total byte cap on large windows without deleting disk history or barriers', async()=>{
+  const rename=fileIo.rename;
+  const c=open();
+  fileIo.rename=async(...args)=>{if(args[1].includes('-c2-'))throw Error('outage');return rename(...args)};
+  try{
+    const bigText='x'.repeat(11000);
+    for(let i=1;i<=32;i++){
+      const rows=Array.from({length:45},(_,k)=>({itemId:'b'+i+'-'+k,sequence:k+1,revision:1,body:{kind:'message',role:'assistant',text:'r'+i+'-'+k+'-'+bigText}}));
+      c.write(host,'b'+i,'E',rows,undefined,undefined,scope);
+      await c.flush();
+    }
+    const sizes=[...c.dirty.values()].map(p=>Buffer.byteLength(JSON.stringify(p)));
+    const total=sizes.reduce((x,y)=>x+y,0);
+    assert.ok(c.dirty.size<=24);
+    assert.ok(total<=12*1024*1024,'dirty byte total exceeded 12 MiB: '+total);
+    assert.equal(c.dirty.has(JSON.stringify([host,'b32'])),true);
+  }finally{
+    fileIo.rename=rename;
+  }
+  c.keepHosts([]);
+  await c.flush();
+  assert.equal(c.dirty.size,0);
+});
+
+test('persist waits for concurrent slow save after fast reject and releases writing on sync throw', async()=>{
+  const gate=Promise.withResolvers();
+  const started=Promise.withResolvers();
+  let calls=0;
+  const c=new ChatTailCache('',undefined,{
+    identity:()=>scope,homeTarget:()=>undefined,home:async()=>'',
+    load:async()=>undefined,remove:async()=>{},forget:async()=>{},touch:()=>{},
+    save:async(page,current)=>{
+      if(page.sessionId==='two'){started.resolve();await gate.promise;return current()}
+      if(++calls===1)throw Error('fast reject');
+      return current();
+    }
+  });
+  store(c,'one','a');
+  store(c,'two','b');
+  await assert.rejects(c.flush(),/fast reject/);
+  await started.promise;
+  let finished=false;
+  const second=c.flush().then(()=>{finished=true});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(finished,false);
+  gate.resolve();
+  await second;
+  assert.equal(c.dirty.size+c.writing.size,0);
+
+  const c2=new ChatTailCache('',undefined,{
+    identity:()=>scope,homeTarget:()=>undefined,home:async()=>'',
+    load:async()=>undefined,remove:async()=>{},forget:async()=>{},touch:()=>{},
+    save:()=>{throw Error('sync throw')}
+  });
+  store(c2,'x','boom');
+  await assert.rejects(c2.flush(),/sync throw/);
+  assert.equal(c2.writing.size,0);
+});
+
+test('re-reading a dirty session refreshes its retention order across eviction and recovery', async()=>{
+  const rename=fileIo.rename;
+  let recovering=false;
+  const c=open();
+  fileIo.rename=async(...args)=>{if(args[1].includes('-c2-')&&!recovering)throw Error('outage');return rename(...args)};
+  try{
+    store(c,'s1','keep-read');
+    await c.flush();
+    for(let i=2;i<=25;i++){
+      if(i===20)c.read(host,'s1');
+      store(c,'s'+i,'m-'+i);
+      await c.flush();
+    }
+    assert.equal(c.dirty.has(JSON.stringify([host,'s1'])),true);
+    assert.equal(c.dirty.has(JSON.stringify([host,'s2'])),false);
+    recovering=true;
+    await c.flush();
+    assert.equal((await load(open(),'s1'))?.items[0].body.blocks[0].text,'keep-read');
+  }finally{
+    fileIo.rename=rename;
+  }
+});

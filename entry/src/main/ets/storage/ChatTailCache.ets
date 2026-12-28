@@ -5,7 +5,7 @@ import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatContentFields, ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 import { AutomationSnapshot, readAutomationMessage } from '../ui/models/AutomationMessage';
 
-import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES, CHAT_MEMORY_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES, CHAT_PERSISTED_ITEM_LIMIT, PREVIEW_GRACE_MS, WRITE_DELAY_MS } from './CachePolicy';
+import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES, CHAT_DISK_SESSION_LIMIT, CHAT_MEMORY_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES, CHAT_PERSISTED_ITEM_LIMIT, PREVIEW_GRACE_MS, WRITE_DELAY_MS } from './CachePolicy';
 
 // The serialized array codec is only for legacy v1 import/export.
 export const CHAT_CACHE_SESSIONS = 12;
@@ -483,6 +483,10 @@ export class ChatTailCache {
   private readonly loading = new Map<string, Hydration>();
   private readonly knownHosts = new Set<string>();
   private readonly dirty = new Map<string, CachedChatTail>();
+  private readonly dirtyBytes = new Map<string, number>();
+  private readonly failed = new Set<CachedChatTail>();
+  private dirtyTotalBytes = 0;
+  private drainingRetries = false;
   private readonly writing = new Set<CachedChatTail>();
   private readonly archive?: ChatArchive;
 
@@ -529,6 +533,35 @@ export class ChatTailCache {
     return job.promise;
   }
 
+  private deleteDirty(key: string): void {
+    const prior = this.dirty.get(key);
+    if (prior) {
+      this.failed.delete(prior);
+      this.dirty.delete(key);
+    }
+    const bytes = this.dirtyBytes.get(key);
+    if (bytes !== undefined) {
+      this.dirtyTotalBytes -= bytes;
+      this.dirtyBytes.delete(key);
+    }
+  }
+
+  private touchDirty(key: string): void {
+    const page = this.dirty.get(key);
+    if (!page) return;
+    this.dirty.delete(key);
+    this.dirty.set(key, page);
+  }
+
+  private trimDirty(keep: string): void {
+    if (this.dirty.size <= CHAT_DISK_SESSION_LIMIT && this.dirtyTotalBytes <= CHAT_DISK_TOTAL_BYTES) return;
+    for (const candidate of Array.from(this.dirty.keys())) {
+      if (this.dirty.size <= CHAT_DISK_SESSION_LIMIT && this.dirtyTotalBytes <= CHAT_DISK_TOTAL_BYTES) break;
+      if (candidate === keep || candidate === this.pinned) continue;
+      this.deleteDirty(candidate);
+    }
+  }
+
   private markDirty(key: string): void {
     const entry = this.entries.get(key);
     if (!this.archive || !entry) return;
@@ -536,30 +569,81 @@ export class ChatTailCache {
     const snapshot: CachedChatTail = { hostId: page.hostId, pairing: page.pairing, sessionId: page.sessionId,
       epoch: page.epoch, location: page.location, homeBotId: page.homeBotId, items: page.items,
       savedAt: page.savedAt, position: page.position };
+    this.deleteDirty(key);
     this.dirty.set(key, snapshot);
+    this.dirtyBytes.set(key, entry.bytes);
+    this.dirtyTotalBytes += entry.bytes;
+    this.trimDirty(key);
+  }
+
+  private invokeSave(disk: ChatArchive, page: CachedChatTail, current: () => boolean): Promise<boolean> {
+    try {
+      return Promise.resolve(disk.save(page, current));
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+  }
+
+  private saveOne(disk: ChatArchive, key: string, page: CachedChatTail): Promise<boolean> {
+    this.writing.add(page);
+    const current = (): boolean => this.enabled && this.dirty.get(key) === page &&
+      disk.identity(page.hostId) === page.pairing;
+    return this.invokeSave(disk, page, current).then((committed: boolean) => {
+      this.writing.delete(page);
+      if (committed || !current()) {
+        if (this.dirty.get(key) === page) this.deleteDirty(key);
+        return true;
+      }
+      this.failed.add(page);
+      return false;
+    }, (error: Error) => {
+      this.writing.delete(page);
+      if (!current()) {
+        if (this.dirty.get(key) === page) this.deleteDirty(key);
+        return true;
+      }
+      this.failed.add(page);
+      throw error;
+    });
   }
 
   private persist(): Promise<void> {
     const disk = this.archive!;
     const work: Promise<void>[] = [];
     if (disk.retryRemovals) work.push(disk.retryRemovals());
+    const fresh: Array<[string, CachedChatTail]> = [];
+    const retries: Array<[string, CachedChatTail]> = [];
     this.dirty.forEach((page, key) => {
       if (this.writing.has(page)) return;
-      this.writing.add(page);
-      const current = (): boolean => this.enabled && this.dirty.get(key) === page &&
-        disk.identity(page.hostId) === page.pairing;
-      work.push(disk.save(page, current).then((committed: boolean) => {
-        this.writing.delete(page);
-        if ((committed || !current()) && this.dirty.get(key) === page) this.dirty.delete(key);
-      }, (error: Error) => {
-        this.writing.delete(page);
-        if (!current() && this.dirty.get(key) === page) this.dirty.delete(key);
-        throw error;
-      }));
+      if (this.failed.has(page)) retries.push([key, page]);
+      else fresh.push([key, page]);
     });
+    const freshJobs = fresh.map(pair => this.saveOne(disk, pair[0], pair[1]));
+    if (freshJobs.length) {
+      work.push(Promise.all(freshJobs).then(() => {}));
+    }
+    if (retries.length && !this.drainingRetries) {
+      this.drainingRetries = true;
+      const drain = async (): Promise<void> => {
+        try {
+          if (freshJobs.length) {
+            const results = await Promise.allSettled(freshJobs);
+            if (results.some(r => r.status === 'rejected' || !r.value)) return;
+          }
+          for (const pair of retries) {
+            if (this.dirty.get(pair[0]) !== pair[1] || this.writing.has(pair[1])) continue;
+            const ok = await this.saveOne(disk, pair[0], pair[1]);
+            if (!ok) break;
+          }
+        } finally {
+          this.drainingRetries = false;
+        }
+      };
+      work.push(drain());
+    }
     const prior = this.pending;
     const batch = Promise.all([prior, ...work]).then(() => {});
-    this.pending = batch.catch(() => {});
+    this.pending = Promise.allSettled([prior, ...work, ...freshJobs]).then(() => {});
     return batch;
   }
 
@@ -648,6 +732,7 @@ export class ChatTailCache {
     const entry = this.entries.get(key);
     if (entry && !this.current(entry.page)) return undefined;
     if (entry?.page.pairing) this.archive?.touch(hostId, entry.page.pairing, sessionId);
+    if (this.dirty.has(key)) this.touchDirty(key);
     if (entry && key !== this.newestKey()) {
       this.entries.delete(key);
       this.entries.set(key, entry);
@@ -682,10 +767,10 @@ export class ChatTailCache {
           entry.page = { hostId: page.hostId, sessionId: page.sessionId, pairing: page.pairing,
             location: page.location, epoch: page.epoch, position: page.position, savedAt: page.savedAt, items: page.items };
           entry.encoded = JSON.stringify(entry.page);
-          this.markDirty(this.key(page.hostId, page.sessionId));
           this.bytes -= entry.bytes;
           entry.bytes = utf8(entry.encoded).length + 1;
           this.bytes += entry.bytes;
+          this.markDirty(this.key(page.hostId, page.sessionId));
           changed = true;
         }
       });
@@ -734,7 +819,7 @@ export class ChatTailCache {
   private clearPage(hostId: string, sessionId: string): Promise<boolean> {
     const key = this.key(hostId, sessionId);
     this.loading.delete(key);
-    this.dirty.delete(key);
+    this.deleteDirty(key);
     const identity = this.archive?.identity(hostId);
     const removal = this.archive && identity ? this.archive.remove(hostId, identity, sessionId) : Promise.resolve();
     this.track(removal);
@@ -754,7 +839,7 @@ export class ChatTailCache {
       if ((JSON.parse(key) as string[])[0] === host) this.leases.delete(key);
     });
     this.loading.forEach((job, key) => { if (job.host === host) this.loading.delete(key); });
-    this.dirty.forEach((page, key) => { if (page.hostId === host) this.dirty.delete(key); });
+    this.dirty.forEach((page, key) => { if (page.hostId === host) this.deleteDirty(key); });
     this.entries.forEach((entry, key) => { if (entry.page.hostId === host) this.delete(key); });
     if (this.archive) this.track(this.archive.forget(host));
   }
