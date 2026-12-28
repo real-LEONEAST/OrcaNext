@@ -1248,6 +1248,7 @@ export struct ChatPane {
     this.lastStatus = status;
     const row = this.messages.get(status?.awaitsQuestion?.itemId ?? '');
     const candidate = currentAsyncQuestion(status, this.sessionId, row?.preview ? undefined : row?.item);
+    if (candidate && this.timeline.wasRemoved(candidate.itemId)) this.draft.retiredQuestions.add(candidate.itemId);
     const question = candidate && !this.draft.retiredQuestions.has(candidate.itemId) ? candidate : undefined;
     if (this.journalEpoch) this.draft.pendingQuestion = question?.itemId ?? '';
     if (blockedChanged || JSON.stringify(this.asyncQuestion) !== JSON.stringify(question)) {

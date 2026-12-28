@@ -280,6 +280,9 @@ test('D7 items and live asks resolve independently, including real status readin
   await loading;
   assert.equal(sync().allConfirmed(),false);
   assert.equal(meta.chatsLoading,true);
+  const initialDeadline=timeout;
+  frames[0]({type:'status',session:{sessionId:'unrelated'}});
+  assert.equal(timeout,initialDeadline,'deltas must not extend the snapshot deadline');
   timeout();
   assert.equal(meta.metaFailed,true);
   assert.equal(meta.chatsLoading,false);

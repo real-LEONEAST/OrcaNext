@@ -445,7 +445,7 @@ function questionFixture(seed = true) {
   const gate = Promise.withResolvers();
   const { rpc, calls } = mockRpc(() => gate.promise);
   Object.assign(ui, { messages: new Map(), questionVersion: 0, visible: true, active: true, online: true, canWrite: true, promptReady: true, prompts: [],
-    hostId: 'h', sessionId: 'chat', journalEpoch: 'j', timeline: { journalEpoch: 'j', fence: 8, trackFence() {} },
+    hostId: 'h', sessionId: 'chat', journalEpoch: 'j', timeline: { journalEpoch: 'j', fence: 8, trackFence() {}, wasRemoved: () => false },
     generation: 1, connectionEpoch: 2, activeEpoch: 2, capabilities: [SKIP_ASYNC_QUESTIONS], draft: new ChatDraft(),
     previewIdentity: pairingScope(host.profile), service: { getHostSnapshot: () => host, rpcFor: () => rpc }, queueWhileBusy: () => false });
   ui.draft.text = 'unrelated draft';
@@ -575,4 +575,15 @@ test('D4 reset and removal retire both stale controls and replayed status even o
     assert.equal(ui.questionReady(ui.asyncQuestion),true);
     assert.equal(ui.questionChoice,-1);
   }
+});
+
+test('D4 transcript removal before the first matching status cannot resurrect a detached prompt',async()=>{
+  const {ui,calls}=questionFixture(false);
+  ui.timeline=new ChatTimeline();
+  ui.timeline.reset({epoch:'j',items:[],liveCursor:{epoch:'j',sequence:2}},4);
+  assert.equal(ui.timeline.apply({items:[],removedItemIds:['ask'],cursor:{epoch:'j',sequence:3}},5),true);
+  ui.showQuestion(waiting);
+  assert.equal(ui.asyncQuestion,undefined);
+  await ui.answerQuestion(waiting.awaitsQuestion,true);
+  assert.equal(calls.length,0);
 });

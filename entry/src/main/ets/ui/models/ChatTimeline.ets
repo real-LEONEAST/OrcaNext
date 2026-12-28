@@ -29,6 +29,10 @@ export class ChatTimeline {
     return this.epoch;
   }
 
+  wasRemoved(id: string): boolean {
+    return this.removed.has(id);
+  }
+
   isPreview(id: string): boolean {
     return this.previews.has(id);
   }

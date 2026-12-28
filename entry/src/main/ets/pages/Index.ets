@@ -565,13 +565,16 @@ struct BotDetailPage {
       if (!current() || this.service!.rpcFor(route.hostId) !== rpc) return;
       this.botChats = chats;
       const previous = this.stopStatuses;
+      let waiting = false;
       const publish = (statuses?: Map<string, ChatStatus>, ready: boolean = true, failed: boolean = false): void => {
         if (!current() || this.service!.rpcFor(route.hostId) !== rpc) return;
+        if (!ready && !failed && waiting) return;
         clearTimeout(this.statusTimer);
         this.chatConfirmed = ready && !failed;
         this.metaFailed = failed;
         this.chatsLoading = !this.chatConfirmed && !failed;
-        if (this.chatsLoading) {
+        waiting = this.chatsLoading;
+        if (waiting) {
           this.statusTimer = setTimeout(() => {
             if (current() && this.chatsLoading) {
               this.chatsLoading = false;
@@ -1318,7 +1321,12 @@ struct BotDetail {
             if (current() && ready && !failed) this.onAskCount?.(epoch, botChatAsks(directory.chats, statuses).length);
           };
           if (caps?.includes(CHAT_STATUS_FEED)) {
-            this.stopAskCount = rpc.observeChatStatuses(count);
+            try {
+              this.stopAskCount = rpc.observeChatStatuses(count);
+            } catch {
+              // Badge coverage can fail independently of the verified chat directory.
+              this.stopAskCount = undefined;
+            }
           } else {
             this.stopAskCount = undefined;
             count();
