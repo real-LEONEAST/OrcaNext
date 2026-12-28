@@ -71,3 +71,61 @@ test('separate preview cannot resurrect operations or replace newer verified Bot
   const shadow=other.preview('h','prior','a');assert.equal(shadow.pendingSend,undefined);assert.deepEqual(shadow.attachments,[]);
   await other.storage.flush();
 });
+
+test('mounted preview pins only its own live source, persists clears, further edits and retry after cipher recovery', async () => {
+  const book = open(), other = await get(book, 'h', 'other');
+  other.mounted++;
+  const live = await get(book);
+  live.replaceText('before');
+  await book.storage.flush();
+  const preview = book.preview('h', 'session', 'a');
+  preview.mounted++;
+  for (const text of ['after', '', '重编🙂']) {
+    book.trim(1);
+    assert.ok(!live.retired);
+    preview.editText(text);
+    await book.storage.flush();
+    book.transferPreview('h', 'session', 'a', preview);
+    assert.equal((await get(book)).text, text);
+    assert.equal((await get()).text, text);
+  }
+  failRename(true);
+  preview.editText('not yet saved');
+  await book.storage.flush();
+  assert.equal(preview.storageFailed, true);
+  assert.equal((await get()).text, '重编🙂');
+  failRename(false);
+  await preview.retryStorage();
+  assert.equal(preview.storageFailed, false);
+  assert.equal((await get()).text, 'not yet saved');
+  preview.mounted--;
+  preview.releasePreview();
+  book.trim(1);
+  assert.equal(live.retired, true);
+  assert.equal((await get(book)).text, 'not yet saved');
+});
+test('preview can retry a read, newer user input and changed pairing remain authoritative', async () => {
+  const initial = open();
+  (await get(initial)).editText('initial');
+  await initial.storage.flush();
+  const d = open(), can = globalThis.canIUse;
+  const preview = d.preview('h', 'session', 'a');
+  try {
+    globalThis.canIUse = () => false;
+    await preview.loading;
+    assert.equal(preview.storageFailed, true);
+  } finally { globalThis.canIUse = can; }
+  await preview.retryStorage();
+  assert.equal(preview.text, 'initial');
+  assert.equal(preview.storageFailed, false);
+  const live = await get(d);
+  live.replaceText('trusted');
+  preview.editText('late');
+  assert.equal(live.text, 'trusted');
+  assert.equal(preview.storageFailed, true);
+  d.bind('h', 'next');
+  assert.equal(preview.retired, true);
+  assert.equal(preview.text, '');
+  assert.equal(preview.retryStorage, undefined);
+  await d.storage.flush();
+});

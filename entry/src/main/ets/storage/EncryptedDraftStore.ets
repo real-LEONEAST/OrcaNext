@@ -38,22 +38,33 @@ export class EncryptedDraftStore {
       if (!record.text) this.flush();
       else if (this.timer === -1) this.timer = setTimeout(() => this.flush(), WRITE_DELAY_MS);
     };
+    draft.retryStorage = (): Promise<void> => {
+      if (draft.retired) return Promise.resolve();
+      if (draft.version || this.dirty.has(name)) return this.flush();
+      this.bind(host, scope, session, draft);
+      return draft.loading!;
+    };
     draft.loading = this.files.run(async () => {
       if (draft.retired || draft.version) return;
       const text = await this.files.read(name, DRAFT_TOTAL_BYTES);
-      if (!text || draft.retired || draft.version || draft.text) return;
+      if (draft.retired || draft.version || draft.text) return;
+      if (!text) {
+        draft.storageResult(false);
+        return;
+      }
       const data = JSON.parse(text) as DraftRecord;
       const age = Date.now() - data.savedAt;
       if (data.version !== 1 || !Number.isSafeInteger(data.savedAt) || age < 0 ||
         typeof data.text !== 'string' || !Number.isSafeInteger(data.caret) || data.caret < 0 ||
         data.caret > data.text.length) throw new Error('Invalid draft');
+      draft.storageResult(false);
       if (age >= DRAFT_AGE_MS) {
         await this.files.remove(name);
         return;
       }
       draft.restore(data.text, data.caret);
     }).catch(() => {
-      if (!draft.retired && !draft.version) draft.storageFailed = true;
+      if (!draft.retired && !draft.version) draft.storageResult(true);
     });
   }
 
@@ -78,11 +89,11 @@ export class EncryptedDraftStore {
         if (!current()) return;
         this.dirty.delete(name);
         draft.saved = true;
-        draft.storageFailed = false;
+        draft.storageResult(false);
         draft.onStored?.();
       }).catch(() => {
         change.writing = false;
-        if (current()) draft.storageFailed = true;
+        if (current()) draft.storageResult(true);
       });
     });
     return this.files.run(async () => {});

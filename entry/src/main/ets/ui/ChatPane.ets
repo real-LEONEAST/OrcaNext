@@ -288,6 +288,7 @@ export struct ChatPane {
   aboutToAppear(): void {
     this.visible = true;
     this.draft.mounted++;
+    this.draft.observePreview();
     this.service!.chatTails.pin(this.hostId, this.sessionId);
     if (!this.imageReads) {
       this.imageReads = this.createImageReads();
@@ -333,6 +334,7 @@ export struct ChatPane {
     this.service!.chatTails.flush().catch(() => {});
     this.visible = false;
     this.draft.mounted = Math.max(0, this.draft.mounted - 1);
+    this.draft.releasePreview();
     this.service!.chatTails.unpin(this.hostId, this.sessionId);
     this.imageReads?.clear();
     this.stopStream();
@@ -3680,8 +3682,9 @@ export struct ChatPane {
   deliveryNotices() {
     Column({ space: SPACING.sm }) {
       if (this.draft.storageFailed) {
-        Text($r('app.string.draft_storage_error')).fontSize(13).fontColor($r('app.color.orca_danger'))
-          .constraintSize({ maxWidth: 780 }).padding(SPACING.sm)
+        Notice({ title: localized($r('app.string.draft_storage_error')),
+          action: this.draft.retryStorage ? localized($r('app.string.action_retry')) : '',
+          onAction: () => { this.draft.retryStorage?.(); } })
       }
       if (this.sendProblem) {
         Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')

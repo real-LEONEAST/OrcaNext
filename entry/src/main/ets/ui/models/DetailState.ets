@@ -69,6 +69,34 @@ export class ChatDraft {
   mounted = 0;
   saved = false;
   storageFailed = false;
+  retryStorage?: () => Promise<void>;
+  private readonly editors = new Set<ChatDraft>();
+  private owner?: ChatDraft;
+
+  linkPreview(source: ChatDraft): void {
+    this.owner = source;
+    this.retryStorage = source.retryStorage;
+    this.observePreview();
+  }
+
+  observePreview(): void {
+    if (!this.owner || this.retired) return;
+    if (this.owner.retired) {
+      this.retire();
+      return;
+    }
+    this.owner.editors.add(this);
+    this.storageFailed = this.owner.storageFailed;
+  }
+
+  releasePreview(): void {
+    if (!this.mounted) this.owner?.editors.delete(this);
+  }
+
+  storageResult(failed: boolean): void {
+    this.storageFailed = failed;
+    this.editors.forEach(copy => copy.storageFailed = failed);
+  }
   version = 0;
   caret = 0;
   transferSerial = 0;
@@ -94,6 +122,7 @@ export class ChatDraft {
   retired: boolean = false;
 
   releasable(): boolean {
+    if (Array.from(this.editors).some(copy => copy.mounted > 0 || copy.composing)) return false;
     return !this.mounted && !this.storageFailed && (this.saved || (!this.version && !this.text)) && !this.attachments.length && !this.pendingCommand &&
       !this.pendingSend && !this.busy && !this.sending && !this.pendingQuestion && !this.unconfirmedRewindEpoch &&
       !this.retiredQuestions.size && !this.handledQuestion;
@@ -101,6 +130,11 @@ export class ChatDraft {
 
   retire(): void {
     this.retired = true;
+    this.owner?.editors.delete(this);
+    this.owner = undefined;
+    this.editors.forEach(copy => copy.retire());
+    this.editors.clear();
+    this.retryStorage = undefined;
     this.onEdit = undefined;
     this.onStored = undefined;
     this.text = '';
@@ -122,6 +156,9 @@ export class ChatDraft {
     this.text = text;
     this.caret = caret;
     this.replacement = { raw: text, caret };
+    if (!this.pendingSend && !this.pendingCommand && !this.busy) {
+      this.editors.forEach(copy => copy.restore(text, caret));
+    }
   }
 
   moveCaret(caret: number): void {
@@ -242,6 +279,7 @@ export class Drafts {
       copy.retire();
       return copy;
     }
+    copy.linkPreview(source);
     const version = source.version;
     const restore = (): void => {
       if (!source.retired && !source.pendingSend && !source.pendingCommand && !source.busy && source.text) {
@@ -249,10 +287,13 @@ export class Drafts {
       }
     };
     restore();
-    source.loading?.then(restore);
+    copy.loading = source.loading;
     let expected = version;
     copy.onEdit = () => {
-      if (source.retired || source.version !== expected || source.pendingSend || source.pendingCommand || source.busy) return;
+      if (source.retired || source.version !== expected || source.pendingSend || source.pendingCommand || source.busy) {
+        copy.storageFailed = true;
+        return;
+      }
       source.replaceText(copy.text, copy.caret);
       expected = source.version;
     };
