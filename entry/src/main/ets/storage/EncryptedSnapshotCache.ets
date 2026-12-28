@@ -36,6 +36,7 @@ export function snapshotKind(type: SnapshotType, identity: string, query: string
 }
 
 export interface SessionSummary {
+  sessionId?: string;
   title: string;
   tree: Worktree;
   time: number;
@@ -118,6 +119,8 @@ function project(kind: string, data: SnapshotPayload): SnapshotPayload | undefin
       return { worktrees: data.worktrees?.map(treeSummary), truncated: data.truncated === true };
     case 'activity':
       return { activity: data.activity?.map((row): SessionSummary => ({ tree: treeSummary(row.tree), time: numberValue(row.time),
+        sessionId: row.sessionId && row.sessionId.length <= 256 && row.sessionId === label(row.sessionId) &&
+          row.tree.id === label(row.tree.id) ? row.sessionId : undefined,
         title: label(row.title), active: row.active === true })) };
     case 'tasks':
       return { tasks: data.tasks?.map(taskSummary) };

@@ -499,7 +499,7 @@ test('real detail handlers bypass the preview and active tab, and return to feed
     part(detail, '  aboutToAppear()', '  private adoptCreatedSession()'),
     part(detail, '  private applyTabSnapshot(', '  private targetReady()'),
     part(detail, '  private select(tab?', '  @Builder')
-  ].join('\n'), { pairingScope, parseAgentViewPreference: () => 'tui', publishedSession, publishedTab, reconcilePublishedTabs });
+  ].join('\n'), { pairingScope, sessionIdForPane, parseAgentViewPreference: () => 'tui', publishedSession, publishedTab, reconcilePublishedTabs });
   Object.assign(view, {
     hostId, restoredTabs: route.restoredTabs, restoredSessionId: route.publishedSessionId, worktree: route.tree,
     service: { observeHosts() {}, getHostSnapshot: () => env.host }, selection: route.selection, drafts: { chat: (_, id) => ({ id }) },
@@ -815,4 +815,25 @@ test('ordinary session subscribes only while shown, drops retired frames and res
   assert.deepEqual(frames, [frame, frame]);
   view.aboutToDisappear();
   assert.equal(streams.every(s => s.closed === 1), true);
+});
+
+test('D2 a legacy summary without a pane opens a backable placeholder without reading another session', async t => {
+  const { page, env } = fixture(t);
+  const scope = pairingScope(env.host.profile);
+  cache(env, 'A');
+  cache(env, 'B');
+  const target = { hostId, worktreeId: env.tree.id, paneKey: '', previewPairing: scope };
+  env.host.state = ConnectionState.Idle;
+  await page.openAgent(target, env.tree);
+  assert.equal(page.stack[0].name, 'opening-session');
+  const opening = page.stack[0].param;
+  assert.equal(opening.preview, undefined);
+  env.host.state = ConnectionState.Connected;
+  await page.resolveAgent(opening);
+  assert.equal(page.stack[0].name, 'opening-session');
+  assert.deepEqual(env.calls, []);
+  page.popPage();
+  assert.equal(page.stack.length, 0);
+  await page.openAgent({...target,previewPairing:'stale',paneKey:chatPaneKey('A')},env.tree);
+  assert.equal(page.stack.length,0);
 });

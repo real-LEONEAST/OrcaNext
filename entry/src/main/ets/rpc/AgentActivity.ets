@@ -45,6 +45,7 @@ export interface AgentActivityReply {
 }
 
 export interface AgentTarget {
+  previewPairing?: string;
   hostId: string;
   worktreeId: string;
   paneKey: string;
@@ -150,7 +151,7 @@ export function agentRunning(status: string): boolean {
 
 export function copyAgentRow(row: AgentActivityRow, status: string, unread: boolean): AgentActivityRow {
   return {
-    key: row.key, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
+    key: row.key, previewPairing: row.previewPairing, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
     tree: row.tree, title: row.title, agentType: row.agentType, model: row.model, parentPaneKey: row.parentPaneKey,
     time: row.time, stateStartedAt: row.stateStartedAt, statusExpiresAt: row.statusExpiresAt, status, unread,
     paneUnread: unread && row.paneUnread === true

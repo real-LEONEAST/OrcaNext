@@ -196,12 +196,12 @@ export struct SessionDetailPage {
       (parseAgentViewPreference(this.defaultAgentView) === 'tui' ? 'terminal' : 'chat');
     this.defaultModeApplied = !this.selection.tabId;
     this.seekingPane = this.targetPane;
-    this.exactSession = this.restoredSessionId;
+    this.exactSession = this.restoredSessionId || (this.seekingPane ? sessionIdForPane(this.seekingPane) : '');
     if (this.exactSession && this.restoredTabs) {
       this.applyTabSnapshot(this.restoredTabs);
     } else if (this.createdSessionId) {
       this.adoptCreatedSession();
-    } else if (!this.exactSession) {
+    } else if (!this.exactSession || this.seekingPane) {
       this.restoreChatPreview();
     }
     this.bindVisibility?.((shown: boolean) => this.updatePresence(shown));
@@ -228,6 +228,7 @@ export struct SessionDetailPage {
     if (page?.location) {
       this.selectedId = page.location.tabId;
       this.previewSession = page.sessionId;
+      if (target) this.exactSession = target;
       this.activeDraft = this.drafts.chat(this.hostId, page.sessionId, pairingScope(host?.profile));
       this.views = [{ kind: 'chat', target: page.sessionId, key: JSON.stringify([this.selectedId, 'chat', page.sessionId]) }];
     }
@@ -434,6 +435,9 @@ export struct SessionDetailPage {
 
   private missingSession(): void {
     this.missingTarget = true;
+    this.tabsReady = false;
+    this.publishedChats = false;
+    this.selected = undefined;
     this.views = [];
     this.onView?.();
     this.onRestoreMissing();

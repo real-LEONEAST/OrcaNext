@@ -3287,12 +3287,13 @@ struct Index {
       this.agentProblem = localized($r('app.string.agent_problem_target_not_connected'));
       return;
     }
+    if (target.previewPairing && target.previewPairing !== pairingScope(host.profile)) return;
     const workspace = tree ?? this.agentFeed?.confirmedRows(target.hostId, host.connectionEpoch)?.find(row =>
       row.worktreeId === target.worktreeId && row.paneKey === target.paneKey)?.tree;
     const cutoff = fromNotice || (target as AgentActivityRow).paneUnread ? time : undefined;
     this.agentProblem = '';
     // A known worktree needs no Bot discovery or additional worktree.show before navigation.
-    if (workspace?.id === target.worktreeId && !workspace.isArchived && !/^(id:)?folder:/.test(target.worktreeId)) {
+    if (target.paneKey && workspace?.id === target.worktreeId && !workspace.isArchived && !/^(id:)?folder:/.test(target.worktreeId)) {
       if (host.state === ConnectionState.Connected) this.selectHost(host.profile);
       const route = new SessionRoute(target.hostId, workspace);
       route.target = target;
@@ -3307,11 +3308,11 @@ struct Index {
       top.target.worktreeId === target.worktreeId && top.target.paneKey === target.paneKey) return;
     const identity = pairingScope(host.profile);
     if (!identity) return;
-    const sessionId = sessionIdForPane(target.paneKey);
+    const sessionId = target.paneKey ? sessionIdForPane(target.paneKey) : '';
     const preview = sessionId ? this.client!.chatTails.localPreview(target.hostId, identity, sessionId) : undefined;
     if (host.state === ConnectionState.Connected) this.selectHost(host.profile);
     const opening = new OpeningSession(target, identity, fromNotice, workspace, cutoff,
-      preview && (!preview.location || preview.location.worktreeId === target.worktreeId) ? preview : undefined);
+      preview && (preview.location?.worktreeId === target.worktreeId || (!target.previewPairing && !preview.location)) ? preview : undefined);
     this.openingDraft = new ChatDraft();
     this.openingProblem = '';
     this.openDetail('opening-session', opening, fromNotice);
@@ -3342,6 +3343,11 @@ struct Index {
   private async resolveAgent(opening: OpeningSession): Promise<void> {
     const client = this.client!;
     const target = opening.target;
+    // Legacy activity summaries have no trustworthy target. Only a new explicit selection can resolve them.
+    if (!target.paneKey) {
+      this.openingProblem = localized($r('app.string.session_target_unavailable'));
+      return;
+    }
     const generation = ++opening.generation;
     const request = this.navigationRequest;
     const selected = (): boolean => generation === opening.generation && request === this.navigationRequest &&
@@ -4536,7 +4542,10 @@ struct Index {
   openingSession(opening: OpeningSession) {
     DetailHeader({ title: localized($r('app.string.sessions_tab_sessions')), onBack: () => this.popPage(),
       readOnly: true, onRefresh: () => this.resolveAgent(opening) })
-    if (this.openingProblem) {
+    if (!opening.target.paneKey) {
+      Notice({ title: localized($r('app.string.session_target_unavailable')), action: localized($r('app.string.action_back')),
+        onAction: () => this.popPage() })
+    } else if (this.openingProblem) {
       Notice({ title: this.openingProblem, action: localized($r('app.string.action_retry')),
         onAction: () => this.resolveAgent(opening) })
     }

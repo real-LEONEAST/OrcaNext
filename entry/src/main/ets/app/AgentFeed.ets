@@ -2,7 +2,7 @@ import { pairingScope, SessionSummary, snapshotKind, snapshots } from '../storag
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import {
   activeConversationRows, activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget,
-  agentActivityRows, agentNotice, copyAgentRow, currentAgentRows, NotificationCursor, notificationKey
+  agentActivityRows, agentNotice, chatPaneKey, sessionIdForPane, copyAgentRow, currentAgentRows, NotificationCursor, notificationKey
 } from '../rpc/AgentActivity';
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
@@ -59,9 +59,11 @@ function sameNotices(left: AgentNotice[], right: AgentNotice[]): boolean {
   }
   return true;
 }
-function unverified(row: AgentActivityRow): AgentActivityRow {
+function unverified(row: AgentActivityRow, identity: string): AgentActivityRow {
   const copy = copyAgentRow(row, row.status === 'done' ? 'done' : 'unverifiable', row.unread);
-  copy.paneKey = '';
+  copy.previewPairing = identity;
+  copy.paneKey = sessionIdForPane(row.paneKey) ? row.paneKey : '';
+  copy.paneUnread = false;
   copy.parentPaneKey = undefined;
   return copy;
 }
@@ -313,9 +315,9 @@ export class AgentFeed {
         // Keep display data only. Old callbacks, cursor reads and writes must
         // never target a host through its previous connection.
         if (retained.get(id) === host.identity && (host.rows.length || host.worktreeRows.length)) {
-          this.reconnecting.set(id, { identity: host.identity, rows: host.rows.map(unverified),
-            worktreeRows: host.worktreeRows.map(unverified),
-            active: host.identity ? activeConversationRows(host.rows).map(unverified) : [] });
+          this.reconnecting.set(id, { identity: host.identity, rows: host.rows.map(row => unverified(row, host.identity)),
+            worktreeRows: host.worktreeRows.map(row => unverified(row, host.identity)),
+            active: host.identity ? activeConversationRows(host.rows).map(row => unverified(row, host.identity)) : [] });
         }
         if (retained.get(id) !== host.identity) {
           this.cursors.delete(id);
@@ -364,7 +366,8 @@ export class AgentFeed {
     const active: AgentActivityRow[] = [];
     page.payload.activity.forEach((entry, index) => {
       const row: AgentActivityRow = { key: JSON.stringify([id, 'preview', index]), hostId: id, hostName,
-        tree: entry.tree, worktreeId: entry.tree.id, paneKey: '', title: entry.title,
+        tree: entry.tree, worktreeId: entry.tree.id, previewPairing: identity,
+        paneKey: entry.sessionId ? chatPaneKey(entry.sessionId) : '', title: entry.title,
         status: 'unverifiable', unread: false, time: entry.time };
       rows.push(row);
       if (entry.active) active.push(row);
@@ -395,7 +398,8 @@ export class AgentFeed {
         host.received = true;
         const active = new Set(activeConversationRows(incoming).map(row => row.key));
         snapshots.write(id, snapshotKind('activity', host.identity), { activity: incoming.map((row): SessionSummary =>
-          ({ title: row.title, tree: row.tree, time: row.time, active: active.has(row.key) })) });
+          ({ sessionId: sessionIdForPane(row.paneKey) || undefined, title: row.title, tree: row.tree,
+            time: row.time, active: active.has(row.key) })) });
         host.snapshotId = reply.snapshotId ?? null;
         host.truncated = reply.truncated === true;
       }
@@ -524,12 +528,12 @@ export class AgentFeed {
     const hosts = Array.from(this.online.values());
     const now = Date.now();
     const cached = Array.from(this.reconnecting.values());
-    const nextRows = hosts.flatMap(host => host.error ? host.rows.map(unverified) : currentAgentRows(host.rows, now, false))
+    const nextRows = hosts.flatMap(host => host.error ? host.rows.map(row => unverified(row, host.identity)) : currentAgentRows(host.rows, now, false))
       .concat(cached.flatMap(host => currentAgentRows(host.rows, now, false)))
       .sort((left, right) => right.time - left.time);
     const nextActiveRows = activeConversationRows(nextRows).concat(cached.flatMap(host => host.active)).slice(0, 3);
     const nextWorktreeRows = hosts.flatMap(host =>
-      host.error ? host.worktreeRows.map(unverified) : currentAgentRows(host.worktreeRows, now, false))
+      host.error ? host.worktreeRows.map(row => unverified(row, host.identity)) : currentAgentRows(host.worktreeRows, now, false))
       .concat(cached.flatMap(host => currentAgentRows(host.worktreeRows, now, false)));
     const nextNotices = this.notices.filter(notice => this.online.has(notice.hostId));
     const errors = hosts.filter(host => host.error).length;
