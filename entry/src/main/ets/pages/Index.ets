@@ -13,7 +13,7 @@ import {
 import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
 import { otherUnreadChats } from '../ui/models/HomeBotStrip';
-import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
+import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning, sessionIdForPane } from '../rpc/AgentActivity';
 import { BOTS_ITEMS, BOTS_MOBILE, botFolderWorktreeTarget, formatRelativeTime } from '../rpc/BotRpc';
 import { BrowserRemoteTab, browserMethodUnavailable } from '../rpc/BrowserRpc';
 import {
@@ -2039,6 +2039,7 @@ struct Index {
         if (place.kind !== 'tab') {
           const pending = new PendingLaunch(place, local, request);
           this.pendingLaunch = pending;
+          this.launch!.onSuperseded = () => this.exitPreview(pending);
           if (local.preview) {
             this.launchPreview = local.preview;
             this.paths.pushPath({ name: 'launch-preview', param: pending }, false);
@@ -2058,6 +2059,7 @@ struct Index {
   private exitPreview(pending: PendingLaunch): void {
     if (this.pendingLaunch !== pending) return;
     this.pendingLaunch = undefined;
+    this.launch!.onSuperseded = undefined;
     this.launchPreview = undefined;
     this.launchDraft = new ChatDraft();
     if (this.paths.size() && this.paths.getParamByIndex(this.paths.size() - 1) === pending) this.paths.pop(false);
@@ -2118,6 +2120,7 @@ struct Index {
       if (!draft.text) draft.editText(this.launchDraft.text);
     }
     this.pendingLaunch = undefined;
+    this.launch!.onSuperseded = undefined;
     this.launchPreview = undefined;
     this.launchDraft = new ChatDraft();
     if (place.kind === 'session') {
@@ -2248,7 +2251,7 @@ struct Index {
   private popPage(): void {
     this.navigationRequest++;
     this.launch?.cancel();
-    this.paths.pop();
+    if (this.topRoute || this.paths.getAllPathName().length) this.paths.pop();
     this.syncRoute();
   }
 
@@ -2266,17 +2269,23 @@ struct Index {
 
   onPageHide(): void {
     this.pageVisible = false;
+    this.checkLaunch();
+    this.syncVisibleChat();
     if (this.countRoute instanceof BotRoute) this.countRoute.refreshTabs?.(false);
   }
 
   onPageShow(): void {
     this.pageVisible = true;
     this.pageReturned();
+    this.tryLaunch();
+    this.checkLaunch();
   }
 
   onBackPress(): boolean {
+    const preview = !!this.launchPreview;
     this.navigationRequest++;
     this.launch?.cancel();
+    if (preview) return true;
     if (this.workspaceStartOpen) {
       if (!this.workspaceDraft.busy) this.workspaceStartOpen = false;
       return true;
@@ -2495,7 +2504,7 @@ struct Index {
     const deadline = Date.now() + 20000;
     const connected = (): boolean =>
       this.client?.getHostSnapshot(target.hostId)?.state === ConnectionState.Connected;
-    if (!connected()) {
+    if (!connected() || !this.interactive()) {
       // Reuse the host observer so a reconnect opens the target immediately, without polling.
       await new Promise<void>(resolve => {
         const finish = (): void => {
@@ -2505,12 +2514,12 @@ struct Index {
         };
         const timer = setTimeout(finish, deadline - Date.now());
         this.resumeNotice = () => {
-          if (request !== this.navigationRequest || connected()) finish();
+          if (request !== this.navigationRequest || (this.interactive() && connected())) finish();
         };
       });
     }
-    if (request !== this.navigationRequest) return;
-    if (connected()) {
+    if (request !== this.navigationRequest || !this.interactive()) return;
+    if (connected() && Date.now() < deadline) {
       await this.openAgent(target, undefined, undefined, true);
     } else {
       this.agentProblem = localized($r('app.string.agent_problem_not_connected'));
@@ -2530,6 +2539,12 @@ struct Index {
   private syncRoute(): void {
     const previous = this.topRoute;
     this.topRoute = this.paths.getAllPathName().pop() ?? '';
+    // Native gestures can pop a preview without calling popPage().
+    if (previous === 'launch-preview' && this.topRoute !== previous && this.pendingLaunch) {
+      this.navigationRequest++;
+      this.launch?.cancel();
+      return;
+    }
     if (previous === 'settings' && this.topRoute !== 'settings') {
       this.diagnosticsOpen = false;
       this.diagnosticHost = '';
@@ -2556,7 +2571,7 @@ struct Index {
   }
 
   private foregroundChanged(): void {
-    this.checkLaunch();
+    if (this.pendingLaunch) this.checkLaunch();
     this.syncVisibleChat();
     this.syncItemCounts();
     if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
@@ -2565,7 +2580,7 @@ struct Index {
     if (this.launch) {
       if (this.isForeground) {
         this.tryLaunch();
-      } else if (!this.pendingLaunch) {
+      } else if (!this.pendingLaunch && !this.resumeNotice) {
         this.navigationRequest++;
         this.launch.cancel();
       }
@@ -2613,6 +2628,7 @@ struct Index {
   }
 
   private syncVisibleChat(): void {
+    this.resumeNotice?.();
     const name = this.paths.getAllPathName().pop() ?? '';
     const bot = isBotChatRoute(name);
     const route = bot || name === 'session' ?
@@ -2670,7 +2686,7 @@ struct Index {
   }
 
   private canShowFeedback(): boolean {
-    return this.isForeground && this.privacyAgreed && !this.locked && !this.sheetOpen &&
+    return this.pageVisible && this.isForeground && this.privacyAgreed && !this.locked && !this.sheetOpen &&
       !this.diagnosticsOpen && !this.moreOpen && !this.sessionFilterOpen && !this.workspaceStartOpen;
   }
 
@@ -3102,6 +3118,7 @@ struct Index {
   private async openAgent(target: AgentTarget, tree?: Worktree, time?: number, fromNotice: boolean = false): Promise<void> {
     this.launch?.cancel();
     const request = ++this.navigationRequest;
+    if (!this.interactive()) return;
     const notice = fromNotice ? target as AgentNotifyTarget : undefined;
     if (notice?.key) {
       this.agentFeed?.dismiss(notice.key);
@@ -3114,11 +3131,11 @@ struct Index {
     }
     const current = (): boolean => {
       const next = this.client!.getHostSnapshot(target.hostId);
-      return request === this.navigationRequest && next?.state === ConnectionState.Connected &&
-        next.connectionEpoch === host.connectionEpoch;
+      return request === this.navigationRequest && this.interactive() && next?.state === ConnectionState.Connected &&
+        next.connectionEpoch === host.connectionEpoch && this.client!.rpcFor(target.hostId) === rpc;
     };
+    const rpc = this.client!.rpcFor(target.hostId);
     try {
-      const rpc = this.client!.rpcFor(target.hostId);
       const match = await findBotConversation(rpc, host.profile.hostId, target, current).catch(() => undefined);
       if (!current()) {
         return;
@@ -3185,6 +3202,24 @@ struct Index {
     const top = this.paths.getAllPathName().pop() ?? '';
     if (name === 'settings' && top === name) {
       return;
+    }
+    if (top === 'session' && name === top && param instanceof SessionRoute && !param.launchOnOpen && !param.createdSessionId) {
+      const prior = this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute;
+      const target = param.target?.paneKey;
+      if (prior.hostId === param.hostId && prior.tree.id === param.tree.id &&
+        (!target || target === prior.target?.paneKey || (!!prior.publishedSessionId &&
+          sessionIdForPane(target) === prior.publishedSessionId))) {
+        this.activateRestored(prior);
+        return;
+      }
+    }
+    if ((name === 'bot-chat' || name === 'home-bot-chat') && isBotChatRoute(top) && param instanceof BotRoute) {
+      const prior = this.paths.getParamByIndex(this.paths.size() - 1) as BotRoute;
+      if (prior.hostId === param.hostId && prior.bot.id === param.bot.id && prior.chat.id === param.chat.id &&
+        prior.chat.liveSessionId === param.chat.liveSessionId) {
+        this.activateRestored(prior);
+        return;
+      }
     }
     const current = fromNotice && top === 'session' ?
       this.paths.getParamByIndex(this.paths.size() - 1) as SessionRoute : undefined;
@@ -4488,7 +4523,8 @@ struct Index {
     }.width('100%').layoutWeight(1)
     .onTouch((event: TouchEvent) => {
       // Child menus and sheets on the feed may not have a route of their own.
-      if (event.type === TouchType.Down && this.launch && !this.launch.decided && this.interactive()) {
+      if (event.type === TouchType.Down && this.launch && this.interactive() &&
+        (!this.launch.decided || (this.pendingLaunch && !this.launchPreview))) {
         this.navigationRequest++;
         this.launch.cancel();
       }

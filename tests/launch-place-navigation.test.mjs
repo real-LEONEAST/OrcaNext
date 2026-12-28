@@ -6,7 +6,7 @@ import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
 import { preferences } from './platform/storage.mjs';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
-import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
+import { chatPaneKey, sessionIdForPane } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { LaunchPlaceStore } from '../entry/src/main/ets/storage/LaunchPlaceStore.ets';
@@ -98,7 +98,7 @@ function router(env, launch) {
     part(index, '  private syncRoute()', '  private foregroundChanged()'),
     part(index, '  private canShowFeedback()', '  private syncItemCounts()'),
     part(index, '  private handleBottomTabTap(', '  private openMoreTab('),
-    part(index, '  private changeSection(', '  @Builder\n  diagnosticsContent()'),
+    part(index, '  private openDetail(', '  @Builder\n  diagnosticsContent()'),
     part(index, '  private selectHost(host:', '  private openHost('),
     part(index, '  onBackPress(): boolean', '  private compact()'),
     part(index, '  private receiveAgentClick()', '  private async openAgentClick('),
@@ -106,7 +106,7 @@ function router(env, launch) {
   ].join('\n');
   const page = methods(handlers, {
     SessionSelection, ConnectionState, launchRoot, launchTab, parseHiddenTabs, decodeAgentNotifyTarget: JSON.parse,
-    verifyLaunch, launchDenied, ChatDraft,
+    verifyLaunch, launchDenied, ChatDraft, replaceTopDetail, sessionIdForPane,
     systemDateTime: { getUptime: Date.now, TimeType: { STARTUP: 0 } }, WorkspaceFilters: class {}
   }, part(index, 'class SessionRoute', '@Component\nstruct BotDetailPage'));
   const stack = [];
@@ -338,7 +338,7 @@ test('only first interactive foreground counts. At 999ms one exact detail opens 
   const gate = Promise.withResolvers();
   env.before = key => key === 'tabs' ? gate.promise : undefined;
   for (const [field, value] of [
-    ['isForeground', false], ['privacyAgreed', false], ['privacyChecked', false], ['locked', true],
+    ['isForeground', false], ['pageVisible', false], ['sheetOpen', true], ['privacyAgreed', false], ['privacyChecked', false], ['locked', true],
     ['security', undefined], ['appLock', { isLocked: () => true }], ['clientReady', false], ['metrics', { width: 0, height: 0 }]
   ]) {
     const previous = page[field];
@@ -465,7 +465,7 @@ test('manual navigation, gestures, overlays, foreground loss, lock, destruction 
     p => p.changeSection('activity'), p => p.changeSection('feed'), p => p.selectHost(env.host.profile),
     p => p.handleBottomTabTap('more'), p => p.openPairing(), p => p.openDiagnostics(hostId),
     p => p.openSessionFilter(), p => p.onBackPress(), p => p.navigationRequest++,
-    p => p.locked = true, p => p.isForeground = false, p => p.launch.background(), p => p.launch.dispose(),
+    p => p.pageVisible = false, p => p.sheetOpen = true, p => p.locked = true, p => p.isForeground = false, p => p.launch.background(), p => p.launch.dispose(),
     p => p.launch.removeHost(hostId), p => p.stack.push({ name: 'manual' }),
     p => { p.agentClick = '{}'; p.openAgentClick = () => {}; p.receiveAgentClick(); }
   ]) {
@@ -652,3 +652,51 @@ test('both compact and wide navigation allow one create route at a time and prom
     assert.equal(stack[1].param.hostId, 'b');
   }
 });
+
+for (const compact of [true, false]) {
+  test('same restored detail stays single and Back reveals its root, compact=' + compact, async t => {
+    const { env, page } = fixture(t);
+    page.compact = () => compact;
+    page.activateRestored = route => route.restored = false;
+    cache(env);
+    page.tryLaunch();
+    await settle();
+    const route = page.stack[0].param;
+    page.openDetail('session', route);
+    assert.equal(route.restored, false);
+    assert.equal(page.stack.length, 1);
+    page.popPage();
+    assert.equal(page.section, 'agents');
+    assert.equal(page.stack.length, 0);
+  });
+}
+for (const action of ['pair', 'notification', 'back', 'gesture', 'manual']) {
+  test(action + ' retires the pending preview and its delayed verification', async t => {
+    const { env, page } = fixture(t);
+    cache(env);
+    const gate = Promise.withResolvers();
+    env.before = () => gate.promise;
+    page.tryLaunch();
+    await settle();
+    assert.equal(page.stack[0].name, 'launch-preview');
+    if (action === 'notification') {
+      page.agentClick = '{}';
+      page.openAgentClick = () => {};
+      page.receiveAgentClick();
+    } else if (action === 'pair') {
+      page.pairingUri = 'orca://pair?code=sample';
+      page.receivePairing();
+    } else if (action === 'back') {
+      assert.equal(page.onBackPress(), true);
+    } else if (action === 'gesture') {
+      page.paths.pop();
+      page.syncRoute();
+    } else page.changeSection('activity');
+    gate.resolve();
+    await settle();
+    assert.equal(page.stack.length, 0);
+    assert.equal(page.launchPreview, undefined);
+    assert.deepEqual(env.calls, [['status']]);
+    assert.equal(page.section, action === 'manual' ? 'activity' : 'agents');
+  });
+}

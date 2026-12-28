@@ -65,7 +65,6 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want): void {
-    this.launch?.cancel();
     this.receivePairing(want);
     this.receiveAgent(want);
   }

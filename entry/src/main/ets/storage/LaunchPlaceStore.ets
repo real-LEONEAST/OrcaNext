@@ -23,6 +23,7 @@ export class LaunchPlaceStore {
   private suspension = 0;
   private deadlineTimer = -1;
   private stableTimer = -1;
+  onSuperseded?: () => void;
   private readonly removed = new Set<string>();
 
   constructor(context: common.UIAbilityContext) {
@@ -58,6 +59,9 @@ export class LaunchPlaceStore {
     this.revision++;
     this.settled = true;
     clearTimeout(this.deadlineTimer);
+    const superseded = this.onSuperseded;
+    this.onSuperseded = undefined;
+    superseded?.();
     // A later intent can arrive while put/flush is still in flight. Queue its safe root after
     // the counter so an interrupted decision cannot count as an unstable page visit.
     if (this.counting) {
@@ -121,6 +125,7 @@ export class LaunchPlaceStore {
   }
 
   dispose(): void {
+    this.onSuperseded = undefined;
     this.cancel();
     clearTimeout(this.stableTimer);
   }

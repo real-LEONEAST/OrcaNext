@@ -270,7 +270,7 @@ test('the top route alone can confirm. Cold restore, lock, modal focus, group an
   const page = component(index, ['syncRead', 'syncVisibleChat', 'viewChanged', 'chatVisibility', 'canShowFeedback',
     'interactive', 'activateRestored', 'destinationVisibility', 'destinationFocus', 'botAgentOpened', 'markRead'], {
     paths: { size: () => stack.length, getAllPathName: () => stack.map(r => r.name), getParamByIndex: i => stack[i]?.param },
-    clientReady: true, privacyChecked: true, privacyAgreed: true, securityReady: true, isForeground: true,
+    pageVisible: true, clientReady: true, privacyChecked: true, privacyAgreed: true, securityReady: true, isForeground: true,
     security: { privacyAccepted: () => true }, metrics: { width: 320, height: 480 },
     client: { rpcFor: () => rpc, getHostSnapshot: () => ({ state: connected, connectionEpoch: 1 }) },
     viewed: new ViewedActivity(),

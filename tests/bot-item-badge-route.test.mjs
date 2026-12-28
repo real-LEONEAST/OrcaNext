@@ -260,7 +260,7 @@ function router() {
     rpcFor: () => ({ listBots: async () => ({ bots: [bot] }) })
   };
   const page = Object.assign(new Router(), {
-    paths, client, navigationRequest: 0, reportChrome() {}, notifier() {}, selectHost() {},
+    paths, client, pageVisible: true, interactive: () => true, navigationRequest: 0, reportChrome() {}, notifier() {}, selectHost() {},
     itemCounts: { syncHosts() {} },
     openDetail(name, param) {
       paths.pushPathByName(name, param);
