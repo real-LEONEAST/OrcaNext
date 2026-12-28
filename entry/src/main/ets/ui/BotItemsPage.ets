@@ -1029,7 +1029,12 @@ export struct BotItemsPage {
       }.width('100%').alignItems(VerticalAlign.Top)
         .onClick(() => this.select(item.uid))
       ForEach(this.listAsks.filter(state => !this.selectMode && state.uid === item.uid), (state: BotAskState) => {
-        BotListAsk({ answers: state, hostId: this.hostId, botId: this.bot?.id ?? '', content: this.listAnswer })
+        BotListAsk({
+          answers: state, hostId: this.hostId, botId: this.bot?.id ?? '',
+          available: this.canReply(), caps: this.caps, attachments: this.listAttachments,
+          isCurrent: (card: BotAskCard) => this.currentCard(card, false),
+          onSubmit: (card: BotAskCard) => this.submitDecisionReply(card, false)
+        })
       }, (state: BotAskState) => JSON.stringify([state.hostId, state.botId, state.uid]))
       if (this.snoozeLabel(item.snoozedUntil)) {
         Text(this.snoozeLabel(item.snoozedUntil)).fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
@@ -1054,13 +1059,8 @@ export struct BotItemsPage {
   }
 
   @LocalBuilder
-  listAnswer(card: BotAskCard) {
+  listAttachments(card: BotAskCard) {
     this.attachments(card.ask.files?.slice() ?? [], card.ask.images?.slice())
-    BotItemDecisionCard({
-      ask: card.ask, hostId: this.hostId, caps: this.caps, answers: card.answers, available: this.canReply(),
-      isCurrent: () => this.currentCard(card, false),
-      onSubmit: () => this.submitDecisionReply(card, false)
-    })
   }
 
   @Builder
@@ -1764,11 +1764,21 @@ struct BotListAsk {
   @ObjectLink answers: BotAskState;
   @Prop hostId: string = '';
   @Prop botId: string = '';
-  @BuilderParam content: (card: BotAskCard) => void;
+  @Prop available: boolean = false;
+  @Prop caps: string[] = [];
+  @Require isCurrent: (card: BotAskCard) => boolean = () => false;
+  @Require onSubmit: (card: BotAskCard) => void = () => {};
+  @BuilderParam attachments: (card: BotAskCard) => void;
 
   build() {
     ForEach(askCards(this.answers, this.hostId, this.botId, this.answers.uid), (card: BotAskCard) => {
-      this.content(card)
+      this.attachments(card)
+      // ArkUI can only update live props on a direct child of the view that issues the update.
+      BotItemDecisionCard({
+        ask: card.ask, hostId: this.hostId, caps: this.caps, answers: card.answers, available: this.available,
+        isCurrent: () => this.isCurrent(card),
+        onSubmit: () => this.onSubmit(card)
+      })
     }, (card: BotAskCard) => card.key)
   }
 }

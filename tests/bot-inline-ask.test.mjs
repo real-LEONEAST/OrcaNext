@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
 import * as decisions from '../entry/src/main/ets/ui/models/BotItemDecisions.ets';
 import { projectItemActivity } from '../entry/src/main/ets/ui/models/BotItemActivity.ets';
 import { extractBotItemAttachments } from '../entry/src/main/ets/rpc/BotItemAttachments.ets';
 import { botItemNoteUpdate } from '../entry/src/main/ets/rpc/BotItemMail.ets';
-import { BOTS_ITEMS, ITEM_COMMENT_ID, ITEM_COMMENT_SKIPPED, ITEM_QUESTION_ID } from '../entry/src/main/ets/rpc/BotRpc.ets';
+import { BOTS_ITEMS, ITEM_COMMENT_ID, ITEM_COMMENT_SKIPPED, ITEM_QUESTION_ID, itemEventNumber } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import {
   askCards, beginAskRead, BotAskSession, botAskSession, canReadInlineAsk, openAskSource
@@ -268,6 +269,23 @@ test('a source click uses the latest owned item chat id, falling back to details
 
 const code = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '.ets', import.meta.url), 'utf8');
 
+// Optional standalone SDK outputs from ets-loader (partial update) and es2abc --module.
+// The plain TypeScript harness below cannot detect a dropped ArkUI getter or a wrong update owner.
+const askBuildDir = process.env.ORCANEXT_ASK_BUILD_DIR;
+if (askBuildDir) {
+  test('compiled detailAsk is callable and BotListAsk owns both creation and updates of the list card', () => {
+    const js = readFileSync(join(askBuildDir, 'BotItemsPage.js'), 'utf8');
+    const abc = readFileSync(join(askBuildDir, 'BotItemsPage.abc'));
+    assert.ok(abc.includes('#detailAsk'));
+    assert.match(js, /\bdetailAsk\(\) \{/);
+    assert.doesNotMatch(js, /get detailAsk|this\.detailAsk\b(?!\()/);
+    assert.equal(js.match(/this\.detailAsk\(\)/g)?.length, 7);
+    const [page, list] = js.split('class BotListAsk extends ViewPU');
+    assert.match(page, /new BotListAsk\(this,[^]*?this\.updateStateVarsOfChildByElmtId\(elmtId, \{[^}]*available: this\.canReply\(\)/);
+    assert.match(list, /new BotItemDecisionCard\(this,[^]*?this\.updateStateVarsOfChildByElmtId\(elmtId, \{[^}]*caps: this\.caps[^}]*available: this\.available/);
+  });
+}
+
 // Execute the card's real non-DSL methods, including the progress call from the device stack.
 function component(name, methods, deps, fields) {
   const text = code(name);
@@ -501,17 +519,166 @@ test('the complete bot_ask string set is referenced and translated with matching
 
 function detailView(session, fetchItem, overrides = {}) {
   return component('BotItemsPage', ['readItem', 'publishItem', 'detailAsk', 'select', 'resetDetail', 'cancelPosition', 'online',
-    'currentCard', 'currentDetail', 'canReply', 'mediaAvailable', 'submitDecisionReply'], {
+    'currentCard', 'currentDetail', 'canReply', 'mediaAvailable', 'submitDecisionReply',
+    'aboutToAppear', 'requestRefresh', 'refresh', 'currentRead', 'loadPartialAsks'], {
     BOTS_ITEMS, ConnectionState: { Connected: 'connected' },
+    itemEventNumber, needsDecisionHistory: decisions.needsDecisionHistory, snapshots: { write() {} },
+    pairingScope: profile => profile.hostId, snapshotKind: () => 'items', friendlyError: e => e.message,
     beginAskRead, projectItemActivity, retainEarlierEvents: decisions.retainEarlierEvents,
     $r: key => key, localized: key => key
   }, { uid: item.uid, bot: { id: 'bot' }, hostId: 'host', epoch: 2, token: 7, visible: true,
-    caps, state: 'connected', mediaHost: 'host', mediaEpoch: 2, needsYouOpen: true, refresh: () => {},
+    caps, state: 'connected', mediaHost: 'host', mediaEpoch: 2, needsYouOpen: true,
     itemScroll: { currentOffset: () => ({ yOffset: 0 }) },
     service: { getHostSnapshot: () => ({ state: 'connected', profile: { hostId: 'host' }, connectionEpoch: 2 }) },
     write: () => assert.fail('unexpected write'),
     askSession: () => session, fetchItem, positionAfterLayout() {}, ...overrides });
 }
+
+// Evaluate the two actual ArkUI argument objects. For a retained key only @Prop values
+// change, while the captured card, callbacks and paging state stay on the same instance.
+function listCardFor(view) {
+  const [parent, list] = code('BotItemsPage').split('struct BotListAsk');
+  assert.match(list, /@ObjectLink answers: BotAskState/);
+  assert.match(list, /@Prop available: boolean/);
+  assert.match(list, /@Prop caps: string\[\]/);
+  assert.match(list, /ForEach\(askCards\([^]*?this\.attachments\(card\)[^]*?BotItemDecisionCard\(\{[^]*?=> card\.key\)/);
+  assert.doesNotMatch(parent, /\blistAnswer\b/);
+  function bindings(source, child, param) {
+    const props = source.match(new RegExp(child + '\\((\\{[^]*?\\n\\s*\\})\\)'))[1];
+    const { outputText } = ts.transpileModule('return (' + props + ')', {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 }
+    });
+    return Function(param, outputText);
+  }
+  const containerProps = bindings(parent, 'BotListAsk', 'state');
+  const childProps = bindings(list, 'BotItemDecisionCard', 'card');
+  const [state] = view.listAsks;
+  const container = containerProps.call(view, state);
+  const currentCard = () => askCards(container.answers, container.hostId, container.botId, item.uid)[0];
+  const original = currentCard();
+  const card = Object.assign(cardFor(state), childProps.call(container, original));
+  function updateProps(target, props) {
+    target.available = props.available;
+    target.caps = props.caps;
+  }
+  function render(available) {
+    assert.equal(view.listAsks[0], state);
+    assert.equal(currentCard().key, original.key);
+    updateProps(container, containerProps.call(view, state));
+    updateProps(card, childProps.call(container, original));
+    assert.equal(card.available, available);
+    assert.deepEqual(card.caps, view.caps);
+    assert.equal(card.editable(card.questions()[0].index), available);
+  }
+  return { card, render };
+}
+
+function twoQuestions() {
+  const path = '@/agent-session-attachments/00000000-0000-0000-0000-000000000001/';
+  const context = '资料\n' + path + 'one.pdf\n' + path + 'two.pdf';
+  const prompts = ['版本', '日期'].map((prompt, i) => ({
+    prompt, options: (i ? ['今天', '明天'] : ['A', 'B']).map(label => ({ label })), recommended: 0
+  }));
+  const question = { eventId: 'e10', text: context, decisions: decisions.fromAsk({ questions: prompts }) };
+  const ask = event('e10', prompts);
+  ask.data.ask.context = context;
+  return { item: { ...item, question }, events: [ask] };
+}
+
+test('a retained list card tracks queued refresh, back from detail, disconnect and reconnect', async () => {
+  const data = twoQuestions(), session = fresh();
+  const host = { profile: { hostId: 'host' }, state: 'connected', connectionEpoch: 2 };
+  const gates = Array.from({ length: 4 }, () => Promise.withResolvers());
+  let notify, reads = 0;
+  const rpc = {
+    status: async () => ({ capabilities: reads === 1 ? [BOTS_ITEMS] : caps }),
+    readBotItems: async () => { await gates[reads++].promise; return { items: [data.item] }; }
+  };
+  const view = detailView(session, async () => data, {
+    active: true, scope: 'items', epoch: 0, items: [], selected: [], seen: 0,
+    service: { observeHosts: callback => { notify = callback; }, getHostSnapshot: () => host, rpcFor: () => rpc }
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  view.aboutToAppear();
+  notify();
+  view.requestRefresh();
+  gates[0].resolve();
+  await settle();
+  assert.equal(reads, 2);
+  const { card, render } = listCardFor(view);
+  assert.equal(card.available, false);
+  render(false);
+  gates[1].resolve();
+  await settle();
+  render(true);
+  await view.select(item.uid);
+  assert.equal(card.isCurrent(), false);
+  assert.equal(view.detailAsk(), card.ask);
+  await view.select('');
+  render(false);
+  gates[2].resolve();
+  await settle();
+  render(true);
+  host.state = 'disconnected';
+  notify();
+  render(false);
+  host.state = 'connected';
+  host.connectionEpoch++;
+  notify();
+  render(false);
+  gates[3].resolve();
+  await settle();
+  render(true);
+  host.connectionEpoch++;
+  assert.equal(card.editable(0), false);
+  card.onSubmit(card.ask);
+  host.connectionEpoch--;
+  read(session, { item: { ...item, waitingAsk: 'e20', lastEventId: 'e20' }, events: [event('e20')] });
+  assert.equal(card.isCurrent(), false);
+  card.onSubmit(card.ask);
+  checkRetired(card, decisionDraft('host', card.ask, 0, []));
+});
+
+test('two PDFs and two recommended index-zero choices allow edits at every step and one verified submit', async () => {
+  const data = twoQuestions(), session = fresh();
+  const state = session.state(item.uid);
+  session.accept(beginAskRead(), data.item);
+  const { rpc, reads, writes } = fixture(() => data);
+  const sending = [];
+  const view = detailView(session, async () => data, {
+    uid: '', listAsks: [state], write: action => sending.push(action()),
+    service: { getHostSnapshot: () => ({ profile: { hostId: 'host' }, state: 'connected', connectionEpoch: 2 }),
+      rpcFor: () => rpc }
+  });
+  const { card, render } = listCardFor(view);
+  assert.deepEqual(card.ask.files.map(file => file.name), ['one.pdf', 'two.pdf']);
+  for (const index of [0, 1]) {
+    render(true);
+    const question = card.questions()[0];
+    assert.equal(question.index, index);
+    assert.equal(question.decision.replies[0].recommended, true);
+    assert.equal(card.progress(), index + '/2');
+    assert.equal(card.canSubmit(index), false);
+    card.submit(index);
+    assert.equal(sending.length, 0);
+    card.update(index, pickDecision(card.draft(index), question.decision, question.decision.replies[0].label));
+    if (!index) card.move(0, 1);
+  }
+  assert.equal(read(session, data), card.ask);
+  render(true);
+  assert.equal(card.progress(), '2/2');
+  assert.equal(card.canSubmit(1), true);
+  assert.deepEqual(card.draft(1).labels, ['今天']);
+  card.move(1, -1);
+  assert.deepEqual(card.draft(0).labels, ['A']);
+  card.submit(0);
+  card.submit(0);
+  await Promise.all(sending);
+  assert.equal(sending.length, 1);
+  assert.equal(reads.length, 1);
+  assert.deepEqual(writes.map(w => [w.questionId, w.text]), [['e10', '版本 → A\n日期 → 今天']]);
+  assert.equal(state.ask, undefined);
+});
 
 test('detail gates the live card and rejects a stale submit even after an otherwise matching read', async () => {
   const view = detailView(fresh(), async () => page);
