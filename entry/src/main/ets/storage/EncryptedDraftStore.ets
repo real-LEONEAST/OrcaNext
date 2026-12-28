@@ -105,7 +105,7 @@ export class EncryptedDraftStore {
         if (!current()) return;
         await this.recover(name);
         if (!current()) return;
-        if (!change.record.text) await this.files.remove(name);
+        if (!change.record.text) await this.purge(name);
         else if (!await this.files.replace(name, JSON.stringify(change.record), DRAFT_TOTAL_BYTES, current)) {
           throw new Error('Draft not saved');
         }

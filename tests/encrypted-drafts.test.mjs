@@ -229,3 +229,42 @@ test('a failed draft unlink survives restart and ordinary clear, unrelated draft
   assert.equal(files.get(other),untouched);
   assert.equal((await get(retry)).text,'');
 });
+
+for(const action of ['clear','accepted'])test('restarting after failed unlink never restores '+action+' text',async t=>{
+  const book=open(),source=await get(book);
+  source.editText('do not restore');
+  await book.storage.flush();
+  const name=[...files.keys()][0];
+  const unlink=fileIo.unlink;
+  t.mock.method(fileIo,'unlink',async key=>{
+    if(key===name)throw Error('temporarily busy');
+    return unlink(key);
+  });
+  const copy=book.preview('h','session','a');
+  if(action==='clear')copy.editText('');
+  else source.acceptSent(source.version);
+  await book.storage.flush();
+  assert.equal(source.storageFailed,true);
+  assert.equal(source.text,'');
+  if(action==='clear')assert.equal(copy.storageFailed,true);
+  assert.ok(files.has(name));
+  t.mock.restoreAll();
+  const reboot=await get();
+  assert.equal(reboot.text,'');
+  assert.equal(files.size,0);
+});
+
+test('an overlapping editor must not keep the accepted version or turn a subsequent new edit into a conflict',async()=>{
+  const book=open(),live=await get(book);
+  live.editText('old');await book.storage.flush();
+  const copy=book.preview('h','session','a');
+  assert.equal(copy.text,'old');
+  live.acceptSent(live.version);
+  await book.storage.flush();
+  assert.equal(copy.text,'');
+  assert.deepEqual(copy.replacement,{raw:'',caret:0});
+  copy.editText('later');
+  await book.storage.flush();
+  assert.equal(copy.storageFailed,false);
+  assert.equal((await get()).text,'later');
+});

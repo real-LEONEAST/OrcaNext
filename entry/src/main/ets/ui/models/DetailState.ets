@@ -244,6 +244,19 @@ export class ChatDraft {
     this.acceptedVersion = version;
     this.fileReferences = [];
     this.replaceText('');
+    // A second editor may already have been showing this version when Send
+    // started. Retire its matching text without feeding another edit back.
+    this.editors.forEach(copy => {
+      if (copy.retired || copy.unsyncedEdit || copy.previewConflict || copy.ownerVersion !== version) return;
+      copy.ownerVersion = this.version;
+      copy.waitingForSentClear = false;
+      copy.deferred = undefined;
+      if (copy.text) {
+        copy.text = '';
+        copy.caret = 0;
+        copy.replacement = { raw: '', caret: 0 };
+      }
+    });
   }
 
   interruptUploads(): void {
