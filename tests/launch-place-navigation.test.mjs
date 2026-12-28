@@ -1,3 +1,4 @@
+import { findBotConversation, cachedBotHome, pendingBotHome } from '../entry/src/main/ets/app/BotConversations.ets';
 import test from 'node:test';
 import { parseHiddenTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import assert from 'node:assert/strict';
@@ -98,6 +99,7 @@ function router(env, launch) {
     part(index, '  private syncRoute()', '  private foregroundChanged()'),
     part(index, '  private canShowFeedback()', '  private syncItemCounts()'),
     part(index, '  private handleBottomTabTap(', '  private openMoreTab('),
+    part(index, '  private openHomeBot(', '  // Called by ViewedActivity'),
     part(index, '  private openDetail(', '  @Builder\n  diagnosticsContent()'),
     part(index, '  private selectHost(host:', '  private openHost('),
     part(index, '  onBackPress(): boolean', '  private compact()'),
@@ -106,6 +108,7 @@ function router(env, launch) {
   ].join('\n');
   const page = methods(handlers, {
     SessionSelection, ConnectionState, launchRoot, launchTab, parseHiddenTabs, decodeAgentNotifyTarget: JSON.parse,
+    findBotConversation, cachedBotHome, pendingBotHome, pairingScope, localized: key => key, $r: key => key,
     verifyLaunch, launchDenied, ChatDraft, replaceTopDetail, sessionIdForPane,
     systemDateTime: { getUptime: Date.now, TimeType: { STARTUP: 0 } }, WorkspaceFilters: class {}
   }, part(index, 'class SessionRoute', '@Component\nstruct BotDetailPage'));
@@ -700,3 +703,59 @@ for (const action of ['pair', 'notification', 'back', 'gesture', 'manual']) {
     assert.equal(page.section, action === 'manual' ? 'activity' : 'agents');
   });
 }
+
+for (const compact of [true, false]) {
+  test('a tap commits detail before any awaited RPC and late A cannot displace B, compact=' + compact, async t => {
+    const { page, env } = fixture(t);
+    page.compact = () => compact;
+    const gate = Promise.withResolvers();
+    env.before = () => gate.promise;
+    const target = { hostId, paneKey: chatPaneKey('live-now'), worktreeId: 'folder:folder' };
+    const first = page.openAgent(target);
+    assert.equal(page.stack[0].name, 'opening-session');
+    page.openAgent(target);
+    assert.equal(page.stack.length, 1);
+    t.mock.timers.tick(2000);
+    const b = page.openAgent({ hostId, paneKey: chatPaneKey('wanted'), worktreeId: env.tree.id }, env.tree);
+    assert.equal(page.stack.length, 1);
+    assert.equal(page.stack[0].name, 'session');
+    assert.equal(page.stack[0].param.tree.id, env.tree.id);
+    gate.resolve();
+    await Promise.all([first, b]);
+    assert.equal(page.stack[0].name, 'session');
+    assert.deepEqual(env.calls, [['listing']]);
+    page.popPage();
+    assert.equal(page.stack.length, 0);
+  });
+}
+
+test('pending Bot lookup is backable, offline stays retryable, cold and warm homes never await open', async t => {
+  const { page, env } = fixture(t);
+  const gate = Promise.withResolvers();
+  env.before = () => gate.promise;
+  const target = { hostId, paneKey: chatPaneKey('live-now'), worktreeId: 'folder:folder' };
+  const first = page.openAgent(target);
+  page.popPage();
+  gate.resolve();
+  await first;
+  assert.equal(page.stack.length, 0);
+  env.host.state = ConnectionState.Idle;
+  await page.openAgent(target);
+  assert.ok(page.openingProblem);
+  const opening = page.stack[0].param;
+  env.host.state = ConnectionState.Connected;
+  await page.resolveAgent(opening);
+  assert.equal(page.stack[0].name, 'bot-chat');
+  page.popPage();
+  env.calls = [];
+  const row = { hostId, bot: env.listing.bots[0] };
+  page.openHomeBot(row);
+  assert.equal(page.stack[0].name, 'home-bot-chat');
+  assert.equal(page.stack[0].param.verifyHome, true);
+  assert.equal(page.stack[0].param.chat.id, '');
+  page.popPage();
+  cache(env, 'warm', row.bot.id);
+  page.openHomeBot(row);
+  assert.equal(page.stack[0].param.chat.id, 'warm');
+  assert.deepEqual(env.calls, []);
+});

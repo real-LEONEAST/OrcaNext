@@ -1,4 +1,4 @@
-import { cachedBotHome, openBotHomeConversation, previewBotDirectory, readBotConversations } from '../app/BotConversations';
+import { cachedBotHome, pendingBotHome, previewBotDirectory, readBotConversations } from '../app/BotConversations';
 import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import type { BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
@@ -628,17 +628,14 @@ export struct BotConversationsPage {
     this.actionProblem = '';
   }
 
-  private async openChat(bot: DesktopBot, chat?: BotConversation, home: boolean = false): Promise<void> {
+  private openChat(bot: DesktopBot, chat?: BotConversation, home: boolean = false): void {
     if ((!home && !chat) || this.actionBusy || this.state !== ConnectionState.Connected ||
       this.botStatus.phase !== 'ready') {
       return;
     }
     this.actionProblem = '';
     const host = this.hostId;
-    const epoch = this.epoch;
-    const request = ++this.actionRequest;
-    const current = (): boolean => this.visible && this.active && this.hostId === host &&
-      this.epoch === epoch && this.state === ConnectionState.Connected && request === this.actionRequest;
+    this.actionRequest++;
     this.searchInput.stopEditing();
     if (!this.query.trim()) {
       this.scrollPosition.save(host, bot.id, this.listScroller.currentOffset().yOffset);
@@ -647,35 +644,9 @@ export struct BotConversationsPage {
       this.onOpen(chat, bot, false);
       return;
     }
-    if (home || chat?.home) {
-      const cached = cachedBotHome(this.service!.chatTails, host, bot, chat);
-      if (cached) {
-        this.onOpen(cached, bot, true);
-        return;
-      }
-    }
-    this.actionBusy = true;
-    try {
-      const rpc = this.service!.rpcFor(host);
-      const target = await openBotHomeConversation(rpc, bot, chat);
-      if (current()) {
-        if (this.botId === bot.id) {
-          this.loadChats(true);
-        }
-        this.onOpen(target, bot, false);
-      }
-    } catch (error) {
-      if (current()) {
-        this.actionProblem = sendError(error as Error, localized($r('app.string.bot_open_failed')));
-        if (this.botId === bot.id) {
-          this.loadChats(true);
-        }
-      }
-    } finally {
-      if (request === this.actionRequest) {
-        this.actionBusy = false;
-      }
-    }
+    const identity = pairingScope(this.service!.getHostSnapshot(host)?.profile);
+    const cached = cachedBotHome(this.service!.chatTails, host, bot, chat, identity);
+    this.onOpen(cached ?? pendingBotHome(bot), bot, true);
   }
 
   private readonly summaryReads = new Map<string, number>();

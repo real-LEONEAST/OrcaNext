@@ -6,13 +6,26 @@ import { BotConversation, DesktopBot, RuntimeBotChatTreeRow, RuntimeRpc, Session
 import { ChatTailCache } from '../storage/ChatTailCache';
 
 export function cachedBotHome(cache: ChatTailCache, hostId: string, bot: DesktopBot,
-  chat?: BotConversation): BotConversation | undefined {
+  chat?: BotConversation, identity?: string): BotConversation | undefined {
+  if (identity !== undefined) {
+    const scoped = cache.localPreview(hostId, identity, chat?.liveSessionId ?? '', '', '', bot.id);
+    if (!scoped) return undefined;
+    if (chat) return chat.home && !chat.closed && chat.liveSessionId === scoped.sessionId ? chat : undefined;
+    return { id: scoped.sessionId, liveSessionId: scoped.sessionId, title: null, home: true,
+      agent: bot.agent ?? '', agentSource: 'bot', worktreeId: bot.folderWorkspaceId };
+  }
   if (chat) {
     return chat.home && !chat.closed && chat.liveSessionId && cache.read(hostId, chat.liveSessionId) ? chat : undefined;
   }
   const page = cache.botHome(hostId, bot.id);
   return page ? { id: page.sessionId, liveSessionId: page.sessionId, title: null, home: true,
     agent: bot.agent ?? '', agentSource: 'bot', worktreeId: bot.folderWorkspaceId } : undefined;
+}
+
+// An explicit tap can enter the Bot detail before the host has resolved its home.
+// Empty ids never mount a ChatPane, subscribe to a chat, or become a launch target.
+export function pendingBotHome(bot: DesktopBot): BotConversation {
+  return { id: '', title: null, home: true, agent: bot.agent ?? '', worktreeId: bot.folderWorkspaceId };
 }
 
 // Callers that navigate, launch or mark read must await a live directory. A preview

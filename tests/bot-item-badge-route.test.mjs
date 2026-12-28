@@ -1,3 +1,6 @@
+import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+import { sessionIdForPane } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -247,16 +250,16 @@ function router() {
     '}'
   ].join('\n');
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const bindings = { ConnectionState, findBotConversation, SessionSelection: class {}, $r: x => x, localized: x => x };
+  const bindings = { ConnectionState, findBotConversation, ChatDraft, pairingScope, sessionIdForPane, SessionSelection: class {}, $r: x => x, localized: x => x };
   const Router = Function(...Object.keys(bindings), js + '\nreturn Router;')(...Object.values(bindings));
   const stack = [{ name: 'chat', param: {} }];
   const paths = {
     size: () => stack.length, getAllPathName: () => stack.map(row => row.name), getParamByIndex: i => stack[i].param,
-    pushPathByName: (name, param) => stack.push({ name, param }), pop: () => stack.pop()
+    replacePath: path => stack.splice(-1, 1, path), pushPathByName: (name, param) => stack.push({ name, param }), pop: () => stack.pop()
   };
   const client = {
     listHostSnapshots() { return [this.getHostSnapshot('h')]; },
-    getHostSnapshot: hostId => ({ profile: { hostId }, state: ConnectionState.Connected, connectionEpoch: 1 }),
+    chatTails: { localPreview() {} }, getHostSnapshot: hostId => ({ profile: { hostId, publicKeyB64: 'key' }, state: ConnectionState.Connected, connectionEpoch: 1 }),
     rpcFor: () => ({ listBots: async () => ({ bots: [bot] }) })
   };
   const page = Object.assign(new Router(), {

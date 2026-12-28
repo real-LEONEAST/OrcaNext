@@ -8,7 +8,7 @@ import {
 import { AgentNotify } from '../app/AgentNotify';
 import { AgentAlert, AgentNotifyTarget, decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import {
-  cachedBotHome, findBotConversation, readBotConversations, readBotDirectory, readBotTabsResult, readOrOpenBotHome
+  cachedBotHome, findBotConversation, pendingBotHome, readBotConversations, readBotDirectory, readBotTabsResult, readOrOpenBotHome
 } from '../app/BotConversations';
 import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
@@ -24,6 +24,7 @@ import { BotConversation, DesktopBot, Repo, SessionTab, SessionTabs, Worktree } 
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { isPublishedTabSnapshot } from '../ui/models/SessionManagement';
 import { RecoveryStage } from '../session/RecoveryMetrics';
+import { pairingScope } from '../storage/EncryptedSnapshotCache';
 import { CachedChatTail } from '../storage/ChatTailCache';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
@@ -196,6 +197,29 @@ class SessionRoute {
   constructor(hostId: string, tree: Worktree) {
     this.hostId = hostId;
     this.tree = tree;
+  }
+}
+
+class OpeningSession {
+  readonly hostId: string;
+  readonly identity: string;
+  readonly target: AgentTarget;
+  readonly tree?: Worktree;
+  readonly time?: number;
+  readonly fromNotice: boolean;
+  readonly preview?: CachedChatTail;
+  generation = 0;
+  epoch = -1;
+
+  constructor(target: AgentTarget, identity: string, fromNotice: boolean, tree?: Worktree, time?: number,
+    preview?: CachedChatTail) {
+    this.hostId = target.hostId;
+    this.target = target;
+    this.identity = identity;
+    this.fromNotice = fromNotice;
+    this.tree = tree;
+    this.time = time;
+    this.preview = preview;
   }
 }
 
@@ -890,7 +914,7 @@ struct BotDetail {
       this.webTabs = [];
       this.webNotice = '';
     }
-    this.draft = this.drafts.chat(this.route!.hostId, chat.liveSessionId ?? chat.id);
+    if (chat.id) this.draft = this.drafts.chat(this.route!.hostId, chat.liveSessionId ?? chat.id);
     this.chat = chat;
   }
 
@@ -1782,6 +1806,10 @@ struct BotDetail {
               historyState: this.capabilities.includes(BROWSER_HISTORY),
               canStop: this.capabilities.includes(BROWSER_STOP) }).layoutWeight(1)
           }, (page: string) => this.route!.hostId + ':' + this.browserWorktreeId() + ':' + page)
+        } else if (!this.chat.id) {
+          if (!this.homeProblem && this.state === ConnectionState.Connected) {
+            Notice({ title: localized($r('app.string.loading_chat')) })
+          }
         } else {
           ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
             ChatPane({ service: this.service, hostId: this.route!.hostId,
@@ -1921,6 +1949,8 @@ struct Index {
   private pendingLaunch?: PendingLaunch;
   private launchStarted = false;
   private chosenBot = '';
+  @State private openingProblem: string = '';
+  @State private openingDraft: ChatDraft = new ChatDraft();
   private openingBotKey = '';
   private openingBotRequest = 0;
   private dragStartWidth: number = 0;
@@ -2555,7 +2585,9 @@ struct Index {
       this.paths.getParamByIndex(this.paths.size() - 1) as BotRoute : undefined;
     const items = this.topRoute === 'bot-items' ?
       this.paths.getParamByIndex(this.paths.size() - 1) as BotItemsRoute : undefined;
-    this.detailHost = session?.hostId ?? bot?.hostId ?? items?.hostId ?? '';
+    const opening = this.topRoute === 'opening-session' ?
+      this.paths.getParamByIndex(this.paths.size() - 1) as OpeningSession : undefined;
+    this.detailHost = session?.hostId ?? bot?.hostId ?? items?.hostId ?? opening?.hostId ?? '';
     this.selectedTree = session?.tree.id ?? '';
     this.selectedBotChat = bot?.chat.id ?? '';
     if (this.countRoute && this.countRoute instanceof BotRoute && this.countRoute !== bot) this.countRoute.refreshTabs?.(false);
@@ -2629,6 +2661,7 @@ struct Index {
 
   private syncVisibleChat(): void {
     this.resumeNotice?.();
+    if (this.topRoute === 'opening-session') this.resumeOpening();
     const name = this.paths.getAllPathName().pop() ?? '';
     const bot = isBotChatRoute(name);
     const route = bot || name === 'session' ?
@@ -3058,47 +3091,13 @@ struct Index {
     this.openDetail('bot-groups', new HostToolsRoute(hostId, '', '', groupId));
   }
 
-  private async openHomeBot(row: HomeBotRow): Promise<void> {
-    this.launch?.cancel();
-    if (this.openingBotKey === row.key && this.openingBotRequest === this.navigationRequest) {
-      return;
-    }
-    const request = ++this.navigationRequest;
+  private openHomeBot(row: HomeBotRow): void {
+    if (!this.interactive()) return;
     const host = this.client!.getHostSnapshot(row.hostId);
-    if (host?.state !== ConnectionState.Connected) {
-      this.agentProblem = localized($r('app.string.agent_problem_target_not_connected'));
-      return;
-    }
-    const cached = cachedBotHome(this.client!.chatTails, row.hostId, row.bot);
-    if (cached) {
-      this.agentProblem = '';
-      this.showHomeBot(row, cached, true);
-      return;
-    }
-    this.openingBotKey = row.key;
-    this.openingBotRequest = request;
+    if (!host || host.fault?.action === 'pair') return;
+    const cached = cachedBotHome(this.client!.chatTails, row.hostId, row.bot, undefined, pairingScope(host.profile));
     this.agentProblem = '';
-    const current = (): boolean => {
-      const next = this.client!.getHostSnapshot(row.hostId);
-      return request === this.navigationRequest && next?.state === ConnectionState.Connected &&
-        next.connectionEpoch === host.connectionEpoch;
-    };
-    try {
-      const chat = await readOrOpenBotHome(this.client!.rpcFor(row.hostId), row.bot, current);
-      if (current()) {
-        this.showHomeBot(row, chat);
-      } else if (request === this.navigationRequest) {
-        this.agentProblem = localized($r('app.string.agent_problem_target_changed'));
-      }
-    } catch (error) {
-      if (request === this.navigationRequest) {
-        this.agentProblem = friendlyError(error as Error, localized($r('app.string.agent_problem_open_bot_failed')));
-      }
-    } finally {
-      if (this.openingBotRequest === request) {
-        this.openingBotKey = '';
-      }
-    }
+    this.showHomeBot(row, cached ?? pendingBotHome(row.bot), true);
   }
 
   private showHomeBot(row: HomeBotRow, chat?: BotConversation, verifyHome: boolean = false): void {
@@ -3107,17 +3106,10 @@ struct Index {
     if (param instanceof BotRoute && param.chat.id === param.chat.liveSessionId) {
       param.stableChatId = '';
     }
-    if (!this.compact() && (this.topRoute === 'home-bot-chat' || this.topRoute === 'home-bot-catalog')) {
-      this.paths.replacePath({ name, param }, false);
-    } else {
-      this.paths.pushPath({ name, param }, this.compact());
-    }
-    this.syncRoute();
+    this.openDetail(name, param);
   }
 
   private async openAgent(target: AgentTarget, tree?: Worktree, time?: number, fromNotice: boolean = false): Promise<void> {
-    this.launch?.cancel();
-    const request = ++this.navigationRequest;
     if (!this.interactive()) return;
     const notice = fromNotice ? target as AgentNotifyTarget : undefined;
     if (notice?.key) {
@@ -3125,49 +3117,112 @@ struct Index {
       this.notifier()?.cancel(notice);
     }
     const host = this.client!.getHostSnapshot(target.hostId);
-    if (host?.state !== ConnectionState.Connected) {
+    if (!host || host.fault?.action === 'pair' || host.state === ConnectionState.Failed) {
       this.agentProblem = localized($r('app.string.agent_problem_target_not_connected'));
       return;
     }
-    const current = (): boolean => {
-      const next = this.client!.getHostSnapshot(target.hostId);
-      return request === this.navigationRequest && this.interactive() && next?.state === ConnectionState.Connected &&
-        next.connectionEpoch === host.connectionEpoch && this.client!.rpcFor(target.hostId) === rpc;
-    };
-    const rpc = this.client!.rpcFor(target.hostId);
+    const workspace = tree ?? this.agentFeed?.confirmedRows(target.hostId, host.connectionEpoch)?.find(row =>
+      row.worktreeId === target.worktreeId && row.paneKey === target.paneKey)?.tree;
+    const cutoff = fromNotice || (target as AgentActivityRow).paneUnread ? time : undefined;
+    this.agentProblem = '';
+    // A known worktree needs no Bot discovery or additional worktree.show before navigation.
+    if (workspace?.id === target.worktreeId && !workspace.isArchived && !/^(id:)?folder:/.test(target.worktreeId)) {
+      if (host.state === ConnectionState.Connected) this.selectHost(host.profile);
+      const route = new SessionRoute(target.hostId, workspace);
+      route.target = target;
+      route.targetEpoch = host.connectionEpoch;
+      route.targetTime = cutoff;
+      route.fromNotice = fromNotice;
+      this.openDetail('session', route, fromNotice);
+      return;
+    }
+    const top = this.paths.size() ? this.paths.getParamByIndex(this.paths.size() - 1) : undefined;
+    if (top instanceof OpeningSession && top.hostId === target.hostId &&
+      top.target.worktreeId === target.worktreeId && top.target.paneKey === target.paneKey) return;
+    const identity = pairingScope(host.profile);
+    if (!identity) return;
+    const sessionId = sessionIdForPane(target.paneKey);
+    const preview = sessionId ? this.client!.chatTails.localPreview(target.hostId, identity, sessionId) : undefined;
+    if (host.state === ConnectionState.Connected) this.selectHost(host.profile);
+    const opening = new OpeningSession(target, identity, fromNotice, workspace, cutoff,
+      preview && (!preview.location || preview.location.worktreeId === target.worktreeId) ? preview : undefined);
+    this.openingDraft = new ChatDraft();
+    this.openingProblem = '';
+    this.openDetail('opening-session', opening, fromNotice);
+    if (opening.epoch === -1) await this.resolveAgent(opening);
+  }
+
+  private resumeOpening(): void {
+    if (this.topRoute !== 'opening-session') return;
+    const opening = this.paths.getParamByIndex(this.paths.size() - 1) as OpeningSession;
+    if (!(opening instanceof OpeningSession)) return;
+    const host = this.client?.getHostSnapshot(opening.hostId);
+    if (!host || host.fault?.action === 'pair' || host.state === ConnectionState.Failed ||
+      pairingScope(host.profile) !== opening.identity || (opening.preview &&
+        this.client?.chatTails.localPreview(opening.hostId, opening.identity, opening.preview.sessionId) !== opening.preview)) {
+      this.popPage();
+      return;
+    }
+    if (!this.interactive() || host.state !== ConnectionState.Connected) {
+      opening.generation++;
+      opening.epoch = -1;
+      this.openingProblem = localized($r('app.string.agent_problem_target_not_connected'));
+    } else if (opening.epoch !== host.connectionEpoch) {
+      this.resolveAgent(opening);
+    }
+  }
+
+  private async resolveAgent(opening: OpeningSession): Promise<void> {
+    const client = this.client!;
+    const target = opening.target;
+    const generation = ++opening.generation;
+    const request = this.navigationRequest;
+    const selected = (): boolean => generation === opening.generation && request === this.navigationRequest &&
+      this.paths.getParamByIndex(this.paths.size() - 1) === opening && this.interactive();
+    if (!selected()) return;
+    const host = client.getHostSnapshot(target.hostId);
+    if (host?.state !== ConnectionState.Connected || pairingScope(host.profile) !== opening.identity) {
+      this.openingProblem = localized($r('app.string.agent_problem_target_not_connected'));
+      return;
+    }
+    opening.epoch = host.connectionEpoch;
+    this.openingProblem = '';
     try {
+      const rpc = client.rpcFor(target.hostId);
+      const current = (): boolean => {
+        const next = client.getHostSnapshot(target.hostId);
+        return selected() && next?.state === ConnectionState.Connected && pairingScope(next.profile) === opening.identity &&
+          next.connectionEpoch === host.connectionEpoch && client.rpcFor(target.hostId) === rpc;
+      };
       const match = await findBotConversation(rpc, host.profile.hostId, target, current).catch(() => undefined);
-      if (!current()) {
-        return;
-      }
-      // Reuse only a verified, same-connection row. A reconnect preview never qualifies.
-      const workspace = match ? undefined : tree ??
-        this.agentFeed?.confirmedRows(target.hostId, host.connectionEpoch)?.find(row =>
-          row.worktreeId === target.worktreeId && row.paneKey === target.paneKey)?.tree ??
-        await rpc.readWorktree(target.worktreeId);
-      if (!current()) {
-        return;
-      }
-      this.agentProblem = '';
-      this.selectHost(host.profile);
+      if (!current()) return;
+      const workspace = match ? undefined : opening.tree ?? await rpc.readWorktree(target.worktreeId);
+      if (!current()) return;
+      let route: SessionRoute | BotRoute;
       if (match) {
-        const route = new BotRoute(target.hostId, match.chat, match.bot);
-        route.target = target;
-        route.targetEpoch = host.connectionEpoch;
-        route.targetTime = fromNotice || (target as AgentActivityRow).paneUnread ? time : undefined;
-        this.openDetail('bot-chat', route, fromNotice);
-      } else if (workspace) {
-        const route = new SessionRoute(target.hostId, workspace);
-        route.target = target;
-        route.targetEpoch = host.connectionEpoch;
-        route.targetTime = fromNotice || (target as AgentActivityRow).paneUnread ? time : undefined;
-        route.fromNotice = fromNotice;
-        this.openDetail('session', route, fromNotice);
+        route = new BotRoute(target.hostId, match.chat, match.bot);
+      } else if (workspace && workspace.id === target.worktreeId && !workspace.isArchived) {
+        const session = new SessionRoute(target.hostId, workspace);
+        session.fromNotice = opening.fromNotice;
+        route = session;
+      } else {
+        this.openingProblem = localized($r('app.string.agent_problem_open_workspace_failed'));
+        return;
       }
+      route.target = target;
+      route.targetEpoch = host.connectionEpoch;
+      route.targetTime = opening.time;
+      if (opening.preview && this.openingDraft.text &&
+        (!match || (match.chat.liveSessionId ?? match.chat.id) === opening.preview.sessionId)) {
+        const draft = this.drafts.chat(target.hostId, opening.preview.sessionId);
+        if (!draft.text) draft.editText(this.openingDraft.text);
+      }
+      this.paths.replacePath({ name: match ? 'bot-chat' : 'session', param: route }, false);
+      this.syncRoute();
     } catch {
-      if (request === this.navigationRequest) {
-        this.agentProblem = localized($r('app.string.agent_problem_open_workspace_failed'));
-      }
+      if (selected()) this.openingProblem = localized($r('app.string.agent_problem_open_workspace_failed'));
+    } finally {
+      if (selected() && !this.openingProblem) this.openingProblem = localized($r('app.string.agent_problem_target_changed'));
     }
   }
 
@@ -3226,7 +3281,9 @@ struct Index {
     // The side list remains interactive on wide screens. Cancel must restore the detail it covered.
     const preserveOrigin = name === 'bot-groups' && param instanceof HostToolsRoute &&
       (param.entryMode === 'create' || (param.entryMode === 'room' && top !== 'bot-groups'));
-    if (preserveOrigin) {
+    if (top === 'opening-session') {
+      this.paths.replacePath({ name, param }, false);
+    } else if (preserveOrigin) {
       this.paths.pushPath({ name, param }, this.compact());
     } else if (replaceTopDetail(this.compact(), top, fromNotice, current?.fromNotice === true)) {
       this.paths.replacePath({ name, param }, this.compact());
@@ -4308,9 +4365,29 @@ struct Index {
   }
 
   @Builder
+  openingSession(opening: OpeningSession) {
+    DetailHeader({ title: localized($r('app.string.sessions_tab_sessions')), onBack: () => this.popPage(),
+      readOnly: true, onRefresh: () => this.resolveAgent(opening) })
+    if (this.openingProblem) {
+      Notice({ title: this.openingProblem, action: localized($r('app.string.action_retry')),
+        onAction: () => this.resolveAgent(opening) })
+    }
+    if (opening.preview && !this.locked && this.privacyAgreed &&
+      pairingScope(this.client?.getHostSnapshot(opening.hostId)?.profile) === opening.identity) {
+      ChatPane({ service: this.client, hostId: opening.hostId, sessionId: opening.preview.sessionId,
+        worktreeId: opening.preview.location?.worktreeId ?? '', cacheTabId: opening.preview.location?.tabId ?? '',
+        draft: this.openingDraft, disclosures: this.disclosures, online: false, connectionEpoch: 0 }).layoutWeight(1)
+    } else if (!this.openingProblem) {
+      Notice({ title: localized($r('app.string.loading_chat')) })
+    }
+  }
+
+  @Builder
   detailBody(name: string, param: Object) {
     Column() {
-      if (name === 'launch-preview') {
+      if (name === 'opening-session') {
+        this.openingSession(param as OpeningSession)
+      } else if (name === 'launch-preview') {
         if (this.launchPreview && !this.locked && this.privacyAgreed && this.launchCurrent(param as PendingLaunch)) {
           DetailHeader({ title: localized($r('app.string.cache_sync_read_only')), readOnly: true,
             state: this.client?.getHostSnapshot(this.launchPreview.hostId)?.state ?? ConnectionState.Idle,
