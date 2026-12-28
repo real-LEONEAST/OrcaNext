@@ -238,10 +238,36 @@ interface SubscriptionEvent {
   subscriptionId?: string;
 }
 
+export type BotChangeKind = 'items' | 'bot' | 'chats' | 'status' | 'workers' | 'automations' | 'threads' |
+  'lookAround' | 'groups' | 'settings' | 'access';
+
+// Forward the host's original envelope. In particular agentListChanged without
+// botIds invalidates all trees, whereas [] explicitly invalidates none.
 export interface RuntimeClientEvent extends SubscriptionEvent {
   needsYou?: BotNeedsYou;
   botIds?: string[];
   kinds?: string[];
+  kindBots?: Record<string, string[]>;
+  itemUids?: Record<string, string[]>;
+}
+
+const BOT_CHANGE_KINDS: BotChangeKind[] = ['items', 'bot', 'chats', 'status', 'workers', 'automations',
+  'threads', 'lookAround', 'groups', 'settings', 'access'];
+
+export function changedBotIds(event: RuntimeClientEvent, kinds: BotChangeKind[]): string[] | undefined {
+  const ids = Array.isArray(event.botIds) ? event.botIds : undefined;
+  if (event.type === 'agentListChanged') return ids;
+  if (!Array.isArray(event.kinds) || !event.kinds.length ||
+    event.kinds.some(kind => !BOT_CHANGE_KINDS.includes(kind as BotChangeKind))) return ids;
+  const result = new Set<string>();
+  for (const kind of kinds) {
+    if (!event.kinds.includes(kind)) continue;
+    const scoped = event.kindBots?.[kind];
+    const bots = Array.isArray(scoped) ? scoped : ids;
+    if (!bots) return undefined;
+    bots.forEach(id => result.add(id));
+  }
+  return Array.from(result);
 }
 
 export interface BotConversationList {
@@ -702,7 +728,21 @@ interface RpcCode { code?: string }
 
 interface SidebarViewReply { ui?: SidebarOptions }
 
+type ClientEventListener = (event?: RuntimeClientEvent, error?: Error) => void;
+
+class ClientEvents {
+  readonly listeners = new Set<ClientEventListener>();
+  stream?: SessionSubscription;
+  ready?: RuntimeClientEvent;
+  epoch: number;
+
+  constructor(epoch: number) {
+    this.epoch = epoch;
+  }
+}
+
 export class RuntimeRpc {
+  private clientEvents?: ClientEvents;
   readonly visibility = new WorkspaceVisibility();
   private viewRequest = 0;
   private chatStatusStream?: SessionSubscription;
@@ -827,10 +867,48 @@ export class RuntimeRpc {
     return listing;
   }
 
-  subscribeClientEvents(listener: (event?: RuntimeClientEvent, error?: Error) => void): SessionSubscription {
-    const params: Record<string, boolean> = {};
-    return this.subscribeWithReadyId<RuntimeClientEvent>('runtime.clientEvents.subscribe', params,
-      'runtime.clientEvents.unsubscribe', listener);
+  // The management sheet and foreground observer share one host subscription.
+  subscribeClientEvents(listener: ClientEventListener): SessionSubscription {
+    const epoch = this.session.connectionEpoch;
+    if (this.clientEvents && this.clientEvents.epoch !== epoch) {
+      this.clientEvents.stream?.unsubscribe().catch(() => {});
+      this.clientEvents = undefined;
+    }
+    const shared = this.clientEvents ?? new ClientEvents(epoch);
+    shared.listeners.add(listener);
+    if (shared.stream) {
+      if (shared.ready) listener(shared.ready);
+    } else {
+      const params: Record<string, boolean> = {};
+      let ended = false;
+      const stream = this.subscribeWithReadyId<RuntimeClientEvent>('runtime.clientEvents.subscribe', params,
+        'runtime.clientEvents.unsubscribe', (event?: RuntimeClientEvent, error?: Error) => {
+          if (event?.type === 'ready') {
+            shared.ready = event;
+            shared.epoch = this.session.connectionEpoch;
+          }
+          if (error || event?.type === 'end') {
+            ended = true;
+            if (this.clientEvents === shared) this.clientEvents = undefined;
+          }
+          shared.listeners.forEach(callback => {
+            try {
+              callback(event, error);
+            } catch {
+              // A failed view must not prevent other consumers from synchronizing.
+            }
+          });
+        });
+      shared.stream = stream;
+      if (!ended) this.clientEvents = shared;
+    }
+    return {
+      unsubscribe: async (): Promise<void> => {
+        if (!shared.listeners.delete(listener) || shared.listeners.size) return;
+        if (this.clientEvents === shared) this.clientEvents = undefined;
+        await shared.stream?.unsubscribe();
+      }
+    };
   }
 
   private subscribeWithReadyId<T extends SubscriptionEvent>(method: string, params: Object, unsubscribe: string,

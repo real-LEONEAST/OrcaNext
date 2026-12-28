@@ -5,7 +5,7 @@ import {
   BOTS_ITEMS, BotItem, BotItemComment, BotItemGroups, BotItemImage,
   BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite, botItemTimestamp,
   formatRelativeTime, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID,
-  ITEM_PLAIN_COMMENT, ITEM_WAITING, itemEventNumber
+  ITEM_PLAIN_COMMENT, ITEM_WAITING, isBotItemUnread, itemEventNumber
 } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
@@ -46,6 +46,11 @@ export struct BotItemsPage {
   @Prop initialItemNumber: number = 0;
   @Prop initialItemUid?: string = undefined;
   @Prop initialQuestionId?: string = undefined;
+  @Prop @Watch('requestRefresh') refreshVersion: number = 0;
+  @Prop @Watch('requestRefresh') shownVersion: number = 0;
+  @Prop @Watch('requestRefresh') active: boolean = true;
+  private refreshQueued = false;
+  private partialRead = -1;
   onItemsChanged?: () => void;
   @Prop @Watch('needsFilterChanged') needsOnly: boolean = false;
   @Prop canCreateAutomation: boolean = false;
@@ -125,6 +130,7 @@ export struct BotItemsPage {
       if (this.scope !== scope) {
         this.token++;
         this.epoch = 0;
+        this.loading = false;
         this.scope = scope;
         this.confirmed = false;
         this.stale = true;
@@ -142,11 +148,13 @@ export struct BotItemsPage {
         this.note = '';
         if (scope) this.previewItems(scope);
       }
-      if (this.state === ConnectionState.Connected && this.epoch !== host?.connectionEpoch) {
+      if (this.state === ConnectionState.Connected && host?.fault?.action !== 'pair' && this.epoch !== host?.connectionEpoch) {
         this.stale = true;
         this.mediaEpoch = 0;
+        this.token++;
+        this.loading = false;
         this.epoch = host?.connectionEpoch ?? 0;
-        this.refresh();
+        this.requestRefresh();
       } else if (this.state !== ConnectionState.Connected) {
         this.stale = true;
         this.epoch = 0;
@@ -159,6 +167,7 @@ export struct BotItemsPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.refreshQueued = false;
     this.token++;
     this.stopObserving?.();
   }
@@ -201,19 +210,39 @@ export struct BotItemsPage {
     this.activity = { rows: [], earlier: 0, files: [], questionImages: [] };
   }
 
+  private requestRefresh(): void {
+    if (!this.visible) return;
+    this.refreshQueued = true;
+    if (this.active && this.online() && !this.loading && !this.busy && this.epoch &&
+      this.partialRead !== this.token) {
+      this.refresh();
+    }
+  }
+
+  private currentRead(token: number, hostId: string, botId: string, rpc: RuntimeRpc): boolean {
+    const host = this.service!.getHostSnapshot(hostId);
+    return this.visible && token === this.token && this.hostId === hostId && this.bot?.id === botId &&
+      host?.state === ConnectionState.Connected && host.connectionEpoch === this.epoch &&
+      host.fault?.action !== 'pair' && this.scope === snapshotKind('items', pairingScope(host.profile), botId) &&
+      this.service!.rpcFor(hostId) === rpc;
+  }
+
   private async refresh(older: boolean = false): Promise<void> {
-    if (!this.online()) {
+    if (!this.online() || !this.visible || !this.active) {
       return;
     }
+    if (!older) this.refreshQueued = false;
     const token = ++this.token;
     this.loading = true;
     if (!older) this.stale = true;
     this.problem = '';
     try {
       const hostId = this.hostId;
+      const botId = this.bot!.id;
       const rpc = this.service!.rpcFor(hostId);
+      const current = (): boolean => this.currentRead(token, hostId, botId, rpc);
       const status = await rpc.status();
-      if (token !== this.token || this.hostId !== hostId) {
+      if (!current()) {
         return;
       }
       this.caps = status.capabilities ?? [];
@@ -227,8 +256,14 @@ export struct BotItemsPage {
       this.runtimeId = status.runtimeId;
       // A chat link can point to an old closed item outside every loaded list page.
       if (this.uid && !older) {
-        await this.readItem(this.uid, token);
-        if (token !== this.token) {
+        try {
+          await this.readItem(this.uid, token);
+        } catch (error) {
+          if (!current()) return;
+          this.mediaEpoch = 0;
+          this.problem = friendlyError(error as Error, localized($r('app.string.bot_item_open_failed')));
+        }
+        if (!current()) {
           return;
         }
       } else if (this.pendingInitialItem && !older) {
@@ -240,11 +275,11 @@ export struct BotItemsPage {
             throw error as Error;
           }
         }
-        if (token !== this.token) return;
+        if (!current()) return;
       }
       const stamp = beginAskRead();
-      const list = await rpc.readBotItems(this.bot!.id, older ? this.closedCursor : undefined);
-      if (token !== this.token) {
+      const list = await rpc.readBotItems(botId, older ? this.closedCursor : undefined);
+      if (!current()) {
         return;
       }
       const owned = list.items.filter(item => item.owner.botId === this.bot!.id);
@@ -259,8 +294,18 @@ export struct BotItemsPage {
       if (!older) {
         const asks: BotAskState[] = [];
         for (const item of owned) {
-          // The detail read already resolved this item's full event history.
-          if (item.uid === this.uid) continue;
+          if (item.uid === this.uid) {
+            // A close may arrive between show and list, or show may have failed.
+            // Non-closed list rows can omit waitingAsk and cannot retire the draft.
+            if (item.status === 'done' || item.status === 'canceled') {
+              const result = this.askSession().resolve(stamp, item);
+              if (result.kind === 'closed') {
+                this.detailKind = 'closed';
+                this.detailPreview = undefined;
+              }
+            }
+            continue;
+          }
           const ask = this.askSession().accept(stamp, item);
           if (ask) {
             asks.push(this.askSession().state(item.uid));
@@ -288,7 +333,12 @@ export struct BotItemsPage {
         }
       }
       if (!this.uid) {
-        this.loadPartialAsks(token);
+        // Keep the list interactive while histories load in the background.
+        this.partialRead = token;
+        this.loadPartialAsks(token).finally(() => {
+          if (this.partialRead === token) this.partialRead = -1;
+          if (this.refreshQueued && this.token === token) this.requestRefresh();
+        });
       }
     } catch (error) {
       if (token === this.token) {
@@ -297,6 +347,7 @@ export struct BotItemsPage {
     } finally {
       if (token === this.token) {
         this.loading = false;
+        if (this.refreshQueued) this.requestRefresh();
       }
     }
   }
@@ -329,7 +380,7 @@ export struct BotItemsPage {
     const botId = this.bot!.id;
     const rpc = this.service!.rpcFor(hostId);
     return readDecisionPage(uid, botId, (before, item) => rpc.readBotItem(item, before, botId),
-      () => token === this.token && this.visible && this.hostId === hostId && this.bot?.id === botId, previous);
+      () => this.currentRead(token, hostId, botId, rpc), previous);
   }
 
   private publishItem(data: BotItemPage, stamp: number, result: BotAskResolution, session: BotAskSession): void {
@@ -374,7 +425,7 @@ export struct BotItemsPage {
         return;
       }
       const result = session.resolve(stamp, data.item, data.events);
-      const display = attempt && before ? retainEarlierEvents(data, this.page) : data;
+      const display = previous ? data : retainEarlierEvents(data, this.page);
       this.publishItem(display, stamp, result, session);
       if (result.kind !== 'stale' && result.kind !== 'pending') break;
       id = data.item.uid;
@@ -414,6 +465,7 @@ export struct BotItemsPage {
       } finally {
         if (token === this.token) {
           this.loading = false;
+          if (this.refreshQueued) this.requestRefresh();
         }
       }
     }
@@ -439,7 +491,8 @@ export struct BotItemsPage {
     } finally {
       try {
         if (current()) {
-          await this.refresh();
+          if (this.active === false) this.refreshQueued = true;
+          else await this.refresh();
           if (current()) this.onItemsChanged?.();
         }
       } catch (error) {
@@ -448,6 +501,7 @@ export struct BotItemsPage {
         }
       } finally {
         this.busy = false;
+        if (this.refreshQueued) this.requestRefresh();
       }
     }
   }
@@ -561,6 +615,7 @@ export struct BotItemsPage {
       }
     } finally {
       this.busy = false;
+      if (this.refreshQueued) this.requestRefresh();
     }
   }
 
@@ -685,8 +740,8 @@ export struct BotItemsPage {
     if (this.needsOnly || this.filterMode === 'needs') {
       return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
     }
-    const visible = this.filterMode === 'unread' ? this.items.filter(item => itemEventNumber(item.lastEventId) > this.seen) :
-      this.filterMode === 'closed' ? this.items.filter(item => item.status === 'done' || item.status === 'canceled') : this.items;
+    if (this.filterMode === 'unread') return groupBotItems(this.items, this.seen);
+    const visible = this.filterMode === 'closed' ? this.items.filter(item => item.status === 'done' || item.status === 'canceled') : this.items;
     return groupBotItems(visible);
   }
 
@@ -877,7 +932,7 @@ export struct BotItemsPage {
           .flexShrink(0)
         }
         Column({ space: 4 }) {
-          Text((itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') +
+          Text((isBotItemUnread(item, this.seen) ? localized($r('app.string.bot_unread_prefix')) : '') +
             (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
             .fontSize(ROW_TITLE_MEDIUM.fontSize)
             .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
@@ -951,7 +1006,7 @@ export struct BotItemsPage {
           } else {
             SemanticStatusDot({ status: 'idle', dotSize: 10 })
           }
-          Text((itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') +
+          Text((isBotItemUnread(item, this.seen) ? localized($r('app.string.bot_unread_prefix')) : '') +
             (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
             .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE)).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
@@ -1512,7 +1567,7 @@ export struct BotItemsPage {
               if (this.needsYouOpen) {
                 ForEach(this.groupedItems().needsYou, (item: BotItem) => {
                   this.needsYouCard(item)
-                }, (item: BotItem) => 'ny:' + item.uid + '/' + item.lastEventId)
+                }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
               }
             }
             if (this.groupedItems().active.length) {
@@ -1526,7 +1581,7 @@ export struct BotItemsPage {
                       Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
                     }
                     this.compactItemRow(item)
-                  }, (item: BotItem) => 'ac:' + item.uid + '/' + item.lastEventId)
+                  }, (item: BotItem) => 'ac:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
                 }
               }
             }
@@ -1543,7 +1598,7 @@ export struct BotItemsPage {
                       Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
                     }
                     this.compactItemRow(item)
-                  }, (item: BotItem) => 'cl:' + item.uid + '/' + item.lastEventId)
+                  }, (item: BotItem) => 'cl:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
                 }
               }
             }

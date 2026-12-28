@@ -244,7 +244,12 @@ export interface BotItemWait {
   at?: number;
 }
 
-export interface BotItem {
+export interface BotItemEvents {
+  lastEventId?: string;
+  othersLastEventId?: string;
+}
+
+export interface BotItem extends BotItemEvents {
   uid: string;
   number: number;
   owner: BotItemOwner;
@@ -452,17 +457,24 @@ export function itemEventNumber(id: string): number {
   return /^e[0-9]+$/.test(id) ? Number(id.slice(1)) : 0;
 }
 
+export function isBotItemUnread(item: BotItemEvents, seenEventId: string | number): boolean {
+  const seen = typeof seenEventId === 'number' ? seenEventId : itemEventNumber(seenEventId);
+  const event = item.othersLastEventId === undefined ? item.lastEventId : item.othersLastEventId;
+  return itemEventNumber(event ?? '') > seen;
+}
+
 export interface BotItemGroups {
   needsYou: BotItem[];
   active: BotItem[];
   closed: BotItem[];
 }
 
-export function groupBotItems(items: BotItem[]): BotItemGroups {
+export function groupBotItems(items: BotItem[], unreadAfter?: number): BotItemGroups {
   const needsYou: BotItem[] = [];
   const active: BotItem[] = [];
   const closed: BotItem[] = [];
   for (const item of items) {
+    if (unreadAfter !== undefined && !isBotItemUnread(item, unreadAfter)) continue;
     if (item.status === 'done' || item.status === 'canceled') {
       closed.push(item);
     } else if (item.status === 'needs_you' || !!item.waitingAsk || !!item.question?.text?.trim() ||

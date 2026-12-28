@@ -61,25 +61,35 @@ export interface BotDirectory {
   tabs?: SessionTabs;
 }
 
-// An explicit unpublished frame clears the badge inventory. A failed read is
-// different: the detail page can retain its last snapshot for this connection.
-export async function readBotTabs(rpc: RuntimeRpc, bot: DesktopBot): Promise<SessionTabs | undefined> {
+export interface BotTabsResult {
+  kind: 'placeholder' | 'unsupported' | 'ready';
+  snapshot?: SessionTabs;
+}
+
+// Keep the previous same-scope frame while publication is pending. An
+// empty:* frame, in contrast, is a confirmed snapshot even with zero tabs.
+export async function readBotTabsResult(rpc: RuntimeRpc, bot: DesktopBot): Promise<BotTabsResult> {
   const worktree = botFolderWorktreeTarget(bot.folderWorkspaceId);
-  if (!worktree) {
-    return undefined;
-  }
+  if (!worktree) return { kind: 'unsupported' };
   try {
     const snapshot = await rpc.listTabs(worktree);
     if (botFolderWorktreeTarget(snapshot?.worktree) !== worktree || !Array.isArray(snapshot?.tabs)) {
       throw new RpcError('protocol', 'Unexpected Bot tab snapshot');
     }
-    return snapshot.publicationEpoch === 'none' || snapshot.publicationEpoch?.startsWith('none:') ? undefined : snapshot;
+    if (snapshot.publicationEpoch === 'none' || snapshot.publicationEpoch?.startsWith('none:')) {
+      return { kind: 'placeholder' };
+    }
+    return { kind: 'ready', snapshot };
   } catch (error) {
     if (error instanceof RpcError && botMethodUnavailable(error.code)) {
-      return undefined;
+      return { kind: 'unsupported' };
     }
     throw error as Error;
   }
+}
+
+export async function readBotTabs(rpc: RuntimeRpc, bot: DesktopBot): Promise<SessionTabs | undefined> {
+  return (await readBotTabsResult(rpc, bot)).snapshot;
 }
 
 function tabAgent(tabs: SessionTab[], sessionId: string, workspace: string): string {

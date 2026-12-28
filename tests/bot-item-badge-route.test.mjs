@@ -59,7 +59,7 @@ test('one live connection updates 0 → 1 → 0 and unsubscribes using the deskt
   counts.stop();
   emit({ type: 'botsChanged', needsYou: { counts: { b: 5 }, at: 6 } });
   assert.deepEqual(values.filter(Boolean).map(v => v.count), [0, 1, 0]);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2, 'ready during list queues one catch-up read');
   assert.deepEqual(closed, [{ subscriptionId: 'server-1' }]);
 });
 
@@ -78,23 +78,25 @@ test('snooze deadlines on both list and stream trigger a reread and stop cancels
   const { start, requests, last, counts } = fixture(t);
   const emit = start();
   emit({ type: 'ready', subscriptionId: 's' });
-  requests[0].resolve({ needsYou: {}, needsYouStaleInMs: 650 });
+  requests[0].resolve({ needsYou: {} });
+  await settle();
+  requests[1].resolve({ needsYou: {}, needsYouStaleInMs: 650 });
   await settle();
   t.mock.timers.tick(649);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
   t.mock.timers.tick(1);
-  requests[1].resolve({ needsYou: { b: 1 } });
+  requests[2].resolve({ needsYou: { b: 1 } });
   await settle();
   assert.equal(last().count, 1);
   emit({ type: 'botsChanged', needsYou: { counts: {}, staleInMs: 480 } });
   assert.equal(last().count, 0);
   t.mock.timers.tick(480);
-  requests[2].resolve({ needsYou: { b: 2 }, needsYouStaleInMs: 140 });
+  requests[3].resolve({ needsYou: { b: 2 }, needsYouStaleInMs: 140 });
   await settle();
   assert.equal(last().count, 2);
   counts.stop();
   t.mock.timers.tick(60000);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
 });
 
 test('last successful count survives network and missing-map failures, until an explicit zero', async t => {
@@ -122,14 +124,16 @@ test('a failed drawer refresh cannot postpone an imminent snooze expiry', async 
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2000 });
   const { start, counts, requests, last } = fixture(t);
   start()({ type: 'ready', subscriptionId: 's' });
-  requests[0].resolve({ needsYou: {}, needsYouStaleInMs: 700 });
+  requests[0].resolve({ needsYou: {} });
+  await settle();
+  requests[1].resolve({ needsYou: {}, needsYouStaleInMs: 700 });
   await settle();
   t.mock.timers.tick(500);
   counts.refresh();
-  requests[1].reject(new Error('offline'));
+  requests[2].reject(new Error('offline'));
   await settle();
   t.mock.timers.tick(200);
-  requests[2].resolve({ needsYou: { b: 1 } });
+  requests[3].resolve({ needsYou: { b: 1 } });
   await settle();
   assert.equal(last().count, 1);
 });
@@ -158,8 +162,13 @@ test('host, bot and epoch isolate cached counts and reject stale replies includi
   assert.equal(last().count, 2);
   start('host', 'c', 2);
   assert.equal(last(), undefined);
+  const reads = requests.length;
   start('host', 'b', 2);
-  assert.equal(last(), saved);
+  assert.equal(last(), undefined, 'leaving a host retires its unverified snapshot');
+  assert.equal(requests.length, reads, 'changing Bot on the same host reuses the watch');
+  requests.at(-1).resolve({ needsYou: { b: 1 } });
+  await settle();
+  assert.equal(last().count, 1);
 });
 
 test('missing counts coalesce invalidations and unsupported streams still poll while visible', async t => {
