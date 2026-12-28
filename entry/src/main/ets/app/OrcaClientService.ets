@@ -120,6 +120,7 @@ const DETAIL_PRIORITY_MS = 750;
 
 export class OrcaClientService {
   static openFailure?: LocalStorageError;
+  onMemoryPressure?: () => void;
   onPairingRetired?: (hostId: string) => void;
   onHostRemoved?: (hostId: string) => void;
   readonly chatTails: ChatTailCache;

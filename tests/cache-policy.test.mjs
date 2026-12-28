@@ -34,3 +34,22 @@ test('refresh and pagination preserve older previews only until their range is c
   t.refreshTail({epoch:'next',items:[],hasOlder:false});
   assert.equal(t.ordered().length,0);
 });
+
+import {Drafts} from '../entry/src/main/ets/ui/models/DetailState.ets';
+test('LRU releases cold state before pinned, unsaved or unresolved drafts; no disclosure leak on re-pair',()=>{
+  const drafts=new Drafts();
+  const pin=drafts.chat('h','pin','a');pin.mounted++;
+  const unsaved=drafts.chat('h','dirty');unsaved.editText('keep');
+  const pending=drafts.chat('h','pending');pending.busy=true;
+  const oldest=drafts.chat('h','old');
+  for(let i=0;i<9;i++)drafts.chat('h','s'+i);
+  assert.equal(oldest.retired,true);
+  assert.equal(drafts.recent.size,8);
+  drafts.trim(1);
+  assert.equal(drafts.recent.size,3);
+  assert.equal(drafts.chat('h','dirty').text,'keep');
+  pin.disclosures.setExpanded('tool',true);
+  drafts.bind('h','b');
+  assert.equal(drafts.chat('h','pin').disclosures.isExpanded('tool'),false);
+  assert.equal(pin.retired,true);
+});

@@ -519,7 +519,24 @@ export class ChatTailCache {
     return this.pending;
   }
 
+  private pinned = '';
   private enabled = true;
+
+  pin(host: string, session: string): void {
+    this.pinned = this.key(host, session);
+    this.read(host, session);
+  }
+
+  unpin(host: string, session: string): void {
+    if (this.pinned === this.key(host, session)) this.pinned = '';
+  }
+
+  trim(limit: number = 1): void {
+    for (const key of Array.from(this.entries.keys())) {
+      if (this.entries.size <= limit) break;
+      if (key !== this.pinned) this.delete(key);
+    }
+  }
   private readonly entries = new Map<string, CacheEntry>();
   private readonly previews = new WeakMap<ChatItem, PreviewItem>();
   private readonly save?: SaveChatCache;
@@ -737,7 +754,9 @@ export class ChatTailCache {
     const countLimit = this.archive ? CHAT_MEMORY_SESSION_LIMIT : CHAT_CACHE_SESSIONS;
     const byteLimit = this.archive ? CHAT_DISK_TOTAL_BYTES : CHAT_CACHE_BYTES;
     while (this.entries.size > countLimit || this.bytes > byteLimit) {
-      this.delete(Array.from(this.entries.keys())[0]);
+      const oldest = Array.from(this.entries.keys()).find(candidate => candidate !== this.pinned);
+      if (!oldest) break;
+      this.delete(oldest);
     }
     return true;
   }

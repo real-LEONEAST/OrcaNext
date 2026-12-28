@@ -2523,7 +2523,10 @@ struct Index {
     this.resumeNotice?.();
     this.viewed.leave();
     this.launch?.dispose();
-    if (this.client) this.client.onPairingRetired = undefined;
+    if (this.client) {
+      this.client.onPairingRetired = undefined;
+      this.client.onMemoryPressure = undefined;
+    }
     this.itemCounts.stop();
     this.stopObserving?.();
     this.agentFeed?.stop();
@@ -2672,6 +2675,7 @@ struct Index {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
       if (this.client) {
+        this.client.onMemoryPressure = () => this.drafts.trim(1);
         this.client.onPairingRetired = (id: string) => {
           this.drafts.retire(id);
           this.discardHostPages(id);

@@ -86,3 +86,10 @@ test('clear while fsync is pending cannot restore a record',async t=>{
   store(c,'a');const first=c.flush();await start.promise;c.keepHosts([]);
   gate.resolve();await first;await c.flush();assert.equal(files.size,0);
 });
+
+test('pressure releases previews but keeps pins, pending data and disk copies',async()=>{
+  const c=open();store(c,'pin');c.pin(host,'pin');
+  for(let i=0;i<10;i++)store(c,'s'+i);
+  assert.equal(c.pages().length,8);c.trim();assert.equal(c.pages()[0].sessionId,'pin');
+  await c.flush();assert.equal(files.size,11);assert.ok(await load(open(),'s0'));
+});

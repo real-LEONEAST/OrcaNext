@@ -88,6 +88,11 @@ export default class EntryAbility extends UIAbility {
     this.notify?.requestPermissionOnce((this.client?.listHosts().length ?? 0) > 0);
   }
 
+  onMemoryLevel(): void {
+    this.client?.chatTails.trim();
+    this.client?.onMemoryPressure?.();
+  }
+
   onBackground(): void {
     this.backgrounded = true;
     this.launch?.background();

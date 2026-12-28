@@ -1,3 +1,4 @@
+import { CHAT_MEMORY_SESSION_LIMIT } from '../../storage/CachePolicy';
 import type { ChatSendParams, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
 import type { ConversationCommand } from '../../rpc/ChatCommands';
 import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer } from './AttachmentTransfer';
@@ -62,6 +63,9 @@ export class SessionSelection {
 
 @Observed
 export class ChatDraft {
+  readonly disclosures = new DisclosureState();
+  mounted = 0;
+  saved = false;
   text: string = '';
   replacement?: MentionEdit = undefined;
   fileReferences: string[] = [];
@@ -77,6 +81,12 @@ export class ChatDraft {
   pendingQuestion: string = '';
   retiredQuestions: Set<string> = new Set<string>();
   retired: boolean = false;
+
+  releasable(): boolean {
+    return !this.mounted && (!this.text || this.saved) && !this.attachments.length && !this.pendingCommand &&
+      !this.pendingSend && !this.busy && !this.sending && !this.pendingQuestion && !this.unconfirmedRewindEpoch &&
+      !this.retiredQuestions.size && !this.handledQuestion;
+  }
 
   retire(): void {
     this.retired = true;
@@ -95,11 +105,13 @@ export class ChatDraft {
 
   editText(text: string): void {
     if (this.retired) return;
+    this.saved = false;
     this.text = text;
   }
 
   replaceText(text: string, caret: number = text.length): void {
     if (this.retired) return;
+    this.saved = false;
     this.text = text;
     this.replacement = { raw: text, caret };
   }
@@ -118,6 +130,7 @@ export class ChatDraft {
 }
 
 export class Drafts {
+  private readonly recent = new Map<ChatDraft, string[]>();
   private readonly chats = new Map<string, Map<string, ChatDraft>>();
   private readonly terminals = new Map<string, Map<string, string>>();
   private readonly scopes = new Map<string, string>();
@@ -136,7 +149,10 @@ export class Drafts {
   }
 
   retire(host: string): void {
-    this.chats.get(host)?.forEach(draft => draft.retire());
+    this.chats.get(host)?.forEach(draft => {
+      this.recent.delete(draft);
+      draft.retire();
+    });
     this.chats.delete(host);
     this.terminals.delete(host);
     this.scopes.set(host, '');
@@ -162,7 +178,19 @@ export class Drafts {
       draft = new ChatDraft();
       bucket.set(target, draft);
     }
+    this.recent.delete(draft);
+    this.recent.set(draft, [host, target]);
+    this.trim(CHAT_MEMORY_SESSION_LIMIT, draft);
     return draft;
+  }
+
+  trim(limit: number = CHAT_MEMORY_SESSION_LIMIT, keep?: ChatDraft): void {
+    this.recent.forEach((address, draft) => {
+      if (this.recent.size <= limit || draft === keep || !draft.releasable()) return;
+      this.recent.delete(draft);
+      this.chats.get(address[0])?.delete(address[1]);
+      draft.retire();
+    });
   }
 
   terminal(host: string, target: string): string {

@@ -275,6 +275,8 @@ export struct ChatPane {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.draft.mounted++;
+    this.service!.chatTails.pin(this.hostId, this.sessionId);
     if (!this.imageReads) {
       this.imageReads = this.createImageReads();
     }
@@ -306,6 +308,8 @@ export struct ChatPane {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.draft.mounted = Math.max(0, this.draft.mounted - 1);
+    this.service!.chatTails.unpin(this.hostId, this.sessionId);
     this.imageReads?.clear();
     this.stopStream();
     this.stopElapsedTimer();
@@ -3288,7 +3292,7 @@ export struct ChatPane {
       LazyForEach(this.rows, (message: DataRow<TranscriptMessage>) => {
         ListItem() {
           Row() {
-            ChatMessage({ row: message, disclosures: this.disclosures,
+            ChatMessage({ row: message, disclosures: this.draft.disclosures,
               conversation: detailKey(this.hostId, this.sessionId),
               canRewind: this.canRewind(), onRewind: (id: string) => this.offerRewind(id),
               streaming: this.streamingKey === message.key,
