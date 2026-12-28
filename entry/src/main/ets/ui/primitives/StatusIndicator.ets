@@ -46,19 +46,40 @@ export struct WorkingSpinnerRing {
     return this.strokeWidth > 0 ? this.strokeWidth : ringStrokeWidth(this.ringSize);
   }
 
+  private resetAngle(): void {
+    try {
+      this.getUIContext().animateTo({ duration: 0 }, () => {
+        this.angle = 0;
+      });
+    } catch {
+      this.angle = 0;
+    }
+  }
+
+  private stopAnimation(): void {
+    this.running = false;
+    this.resetAngle();
+  }
+
+  private visibilityChanged(visible: boolean): void {
+    if (!visible) {
+      if (this.mounted) {
+        this.stopAnimation();
+      } else {
+        this.running = false;
+      }
+      return;
+    }
+    this.running = false;
+    this.syncAnimation();
+  }
+
   private syncAnimation(): void {
     if (!this.mounted) {
       return;
     }
     if (this.isStatic()) {
-      this.running = false;
-      try {
-        this.getUIContext().animateTo({ duration: 0 }, () => {
-          this.angle = 0;
-        });
-      } catch {
-        this.angle = 0;
-      }
+      this.stopAnimation();
       return;
     }
     if (this.running) {
@@ -100,9 +121,7 @@ export struct WorkingSpinnerRing {
       .rotate({ angle: this.isStatic() ? 0 : this.angle })
       .onAppear(() => this.syncAnimation())
       .onVisibleAreaChange([0], (visible: boolean) => {
-        if (visible) {
-          this.syncAnimation();
-        }
+        this.visibilityChanged(visible);
       })
       .accessibilityLevel(this.label ? 'auto' : 'no')
       .accessibilityText(this.label)
