@@ -461,7 +461,17 @@ test('the clipboard dot and segment badge disappear at zero without replacing th
   assert.match(quick, /badgeText:[^]*?this\.setChatsOpen\(true\)/);
   assert.match(index, /if \(!this.itemDetail\) \{\s*DetailHeader\([^]*?this.botSegmentBar\(\)/);
   assert.match(index, /onBackPressed\(\(\) => \{[^]*?param.detailBack\(\)/);
-  assert.match(index, /value: 'items',\s+label: itemsLabel,\s+badgeCount: this\.needsYouCount/);
+  const segments = index.slice(index.indexOf('  private botSegmentOptions('), index.indexOf('  @Builder\n  botSettingsSheet'));
+  const code = ts.transpileModule('class Segments { ' + segments + ' }', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const page = Function('localized', '$r', 'botItemsLabel', code + 'return new Segments()')(String, String, String);
+  for (const [needsYouCount, itemCount, pending, expected] of [[3, -1, 1, 3], [0, -1, 1, 1], [2, 1, 1, 2], [2, 0, 0, 0]]) {
+    Object.assign(page, { needsYouCount, itemCount, asks: Array(pending) });
+    const items = page.botSegmentOptions().find(option => option.value === 'items');
+    assert.equal(items.badgeCount, expected);
+    assert.equal(items.accessibilityLabel, String(expected));
+  }
   assert.match(index, /if \(this\.needsYouCount > 0\) \{\s+UnreadDotBadge/);
 });
 

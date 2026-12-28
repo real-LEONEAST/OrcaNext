@@ -382,3 +382,24 @@ test('attachment ranges pin the snapshot and visual image ranges pin the revisio
     '<img src="data:image/png;base64,AAECAwQF"><img src="https://remote/image">');
   assert.deepEqual(calls.slice(4).map(call => [call.params.src, call.params.offset]), [['local.png', 0], ['local.png', 3]]);
 });
+
+test('status reads join only within the same connection and Bot summaries bound list and closed page reads', async () => {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  let calls = 0;
+  const session = { connectionEpoch: 1, call() { return gates[calls++].promise; } };
+  const rpc = new RuntimeRpc(session, {});
+  const one = rpc.status(), joined = rpc.status();
+  session.connectionEpoch++;
+  const next = rpc.status();
+  assert.equal(calls, 2);
+  gates[1].resolve({ runtimeId: 'new' });
+  gates[0].resolve({ runtimeId: 'old' });
+  assert.equal((await next).runtimeId, 'new');
+  assert.deepEqual(await one, await joined);
+  const items = mockRpc(() => ({ items: [] }));
+  await items.rpc.readBotItems('b');
+  await items.rpc.readBotItems('b', 'page');
+  assert.deepEqual(items.calls.map(c => c.params), [{ botId: 'b', summary: true },
+    { botId: 'b', summary: true, closedCursor: 'page', closedOnly: true }]);
+  assert.ok(items.calls.every(c => c.queue === false && c.timeout > 0));
+});

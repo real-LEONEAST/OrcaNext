@@ -1,3 +1,4 @@
+import { ChatStatus, CHAT_STATUS_FEED } from '../rpc/AgentSessionExtras';
 import { common } from '@kit.AbilityKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -8,7 +9,7 @@ import {
 import { AgentNotify } from '../app/AgentNotify';
 import { AgentAlert, AgentNotifyTarget, decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import {
-  cachedBotHome, findBotConversation, pendingBotHome, readBotConversations, readBotDirectory, readBotTabsResult, readOrOpenBotHome
+  BotChatAsk, botChatAsks, cachedBotHome, findBotConversation, pendingBotHome, readBotConversations, readBotDirectory, readBotTabsResult, readOrOpenBotHome
 } from '../app/BotConversations';
 import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
@@ -366,7 +367,12 @@ struct BotDetailPage {
   @State private botChats: BotConversation[] = [];
   @State private chatsLoading: boolean = false;
   @Prop needsYouCount: number = 0;
-  @Prop refreshVersion: number = 0;
+  @State private asks: BotChatAsk[] = [];
+  @State private metaFailed: boolean = false;
+  @State private itemCount: number = -1;
+  private stopStatuses?: () => void;
+  private chatIdentity: string = '';
+  @Prop @Watch('metaChanged') refreshVersion: number = 0;
   @Prop shownVersion: number = 0;
   @Prop @Watch('metaChanged') active: boolean = false;
   onItemsChanged: () => void = () => {};
@@ -386,6 +392,19 @@ struct BotDetailPage {
     });
     this.stopObserving = this.service!.observeHosts(() => {
       const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
+      const identity = snapshot?.fault?.action === 'pair' || !snapshot?.profile ? '' : pairingScope(snapshot.profile);
+      if (identity !== this.chatIdentity || this.epoch !== snapshot?.connectionEpoch ||
+        snapshot?.state !== ConnectionState.Connected) {
+        this.chatsRequest++;
+        this.stopStatuses?.();
+        this.stopStatuses = undefined;
+        this.asks = [];
+        this.itemCount = -1;
+        if (identity !== this.chatIdentity) this.botChats = [];
+        this.chatIdentity = identity;
+        this.chatsEpoch = -1;
+        this.chatsLoading = false;
+      }
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
       this.transport = snapshot?.connectionTransport;
@@ -402,6 +421,7 @@ struct BotDetailPage {
     this.visible = false;
     this.stopReads?.();
     this.chatsRequest++;
+    this.stopStatuses?.();
     this.stopObserving?.();
     this.settingsScope = undefined;
     this.botSettingsOpen = false;
@@ -484,12 +504,14 @@ struct BotDetailPage {
       this.loadMeta(true);
     } else {
       this.chatsRequest++;
+      this.stopStatuses?.();
+      this.stopStatuses = undefined;
       this.chatsLoading = false;
     }
   }
 
   private async loadMeta(force: boolean = false): Promise<void> {
-    if (!this.visible || !this.active || this.state !== ConnectionState.Connected ||
+    if (!this.visible || !this.active || !this.chatIdentity || this.state !== ConnectionState.Connected ||
       (!force && this.chatsEpoch === this.epoch)) {
       return;
     }
@@ -498,8 +520,9 @@ struct BotDetailPage {
     this.chatsEpoch = epoch;
     this.chatsLoading = true;
     const request = ++this.chatsRequest;
-    const current = (): boolean => request === this.chatsRequest && this.visible && this.route === route &&
-      this.state === ConnectionState.Connected && this.epoch === epoch;
+    const identity = this.chatIdentity;
+    const current = (): boolean => request === this.chatsRequest && this.visible && this.route === route && this.active &&
+      this.chatIdentity === identity && this.state === ConnectionState.Connected && this.epoch === epoch;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
       const status = await rpc.status().catch(() => undefined);
@@ -508,12 +531,23 @@ struct BotDetailPage {
       }
       const caps = status?.capabilities;
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
-      const chats = await readBotConversations(rpc, route.bot, mobile);
-      if (current()) {
-        this.botChats = chats;
+      const chats = await readBotConversations(rpc, route.bot, mobile, undefined, false);
+      if (!current() || this.service!.rpcFor(route.hostId) !== rpc) return;
+      this.botChats = chats;
+      this.metaFailed = !status;
+      this.asks = botChatAsks(chats);
+      if (caps?.includes(CHAT_STATUS_FEED)) {
+        const previous = this.stopStatuses;
+        this.stopStatuses = rpc.observeChatStatuses((statuses: Map<string, ChatStatus>) => {
+          if (this.visible && this.active && this.chatIdentity === identity && this.epoch === epoch &&
+            this.state === ConnectionState.Connected && this.service!.rpcFor(route.hostId) === rpc) {
+            this.asks = botChatAsks(this.botChats, statuses);
+          }
+        });
+        previous?.();
       }
     } catch {
-      // Keep items and files usable even if sibling chat listing fails.
+      if (current()) this.metaFailed = true;
     } finally {
       if (current()) {
         this.chatsLoading = false;
@@ -522,13 +556,13 @@ struct BotDetailPage {
   }
 
   private botSegmentOptions(): SegmentOption[] {
-    const itemsLabel = localized($r('app.string.bot_tab_items'));
+    const count = this.itemCount < 0 ? Math.max(this.needsYouCount, this.asks.length) : this.itemCount + this.asks.length;
     return [
       {
         value: 'items',
-        label: itemsLabel,
-        badgeCount: this.needsYouCount,
-        accessibilityLabel: botItemsLabel(this.needsYouCount)
+        label: localized($r('app.string.bot_tab_items')),
+        badgeCount: count,
+        accessibilityLabel: botItemsLabel(count)
       },
       {
         value: 'chat',
@@ -658,6 +692,9 @@ struct BotDetailPage {
           refreshVersion: this.refreshVersion,
           shownVersion: this.shownVersion,
           needsOnly: this.needsOnly,
+          chatAsks: this.asks,
+          chatError: this.metaFailed,
+          onCount: (count: number) => this.itemCount = count,
           onNeedsOnly: (needs: boolean) => this.needsOnly = needs,
           onDetail: (back?: () => void) => {
             this.itemDetail = !!back;
@@ -668,7 +705,7 @@ struct BotDetailPage {
           initialItemNumber: this.route!.itemNumber,
           initialItemUid: this.route!.uid,
           initialQuestionId: this.route!.questionId,
-          onItemsChanged: this.onItemsChanged,
+          onItemsChanged: () => { this.loadMeta(true); this.onItemsChanged(); },
           onAutomations: (bot: DesktopBot) => this.onAutomations(bot),
           onChat: (chat: BotConversation) => this.onChat(chat),
           onBack: this.onBack
@@ -2535,7 +2572,8 @@ struct Index {
     }
     const route = this.countRoute;
     if (route instanceof BotItemsRoute && route.hostId === id &&
-      (!change.itemBotIds || change.itemBotIds.includes(route.bot.id))) {
+      (!change.itemBotIds || change.itemBotIds.includes(route.bot.id) ||
+        change.chatBotIds === undefined || change.chatBotIds.includes(route.bot.id))) {
       this.itemVersion = change.version;
     }
   }

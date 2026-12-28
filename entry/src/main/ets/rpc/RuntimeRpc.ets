@@ -711,7 +711,7 @@ interface TidyUpUndoParams extends BotParams { rowId: string }
 interface BotUpdateParams { botId: string; updates: BotUpdatePatch }
 interface BotAvatarReply { png: string | null }
 const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(2 * 1024 * 1024 / 3) * 4;
-interface BotItemsParams extends BotParams { closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
+interface BotItemsParams extends BotParams { summary?: boolean; closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
 interface BotItemReadParams { item: string; newest: boolean; before?: string; botId?: string }
 interface BotItemSnoozeParams { items: BotItemSnoozeTarget[]; until: number | null }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
@@ -745,6 +745,9 @@ export class RuntimeRpc {
   private clientEvents?: ClientEvents;
   readonly visibility = new WorkspaceVisibility();
   private viewRequest = 0;
+  private readingStatus?: Promise<RuntimeStatus>;
+  private readingEpoch = -1;
+  private statusGeneration = 0;
   private chatStatusStream?: SessionSubscription;
   private chatStatuses = new Map<string, ChatStatus>();
   private chatStatusListeners = new Set<() => void>();
@@ -780,7 +783,18 @@ export class RuntimeRpc {
 
   async status(probe: boolean = false): Promise<RuntimeStatus> {
     const params: StatusParams = { probe: probe ? true : undefined };
-    return await this.session.call('status.get', params, probe ? 8000 : 15000) as RuntimeStatus;
+    if (probe) return await this.session.call('status.get', params, 8000) as RuntimeStatus;
+    // Join only simultaneous status reads on the same connection. Probes always run independently.
+    const epoch = this.session.connectionEpoch;
+    if (this.readingStatus && this.readingEpoch === epoch) return this.readingStatus;
+    const read = this.session.call('status.get', params, 15000, false) as Promise<RuntimeStatus>;
+    this.readingEpoch = epoch;
+    this.readingStatus = read;
+    try {
+      return await read;
+    } finally {
+      if (this.readingStatus === read) this.readingStatus = undefined;
+    }
   }
 
   async listRepos(): Promise<RepoList> {
@@ -1088,7 +1102,7 @@ export class RuntimeRpc {
 
   async readBotChatTree(botId: string): Promise<RuntimeBotChatTree> {
     const params: BotParams = { botId };
-    const tree = await this.session.call('bots.chatTree', params) as RuntimeBotChatTree;
+    const tree = await this.session.call('bots.chatTree', params, this.readTimeout, false) as RuntimeBotChatTree;
     retainActivityUnread(tree.chats);
     return tree;
   }
@@ -1168,13 +1182,13 @@ export class RuntimeRpc {
   }
 
   async readBotItems(botId: string, closedCursor?: string): Promise<BotItemsList> {
-    const params: BotItemsParams = { botId, closedCursor, closedOnly: closedCursor ? true : undefined };
-    return await this.session.call('bots.items.owner.list', params) as BotItemsList;
+    const params: BotItemsParams = { botId, summary: true, closedCursor, closedOnly: closedCursor ? true : undefined };
+    return await this.session.call('bots.items.owner.list', params, this.readTimeout, false) as BotItemsList;
   }
 
   async readBotItem(item: string, before?: string, botId?: string): Promise<BotItemPage> {
     const params: BotItemReadParams = { item, newest: true, before, botId };
-    return await this.session.call('bots.items.owner.show', params) as BotItemPage;
+    return await this.session.call('bots.items.owner.show', params, this.readTimeout, false) as BotItemPage;
   }
 
   async markBotItemsOpened(botId: string, seenEventId: string): Promise<void> {
@@ -1741,12 +1755,19 @@ export class RuntimeRpc {
   }
 
   observeChatStatus(sessionId: string, listener: (status?: ChatStatus) => void): () => void {
-    const notify = (): void => listener(this.chatStatuses.get(sessionId));
+    return this.observeChatStatuses(statuses => listener(statuses.get(sessionId)));
+  }
+
+  observeChatStatuses(listener: (statuses: Map<string, ChatStatus>) => void): () => void {
+    const notify = (): void => listener(this.chatStatuses);
     if (!this.chatStatusStream) {
+      const generation = ++this.statusGeneration;
       this.chatStatusStream = this.session.subscribe('agentSession.subscribeStatus', undefined, '', () => undefined,
         (value?: Object, error?: Error) => {
+          if (generation !== this.statusGeneration) return;
           const event = value as ChatStatusEvent | undefined;
           if (error || event?.type === 'end') {
+            this.statusGeneration++;
             this.chatStatusStream?.unsubscribe().catch(() => {});
             this.chatStatusStream = undefined;
             this.chatStatuses.clear();
@@ -1763,7 +1784,13 @@ export class RuntimeRpc {
     }
     this.chatStatusListeners.add(notify);
     notify();
-    return () => { this.chatStatusListeners.delete(notify); };
+    return () => {
+      if (!this.chatStatusListeners.delete(notify) || this.chatStatusListeners.size) return;
+      this.statusGeneration++;
+      this.chatStatusStream?.unsubscribe().catch(() => {});
+      this.chatStatusStream = undefined;
+      this.chatStatuses.clear();
+    };
   }
 
   async readChatOptions(sessionId: string): Promise<ChatOptions> {

@@ -22,6 +22,8 @@ export interface BotTurnDone {
 }
 
 export interface BotRunWorker {
+  key?: string;
+  title?: string;
   state: string;
   startedAt?: number;
   settledAt?: number;
@@ -184,6 +186,8 @@ export interface BotChatFlags {
 }
 
 export interface BotConversation extends BotChatFlags {
+  waitingWorkers?: BotRunWorker[];
+  ownNeedsYou?: boolean;
   id: string;
   sessionId?: string;
   title: string | null;

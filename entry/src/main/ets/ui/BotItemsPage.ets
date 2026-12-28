@@ -1,3 +1,4 @@
+import { BotChatAsk } from '../app/BotConversations';
 import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { UiIcon } from './IconControls';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -55,7 +56,9 @@ export struct BotItemsPage {
   @Prop @Watch('requestRefresh') shownVersion: number = 0;
   @Prop @Watch('requestRefresh') active: boolean = true;
   private refreshQueued = false;
-  private partialRead = -1;
+  @Prop chatAsks: BotChatAsk[] = [];
+  @Prop chatError: boolean = false;
+  onCount?: (count: number) => void;
   onItemsChanged?: () => void;
   @Prop @Watch('needsFilterChanged') needsOnly: boolean = false;
   @Prop canCreateAutomation: boolean = false;
@@ -107,6 +110,8 @@ export struct BotItemsPage {
   @State private note: string = '';
   @State private needsYouOpen: boolean = true;
   @State private activeOpen: boolean = true;
+  @State private waitingOpen: boolean = true;
+  @State private plannedOpen: boolean = false;
   @State private closedOpen: boolean = false;
   @State private selectMode: boolean = false;
   @State private listAsks: BotAskState[] = [];
@@ -238,8 +243,12 @@ export struct BotItemsPage {
   private requestRefresh(): void {
     if (!this.visible) return;
     this.refreshQueued = true;
-    if (this.active && this.online() && !this.loading && !this.busy && this.epoch &&
-      this.partialRead !== this.token) {
+    if (!this.active && !this.busy) {
+      this.token++;
+      this.loading = false;
+      this.stale = true;
+    }
+    if (this.active && this.online() && !this.loading && !this.busy && this.epoch) {
       this.refresh();
     }
   }
@@ -312,6 +321,7 @@ export struct BotItemsPage {
       const next = old.concat(owned);
       if (JSON.stringify(this.items) !== JSON.stringify(next)) this.items = next;
       this.confirmed = true;
+      this.onCount?.(groupBotItems(next).needsYou.length);
       this.stale = false;
       snapshots.write(hostId, this.scope, { items: this.items });
       if (!this.uid) this.mediaEpoch = this.epoch;
@@ -359,11 +369,8 @@ export struct BotItemsPage {
       }
       if (!this.uid) {
         // Keep the list interactive while histories load in the background.
-        this.partialRead = token;
-        this.loadPartialAsks(token).finally(() => {
-          if (this.partialRead === token) this.partialRead = -1;
-          if (this.refreshQueued && this.token === token) this.requestRefresh();
-        });
+        // A new event must be able to refresh even while a partial history is outstanding.
+        this.loadPartialAsks(token);
       }
     } catch (error) {
       if (token === this.token) {
@@ -814,6 +821,11 @@ export struct BotItemsPage {
     if (mode === 'closed') this.closedOpen = true;
   }
 
+  private visibleAsks(): BotChatAsk[] {
+    if (this.selectMode || (!this.needsOnly && this.filterMode === 'closed')) return [];
+    return !this.needsOnly && this.filterMode === 'unread' ? this.chatAsks.filter(row => row.chat.unread) : this.chatAsks;
+  }
+
   private groupedItems(): BotItemGroups {
     if (this.needsOnly || this.filterMode === 'needs') {
       return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
@@ -821,6 +833,11 @@ export struct BotItemsPage {
     if (this.filterMode === 'unread') return groupBotItems(this.items, this.seen);
     const visible = this.filterMode === 'closed' ? this.items.filter(item => item.status === 'done' || item.status === 'canceled') : this.items;
     return groupBotItems(visible);
+  }
+
+  private activeItems(group: string): BotItem[] {
+    return this.groupedItems().active.filter(item => group === 'working' ?
+      item.status !== 'planned' && item.status !== 'waiting' : item.status === group);
   }
 
   private closedSummary(): ClosedItemsSummary {
@@ -894,6 +911,24 @@ export struct BotItemsPage {
 
   private itemRelativeTime(item: BotItem): string {
     return formatRelativeTime(botItemTimestamp(item));
+  }
+
+  @Builder
+  activeGroup(group: string, label: string, expanded: boolean, toggle: () => void, first: boolean) {
+    if (this.activeItems(group).length) {
+      this.groupHeader(label, this.activeItems(group).length, expanded, toggle,
+        first && !this.selectMode && !this.groupedItems().needsYou.length && !this.visibleAsks().length)
+      if (expanded) {
+        GroupedCard() {
+          ForEach(this.activeItems(group), (item: BotItem, index: number) => {
+            if (index > 0) {
+              Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
+            }
+            this.compactItemRow(item)
+          }, (item: BotItem) => 'ac:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+        }
+      }
+    }
   }
 
   @Builder
@@ -1638,6 +1673,10 @@ export struct BotItemsPage {
       if (!this.online()) {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
+      if (this.chatError && !this.uid && this.online()) {
+        Notice({ title: localized($r('app.string.bot_chats_read_failed')), action: localized($r('app.string.action_refresh')),
+          onAction: () => this.manualRefresh() })
+      }
       if (this.problem) {
         Notice({ title: this.problem, action: this.online() && !this.busy ? localized($r('app.string.action_refresh')) : '', onAction: () => this.manualRefresh() })
       }
@@ -1678,43 +1717,42 @@ export struct BotItemsPage {
                   this.statusControls()
                 }
               }
-            } else if (!this.stale && !this.loading && !this.problem && this.online()) {
+            } else if (!this.visibleAsks().length && !this.stale && !this.loading && !this.problem && this.online()) {
               Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.manualRefresh() })
             }
-            if (this.items.length && !this.groupedItems().needsYou.length && !this.groupedItems().active.length &&
+            if (this.items.length && !this.visibleAsks().length && !this.groupedItems().needsYou.length && !this.groupedItems().active.length &&
               !this.groupedItems().closed.length) {
               Notice({ title: localized($r('app.string.home_search_empty')) })
             }
-            if (this.groupedItems().needsYou.length) {
+            if (this.groupedItems().needsYou.length || this.visibleAsks().length) {
               this.groupHeader(localized($r('app.string.bot_items_group_needs_you')),
-                this.groupedItems().needsYou.length, this.needsYouOpen,
+                this.groupedItems().needsYou.length + this.visibleAsks().length, this.needsYouOpen,
                 () => this.needsYouOpen = !this.needsYouOpen, !this.selectMode)
               if (this.needsYouOpen) {
+                ForEach(this.visibleAsks(), (ask: BotChatAsk) => {
+                  Notice({ title: ask.title || localized($r('app.string.bot_tab_chat')), detail: ask.question,
+                    action: localized($r('app.string.bot_tab_chat')), onAction: () => {
+                      const current = this.visibleAsks().find(row => row.key === ask.key);
+                      if (this.active && this.online() && current) this.onChat(current.chat);
+                    } })
+                }, (ask: BotChatAsk) => JSON.stringify([ask.key, ask.title, ask.question]))
                 ForEach(this.groupedItems().needsYou, (item: BotItem) => {
                   this.needsYouCard(item)
                 }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
               }
             }
-            if (this.groupedItems().active.length) {
-              this.groupHeader(localized($r('app.string.bot_items_group_active')),
-                this.groupedItems().active.length, this.activeOpen,
-                () => this.activeOpen = !this.activeOpen, !this.selectMode && !this.groupedItems().needsYou.length)
-              if (this.activeOpen) {
-                GroupedCard() {
-                  ForEach(this.groupedItems().active, (item: BotItem, index: number) => {
-                    if (index > 0) {
-                      Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
-                    }
-                    this.compactItemRow(item)
-                  }, (item: BotItem) => 'ac:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
-                }
-              }
-            }
+            this.activeGroup('working', localized($r('app.string.bot_items_group_active')), this.activeOpen,
+              () => this.activeOpen = !this.activeOpen, true)
+            this.activeGroup('waiting', localized($r('app.string.bot_turn_waiting')), this.waitingOpen,
+              () => this.waitingOpen = !this.waitingOpen, !this.activeItems('working').length)
+            this.activeGroup('planned', localized($r('app.string.bot_turn_planned')), this.plannedOpen,
+              () => this.plannedOpen = !this.plannedOpen,
+              !this.activeItems('working').length && !this.activeItems('waiting').length)
             if (this.groupedItems().closed.length) {
               this.groupHeader(localized($r('app.string.bot_items_group_closed')),
                 this.groupedItems().closed.length, this.closedOpen,
                 () => this.closedOpen = !this.closedOpen,
-                !this.selectMode && !this.groupedItems().needsYou.length && !this.groupedItems().active.length,
+                !this.selectMode && !this.groupedItems().needsYou.length && !this.visibleAsks().length && !this.groupedItems().active.length,
                 this.closedSummary().closed.toString() + ' · 新增 ' + this.closedSummary().added.toString() + ' 项')
               if (this.closedOpen) {
                 GroupedCard() {

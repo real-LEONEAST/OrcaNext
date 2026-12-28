@@ -56,6 +56,7 @@ export interface AsyncQuestion { itemId: string; text: string }
 export interface ChatStatus {
   sessionId: string;
   awaitsQuestion?: AsyncQuestion;
+  awaitsBlockingQuestion?: AsyncQuestion;
   asyncQuestionsSkippedThrough?: string;
   rewindBlockedReason?: string;
 }

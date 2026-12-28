@@ -934,3 +934,37 @@ test('an unchanged list summary cannot replace live context or authorize a detac
   assert.deepEqual(reads, []);
   assert.equal(s.state(item.uid).ask, live);
 });
+
+test('a slow partial history cannot starve a newer request and failure does not leave the list spinning', async () => {
+  const data = twoQuestions();
+  const session = fresh();
+  const host = { profile: { hostId: 'host' }, state: 'connected', connectionEpoch: 2 };
+  let n = 0;
+  const history = Promise.withResolvers();
+  const rpc = {
+    status: async () => ({ capabilities: caps }),
+    readBotItems: async () => {
+      if (++n === 2) throw Error('timeout');
+      return { items: [data.item, { ...data.item, uid: 'other', owner: { botId: 'other' } }] };
+    }
+  };
+  const view = detailView(session, async () => data, {
+    active: true, scope: 'items', epoch: 2, items: [], selected: [], seen: 0, uid: '',
+    service: { getHostSnapshot: () => host, rpcFor: () => rpc },
+    loadPartialAsks: () => history.promise
+  });
+  await view.refresh();
+  assert.equal(view.items.length, 1);
+  view.requestRefresh();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.loading, false);
+  assert.equal(view.stale, true);
+  assert.equal(view.problem, 'timeout');
+  assert.equal(view.items.length, 1);
+  view.requestRefresh();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.stale, false);
+  assert.equal(view.problem, '');
+  assert.equal(n, 3);
+  history.resolve();
+});

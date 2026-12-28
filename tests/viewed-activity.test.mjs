@@ -1,3 +1,5 @@
+import { botChatAsks } from '../entry/src/main/ets/app/BotConversations.ets';
+import { CHAT_STATUS_FEED } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
@@ -319,10 +321,10 @@ test('same-epoch drawer and items-directory reads discard late older trees and n
       return pending.promise;
     } };
     const page = component(text, [name], {
-      visible: true, active: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0,
+      visible: true, active: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0, chatIdentity: 'paired',
       route: { hostId: 'a', chat, bot }, service: { rpcFor: () => rpc },
       publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
-    }, { BOTS_ITEMS: 'items' });
+    }, { BOTS_ITEMS: 'items', botChatAsks, CHAT_STATUS_FEED });
     const old = page[name]();
     await settle();
     const fresh = page[name](true);
@@ -524,4 +526,44 @@ test('cached Bot home and a web tab do not qualify. A verified home uses its dir
   page.publishView();
   assert.equal(f.reads[0].paneKey, paneKey);
   assert.deepEqual(f.seen, [['original', live]]);
+});
+
+test('items join live questions with the owned tree independently from slow tabs and failed reads', async () => {
+  let frame, stopped = 0, fail = false;
+  const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE, CHAT_STATUS_FEED] }),
+    listTabs() { assert.fail('items waited for tabs'); },
+    async readBotChatTree() {
+      if (fail) throw Error('timeout');
+      return { chats: [
+        { chatId: 'first', liveSessionId: 's', unread: true }, { chatId: 'duplicate', liveSessionId: 's' },
+        { chatId: 'closed', live: 'needs-you', closed: true }, { chatId: 'tool', run: {}, live: 'needs-you' },
+        { chatId: 'second', running: [{ state: 'needs-you', key: 'w' }, { state: 'needs-you', key: 'w' }] }
+      ] };
+    }, observeChatStatuses(fn) { frame = fn; return () => stopped++; } };
+  const page = component(index, ['loadMeta', 'metaChanged'], {
+    visible: true, active: true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0, chatIdentity: 'paired',
+    route: { hostId: 'a', bot }, service: { rpcFor: () => rpc }
+  }, { botChatAsks, CHAT_STATUS_FEED });
+  await page.loadMeta();
+  const status = { sessionId: 's', awaitsQuestion: { itemId: 'q', text: 'Example?' } };
+  const live = new Map([['s', status], ['unrelated', { ...status, sessionId: 'unrelated' }]]);
+  frame(live);
+  assert.deepEqual(page.asks.map(a => a.key), ['chat:s', 'worker:w']);
+  assert.equal(page.asks[0].question, 'Example?');
+  fail = true;
+  await page.loadMeta(true);
+  assert.equal(page.metaFailed, true);
+  assert.equal(page.chatsLoading, false);
+  assert.equal(page.asks.length, 2);
+  frame(new Map([['s', { ...status, asyncQuestionsSkippedThrough: 'q' }]]));
+  assert.deepEqual(page.asks.map(a => a.key), ['worker:w']);
+  fail = false;
+  await page.loadMeta(true);
+  assert.equal(page.metaFailed, false);
+  assert.equal(stopped, 1);
+  page.active = false;
+  page.metaChanged();
+  frame(live);
+  assert.equal(stopped, 2);
+  assert.deepEqual(page.asks.map(a => a.key), ['worker:w']);
 });
