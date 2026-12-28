@@ -308,7 +308,7 @@ test('initial placement includes the trailing anchor and live scrolling stays pa
 
 test('measured dock clears the last row on resize without pulling a reader out of history', t => {
   const pane = source('ui/ChatPane.ets');
-  const methods = pane.slice(pane.indexOf('  private scheduleBottom('), pane.indexOf('  private async transferAttachment('));
+  const methods = pane.slice(pane.indexOf('  private historyHeader('), pane.indexOf('  private async transferAttachment('));
   const js = ts.transpileModule('class Pane {\n' + methods + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;

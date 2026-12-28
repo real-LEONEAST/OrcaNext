@@ -1,3 +1,5 @@
+import { LengthMetrics } from '@kit.ArkUI';
+import { ReadingAnchor, capturePosition } from './models/ReadingAnchor';
 import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { attachmentTiming, AttachmentStage, RecoveryStage } from '../session/RecoveryMetrics';
 import { common } from '@kit.AbilityKit';
@@ -111,7 +113,7 @@ export struct ChatPane {
   @Prop caps: string[] = [];
   onItemsChanged: () => void = () => {};
   onSourceChat: (chatId: string) => void = () => {};
-  @Prop @Watch('syncElapsedTimer') active: boolean = true;
+  @Prop @Watch('readingVisibility') active: boolean = true;
   @Prop @Watch('syncElapsedTimer') activeTasks: AgentActivityRow[] = [];
   @Prop canOpenTask: boolean = false;
   onDiff: (path: string) => void = () => {};
@@ -251,7 +253,10 @@ export struct ChatPane {
   private readonly timeline = new ChatTimeline();
   private readonly dictation = new ChatDictation();
   private liveContext?: ChatContextUsage;
-  private readonly scroller = new Scroller();
+  private readonly scroller = new ListScroller();
+  private readonly reader = new ReadingAnchor();
+  private firstVisible = 0;
+  @State private unreadBelow: boolean = false;
   private readonly dockScroller = new Scroller();
   @State private dockHeight: number = COMPOSER_MIN_HEIGHT + SPACING.sm;
   @State private dockContentHeight: number = 0;
@@ -300,6 +305,11 @@ export struct ChatPane {
     const cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
       this.cacheTabId ? this.worktreeId : '', this.cacheTabId, this.botHome ? this.botId : '');
     if (cached && !this.timeline.journalEpoch) {
+      this.reader.restore(cached.position);
+      if (this.reader.point && !this.reader.point.follow) {
+        this.tail.pause();
+        this.follow = false;
+      }
       this.timeline.restorePreview(cached.epoch, cached.items);
       this.renderTimeline(false, true);
       if (this.messageCount) this.service!.diagnosticsFor(this.hostId).markRecovery(RecoveryStage.OldContentVisible);
@@ -307,6 +317,9 @@ export struct ChatPane {
   }
 
   aboutToDisappear(): void {
+    if (this.reader.dragging || this.follow) this.rememberReading();
+    this.reader.cancel();
+    this.service!.chatTails.flush().catch(() => {});
     this.visible = false;
     this.draft.mounted = Math.max(0, this.draft.mounted - 1);
     this.service!.chatTails.unpin(this.hostId, this.sessionId);
@@ -918,9 +931,14 @@ export struct ChatPane {
     if (this.rewindOpen && !this.currentRewindItem(this.rewindItemId, this.rewindVersion)) {
       this.rewindOpen = false;
     }
+    if (!preview && !this.follow && scroll && display.length && this.lastDisplayRows?.length &&
+      this.lastDisplayRows[this.lastDisplayRows.length - 1].key !== display[display.length - 1].key) {
+      this.unreadBelow = true;
+    }
     this.lastDisplayRows = display;
     this.rows.replace(display);
     this.messageCount = display.length;
+    if (this.reader?.point && !this.follow) this.alignReading();
     if (preview) {
       this.streamingKey = '';
       return;
@@ -2154,7 +2172,7 @@ export struct ChatPane {
     });
   }
 
-  private async older(): Promise<void> {
+  private async older(restoring: boolean = false): Promise<void> {
     const cursor = this.timeline.olderCursor;
     if (!cursor || this.loadingOlder || !this.online) {
       return;
@@ -2165,6 +2183,7 @@ export struct ChatPane {
     this.loadingOlder = true;
     this.tail.pause();
     this.follow = false;
+    if (!restoring && this.reader) this.rememberReading();
     this.verifiedCompletedAt = undefined;
     this.reportTail(false);
     try {
@@ -2187,6 +2206,7 @@ export struct ChatPane {
     } finally {
       if (generation === this.generation && version === this.windowVersion) {
         this.loadingOlder = false;
+        if (restoring && this.reader?.point) this.alignReading();
       }
     }
   }
@@ -2269,6 +2289,63 @@ export struct ChatPane {
     this.tailEpoch = 0;
   }
 
+  private historyHeader(): number {
+    return (this.hasOlder && this.online ? 1 : 0) + (this.historyProblem ? 1 : 0);
+  }
+
+  private rememberReading(): void {
+    if (!this.visible || !this.previewIdentity || this.draft.retired || !this.lastDisplayRows.length) return;
+    const first = Math.max(this.firstVisible, this.historyHeader());
+    let offset = 0;
+    if (!this.follow) {
+      try {
+        offset = this.scroller.getItemRect(first).y;
+      } catch {
+        return;
+      }
+    }
+    const point = capturePosition(this.lastDisplayRows, this.timeline.journalEpoch,
+      first - this.historyHeader(), offset, this.follow);
+    if (!point) return;
+    this.reader.stop(point);
+    this.service!.chatTails.savePosition(this.hostId, this.previewIdentity, this.sessionId, point);
+    if (this.follow) this.unreadBelow = false;
+  }
+
+  private alignReading(): void {
+    const epoch = this.timeline.journalEpoch;
+    if (this.reader.point && this.reader.point.epoch !== epoch) {
+      this.reader.stop();
+      this.tail.resume();
+      this.follow = true;
+      this.scheduleBottom();
+      return;
+    }
+    this.reader.schedule(() => {
+      if (!this.visible || !this.active || this.follow || epoch !== this.timeline.journalEpoch) return;
+      const more = this.online && !!this.timeline.olderCursor && !this.historyProblem;
+      const target = this.reader.locate(this.lastDisplayRows, epoch, more);
+      if (target) {
+        this.scroller.scrollToIndex(target.index + this.historyHeader(), false, ScrollAlign.START,
+          { extraOffset: LengthMetrics.vp(-target.offset) });
+      } else if (more && !this.loadingOlder && this.reader.requestPage()) {
+        this.older(true);
+      }
+    });
+  }
+
+  private readingVisibility(): void {
+    if (!this.active) {
+      if (this.reader.dragging || this.follow) this.rememberReading();
+      this.reader.cancel();
+      this.service!.chatTails.flush().catch(() => {});
+    } else {
+      this.alignReading();
+      this.scheduleBottom();
+    }
+    this.syncElapsedTimer();
+  }
+
   private scheduleBottom(): void {
     this.tail.schedule(() => {
       if (this.visible && this.messageCount > 0) {
@@ -2309,6 +2386,7 @@ export struct ChatPane {
   private bottom(): void {
     this.tail.resume();
     this.follow = true;
+    this.rememberReading();
     this.scheduleBottom();
   }
 
@@ -3307,6 +3385,12 @@ export struct ChatPane {
               onItemsChanged: this.onItemsChanged, onSourceChat: (chatId: string) => this.onSourceChat(chatId),
               canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
           }.width('100%').justifyContent(FlexAlign.Center)
+            .onSizeChange((before, after) => {
+              if (before.height && before.height !== after.height) {
+                if (this.follow) this.scheduleBottom();
+                else this.alignReading();
+              }
+            })
         }
       }, (message: DataRow<TranscriptMessage>) => message.key)
       ListItem() {
@@ -3325,10 +3409,15 @@ export struct ChatPane {
     .width('100%').height('100%')
     .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md })
     .contentEndOffset(this.transcriptEndInset())
-    .onSizeChange(() => this.scheduleBottom())
+    .onSizeChange(() => {
+      this.scheduleBottom();
+      this.alignReading();
+    })
+    .onScrollIndex((first: number) => this.firstVisible = first)
     .alignListItem(ListItemAlign.Center).scrollBar(BarState.Off).maintainVisibleContentPosition(true)
     .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
       if (offset !== 0 && isUserScroll(source)) {
+        this.reader.begin();
         this.tail.userScroll();
         this.follow = false;
         this.reportTail(false);
@@ -3339,6 +3428,7 @@ export struct ChatPane {
       const atEnd = this.scroller.isAtEnd();
       this.tail.scrollStopped(atEnd);
       this.follow = this.tail.enabled;
+      if (this.reader.dragging) this.rememberReading();
       this.reportTail(atEnd);
     })
   }
@@ -3586,7 +3676,11 @@ export struct ChatPane {
         if (this.messageCount > 0 || this.workflows.length > 0 || (this.hasOlder && this.online) || this.historyProblem) {
           this.transcript()
           if (!this.follow) {
-            Stack() {
+            Row() {
+              if (this.unreadBelow) {
+                Text($r('app.string.chat_new_below')).fontSize(13).fontColor($r('app.color.orca_accent'))
+                  .padding({ left: SPACING.sm }).onClick(() => this.bottom())
+              }
               ActionIcon({ glyph: $r('sys.symbol.arrow_down'), label: localized($r('app.string.back_to_bottom')),
                 action: () => this.bottom() })
                 .borderRadius(RADIUS.floating).clip(true)

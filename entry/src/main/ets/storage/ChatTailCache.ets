@@ -1,3 +1,4 @@
+import { ReadingPosition, validPosition } from '../ui/models/ReadingAnchor';
 import { utf8 } from '../protocol/Bytes';
 import { AgentMail, agentMail, chatMessageText, inputSource, mailCategory, mailHarness, mailItems } from '../rpc/AgentMail';
 import type { BotItemSummary } from '../rpc/BotItemMail';
@@ -18,6 +19,7 @@ export interface ChatCacheLocation {
 }
 
 export interface CachedChatTail {
+  position?: ReadingPosition;
   savedAt?: number;
   pairing?: string;
   hostId: string;
@@ -566,7 +568,7 @@ export class ChatTailCache {
     entries.forEach(page => {
       if (page && Array.isArray(page.items)) {
         this.store(page.hostId, page.sessionId, page.epoch, page.items, page.location, page.homeBotId,
-          page.pairing, page.savedAt);
+          page.pairing, page.savedAt, page.position);
       }
     });
   }
@@ -632,7 +634,7 @@ export class ChatTailCache {
         const page = entry.page;
         if (page.hostId === hostId && page.sessionId !== sessionId && page.homeBotId === homeBotId) {
           entry.page = { hostId: page.hostId, sessionId: page.sessionId, pairing: page.pairing,
-            location: page.location, epoch: page.epoch, savedAt: page.savedAt, items: page.items };
+            location: page.location, epoch: page.epoch, position: page.position, savedAt: page.savedAt, items: page.items };
           entry.encoded = JSON.stringify(entry.page);
           this.markDirty(this.key(page.hostId, page.sessionId));
           this.bytes -= entry.bytes;
@@ -650,6 +652,26 @@ export class ChatTailCache {
     if (changed) {
       this.scheduleSave();
     }
+  }
+
+  savePosition(host: string, pairing: string, session: string, position: ReadingPosition): void {
+    const key = this.key(host, session);
+    const entry = this.entries.get(key);
+    if (!entry || !this.enabled || entry.page.pairing !== pairing || !this.current(entry.page)) return;
+    const point = validPosition(position, entry.page.epoch);
+    if (!point || JSON.stringify(point) === JSON.stringify(entry.page.position)) return;
+    const page = entry.page;
+    page.position = point;
+    this.bytes -= entry.bytes;
+    entry.encoded = JSON.stringify(page);
+    while (utf8(entry.encoded).length + 128 > CHAT_DISK_SESSION_BYTES && page.items.length > 1) {
+      page.items = page.items.slice(1);
+      entry.encoded = JSON.stringify(page);
+    }
+    entry.bytes = utf8(entry.encoded).length + 1;
+    this.bytes += entry.bytes;
+    this.markDirty(key);
+    this.scheduleSave();
   }
 
   remove(hostId: string, sessionId: string): void {
@@ -703,7 +725,7 @@ export class ChatTailCache {
   }
 
   private store(hostId: string, sessionId: string, epoch: string, items: ChatItem[],
-    location?: ChatCacheLocation, homeBotId?: string, pairing?: string, savedAt: number = Date.now()): boolean {
+    location?: ChatCacheLocation, homeBotId?: string, pairing?: string, savedAt: number = Date.now(), position?: ReadingPosition): boolean {
     if (!validId(hostId) || !validId(sessionId) || !validId(epoch)) {
       return false;
     }
@@ -714,6 +736,7 @@ export class ChatTailCache {
     const scope: ChatCacheLocation | undefined = location && validId(location.worktreeId) && validId(location.tabId) ?
       { worktreeId: location.worktreeId, tabId: location.tabId } : prior?.page.location;
     const page: CachedChatTail = { hostId, sessionId, epoch, items: [], location: scope, pairing: fingerprint, savedAt,
+      position: validPosition(position ?? prior?.page.position, epoch),
       homeBotId: validId(homeBotId ?? '') ? homeBotId : prior?.page.homeBotId };
     if (!Number.isSafeInteger(savedAt) || !this.current(page)) return false;
     let remaining = CHAT_DISK_SESSION_BYTES - 128 - utf8(JSON.stringify(page)).length;
@@ -736,7 +759,7 @@ export class ChatTailCache {
       const elapsed = savedAt - (prior.page.savedAt ?? 0);
       const stablePage: CachedChatTail = {
         hostId: page.hostId, sessionId: page.sessionId, epoch: page.epoch, items: page.items,
-        location: page.location, pairing: page.pairing, savedAt: prior.page.savedAt, homeBotId: page.homeBotId
+        location: page.location, pairing: page.pairing, savedAt: prior.page.savedAt, position: page.position, homeBotId: page.homeBotId
       };
       const stable = JSON.stringify(stablePage);
       if (elapsed >= 0 && elapsed < DEDUP_RENEW_MS && prior.encoded === stable) {

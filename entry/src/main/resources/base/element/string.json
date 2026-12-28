@@ -1831,6 +1831,7 @@
     { "name": "chat_ui_diag_preference", "value": "连接偏好" },
     { "name": "chat_ui_remove_member", "value": "移除" },
     { "name": "chat_ui_web_site", "value": "站点" },
-    { "name": "chat_ui_web_permission_request", "value": "请求权限" }
+    { "name": "chat_ui_web_permission_request", "value": "请求权限" },
+    { "name": "chat_new_below", "value": "有新消息" }
   ]
 }

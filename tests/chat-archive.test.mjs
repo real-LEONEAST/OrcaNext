@@ -93,3 +93,37 @@ test('pressure releases previews but keeps pins, pending data and disk copies',a
   assert.equal(c.pages().length,8);c.trim();assert.equal(c.pages()[0].sessionId,'pin');
   await c.flush();assert.equal(files.size,11);assert.ok(await load(open(),'s0'));
 });
+
+import {ReadingAnchor, capturePosition} from '../entry/src/main/ets/ui/models/ReadingAnchor.ets';
+test('restart restores ID, message part and viewport offset; append, deletion, epoch and budget',async()=>{
+  const c=open();store(c,'a');
+  const rows=['first','msg','msg','next'].map(itemId=>({itemId,key:itemId}));
+  const p=capturePosition(rows,'E',2,-37.5,false);
+  c.savePosition(host,scope,'a',p);
+  await c.flush();
+  const point=(await load(open(),'a')).position;
+  assert.deepEqual(point,p);
+  const r=new ReadingAnchor();
+  r.restore(point);
+  assert.deepEqual(r.locate([{key:'old'},...rows,{key:'new'}],'E',true),{index:3,offset:-37.5});
+  assert.deepEqual(r.locate([rows[0],rows[3]],'E',true),{index:1,offset:0});
+  assert.equal(r.locate(rows,'changed',true),undefined);
+  for(let n=0;n<3;n++){
+    assert.equal(r.locate([{key:'later'}],'E',true),undefined);
+    assert.equal(r.requestPage(),true);
+  }
+  assert.equal(r.requestPage(),false);
+  assert.deepEqual(r.locate([{key:'later'}],'E',true),{index:0,offset:0});
+  assert.equal(capturePosition(rows,'E',0,-3,true).follow,true);
+});
+test('user gesture supersedes deferred seek and delayed restore; programmatic seek never follows',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const r=new ReadingAnchor(),rows=[{key:'m'}],point=capturePosition(rows,'e',0,-10,false);
+  let jumps=0;
+  r.restore(point);r.schedule(()=>jumps++);t.mock.timers.tick(32);
+  assert.equal(jumps,1);assert.equal(r.point.follow,false);
+  r.schedule(()=>jumps++);r.begin();r.restore(point);
+  t.mock.timers.tick(100);assert.equal(jumps,1);assert.equal(r.point,undefined);
+  r.stop(capturePosition(rows,'e',0,0,true));r.restore(point);
+  assert.equal(r.point.follow,true);assert.equal(r.requestPage(),false);
+});

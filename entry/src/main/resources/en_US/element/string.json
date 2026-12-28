@@ -1831,6 +1831,7 @@
     { "name": "chat_ui_diag_preference", "value": "Connection preference" },
     { "name": "chat_ui_remove_member", "value": "Remove" },
     { "name": "chat_ui_web_site", "value": "Site" },
-    { "name": "chat_ui_web_permission_request", "value": "Requested permissions" }
+    { "name": "chat_ui_web_permission_request", "value": "Requested permissions" },
+    { "name": "chat_new_below", "value": "New messages" }
   ]
 }
