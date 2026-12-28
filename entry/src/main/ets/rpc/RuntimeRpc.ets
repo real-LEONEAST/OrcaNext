@@ -749,6 +749,8 @@ export class RuntimeRpc {
   private readingEpoch = -1;
   private statusGeneration = 0;
   private chatStatusStream?: SessionSubscription;
+  private chatStatusReady = false;
+  private chatStatusFailed = false;
   private chatStatuses = new Map<string, ChatStatus>();
   private chatStatusListeners = new Set<() => void>();
   readonly workspace: WorkspaceRpc;
@@ -1758,9 +1760,11 @@ export class RuntimeRpc {
     return this.observeChatStatuses(statuses => listener(statuses.get(sessionId)));
   }
 
-  observeChatStatuses(listener: (statuses: Map<string, ChatStatus>) => void): () => void {
-    const notify = (): void => listener(this.chatStatuses);
+  observeChatStatuses(listener: (statuses: Map<string, ChatStatus>, ready: boolean, failed: boolean) => void): () => void {
+    const notify = (): void => listener(this.chatStatuses, this.chatStatusReady, this.chatStatusFailed);
     if (!this.chatStatusStream) {
+      this.chatStatusReady = false;
+      this.chatStatusFailed = false;
       const generation = ++this.statusGeneration;
       this.chatStatusStream = this.session.subscribe('agentSession.subscribeStatus', undefined, '', () => undefined,
         (value?: Object, error?: Error) => {
@@ -1770,10 +1774,14 @@ export class RuntimeRpc {
             this.statusGeneration++;
             this.chatStatusStream?.unsubscribe().catch(() => {});
             this.chatStatusStream = undefined;
+            this.chatStatusReady = false;
+            this.chatStatusFailed = true;
             this.chatStatuses.clear();
           } else if (event?.type === 'snapshot') {
+            this.chatStatusReady = Array.isArray(event.sessions);
+            this.chatStatusFailed = !this.chatStatusReady;
             this.chatStatuses.clear();
-            event.sessions?.forEach(status => this.chatStatuses.set(status.sessionId, status));
+            if (Array.isArray(event.sessions)) event.sessions.forEach(status => this.chatStatuses.set(status.sessionId, status));
           } else if (event?.type === 'status' && event.session) {
             this.chatStatuses.set(event.session.sessionId, event.session);
           } else if (event?.type === 'removed') {

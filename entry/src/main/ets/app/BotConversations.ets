@@ -130,7 +130,7 @@ function restoreAgent(rpc: RuntimeRpc, bot: DesktopBot, chat: BotConversation, s
   chat.agentSource = explicit ? 'selected' : published ? 'tab' : remembered ? 'selected' : legacy ? chat.agentSource : 'bot';
 }
 
-async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean, items: boolean = false): Promise<BotConversation[]> {
+async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Promise<BotConversation[]> {
   if (!mobile) {
     return (await rpc.listBotConversations(bot.id)).chats;
   }
@@ -145,8 +145,8 @@ async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean, item
       origin: row.origin, originLabel: row.originLabel, foldableRunOf: row.foldableRunOf,
       lastActiveAt: row.lastActiveAt, unread: !!row.unread || !!row.unseen,
       activityUnread: row.activityUnread ?? row.unread, unseen: row.unseen, turnDone: row.turnDone,
-      ownNeedsYou: items ? row.live === 'needs-you' : undefined,
-      waitingWorkers: items ? workers.filter(worker => worker.state === 'needs-you') : undefined,
+      ownNeedsYou: row.live === 'needs-you',
+      waitingWorkers: workers.filter(worker => worker.state === 'needs-you'),
       needsYou: row.live === 'needs-you' || workers.some(worker => worker.state === 'needs-you'),
       working: row.live === 'replying' || (row.runningTotal ?? 0) > workers.length ||
         workers.some(worker => worker.state === 'running')
@@ -189,7 +189,7 @@ export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile:
 export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
   selected?: BotConversation, includeTabs: boolean = true): Promise<BotConversation[]> {
   // Items only need the tree. Do not wait for tabs or overwrite the richer directory snapshot.
-  if (!includeTabs) return readChats(rpc, bot, mobile, true);
+  if (!includeTabs) return readChats(rpc, bot, mobile);
   const directory = await readBotDirectory(rpc, bot, mobile, selected);
   if (directory.chatsError) {
     throw directory.chatsError;
@@ -208,11 +208,13 @@ export interface BotChatAsk {
 export function botChatAsks(chats: BotConversation[], statuses?: Map<string, ChatStatus>): BotChatAsk[] {
   const rows: BotChatAsk[] = [];
   const seen = new Set<string>();
+  const workerIds = new Set<string>();
   for (const chat of chats) {
     const id = chat.liveSessionId || chat.sessionId || chat.id;
     if (chat.closed || !id || !chat.id || seen.has(id)) continue;
     seen.add(id);
-    const status = statuses?.get(id);
+    const candidate = statuses?.get(id);
+    const status = candidate?.sessionId === id ? candidate : undefined;
     const question = status?.awaitsQuestion;
     const pending = question?.itemId && question.itemId !== status?.asyncQuestionsSkippedThrough ? question : undefined;
     const blocking = status?.awaitsBlockingQuestion;
@@ -222,7 +224,8 @@ export function botChatAsks(chats: BotConversation[], statuses?: Map<string, Cha
     }
     for (const worker of chat.waitingWorkers ?? []) {
       const key = worker.key || worker.dispatchId || worker.paneKey;
-      if (key && !rows.some(row => row.key === 'worker:' + key)) {
+      if (key && !workerIds.has(worker.dispatchId || key) && !rows.some(row => row.key === 'worker:' + key)) {
+        workerIds.add(worker.dispatchId || key);
         rows.push({ key: 'worker:' + key, chat, title: worker.title || chat.title || '', question: '' });
       }
     }

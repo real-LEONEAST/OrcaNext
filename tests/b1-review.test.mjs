@@ -235,3 +235,84 @@ test('D5 stale model replies, picker, transfer, retry and final image send canno
   ui.connectionEpoch++;
   assert.equal(ui.imagesAllowed(),false);
 });
+
+import { botChatAsks, readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
+import { CHAT_STATUS_FEED } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
+import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
+import { groupBotItems, itemEventNumber } from '../entry/src/main/ets/rpc/BotRpc.ets';
+const items = read('ui/BotItemsPage');
+test('D7 items and live asks resolve independently, including real status readiness, failure and retry',async()=>{
+  const host={profile,state:ConnectionState.Connected,connectionEpoch:1};
+  const route={hostId:'h',bot,identity};
+  const tree=Promise.withResolvers();
+  const frames=[],clicks=[];
+  let timeout;
+  const rpc=new RuntimeRpc({subscribe(_m,_p,_u,_a,fn){frames.push(fn);return {unsubscribe:async()=>{}};}},{});
+  rpc.status=async()=>({capabilities:[BOTS_MOBILE,CHAT_STATUS_FEED,BOTS_ITEMS]});
+  rpc.readBotChatTree=()=>tree.promise;
+  const service={getHostSnapshot:()=>host,rpcFor:()=>rpc};
+  const root=handlers(index,'needsYouCount updateDetailCount',{sharedNeedsYou:{h:{bot:1}},countRoute:route,client:service});
+  const meta=handlers(index,'loadMeta metaChanged botSegmentOptions',{service,route,chatsRequest:0,epoch:1,
+    active:true,visible:true,chatIdentity:identity,state:host.state,itemCount:-1,needsYouCount:1,asks:[],
+    onBadge:(...args)=>root.updateDetailCount(route,...args)},
+    {readBotConversations,BOTS_MOBILE,CHAT_STATUS_FEED,botChatAsks,botItemsLabel:String,
+      setTimeout:fn=>{timeout=fn;return 42;},clearTimeout:()=>{timeout=undefined;}});
+  const child=handlers(items,'online allConfirmed visibleAsks openAsk refresh currentRead',{
+    service,active:true,visible:true,embedded:true,hostId:'h',bot,epoch:1,state:host.state,token:0,
+    scope:'test',items:[],uid:'',seen:0,selected:[],askSession:()=>({accept:noop}),loadPartialAsks:noop,
+    onAsk:chat=>clicks.push(chat.liveSessionId),onCount:count=>{meta.itemCount=count;}
+  },{BOTS_ITEMS,beginAskRead:noop,itemEventNumber,groupBotItems,snapshotKind:()=> 'test',snapshots:{write:noop}});
+  const sync=()=>Object.assign(child,{chatAsks:meta.asks,chatLoading:meta.chatsLoading,
+    chatConfirmed:meta.chatConfirmed,chatError:meta.metaFailed});
+  rpc.readBotItems=async()=>({items:[],seenEventId:'e0'});
+  const loading=meta.loadMeta();
+  await child.refresh();
+  assert.equal(child.loading,false);
+  assert.equal(child.stale,false);
+  assert.equal(sync().allConfirmed(),false);
+  const item={owner:{botId:bot.id},uid:'own',lastEventId:'e3',status:'needs_you'};
+  rpc.readBotItems=async()=>({items:[item,{...item,status:'done',lastEventId:'e1'},
+    {...item,owner:{botId:'other'}}],seenEventId:'e0'});
+  await child.refresh();
+  assert.equal(meta.itemCount,1);
+  assert.equal(child.items.length,1);
+  tree.resolve({chats:[{chatId:'stable',liveSessionId:'two'}]});
+  await loading;
+  assert.equal(sync().allConfirmed(),false);
+  assert.equal(meta.chatsLoading,true);
+  timeout();
+  assert.equal(meta.metaFailed,true);
+  assert.equal(meta.chatsLoading,false);
+  assert.equal(sync().allConfirmed(),false);
+  const ask={sessionId:'two',awaitsQuestion:{itemId:'q',text:'example'}};
+  frames[0]({type:'snapshot',sessions:[ask,{...ask,sessionId:'unrelated'}]});
+  assert.equal(sync().allConfirmed(),true);
+  assert.equal(child.visibleAsks().length,1);
+  assert.equal(meta.botSegmentOptions()[0].badgeCount,2);
+  assert.equal(root.needsYouCount(route),2);
+  assert.equal(root.needsYouCount({...route,identity:'other'}),1);
+  assert.equal(root.needsYouCount({...route,bot:{id:'other'}}),0);
+  const row=child.visibleAsks()[0];
+  child.openAsk(row);
+  frames[0](undefined,new Error('offline'));
+  assert.equal(sync().allConfirmed(),false);
+  assert.equal(meta.metaFailed,true);
+  assert.equal(child.visibleAsks().length,1);
+  child.openAsk(row);
+  assert.deepEqual(clicks,['two']);
+  await meta.loadMeta(true);
+  frames[0]({type:'snapshot',sessions:[]});
+  assert.equal(sync().allConfirmed(),false);
+  frames[1]({type:'snapshot',sessions:[]});
+  assert.equal(sync().allConfirmed(),true);
+  assert.equal(root.needsYouCount(route),1);
+  assert.equal(child.visibleAsks().length,0);
+  child.openAsk(row);
+  assert.deepEqual(clicks,['two']);
+  meta.active=false;meta.metaChanged();
+});
+test('D7 a chat with its own ask plus a worker is two sources even with repeated status and worker rows',()=>{
+  const row={...old,ownNeedsYou:true,waitingWorkers:[{key:'w',dispatchId:'d'},{key:'changed',dispatchId:'d'}]};
+  assert.deepEqual(botChatAsks([row,row],new Map([['one',{sessionId:'one',awaitsQuestion:{itemId:'q'}}]]))
+    .map(a=>a.key),['chat:one','worker:w']);
+});

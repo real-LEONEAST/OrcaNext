@@ -466,7 +466,7 @@ test('the clipboard dot and segment badge disappear at zero without replacing th
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
   const page = Function('localized', '$r', 'botItemsLabel', code + 'return new Segments()')(String, String, String);
-  for (const [needsYouCount, itemCount, pending, expected] of [[3, -1, 1, 3], [0, -1, 1, 1], [2, 1, 1, 2], [2, 0, 0, 0]]) {
+  for (const [needsYouCount, itemCount, pending, expected] of [[3, -1, 1, 4], [0, -1, 1, 1], [2, 1, 1, 2], [2, 0, 0, 0]]) {
     Object.assign(page, { needsYouCount, itemCount, asks: Array(pending) });
     const items = page.botSegmentOptions().find(option => option.value === 'items');
     assert.equal(items.badgeCount, expected);

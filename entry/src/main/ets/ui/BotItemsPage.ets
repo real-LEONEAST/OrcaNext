@@ -58,6 +58,9 @@ export struct BotItemsPage {
   private refreshQueued = false;
   @Prop chatAsks: BotChatAsk[] = [];
   @Prop chatError: boolean = false;
+  @Prop chatLoading: boolean = false;
+  @Prop chatConfirmed: boolean = false;
+  onAsk?: (chat: BotConversation) => void;
   onCount?: (count: number) => void;
   onItemsChanged?: () => void;
   @Prop @Watch('needsFilterChanged') needsOnly: boolean = false;
@@ -316,7 +319,13 @@ export struct BotItemsPage {
       if (!current()) {
         return;
       }
-      const owned = list.items.filter(item => item.owner.botId === this.bot!.id);
+      const unique = new Map<string, BotItem>();
+      for (const item of list.items) {
+        if (item.owner.botId !== this.bot!.id || !item.uid) continue;
+        const prior = unique.get(item.uid);
+        if (!prior || itemEventNumber(item.lastEventId) >= itemEventNumber(prior.lastEventId)) unique.set(item.uid, item);
+      }
+      const owned = Array.from(unique.values());
       const old = older ? this.items.filter(item => !owned.some(next => next.uid === item.uid)) : [];
       const next = old.concat(owned);
       if (JSON.stringify(this.items) !== JSON.stringify(next)) this.items = next;
@@ -821,6 +830,18 @@ export struct BotItemsPage {
     this.selectMode = false;
     if (mode === 'needs') this.needsYouOpen = true;
     if (mode === 'closed') this.closedOpen = true;
+  }
+
+  private allConfirmed(): boolean {
+    return this.online() && this.confirmed && !this.loading && !this.problem && !this.stale &&
+      (!this.embedded || (this.chatConfirmed && !this.chatLoading && !this.chatError));
+  }
+
+  private openAsk(ask: BotChatAsk): void {
+    if (!this.visible || !this.active || !this.online() || !this.chatConfirmed || this.chatLoading || this.chatError) return;
+    const current = this.visibleAsks().find(row => row.key === ask.key && row.chat.id === ask.chat.id &&
+      row.chat.liveSessionId === ask.chat.liveSessionId && row.question === ask.question);
+    if (current) this.onAsk?.(current.chat);
   }
 
   private visibleAsks(): BotChatAsk[] {
@@ -1675,7 +1696,9 @@ export struct BotItemsPage {
       if (!this.online()) {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
-      if (this.chatError && !this.uid && this.online()) {
+      if (this.chatLoading && !this.uid && this.online()) {
+        Notice({ title: localized($r('app.string.bot_loading_chats')) })
+      } else if (this.chatError && !this.uid && this.online()) {
         Notice({ title: localized($r('app.string.bot_chats_read_failed')), action: localized($r('app.string.action_refresh')),
           onAction: () => this.manualRefresh() })
       }
@@ -1719,10 +1742,10 @@ export struct BotItemsPage {
                   this.statusControls()
                 }
               }
-            } else if (!this.visibleAsks().length && !this.stale && !this.loading && !this.problem && this.online()) {
+            } else if (!this.visibleAsks().length && this.allConfirmed()) {
               Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.manualRefresh() })
             }
-            if (this.items.length && !this.visibleAsks().length && !this.groupedItems().needsYou.length && !this.groupedItems().active.length &&
+            if (this.allConfirmed() && this.items.length && !this.visibleAsks().length && !this.groupedItems().needsYou.length && !this.groupedItems().active.length &&
               !this.groupedItems().closed.length) {
               Notice({ title: localized($r('app.string.home_search_empty')) })
             }
@@ -1733,12 +1756,9 @@ export struct BotItemsPage {
               if (this.needsYouOpen) {
                 ForEach(this.visibleAsks(), (ask: BotChatAsk) => {
                   Notice({ title: ask.title || localized($r('app.string.bot_tab_chat')), detail: ask.question,
-                    action: localized($r('app.string.bot_tab_chat')), onAction: () => {
-                      const current = this.visibleAsks().find(row => row.key === ask.key &&
-                        row.chat.id === ask.chat.id && row.chat.liveSessionId === ask.chat.liveSessionId);
-                      if (this.active && this.online() && current) this.onChat(current.chat);
-                    } })
-                }, (ask: BotChatAsk) => JSON.stringify([ask.key, ask.chat.id, ask.chat.liveSessionId, ask.title, ask.question]))
+                    action: this.chatConfirmed && !this.chatLoading && !this.chatError ? localized($r('app.string.bot_tab_chat')) : '',
+                    onAction: () => this.openAsk(ask) })
+                }, (ask: BotChatAsk) => JSON.stringify([ask.key, ask.chat.id, ask.chat.liveSessionId, ask.title, ask.question, this.chatConfirmed]))
                 ForEach(this.groupedItems().needsYou, (item: BotItem) => {
                   this.needsYouCard(item)
                 }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))

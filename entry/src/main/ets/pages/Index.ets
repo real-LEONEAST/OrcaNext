@@ -314,6 +314,16 @@ class BotCatalogRoute {
   }
 }
 
+interface BotDetailCount {
+  hostId: string;
+  botId: string;
+  identity: string;
+  epoch: number;
+  sharedItems: number;
+  items: number;
+  asks: number;
+}
+
 class BotItemsRoute {
   identity = '';
   readonly pageId = ++nextBotPage;
@@ -351,6 +361,7 @@ struct BotDetailPage {
   @Require route?: BotItemsRoute = undefined;
   onBack: () => void = () => {};
   onChat: (chat: BotConversation) => void = () => {};
+  onHistory: (chat: BotConversation) => void = () => {};
   onAutomations: (bot: DesktopBot) => void = () => {};
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
@@ -373,6 +384,9 @@ struct BotDetailPage {
   @Prop needsYouCount: number = 0;
   @State private asks: BotChatAsk[] = [];
   @State private metaFailed: boolean = false;
+  @State private chatConfirmed: boolean = false;
+  private statusTimer = -1;
+  onBadge?: (epoch: number, asks: number, items: number) => void;
   @State private itemCount: number = -1;
   private stopStatuses?: () => void;
   private chatIdentity: string = '';
@@ -402,9 +416,13 @@ struct BotDetailPage {
         this.chatsRequest++;
         this.stopStatuses?.();
         this.stopStatuses = undefined;
-        this.asks = [];
+        clearTimeout(this.statusTimer);
+        this.chatConfirmed = false;
         this.itemCount = -1;
-        if (identity !== this.chatIdentity) this.botChats = [];
+        if (identity !== this.chatIdentity) {
+          this.asks = [];
+          this.botChats = [];
+        }
         this.chatIdentity = identity;
         this.chatsEpoch = -1;
         this.chatsLoading = false;
@@ -426,6 +444,7 @@ struct BotDetailPage {
     this.stopReads?.();
     this.chatsRequest++;
     this.stopStatuses?.();
+    clearTimeout(this.statusTimer);
     this.stopObserving?.();
     this.settingsScope = undefined;
     this.botSettingsOpen = false;
@@ -511,6 +530,8 @@ struct BotDetailPage {
       this.loadMeta(true);
     } else {
       this.chatsRequest++;
+      clearTimeout(this.statusTimer);
+      this.chatConfirmed = false;
       this.stopStatuses?.();
       this.stopStatuses = undefined;
       this.chatsLoading = false;
@@ -526,44 +547,61 @@ struct BotDetailPage {
     const epoch = this.epoch;
     this.chatsEpoch = epoch;
     this.chatsLoading = true;
+    this.chatConfirmed = false;
+    this.metaFailed = false;
+    clearTimeout(this.statusTimer);
     const request = ++this.chatsRequest;
     const identity = this.chatIdentity;
     const current = (): boolean => request === this.chatsRequest && this.visible && this.route === route && this.active &&
       this.chatIdentity === identity && this.state === ConnectionState.Connected && this.epoch === epoch;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
-      const status = await rpc.status().catch(() => undefined);
-      if (!current()) {
-        return;
-      }
-      const caps = status?.capabilities;
+      const status = await rpc.status();
+      if (!current()) return;
+      const caps = status.capabilities;
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
       const chats = await readBotConversations(rpc, route.bot, mobile, undefined, false);
       if (!current() || this.service!.rpcFor(route.hostId) !== rpc) return;
       this.botChats = chats;
-      this.metaFailed = !status;
-      this.asks = botChatAsks(chats);
+      const previous = this.stopStatuses;
+      const publish = (statuses?: Map<string, ChatStatus>, ready: boolean = true, failed: boolean = false): void => {
+        if (!current() || this.service!.rpcFor(route.hostId) !== rpc) return;
+        clearTimeout(this.statusTimer);
+        this.chatConfirmed = ready && !failed;
+        this.metaFailed = failed;
+        this.chatsLoading = !this.chatConfirmed && !failed;
+        if (this.chatsLoading) {
+          this.statusTimer = setTimeout(() => {
+            if (current() && this.chatsLoading) {
+              this.chatsLoading = false;
+              this.metaFailed = true;
+            }
+          }, 10000);
+        }
+        if (!this.chatConfirmed) return;
+        this.asks = botChatAsks(chats, statuses);
+        this.onBadge?.(epoch, this.asks.length, this.itemCount);
+      };
       if (caps?.includes(CHAT_STATUS_FEED)) {
-        const previous = this.stopStatuses;
-        this.stopStatuses = rpc.observeChatStatuses((statuses: Map<string, ChatStatus>) => {
-          if (this.visible && this.active && this.chatIdentity === identity && this.epoch === epoch &&
-            this.state === ConnectionState.Connected && this.service!.rpcFor(route.hostId) === rpc) {
-            this.asks = botChatAsks(this.botChats, statuses);
-          }
-        });
-        previous?.();
+        this.stopStatuses = rpc.observeChatStatuses(publish);
+      } else {
+        this.stopStatuses = undefined;
+        publish();
       }
+      previous?.();
     } catch {
-      if (current()) this.metaFailed = true;
-    } finally {
       if (current()) {
+        this.stopStatuses?.();
+        this.stopStatuses = undefined;
         this.chatsLoading = false;
+        this.metaFailed = true;
       }
     }
   }
 
   private botSegmentOptions(): SegmentOption[] {
-    const count = this.itemCount < 0 ? Math.max(this.needsYouCount, this.asks.length) : this.itemCount + this.asks.length;
+    // bots.list.needsYou is the item subtotal. A confirmed owned list replaces it.
+    const count = (this.itemCount < 0 ? this.needsYouCount : this.itemCount) + this.asks.length;
     return [
       {
         value: 'items',
@@ -635,18 +673,31 @@ struct BotDetailPage {
       .borderRadius(RADIUS.control)
       .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-      .onClick(() => this.onChat(item))
+      .enabled(this.chatConfirmed)
+      .onClick(() => {
+        if (!this.visible || !this.active || !this.chatConfirmed) return;
+        if (item.closed || !item.liveSessionId) {
+          const entries = this.botChats.filter(chat => chat.id === item.id);
+          if (entries.length === 1 && entries[0] === item) this.onHistory(item);
+        } else if (verifiedBotChat(this.bot, item, this.botChats)) {
+          this.onChat(item);
+        }
+      })
   }
 
   @Builder
   chatsTab() {
     Scroll() {
       Column({ space: 8 }) {
-        if (this.chatsLoading && !this.botChats.length) {
+        if (this.metaFailed) {
+          Notice({ title: localized($r('app.string.bot_chats_read_failed')), action: localized($r('app.string.action_refresh')),
+            onAction: () => this.loadMeta(true) })
+        } else if (this.chatsLoading) {
           Notice({ title: localized($r('app.string.bot_loading_chats')) })
-        } else if (!this.botChats.length) {
+        } else if (this.chatConfirmed && !this.botChats.length) {
           Notice({ title: localized($r('app.string.bot_no_chats')) })
-        } else {
+        }
+        if (this.botChats.length) {
           GroupedCard() {
             BotChatRows({ hostId: this.route!.hostId, bot: this.route!.bot, chats: this.botChats,
               divided: true, chatContent: this.detailChatRow })
@@ -701,7 +752,17 @@ struct BotDetailPage {
           needsOnly: this.needsOnly,
           chatAsks: this.asks,
           chatError: this.metaFailed,
-          onCount: (count: number) => this.itemCount = count,
+          chatLoading: this.chatsLoading,
+          chatConfirmed: this.chatConfirmed,
+          onAsk: (chat: BotConversation) => {
+            if (this.active && this.visible && this.chatConfirmed && verifiedBotChat(this.bot, chat, this.botChats) &&
+              this.asks.some(ask => ask.chat.id === chat.id && ask.chat.liveSessionId === chat.liveSessionId) &&
+              this.service!.getHostSnapshot(this.route!.hostId)?.connectionEpoch === this.epoch) this.onChat(chat);
+          },
+          onCount: (count: number) => {
+            this.itemCount = count;
+            if (this.chatConfirmed) this.onBadge?.(this.epoch, this.asks.length, count);
+          },
           onNeedsOnly: (needs: boolean) => this.needsOnly = needs,
           onDetail: (back?: () => void) => {
             this.itemDetail = !!back;
@@ -842,6 +903,8 @@ struct BotDetail {
   private pendingSessionId = '';
   @State private chatsLoading: boolean = false;
   @Prop needsYouCount: number = 0;
+  onAskCount?: (epoch: number, count: number) => void;
+  private stopAskCount?: () => void;
   @State private capabilities: string[] = [];
   @State private webTabs: DrawerWebTab[] = [];
   @State private webTabsSupported: boolean = false;
@@ -881,6 +944,8 @@ struct BotDetail {
       if (!active) {
         this.verifiedEpoch = -1;
         this.route!.selectionEpoch = -1;
+        this.stopAskCount?.();
+        this.stopAskCount = undefined;
         this.homeEpoch = -1;
         this.homeRequest++;
         this.chatsRequest++;
@@ -910,6 +975,8 @@ struct BotDetail {
     this.stopObserving = this.service!.observeHosts(() => {
       const snapshot = this.service!.getHostSnapshot(this.route!.hostId);
       if (snapshot?.connectionEpoch !== this.epoch || snapshot?.state !== ConnectionState.Connected) {
+        this.stopAskCount?.();
+        this.stopAskCount = undefined;
         this.newTabOpen = false;
         this.newTabBusy = false;
         this.stopTabStream();
@@ -942,6 +1009,8 @@ struct BotDetail {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.stopAskCount?.();
+    this.stopAskCount = undefined;
     this.route!.refreshDirectory = undefined;
     this.route!.refreshTabs = undefined;
     this.stopTabStream();
@@ -1198,6 +1267,8 @@ struct BotDetail {
       verifiedBotChat(route.bot, route.chat, chats)) return true;
     this.verifiedEpoch = -1;
     route.selectionEpoch = -1;
+    this.stopAskCount?.();
+    this.stopAskCount = undefined;
     route.selectTab = false;
     this.present = false;
     this.chatsRequest++;
@@ -1225,11 +1296,11 @@ struct BotDetail {
       const rpc = this.service!.rpcFor(route.hostId);
       // Publish the badge independently of status and chat-tree latency. Share the same read for agent restoration.
       const pendingTabs = this.loadBotTabs();
-      const status = await rpc.status().catch(() => undefined);
+      const status = await rpc.status();
       if (!current()) {
         return;
       }
-      const caps = status?.capabilities;
+      const caps = status.capabilities;
       if (Array.isArray(caps)) {
         this.supportsItems = caps.includes(BOTS_ITEMS);
         this.capabilities = caps;
@@ -1240,6 +1311,19 @@ struct BotDetail {
       });
       if (current() && !directory.chatsError && this.acceptTarget(directory.chats)) {
         this.botChats = directory.chats;
+        if (this.onAskCount) {
+          const previous = this.stopAskCount;
+          const count = (statuses?: Map<string, ChatStatus>, ready: boolean = true, failed: boolean = false): void => {
+            if (current() && ready && !failed) this.onAskCount?.(epoch, botChatAsks(directory.chats, statuses).length);
+          };
+          if (caps?.includes(CHAT_STATUS_FEED)) {
+            this.stopAskCount = rpc.observeChatStatuses(count);
+          } else {
+            this.stopAskCount = undefined;
+            count();
+          }
+          previous?.();
+        }
         this.verifiedEpoch = epoch;
         route.selectionEpoch = epoch;
         if (route.selectTab && !route.verifyHome && !route.restored && !route.chat.closed) this.loadBotTabs();
@@ -2035,6 +2119,7 @@ struct Index {
   @State private agentProblem: string = '';
   @State private homeBots: HomeBotRow[] = [];
   @State private sharedNeedsYou: SharedNeedsYou = {};
+  @State private detailCount?: BotDetailCount = undefined;
   @State private chatRefreshSignal?: BotSyncChange = undefined;
   @State private visibleBotPage: number = 0;
   @State private itemVersion: number = 0;
@@ -2533,6 +2618,7 @@ struct Index {
   }
 
   private discardHostPages(id: string): void {
+    if (this.detailCount?.hostId === id) this.detailCount = undefined;
     const indexes: number[] = [];
     for (let i = 0; i < this.paths.size(); i++) {
       const route = this.paths.getParamByIndex(i);
@@ -2926,8 +3012,26 @@ struct Index {
       this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed && !this.client.delayingRefresh);
   }
 
+  private updateDetailCount(route: BotRoute | BotItemsRoute, epoch: number, asks: number, items: number = -1): void {
+    const host = this.client?.getHostSnapshot(route.hostId);
+    if (this.countRoute !== route || !route.identity || host?.state !== ConnectionState.Connected ||
+      host.fault?.action === 'pair' || host.connectionEpoch !== epoch || pairingScope(host.profile) !== route.identity) return;
+    const sharedItems = this.sharedNeedsYou[route.hostId]?.[route.bot.id] ?? 0;
+    const prior = this.detailCount;
+    if (items < 0 && prior?.hostId === route.hostId && prior.botId === route.bot.id &&
+      prior.epoch === epoch && prior.identity === route.identity && prior.sharedItems === sharedItems) items = prior.items;
+    this.detailCount = { hostId: route.hostId, botId: route.bot.id, epoch, identity: route.identity,
+      sharedItems, items, asks };
+  }
+
   private needsYouCount(route: BotRoute | BotItemsRoute): number {
-    return this.sharedNeedsYou[route.hostId]?.[route.bot.id] ?? 0;
+    const shared = this.sharedNeedsYou[route.hostId]?.[route.bot.id] ?? 0;
+    const local = this.detailCount;
+    if (!local || local.hostId !== route.hostId || local.botId !== route.bot.id || local.identity !== route.identity) return shared;
+    const host = this.client?.getHostSnapshot(route.hostId);
+    if (host?.state !== ConnectionState.Connected || local.epoch !== host.connectionEpoch ||
+      host.fault?.action === 'pair' || pairingScope(host.profile) !== local.identity) return shared;
+    return (local.items < 0 || local.sharedItems !== shared ? shared : local.items) + local.asks;
   }
 
   private pageReturned(): void {
@@ -4650,6 +4754,7 @@ struct Index {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
           isCurrentRoute: () => this.detailActive(param as BotRoute),
           needsYouCount: this.needsYouCount(param as BotRoute),
+          onAskCount: (epoch: number, count: number) => this.updateDetailCount(param as BotRoute, epoch, count),
           onItemsChanged: () => this.itemCounts.refresh((param as BotRoute).hostId),
           readChanges: this.readChanges,
           onView: (view?: ViewedPane) => this.viewChanged(param as BotRoute, view),
@@ -4684,7 +4789,9 @@ struct Index {
       } else if (name === 'bot-items') {
         BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
           readChanges: this.readChanges,
-          needsYouCount: this.needsYouCount(param as BotItemsRoute),
+          needsYouCount: this.sharedNeedsYou[(param as BotItemsRoute).hostId]?.[(param as BotItemsRoute).bot.id] ?? 0,
+          onBadge: (epoch: number, asks: number, items: number) =>
+            this.updateDetailCount(param as BotItemsRoute, epoch, asks, items),
           active: this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed &&
             this.visibleBotPage === (param as BotItemsRoute).pageId,
           refreshVersion: this.visibleBotPage === (param as BotItemsRoute).pageId ? this.itemVersion : 0,
@@ -4693,6 +4800,14 @@ struct Index {
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),
           onCreateAutomation: () => this.createAutomationFromItems(param as BotItemsRoute),
+          onHistory: (chat: BotConversation) => {
+            const owner = param as BotItemsRoute;
+            const host = this.client?.getHostSnapshot(owner.hostId);
+            if (this.interactive() && this.countRoute === owner && owner.identity && host?.state === ConnectionState.Connected &&
+              host.fault?.action !== 'pair' && pairingScope(host.profile) === owner.identity && (chat.closed || !chat.liveSessionId)) {
+              this.openDetail('bot-chat', new BotRoute(owner.hostId, chat, owner.bot));
+            }
+          },
           onChat: (chat: BotConversation) => this.openBotItemChat(param as BotItemsRoute, chat),
           onBack: () => this.popPage() })
       } else if (name === 'bot-groups') {
