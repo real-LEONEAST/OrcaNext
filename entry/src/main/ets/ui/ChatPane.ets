@@ -592,9 +592,9 @@ export struct ChatPane {
         !this.timeline.apply(event.batch, event.fence)) {
         return;
       }
-    }
-    if (event?.batch && this.asyncQuestion && event.batch.removedItemIds.includes(this.asyncQuestion.itemId)) {
-      this.showQuestion(undefined);
+      // The journal may remove the pending item while the status feed is unavailable.
+      const pending = this.asyncQuestion?.itemId || this.draft.pendingQuestion;
+      if (pending && event.batch.removedItemIds.includes(pending)) this.showQuestion(undefined);
     }
     let rosterOnly = false;
     if (event?.commands !== undefined) {
@@ -1242,6 +1242,10 @@ export struct ChatPane {
 
   private showQuestion(status?: ChatStatus, confirmed: boolean = true): void {
     if (this.draft.retired) return;
+    // A skip receipt can revoke a question before the first snapshot, never authorize it.
+    if (status?.sessionId === this.sessionId && status.asyncQuestionsSkippedThrough) {
+      this.draft.retiredQuestions.add(status.asyncQuestionsSkippedThrough);
+    }
     if (!confirmed) {
       // Keep just the pending ID for journal invalidation. Neither the selection nor its callbacks survive a gap.
       this.lastStatus = undefined;
@@ -1253,9 +1257,6 @@ export struct ChatPane {
     const blockedChanged = !!this.lastStatus?.awaitsBlockingQuestion !== !!status?.awaitsBlockingQuestion;
     const previous = this.asyncQuestion?.itemId || this.draft.pendingQuestion;
     if (previous && previous !== status?.awaitsQuestion?.itemId) this.draft.retiredQuestions.add(previous);
-    if (status?.sessionId === this.sessionId && status.asyncQuestionsSkippedThrough) {
-      this.draft.retiredQuestions.add(status.asyncQuestionsSkippedThrough);
-    }
     this.lastStatus = status;
     const row = this.messages.get(status?.awaitsQuestion?.itemId ?? '');
     const candidate = currentAsyncQuestion(status, this.sessionId, row?.preview ? undefined : row?.item);

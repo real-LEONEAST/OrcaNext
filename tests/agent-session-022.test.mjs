@@ -698,3 +698,46 @@ test('D4 a gap cannot bypass withdrawal, removal, reset, changed pairing or bloc
     ui.stopChatStatus();
   }
 });
+
+for (const reason of ['journal removal', 'skip receipt']) {
+  test('D4 a confirmed ' + reason + ' during a status gap survives re-entry', async () => {
+    const { frames, calls, draft, enter } = recoveringQuestion();
+    const { ui: first } = await enter();
+    frames[0]({ type: 'snapshot', sessions: [waiting] });
+    const old = first.asyncQuestion;
+    frames[0]({ type: 'end' });
+    assert.equal(first.asyncQuestion, undefined);
+    assert.equal(draft.pendingQuestion, 'ask');
+    first.stopChatStatus();
+    if (reason === 'journal removal') {
+      Object.assign(first, { timeline: new ChatTimeline(), updateQueue() {}, renderTimeline() {}, remoteTailChanged() {} });
+      first.timeline.reset({ epoch: 'j', items: [], liveCursor: { epoch: 'j', sequence: 2 } }, 4);
+      const remove = (sequence, sessionId) => first.receive({ sessionId,
+        batch: { items: [], removedItemIds: ['ask'], cursor: { epoch: 'j', sequence } } });
+      remove(1, 'chat');
+      remove(3, 'other');
+      assert.equal(draft.retiredQuestions.has('ask'), false);
+      remove(3, 'chat');
+      assert.equal(first.timeline.wasRemoved('ask'), true);
+    } else {
+      const { ui: retry } = await enter();
+      frames[1]({ type: 'status', session: { sessionId: 'other', asyncQuestionsSkippedThrough: 'ask' } });
+      assert.equal(draft.retiredQuestions.has('ask'), false);
+      frames[1]({ type: 'status', session: { ...waiting, asyncQuestionsSkippedThrough: 'ask' } });
+      retry.stopChatStatus();
+    }
+    const { ui } = await enter();
+    frames.at(-1)({ type: 'snapshot', sessions: [waiting] });
+    ui.questionChoice = 1;
+    for (const question of [old, ui.asyncQuestion]) {
+      await ui.answerQuestion(question, false);
+      await ui.answerQuestion(question, true);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(ui.asyncQuestion, undefined);
+    assert.equal(draft.retiredQuestions.has('ask'), true);
+    frames.at(-1)({ type: 'status', session: { ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, itemId: 'new' } } });
+    assert.equal(ui.questionReady(ui.asyncQuestion), true);
+    ui.stopChatStatus();
+  });
+}
