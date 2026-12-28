@@ -1,4 +1,5 @@
 import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
+import type { SharedNeedsYou } from './BotItemCounts';
 import { bindBotDirectory } from './BotConversations';
 import { agentNeedsYou, AgentActivityRow } from '../rpc/AgentActivity';
 import { BotGroup } from '../rpc/BotGroupsRpc';
@@ -63,6 +64,8 @@ class BotCatalog {
   groups?: BotGroup[];
   groupGeneration = 0;
   groupsPending = false;
+  readonly liveQueue = new Set<string>();
+  loadingLive = false;
   readonly live = new Map<string, BotLiveCache>();
 
   constructor(host: HostSnapshot, prior?: BotCatalog) {
@@ -110,6 +113,20 @@ export class HomeBots {
   private readonly client: OrcaClientService;
   private readonly publish: (rows: HomeBotRow[], hosts: HomeBotHost[], settled: boolean) => void;
   private syncing = false;
+  private sharedNeedsYou?: SharedNeedsYou;
+
+  setSharedNeedsYou(counts?: SharedNeedsYou): void {
+    this.sharedNeedsYou = counts;
+    this.update();
+  }
+
+  refreshLive(hostId: string, botIds?: string[]): void {
+    const catalog = this.catalogs.get(hostId);
+    if (!catalog?.online || catalog.stale || !catalog.capabilities?.includes(BOTS_MOBILE)) return;
+    const generation = catalog.generation;
+    const current = (): boolean => this.catalogs.get(hostId) === catalog && catalog.generation === generation;
+    this.loadLiveSummaries(hostId, catalog, current, botIds);
+  }
 
   constructor(client: OrcaClientService, publish: (rows: HomeBotRow[], hosts: HomeBotHost[], settled: boolean) => void) {
     this.client = client;
@@ -117,7 +134,7 @@ export class HomeBots {
   }
 
   sync(hosts: HostSnapshot[], refresh: boolean = false, includeLive: boolean = false,
-    includeGroups: boolean = false, discover: boolean = includeLive): void {
+    includeGroups: boolean = false, discover: boolean = includeLive, refreshHostId?: string): void {
     this.catalogs.forEach((catalog, id) => {
       const host = hosts.find(value => value.profile.hostId === id);
       if (!host || host.fault?.action === 'pair' || pairingScope(host.profile) !== catalog.identity) {
@@ -141,7 +158,10 @@ export class HomeBots {
       catalog.name = host.profile.name;
       if (!same && catalog.identity) this.preview(id, catalog, includeGroups);
       if (!catalog.online) continue;
-      if (refresh || !catalog.request || (discover && !catalog.discovering)) {
+      const force = refresh && (!refreshHostId || id === refreshHostId);
+      if (force || !catalog.request || (discover && !catalog.discovering)) {
+        catalog.liveQueue.clear();
+        catalog.loadingLive = false;
         catalog.listingPending = true;
         catalog.discovering = discover;
         catalog.statusPending = discover;
@@ -150,7 +170,7 @@ export class HomeBots {
         // Only the selected host's conversation pane also awaits this request.
         catalog.request.catch(() => {});
       }
-      if (includeGroups && (refresh || !catalog.groupGeneration)) {
+      if (includeGroups && (force || !catalog.groupGeneration)) {
         catalog.groupsPending = true;
         this.loadGroups(id, catalog, ++catalog.groupGeneration);
       }
@@ -181,6 +201,7 @@ export class HomeBots {
 
   stop(): void {
     this.catalogs.clear();
+    this.sharedNeedsYou = undefined;
   }
 
   listingFor(hostId: string): Promise<DesktopBotList> | undefined {
@@ -298,42 +319,47 @@ export class HomeBots {
     }
   }
 
-  private async loadLiveSummaries(id: string, catalog: BotCatalog, current: () => boolean): Promise<void> {
-    const rpc = this.client.rpcFor(id);
+  private async loadLiveSummaries(id: string, catalog: BotCatalog, current: () => boolean,
+    botIds?: string[]): Promise<void> {
     const bots = (catalog.listing?.bots ?? []).slice(0, 8);
+    bots.forEach(bot => {
+      if (!botIds || botIds.includes(bot.id)) catalog.liveQueue.add(bot.id);
+    });
+    if (catalog.loadingLive) return;
+    catalog.loadingLive = true;
     let changed = false;
-    for (const bot of bots) {
-      if (!current()) {
-        return;
-      }
+    while (current() && catalog.liveQueue.size) {
+      const botId = Array.from(catalog.liveQueue)[0];
+      catalog.liveQueue.delete(botId);
       try {
-        const tree = await rpc.readBotChatTree(bot.id);
+        const tree = await this.client.rpcFor(id).readBotChatTree(botId);
         if (!current()) {
           return;
         }
-        const summary = summarizeBotLive(tree.chats ?? [], catalog.listing?.needsYou?.[bot.id] ?? 0);
+        const summary = summarizeBotLive(tree.chats ?? [], 0);
         const next: BotLiveCache = {
           workingCount: summary.workingCount,
           liveState: summary.state,
           preview: summary.preview,
           lastActiveAt: summary.lastActiveAt
         };
-        const prior = catalog.live.get(bot.id);
+        const prior = catalog.live.get(botId);
         if (!prior || prior.workingCount !== next.workingCount || prior.liveState !== next.liveState ||
           prior.preview !== next.preview || prior.lastActiveAt !== next.lastActiveAt) {
-          catalog.live.set(bot.id, next);
+          catalog.live.set(botId, next);
           changed = true;
         }
       } catch {
         // Older or busy hosts keep the basic list row; a failed refresh invalidates its old live summary.
         if (current()) {
-          if (catalog.live.delete(bot.id)) {
+          if (catalog.live.delete(botId)) {
             changed = true;
             this.update();
           }
         }
       }
     }
+    if (current()) catalog.loadingLive = false;
     if (changed && current()) {
       this.update();
     }
@@ -368,7 +394,10 @@ export class HomeBots {
       for (const bot of listing.bots) {
         if (typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name.trim()) {
           const key = scopedKey(hostId, bot.id);
-          const count = stale ? 0 : listing.needsYou?.[bot.id] ?? 0;
+          const counts = this.sharedNeedsYou === undefined ? listing.needsYou : this.sharedNeedsYou[hostId];
+          // A failed catalog refresh cannot invalidate a separately confirmed
+          // host count. Offline previews still never contribute to badges.
+          const count = !catalog.online || (stale && !this.sharedNeedsYou) ? 0 : counts?.[bot.id] ?? 0;
           const needsYouCount = Number.isFinite(count) ? Math.max(0, count) : 0;
           const live = stale ? undefined : catalog.live.get(bot.id);
           rows.set(key, {

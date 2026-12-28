@@ -1,3 +1,4 @@
+import { BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { AgentActivityRow } from '../rpc/AgentActivity';
@@ -190,6 +191,7 @@ export struct HostRow {
 @Component
 export struct HomePage {
   @Require service?: OrcaClientService = undefined;
+  @Prop @Watch('visibilityChanged') inactive: boolean = false;
   @Prop @Watch('refreshBots') shown: number = 0;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
@@ -214,7 +216,8 @@ export struct HomePage {
   private workspaceAfterDismiss = false;
   onSettings: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
-  onNeedsYouCount: (count: number) => void = () => {};
+  @Prop @Watch('syncCounts') sharedNeedsYou: SharedNeedsYou = {};
+  @Prop @Watch('syncChats') chatRefreshSignal?: BotSyncChange = undefined;
   onOpenTasks: (() => void) | undefined = undefined;
   @State private hosts: HostSnapshot[] = [];
   @State private stripItems: StripItem[] = [];
@@ -228,13 +231,17 @@ export struct HomePage {
   private botCatalog?: HomeBots;
   @State private catalogRows: HomeBotRow[] = [];
   private stopObserving?: () => void;
+  private refreshPending = false;
+  private stripPending = false;
 
   aboutToAppear(): void {
     this.stopPins = watchHomePins(this.getUIContext(), state => {
       this.pins = state;
       this.rebuildStrip();
     });
+    let initialized = false;
     this.botCatalog = new HomeBots(this.service!, (rows, hosts, settled) => {
+      if (!initialized) return;
       this.catalogRows = rows;
       this.botHosts = hosts;
       // Saved computers can still be connecting when the first host snapshot arrives.
@@ -243,15 +250,18 @@ export struct HomePage {
         this.catalogReady = true;
       }
       this.rebuildStrip();
-      this.onNeedsYouCount(rows.reduce((sum, row) => sum + Math.max(0, row.needsYouCount), 0));
     });
+    // Seeding counts publishes an empty catalog before the first host snapshot.
+    this.syncCounts();
+    initialized = true;
     this.stopObserving = this.service!.observeHosts(() => {
       this.hosts = this.service!.listHostSnapshots();
       if (!this.hosts.length && !this.showFirstPairing) {
         this.showPairingCode = false;
         this.showFirstPairing = true;
       }
-      this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
+      if (this.inactive) this.refreshPending = true;
+      else this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
     });
   }
 
@@ -262,15 +272,53 @@ export struct HomePage {
     this.botCatalog = undefined;
   }
 
+  private syncCounts(): void {
+    this.botCatalog?.setSharedNeedsYou(this.sharedNeedsYou);
+  }
+
+  private syncChats(): void {
+    const change = this.chatRefreshSignal;
+    if (!change || !this.botCatalog) return;
+    if (this.inactive) {
+      this.refreshPending = true;
+      return;
+    }
+    const host = this.hosts.find(row => row.profile.hostId === change.hostId);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
+    if (change.catalog) {
+      this.botCatalog.sync(this.hosts, true, true, !!this.onGroupOpen, true, change.hostId);
+    } else if (!change.chatBotIds || change.chatBotIds.length) {
+      this.botCatalog.refreshLive(change.hostId, change.chatBotIds);
+    }
+  }
+
   private refreshBots(): void {
+    if (this.inactive) {
+      this.refreshPending = true;
+      return;
+    }
+    this.refreshPending = false;
     this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen);
   }
 
+  private visibilityChanged(): void {
+    if (this.inactive) return;
+    if (this.refreshPending) this.refreshBots();
+    if (this.stripPending) this.rebuildStrip();
+  }
+
   private rebuildStrip(): void {
+    this.stripPending = this.inactive;
+    if (this.inactive) return;
     const offline = new Set(this.hosts.filter(host => host.state !== ConnectionState.Connected)
       .map(host => host.profile.hostId));
     this.botHosts.filter(host => host.stale).forEach(host => offline.add(host.hostId));
     this.stripItems = homeBotStrip(this.catalogRows, this.botHosts, this.agentRows, this.pins, offline);
+  }
+
+  private showReadOnlyHint(): boolean {
+    return this.stripItems.length > 0 && this.botHosts.some(host =>
+      !host.syncing && (host.stale || (host.groupsStale === true && host.groups.length > 0)));
   }
 
   private openStripItem(key: string): void {
@@ -461,13 +509,12 @@ export struct HomePage {
               if (this.query.trim()) {
                 this.searchResults()
               } else {
-                if (this.catalogReady && !this.stripItems.length && this.botHosts.some(host => host.stale)) {
+                if (this.catalogReady && !this.stripItems.length && this.botHosts.some(host => host.stale && !host.syncing)) {
                   Text($r('app.string.cache_sync_unavailable')).fontSize(12).fontColor($r('app.color.orca_muted'))
-                }
-                if (this.botHosts.some(host => host.syncing || host.stale || (host.groupsStale && host.groups.length > 0)) &&
-                  this.stripItems.length) {
-                  Text(this.botHosts.some(host => host.syncing) ? $r('app.string.cache_sync_updating') :
-                    $r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 4 })
+                } else if (this.showReadOnlyHint()) {
+                  Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 4 })
                 }
                 if (!this.catalogReady || this.stripItems.length) {
                   HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady || this.stripItems.length > 0, service: this.service,

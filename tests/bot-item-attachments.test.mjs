@@ -117,7 +117,11 @@ test('questions keep images and files, pinning the resolved UID even when the ne
   assert.equal(result, undefined);
 });
 
-const data = Buffer.from(Array.from({ length: 600001 }, (_, index) => (index * 31) % 256));
+const copyBytes = 1024 * 1024;
+const data = Buffer.alloc(copyBytes + 99); // Exercise a second destination write and a padded final range.
+for (let i = 0; i < data.length; i++) data[i] = (i * 31) % 256;
+const offsets = [0, 1, 2, 3, 4].map(i => i * ATTACHMENT_RANGE_BYTES);
+const counts = [...offsets.slice(1), data.length];
 const snapshot = '0123456789abcdef'.repeat(4);
 const status = { runtimeId: 'runtime', capabilities: [ATTACHMENT_READ] };
 function fixture(options = {}) {
@@ -144,18 +148,18 @@ function fixture(options = {}) {
     options.active ?? (() => true), async bytes => {
       chunks.push(Buffer.from(bytes));
       return options.write?.(bytes) ?? bytes.length;
-    }, (received, size) => progress.push([received, size]));
+    }, (received, size) => progress.push([received, size]), options.now);
   return { rpc, requests, progress, download, chunks };
 }
 
-test('600,001 raw binary bytes including NUL round-trip serially with a pinned snapshot and exact writes', async () => {
+test('raw binary bytes including NUL round-trip in order with a pinned snapshot and exact writes', async () => {
   const f = fixture();
-  assert.equal(ATTACHMENT_RANGE_BYTES, 196608);
+  assert.equal(ATTACHMENT_RANGE_BYTES, 262143);
   assert.equal(await f.download(), data.length);
   assert.deepEqual(Buffer.concat(f.chunks), data);
-  assert.deepEqual(f.requests, [0, 196608, 393216, 589824].map(offset =>
-    ({ path, offset, length: 196608, ...(offset ? { expectedSnapshot: snapshot } : {}) })));
-  assert.deepEqual(f.progress, [196608, 393216, 589824, data.length].map(n => [n, data.length]));
+  assert.deepEqual(f.requests, offsets.map(offset =>
+    ({ path, offset, length: ATTACHMENT_RANGE_BYTES, ...(offset ? { expectedSnapshot: snapshot } : {}) })));
+  assert.deepEqual(f.progress, counts.map(n => [n, data.length]));
 });
 
 test('bidi marks cannot reorder attachment, image or save names and only RPC receives the exact path', async () => {
@@ -188,6 +192,7 @@ test('invalid path, absent capability and stale runtime fail before the first fi
 });
 
 test('reject malformed or changed snapshots, oversize, short, empty, corrupt, out-of-bounds and inconsistent replies', async () => {
+  const tail = data.length - offsets.at(-1);
   for (const [at, patch, code] of [
     [1, { snapshot: snapshot.toUpperCase() }, 'attachment_changed'],
     [1, { snapshot: 'a'.repeat(63) }, 'attachment_changed'],
@@ -195,11 +200,13 @@ test('reject malformed or changed snapshots, oversize, short, empty, corrupt, ou
     [2, { size: data.length + 1 }, 'attachment_changed'],
     [1, { size: 52428801 }, 'attachment_size'], [1, { size: -1 }, 'attachment_size'],
     [1, { bytesRead: 0, contentBase64: '' }], [2, { bytesRead: 1, contentBase64: 'AA==' }],
-    [1, { bytesRead: 196609 }], [1, { contentBase64: 'AA==' }], [1, { contentBase64: '*'.repeat(262144) }],
-    [1, { eof: true }], [4, { eof: false }], [4, { bytesRead: 10178 }],
-    [4, { contentBase64: 'A'.repeat(13569) + 'B==' }]
+    [1, { bytesRead: ATTACHMENT_RANGE_BYTES + 1 }], [1, { contentBase64: 'AA==' }],
+    [1, { contentBase64: '*'.repeat(ATTACHMENT_RANGE_BYTES / 3 * 4) }],
+    [1, { eof: true }], [5, { eof: false }], [5, { bytesRead: tail + 1 }],
+    [5, { contentBase64: 'A'.repeat(Math.ceil(tail / 3) * 4 - 3) + 'B==' }]
   ]) {
-    const f = fixture({ mutate: (page, n) => { if (at === n) Object.assign(page, patch); } });
+    let time = 0;
+    const f = fixture({ now: () => time += 4000, mutate: (page, n) => { if (at === n) Object.assign(page, patch); } });
     await assert.rejects(f.download(), { code: code ?? 'attachment_incomplete' });
     assert.equal(f.chunks.length, at - 1);
   }
@@ -276,7 +283,7 @@ kit.fileIo = {
   },
   async write(fd, buffer) {
     assert.ok(device.open.has(fd));
-    assert.ok(buffer.byteLength <= 196608);
+    assert.ok(buffer.byteLength <= (fd === 'cache' ? ATTACHMENT_RANGE_BYTES : copyBytes));
     if (device.fault === 'space' || (device.fault === 'dest-space' && fd === 'dest' && device.dest.length)) {
       throw Object.assign(new Error('disk'), { code: 13900025 });
     }
@@ -371,10 +378,9 @@ test('save uses a sanitized basename, completely closed cache, then byte-exact a
   assert.equal(device.open.size, 0);
   assert.equal(device.cleaned, true);
   assert.equal(device.started, 1);
-  const counts = [196608, 393216, 589824, data.length];
   assert.deepEqual(device.progress, [
     ['download', 0, 0], ...counts.map(count => ['download', count, data.length]),
-    ['select', 0, 0], ['copy', 0, data.length], ...counts.map(count => ['copy', count, data.length])
+    ['select', 0, 0], ['copy', 0, data.length], ['copy', copyBytes, data.length], ['copy', data.length, data.length]
   ]);
 });
 
@@ -430,8 +436,8 @@ test('once a write starts, interruption, disk full, sync, length and either clos
       return true;
     });
     assert.equal(device.started, 1);
-    const length = ['exit', 'dest-space'].includes(fault) ? ATTACHMENT_RANGE_BYTES :
-      fault === 'short-dest' ? ATTACHMENT_RANGE_BYTES - 1 : data.length;
+    const length = ['exit', 'dest-space'].includes(fault) ? copyBytes :
+      fault === 'short-dest' ? copyBytes - 1 : data.length;
     assert.deepEqual(device.dest, data.subarray(0, length));
     assert.equal(device.cleaned, true, fault);
     assert.equal(device.open.size, 0, fault);
@@ -506,7 +512,7 @@ test('shared file rows preserve the extension and full accessible name, with one
   const code = readFileSync(new URL('../entry/src/main/ets/ui/BotItemAttachments.ets', import.meta.url), 'utf8');
   const view = code.slice(code.indexOf('export struct BotItemAttachments'));
   const row = view.slice(view.indexOf('  build()'));
-  assert.equal(row.match(/\.bindMenu\(this\.fileMenu\(\)\)/g).length, 2);
+  assert.equal(row.match(/\.bindMenu\((?:this\.menuOpen, )?this\.fileMenu\(\)/g).length, 2);
   assert.match(row, /iconSize: 20[^]*?Text\(this\.file\.name\)[^]*?\.maxLines\(1\)[^]*?ellipsisMode\(EllipsisMode\.CENTER\)/);
   assert.match(row, /layoutWeight\(1\)[^]*?accessibilityText\(this\.file\.name\)/);
   assert.match(row, /ui_ellipsis[^]*?width\(44\)\.height\(44\)[^]*?backgroundColor\(Color\.Transparent\)/);

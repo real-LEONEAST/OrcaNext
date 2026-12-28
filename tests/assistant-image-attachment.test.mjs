@@ -51,7 +51,7 @@ function fixture(response = () => preview) {
     service, connectionEpoch: 7, worktreeId: uuid, botFolderWorkspaceId: uuid });
   const thumb = Object.assign(new Thumb(), { hostId: 'host', sessionId: 'chat', online: true, visibleFlag: true,
     connectionEpoch: 7, worktreeId: view.imageWorktreeId(), canOpenMedia: true, onMedia: media => view.openMedia(media),
-    media: { kind: 'image', title: filename, source: screenshot }, imageReads: view.createImageReads() });
+    media: { kind: 'image', title: filename, source: screenshot, allowOutsideWorktree: true }, imageReads: view.createImageReads() });
   const viewer = () => Object.assign(new Sheet(), { rpc: view.mediaRpc, media: view.media, visible: true,
     sessionId: view.sessionId, online: view.online, connectionEpoch: view.connectionEpoch,
     worktreeId: view.imageWorktreeId(), imageCurrent: view.mediaImageCurrent });

@@ -271,7 +271,7 @@ export struct WorkspaceFileAction {
         Text($r('app.string.fm_upgrade')).fontColor($r('app.color.orca_muted'))
       }
       if (this.action === 'edit') {
-        TextArea({ text: this.draft }).width('100%').layoutWeight(1)
+        TextArea({ text: this.draft }).barState(BarState.Off).width('100%').layoutWeight(1)
           .fontFamily('monospace').fontSize(14).enabled(!this.busy)
           .onChange(value => this.draft = value)
       } else if (this.action !== 'menu' && this.action !== 'share') {

@@ -20,6 +20,8 @@ import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
 import { ChatPromptCard } from './ChatPromptCard';
 import { ActionIcon, Notice, LoadingSkeleton, actionFocus } from './Chrome';
+import { clampPanOffset, doubleTapZoom, ImageZoom, MIN_SCALE, pinchZoom } from './models/ImageZoom';
+import { DISCLOSURE_MS, motionAnimateParam, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import { homePinMenu, watchHomePins } from './HomeBotList';
 import { InitialGroup } from './models/HomeBotList';
@@ -110,8 +112,17 @@ export struct BotGroupsPage {
   @State private prompts: GroupPrompt[] = [];
   @State private promptKey: string = '';
   @State private imageTitle: string = '';
-  @State private imageSource: string = '';
+  @State @Watch('onImageSourceChanged') private imageSource: string = '';
   @State private imageProblem: string = '';
+  @State private zoom: ImageZoom = { scale: 1, offsetX: 0, offsetY: 0 };
+  private viewportW: number = 0;
+  private viewportH: number = 0;
+  private imageW: number = 0;
+  private imageH: number = 0;
+  private panStart?: ImageZoom = undefined;
+  private pinchStart?: ImageZoom = undefined;
+  private pinchX: number = 0;
+  private pinchY: number = 0;
   private drafts = new Map<string, GroupDraft>();
   private draftOwners?: Map<string, number>;
   private revisions = new Map<string, number>();
@@ -994,6 +1005,7 @@ export struct BotGroupsPage {
         }
         this.imageSource = '';
         this.preview++;
+        this.resetZoom();
         if (this.sheet === 'contacts') {
           this.focusDraft();
         }
@@ -1011,6 +1023,7 @@ export struct BotGroupsPage {
     this.imageTitle = image.name;
     this.imageSource = '';
     this.imageProblem = '';
+    this.resetZoom();
     this.showSheet('image');
     try {
       const source = await this.rpc().readImage(image);
@@ -1031,6 +1044,68 @@ export struct BotGroupsPage {
         this.imageProblem = localized($r('app.string.bg_image_failed'));
       }
     };
+  }
+
+  private onImageSourceChanged(): void {
+    this.resetZoom();
+  }
+
+  private resetZoom(): void {
+    this.panStart = undefined;
+    this.pinchStart = undefined;
+    this.imageW = 0;
+    this.imageH = 0;
+    this.zoom = { scale: 1, offsetX: 0, offsetY: 0 };
+  }
+
+  private setZoom(scale: number, x: number, y: number): void {
+    const offset = clampPanOffset(x, y, scale, this.viewportW, this.viewportH, this.imageW, this.imageH);
+    this.zoom = { scale, offsetX: offset.offsetX, offsetY: offset.offsetY };
+  }
+
+  private resizeViewport(size: SizeOptions): void {
+    this.viewportW = Number(size.width);
+    this.viewportH = Number(size.height);
+    this.setZoom(this.zoom.scale, this.zoom.offsetX, this.zoom.offsetY);
+  }
+
+  private doubleTap(event: GestureEvent): void {
+    const finger = event.fingerList.find((value: FingerInfo) => !!value);
+    const next = doubleTapZoom(this.zoom.scale, finger?.localX ?? this.viewportW / 2,
+      finger?.localY ?? this.viewportH / 2, this.viewportW, this.viewportH, this.imageW, this.imageH);
+    const reduced = AppStorage.get<boolean>(REDUCED_EFFECTS_STORAGE_KEY) ?? false;
+    this.getUIContext().animateTo(motionAnimateParam(DISCLOSURE_MS, reduced), () => {
+      this.zoom = next;
+    });
+  }
+
+  private beginPinch(event: GestureEvent): void {
+    this.panStart = undefined;
+    this.pinchStart = this.zoom;
+    this.pinchX = event.pinchCenterX - this.viewportW / 2;
+    this.pinchY = event.pinchCenterY - this.viewportH / 2;
+    this.updatePinch(event);
+  }
+
+  private updatePinch(event: GestureEvent): void {
+    const start = this.pinchStart;
+    if (!start) return;
+    const next = pinchZoom(start.scale, start.offsetX, start.offsetY, event.scale, this.pinchX, this.pinchY,
+      event.pinchCenterX - this.viewportW / 2, event.pinchCenterY - this.viewportH / 2);
+    this.setZoom(next.scale, next.offsetX, next.offsetY);
+  }
+
+  private judgeGesture(info: GestureInfo): GestureJudgeResult {
+    if (info.type === GestureControl.GestureType.PAN_GESTURE && (this.zoom.scale <= MIN_SCALE || this.pinchStart)) {
+      return GestureJudgeResult.REJECT;
+    }
+    return GestureJudgeResult.CONTINUE;
+  }
+
+  private updatePan(event: GestureEvent): void {
+    const start = this.panStart;
+    if (!start || this.pinchStart || this.zoom.scale <= MIN_SCALE) return;
+    this.setZoom(start.scale, start.offsetX + event.offsetX, start.offsetY + event.offsetY);
   }
 
   private answer(prompt: GroupPrompt, option?: string, answers?: QuestionAnswer[]): void {
@@ -1336,8 +1411,38 @@ export struct BotGroupsPage {
       if (this.imageProblem) {
         Notice({ title: this.imageProblem })
       } else if (this.imageSource) {
-        Image(this.imageSource).width('100%').layoutWeight(1).objectFit(ImageFit.Contain)
-          .accessibilityText(this.imageTitle).onError(this.imageDecodeError(this.preview, this.imagePath))
+        Stack() {
+          Image(this.imageSource).objectFit(ImageFit.Contain).width('100%').height('100%')
+            .draggable(false).hitTestBehavior(HitTestMode.None)
+            .accessibilityText(this.imageTitle).onError(this.imageDecodeError(this.preview, this.imagePath))
+            .onComplete((event) => {
+              if (event) {
+                this.imageW = event.width;
+                this.imageH = event.height;
+                this.setZoom(this.zoom.scale, this.zoom.offsetX, this.zoom.offsetY);
+              }
+            })
+            .scale({ x: this.zoom.scale, y: this.zoom.scale })
+            .translate({ x: this.zoom.offsetX, y: this.zoom.offsetY })
+        }.width('100%').layoutWeight(1).clip(true)
+        .onSizeChange((_, size) => this.resizeViewport(size))
+        .priorityGesture(GestureGroup(GestureMode.Parallel,
+          TapGesture({ count: 2 }).onAction((event: GestureEvent) => this.doubleTap(event)),
+          PinchGesture({ fingers: 2, distance: 1 })
+            .onActionStart((event: GestureEvent) => this.beginPinch(event))
+            .onActionUpdate((event: GestureEvent) => this.updatePinch(event))
+            .onActionEnd(() => this.pinchStart = undefined)
+            .onActionCancel(() => this.pinchStart = undefined),
+          PanGesture({ fingers: 1, direction: PanDirection.All, distance: 5 })
+            .onActionStart((event: GestureEvent) => {
+              this.panStart = this.zoom;
+              this.updatePan(event);
+            })
+            .onActionUpdate((event: GestureEvent) => this.updatePan(event))
+            .onActionEnd(() => this.panStart = undefined)
+            .onActionCancel(() => this.panStart = undefined)
+        ))
+        .onGestureJudgeBegin((info: GestureInfo) => this.judgeGesture(info))
       } else {
         Notice({ title: localized($r('app.string.bg_reading_image')) })
       }
@@ -1699,7 +1804,7 @@ export struct BotGroupsPage {
               action: () => this.showSheet('attachments') })
           }
           TextArea({ text: this.draft, placeholder: localized($r('app.string.bg_input_placeholder')), controller: this.groupInput })
-            .id('group-input-' + this.roomKey()).maxLength(100000).borderRadius(RADIUS.control)
+            .barState(BarState.Off).id('group-input-' + this.roomKey()).maxLength(100000).borderRadius(RADIUS.control)
             .constraintSize({ minHeight: 46, maxHeight: 120 }).layoutWeight(1).enabled(this.composerReady())
             .onChange(text => {
               this.mentionCaret = editBotMentions(this.draft, text).caret;

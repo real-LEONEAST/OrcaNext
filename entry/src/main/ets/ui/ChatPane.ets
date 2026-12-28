@@ -7,7 +7,6 @@ import {
   CHAT_ATTACHMENT_MAX_BYTES, ChatEvent, ChatHistory, ChatItem, ChatSendParams, DesktopBot, RuntimeRpc
 } from '../rpc/RuntimeRpc';
 import { BOTS_MOBILE } from '../rpc/BotRpc';
-import { ChatMediaRef } from '../rpc/ChatMedia';
 import { ChatMediaSheet, decodeChatThumbnail } from './ChatMediaSheet';
 import {
   ChatImageDecoded, ChatImageIdentity, ChatImageReads, chatImageWorktreeId, readScopedChatImage
@@ -69,7 +68,7 @@ import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
 import { CHAT_TAIL_LIMIT, ChatCacheLocation } from '../storage/ChatTailCache';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
-import { chatSections } from './models/ChatMarkdown';
+import { ChatMediaRef, chatSections } from './models/ChatMarkdown';
 import { ChatTimeline } from './models/ChatTimeline';
 import {
   botMentionRank, botMentionToken, ChatMention, chatMentionAt, editBotMentions, fileMentionLabel,
@@ -402,7 +401,8 @@ export struct ChatPane {
   private async readChatImageSource(identity: ChatImageIdentity, active: () => boolean): Promise<string> {
     const rpc = this.imageRpc(identity);
     if (!rpc) return '';
-    return readScopedChatImage(rpc, identity.worktreeId, identity.source, () => active() && this.imageRpc(identity) === rpc);
+    return readScopedChatImage(rpc, identity.worktreeId, identity.source,
+      () => active() && this.imageRpc(identity) === rpc, identity.allowOutsideWorktree);
   }
 
   private async decodeChatThumbnailSource(data: string,
@@ -2489,6 +2489,8 @@ export struct ChatPane {
         TextArea({ text: visibleBotMentions(this.editing?.originalText ?? ''), placeholder: localized($r('app.string.queue_edit_placeholder')) })
           .enabled(!this.queueBusy)
           .fontSize(14).constraintSize({ minHeight: 62, maxHeight: 120 })
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .barState(BarState.Off)
           .onChange((value, preview) => {
             if (!preview?.value) {
               this.queueText = editBotMentions(this.queueText, value).raw;
@@ -2814,7 +2816,10 @@ export struct ChatPane {
     }
     if (this.chatOptions?.threadGoal && this.capabilities?.includes(PHONE_THREAD_GOAL)) {
       TextArea({ text: this.goalText, placeholder: localized($r('app.string.agent22_goal_placeholder')) }).maxLength(4000)
-        .constraintSize({ minHeight: 80, maxHeight: 180 }).onChange(value => this.goalText = value)
+        .constraintSize({ minHeight: 80, maxHeight: 180 })
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .barState(BarState.Off)
+        .onChange(value => this.goalText = value)
       this.optionRow(localized($r('app.string.agent22_goal_save')), '', !this.goalBusy && !!this.goalText.trim() && this.canChangeOption(),
         () => this.changeGoal({ kind: 'set', objective: this.goalText.trim() }))
       if (this.goalStatusChange()) {

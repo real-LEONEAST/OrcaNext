@@ -788,7 +788,8 @@ test('identity save requires the original epoch, retains drafts across errors an
 
 test('sheet wiring, accessible diff colors and local-only failure text', () => {
   const items = source('BotItemsPage');
-  assert.doesNotMatch(items, /ui_settings|bot_mgmt_|BotManagementSheet|settingsScope|botSettingsOpen|\.bindSheet\(/);
+  assert.doesNotMatch(items, /ui_settings|bot_mgmt_|BotManagementSheet|settingsScope|botSettingsOpen/);
+  assert.doesNotMatch(items, /\.bindSheet\((?!\$\$this\.previewOpen, this\.attachmentPreview\(\))/);
   assert.match(items, /ui_sliders_horizontal[\s\S]*\.bindMenu\(this\.filterMenu\(\)\)/);
   assert.match(items, /if \(!this\.caps\.includes\(BOTS_ITEMS\)\)[\s\S]*?bot_items_unavailable[\s\S]*?return;/);
   assert.equal(index.match(/BotManagementSheet\(\{/g).length, 1);

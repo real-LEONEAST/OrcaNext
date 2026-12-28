@@ -160,7 +160,9 @@ test('activity clears read rows independently of done, skips prompts, unknowns, 
   await page.runActivityBatch('mark-read', rows);
   assert.deepEqual(actions, [['read', 'a', 'done', 200], ['read', 'b', 'done', 50]]);
   assert.match(activity, /activity_clear_read[^]*?this\.onBatch\('clear-read', this\.visibleRows\(\)\)/);
-  assert.equal(index.match(/onBatch: \(action: ActivityBatch/g).length, 3);
+  // The pushed destination and the shared compact/wide tab both wire the batch command.
+  assert.equal(index.match(/onBatch: \(action: ActivityBatch/g).length, 2);
+  assert.match(index, /tabContent\(tab: PrimarySection\)[^]*?tab === 'activity'[^]*?onBatch: \(action: ActivityBatch/);
 });
 
 test('needs-you and unread are independent and the automation action preserves any in-progress draft', () => {

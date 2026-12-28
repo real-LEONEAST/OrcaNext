@@ -9,10 +9,11 @@ import { TasksRpc } from './TasksRpc';
 import type { BrowserTabInfo } from './BrowserProtocol';
 import { RandomSource } from '../crypto/Random';
 import { sha256 } from '../crypto/vendor/noble/sha2';
-import { fromBase64, toBase64, toHex, utf8 } from '../protocol/Bytes';
+import { decodeCanonicalBase64, toBase64, toHex, utf8 } from '../protocol/Bytes';
 import { botAttachmentFile } from './BotItemAttachments';
 import { HostDescriptor } from '../protocol/PairingOffer';
 import { ConnectionState, HostSession, SessionSubscription } from '../session/HostSession';
+import { recoveryClock } from '../session/RecoveryMetrics';
 import { TransportType } from '../transport/Transport';
 import { ChatContextUsage, ChatOptions, ChatOptionValues } from './ChatComposerOptions';
 import { AgentActivityReply, AgentNotificationEvent, clearAgentActivity, NotificationCatchup, NotificationCursor } from './AgentActivity';
@@ -237,10 +238,36 @@ interface SubscriptionEvent {
   subscriptionId?: string;
 }
 
+export type BotChangeKind = 'items' | 'bot' | 'chats' | 'status' | 'workers' | 'automations' | 'threads' |
+  'lookAround' | 'groups' | 'settings' | 'access';
+
+// Forward the host's original envelope. In particular agentListChanged without
+// botIds invalidates all trees, whereas [] explicitly invalidates none.
 export interface RuntimeClientEvent extends SubscriptionEvent {
   needsYou?: BotNeedsYou;
   botIds?: string[];
   kinds?: string[];
+  kindBots?: Record<string, string[]>;
+  itemUids?: Record<string, string[]>;
+}
+
+const BOT_CHANGE_KINDS: BotChangeKind[] = ['items', 'bot', 'chats', 'status', 'workers', 'automations',
+  'threads', 'lookAround', 'groups', 'settings', 'access'];
+
+export function changedBotIds(event: RuntimeClientEvent, kinds: BotChangeKind[]): string[] | undefined {
+  const ids = Array.isArray(event.botIds) ? event.botIds : undefined;
+  if (event.type === 'agentListChanged') return ids;
+  if (!Array.isArray(event.kinds) || !event.kinds.length ||
+    event.kinds.some(kind => !BOT_CHANGE_KINDS.includes(kind as BotChangeKind))) return ids;
+  const result = new Set<string>();
+  for (const kind of kinds) {
+    if (!event.kinds.includes(kind)) continue;
+    const scoped = event.kindBots?.[kind];
+    const bots = Array.isArray(scoped) ? scoped : ids;
+    if (!bots) return undefined;
+    bots.forEach(id => result.add(id));
+  }
+  return Array.from(result);
 }
 
 export interface BotConversationList {
@@ -701,7 +728,21 @@ interface RpcCode { code?: string }
 
 interface SidebarViewReply { ui?: SidebarOptions }
 
+type ClientEventListener = (event?: RuntimeClientEvent, error?: Error) => void;
+
+class ClientEvents {
+  readonly listeners = new Set<ClientEventListener>();
+  stream?: SessionSubscription;
+  ready?: RuntimeClientEvent;
+  epoch: number;
+
+  constructor(epoch: number) {
+    this.epoch = epoch;
+  }
+}
+
 export class RuntimeRpc {
+  private clientEvents?: ClientEvents;
   readonly visibility = new WorkspaceVisibility();
   private viewRequest = 0;
   private chatStatusStream?: SessionSubscription;
@@ -826,10 +867,48 @@ export class RuntimeRpc {
     return listing;
   }
 
-  subscribeClientEvents(listener: (event?: RuntimeClientEvent, error?: Error) => void): SessionSubscription {
-    const params: Record<string, boolean> = {};
-    return this.subscribeWithReadyId<RuntimeClientEvent>('runtime.clientEvents.subscribe', params,
-      'runtime.clientEvents.unsubscribe', listener);
+  // The management sheet and foreground observer share one host subscription.
+  subscribeClientEvents(listener: ClientEventListener): SessionSubscription {
+    const epoch = this.session.connectionEpoch;
+    if (this.clientEvents && this.clientEvents.epoch !== epoch) {
+      this.clientEvents.stream?.unsubscribe().catch(() => {});
+      this.clientEvents = undefined;
+    }
+    const shared = this.clientEvents ?? new ClientEvents(epoch);
+    shared.listeners.add(listener);
+    if (shared.stream) {
+      if (shared.ready) listener(shared.ready);
+    } else {
+      const params: Record<string, boolean> = {};
+      let ended = false;
+      const stream = this.subscribeWithReadyId<RuntimeClientEvent>('runtime.clientEvents.subscribe', params,
+        'runtime.clientEvents.unsubscribe', (event?: RuntimeClientEvent, error?: Error) => {
+          if (event?.type === 'ready') {
+            shared.ready = event;
+            shared.epoch = this.session.connectionEpoch;
+          }
+          if (error || event?.type === 'end') {
+            ended = true;
+            if (this.clientEvents === shared) this.clientEvents = undefined;
+          }
+          shared.listeners.forEach(callback => {
+            try {
+              callback(event, error);
+            } catch {
+              // A failed view must not prevent other consumers from synchronizing.
+            }
+          });
+        });
+      shared.stream = stream;
+      if (!ended) this.clientEvents = shared;
+    }
+    return {
+      unsubscribe: async (): Promise<void> => {
+        if (!shared.listeners.delete(listener) || shared.listeners.size) return;
+        if (this.clientEvents === shared) this.clientEvents = undefined;
+        await shared.stream?.unsubscribe();
+      }
+    };
   }
 
   private subscribeWithReadyId<T extends SubscriptionEvent>(method: string, params: Object, unsubscribe: string,
@@ -1166,6 +1245,23 @@ export class RuntimeRpc {
     }
   }
 
+  async revealBotChat(sessionId: string, folderWorkspaceId: string): Promise<void> {
+    const folder = folderWorkspaceId.trim().replace(/^(?:id:)?folder:/, '');
+    if (!folder || !sessionId.trim()) {
+      throw new RpcError('protocol', 'Missing Bot session or folder');
+    }
+    await this.revealAgentSession({ sessionId, workspaceId: 'folder:' + folder });
+  }
+
+  async activateSessionTab(worktree: string, tabId: string): Promise<void> {
+    const target = worktree.trim();
+    const params: Record<string, string | boolean> = {
+      'worktree': target.startsWith('id:') ? target : 'id:' + target,
+      'tabId': tabId, 'navigation': 'caller', 'notifyClients': false, 'intent': 'user'
+    };
+    await this.session.call('session.tabs.activate', params, this.readTimeout, false);
+  }
+
   async agentCatalog(): Promise<AgentCatalog> {
     return await this.session.call('agentSession.agents', undefined, this.readTimeout, false) as AgentCatalog;
   }
@@ -1481,11 +1577,16 @@ export class RuntimeRpc {
   // The host-bound RPC object survives reconnects. Pin the authenticated socket and the runtime
   // that supplied this view. Chunk replies do not carry the envelope's host metadata.
   async downloadAttachment(path: string, runtimeId: string, connectionEpoch: number, active: () => boolean,
-    write: (bytes: Uint8Array) => Promise<number>, progress: (received: number, size: number) => void): Promise<number> {
+    write: (bytes: Uint8Array) => Promise<number>, progress: (received: number, size: number) => void,
+    now: () => number = recoveryClock): Promise<number> {
     if (!botAttachmentFile(path)) {
       throw new RpcError('invalid_path', 'Invalid attachment');
     }
+    let failure: Error | undefined;
     const check = (): void => {
+      if (failure) {
+        throw failure;
+      }
       if (!active()) {
         throw new RpcError('canceled', 'Attachment request canceled');
       }
@@ -1505,49 +1606,84 @@ export class RuntimeRpc {
       }
     };
     await verifyHost();
+    const concurrency = 2;
+    const slowRangeMs = 4000;
+    let window = 1;
     let snapshot: string | undefined = undefined;
     let size = -1;
-    let offset = 0;
-    do {
+    const readChunk = async (offset: number): Promise<Uint8Array> => {
       check();
       const params: AttachmentParams = { path, offset, length: ATTACHMENT_RANGE_BYTES };
       if (snapshot) {
         params.expectedSnapshot = snapshot;
       }
+      const started = now();
       const page = await this.readAttachmentPage(params);
+      const serviceMs = now() - started;
       check();
       if (typeof page?.snapshot !== 'string' || !/^[a-f0-9]{64}$/.test(page.snapshot) ||
         (snapshot !== undefined && (page.snapshot !== snapshot || size !== page.size))) {
         throw new RpcError('attachment_changed', 'Attachment changed');
       }
-      snapshot = page.snapshot;
-      size = page.size;
+      if (offset === 0) {
+        snapshot = page.snapshot;
+        size = page.size;
+      }
       if (!Number.isSafeInteger(size) || size < 0 || size > CHAT_ATTACHMENT_MAX_BYTES) {
         throw new RpcError('attachment_size', 'Invalid attachment size');
       }
       const expected = Math.min(ATTACHMENT_RANGE_BYTES, size - offset);
       if (expected <= 0 || page.bytesRead !== expected || page.eof !== (offset + expected === size) ||
-        typeof page.contentBase64 !== 'string' || page.contentBase64.length !== Math.ceil(expected / 3) * 4 ||
-        base64Size(page.contentBase64) !== expected) {
+        typeof page.contentBase64 !== 'string' || page.contentBase64.length !== Math.ceil(expected / 3) * 4) {
         throw new RpcError('attachment_incomplete', 'Invalid attachment chunk');
       }
       let bytes: Uint8Array;
       try {
-        bytes = fromBase64(page.contentBase64);
+        bytes = decodeCanonicalBase64(page.contentBase64);
       } catch {
         throw new RpcError('attachment_incomplete', 'Invalid attachment encoding');
       }
       if (bytes.byteLength !== expected) {
         throw new RpcError('attachment_incomplete', 'Invalid attachment length');
       }
-      const written = await write(bytes);
-      check();
-      if (written !== expected) {
-        throw new RpcError('attachment_write', 'Incomplete cache write');
-      }
-      offset += written;
-      progress(offset, size);
-    } while (offset < size);
+      window = serviceMs < slowRangeMs ? concurrency : 1;
+      return bytes;
+    };
+
+    // The first full range pins the snapshot. Keep later reads in offset order, even on a slow link.
+    const pending: Promise<Uint8Array>[] = [];
+    let nextOffset = 0;
+    let offset = 0;
+    try {
+      do {
+        check();
+        while (pending.length < window && (nextOffset === 0 || nextOffset < size)) {
+          const chunk = readChunk(nextOffset);
+          // A sibling can fail even while a cache write is in progress.
+          chunk.catch((error: Error) => { failure = failure ?? error; });
+          pending.push(chunk);
+          nextOffset += ATTACHMENT_RANGE_BYTES;
+        }
+        // Surface a failed later range immediately, but only write the head of the queue.
+        if (pending.length > 1) {
+          await Promise.race(pending);
+        }
+        const bytes = await pending[0];
+        check();
+        const expected = bytes.byteLength;
+        const written = await write(bytes);
+        check();
+        if (written !== expected) {
+          throw new RpcError('attachment_write', 'Incomplete cache write');
+        }
+        pending.shift();
+        offset += written;
+        progress(offset, size);
+      } while (offset < size);
+    } catch (error) {
+      failure = failure ?? error as Error;
+      throw failure;
+    }
     if (offset !== size) {
       throw new RpcError('attachment_incomplete', 'Incomplete attachment');
     }

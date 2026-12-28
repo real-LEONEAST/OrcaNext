@@ -5,7 +5,7 @@ import {
   BOTS_ITEMS, BotItem, BotItemComment, BotItemGroups, BotItemImage,
   BotItemPage, BotItemSnoozeTarget, BotItemStatusWrite, botItemTimestamp,
   formatRelativeTime, groupBotItems, ITEM_CANCEL_NO_REASON, ITEM_COMMENT_ID,
-  ITEM_PLAIN_COMMENT, ITEM_WAITING, itemEventNumber
+  ITEM_PLAIN_COMMENT, ITEM_WAITING, isBotItemUnread, itemEventNumber
 } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
@@ -13,8 +13,11 @@ import {
   BotAttachmentFile, botAttachmentImages, extractBotItemAttachments
 } from '../rpc/BotItemAttachments';
 import { ATTACHMENT_READ } from '../rpc/ChatMedia';
+import { readUtf8 } from '../protocol/Bytes';
 import { BotItemAttachments } from './BotItemAttachments';
-import { BotItemPicture } from './ChatMediaSheet';
+import { BotItemPicture, ChatMediaSheet } from './ChatMediaSheet';
+import { attachmentRpc } from './models/AttachmentDelivery';
+import type { ChatMediaRef } from './models/ChatMarkdown';
 import { ConnectionState } from '../session/HostSession';
 import { DisclosureArrow, Notice, actionFocus } from './Chrome';
 import { botItemGlyph, botItemTint } from './BotItemIcon';
@@ -23,7 +26,9 @@ import {
   askCards, beginAskRead, BotAskCard, BotAskKind, BotAskResolution, botAskSession, BotAskSession, BotAskState
 } from './models/BotAskSession';
 import { BotDecisionSet, needsDecisionHistory, readDecisionPage, retainEarlierEvents } from './models/BotItemDecisions';
-import { activityFileKey, ItemActivity, ItemActivityRow, itemStatusText, projectItemActivity } from './models/BotItemActivity';
+import {
+  ACTIVITY_BATCH, activityFileKey, ItemActivity, ItemActivityRow, itemStatusText, projectItemActivity
+} from './models/BotItemActivity';
 import { DetailHeader } from './DetailHeader';
 import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
@@ -46,6 +51,11 @@ export struct BotItemsPage {
   @Prop initialItemNumber: number = 0;
   @Prop initialItemUid?: string = undefined;
   @Prop initialQuestionId?: string = undefined;
+  @Prop @Watch('requestRefresh') refreshVersion: number = 0;
+  @Prop @Watch('requestRefresh') shownVersion: number = 0;
+  @Prop @Watch('requestRefresh') active: boolean = true;
+  private refreshQueued = false;
+  private partialRead = -1;
   onItemsChanged?: () => void;
   @Prop @Watch('needsFilterChanged') needsOnly: boolean = false;
   @Prop canCreateAutomation: boolean = false;
@@ -67,7 +77,12 @@ export struct BotItemsPage {
   @State private descriptionLong: boolean = true;
   @State private filesOpen: boolean = false;
   @State private activity: ItemActivity = { rows: [], earlier: 0, files: [], questionImages: [] };
-  @State private earlierOpen: boolean = false;
+  private readonly itemScroll: Scroller = new Scroller();
+  private listOffset = 0;
+  private viewportHeight = 0;
+  private contentHeight = 0;
+  private following = true;
+  private afterLayout?: () => void;
   @State private historyOpen: string[] = [];
   @State private rawOpen: boolean = false;
   @State private detailKind: BotAskKind = 'pending';
@@ -78,6 +93,10 @@ export struct BotItemsPage {
   @State private runtimeId: string = '';
   private mediaHost = '';
   private mediaRpc?: RuntimeRpc;
+  @State private previewOpen: boolean = false;
+  @State private previewMedia?: ChatMediaRef = undefined;
+  @State private previewText: string = '';
+  private previewRequest = 0;
   @State @Watch('detailChanged') private uid: string = '';
   @State private busy: boolean = false;
   @State private loading: boolean = false;
@@ -125,10 +144,12 @@ export struct BotItemsPage {
       if (this.scope !== scope) {
         this.token++;
         this.epoch = 0;
+        this.loading = false;
         this.scope = scope;
         this.confirmed = false;
         this.stale = true;
         this.items = [];
+        this.listOffset = 0;
         this.page = undefined;
         this.listAsks = [];
         this.detailAnswers = undefined;
@@ -142,12 +163,16 @@ export struct BotItemsPage {
         this.note = '';
         if (scope) this.previewItems(scope);
       }
-      if (this.state === ConnectionState.Connected && this.epoch !== host?.connectionEpoch) {
+      if (this.state === ConnectionState.Connected && host?.fault?.action !== 'pair' && this.epoch !== host?.connectionEpoch) {
         this.stale = true;
+        this.previewOpen = false;
         this.mediaEpoch = 0;
+        this.token++;
+        this.loading = false;
         this.epoch = host?.connectionEpoch ?? 0;
-        this.refresh();
+        this.requestRefresh();
       } else if (this.state !== ConnectionState.Connected) {
+        this.previewOpen = false;
         this.stale = true;
         this.epoch = 0;
         this.mediaEpoch = 0;
@@ -159,6 +184,8 @@ export struct BotItemsPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.cancelPosition();
+    this.refreshQueued = false;
     this.token++;
     this.stopObserving?.();
   }
@@ -191,8 +218,10 @@ export struct BotItemsPage {
   }
 
   private resetDetail(): void {
+    this.previewOpen = false;
     this.filesOpen = false;
-    this.earlierOpen = false;
+    this.following = true;
+    this.cancelPosition();
     this.historyOpen = [];
     this.rawOpen = false;
     this.detailKind = 'pending';
@@ -201,19 +230,44 @@ export struct BotItemsPage {
     this.activity = { rows: [], earlier: 0, files: [], questionImages: [] };
   }
 
+  private manualRefresh(): void {
+    this.onItemsChanged?.();
+    this.requestRefresh();
+  }
+
+  private requestRefresh(): void {
+    if (!this.visible) return;
+    this.refreshQueued = true;
+    if (this.active && this.online() && !this.loading && !this.busy && this.epoch &&
+      this.partialRead !== this.token) {
+      this.refresh();
+    }
+  }
+
+  private currentRead(token: number, hostId: string, botId: string, rpc: RuntimeRpc): boolean {
+    const host = this.service!.getHostSnapshot(hostId);
+    return this.visible && token === this.token && this.hostId === hostId && this.bot?.id === botId &&
+      host?.state === ConnectionState.Connected && host.connectionEpoch === this.epoch &&
+      host.fault?.action !== 'pair' && this.scope === snapshotKind('items', pairingScope(host.profile), botId) &&
+      this.service!.rpcFor(hostId) === rpc;
+  }
+
   private async refresh(older: boolean = false): Promise<void> {
-    if (!this.online()) {
+    if (!this.online() || !this.visible || !this.active) {
       return;
     }
+    if (!older) this.refreshQueued = false;
     const token = ++this.token;
     this.loading = true;
     if (!older) this.stale = true;
     this.problem = '';
     try {
       const hostId = this.hostId;
+      const botId = this.bot!.id;
       const rpc = this.service!.rpcFor(hostId);
+      const current = (): boolean => this.currentRead(token, hostId, botId, rpc);
       const status = await rpc.status();
-      if (token !== this.token || this.hostId !== hostId) {
+      if (!current()) {
         return;
       }
       this.caps = status.capabilities ?? [];
@@ -227,8 +281,14 @@ export struct BotItemsPage {
       this.runtimeId = status.runtimeId;
       // A chat link can point to an old closed item outside every loaded list page.
       if (this.uid && !older) {
-        await this.readItem(this.uid, token);
-        if (token !== this.token) {
+        try {
+          await this.readItem(this.uid, token);
+        } catch (error) {
+          if (!current()) return;
+          this.mediaEpoch = 0;
+          this.problem = friendlyError(error as Error, localized($r('app.string.bot_item_open_failed')));
+        }
+        if (!current()) {
           return;
         }
       } else if (this.pendingInitialItem && !older) {
@@ -240,11 +300,11 @@ export struct BotItemsPage {
             throw error as Error;
           }
         }
-        if (token !== this.token) return;
+        if (!current()) return;
       }
       const stamp = beginAskRead();
-      const list = await rpc.readBotItems(this.bot!.id, older ? this.closedCursor : undefined);
-      if (token !== this.token) {
+      const list = await rpc.readBotItems(botId, older ? this.closedCursor : undefined);
+      if (!current()) {
         return;
       }
       const owned = list.items.filter(item => item.owner.botId === this.bot!.id);
@@ -259,8 +319,18 @@ export struct BotItemsPage {
       if (!older) {
         const asks: BotAskState[] = [];
         for (const item of owned) {
-          // The detail read already resolved this item's full event history.
-          if (item.uid === this.uid) continue;
+          if (item.uid === this.uid) {
+            // A close may arrive between show and list, or show may have failed.
+            // Non-closed list rows can omit waitingAsk and cannot retire the draft.
+            if (item.status === 'done' || item.status === 'canceled') {
+              const result = this.askSession().resolve(stamp, item);
+              if (result.kind === 'closed') {
+                this.detailKind = 'closed';
+                this.detailPreview = undefined;
+              }
+            }
+            continue;
+          }
           const ask = this.askSession().accept(stamp, item);
           if (ask) {
             asks.push(this.askSession().state(item.uid));
@@ -288,7 +358,12 @@ export struct BotItemsPage {
         }
       }
       if (!this.uid) {
-        this.loadPartialAsks(token);
+        // Keep the list interactive while histories load in the background.
+        this.partialRead = token;
+        this.loadPartialAsks(token).finally(() => {
+          if (this.partialRead === token) this.partialRead = -1;
+          if (this.refreshQueued && this.token === token) this.requestRefresh();
+        });
       }
     } catch (error) {
       if (token === this.token) {
@@ -297,6 +372,7 @@ export struct BotItemsPage {
     } finally {
       if (token === this.token) {
         this.loading = false;
+        if (this.refreshQueued) this.requestRefresh();
       }
     }
   }
@@ -329,10 +405,11 @@ export struct BotItemsPage {
     const botId = this.bot!.id;
     const rpc = this.service!.rpcFor(hostId);
     return readDecisionPage(uid, botId, (before, item) => rpc.readBotItem(item, before, botId),
-      () => token === this.token && this.visible && this.hostId === hostId && this.bot?.id === botId, previous);
+      () => this.currentRead(token, hostId, botId, rpc), previous);
   }
 
-  private publishItem(data: BotItemPage, stamp: number, result: BotAskResolution, session: BotAskSession): void {
+  private publishItem(data: BotItemPage, stamp: number, result: BotAskResolution, session: BotAskSession,
+    older: boolean = false): void {
     const item = data.item;
     const previous = this.page?.item;
     if ((previous?.waitingAsk || previous?.question?.eventId) !== (item.waitingAsk || item.question?.eventId)) {
@@ -346,7 +423,18 @@ export struct BotItemsPage {
     this.detailVersion = state.questionVersion;
     this.detailKind = result.kind;
     this.detailPreview = result.preview;
-    this.activity = projectItemActivity(data, result.ask ?? result.preview, result.kind === 'closed');
+    const opening = previous?.uid !== item.uid;
+    const activity = projectItemActivity(data, result.ask ?? result.preview, result.kind === 'closed',
+      opening ? undefined : this.activity, older, this.following);
+    if (opening) {
+      this.following = true;
+      this.positionAfterLayout('latest');
+    } else if (older && activity.rows.length > this.activity.rows.length) {
+      this.positionAfterLayout('earlier');
+    } else if (!older && this.following && previous?.lastEventId !== item.lastEventId && !this.afterLayout) {
+      this.positionAfterLayout('latest');
+    }
+    this.activity = activity;
     this.mediaEpoch = this.epoch;
     this.page = data;
     if (item.status === 'done' || item.status === 'canceled') this.closedOpen = true;
@@ -374,12 +462,51 @@ export struct BotItemsPage {
         return;
       }
       const result = session.resolve(stamp, data.item, data.events);
-      const display = attempt && before ? retainEarlierEvents(data, this.page) : data;
-      this.publishItem(display, stamp, result, session);
+      const display = previous ? data : retainEarlierEvents(data, this.page);
+      this.publishItem(display, stamp, result, session, !!previous);
       if (result.kind !== 'stale' && result.kind !== 'pending') break;
       id = data.item.uid;
     }
-    if (before) this.earlierOpen = true;
+  }
+
+  private showEarlier(uid: string): void {
+    if (this.uid !== uid || !this.activity.earlier || this.afterLayout) return;
+    this.positionAfterLayout('earlier');
+    this.activity.earlier = Math.max(0, this.activity.earlier - ACTIVITY_BATCH);
+  }
+
+  private trackPosition(): void {
+    if (!this.uid || this.page?.item.uid !== this.uid) return;
+    const gap = this.contentHeight - this.viewportHeight - this.itemScroll.currentOffset().yOffset;
+    this.following = gap <= 48;
+  }
+
+  private cancelPosition(): void {
+    if (!this.afterLayout) return;
+    this.getUIContext().getUIObserver().off('didLayout', this.afterLayout);
+    this.afterLayout = undefined;
+  }
+
+  // A rolling tail can replace a row with one of exactly the same height. Wait for
+  // layout even then, and use the final composer/viewport size without animation.
+  private positionAfterLayout(target: 'latest' | 'earlier' | 'list'): void {
+    this.cancelPosition();
+    const uid = this.uid;
+    const height = this.contentHeight;
+    const place = (): void => {
+      if (this.afterLayout !== place) return;
+      this.cancelPosition();
+      if (!this.visible || this.uid !== uid || (uid && this.page?.item.uid !== uid)) return;
+      if (target === 'list') {
+        this.itemScroll.scrollTo({ xOffset: 0, yOffset: this.listOffset });
+      } else if (target === 'earlier') {
+        this.itemScroll.scrollBy(0, this.contentHeight - height);
+      } else if (this.following) {
+        this.itemScroll.scrollTo({ xOffset: 0, yOffset: Math.max(0, this.contentHeight - this.viewportHeight) });
+      }
+    };
+    this.afterLayout = place;
+    this.getUIContext().getUIObserver().on('didLayout', place);
   }
 
   private async select(uid: string, older: boolean = false): Promise<void> {
@@ -387,6 +514,7 @@ export struct BotItemsPage {
       return;
     }
     if (uid !== this.uid) {
+      if (!this.uid) this.listOffset = this.itemScroll.currentOffset().yOffset;
       this.uid = uid;
       this.descriptionExpanded = false;
       this.descriptionLong = true;
@@ -401,6 +529,7 @@ export struct BotItemsPage {
     }
     this.problem = '';
     if (!uid) {
+      this.positionAfterLayout('list');
       this.refresh();
     } else {
       const token = ++this.token;
@@ -414,6 +543,7 @@ export struct BotItemsPage {
       } finally {
         if (token === this.token) {
           this.loading = false;
+          if (this.refreshQueued) this.requestRefresh();
         }
       }
     }
@@ -439,7 +569,8 @@ export struct BotItemsPage {
     } finally {
       try {
         if (current()) {
-          await this.refresh();
+          if (this.active === false) this.refreshQueued = true;
+          else await this.refresh();
           if (current()) this.onItemsChanged?.();
         }
       } catch (error) {
@@ -448,6 +579,7 @@ export struct BotItemsPage {
         }
       } finally {
         this.busy = false;
+        if (this.refreshQueued) this.requestRefresh();
       }
     }
   }
@@ -561,6 +693,7 @@ export struct BotItemsPage {
       }
     } finally {
       this.busy = false;
+      if (this.refreshQueued) this.requestRefresh();
     }
   }
 
@@ -617,7 +750,7 @@ export struct BotItemsPage {
         value: localized($r('app.string.action_refresh')),
         action: () => {
           if (this.online() && !this.busy && !this.loading) {
-            this.refresh();
+            this.manualRefresh();
           }
         }
       }
@@ -685,8 +818,8 @@ export struct BotItemsPage {
     if (this.needsOnly || this.filterMode === 'needs') {
       return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
     }
-    const visible = this.filterMode === 'unread' ? this.items.filter(item => itemEventNumber(item.lastEventId) > this.seen) :
-      this.filterMode === 'closed' ? this.items.filter(item => item.status === 'done' || item.status === 'canceled') : this.items;
+    if (this.filterMode === 'unread') return groupBotItems(this.items, this.seen);
+    const visible = this.filterMode === 'closed' ? this.items.filter(item => item.status === 'done' || item.status === 'canceled') : this.items;
     return groupBotItems(visible);
   }
 
@@ -816,7 +949,8 @@ export struct BotItemsPage {
         TextArea({ text: this.comment, placeholder: localized($r('app.string.bot_enter_note')) })
           .maxLength(8000).layoutWeight(1).constraintSize({ minHeight: 44, maxHeight: 150 })
           .fontSize(MESSAGE_INPUT.fontSize).lineHeight(lineHeightFp(MESSAGE_INPUT))
-          .padding({ left: 10, right: 2, top: 11, bottom: 11 }).backgroundColor(Color.Transparent)
+          .barState(BarState.Off)
+          .padding({ left: 10, right: 12, top: 11, bottom: 11 }).backgroundColor(Color.Transparent)
           .fontColor($r('app.color.orca_ink')).enabled(!this.busy && !this.pending)
           .onChange(value => this.comment = value)
         if (!this.pending) {
@@ -877,7 +1011,7 @@ export struct BotItemsPage {
           .flexShrink(0)
         }
         Column({ space: 4 }) {
-          Text((itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') +
+          Text((isBotItemUnread(item, this.seen) ? localized($r('app.string.bot_unread_prefix')) : '') +
             (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
             .fontSize(ROW_TITLE_MEDIUM.fontSize)
             .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
@@ -951,7 +1085,7 @@ export struct BotItemsPage {
           } else {
             SemanticStatusDot({ status: 'idle', dotSize: 10 })
           }
-          Text((itemEventNumber(item.lastEventId) > this.seen ? localized($r('app.string.bot_unread_prefix')) : '') +
+          Text((isBotItemUnread(item, this.seen) ? localized($r('app.string.bot_unread_prefix')) : '') +
             (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
             .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE)).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
@@ -1018,6 +1152,59 @@ export struct BotItemsPage {
     return this.online() && this.mediaHost === this.hostId && this.mediaEpoch > 0 && this.mediaEpoch === this.epoch;
   }
 
+  private previewAttachment(file: BotAttachmentFile): boolean {
+    const image = /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+    if (!image && !/\.(txt|md|markdown|log|json5?|ya?ml|xml|csv|diff|patch|[cm]?[jt]sx?|ets|py|sh|css|html?|c|cpp|h|java|rs|go)$/i.test(file.name)) {
+      return false;
+    }
+    const rpc = this.mediaRpc;
+    const epoch = this.mediaEpoch;
+    if (!this.visible || !this.mediaAvailable() || !this.service || !rpc ||
+      attachmentRpc(this.service, this.hostId, epoch) !== rpc || !this.caps.includes(ATTACHMENT_READ)) return false;
+    this.previewMedia = { kind: image ? 'image' : 'text', source: file.path, title: file.name };
+    this.previewText = localized($r('app.string.tool_loading'));
+    this.previewOpen = true;
+    const request = ++this.previewRequest;
+    if (!image) this.readTextPreview(file.path, rpc, epoch, request);
+    return true;
+  }
+
+  private async readTextPreview(path: string, rpc: RuntimeRpc, epoch: number, request: number): Promise<void> {
+    const runtime = this.runtimeId;
+    const active = (): boolean => this.visible && this.previewOpen && request === this.previewRequest &&
+      this.mediaAvailable() && this.mediaEpoch === epoch && this.runtimeId === runtime && !!this.service &&
+      attachmentRpc(this.service, this.hostId, epoch) === rpc;
+    // Only preview a complete UTF-8 file that fits the first verified attachment range.
+    // Never route an opaque attachment through workspace file APIs or execute markup.
+    let bytes = new Uint8Array(0);
+    try {
+      await rpc.downloadAttachment(path, runtime, epoch, active, async chunk => {
+        bytes = chunk;
+        return chunk.byteLength;
+      }, (received, total) => {
+        if (received < total) throw new Error('Preview limit');
+      });
+      if (!active()) return;
+      const text = readUtf8(bytes);
+      this.previewText = text && !text.includes('\0') ? text : localized($r('app.string.tool_no_preview'));
+    } catch {
+      if (active()) this.previewText = localized($r('app.string.tool_no_preview'));
+    }
+  }
+
+  @Builder
+  attachmentPreview() {
+    if (this.previewMedia?.kind === 'image') {
+      ChatMediaSheet({ media: this.previewMedia, rpc: this.mediaRpc, online: this.mediaAvailable(),
+        connectionEpoch: this.mediaEpoch })
+    } else {
+      Scroll() {
+        Text(this.previewText).width('100%').padding(16).fontSize(BODY.fontSize)
+          .fontColor($r('app.color.orca_ink')).wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+      }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+    }
+  }
+
   @Builder
   attachments(files: BotAttachmentFile[], images?: BotItemImage[]) {
     if (this.mediaAvailable()) {
@@ -1028,6 +1215,7 @@ export struct BotItemsPage {
     }
     ForEach(files, (file: BotAttachmentFile) => {
       BotItemAttachments({ file, service: this.service, hostId: this.hostId, runtimeId: this.runtimeId,
+        onPreview: (entry: BotAttachmentFile) => this.previewAttachment(entry),
         connectionEpoch: this.mediaEpoch, online: this.mediaAvailable(), supported: this.caps.includes(ATTACHMENT_READ) })
     }, (file: BotAttachmentFile) => activityFileKey(this.hostId, file))
   }
@@ -1244,15 +1432,7 @@ export struct BotItemsPage {
 
   @Builder
   activityMedia(row: ItemActivityRow) {
-    this.attachments([], row.images)
-    ForEach(row.files, (file: BotAttachmentFile) => {
-      Row({ space: 6 }) {
-        UiIcon({ glyph: $r('app.media.ui_file_text'), iconSize: 16, tint: $r('app.color.orca_muted') })
-        Text(file.name).fontSize(FOOTNOTE.fontSize).fontColor($r('app.color.orca_secondary')).layoutWeight(1)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).ellipsisMode(EllipsisMode.CENTER)
-          .accessibilityText(file.name)
-      }.width('100%')
-    }, (file: BotAttachmentFile) => activityFileKey(this.hostId, file))
+    this.attachments(row.files, row.images)
   }
 
   @Builder
@@ -1302,7 +1482,7 @@ export struct BotItemsPage {
       Text(t('bot_item_activity_heading', '活动记录')).fontSize(SECTION_HEADER.fontSize)
         .lineHeight(lineHeightFp(SECTION_HEADER)).fontWeight(SECTION_HEADER.fontWeight)
         .fontColor($r('app.color.orca_secondary')).layoutWeight(1)
-      if (this.page?.earlierCursor) {
+      if (!this.activity.earlier && this.page?.earlierCursor) {
         Button($r('app.string.bot_earlier_activity'), { type: ButtonType.Normal })
           .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
           .fontColor($r('app.color.orca_accent')).fontSize(FOOTNOTE.fontSize).padding(0)
@@ -1313,13 +1493,13 @@ export struct BotItemsPage {
       }
     }.width('100%').constraintSize({ minHeight: 36 }).padding({ left: 16, right: 16 })
     if (this.activity.earlier) {
-      Button(this.earlierOpen ? localized($r('app.string.chat_collapse')) :
-        localizedArgs($r('app.string.item_ui_earlier'), this.activity.earlier), { type: ButtonType.Normal })
+      Button(localizedArgs($r('app.string.item_ui_earlier'), Math.min(ACTIVITY_BATCH, this.activity.earlier)),
+        { type: ButtonType.Normal })
         .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
         .fontColor($r('app.color.orca_accent')).fontSize(FOOTNOTE.fontSize).focusBox(actionFocus())
-        .onClick(() => this.earlierOpen = !this.earlierOpen)
+        .onClick(() => this.showEarlier(uid))
     }
-    ForEach(this.activity.rows.slice(this.earlierOpen ? 0 : this.activity.earlier), (row: ItemActivityRow) => {
+    ForEach(this.activity.rows.slice(this.activity.earlier), (row: ItemActivityRow) => {
       this.activityRow(row)
     }, (row: ItemActivityRow) => JSON.stringify([this.hostId, uid, row.event.id, row.kind,
       row.decisions.length, this.historyOpen.includes(row.event.id)]))
@@ -1369,6 +1549,9 @@ export struct BotItemsPage {
     if (this.activity.files.length || this.page?.earlierCursor) {
       this.fileGroup(this.uid)
     }
+    if (this.activity.rows.length || this.page?.earlierCursor) {
+      this.activityGroup(this.uid)
+    }
     this.attachments([], this.activity.questionImages)
     if (this.targetQuestion && this.detailAsk?.eventId !== this.targetQuestion &&
       (this.detailKind === 'closed' || !!this.detailAsk)) {
@@ -1396,9 +1579,6 @@ export struct BotItemsPage {
       ForEach(this.detailItems(), (item: BotItem) => {
         this.questionRecovery(item)
       }, (item: BotItem) => JSON.stringify([item.uid, item.lastEventId, item.question?.eventId, this.detailStamp]))
-    }
-    if (this.activity.rows.length || this.page?.earlierCursor) {
-      this.activityGroup(this.uid)
     }
   }
 
@@ -1459,14 +1639,14 @@ export struct BotItemsPage {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
       if (this.problem) {
-        Notice({ title: this.problem, action: this.online() && !this.busy ? localized($r('app.string.action_refresh')) : '', onAction: () => this.refresh() })
+        Notice({ title: this.problem, action: this.online() && !this.busy ? localized($r('app.string.action_refresh')) : '', onAction: () => this.manualRefresh() })
       }
-      Scroll() {
+      Scroll(this.itemScroll) {
         Column({ space: this.uid ? 8 : 12 }) {
-          if (this.items.length && (this.stale || this.loading)) {
+          if (this.items.length && (this.stale || this.loading) && (!this.uid || !this.page || !this.loading)) {
             Text(this.loading ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
               .fontSize(12).fontColor($r('app.color.orca_muted'))
-          } else if (this.loading) {
+          } else if (this.loading && (!this.uid || !this.page)) {
             Text($r('app.string.bot_reading_items')).fontColor($r('app.color.orca_muted'))
           }
           if (this.uid) {
@@ -1499,7 +1679,7 @@ export struct BotItemsPage {
                 }
               }
             } else if (!this.stale && !this.loading && !this.problem && this.online()) {
-              Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
+              Notice({ title: localized($r('app.string.bot_no_items')), action: localized($r('app.string.action_refresh')), onAction: () => this.manualRefresh() })
             }
             if (this.items.length && !this.groupedItems().needsYou.length && !this.groupedItems().active.length &&
               !this.groupedItems().closed.length) {
@@ -1512,7 +1692,7 @@ export struct BotItemsPage {
               if (this.needsYouOpen) {
                 ForEach(this.groupedItems().needsYou, (item: BotItem) => {
                   this.needsYouCard(item)
-                }, (item: BotItem) => 'ny:' + item.uid + '/' + item.lastEventId)
+                }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
               }
             }
             if (this.groupedItems().active.length) {
@@ -1526,7 +1706,7 @@ export struct BotItemsPage {
                       Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
                     }
                     this.compactItemRow(item)
-                  }, (item: BotItem) => 'ac:' + item.uid + '/' + item.lastEventId)
+                  }, (item: BotItem) => 'ac:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
                 }
               }
             }
@@ -1543,7 +1723,7 @@ export struct BotItemsPage {
                       Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
                     }
                     this.compactItemRow(item)
-                  }, (item: BotItem) => 'cl:' + item.uid + '/' + item.lastEventId)
+                  }, (item: BotItem) => 'cl:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
                 }
               }
             }
@@ -1556,13 +1736,25 @@ export struct BotItemsPage {
             this.itemAutomationsSection()
           }
         }.width('100%').constraintSize({ maxWidth: 780 }).padding(16).alignItems(HorizontalAlign.Start)
+          .onSizeChange((_, size) => this.contentHeight = Number(size.height))
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+        .onSizeChange((_, size) => this.viewportHeight = Number(size.height))
+        .onDidScroll(() => this.trackPosition())
       ForEach(this.detailItems(), (item: BotItem) => {
         Column() {
           this.detailComposer(item)
         }.width('100%').constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 16, bottom: 8 })
       }, (item: BotItem) => JSON.stringify([this.hostId, item.owner.botId, item.uid, !!item.question, !!item.waitingAsk]))
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
+      .bindSheet($$this.previewOpen, this.attachmentPreview(), {
+        title: { title: this.previewMedia?.title ?? '' }, height: SheetSize.LARGE, showClose: true,
+        backgroundColor: $r('app.color.orca_sheet_surface'),
+        onDisappear: () => {
+          this.previewRequest++;
+          this.previewMedia = undefined;
+          this.previewText = '';
+        }
+      })
   }
 }
 

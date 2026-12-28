@@ -6,11 +6,11 @@ import {
   affectsBot, ReadChanges, verifiedBotChat, ViewedActivity, ViewedPane, ViewedTarget
 } from '../app/ViewedActivity';
 import { AgentNotify } from '../app/AgentNotify';
-import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
+import { AgentAlert, AgentNotifyTarget, decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import {
-  cachedBotHome, findBotConversation, readBotConversations, readBotDirectory, readOrOpenBotHome
+  cachedBotHome, findBotConversation, readBotConversations, readBotDirectory, readBotTabsResult, readOrOpenBotHome
 } from '../app/BotConversations';
-import { BotItemCount, BotItemCounts } from '../app/BotItemCounts';
+import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
 import { otherUnreadChats } from '../ui/models/HomeBotStrip';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning } from '../rpc/AgentActivity';
@@ -21,7 +21,8 @@ import {
 } from '../rpc/BrowserProtocol';
 import { GroupPage } from '../rpc/BotGroupsRpc';
 import { BotConversation, DesktopBot, Repo, SessionTab, SessionTabs, Worktree } from '../rpc/RuntimeRpc';
-import { ConnectionState } from '../session/HostSession';
+import { ConnectionState, SessionSubscription } from '../session/HostSession';
+import { isPublishedTabSnapshot } from '../ui/models/SessionManagement';
 import { RecoveryStage } from '../session/RecoveryMetrics';
 import { chatMessageText } from '../rpc/AgentMail';
 import { pairingScope } from '../storage/EncryptedSnapshotCache';
@@ -56,18 +57,22 @@ import { conversationTitle } from '../ui/models/BotSearch';
 import { BotTabResult } from '../ui/models/BotSideChatAgents';
 import { BotUpkeepScope, upkeepError } from '../ui/models/BotUpkeep';
 import {
+  BotTabOwner,
   DrawerSessionTabSource,
   DrawerWebTab,
   closeFallbackTarget,
   compactAddress,
+  botChatTab,
   botDrawerTabCount,
+  botTabsNeedingYou,
   drawerTabTitle,
   mergeDrawerWebTabs,
   normalizeNewTabUrl,
+  sameBotTabOwner,
   sessionBrowserTabs,
   tabBadgeText
 } from '../ui/models/DrawerTabs';
-import { agentClearedKey, drawerWorkspaceRows, partitionAgentSessions } from '../ui/models/AgentSessionFilter';
+import { agentClearedKey, AgentSessionGroups, drawerWorkspaceRows, partitionAgentSessions } from '../ui/models/AgentSessionFilter';
 import {
   agentSemanticStatus,
   filterAgentSessions,
@@ -162,6 +167,15 @@ struct DetailPlaceholder {
   }
 }
 
+interface SessionListCache {
+  rows: AgentActivityRow[];
+  cleared: string[];
+  host: string;
+  query: string;
+  sort: string;
+  groups: AgentSessionGroups;
+}
+
 class SessionRoute {
   hostId: string;
   view?: ViewedPane;
@@ -199,15 +213,24 @@ class BotRoute {
   chat: BotConversation;
   bot: DesktopBot;
   verifyHome: boolean;
+  tabOwner?: BotTabOwner;
+  tabs?: SessionTabs;
+  selectTab: boolean;
+  refreshTabs?: (shown: boolean) => void;
   target?: AgentTarget;
   targetTime?: number;
 
-  constructor(hostId: string, chat: BotConversation, bot: DesktopBot, verifyHome: boolean = false) {
+  constructor(hostId: string, chat: BotConversation, bot: DesktopBot, verifyHome: boolean = false,
+    previous?: BotRoute) {
     this.hostId = hostId;
     this.stableChatId = verifyHome || chat.closed ? '' : chat.id;
     this.chat = chat;
     this.bot = bot;
     this.verifyHome = verifyHome;
+    // replacePath creates a new detail page. Carry the inventory, never the old page's pending requests.
+    this.tabOwner = previous?.tabOwner;
+    this.tabs = previous?.tabs;
+    this.selectTab = !!previous || !chat.home;
   }
 }
 
@@ -234,7 +257,10 @@ class HostToolsRoute {
   }
 }
 
+let nextBotPage = 0;
+
 class BotCatalogRoute {
+  readonly pageId = ++nextBotPage;
   hostId: string;
   botId: string;
 
@@ -245,6 +271,7 @@ class BotCatalogRoute {
 }
 
 class BotItemsRoute {
+  readonly pageId = ++nextBotPage;
   hostId: string;
   detailBack?: () => void;
   originSessionId: string = '';
@@ -299,6 +326,9 @@ struct BotDetailPage {
   @State private botChats: BotConversation[] = [];
   @State private chatsLoading: boolean = false;
   @Prop needsYouCount: number = 0;
+  @Prop refreshVersion: number = 0;
+  @Prop shownVersion: number = 0;
+  @Prop active: boolean = false;
   onItemsChanged: () => void = () => {};
   private chatsEpoch = -1;
   private visible = false;
@@ -574,6 +604,9 @@ struct BotDetailPage {
           hostId: this.route!.hostId,
           bot: this.route!.bot,
           embedded: true,
+          active: this.active,
+          refreshVersion: this.refreshVersion,
+          shownVersion: this.shownVersion,
           needsOnly: this.needsOnly,
           onNeedsOnly: (needs: boolean) => this.needsOnly = needs,
           onDetail: (back?: () => void) => {
@@ -604,6 +637,10 @@ struct BotDetailPage {
 
 @Component
 struct HomeBotCatalogPage {
+  @Prop active: boolean = false;
+  @Prop sharedNeedsYou: SharedNeedsYou = {};
+  @Prop chatRefreshSignal?: BotSyncChange = undefined;
+  onRefreshCounts: (hostId: string) => void = () => {};
   @Require service?: OrcaClientService = undefined;
   readChanges?: ReadChanges;
   @Require route?: BotCatalogRoute = undefined;
@@ -638,7 +675,9 @@ struct HomeBotCatalogPage {
   }
 
   build() {
-    BotConversationsPage({ service: this.service, hostId: this.hostId, active: true, botId: this.$botId,
+    BotConversationsPage({ service: this.service, hostId: this.hostId, active: this.active, botId: this.$botId,
+      sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
+      onRefreshCounts: () => this.onRefreshCounts(this.hostId),
       readChanges: this.readChanges,
       onSelection: (id: string) => this.selectionChanged(id),
       scrollPosition: this.scrollPosition, showBack: true, onBack: this.onBack,
@@ -667,6 +706,7 @@ struct BotDetail {
   private pane?: ViewedPane;
   private visibleId = '';
   @Require route?: BotRoute = undefined;
+  isCurrentRoute: () => boolean = () => false;
   onBack: () => void = () => {};
   onReplace: (id: string) => void = () => {};
   onResolved: () => void = () => {};
@@ -694,6 +734,13 @@ struct BotDetail {
   @State @Watch('publishView') private newTabOpen: boolean = false;
   @State private newTabBusy: boolean = false;
   @State private botTabs?: SessionTabs = undefined;
+  private tabRequest = 0;
+  private tabStream?: SessionSubscription;
+  private streamGeneration = 0;
+  private pushedFrames = 0;
+  private newTabFrame = 0;
+  private pendingTabs?: Promise<SessionTabs | undefined>;
+  private pendingSessionId = '';
   @State private chatsLoading: boolean = false;
   @Prop needsYouCount: number = 0;
   @State private capabilities: string[] = [];
@@ -726,6 +773,21 @@ struct BotDetail {
     this.webTabsWorktree = '';
     this.homeReady = !this.route!.verifyHome;
     this.setChat(this.route!.chat);
+    this.route!.refreshTabs = (shown: boolean) => {
+      if (!shown || !this.isCurrentRoute()) {
+        this.stopTabStream();
+        this.webTabsRequest++;
+        this.webTabsEpoch = -1;
+        this.webLoading = false;
+        return;
+      }
+      if (this.chatsEpoch !== this.epoch) {
+        this.loadBotChats();
+      } else {
+        this.loadBotTabs();
+      }
+      this.loadWebTabs();
+    };
     this.stopReads = this.readChanges?.observe(change => {
       if (change.epoch === this.epoch && affectsBot(change, this.route!.hostId, this.route!.bot)) {
         this.loadBotChats(true);
@@ -736,7 +798,7 @@ struct BotDetail {
       if (snapshot?.connectionEpoch !== this.epoch || snapshot?.state !== ConnectionState.Connected) {
         this.newTabOpen = false;
         this.newTabBusy = false;
-        this.botTabs = undefined;
+        this.stopTabStream();
         this.webTabs = [];
         this.webTabsSupported = false;
         this.webCreateSupported = true;
@@ -753,15 +815,20 @@ struct BotDetail {
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
       this.transport = snapshot?.connectionTransport;
+      this.syncTabOwner();
       this.publishView();
       this.verifyHome();
-      this.loadBotChats();
-      this.loadWebTabs();
+      if (this.route!.shown) {
+        this.loadBotChats();
+        this.loadWebTabs();
+      }
     });
   }
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.route!.refreshTabs = undefined;
+    this.stopTabStream();
     this.publishView();
     this.stopReads?.();
     this.chatsRequest++;
@@ -857,6 +924,152 @@ struct BotDetail {
     return matches.length === 1 ? matches[0].id : '';
   }
 
+  private cancelTabRead(): void {
+    this.tabRequest++;
+    this.pendingTabs = undefined;
+  }
+
+  private stopTabStream(): void {
+    this.cancelTabRead();
+    this.streamGeneration++;
+    this.tabStream?.unsubscribe().catch(() => {});
+    this.tabStream = undefined;
+  }
+
+  private watchBotTabs(owner: BotTabOwner, worktree: string): void {
+    if (this.tabStream) return;
+    const generation = ++this.streamGeneration;
+    const route = this.route!;
+    const current = (): boolean => generation === this.streamGeneration && this.visible && route.shown &&
+      this.route === route && this.isCurrentRoute() && this.state === ConnectionState.Connected &&
+      sameBotTabOwner(owner, this.tabOwner());
+    try {
+      const stream = this.service!.rpcFor(owner.hostId).subscribeTabs(worktree, (event, error) => {
+        if (!current()) return;
+        if (error || event?.type === 'end') {
+          this.streamGeneration++;
+          this.tabStream?.unsubscribe().catch(() => {});
+          this.tabStream = undefined;
+          return;
+        }
+        if (!event || (event.type !== 'snapshot' && event.type !== 'updated') || !isPublishedTabSnapshot(event) ||
+          (event.worktree && botFolderWorktreeTarget(event.worktree) !== worktree)) return;
+        const frame: SessionTabs = {
+          worktree: event.worktree ?? worktree, publicationEpoch: event.publicationEpoch ?? '',
+          snapshotVersion: event.snapshotVersion ?? 0, tabs: event.tabs!,
+          activeTabId: event.activeTabId ?? null, activeTabType: event.activeTabType ?? null,
+          agentSessionsUnverifiable: event.agentSessionsUnverifiable,
+          clientHostedPagesUnreconciled: event.clientHostedPagesUnreconciled
+        };
+        if (this.applyBotTabs(frame)) this.pushedFrames++;
+      });
+      if (current()) this.tabStream = stream;
+      else stream.unsubscribe().catch(() => {});
+    } catch {
+      // Older hosts may only implement session.tabs.list.
+    }
+  }
+
+  private applyBotTabs(snapshot?: SessionTabs): boolean {
+    const previous = this.botTabs;
+    if (snapshot && previous && snapshot.publicationEpoch === previous.publicationEpoch &&
+      snapshot.snapshotVersion < previous.snapshotVersion) return false;
+    this.route!.tabs = snapshot;
+    this.botTabs = snapshot;
+    if (snapshot && !snapshot.tabs.length) {
+      this.webTabs = [];
+      this.syncViewingTab();
+    } else if (!this.webTabsSupported && this.webTabsWorktree &&
+      this.webTabsWorktree === botFolderWorktreeTarget(this.route!.bot.folderWorkspaceId)) {
+      this.applySessionWebTabs(snapshot, this.webTabsWorktree);
+    }
+    return true;
+  }
+
+  private tabOwner(): BotTabOwner {
+    return { hostId: this.route!.hostId, folderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
+      connectionEpoch: this.epoch };
+  }
+
+  private syncTabOwner(): BotTabOwner {
+    const route = this.route!;
+    const owner = this.tabOwner();
+    if (!sameBotTabOwner(route.tabOwner, owner)) {
+      this.stopTabStream();
+      this.webTabs = [];
+      this.webTabsEpoch = -1;
+      route.tabOwner = owner;
+      route.tabs = undefined;
+    }
+    this.botTabs = route.tabs;
+    return owner;
+  }
+
+  private loadBotTabs(): Promise<SessionTabs | undefined> {
+    const route = this.route!;
+    const owner = this.syncTabOwner();
+    const sessionId = route.chat.liveSessionId || route.chat.id;
+    const worktree = botFolderWorktreeTarget(owner.folderWorkspaceId);
+    if (!this.visible || !route.shown || !this.isCurrentRoute() || !worktree || this.state !== ConnectionState.Connected) {
+      return Promise.resolve(undefined);
+    }
+    this.watchBotTabs(owner, worktree);
+    if (this.pendingTabs && this.pendingSessionId === sessionId) {
+      return this.pendingTabs;
+    }
+    const request = ++this.tabRequest;
+    const current = (): boolean => request === this.tabRequest && this.visible && this.route === route &&
+      route.shown && this.isCurrentRoute() && this.state === ConnectionState.Connected &&
+      sameBotTabOwner(owner, this.tabOwner()) && (route.chat.liveSessionId || route.chat.id) === sessionId;
+    this.pendingSessionId = sessionId;
+    this.pendingTabs = this.refreshBotTabs(worktree, sessionId, current).finally(() => {
+      if (request === this.tabRequest) this.pendingTabs = undefined;
+    });
+    return this.pendingTabs;
+  }
+
+  private async refreshBotTabs(worktree: string, sessionId: string,
+    current: () => boolean): Promise<SessionTabs | undefined> {
+    const route = this.route!;
+    const chat = route.chat;
+    const read = async (): Promise<SessionTabs | undefined> => {
+      try {
+        const before = this.pushedFrames;
+        const result = await readBotTabsResult(this.service!.rpcFor(route.hostId), route.bot);
+        if (!current()) return undefined;
+        // A push may have changed publication epochs while list was in flight.
+        if (before !== this.pushedFrames) return this.botTabs;
+        if (result.kind === 'placeholder') return undefined;
+        if (result.kind === 'unsupported') this.applyBotTabs(undefined);
+        else if (result.snapshot) this.applyBotTabs(result.snapshot);
+        return this.botTabs;
+      } catch {
+        // Retain the badge but don't use stale data to restore the chat's agent.
+      }
+      return undefined;
+    };
+    if (route.selectTab && !route.restored && !route.verifyHome && !chat.closed && sessionId &&
+      (!chat.worktreeId || botFolderWorktreeTarget(chat.worktreeId) === worktree)) {
+      // A direct open from the catalog has no previous drawer inventory.
+      if (!this.botTabs) await read();
+      if (!current()) return undefined;
+      route.selectTab = false;
+      const tab = botChatTab(worktree, this.botTabs, chat);
+      try {
+        const rpc = this.service!.rpcFor(route.hostId);
+        if (tab) {
+          await rpc.activateSessionTab(worktree, tab.id);
+        } else {
+          await rpc.revealBotChat(sessionId, route.bot.folderWorkspaceId!);
+        }
+      } catch {
+        // Older hosts can still display the local conversation without a navigation RPC.
+      }
+      if (!current()) return undefined;
+    }
+    return read();
+  }
+
   private async loadBotChats(force: boolean = false): Promise<void> {
     if (!this.visible || this.state !== ConnectionState.Connected || (!force && this.chatsEpoch === this.epoch)) {
       return;
@@ -870,6 +1083,8 @@ struct BotDetail {
       this.state === ConnectionState.Connected && this.epoch === epoch;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
+      // Publish the badge independently of status and chat-tree latency. Share the same read for agent restoration.
+      const pendingTabs = this.loadBotTabs();
       const status = await rpc.status().catch(() => undefined);
       if (!current()) {
         return;
@@ -880,10 +1095,9 @@ struct BotDetail {
         this.capabilities = caps;
       }
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
-      const directory = await readBotDirectory(rpc, route.bot, mobile);
-      if (current()) {
+      const directory = await readBotDirectory(rpc, route.bot, mobile, undefined, pendingTabs);
+      if (current() && !directory.chatsError) {
         this.botChats = directory.chats;
-        this.botTabs = directory.tabs;
         this.verifiedEpoch = epoch;
         this.publishView();
         // Opening a home conversation can return a live session id. Save the catalog id once known.
@@ -905,10 +1119,10 @@ struct BotDetail {
 
   private openSourceChat(chatId: string): void {
     const id = chatId.trim();
-    if (!id || !this.visible || id === this.chat.id || this.state !== ConnectionState.Connected) {
+    if (!id || !this.visible || id === this.chat.id || id === this.chat.liveSessionId || this.state !== ConnectionState.Connected) {
       return;
     }
-    const target = this.botChats.find(chat => chat.id === id);
+    const target = this.botChats.find(chat => chat.id === id) ?? this.botChats.find(chat => chat.liveSessionId === id);
     if (!target) {
       return;
     }
@@ -917,11 +1131,7 @@ struct BotDetail {
   }
 
   private browserWorktreeId(): string {
-    const chatTree = this.chat.worktreeId ?? '';
-    if (chatTree) {
-      return chatTree;
-    }
-    return botFolderWorktreeTarget(this.route!.bot.folderWorkspaceId);
+    return botFolderWorktreeTarget(this.chat.worktreeId || this.route!.bot.folderWorkspaceId);
   }
 
   private browserUnavailable(): string {
@@ -961,8 +1171,19 @@ struct BotDetail {
     }
   }
 
+  private applySessionWebTabs(snapshot: SessionTabs | undefined, worktree: string): void {
+    const sources: DrawerSessionTabSource[] = (snapshot?.tabs ?? [])
+      .filter(tab => !tab.closed && (!tab.worktreeId || botFolderWorktreeTarget(tab.worktreeId) === worktree))
+      .map((tab: SessionTab): DrawerSessionTabSource => ({
+        id: tab.id, type: tab.type, title: tab.title, url: tab.url ?? '',
+        browserPageId: tab.browserPageId ?? null, isActive: tab.isActive
+      }));
+    this.webTabs = sessionBrowserTabs(sources);
+    this.syncViewingTab();
+  }
+
   private async loadWebTabs(force: boolean = false): Promise<void> {
-    if (!this.visible || this.state !== ConnectionState.Connected) {
+    if (!this.visible || !this.route!.shown || !this.isCurrentRoute() || this.state !== ConnectionState.Connected) {
       return;
     }
     const worktreeId = this.browserWorktreeId();
@@ -980,18 +1201,23 @@ struct BotDetail {
     this.webTabsWorktree = worktreeId;
     const request = ++this.webTabsRequest;
     const route = this.route!;
-    const current = (): boolean => this.visible && this.route === route && this.epoch === epoch &&
+    const hostId = route.hostId;
+    const folder = botFolderWorktreeTarget(route.bot.folderWorkspaceId);
+    const current = (): boolean => this.visible && this.route === route && this.isCurrentRoute() &&
+      route.hostId === hostId && botFolderWorktreeTarget(route.bot.folderWorkspaceId) === folder && this.epoch === epoch &&
       this.state === ConnectionState.Connected && request === this.webTabsRequest &&
       this.browserWorktreeId() === worktreeId;
     this.webLoading = !this.webTabs.length;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
+      const before = this.pushedFrames;
       const listing = await rpc.browser.listTabs(worktreeId, epoch);
       if (!current()) {
         return;
       }
       this.webTabsSupported = listing.supported;
       if (listing.supported) {
+        if (before !== this.pushedFrames && this.botTabs?.tabs.length === 0) return;
         this.webTabs = mergeDrawerWebTabs(listing.tabs.map((tab: BrowserRemoteTab): DrawerWebTab => ({
           browserPageId: tab.browserPageId,
           title: tab.title,
@@ -1003,20 +1229,14 @@ struct BotDetail {
         this.syncViewingTab();
         return;
       }
-      const fallback = await rpc.listTabs(worktreeId).catch(() => undefined);
-      if (!current()) {
-        return;
+      // Older browser APIs share the Bot inventory. Avoid a competing list during reveal or activation.
+      if (folder && worktreeId === folder) {
+        await this.pendingTabs;
+        if (current()) this.applySessionWebTabs(this.botTabs, worktreeId);
+      } else {
+        const fallback = await rpc.listTabs(worktreeId).catch(() => undefined);
+        if (current() && fallback && isPublishedTabSnapshot(fallback)) this.applySessionWebTabs(fallback, worktreeId);
       }
-      const sources: DrawerSessionTabSource[] = (fallback?.tabs ?? []).map((tab: SessionTab): DrawerSessionTabSource => ({
-        id: tab.id,
-        type: tab.type,
-        title: tab.title,
-        url: tab.url ?? '',
-        browserPageId: tab.browserPageId ?? null,
-        isActive: tab.isActive
-      }));
-      this.webTabs = sessionBrowserTabs(sources);
-      this.syncViewingTab();
     } catch (error) {
       if (current()) {
         this.webNotice = friendlyError(error as Error, '无法读取网页标签');
@@ -1109,6 +1329,7 @@ struct BotDetail {
     if (this.state !== ConnectionState.Connected || this.webCreating || this.newTabBusy) return;
     this.webNotice = '';
     this.setChatsOpen(false);
+    this.newTabFrame = this.pushedFrames;
     this.newTabOpen = true;
   }
 
@@ -1119,19 +1340,29 @@ struct BotDetail {
 
   private botTabResult(route: BotRoute, result: BotTabResult): void {
     if (!this.newTabCurrent(route)) return;
+    const previousOwner = route.tabOwner;
     if (result.bot?.id === route.bot.id) route.bot = result.bot;
+    this.syncTabOwner();
     if (result.directory) {
       // An earlier drawer refresh must not overwrite the tree read after the write.
       this.chatsRequest++;
       this.chatsLoading = false;
-      this.botChats = result.directory.chats;
-      this.botTabs = result.directory.tabs;
-      this.verifiedEpoch = this.epoch;
-      this.publishView();
+      this.cancelTabRead();
+      if (result.directory.tabs && this.newTabFrame === this.pushedFrames) {
+        this.applyBotTabs(result.directory.tabs);
+      }
+      if (!result.directory.chatsError) {
+        this.botChats = result.directory.chats;
+        this.verifiedEpoch = this.epoch;
+        this.publishView();
+      }
     }
     if (result.chat) {
       this.newTabOpen = false;
       this.onSwitchChat(result.chat);
+    } else if (previousOwner && !sameBotTabOwner(previousOwner, this.tabOwner())) {
+      this.loadBotTabs();
+      this.loadWebTabs(true);
     }
   }
 
@@ -1239,9 +1470,17 @@ struct BotDetail {
   }
 
   private tabsAction(): HeaderQuickAction {
-    const count = botDrawerTabCount(this.route!.bot.folderWorkspaceId ?? '', this.botTabs, this.webTabs, this.chat);
+    const folder = this.route!.bot.folderWorkspaceId ?? '';
+    const count = botDrawerTabCount(folder, this.botTabs, this.webTabs, this.chat);
+    const needsYou = botTabsNeedingYou(folder, this.botTabs);
+    let label = count === 1 ? localizedArgs($r('app.string.bot_tab_count_one'), count) :
+      localizedArgs($r('app.string.bot_tab_count'), count);
+    if (needsYou > 0) {
+      label += needsYou === 1 ? localizedArgs($r('app.string.bot_tab_needs_you_one'), needsYou) :
+        localizedArgs($r('app.string.bot_tab_needs_you_other'), needsYou);
+    }
     return {
-      label: localizedArgs($r('app.string.bot_tab_count'), count),
+      label,
       badgeText: tabBadgeText(count),
       action: () => this.setChatsOpen(true)
     };
@@ -1315,6 +1554,9 @@ struct BotDetail {
           this.onSwitchChat(item);
         } else if (this.viewingPage) {
           this.showChat();
+          this.route!.selectTab = true;
+          this.cancelTabRead();
+          this.loadBotTabs();
         }
         this.setChatsOpen(false);
       })
@@ -1593,10 +1835,12 @@ struct Index {
   @State private detailHost: string = '';
   @State private filters: WorkspaceFilters = new WorkspaceFilters();
   @State private botId: string = '';
-  @State private section: PrimarySection = 'feed';
+  @State @Watch('rememberTab') private section: PrimarySection = 'feed';
+  @State private mountedTabs: PrimarySection[] = ['feed'];
   @State private agentFilterHost: string = '';
   @State private agentSortMode: string = 'recent';
   @State private sessionQuery: string = '';
+  private sessionCache?: SessionListCache;
   @State @Watch('syncVisibleChat') private sessionFilterOpen: boolean = false;
   @State private onlineProfiles: HostProfile[] = [];
   @State @Watch('syncVisibleChat') private workspaceStartOpen: boolean = false;
@@ -1610,7 +1854,7 @@ struct Index {
   @State private clearedDoneKeys: string[] = [];
   @State private clearedActivityKeys: string[] = [];
   @State private batchBusy: boolean = false;
-  @State private topRoute: string = '';
+  @State @Watch('rememberTab') private topRoute: string = '';
   @State private selectedBotChat: string = '';
   @State private preferredListWidth?: number = undefined;
   @State @Watch('syncVisibleChat') private sheetOpen: boolean = false;
@@ -1626,7 +1870,8 @@ struct Index {
   @State private replaceHostId: string = '';
   @LocalStorageLink('diagnosticPairRequest') @Watch('pairFromDiagnostics') diagnosticPairRequest: string = '';
   private pairAfterDiagnostics: string = '';
-  @State private shown: number = 0;
+  @State @Watch('rememberTab') private shown: number = 0;
+  @State private botShown: number = 0;
   @State private agentRows: AgentActivityRow[] = [];
   @State private activeAgentRows: AgentActivityRow[] = [];
   @State private workspaceAgents: AgentActivityRow[] = [];
@@ -1635,8 +1880,14 @@ struct Index {
   @State private agentTruncated: boolean = false;
   @State private agentProblem: string = '';
   @State private homeBots: HomeBotRow[] = [];
-  @State private itemCount?: BotItemCount = undefined;
-  private readonly itemCounts = new BotItemCounts((value?: BotItemCount) => { this.itemCount = value; });
+  @State private sharedNeedsYou: SharedNeedsYou = {};
+  @State private chatRefreshSignal?: BotSyncChange = undefined;
+  @State private visibleBotPage: number = 0;
+  @State private itemVersion: number = 0;
+  @State private pageVisible: boolean = true;
+  private readonly itemCounts = new BotItemCounts(undefined,
+    (counts: SharedNeedsYou, _staleHosts: string[]) => this.homeBotCatalog?.setSharedNeedsYou(counts),
+    (change: BotSyncChange) => this.botChanged(change));
   private countRoute?: BotRoute | BotItemsRoute;
   private readonly paths = new NavPathStack();
   private readonly drafts = new Drafts();
@@ -1651,6 +1902,7 @@ struct Index {
   private security?: SecurityPreferences;
   private appLock?: AppLock;
   private navigationRequest = 0;
+  private resumeNotice?: () => void;
   private launch?: LaunchPlaceStore;
   @State private launchPreview?: CachedChatTail = undefined;
   private launchStarted = false;
@@ -1739,6 +1991,9 @@ struct Index {
 
   private gateChanged(): void {
     if (this.locked || !this.privacyAgreed) this.launchPreview = undefined;
+    if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
+      this.countRoute.refreshTabs?.(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
+    }
     this.syncVisibleChat();
     this.tryLaunch();
   }
@@ -1799,6 +2054,7 @@ struct Index {
     } else if (place.kind === 'bot-chat') {
       const chat = new BotRoute(id, target.chat!, target.bot!);
       chat.restored = true;
+      chat.selectTab = false;
       this.paths.pushPath({ name: place.tab === 'feed' ? 'home-bot-chat' : 'bot-chat', param: chat }, false);
     } else if (place.kind === 'bot') {
       if (place.tab === 'bot') {
@@ -1915,6 +2171,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.navigationRequest++;
+    this.resumeNotice?.();
     this.viewed.leave();
     this.launch?.dispose();
     this.itemCounts.stop();
@@ -1924,7 +2181,13 @@ struct Index {
     this.homeBotCatalog = undefined;
   }
 
+  onPageHide(): void {
+    this.pageVisible = false;
+    if (this.countRoute instanceof BotRoute) this.countRoute.refreshTabs?.(false);
+  }
+
   onPageShow(): void {
+    this.pageVisible = true;
     this.pageReturned();
   }
 
@@ -1962,6 +2225,7 @@ struct Index {
   }
 
   private windowChanged(): void {
+    this.rememberTab();
     if (this.topRoute === 'settings' && !this.compact()) {
       this.diagnosticsOpen = false;
       this.diagnosticHost = '';
@@ -2019,12 +2283,17 @@ struct Index {
   private clientAvailable(): void {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
+      if (this.client) {
+        this.homeBotCatalog = new HomeBots(this.client, (rows: HomeBotRow[]) => this.publishBotCounts(rows));
+        this.homeBotCatalog.setSharedNeedsYou({});
+      }
       this.stopObserving = this.client?.observeHosts(() => {
+        this.resumeNotice?.();
         if (this.launchPreview && !this.previewCurrent(this.launchPreview)) this.launchPreview = undefined;
         this.onlineProfiles = this.client!.listHostSnapshots()
           .filter(host => host.state === ConnectionState.Connected).map(host => host.profile);
-        this.syncHomeBots();
         this.syncItemCounts();
+        this.syncHomeBots();
         this.syncVisibleChat();
         if (!this.client!.getHostSnapshot(this.hostId)) {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
@@ -2034,11 +2303,17 @@ struct Index {
         }
       });
       if (this.client) {
-        this.homeBotCatalog = new HomeBots(this.client, (rows: HomeBotRow[]) => {
-          this.homeBots = rows;
-        });
-        this.syncHomeBots();
+        let publishedRows: AgentActivityRow[] | undefined = undefined;
+        let publishedWorktrees: AgentActivityRow[] | undefined = undefined;
         this.agentFeed = new AgentFeed(this.client, snapshot => {
+          this.agentNotices = snapshot.notices;
+          this.agentErrors = snapshot.errors;
+          this.agentTruncated = snapshot.truncated;
+          this.activeAgentRows = snapshot.activeRows;
+          // Dismissing one banner must not rebuild the session list or resync the status notification.
+          if (publishedRows === snapshot.rows && publishedWorktrees === snapshot.worktreeRows) return;
+          publishedRows = snapshot.rows;
+          publishedWorktrees = snapshot.worktreeRows;
           this.agentRows = snapshot.rows;
           if (this.interactive() && this.section === 'feed' && !this.topRoute) {
             const seen = new Set<string>();
@@ -2049,19 +2324,48 @@ struct Index {
                 RecoveryStage.FreshData : RecoveryStage.OldContentVisible);
             }
           }
-          this.activeAgentRows = snapshot.activeRows;
           this.workspaceAgents = snapshot.worktreeRows;
-          this.agentNotices = snapshot.notices;
-          this.agentErrors = snapshot.errors;
-          this.agentTruncated = snapshot.truncated;
           this.syncAgentStatus(snapshot.rows);
           this.syncVisibleChat();
-        }, (notice: AgentNotice) => this.deliverNotice(notice), this.readChanges);
+        }, (notice: AgentAlert) => this.deliverNotice(notice), this.readChanges);
         this.agentFeed.start();
       }
       this.receivePairing();
       this.receiveAgentClick();
       this.tryLaunch();
+    }
+  }
+
+  // HomeBots already excludes disabled directories and deduplicates valid (host, Bot) rows.
+  private publishBotCounts(rows: HomeBotRow[]): void {
+    this.homeBots = rows;
+    const counts: SharedNeedsYou = {};
+    let total = 0;
+    for (const row of rows) {
+      if (!row.needsYouCount) continue;
+      if (!counts[row.hostId]) counts[row.hostId] = {};
+      counts[row.hostId][row.bot.id] = row.needsYouCount;
+      total += row.needsYouCount;
+    }
+    if (JSON.stringify(counts) !== JSON.stringify(this.sharedNeedsYou)) this.sharedNeedsYou = counts;
+    this.botsBadgeCount = total;
+  }
+
+  private botChanged(change: BotSyncChange): void {
+    const id = change.hostId;
+    const host = this.client?.getHostSnapshot(id);
+    if (!this.isForeground || host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
+    if (change.agentListChanged) this.agentFeed?.refreshHost(id);
+    if (change.catalog && this.client) {
+      this.homeBotCatalog?.sync(this.client.listHostSnapshots(), true, false, false, false, id);
+    }
+    if (change.catalog || change.chatBotIds === undefined || change.chatBotIds.length) {
+      this.chatRefreshSignal = change;
+    }
+    const route = this.countRoute;
+    if (route instanceof BotItemsRoute && route.hostId === id &&
+      (!change.itemBotIds || change.itemBotIds.includes(route.bot.id))) {
+      this.itemVersion = change.version;
     }
   }
 
@@ -2082,7 +2386,7 @@ struct Index {
     this.notifier()?.syncStatus(running.length, needsYou.length, needsYou[0] ?? running[0]).catch(() => {});
   }
 
-  private deliverNotice(notice: AgentNotice): void {
+  private deliverNotice(notice: AgentAlert): void {
     if (this.isForeground) {
       return;
     }
@@ -2103,17 +2407,29 @@ struct Index {
     }
   }
 
-  private async openAgentClick(target: AgentTarget, request: number): Promise<void> {
+  private async openAgentClick(target: AgentNotifyTarget, request: number): Promise<void> {
+    this.resumeNotice?.();
     const deadline = Date.now() + 20000;
-    while (request === this.navigationRequest && Date.now() < deadline) {
-      const host = this.client?.getHostSnapshot(target.hostId);
-      if (host?.state === ConnectionState.Connected) {
-        await this.openAgent(target, undefined, undefined, true);
-        return;
-      }
-      await new Promise<void>(resolve => { setTimeout(resolve, 700); });
+    const connected = (): boolean =>
+      this.client?.getHostSnapshot(target.hostId)?.state === ConnectionState.Connected;
+    if (!connected()) {
+      // Reuse the host observer so a reconnect opens the target immediately, without polling.
+      await new Promise<void>(resolve => {
+        const finish = (): void => {
+          clearTimeout(timer);
+          this.resumeNotice = undefined;
+          resolve();
+        };
+        const timer = setTimeout(finish, deadline - Date.now());
+        this.resumeNotice = () => {
+          if (request !== this.navigationRequest || connected()) finish();
+        };
+      });
     }
-    if (request === this.navigationRequest) {
+    if (request !== this.navigationRequest) return;
+    if (connected()) {
+      await this.openAgent(target, undefined, undefined, true);
+    } else {
       this.agentProblem = localized($r('app.string.agent_problem_not_connected'));
     }
   }
@@ -2145,11 +2461,11 @@ struct Index {
     this.detailHost = session?.hostId ?? bot?.hostId ?? items?.hostId ?? '';
     this.selectedTree = session?.tree.id ?? '';
     this.selectedBotChat = bot?.chat.id ?? '';
+    if (this.countRoute && this.countRoute instanceof BotRoute && this.countRoute !== bot) this.countRoute.refreshTabs?.(false);
     this.countRoute = bot ?? items;
     this.syncVisibleChat();
-    this.syncItemCounts();
     if (previous === 'bot-items' && bot) {
-      this.itemCounts.refresh();
+      this.itemCounts.refresh(bot.hostId);
     }
     this.reportChrome();
     if (this.launch?.decided) {
@@ -2161,6 +2477,9 @@ struct Index {
     if (!this.isForeground) this.launchPreview = undefined;
     this.syncVisibleChat();
     this.syncItemCounts();
+    if (this.countRoute instanceof BotRoute && this.countRoute.shown) {
+      this.countRoute.refreshTabs?.(this.isForeground && this.pageVisible);
+    }
     if (this.launch) {
       if (this.isForeground) {
         this.tryLaunch();
@@ -2185,8 +2504,12 @@ struct Index {
   }
 
   private destinationVisibility(param: Object, shown: boolean): void {
+    if (param instanceof BotItemsRoute || param instanceof BotCatalogRoute) {
+      if (shown || this.visibleBotPage === param.pageId) this.visibleBotPage = shown ? param.pageId : 0;
+    }
     if (param instanceof SessionRoute || param instanceof BotRoute) {
       param.shown = shown;
+      if (!shown && param instanceof BotRoute) param.refreshTabs?.(false);
       this.syncVisibleChat();
     }
   }
@@ -2270,23 +2593,16 @@ struct Index {
   }
 
   private syncItemCounts(): void {
-    const route = this.countRoute;
-    if (!route || !this.client || !this.isForeground) {
-      this.itemCounts.stop();
-      return;
-    }
-    const host = this.client.getHostSnapshot(route.hostId);
-    const rpc = host?.state === ConnectionState.Connected ? this.client.rpcFor(route.hostId) : undefined;
-    this.itemCounts.sync(route.hostId, route.bot.id, host?.connectionEpoch ?? 0, rpc);
+    if (this.client) this.itemCounts.syncHosts(this.client.listHostSnapshots(), this.client, this.isForeground);
   }
 
   private needsYouCount(route: BotRoute | BotItemsRoute): number {
-    const current = this.itemCount;
-    return current?.hostId === route.hostId && current.botId === route.bot.id ? current.count : 0;
+    return this.sharedNeedsYou[route.hostId]?.[route.bot.id] ?? 0;
   }
 
   private pageReturned(): void {
     this.syncRoute();
+    if (this.countRoute instanceof BotRoute && this.countRoute.shown) this.countRoute.refreshTabs?.(true);
     this.shown++;
     this.agentFeed?.refresh();
     this.syncHomeBots(true);
@@ -2312,7 +2628,7 @@ struct Index {
       return;
     }
     this.navigationRequest++;
-    this.paths.replacePath({ name: routeName, param: new BotRoute(route.hostId, chat, route.bot, false) }, false);
+    this.paths.replacePath({ name: routeName, param: new BotRoute(route.hostId, chat, route.bot, false, route) }, false);
     this.syncRoute();
   }
 
@@ -2704,6 +3020,11 @@ struct Index {
   private async openAgent(target: AgentTarget, tree?: Worktree, time?: number, fromNotice: boolean = false): Promise<void> {
     this.launch?.cancel();
     const request = ++this.navigationRequest;
+    const notice = fromNotice ? target as AgentNotifyTarget : undefined;
+    if (notice?.key) {
+      this.agentFeed?.dismiss(notice.key);
+      this.notifier()?.cancel(notice);
+    }
     const host = this.client!.getHostSnapshot(target.hostId);
     if (host?.state !== ConnectionState.Connected) {
       this.agentProblem = localized($r('app.string.agent_problem_target_not_connected'));
@@ -2720,14 +3041,16 @@ struct Index {
       if (!current()) {
         return;
       }
-      const workspace = match ? undefined : tree ?? await rpc.readWorktree(target.worktreeId);
+      // Reuse only a verified, same-connection row. A reconnect preview never qualifies.
+      const workspace = match ? undefined : tree ??
+        this.agentFeed?.confirmedRows(target.hostId, host.connectionEpoch)?.find(row =>
+          row.worktreeId === target.worktreeId && row.paneKey === target.paneKey)?.tree ??
+        await rpc.readWorktree(target.worktreeId);
       if (!current()) {
         return;
       }
       this.agentProblem = '';
       this.selectHost(host.profile);
-      this.notifier()?.cancel(target);
-      this.agentFeed?.dismissTarget(target);
       if (match) {
         const route = new BotRoute(target.hostId, match.chat, match.bot);
         route.target = target;
@@ -2803,7 +3126,11 @@ struct Index {
     }
     this.launch?.cancel();
     this.navigationRequest++;
-    this.paths.clear(false);
+    if (this.paths.getAllPathName().length) {
+      this.paths.clear(false);
+    } else if (this.section === section) {
+      return;
+    }
     if (!this.compact() && section === 'workspace') {
       this.paths.pushPath({ name: 'workspace' }, false);
     }
@@ -2837,7 +3164,9 @@ struct Index {
 
   @Builder
   feed() {
-    HomePage({ service: this.client, shown: this.shown, wide: !this.compact(), bottomInset: this.bottomInset(),
+    HomePage({ service: this.client, shown: this.shown, inactive: !this.tabInteractive('feed') || !this.isForeground || !this.pageVisible,
+      sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
+      wide: !this.compact(), bottomInset: this.bottomInset(),
       pairing: this.$pairing,
       agentRows: this.agentRows, activeRows: this.activeAgentRows,
       onBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
@@ -2850,7 +3179,6 @@ struct Index {
       onSideChat: (row: HomeBotRow, epoch: number) => this.startFeedChat(row, epoch),
       onSettings: () => this.openDetail('settings'),
       onDiagnostics: (id: string) => this.openDiagnostics(id),
-      onNeedsYouCount: (count: number) => this.botsBadgeCount = count,
       onAdd: () => this.openPairing(),
       onPairAgain: (id: string) => this.openPairing(id),
       onOpen: (host: HostProfile) => this.openHost(host),
@@ -2874,8 +3202,25 @@ struct Index {
   }
 
   private sessionBatchRows(): AgentActivityRow[] {
-    const groups = partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys);
+    const groups = this.sessionGroups();
     return groups.working.concat(groups.done);
+  }
+
+  // Counts, menus and both ForEach lists share one sort per immutable feed/filter snapshot.
+  private sessionGroups(): AgentSessionGroups {
+    const rows = this.agentRows;
+    const cleared = this.clearedDoneKeys;
+    const host = this.agentFilterHost;
+    const query = this.sessionQuery;
+    const sort = this.agentSortMode;
+    const prior = this.sessionCache;
+    if (prior && prior.rows === rows && prior.cleared === cleared && prior.host === host &&
+      prior.query === query && prior.sort === sort) {
+      return prior.groups;
+    }
+    const groups = partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys);
+    this.sessionCache = { rows, cleared, host, query, sort, groups };
+    return groups;
   }
 
   private sessionMenu(): MenuElement[] {
@@ -2987,7 +3332,8 @@ struct Index {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
           if (agentRunning(row.status)) {
-            WorkingSpinnerRing({ ringSize: 16, label: this.agentStatusText(row.status) })
+            WorkingSpinnerRing({ ringSize: 16, label: this.agentStatusText(row.status),
+              paused: !this.tabInteractive('agents') })
           } else {
             SemanticStatusDot({
               status: agentSemanticStatus(row.status),
@@ -3127,18 +3473,18 @@ struct Index {
   sessionListBody(bottomInset: number) {
     Scroll() {
       Column({ space: 14 }) {
-        if (partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length) {
+        if (this.sessionGroups().working.length) {
           Column({ space: 6 }) {
             Row({ space: 6 }) {
               Text($r('app.string.agent_status_working'))
                 .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
                 .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
-              Text(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length.toString())
+              Text(this.sessionGroups().working.length.toString())
                 .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
                 .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
             }.padding({ left: 4 })
             GroupedCard() {
-              ForEach(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working,
+              ForEach(this.sessionGroups().working,
                 (row: AgentActivityRow, index: number) => {
                   if (index > 0) {
                     GroupedDivider({ insetStart: 44 })
@@ -3148,13 +3494,13 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
-        if (partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length) {
+        if (this.sessionGroups().done.length) {
           Column({ space: 6 }) {
             Row({ space: 6 }) {
               Text($r('app.string.agent_section_done'))
                 .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
                 .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
-              Text(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length.toString())
+              Text(this.sessionGroups().done.length.toString())
                 .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
                 .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
               Blank()
@@ -3168,7 +3514,7 @@ struct Index {
                 .onClick(() => { this.clearDoneSessions(); })
             }.width('100%').padding({ left: 4 }).alignItems(VerticalAlign.Center)
             GroupedCard() {
-              ForEach(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done,
+              ForEach(this.sessionGroups().done,
                 (row: AgentActivityRow, index: number) => {
                   if (index > 0) {
                     GroupedDivider({ insetStart: 44 })
@@ -3178,8 +3524,8 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
-        if (!partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length &&
-          !partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length) {
+        if (!this.sessionGroups().working.length &&
+          !this.sessionGroups().done.length) {
           Notice({ title: localized($r('app.string.agent_empty')) })
         }
       }
@@ -3255,10 +3601,12 @@ struct Index {
   }
 
   @Builder
-  bots(active: boolean) {
-    BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(),
+  bots() {
+    BotConversationsPage({ service: this.client, hostId: this.hostId, active: this.tabInteractive('bot') && this.isForeground && this.pageVisible,
+      sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
+      onRefreshCounts: () => this.itemCounts.refresh(), wide: !this.compact(),
       readChanges: this.readChanges,
-      bottomInset: this.bottomInset(), botId: this.$botId, refreshVersion: this.shown,
+      bottomInset: this.bottomInset(), botId: this.$botId, refreshVersion: this.botShown,
       onPair: () => this.openPairing(),
       onCreateGroup: (hostId: string) => this.openDetail('bot-groups', new HostToolsRoute(hostId, '', '', '', 'create')),
       onSelection: (id: string) => {
@@ -3660,44 +4008,89 @@ struct Index {
     return this.expanded() && !this.metrics.desktopTitle ? 17.5 : 0;
   }
 
+  // A wide detail can select a different sidebar without changing the saved root.
+  private rootTab(): PrimarySection {
+    return !this.compact() && wideLayout(this.section, this.topRoute) === 'list' ?
+      activeSection(this.section, this.topRoute) : this.section;
+  }
+
+  private rememberTab(): void {
+    const tab = this.rootTab();
+    if (!this.mountedTabs.includes(tab)) {
+      this.mountedTabs = this.mountedTabs.concat(tab);
+    }
+    // BotConversationsPage ignores refreshVersion while inactive. Deliver only the latest on reveal.
+    if (tab === 'bot' && this.tabInteractive(tab)) this.botShown = this.shown;
+  }
+
+  private tabInteractive(tab: PrimarySection): boolean {
+    return this.rootTab() === tab && (!this.topRoute ||
+      (!this.compact() && wideLayout(this.section, this.topRoute) === 'list'));
+  }
+
+  private tabsInPane(pane: string): PrimarySection[] {
+    return pane === 'compact' ? this.mountedTabs : this.mountedTabs.filter(tab => wideLayout(tab) === pane);
+  }
+
+  @Builder
+  tabContent(tab: PrimarySection) {
+    if (tab === 'agents') {
+      this.agentsSection(this.bottomInset())
+    } else if (tab === 'workspace') {
+      this.workspace(false)
+    } else if (tab === 'bot') {
+      this.bots()
+    } else if (tab === 'usage') {
+      this.accountUsage()
+    } else if (tab === 'automation') {
+      this.automation()
+    } else if (tab === 'activity') {
+      ActivityPage({
+        rows: this.activityRows(), errors: this.agentErrors, truncated: this.agentTruncated,
+        busy: this.batchBusy,
+        onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => this.runActivityBatch(action, rows),
+        root: true, bottomInset: this.bottomInset(),
+        onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
+        onRead: (row: AgentActivityRow) => this.markRead(row, row.time),
+        onBack: () => this.changeSection('feed')
+      })
+    } else if (tab === 'tasks') {
+      TasksPage({
+        service: this.client, hostId: this.hostId, root: true, wide: !this.compact(),
+        bottomInset: this.bottomInset(), onBack: () => this.changeSection('feed')
+      })
+    } else if (tab === 'artifacts') {
+      ArtifactsPage({
+        service: this.client, hostId: this.hostId, root: true, wide: !this.compact(),
+        bottomInset: this.bottomInset(), onBack: () => this.changeSection('feed')
+      })
+    } else {
+      this.feed()
+    }
+  }
+
+  @Builder
+  tabStack(pane: string) {
+    Stack() {
+      // The stable tab ID owns the subtree. Only visibility changes on a warm switch.
+      ForEach(this.tabsInPane(pane), (tab: PrimarySection) => {
+        Column() {
+          this.tabContent(tab)
+        }.width('100%').height('100%')
+          .visibility(this.rootTab() === tab ? Visibility.Visible : Visibility.None)
+          .enabled(this.tabInteractive(tab))
+          .hitTestBehavior(this.tabInteractive(tab) ? HitTestMode.Default : HitTestMode.None)
+          .accessibilityLevel(this.tabInteractive(tab) ? 'auto' : 'no-hide-descendants')
+      }, (tab: PrimarySection) => tab)
+    }.width('100%').height('100%')
+  }
+
   @Builder
   nativeRoot() {
     if (this.compact()) {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
-          if (this.section === 'agents') {
-            this.agentsSection(this.bottomInset())
-          } else if (this.section === 'workspace') {
-            this.workspace(false)
-          } else if (this.section === 'bot') {
-            this.bots(true)
-          } else if (this.section === 'usage') {
-            this.accountUsage()
-          } else if (this.section === 'automation') {
-            this.automation()
-          } else if (this.section === 'activity') {
-            ActivityPage({
-              rows: this.activityRows(), errors: this.agentErrors, truncated: this.agentTruncated,
-              busy: this.batchBusy,
-              onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => this.runActivityBatch(action, rows),
-              root: true, bottomInset: this.bottomInset(),
-              onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
-              onRead: (row: AgentActivityRow) => this.markRead(row, row.time),
-              onBack: () => this.changeSection('feed')
-            })
-          } else if (this.section === 'tasks') {
-            TasksPage({
-              service: this.client, hostId: this.hostId, root: true, wide: false,
-              bottomInset: this.bottomInset(), onBack: () => this.changeSection('feed')
-            })
-          } else if (this.section === 'artifacts') {
-            ArtifactsPage({
-              service: this.client, hostId: this.hostId, root: true, wide: false,
-              bottomInset: this.bottomInset(), onBack: () => this.changeSection('feed')
-            })
-          } else {
-            this.feed()
-          }
+          this.tabStack('compact')
         }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
           .backgroundColor($r('app.color.orca_grouped'))
         // The page canvas continues under the gesture indicator. Only the capsule floats above it.
@@ -3707,37 +4100,17 @@ struct Index {
           }.width('100%').padding({ left: 14, right: 14, bottom: this.metrics.bottomSafeArea + NAV_BAR_GAP })
         }
       }.height('100%').width('100%')
-    } else if (wideLayout(this.section) === 'full') {
-      Column() {
-        if (this.section === 'usage') {
-          this.accountUsage()
-        } else if (this.section === 'activity') {
-          ActivityPage({
-            rows: this.activityRows(), errors: this.agentErrors, truncated: this.agentTruncated,
-            busy: this.batchBusy,
-            onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => this.runActivityBatch(action, rows),
-            root: true,
-            onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
-            onRead: (row: AgentActivityRow) => this.markRead(row, row.time),
-            onBack: () => this.changeSection('feed')
-          })
-        } else if (this.section === 'tasks') {
-          TasksPage({
-            service: this.client, hostId: this.hostId, root: true, wide: true,
-            onBack: () => this.changeSection('feed')
-          })
-        } else if (this.section === 'artifacts') {
-          ArtifactsPage({
-            service: this.client, hostId: this.hostId, root: true, wide: true,
-            onBack: () => this.changeSection('feed')
-          })
-        } else {
-          this.automation()
-        }
-      }.width('100%').height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
-        .backgroundColor($r('app.color.orca_grouped'))
     } else {
-      DetailPlaceholder({ expandedDesktop: this.expandedDesktop() })
+      Stack() {
+        Column() {
+          this.tabStack('full')
+        }.width('100%').height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
+          .backgroundColor($r('app.color.orca_grouped'))
+          .visibility(wideLayout(this.section) === 'full' ? Visibility.Visible : Visibility.None)
+        if (wideLayout(this.section) === 'list') {
+          DetailPlaceholder({ expandedDesktop: this.expandedDesktop() })
+        }
+      }.width('100%').height('100%')
     }
   }
 
@@ -3755,22 +4128,13 @@ struct Index {
     Column() {
       this.mediumNavigation()
       Column() {
-        if (activeSection(this.section, this.topRoute) === 'agents') {
-          this.agentsSection()
-        } else if (activeSection(this.section, this.topRoute) === 'workspace') {
-          this.workspace(false)
-        } else if (activeSection(this.section, this.topRoute) === 'bot') {
-          this.bots(true)
-        } else if (activeSection(this.section, this.topRoute) === 'usage') {
-          this.accountUsage()
-        } else if (activeSection(this.section, this.topRoute) === 'automation') {
-          this.automation()
-        } else {
-          this.feed()
-        }
+        this.tabStack('list')
       }.width('100%').layoutWeight(1)
     }.width(this.listWidth()).height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
       .backgroundColor(this.expandedDesktop() ? $r('app.color.orca_grouped') : $r('app.color.orca_list_surface'))
+      .visibility(wideLayout(this.section, this.topRoute) === 'list' ? Visibility.Visible : Visibility.None)
+      .enabled(wideLayout(this.section, this.topRoute) === 'list')
+      .accessibilityLevel(wideLayout(this.section, this.topRoute) === 'list' ? 'auto' : 'no-hide-descendants')
   }
 
   @LocalBuilder
@@ -3835,8 +4199,10 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
+          isCurrentRoute: () => this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed &&
+            this.paths.getParamByIndex(this.paths.size() - 1) === param,
           needsYouCount: this.needsYouCount(param as BotRoute),
-          onItemsChanged: () => this.itemCounts.refresh(),
+          onItemsChanged: () => this.itemCounts.refresh((param as BotRoute).hostId),
           readChanges: this.readChanges,
           onView: (view?: ViewedPane) => this.viewChanged(param as BotRoute, view),
           drafts: this.drafts, disclosures: this.disclosures, activeTasks: this.agentRows,
@@ -3852,6 +4218,9 @@ struct Index {
       } else if (name === 'home-bot-catalog') {
         HomeBotCatalogPage({ service: this.client, route: param as BotCatalogRoute, scrollPosition: this.botScroll,
           readChanges: this.readChanges,
+          active: this.isForeground && this.pageVisible && this.visibleBotPage === (param as BotCatalogRoute).pageId,
+          sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
+          onRefreshCounts: (id: string) => this.itemCounts.refresh(id),
           onSelection: () => this.rememberPlace(),
           onBack: () => this.popPage(),
           onDetail: (routeName: string, routeParam: Object) => this.openDetail(routeName, routeParam) })
@@ -3867,7 +4236,10 @@ struct Index {
         BotDetailPage({ service: this.client, route: param as BotItemsRoute, wide: !this.compact(),
           readChanges: this.readChanges,
           needsYouCount: this.needsYouCount(param as BotItemsRoute),
-          onItemsChanged: () => this.itemCounts.refresh(),
+          active: this.isForeground && this.pageVisible && this.visibleBotPage === (param as BotItemsRoute).pageId,
+          refreshVersion: this.visibleBotPage === (param as BotItemsRoute).pageId ? this.itemVersion : 0,
+          shownVersion: this.shown,
+          onItemsChanged: () => this.itemCounts.refresh((param as BotItemsRoute).hostId),
           onAutomations: (bot: DesktopBot) => this.openDetail('automations',
             new HostToolsRoute((param as BotItemsRoute).hostId, bot.id, bot.name)),
           onCreateAutomation: () => this.createAutomationFromItems(param as BotItemsRoute),
@@ -3953,9 +4325,11 @@ struct Index {
   contentPanes() {
     Row() {
       if (this.clientReady && this.client) {
-        if (!this.compact() && wideLayout(this.section, this.topRoute) === 'list') {
+        if (!this.compact()) {
           this.wideList()
-          this.listDivider()
+          if (wideLayout(this.section, this.topRoute) === 'list') {
+            this.listDivider()
+          }
         }
         Column() {
           if (wideLayout(this.section, this.topRoute) === 'full') {

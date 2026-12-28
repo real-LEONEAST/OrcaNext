@@ -451,7 +451,7 @@ export struct PairingSheet {
               }
               if (this.inputVisible()) {
                 TextArea({ text: this.code, placeholder: localized($r('app.string.pairing_code_placeholder')) })
-                  .id('orcaPairCode').accessibilityText($r('app.string.pairing_code')).fontSize(16)
+                  .barState(BarState.Off).id('orcaPairCode').accessibilityText($r('app.string.pairing_code')).fontSize(16)
                   .height(this.codeFieldHeight()).focusBox(actionFocus()).width('100%')
                   .maxLength(PAIRING_CODE_MAX + 1024).fontColor($r('app.color.orca_ink'))
                   .placeholderColor($r('app.color.orca_secondary'))

@@ -381,7 +381,7 @@ test('a tap resolves the latest row by host, kind and id after refresh or a host
     homeBotStrip, HomeBots, ConnectionState, watchHomePins: (_, apply) => { apply(pins()); return () => {}; }
   }, {
     service, agentRows: [], hosts: [], catalogRows: [], botHosts: [], catalogReady: false,
-    getUIContext() {}, onNeedsYouCount(n) { this.badge = n; },
+    getUIContext() {}, sharedNeedsYou: {},
     onBotOpen: row => opened.push(row), onGroupOpen: (...ids) => opened.push(ids)
   });
   const a = homePinKey('a', 'bot', 'id'), b = homePinKey('b', 'bot', 'id');
@@ -406,7 +406,10 @@ test('a tap resolves the latest row by host, kind and id after refresh or a host
   assert.equal(page.catalogReady, true);
   reply.resolve({ bots: [bot('id', 'after')], needsYou: { id: 3 } });
   await flush();
-  assert.equal(page.badge, 3);
+  assert.equal(page.catalogRows[0].needsYouCount, 0, 'directory cannot supply a stale badge');
+  page.sharedNeedsYou = { b: { id: 2 } };
+  page.syncCounts();
+  assert.equal(page.catalogRows[0].needsYouCount, 2);
   page.openStripItem(b);
   page.openStripItem(homePinKey('b', 'group', 'id'));
   assert.equal(opened[0], page.catalogRows[0]);

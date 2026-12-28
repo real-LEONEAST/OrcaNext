@@ -276,7 +276,7 @@ export struct BotItemDecisionCard {
       }
       if (!decision.replies.length || this.draft(index).other !== undefined) {
         TextArea({ text: this.draft(index).other ?? '', placeholder: localized($r('app.string.prompt_input_answer')) })
-          .maxLength(8000).constraintSize({ minHeight: 56, maxHeight: 136 }).width('100%')
+          .barState(BarState.Off).maxLength(8000).constraintSize({ minHeight: 56, maxHeight: 136 }).width('100%')
           .fontSize(MESSAGE_INPUT.fontSize).lineHeight(lineHeightFp(MESSAGE_INPUT))
           .fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_answer_row'))
           .borderRadius(RADIUS.control).enabled(this.editable(index)).focusBox(actionFocus())

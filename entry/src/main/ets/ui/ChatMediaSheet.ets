@@ -4,7 +4,7 @@ import { image } from '@kit.ImageKit';
 import { fromBase64, toBase64, utf8 } from '../protocol/Bytes';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import { BotAttachmentFile, botAttachmentFile } from '../rpc/BotItemAttachments';
-import { ChatMediaRef, visualDocument, visualNavigationAllowed } from '../rpc/ChatMedia';
+import { visualDocument, visualNavigationAllowed } from '../rpc/ChatMedia';
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { attachmentProblem } from './AttachmentSave';
@@ -12,6 +12,9 @@ import { BotItemAttachments } from './BotItemAttachments';
 import { Notice, actionFocus } from './Chrome';
 import { attachmentRpc, attachmentStatus } from './models/AttachmentDelivery';
 import { ChatImageReads, ChatImageTicket, readScopedChatImage, safeImageFileName } from './models/ChatImageReads';
+import type { ChatMediaRef } from './models/ChatMarkdown';
+import { clampPanOffset, doubleTapZoom, ImageZoom, MIN_SCALE, pinchZoom } from './models/ImageZoom';
+import { DISCLOSURE_MS, motionAnimateParam, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import { CHAT_META, lineHeightFp } from './theme/Typography';
 
@@ -21,6 +24,8 @@ const CHAT_IMAGE_MAX_PIXELS = 64 * 1024 * 1024;
 export interface DecodedChatImage {
   picture: image.PixelMap;
   bytes: number;
+  width: number;
+  height: number;
 }
 
 export async function decodeChatImage(data: string, limit: number,
@@ -42,7 +47,7 @@ export async function decodeChatImage(data: string, limit: number,
       await picture.release();
       return undefined;
     }
-    return { picture, bytes: targetWidth * targetHeight * 4 };
+    return { picture, bytes: targetWidth * targetHeight * 4, width: targetWidth, height: targetHeight };
   } finally {
     await source.release();
   }
@@ -56,7 +61,7 @@ export function decodeChatThumbnail(data: string,
 @Component
 export struct ChatMediaSheet {
   rpc?: RuntimeRpc;
-  media?: ChatMediaRef;
+  @Prop @Watch('onMediaChanged') media?: ChatMediaRef = undefined;
   sessionId: string = '';
   worktreeId: string = '';
   @Prop online: boolean = false;
@@ -73,6 +78,16 @@ export struct ChatMediaSheet {
   @State private problem: string = '';
   @State private page: string = '';
   @State private picture?: image.PixelMap = undefined;
+  @State private zoom: ImageZoom = { scale: 1, offsetX: 0, offsetY: 0 };
+  private viewportW: number = 0;
+  private viewportH: number = 0;
+  private imageW: number = 0;
+  private imageH: number = 0;
+  private panStart?: ImageZoom;
+  private pinchStart?: ImageZoom;
+  private pinchX: number = 0;
+  private pinchY: number = 0;
+  private loadedMedia?: ChatMediaRef;
   private request = 0;
   private visible = false;
   private readonly web = new webview.WebviewController();
@@ -85,15 +100,44 @@ export struct ChatMediaSheet {
   aboutToDisappear(): void {
     this.visible = false;
     this.request++;
+    this.loading = false;
+    this.resetImage();
+    this.page = '';
+  }
+
+  private resetImage(): void {
+    this.panStart = undefined;
+    this.pinchStart = undefined;
+    this.zoom = { scale: 1, offsetX: 0, offsetY: 0 };
     this.picture?.release().catch(() => {});
     this.picture = undefined;
+  }
+
+  private onMediaChanged(): void {
+    if (!this.visible || (this.loadedMedia?.kind === this.media?.kind &&
+      this.loadedMedia?.source === this.media?.source &&
+      this.loadedMedia?.allowOutsideWorktree === this.media?.allowOutsideWorktree)) {
+      return;
+    }
+    // Invalidate the old read before replacing the image, even if it is still decoding.
+    this.request++;
+    this.loading = false;
+    this.attachment = undefined;
     this.page = '';
+    this.load();
   }
 
   private async load(): Promise<void> {
     const rpc = this.rpc;
     const media = this.media;
-    if (!rpc || !media || !this.online || this.loading) {
+    if (this.loading) {
+      return;
+    }
+    this.resetImage();
+    // Keep a snapshot: @Watch can also fire after an in-place source change.
+    this.loadedMedia = media ? { kind: media.kind, source: media.source, title: media.title,
+      allowOutsideWorktree: media.allowOutsideWorktree } : undefined;
+    if (!rpc || !media || !this.online) {
       return;
     }
     const request = ++this.request;
@@ -136,7 +180,7 @@ export struct ChatMediaSheet {
           this.problem = localized($r('app.string.agent22_media_empty_visual'));
         }
       } else {
-        const data = await readScopedChatImage(rpc, this.worktreeId, media.source, active);
+        const data = await readScopedChatImage(rpc, this.worktreeId, media.source, active, media.allowOutsideWorktree);
         if (active() && data) {
           await this.decode(data, active);
         } else if (active()) {
@@ -162,6 +206,8 @@ export struct ChatMediaSheet {
     const decoded = await decodeChatImage(data, this.imageLimit, active);
     if (decoded) {
       if (active()) {
+        this.imageW = decoded.width;
+        this.imageH = decoded.height;
         this.picture = decoded.picture;
       } else {
         await decoded.picture.release();
@@ -169,6 +215,57 @@ export struct ChatMediaSheet {
     } else if (active()) {
       this.problem = localized($r('app.string.agent22_media_dimensions'));
     }
+  }
+
+  private setZoom(scale: number, x: number, y: number): void {
+    const offset = clampPanOffset(x, y, scale, this.viewportW, this.viewportH, this.imageW, this.imageH);
+    this.zoom = { scale, offsetX: offset.offsetX, offsetY: offset.offsetY };
+  }
+
+  private resizeViewport(size: SizeOptions): void {
+    this.viewportW = Number(size.width);
+    this.viewportH = Number(size.height);
+    this.setZoom(this.zoom.scale, this.zoom.offsetX, this.zoom.offsetY);
+  }
+
+  private doubleTap(event: GestureEvent): void {
+    const finger = event.fingerList.find((value: FingerInfo) => !!value);
+    const next = doubleTapZoom(this.zoom.scale, finger?.localX ?? this.viewportW / 2,
+      finger?.localY ?? this.viewportH / 2, this.viewportW, this.viewportH, this.imageW, this.imageH);
+    const reduced = AppStorage.get<boolean>(REDUCED_EFFECTS_STORAGE_KEY) ?? false;
+    this.getUIContext().animateTo(motionAnimateParam(DISCLOSURE_MS, reduced), () => {
+      this.zoom = next;
+    });
+  }
+
+  private beginPinch(event: GestureEvent): void {
+    this.panStart = undefined;
+    this.pinchStart = this.zoom;
+    this.pinchX = event.pinchCenterX - this.viewportW / 2;
+    this.pinchY = event.pinchCenterY - this.viewportH / 2;
+    this.updatePinch(event);
+  }
+
+  private updatePinch(event: GestureEvent): void {
+    const start = this.pinchStart;
+    if (!start) return;
+    const next = pinchZoom(start.scale, start.offsetX, start.offsetY, event.scale, this.pinchX, this.pinchY,
+      event.pinchCenterX - this.viewportW / 2, event.pinchCenterY - this.viewportH / 2);
+    this.setZoom(next.scale, next.offsetX, next.offsetY);
+  }
+
+  private judgeGesture(info: GestureInfo): GestureJudgeResult {
+    // Reject before recognition so a one-finger swipe at fit still belongs to bindSheet.
+    if (info.type === GestureControl.GestureType.PAN_GESTURE && (this.zoom.scale <= MIN_SCALE || this.pinchStart)) {
+      return GestureJudgeResult.REJECT;
+    }
+    return GestureJudgeResult.CONTINUE;
+  }
+
+  private updatePan(event: GestureEvent): void {
+    const start = this.panStart;
+    if (!start || this.pinchStart || this.zoom.scale <= MIN_SCALE) return;
+    this.setZoom(start.scale, start.offsetX + event.offsetX, start.offsetY + event.offsetY);
   }
 
   private showPage(): void {
@@ -226,10 +323,36 @@ export struct ChatMediaSheet {
             this.problem = localized($r('app.string.agent22_media_open_error'));
           })
           .onControllerAttached(() => this.showPage())
-      } else if (this.picture) {
+      } else if (this.picture && this.imageLimit === CHAT_THUMBNAIL_LIMIT) {
+        // Inline BotItemPicture keeps its parent tap and list scrolling.
         Image(this.picture).objectFit(ImageFit.Contain).width('100%').height('100%').layoutWeight(1)
           .constraintSize({ maxWidth: '100%', maxHeight: '100%' })
           .accessibilityText(this.mediaTitle())
+      } else if (this.picture) {
+        Stack() {
+          Image(this.picture).objectFit(ImageFit.Contain).width('100%').height('100%')
+            .draggable(false).hitTestBehavior(HitTestMode.None).accessibilityText(this.mediaTitle())
+            .scale({ x: this.zoom.scale, y: this.zoom.scale })
+            .translate({ x: this.zoom.offsetX, y: this.zoom.offsetY })
+        }.width('100%').layoutWeight(1).clip(true)
+        .onSizeChange((_, size) => this.resizeViewport(size))
+        .priorityGesture(GestureGroup(GestureMode.Parallel,
+          TapGesture({ count: 2 }).onAction((event: GestureEvent) => this.doubleTap(event)),
+          PinchGesture({ fingers: 2, distance: 1 })
+            .onActionStart((event: GestureEvent) => this.beginPinch(event))
+            .onActionUpdate((event: GestureEvent) => this.updatePinch(event))
+            .onActionEnd(() => this.pinchStart = undefined)
+            .onActionCancel(() => this.pinchStart = undefined),
+          PanGesture({ fingers: 1, direction: PanDirection.All, distance: 5 })
+            .onActionStart((event: GestureEvent) => {
+              this.panStart = this.zoom;
+              this.updatePan(event);
+            })
+            .onActionUpdate((event: GestureEvent) => this.updatePan(event))
+            .onActionEnd(() => this.panStart = undefined)
+            .onActionCancel(() => this.panStart = undefined)
+        ))
+        .onGestureJudgeBegin((info: GestureInfo) => this.judgeGesture(info))
       } else {
         Notice({ title: this.loading ? localized($r('app.string.tool_loading')) : this.problem ||
           (this.attachment && this.online ? localized($r('app.string.agent22_media_connection_changed')) :
@@ -332,7 +455,8 @@ export struct ChatImageThumbnail {
       connectionEpoch: this.connectionEpoch,
       sessionId: this.sessionId,
       worktreeId: this.worktreeId,
-      source: media.source
+      source: media.source,
+      allowOutsideWorktree: media.allowOutsideWorktree
     }, true, true, {
       onLoaded: (pixel: image.PixelMap) => {
         if (request !== this.requestId) {

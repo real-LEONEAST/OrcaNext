@@ -299,7 +299,7 @@ export struct BotCreateSheet {
     }
     GroupedDivider()
     TextArea({ text: this.description, placeholder: localized($r('app.string.bot_create_description')) })
-      .width('100%').height(100).maxLength(1000).backgroundColor(Color.Transparent).borderRadius(0)
+      .barState(BarState.Off).width('100%').height(100).maxLength(1000).backgroundColor(Color.Transparent).borderRadius(0)
       .focusBox(actionFocus()).accessibilityText($r('app.string.bot_create_description'))
       .onChange((value, preview) => { if (!preview?.value) this.description = value; })
     if (this.hosts.length > 1 || !this.selected || !this.current(this.selected)) {

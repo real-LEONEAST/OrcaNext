@@ -1,6 +1,6 @@
 import { snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { AgentTarget, sessionIdForPane } from '../rpc/AgentActivity';
-import { BOTS_MOBILE, botFolderWorktreeTarget } from '../rpc/BotRpc';
+import { BOTS_MOBILE, botFolderWorktreeTarget, botMethodUnavailable } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeBotChatTreeRow, RuntimeRpc, SessionTab, SessionTabs } from '../rpc/RuntimeRpc';
 import { ChatTailCache } from '../storage/ChatTailCache';
@@ -57,24 +57,39 @@ export async function previewBotDirectory(hostId: string, identity: string, botI
 
 export interface BotDirectory {
   chats: BotConversation[];
+  chatsError?: Error;
   tabs?: SessionTabs;
 }
 
-async function readBotTabs(rpc: RuntimeRpc, bot: DesktopBot): Promise<SessionTabs | undefined> {
+export interface BotTabsResult {
+  kind: 'placeholder' | 'unsupported' | 'ready';
+  snapshot?: SessionTabs;
+}
+
+// Keep the previous same-scope frame while publication is pending. An
+// empty:* frame, in contrast, is a confirmed snapshot even with zero tabs.
+export async function readBotTabsResult(rpc: RuntimeRpc, bot: DesktopBot): Promise<BotTabsResult> {
   const worktree = botFolderWorktreeTarget(bot.folderWorkspaceId);
-  if (!worktree) {
-    return undefined;
-  }
+  if (!worktree) return { kind: 'unsupported' };
   try {
     const snapshot = await rpc.listTabs(worktree);
-    if (botFolderWorktreeTarget(snapshot?.worktree) === worktree && Array.isArray(snapshot?.tabs) &&
-      snapshot.publicationEpoch !== 'none' && !snapshot.publicationEpoch?.startsWith('none:')) {
-      return snapshot;
+    if (botFolderWorktreeTarget(snapshot?.worktree) !== worktree || !Array.isArray(snapshot?.tabs)) {
+      throw new RpcError('protocol', 'Unexpected Bot tab snapshot');
     }
-  } catch {
-    // Older hosts can still answer the chat tree without publishing session tabs.
+    if (snapshot.publicationEpoch === 'none' || snapshot.publicationEpoch?.startsWith('none:')) {
+      return { kind: 'placeholder' };
+    }
+    return { kind: 'ready', snapshot };
+  } catch (error) {
+    if (error instanceof RpcError && botMethodUnavailable(error.code)) {
+      return { kind: 'unsupported' };
+    }
+    throw error as Error;
   }
-  return undefined;
+}
+
+export async function readBotTabs(rpc: RuntimeRpc, bot: DesktopBot): Promise<SessionTabs | undefined> {
+  return (await readBotTabsResult(rpc, bot)).snapshot;
 }
 
 function tabAgent(tabs: SessionTab[], sessionId: string, workspace: string): string {
@@ -124,12 +139,22 @@ async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Pro
 }
 
 export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
-  selected?: BotConversation): Promise<BotDirectory> {
+  selected?: BotConversation, pendingTabs?: Promise<SessionTabs | undefined>): Promise<BotDirectory> {
   const scope = directories.get(rpc);
   const ticket = (scope?.requests.get(bot.id) ?? 0) + 1;
   scope?.requests.set(bot.id, ticket);
-  const published = readBotTabs(rpc, bot);
-  const chats = await readChats(rpc, bot, mobile);
+  const published = (pendingTabs ?? readBotTabs(rpc, bot)).catch(() => undefined);
+  let chats: BotConversation[];
+  try {
+    chats = await readChats(rpc, bot, mobile);
+  } catch (error) {
+    const tabs = await published;
+    if (!tabs) {
+      throw error as Error;
+    }
+    // A partial read must never replace a verified directory or its cached preview.
+    return { chats: [], chatsError: error as Error, tabs };
+  }
   const tabs = await published;
   for (const chat of chats) {
     restoreAgent(rpc, bot, chat, tabs, selected);
@@ -145,7 +170,11 @@ export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile:
 
 export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
   selected?: BotConversation): Promise<BotConversation[]> {
-  return (await readBotDirectory(rpc, bot, mobile, selected)).chats;
+  const directory = await readBotDirectory(rpc, bot, mobile, selected);
+  if (directory.chatsError) {
+    throw directory.chatsError;
+  }
+  return directory.chats;
 }
 
 export interface BotConversationMatch {

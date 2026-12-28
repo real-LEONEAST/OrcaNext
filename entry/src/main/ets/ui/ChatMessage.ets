@@ -10,7 +10,7 @@ import { CompactStatusRow, CompactStatusTone } from './primitives/CompactStatusR
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { DisclosureState } from './models/DetailState';
 import { DataRow } from './models/KeyedDataSource';
-import { ChatSection } from './models/ChatMarkdown';
+import { ChatMediaRef, ChatSection } from './models/ChatMarkdown';
 import { TranscriptMessage, activityHeader, automationRowKey } from './models/ChatTranscript';
 import { AutomationRunRow } from './AutomationRunRow';
 import { automationDisclosureKey } from './models/AutomationMessage';
@@ -23,7 +23,6 @@ import {
   CHAT_META, CHAT_ROW, CODE_DENSE, META, MONO_FONT_FAMILY, TABULAR_NUMS_FEATURE, lineHeightFp
 } from './theme/Typography';
 import { workspacePath } from '../rpc/WorkspaceRpc';
-import { ChatMediaRef } from '../rpc/ChatMedia';
 import { BotItemSummary } from '../rpc/BotItemMail';
 import { mailItems } from '../rpc/AgentMail';
 import { BotItemChatCard, OpenChatItem } from './BotItemChatCard';
@@ -190,7 +189,9 @@ struct ChatDisclosure {
       if (!this.hasContent()) {
         Row() {
           this.compactHeader(false)
-        }.width('100%').padding({ left: SPACING.sm, right: SPACING.sm })
+        }.width('100%').constraintSize({ minHeight: 36 })
+          .padding({ left: SPACING.sm, right: SPACING.sm, top: 2, bottom: 2 })
+          .alignItems(VerticalAlign.Center)
       } else if (this.compact()) {
         Row({ space: 2 }) {
           Button({ type: ButtonType.Normal }) {
@@ -755,7 +756,8 @@ export struct ChatMessage {
       }
     }, (index: number) => JSON.stringify([index, this.row.value.sections[index].kind,
       this.row.value.sections[index].media?.kind ?? '', this.row.value.sections[index].media?.source ?? '',
-      this.row.value.sections[index].media?.title ?? '']))
+      this.row.value.sections[index].media?.title ?? '',
+      this.row.value.sections[index].media?.allowOutsideWorktree === true]))
   }
 
   @Builder

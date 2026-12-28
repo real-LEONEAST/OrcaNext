@@ -12,7 +12,7 @@ import { connectionLabel } from './models/Presentation';
 import { UnreadDotBadge } from './primitives/StatusIndicator';
 import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
-import { COUNT_BADGE, NAV_SUBTITLE, NAV_TITLE, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
+import { NAV_SUBTITLE, NAV_TITLE, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 
 export interface HeaderQuickAction {
   label: string;
@@ -97,7 +97,7 @@ export struct DetailHeader {
         BotAvatar({ bot: this.avatarBot, hostId: this.avatarHostId, avatarSize: 28, service: this.avatarService })
         Column() {
           this.titleTextBlock(true)
-        }.constraintSize({ minWidth: 0, maxWidth: '82%' })
+        }.constraintSize({ minWidth: 0, maxWidth: '82%' }).flexShrink(1)
       }
       .layoutWeight(1)
       .constraintSize({ minWidth: 0 })
@@ -123,15 +123,16 @@ export struct DetailHeader {
       if (item.badgeText !== undefined && item.badgeText !== '') {
         Stack({ alignContent: Alignment.Center }) {
           Text(item.badgeText)
-            .fontSize(COUNT_BADGE.fontSize)
-            .lineHeight(lineHeightFp(COUNT_BADGE))
-            .fontWeight(FontWeight.Medium)
+            .fontSize(item.badgeText === '99+' ? 10 : 11)
+            .letterSpacing(item.badgeText === '99+' ? -0.3 : 0)
+            .minFontScale(1).maxFontScale(1)
+            .fontWeight(FontWeight.Bold)
             .fontFeature(TABULAR_NUMS_FEATURE)
             .fontColor($r('app.color.orca_ink'))
             .maxLines(1)
-        }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 4, right: 4 })
-          .border({ width: 1.5, color: $r('app.color.orca_ink') })
-          .borderRadius(6)
+        }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 3, right: 3 })
+          .border({ width: 2, color: $r('app.color.orca_ink') })
+          .borderRadius(5)
       } else if (item.glyph) {
         Stack({ alignContent: Alignment.TopEnd }) {
           UiIcon({ glyph: item.glyph, iconSize: 20, tint: $r('app.color.orca_ink') })
@@ -141,7 +142,7 @@ export struct DetailHeader {
           }
         }
       }
-    }.width(44).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
+    }.width(44).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent).flexShrink(0)
       .enabled(item.enabled !== false).opacity(item.enabled === false ? DISABLED_OPACITY : 1)
       .accessibilityText(item.label).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({
@@ -152,6 +153,44 @@ export struct DetailHeader {
         normal: { .scale({ x: 1, y: 1 }).opacity(1) }
       })
       .onClick(() => item.action())
+  }
+
+  @Builder
+  tabCountButton() {
+    Button({ type: ButtonType.Normal }) {
+      if (this.tabAction?.badgeText !== undefined && this.tabAction?.badgeText !== '') {
+        Stack({ alignContent: Alignment.Center }) {
+          Text(this.tabAction?.badgeText ?? '')
+            .fontSize(this.tabAction?.badgeText === '99+' ? 10 : 11)
+            .letterSpacing(this.tabAction?.badgeText === '99+' ? -0.3 : 0)
+            .minFontScale(1).maxFontScale(1)
+            .fontWeight(FontWeight.Bold)
+            .fontFeature(TABULAR_NUMS_FEATURE)
+            .fontColor($r('app.color.orca_ink'))
+            .maxLines(1)
+        }.constraintSize({ minWidth: 22 }).height(22).padding({ left: 3, right: 3 })
+          .border({ width: 2, color: $r('app.color.orca_ink') })
+          .borderRadius(5)
+      } else if (this.tabAction && this.tabAction.glyph) {
+        Stack({ alignContent: Alignment.TopEnd }) {
+          UiIcon({ glyph: this.tabAction.glyph, iconSize: 20, tint: $r('app.color.orca_ink') })
+          if ((this.tabAction.badgeCount ?? 0) > 0) {
+            UnreadDotBadge({ tone: 'question', dotSize: 8 })
+              .translate({ x: 3, y: -3 })
+          }
+        }
+      }
+    }.width(44).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent).flexShrink(0)
+      .enabled(this.tabAction?.enabled !== false).opacity(this.tabAction?.enabled === false ? DISABLED_OPACITY : 1)
+      .accessibilityText(this.tabAction?.label ?? '').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .stateStyles({
+        pressed: {
+          .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+          .opacity(PRESS_OPACITY)
+        },
+        normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+      })
+      .onClick(() => { const action = this.tabAction?.action; if (action) { action(); } })
   }
 
   @Builder
@@ -193,7 +232,12 @@ export struct DetailHeader {
           .margin({ right: 6 })
       }
       if (this.tabAction && this.quickActions.length) {
-        this.quickActionButton(this.quickActions[0])
+        Row({ space: 2 }) {
+          ForEach(this.quickActions.slice(0, 1), (item: HeaderQuickAction, index: number) => {
+            this.quickActionButton(item)
+          }, (item: HeaderQuickAction, index: number) =>
+            index.toString() + ':' + item.label + ':' + (item.badgeText ?? '') + ':' + (item.badgeCount ?? 0))
+        }.flexShrink(0)
       } else if (this.quickActions.length) {
         Row({ space: 2 }) {
           ForEach(this.quickActions.slice(0, 2), (item: HeaderQuickAction, index: number) => {
@@ -224,7 +268,7 @@ export struct DetailHeader {
         }
       }
       if (this.tabAction) {
-        this.quickActionButton(this.tabAction)
+        this.tabCountButton()
       }
     }
     .width('100%')

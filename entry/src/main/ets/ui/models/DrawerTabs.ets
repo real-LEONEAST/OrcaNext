@@ -1,6 +1,8 @@
 import { url } from '@kit.ArkTS';
+import { agentNeedsYou } from '../../rpc/AgentActivity';
 import { BotConversation, botFolderWorktreeTarget } from '../../rpc/BotRpc';
 import type { SessionTab, SessionTabs } from '../../rpc/RuntimeRpc';
+import { isPublishedTabSnapshot } from './SessionManagement';
 
 export interface DrawerWebTab {
   browserPageId: string;
@@ -98,16 +100,65 @@ export function visibleTabCount(tabs: SessionTab[], webTabs: DrawerWebTab[] = []
   return count;
 }
 
+export interface BotTabOwner {
+  hostId: string;
+  folderWorkspaceId: string;
+  connectionEpoch: number;
+}
+
+export function sameBotTabOwner(previous: BotTabOwner | undefined, current: BotTabOwner): boolean {
+  const folder = botFolderWorktreeTarget(current.folderWorkspaceId);
+  return !!previous && !!current.hostId && !!folder && previous.hostId === current.hostId &&
+    previous.connectionEpoch === current.connectionEpoch && botFolderWorktreeTarget(previous.folderWorkspaceId) === folder;
+}
+
+function publishedBotTabs(workspaceId: string, snapshot?: SessionTabs): SessionTab[] | undefined {
+  const folder = botFolderWorktreeTarget(workspaceId);
+  if (!folder || !snapshot || botFolderWorktreeTarget(snapshot.worktree) !== folder || !isPublishedTabSnapshot(snapshot)) {
+    return undefined;
+  }
+  return snapshot.tabs.filter(tab => !!tab?.id && !tab.closed &&
+    (!tab.worktreeId || botFolderWorktreeTarget(tab.worktreeId) === folder));
+}
+
+export function botChatTab(workspaceId: string, snapshot: SessionTabs | undefined,
+  chat: BotConversation): SessionTab | undefined {
+  if (chat.closed || (chat.worktreeId && botFolderWorktreeTarget(chat.worktreeId) !== botFolderWorktreeTarget(workspaceId))) {
+    return undefined;
+  }
+  const tabs = publishedBotTabs(workspaceId, snapshot)?.filter(tab => tab.type === 'agent-session' && !!tab.sessionId);
+  return tabs?.find(tab => tab.sessionId === chat.liveSessionId) ?? tabs?.find(tab => tab.sessionId === chat.id);
+}
+
+interface TerminalStatus {
+  restoredUnconfirmed?: boolean;
+  state: string;
+}
+
+export function botTabsNeedingYou(workspaceId: string, snapshot?: SessionTabs): number {
+  const tabs = publishedBotTabs(workspaceId, snapshot) ?? [];
+  return visibleTabCount(tabs.filter(tab => {
+    if ((snapshot?.activeTabId ? tab.id === snapshot.activeTabId : tab.isActive) ||
+      (tab.type !== 'terminal' && tab.type !== 'agent-session')) {
+      return false;
+    }
+    const status = tab.type === 'terminal' ? tab.agentStatus : tab.chatStatus;
+    if (status?.interrupted || (tab.type === 'terminal' && (status as TerminalStatus)?.restoredUnconfirmed)) {
+      return false;
+    }
+    const state = status?.state ?? tab.status ?? '';
+    return state === 'needs-you' || agentNeedsYou(state);
+  }));
+}
+
 export function botDrawerTabCount(workspaceId: string, snapshot: SessionTabs | undefined,
   webTabs: DrawerWebTab[], current?: BotConversation): number {
-  const folder = botFolderWorktreeTarget(workspaceId);
-  if (folder && snapshot && botFolderWorktreeTarget(snapshot.worktree) === folder &&
-    Array.isArray(snapshot.tabs) && snapshot.publicationEpoch !== 'none' && !snapshot.publicationEpoch?.startsWith('none:')) {
-    const tabs = snapshot.tabs.filter(tab =>
-      !tab.worktreeId || botFolderWorktreeTarget(tab.worktreeId) === folder);
+  const tabs = publishedBotTabs(workspaceId, snapshot);
+  if (tabs) {
     return visibleTabCount(tabs, webTabs);
   }
   // Older hosts: only the currently open chat is evidence, never the history list.
+  const folder = botFolderWorktreeTarget(workspaceId);
   const open = !!current?.id && !current.closed &&
     (!current.worktreeId || botFolderWorktreeTarget(current.worktreeId) === folder);
   return drawerTabCount(open, mergeDrawerWebTabs(webTabs).length);

@@ -1,8 +1,13 @@
 import { t } from './Localizer';
 import type { ChatContentFields, ChatItemBody } from '../../rpc/RuntimeRpc';
 import { visibleBotMentions } from './ChatMentions';
-import { ChatMediaRef, visualDirective } from '../../rpc/ChatMedia';
+import { ChatMediaRef as RpcChatMediaRef, visualDirective } from '../../rpc/ChatMedia';
 import { allowedChatImageSource, immutableChatAttachment } from './ChatImageReads';
+
+// Access scope is assigned when projecting host blocks, never read from the wire.
+export interface ChatMediaRef extends RpcChatMediaRef {
+  allowOutsideWorktree?: boolean;
+}
 
 export interface MarkdownSpan {
   text: string;
@@ -563,7 +568,7 @@ function textSections(source: string, allowVisuals: boolean): ChatSection[] {
   return sections;
 }
 
-function sectionsFor(kind: string, fields: ChatContentFields, role: string): ChatSection[] {
+function sectionsFor(kind: string, fields: ChatContentFields, role: string, imageOperation: boolean = false): ChatSection[] {
   const type = kind.toLowerCase().replace(/_/g, '-');
   const text = typeof fields.text === 'string' ? fields.text : '';
   const name = [fields.name, fields.title, fields.filename].find(value => typeof value === 'string' && value) ?? '';
@@ -598,11 +603,14 @@ function sectionsFor(kind: string, fields: ChatContentFields, role: string): Cha
     return textSections(role === 'user' ? visibleBotMentions(text) : text, role === 'assistant');
   }
   if (type === 'attachment' || type === 'file' || type === 'file-ref' || type === 'image' || type === 'image-ref') {
-    const image = type.startsWith('image');
+    const image = type === 'image' || type === 'image-ref';
     const summary = name || (typeof fields.alt === 'string' ? fields.alt : '') || location.split(/[\\/]/).pop() || '';
     const detail = [text, location.startsWith('data:') ? '' : location].filter(part => part).join('\n');
     const media: ChatMediaRef | undefined = image && location ?
       { kind: 'image', source: location, title: summary || t('agent22_media_image', "Image") } : undefined;
+    if (media && role === 'assistant' && imageOperation) {
+      media.allowOutsideWorktree = true;
+    }
     return [{ kind: 'attachment', title: image ? t('agent22_media_image_attachment', "Image attachment") : t('agent22_media_file_attachment', "File attachment"), summary, detail, image, media }];
   }
   if (type === 'permission' || type === 'permission-request' || type === 'permission-prompt' ||
@@ -627,10 +635,15 @@ export function chatSections(body: ChatItemBody): ChatSection[] {
   const sections: ChatSection[] = [];
   const role = body.role ?? '';
   if (body.kind === 'message' && Array.isArray(body.blocks)) {
+    let viewedImage = false;
     for (const block of body.blocks) {
       if (typeof block?.type === 'string' && visibleChatContent(block, role)) {
-        sections.push(...sectionsFor(block.type, block, role));
+        sections.push(...sectionsFor(block.type, block, role,
+          viewedImage || body.presentation === 'image-operation' || block.presentation === 'image-operation'));
       }
+      // Older hosts sent the label without presentation metadata.
+      viewedImage = block?.type === 'text' && (block.presentation === 'image-operation' ||
+        (!block.presentation && block.text === 'Viewed image'));
     }
   }
   if (!sections.length && typeof body.kind === 'string' && visibleChatContent(body, role)) {
