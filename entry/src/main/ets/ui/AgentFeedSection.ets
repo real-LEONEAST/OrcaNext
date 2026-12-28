@@ -21,6 +21,7 @@ import {
 @Component
 export struct ActiveConversationRow {
   @Require @Prop row: AgentActivityRow;
+  @Prop paused: boolean = false;
   onOpen: (row: AgentActivityRow) => void = () => {};
 
   private statusLabel(): string {
@@ -57,7 +58,7 @@ export struct ActiveConversationRow {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
           if (agentRunning(this.row.status)) {
-            WorkingSpinnerRing({ ringSize: 16, label: this.statusLabel() })
+            WorkingSpinnerRing({ ringSize: 16, paused: this.paused, label: this.statusLabel() })
           } else {
             SemanticStatusDot({ status: agentSemanticStatus(this.row.status), dotSize: 8, label: this.statusLabel() })
           }
@@ -124,6 +125,7 @@ export struct AgentFeedSection {
   @Prop rows: AgentActivityRow[] = [];
   @Prop errors: number = 0;
   @Prop truncated: boolean = false;
+  @Prop paused: boolean = false;
   onOpen: (row: AgentActivityRow) => void = () => {};
   onRead: (row: AgentActivityRow) => void = () => {};
 
@@ -149,7 +151,7 @@ export struct AgentFeedSection {
           }
           Row({ space: 4 }) {
             Column() {
-              ActiveConversationRow({ row, onOpen: this.onOpen })
+              ActiveConversationRow({ row, paused: this.paused, onOpen: this.onOpen })
             }.layoutWeight(1)
             if (row.unread && row.time > 0) {
               ActionIcon({ glyph: $r('sys.symbol.checkmark'), label: localizedArgs($r('app.string.agent_mark_read'), row.title),

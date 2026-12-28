@@ -219,6 +219,8 @@ export struct HomePage {
   @Prop @Watch('syncCounts') sharedNeedsYou: SharedNeedsYou = {};
   @Prop @Watch('syncChats') chatRefreshSignal?: BotSyncChange = undefined;
   onOpenTasks: (() => void) | undefined = undefined;
+  onRefresh?: () => Promise<void> | void;
+  @State private pullRefreshing: boolean = false;
   @State private hosts: HostSnapshot[] = [];
   @State private stripItems: StripItem[] = [];
   @State private catalogReady: boolean = false;
@@ -233,6 +235,8 @@ export struct HomePage {
   private stopObserving?: () => void;
   private refreshPending = false;
   private stripPending = false;
+  private pullTimer = -1;
+  private pullGeneration = 0;
 
   aboutToAppear(): void {
     this.stopPins = watchHomePins(this.getUIContext(), state => {
@@ -305,6 +309,59 @@ export struct HomePage {
     if (this.inactive) return;
     if (this.refreshPending) this.refreshBots();
     if (this.stripPending) this.rebuildStrip();
+  }
+
+  private finishPullRefresh(): void {
+    if (this.pullTimer !== -1) {
+      clearTimeout(this.pullTimer);
+      this.pullTimer = -1;
+    }
+    this.pullRefreshing = false;
+  }
+
+  private async runPullRefresh(): Promise<void> {
+    this.pullRefreshing = true;
+    const generation = ++this.pullGeneration;
+    if (this.pullTimer !== -1) {
+      clearTimeout(this.pullTimer);
+    }
+    this.pullTimer = setTimeout(() => {
+      if (this.pullGeneration === generation) {
+        this.pullTimer = -1;
+        this.pullRefreshing = false;
+      }
+    }, 10000);
+    try {
+      if (this.inactive) {
+        this.refreshPending = true;
+        try {
+          await this.onRefresh?.();
+        } catch {
+        }
+        return;
+      }
+      this.refreshPending = false;
+      try {
+        this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen);
+      } catch {
+      }
+      try {
+        await this.onRefresh?.();
+      } catch {
+      }
+      const reads: Promise<void>[] = [];
+      for (const host of this.hosts) {
+        const request = this.botCatalog?.listingFor(host.profile.hostId);
+        if (request) {
+          reads.push(request.then(() => {}, () => {}));
+        }
+      }
+      await Promise.all(reads);
+    } finally {
+      if (this.pullGeneration === generation) {
+        this.finishPullRefresh();
+      }
+    }
   }
 
   private rebuildStrip(): void {
@@ -436,7 +493,7 @@ export struct HomePage {
       if (this.matchingAgents().length) {
         GroupedCard() {
           ForEach(this.matchingAgents(), (row: AgentActivityRow) => {
-            ActiveConversationRow({ row, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
+            ActiveConversationRow({ row, paused: this.inactive, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
           }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.time, row.status, row.unread]))
         }
       }
@@ -504,8 +561,9 @@ export struct HomePage {
         }.width('100%').layoutWeight(1).padding({ bottom: this.bottomInset })
       } else {
         Stack({ alignContent: Alignment.Bottom }) {
-          Scroll() {
-            Column() {
+          Refresh({ refreshing: $$this.pullRefreshing }) {
+            Scroll() {
+              Column() {
               if (this.query.trim()) {
                 this.searchResults()
               } else {
@@ -583,7 +641,7 @@ export struct HomePage {
                         if (index > 0) {
                           GroupedDivider({ insetStart: 44 })
                         }
-                        ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
+                        ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, paused: this.inactive, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
                       }, (key: string) => key)
                     }
                   }
@@ -639,6 +697,9 @@ export struct HomePage {
             .padding({ bottom: homeCompactBottomPadding(this.bottomInset, false) })
             .alignItems(HorizontalAlign.Start)
           }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+          }.width('100%').height('100%').onRefreshing(() => {
+            this.runPullRefresh();
+          })
 
           FloatingSearchBar({
             query: this.query,
