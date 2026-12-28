@@ -19,9 +19,11 @@ test('DetailHeader supports optional avatar and up to two quick actions with ell
   assert.match(header, /@Prop quickActions: HeaderQuickAction\[\] = \[\];/);
   assert.match(header, /this\.quickActions\.slice\(0, 2\)/);
   assert.match(header, /@Prop tabAction\?: HeaderQuickAction/);
-  assert.match(header, /if \(this\.tabAction && this\.quickActions\.length\) \{\s+this\.quickActionButton\(this\.quickActions\[0\]\)/);
+  assert.match(header, /if \(this\.tabAction && this\.quickActions\.length\) \{\s+Row\(\{ space: 2 \}\) \{\s+ForEach\(this\.quickActions\.slice\(0, 1\)/);
   assert.match(header, /if \(!this\.tabAction \|\| !this\.quickActions\.length\) \{\s+if \(this\.actions\.length\)/);
-  assert.ok(header.indexOf('.bindMenu(this.moreActions())') < header.indexOf('this.quickActionButton(this.tabAction)'));
+  assert.ok(header.indexOf('.bindMenu(this.moreActions())') < header.indexOf('this.tabCountButton()'));
+  assert.doesNotMatch(header, /this\.quickActionButton\(this\.tabAction\)/);
+  assert.doesNotMatch(header, /this\.quickActionButton\(this\.quickActions\[0\]\)/);
   assert.match(header, /\.accessibilityText\(item\.label\)/);
   assert.match(header, /this\.onRefresh\(\)/);
   assert.match(header, /action: this\.onBack/);

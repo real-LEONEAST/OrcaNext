@@ -148,6 +148,22 @@ test('stale reads cannot replace or reset a newer image', async () => {
   assert.equal(view.zoom.scale, 2.5);
 });
 
+test('BotGroupsPage standalone group image preview reuses bounded zoom and clips the viewport', () => {
+  const groups = ui('BotGroupsPage');
+  assert.match(groups, /import \{ clampPanOffset, doubleTapZoom, ImageZoom, MIN_SCALE, pinchZoom \} from '\.\/models\/ImageZoom';/);
+  const sheet = groups.slice(groups.indexOf('  imageSheet()'), groups.indexOf('  attachmentSheet()'));
+  assert.match(sheet, /Stack\(\) \{\s*Image\(this\.imageSource\)[\s\S]*?\.scale\(\{ x: this\.zoom\.scale, y: this\.zoom\.scale \}\)\s*\.translate\(\{ x: this\.zoom\.offsetX, y: this\.zoom\.offsetY \}\)\s*\}\.width\('100%'\)\.layoutWeight\(1\)\.clip\(true\)/);
+  assert.match(sheet, /\.onSizeChange\([\s\S]*?\.priorityGesture\(GestureGroup\(GestureMode\.Parallel/);
+  assert.match(sheet, /TapGesture\(\{ count: 2 \}\)[\s\S]*?PinchGesture\(\{ fingers: 2[\s\S]*?this\.beginPinch\(event\)[\s\S]*?this\.updatePinch\(event\)/);
+  assert.match(sheet, /PanGesture\(\{ fingers: 1[\s\S]*?this\.panStart = this\.zoom;[\s\S]*?this\.updatePan\(event\)/);
+  assert.match(sheet, /\.onGestureJudgeBegin\(.*this\.judgeGesture\(info\)/);
+  assert.match(groups, /@Watch\('onImageSourceChanged'\) private imageSource/);
+  assert.match(groups, /private resetZoom\(\): void \{[\s\S]*?this\.zoom = \{ scale: 1, offsetX: 0, offsetY: 0 \};/);
+  assert.match(groups, /private judgeGesture\(info: GestureInfo\): GestureJudgeResult \{[\s\S]*?PAN_GESTURE[\s\S]*?this\.zoom\.scale <= MIN_SCALE/);
+  assert.match(groups, /sheetOptions\(batch: number\)[\s\S]*?onDisappear: \(\) => \{[\s\S]*?this\.resetZoom\(\)/);
+  assert.match(groups, /previewImage\(image: GroupImage\)[\s\S]*?this\.resetZoom\(\);[\s\S]*?this\.showSheet\('image'\)/);
+});
+
 test('the fixed, clipped viewport owns gestures and the title, close button and thumbnails stay outside', () => {
   const build = sheet.split('  build() {')[1];
   const viewport = build.slice(build.indexOf('Stack()'), build.indexOf('Notice('));
