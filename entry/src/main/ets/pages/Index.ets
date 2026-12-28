@@ -876,6 +876,7 @@ function botItemsLabel(count: number): string {
 
 @Component
 struct BotDetail {
+  @Prop gestureInset: number = 0;
   @Require service?: OrcaClientService = undefined;
   readChanges?: ReadChanges;
   private stopReads?: () => void;
@@ -2033,7 +2034,7 @@ struct BotDetail {
         } else {
           ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
             ChatPane({ service: this.service, hostId: this.route!.hostId,
-              sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
+              gestureInset: this.chatsOpen ? 0 : this.gestureInset, sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
               botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
               worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
               disclosures: this.disclosures, active: this.present,
@@ -2062,7 +2063,8 @@ struct BotDetail {
         this.chatSwitcherDrawer()
       }
     }.width('100%').height('100%')
-    .bindSheet($$this.newTabOpen, this.newTabSheet(this.route!), {
+    .padding({ bottom: this.viewingPage || !this.chat.id || this.chatsOpen ? this.gestureInset : 0 })
+    .bindSheet($this.newTabOpen, this.newTabSheet(this.route!), {
       title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true,
       blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
       onWillDismiss: (action: DismissSheetAction) => {
@@ -4734,7 +4736,7 @@ struct Index {
     if (opening.preview && !this.locked && this.privacyAgreed &&
       pairingScope(this.client?.getHostSnapshot(opening.hostId)?.profile) === opening.identity) {
       ChatPane({ service: this.client, hostId: opening.hostId, sessionId: opening.preview.sessionId,
-        worktreeId: opening.preview.location?.worktreeId ?? '', cacheTabId: opening.preview.location?.tabId ?? '',
+        gestureInset: this.metrics.gestureBottom ?? 0, worktreeId: opening.preview.location?.worktreeId ?? '', cacheTabId: opening.preview.location?.tabId ?? '',
         draft: this.openingDraft, disclosures: this.disclosures, online: false, connectionEpoch: 0 }).layoutWeight(1)
     } else if (!this.openingProblem) {
       Notice({ title: localized($r('app.string.loading_chat')) })
@@ -4754,12 +4756,13 @@ struct Index {
             quickActions: [{ label: localized($r('app.string.action_refresh')), glyph: $r('sys.symbol.arrow_clockwise'),
               action: () => this.checkLaunch() }] })
           ChatPane({ service: this.client, hostId: this.launchPreview.hostId, sessionId: this.launchPreview.sessionId,
-            worktreeId: this.launchPreview.location?.worktreeId ?? '', cacheTabId: this.launchPreview.location?.tabId ?? '',
+            gestureInset: this.metrics.gestureBottom ?? 0, worktreeId: this.launchPreview.location?.worktreeId ?? '', cacheTabId: this.launchPreview.location?.tabId ?? '',
             botId: (param as PendingLaunch).place.botId ?? '', botHome: !!this.launchPreview.homeBotId,
             draft: this.launchDraft, disclosures: this.disclosures, online: false, connectionEpoch: 0 }).layoutWeight(1)
         }
       } else if (name === 'session') {
         SessionDetailPage({ service: this.client, hostId: (param as SessionRoute).hostId,
+          gestureInset: this.metrics.gestureBottom ?? 0,
           isCurrentRoute: () => this.detailActive(param as SessionRoute),
           bindVisibility: (handler?: (shown: boolean) => void) => { (param as SessionRoute).refreshTabs = handler; },
           restoredTabs: (param as SessionRoute).restoredTabs,
@@ -4779,6 +4782,7 @@ struct Index {
           onBack: () => this.popPage() })
       } else if (isBotChatRoute(name)) {
         BotDetail({ service: this.client, route: param as BotRoute, showBack: this.compact() || name === 'home-bot-chat',
+          gestureInset: this.metrics.gestureBottom ?? 0,
           isCurrentRoute: () => this.detailActive(param as BotRoute),
           needsYouCount: this.needsYouCount(param as BotRoute),
           onAskCount: (epoch: number, count: number) => this.updateDetailCount(param as BotRoute, epoch, count),
@@ -4867,7 +4871,9 @@ struct Index {
       } else {
         DetailPlaceholder({ expandedDesktop: this.expandedDesktop() })
       }
-    }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
+    }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea -
+      (name === 'session' || name === 'opening-session' || name === 'launch-preview' || isBotChatRoute(name) ?
+        this.metrics.gestureBottom ?? 0 : 0) })
       .backgroundColor(this.chromeColor(name))
   }
 

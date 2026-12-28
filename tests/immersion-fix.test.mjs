@@ -68,7 +68,7 @@ test('the canvas covers the bottom inset and the floating navigation stays above
   assert.doesNotMatch(root, /bottom: this\.metrics\.bottomSafeArea/);
   assert.match(tabs, /\.padding\(\{ bottom: this\.metrics\.bottomSafeArea \}\)[\s\S]*?if \(!this\.metrics\.keyboardVisible\)/);
   assert.match(tabs, /this\.primaryNavItems\(\)\s+}\.width\('100%'\)\.padding\(\{ left: 14, right: 14, bottom: this\.metrics\.bottomSafeArea \+ NAV_BAR_GAP/);
-  assert.match(detail, /\.padding\(\{ bottom: this\.metrics\.bottomSafeArea \}\)\s+\.backgroundColor\(this\.chromeColor\(name\)\)/);
+  assert.match(detail, /bottom: this\.metrics\.bottomSafeArea -[\s\S]*?isBotChatRoute\(name\)[\s\S]*?this\.metrics\.gestureBottom[\s\S]*?backgroundColor\(this\.chromeColor\(name\)\)/);
   assert.doesNotMatch(detail, /bottomInset: this\.bottomInset\(\)/);
   const chat = source('entry/src/main/ets/ui/ChatPane.ets');
   assert.match(chat, /backgroundColor\(\$r\('app\.color\.orca_chat_canvas'\)\)/);

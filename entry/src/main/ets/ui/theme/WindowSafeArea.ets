@@ -480,6 +480,10 @@ export class WindowSafeArea {
       manualInsets ? this.edges(window.AvoidAreaType.TYPE_CUTOUT, drawableVp) : empty,
       manualInsets ? this.edges(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, drawableVp) : empty,
       keyboardVp);
+    if (manualInsets) {
+      const indicator = this.edges(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, drawableVp).bottom;
+      if (indicator > 0 && metrics.bottomSafeArea === indicator) metrics.gestureBottom = indicator;
+    }
     if (titleLayout) {
       metrics.desktopTitle = titleLayout;
       metrics.height = Math.max(0, metrics.height - titleLayout.height);

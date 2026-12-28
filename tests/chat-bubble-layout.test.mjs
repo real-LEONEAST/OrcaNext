@@ -81,14 +81,12 @@ test('hidden chat scrollbars preserve the three horizontal viewports, history po
   assert.match(pane, /\.scrollBar\(BarState\.Off\)\.maintainVisibleContentPosition\(true\)/);
 });
 
-test('sync notice sits in a fixed-height slot so the transcript does not resize when it disappears', () => {
+test('only real sync status occupies height, gesture strip blocks hit-through without a recognizer', () => {
   const pane = read('ui/ChatPane.ets');
-  assert.match(pane, /const SYNC_NOTICE_HEIGHT: number = 20;/);
-  const build = pane.slice(pane.indexOf('  build() {'));
-  const slot = build.slice(build.indexOf('if (this.messageCount) {'), build.indexOf('if (this.problem && this.online)'));
-  assert.match(slot, /if \(!this\.canWrite && !this\.readOnly && !this\.problem\) \{\s*Text\(this\.online \? \$r\('app\.string\.cache_sync_updating'\) : \$r\('app\.string\.cache_sync_read_only'\)\)/);
-  assert.match(slot, /\.height\(SYNC_NOTICE_HEIGHT\)/);
-  assert.doesNotMatch(build, /if \(this\.messageCount && !this\.canWrite && !this\.readOnly && !this\.problem\)/);
+  assert.doesNotMatch(pane,/SYNC_NOTICE_HEIGHT/);
+  assert.match(pane,/if \(this\.messageCount && !this\.canWrite && !this\.readOnly && !this\.problem\) \{\s*Text/);
+  assert.match(pane,/if \(this\.problem && this\.online\) \{\s*Notice/);
+  assert.match(pane,/height\(this\.gestureInset\)\.backgroundColor\(Color\.Transparent\)\s*\.hitTestBehavior\(HitTestMode\.Block\)/);
 });
 
 test('composer dock starts from the minimum composer estimate and still corrects to measured height', () => {
@@ -106,6 +104,14 @@ test('composer dock starts from the minimum composer estimate and still corrects
     tail: { schedule() {} }
   });
   assert.equal(page.transcriptEndInset(), 72);
+  for(const bottom of [18,32,0,32]){
+    page.gestureInset=bottom;
+    assert.equal(page.transcriptEndInset(),72+bottom);
+    page.readOnly=true;
+    assert.equal(page.transcriptEndInset(),SPACING.sm+bottom);
+    page.readOnly=false;
+  }
+  page.gestureInset=0;
   assert.equal(page.transcriptEndInset(), 56 + SPACING.sm + SPACING.sm);
 });
 

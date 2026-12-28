@@ -36,6 +36,7 @@ export interface WindowMetrics extends EdgeInsets {
   width: number;
   height: number;
   bottomSafeArea: number;
+  gestureBottom?: number;
   keyboardVisible: boolean;
   desktopTitle?: DesktopTitleLayout;
 }

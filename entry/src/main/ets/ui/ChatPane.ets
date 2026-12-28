@@ -86,7 +86,6 @@ import {
 
 const MAX_DRAFT_ATTACHMENTS = 20;
 const COMPOSER_MIN_HEIGHT: number = 56;
-const SYNC_NOTICE_HEIGHT: number = 20;
 type ComposerPage = 'add' | 'files' | 'commands' | 'skills' | 'settings' | 'model' | 'effort' | 'mcp' | 'goal';
 
 export interface ChatVisibleTailInfo {
@@ -126,6 +125,7 @@ export struct ChatPane {
   @Prop @Watch('openCommandMenu') commandMenuRequest: number = 0;
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop readOnly: boolean = false;
+  @Prop gestureInset: number = 0;
   @Prop hostWorking: boolean = false;
   @Prop hostInterrupted: boolean = false;
   onReady: () => void = () => {};
@@ -2400,7 +2400,7 @@ export struct ChatPane {
   }
 
   private transcriptEndInset(): number {
-    return (this.readOnly && !this.sendProblem ? 0 : this.dockHeight) + SPACING.sm;
+    return (this.readOnly && !this.sendProblem ? 0 : this.dockHeight) + SPACING.sm + (this.gestureInset ?? 0);
   }
 
   private tailIndex(): number {
@@ -3727,7 +3727,8 @@ export struct ChatPane {
         .hitTestBehavior(HitTestMode.None)
         .onSizeChange((_, size) => this.resizeDock(size, true))
     }.width('100%').height(this.dockContentHeight || undefined)
-      .constraintSize({ maxHeight: 'calc(100% - 64vp)' })
+      .constraintSize({ maxHeight: 'calc(100% - ' + (64 + this.gestureInset).toString() + 'vp)' })
+      .margin({ bottom: this.gestureInset })
       .scrollBar(BarState.Off)
       .hitTestBehavior(this.dockContentHeight > this.dockHeight ? HitTestMode.Default : HitTestMode.None)
       .onSizeChange((_, size) => this.resizeDock(size, false))
@@ -3741,16 +3742,10 @@ export struct ChatPane {
 
   build() {
     Column({ space: 8 }) {
-      if (this.messageCount) {
-        Row() {
-          if (!this.canWrite && !this.readOnly && !this.problem) {
-            Text(this.online ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
-              .fontSize(12).lineHeight('16fp').fontColor($r('app.color.orca_muted'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-        }.width('100%').height(SYNC_NOTICE_HEIGHT)
-          .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
-          .hitTestBehavior(HitTestMode.None)
+      if (this.messageCount && !this.canWrite && !this.readOnly && !this.problem) {
+        Text(this.online ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
+          .fontSize(12).lineHeight('16fp').fontColor($r('app.color.orca_muted'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).hitTestBehavior(HitTestMode.None)
       }
       if (this.problem && this.online) {
         Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
@@ -3790,6 +3785,11 @@ export struct ChatPane {
         }
         if (!this.readOnly || this.sendProblem) {
           this.composerDock()
+        }
+        if (this.gestureInset > 0) {
+          // Keep the list visible behind the indicator. No app action or gesture owns this strip.
+          Row().width('100%').height(this.gestureInset).backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
         }
       }
       .width('100%').layoutWeight(1)
