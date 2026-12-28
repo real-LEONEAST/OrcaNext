@@ -2064,7 +2064,7 @@ struct BotDetail {
       }
     }.width('100%').height('100%')
     .padding({ bottom: this.viewingPage || !this.chat.id || this.chatsOpen ? this.gestureInset : 0 })
-    .bindSheet($this.newTabOpen, this.newTabSheet(this.route!), {
+    .bindSheet($$this.newTabOpen, this.newTabSheet(this.route!), {
       title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true,
       blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
       onWillDismiss: (action: DismissSheetAction) => {

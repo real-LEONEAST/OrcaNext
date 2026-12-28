@@ -1619,7 +1619,7 @@ export struct SessionDetailPage {
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
     .padding({ bottom: this.views[0]?.kind === 'chat' ? 0 : this.gestureInset })
     .backgroundColor($r('app.color.orca_chat_canvas'))
-    .bindSheet($this.detailSheetOpen, this.detailSheetContent(), {
+    .bindSheet($$this.detailSheetOpen, this.detailSheetContent(), {
       title: { title: this.detailSheet === 'history' ? localized($r('app.string.session_agent_history')) :
         this.detailSheet === 'tab' ?
           this.tabAction === 'close' ? localized($r('app.string.session_close_tab')) :
