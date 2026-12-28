@@ -3769,10 +3769,12 @@ export struct ChatPane {
   deliveryNotices() {
     Column({ space: SPACING.sm }) {
       if (this.draft.storageFailed) {
-        Notice({ title: this.draft.previewConflict ? localized($r('app.string.draft_preview_conflict')) :
-          localized($r('app.string.draft_storage_error')),
-          action: !this.draft.previewConflict && this.draft.retryStorage ? localized($r('app.string.action_retry')) : '',
-          onAction: () => { this.draft.retryStorage?.(); } })
+        if (!this.draft.awaitingPreviewSave) {
+          Notice({ title: this.draft.previewConflict ? localized($r('app.string.draft_preview_conflict')) :
+            localized($r('app.string.draft_storage_error')),
+            action: !this.draft.previewConflict && this.draft.retryStorage ? localized($r('app.string.action_retry')) : '',
+            onAction: () => { this.draft.retryStorage?.(); } })
+        }
       }
       if (this.sendProblem) {
         Text(this.sendProblem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')

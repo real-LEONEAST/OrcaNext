@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fileIo} from '@kit.CoreFileKit';
@@ -267,4 +268,29 @@ test('an overlapping editor must not keep the accepted version or turn a subsequ
   await book.storage.flush();
   assert.equal(copy.storageFailed,false);
   assert.equal((await get()).text,'later');
+});
+
+test('preview does not report a pending save as failed, actual failure exposes working retry',async()=>{
+  const ui=readFileSync(new URL('../entry/src/main/ets/ui/ChatPane.ets',import.meta.url),'utf8');
+  const branch=ui.match(/^      if \(this\.draft\.storageFailed\) \{[^]*?^      }/m)[0];
+  const render=Function('Notice','localized','$r',branch.replace('Notice({','return Notice({'));
+  const book=open(),source=await get(book);
+  source.editText('sent');
+  await book.storage.flush();
+  const sent=source.pendingVersion=source.version;
+  source.pendingSend={};
+  const copy=book.preview('h','session','a');
+  const notice=()=>render.call({draft:copy},x=>x,x=>x,x=>x);
+  copy.editText('new');
+  assert.equal(notice(),undefined);
+  source.pendingSend=undefined;
+  source.acceptSent(sent);
+  failRename(true);
+  await book.storage.flush();
+  assert.equal(notice().title,'app.string.draft_storage_error');
+  failRename(false);
+  notice().onAction();
+  await book.storage.flush();
+  assert.equal(notice(),undefined);
+  assert.equal((await get()).text,'new');
 });

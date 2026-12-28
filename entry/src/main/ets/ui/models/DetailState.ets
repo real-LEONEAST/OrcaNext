@@ -70,6 +70,9 @@ export class ChatDraft {
   mounted = 0;
   saved = false;
   storageFailed = false;
+  // Keep the preview dirty until its linked save settles. Pending edits
+  // during an older send are not storage errors.
+  awaitingPreviewSave = false;
   retryStorage?: () => Promise<void>;
   private readonly editors = new Set<ChatDraft>();
   private owner?: ChatDraft;
@@ -101,6 +104,7 @@ export class ChatDraft {
       source.version === this.ownerVersion + 1 && !source.text) this.ownerVersion = source.version;
     this.previewConflict = source.version !== this.ownerVersion;
     this.unsyncedEdit = this.previewConflict || !!source.pendingCommand || (source.busy && !source.pendingSend);
+    this.awaitingPreviewSave = false;
     if (this.unsyncedEdit) {
       this.storageFailed = true;
       return;
@@ -110,6 +114,7 @@ export class ChatDraft {
     this.waitingForSentClear = false;
     source.replaceText(this.text, this.caret);
     this.ownerVersion = source.version;
+    this.awaitingPreviewSave = !!source.pendingSend && !source.storageFailed && !!source.retryStorage;
     this.storageFailed = source.storageFailed || !!source.pendingSend;
   }
 
@@ -120,7 +125,9 @@ export class ChatDraft {
       return;
     }
     this.owner.editors.add(this);
-    this.storageFailed = this.unsyncedEdit || this.owner.storageFailed;
+    if (this.version && this.ownerVersion !== this.owner.version) this.previewConflict = true;
+    if (this.owner.saved || this.owner.storageFailed || this.previewConflict) this.awaitingPreviewSave = false;
+    this.storageFailed = this.unsyncedEdit || this.owner.storageFailed || this.previewConflict || this.awaitingPreviewSave;
   }
 
   releasePreview(): void {
@@ -131,6 +138,7 @@ export class ChatDraft {
     this.storageFailed = failed;
     this.editors.forEach(copy => {
       if (copy.version && copy.ownerVersion !== this.version) copy.previewConflict = true;
+      copy.awaitingPreviewSave = false;
       copy.storageFailed = failed || copy.unsyncedEdit || copy.previewConflict;
     });
   }
@@ -167,6 +175,7 @@ export class ChatDraft {
 
   retire(): void {
     this.retired = true;
+    this.awaitingPreviewSave = false;
     this.deferred = undefined;
     this.owner?.editors.delete(this);
     this.owner = undefined;
