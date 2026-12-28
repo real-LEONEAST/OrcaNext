@@ -1234,7 +1234,7 @@
     },
     { "name": "agent22_delete_title", "value": "Permanently delete chat" },
     { "name": "agent22_delete_action", "value": "Delete chat" },
-    { "name": "agent22_delete_message", "value": "“%s” will be permanently deleted from the host. This cannot be undone." },
+    { "name": "agent22_delete_message", "value": "“%s” and its unsent local draft will be permanently deleted. This cannot be undone." },
     { "name": "agent22_delete_unknown", "value": "Deletion is unconfirmed. Refresh history to check the host." },
     { "name": "agent22_delete_tabs_unknown", "value": "Deletion is unconfirmed. Check the refreshed chat list." },
     { "name": "agent22_delete_workers", "value": "An orchestration is still waiting for this chat." },

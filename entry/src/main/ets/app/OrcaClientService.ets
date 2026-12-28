@@ -22,7 +22,7 @@ import {
 } from '../session/PairingRecovery';
 import { AssetCredentialStore, PreferencesHostStore, openChatTailCache } from '../storage/HarmonyStores';
 import { ChatTailCache } from '../storage/ChatTailCache';
-import { snapshots } from '../storage/EncryptedSnapshotCache';
+import { digest, pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost, endpointVersion, storageError } from '../storage/HostStores';
 import { HostPathMemory, PathScope } from '../transport/HostPathMemory';
 import { LanWebSocketTransport } from '../transport/LanWebSocketTransport';
@@ -111,7 +111,7 @@ function withTransport(stored: StoredHost, preference?: TransportPreference, rou
   const host = stored.profile;
   const profile: HostProfile = {
     hostId: host.hostId, name: host.name, endpoint: host.endpoint, publicKeyB64: host.publicKeyB64,
-    e2eeVersion: host.e2eeVersion, pairedDeviceId: host.pairedDeviceId, hostDescriptor: host.hostDescriptor,
+    e2eeVersion: host.e2eeVersion, pairedDeviceId: host.pairedDeviceId, cacheIncarnation: host.cacheIncarnation, hostDescriptor: host.hostDescriptor,
     transportPreference: preference, relay: route
   };
   return { profile, credentialSlot: stored.credentialSlot, retiredCredentialSlots: stored.retiredCredentialSlots,
@@ -619,7 +619,7 @@ export class OrcaClientService {
         hostId,
         name: name?.trim() || status.machineName || previous?.profile.name || 'Orca',
         endpoint: offer.endpoint, publicKeyB64: offer.publicKeyB64,
-        e2eeVersion: session.e2eeVersion, pairedDeviceId,
+        e2eeVersion: session.e2eeVersion, pairedDeviceId, cacheIncarnation: digest(attempt.slot),
         hostDescriptor: status.hostDescriptor ?? offer.hostDescriptor,
         relay: relay?.endpoint, transportPreference: route ? preference : undefined
       };
@@ -637,6 +637,7 @@ export class OrcaClientService {
       }
       this.checkOperation(operation);
       if (previous) {
+        this.retireLocalState(hostId);
         // A new credential can retain both the public key and the device id.
         try { this.onPairingRetired?.(hostId); } catch { /* The stored credential is already committed. */ }
       }
@@ -885,6 +886,7 @@ export class OrcaClientService {
         await this.removeCredentials(slot);
       }
       await this.hosts.remove(hostId);
+      const cleanup = this.retireLocalState(hostId);
       try { this.onPairingRetired?.(hostId); } catch { /* Removal is committed. */ }
       this.manual.delete(hostId);
       this.paths.clear(hostId);
@@ -895,7 +897,7 @@ export class OrcaClientService {
       }
       this.chatTails.keepHosts(this.hosts.list().map(host => host.profile.hostId));
       await this.chatTails.flush().catch(() => {});
-      await snapshots.removeHost(hostId).catch(() => {});
+      await cleanup;
       this.diagnostics.delete(hostId);
       if (this.selectedId === hostId) {
         this.selectedId = undefined;
@@ -904,6 +906,23 @@ export class OrcaClientService {
     } finally {
       this.operations.delete(hostId);
     }
+  }
+
+  private retireLocalState(host: string): Promise<void> {
+    this.chatTails.forget(host);
+    this.drafts.retire(host);
+    const previews = snapshots.removeHost(host).catch(() => {});
+    const drafts = this.drafts.storage?.forget(host).catch(() => {});
+    return Promise.all([previews, drafts]).then(() => {});
+  }
+
+  async chatDeleted(host: string, session: string, epoch: number): Promise<void> {
+    const snapshot = this.getHostSnapshot(host);
+    const identity = pairingScope(snapshot?.profile);
+    if (!identity || snapshot?.connectionEpoch !== epoch) return;
+    this.chatTails.remove(host, session);
+    await Promise.all([this.drafts.remove(host, session), this.chatTails.flush(),
+      snapshots.invalidate(host, snapshotKind('activity', identity))]);
   }
 
   setForegroundTarget(id: string): void {

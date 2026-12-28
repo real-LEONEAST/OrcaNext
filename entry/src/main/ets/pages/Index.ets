@@ -2679,7 +2679,6 @@ struct Index {
         this.drafts = this.client.drafts;
         this.client.onMemoryPressure = () => this.drafts.trim(1);
         this.client.onPairingRetired = (id: string) => {
-          this.drafts.retire(id);
           this.discardHostPages(id);
         };
         this.homeBotCatalog = new HomeBots(this.client, (rows: HomeBotRow[]) => this.publishBotCounts(rows));

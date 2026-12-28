@@ -261,7 +261,7 @@ export struct AgentHistorySheet {
     try {
       const result = await this.service!.rpcFor(this.hostId).deleteChat(chat.sessionId);
       if (result.outcome === 'deleted' || result.reason === 'not-found') {
-        this.service!.chatTails.remove(this.hostId, chat.sessionId);
+        await this.service!.chatDeleted(this.hostId, chat.sessionId, epoch);
         if (this.current(request, epoch)) {
           deleted = true;
           this.rows = this.rows.filter(value => value.chat?.sessionId !== chat.sessionId);

@@ -124,8 +124,11 @@ export class EncryptedChatArchive implements ChatArchive {
 
   remove(host: string, scope: string, session: string): Promise<void> {
     return this.files.run(async () => {
-      await this.retire(legacyName(host, scope), host, scope, session, () => true);
-      await this.files.remove(chatName(host, scope, session));
+      try {
+        await this.retire(legacyName(host, scope), host, scope, session, () => true);
+      } finally {
+        await this.files.remove(chatName(host, scope, session));
+      }
     });
   }
 

@@ -1234,7 +1234,7 @@
     },
     { "name": "agent22_delete_title", "value": "永久删除会话" },
     { "name": "agent22_delete_action", "value": "删除会话" },
-    { "name": "agent22_delete_message", "value": "“%s”将从主机永久删除，此操作无法撤销。" },
+    { "name": "agent22_delete_message", "value": "将永久删除主机上的“%s”和本机未发送的草稿。此操作无法撤销。" },
     { "name": "agent22_delete_unknown", "value": "删除结果待确认，请刷新历史查看主机状态。" },
     { "name": "agent22_delete_tabs_unknown", "value": "删除结果待确认，请查看刷新后的会话列表。" },
     { "name": "agent22_delete_workers", "value": "还有编排任务正在等待该会话。" },

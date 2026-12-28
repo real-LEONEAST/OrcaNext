@@ -68,7 +68,7 @@ import { META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
-import { CHAT_NETWORK_PAGE_SIZE } from '../storage/CachePolicy';
+import { CHAT_NETWORK_PAGE_SIZE, PREVIEW_GRACE_MS } from '../storage/CachePolicy';
 import { ChatCacheLocation } from '../storage/ChatTailCache';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { ChatMediaRef, chatSections } from './models/ChatMarkdown';
@@ -270,6 +270,7 @@ export struct ChatPane {
   private atTail = false;
   private visible = false;
   private activeEpoch = 0;
+  private cacheCurrent?: () => boolean;
   private previewIdentity = '';
   private savedHome = '';
   private slowTimer = -1;
@@ -288,18 +289,21 @@ export struct ChatPane {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.previewIdentity = host?.state === ConnectionState.Failed || host?.fault?.action === 'pair' ?
       '' : pairingScope(host?.profile);
+    this.cacheCurrent = this.service!.chatTails.lease(this.hostId, this.sessionId);
     this.showPreview();
-    this.syncConnection();
     const hostId = this.hostId;
     const session = this.sessionId;
     const pairing = this.previewIdentity;
     const version = this.windowVersion;
-    this.service!.chatTails.hydrate(hostId, pairing, session).then(() => {
+    this.previewReady = this.service!.chatTails.hydrate(hostId, pairing, session).then(() => {
       if (this.visible && hostId === this.hostId && session === this.sessionId && pairing === this.previewIdentity &&
         version === this.windowVersion && !this.draft.retired &&
         pairingScope(this.service!.getHostSnapshot(hostId)?.profile) === pairing) this.showPreview();
     });
+    this.syncConnection();
   }
+
+  private previewReady?: Promise<void>;
 
   private showPreview(): void {
     const cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
@@ -501,6 +505,7 @@ export struct ChatPane {
     const host = this.hostId;
     const session = this.sessionId;
     const connection = this.connectionEpoch;
+    if (this.cacheCurrent) this.cacheCurrent = this.service!.chatTails.lease(host, session);
     const current = (): boolean => this.visible && this.online && connection === this.connectionEpoch &&
       host === this.hostId && session === this.sessionId && generation === this.generation;
     this.loading = !this.timeline.journalEpoch;
@@ -530,6 +535,9 @@ export struct ChatPane {
       this.service!.chatRequested(host);
       if (!this.readOnly) this.loadCapabilities(generation).catch(() => {});
       const result = await tailRequest;
+      if (this.previewReady && !this.timeline.journalEpoch) {
+        await Promise.race([this.previewReady, new Promise<void>(resolve => setTimeout(resolve, PREVIEW_GRACE_MS))]);
+      }
       if (!current()) {
         return;
       }
@@ -959,11 +967,13 @@ export struct ChatPane {
     this.settlePublishedSend();
     const location: ChatCacheLocation | undefined = this.cacheTabId && this.worktreeId ?
       { tabId: this.cacheTabId, worktreeId: this.worktreeId } : undefined;
-    this.service!.chatTails.write(this.hostId, this.sessionId, this.timeline.journalEpoch,
-      ordered, location, this.botHome && !this.readOnly ? this.botId : undefined, this.previewIdentity);
-    if (this.botHome && !this.readOnly && this.botId && this.savedHome !== this.sessionId && this.canWrite) {
-      this.savedHome = this.sessionId;
-      snapshots.write(this.hostId, snapshotKind('home', this.previewIdentity, this.botId), { home: this.sessionId });
+    if (!this.draft.retired && (!this.cacheCurrent || this.cacheCurrent())) {
+      this.service!.chatTails.write(this.hostId, this.sessionId, this.timeline.journalEpoch,
+        ordered, location, this.botHome && !this.readOnly ? this.botId : undefined, this.previewIdentity);
+      if (this.botHome && !this.readOnly && this.botId && this.savedHome !== this.sessionId && this.canWrite) {
+        this.savedHome = this.sessionId;
+        snapshots.write(this.hostId, snapshotKind('home', this.previewIdentity, this.botId), { home: this.sessionId });
+      }
     }
     if (scroll) {
       this.scheduleBottom();
@@ -2296,7 +2306,7 @@ export struct ChatPane {
   }
 
   private rememberReading(): void {
-    if (!this.visible || !this.previewIdentity || this.draft.retired || !this.lastDisplayRows.length) return;
+    if (!this.visible || !this.previewIdentity || this.draft.retired || (this.cacheCurrent && !this.cacheCurrent()) || !this.lastDisplayRows.length) return;
     const first = Math.max(this.firstVisible, this.historyHeader());
     let offset = 0;
     if (!this.follow) {

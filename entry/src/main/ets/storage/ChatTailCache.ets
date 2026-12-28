@@ -467,9 +467,19 @@ function previewItem(item: ChatItem): ChatItem | undefined {
 }
 
 export class ChatTailCache {
+  private readonly leases = new Map<string, number>();
+  private revision = 0;
+
+  lease(host: string, session: string): () => boolean {
+    const key = this.key(host, session);
+    const revision = this.leases.get(key) ?? ++this.revision;
+    this.leases.set(key, revision);
+    return () => this.enabled && this.leases.get(key) === revision;
+  }
   private readonly loading = new Map<string, Hydration>();
   private readonly knownHosts = new Set<string>();
   private readonly dirty = new Map<string, CachedChatTail>();
+  private readonly writing = new Set<CachedChatTail>();
   private readonly archive?: ChatArchive;
 
   hydrate(host: string, pairing: string, session: string): Promise<CachedChatTail | undefined> {
@@ -480,6 +490,7 @@ export class ChatTailCache {
     const key = this.key(host, session);
     const hit = this.localPreview(host, pairing, session) ?? this.dirty.get(key);
     if (hit?.pairing === pairing && this.current(hit)) {
+      if (!this.entries.has(key)) this.restore([hit]);
       this.read(host, session);
       return Promise.resolve(hit);
     }
@@ -503,16 +514,24 @@ export class ChatTailCache {
 
   private markDirty(key: string): void {
     const entry = this.entries.get(key);
-    if (this.archive && entry) this.dirty.set(key, entry.page);
+    if (!this.archive || !entry) return;
+    const page = entry.page;
+    const snapshot: CachedChatTail = { hostId: page.hostId, pairing: page.pairing, sessionId: page.sessionId,
+      epoch: page.epoch, location: page.location, homeBotId: page.homeBotId, items: page.items,
+      savedAt: page.savedAt, position: page.position };
+    this.dirty.set(key, snapshot);
   }
 
   private persist(): Promise<void> {
     const disk = this.archive!;
     const work: Promise<void>[] = [];
     this.dirty.forEach((page, key) => {
+      if (this.writing.has(page)) return;
+      this.writing.add(page);
       const current = (): boolean => this.enabled && this.dirty.get(key) === page &&
         disk.identity(page.hostId) === page.pairing;
       work.push(disk.save(page, current).then(() => {
+        this.writing.delete(page);
         if (this.dirty.get(key) === page) this.dirty.delete(key);
       }));
     });
@@ -590,7 +609,8 @@ export class ChatTailCache {
   // Pure lookup. Legacy entries without a pairing fingerprint cannot bootstrap a preview.
   localPreview(hostId: string, pairing: string, sessionId: string, worktreeId: string = '',
     tabId: string = '', homeBotId: string = ''): CachedChatTail | undefined {
-    if (!pairing || (!sessionId && !worktreeId && !homeBotId)) return undefined;
+    if (!pairing || (!sessionId && !worktreeId && !homeBotId) ||
+      (this.archive && this.archive.identity(hostId) !== pairing)) return undefined;
     return this.pages().reverse().find(page =>
       page.hostId === hostId && pairing === page.pairing && (!sessionId || sessionId === page.sessionId) &&
       (!worktreeId || page.location?.worktreeId === worktreeId) && (!tabId || page.location?.tabId === tabId) &&
@@ -676,6 +696,7 @@ export class ChatTailCache {
 
   remove(hostId: string, sessionId: string): void {
     const key = this.key(hostId, sessionId);
+    this.leases.delete(key);
     this.loading.delete(key);
     this.dirty.delete(key);
     const identity = this.archive?.identity(hostId);
@@ -691,6 +712,9 @@ export class ChatTailCache {
 
   forget(host: string): void {
     this.knownHosts.delete(host);
+    this.leases.forEach((_revision, key) => {
+      if ((JSON.parse(key) as string[])[0] === host) this.leases.delete(key);
+    });
     this.loading.forEach((job, key) => { if (job.host === host) this.loading.delete(key); });
     this.dirty.forEach((page, key) => { if (page.hostId === host) this.dirty.delete(key); });
     this.entries.forEach((entry, key) => { if (entry.page.hostId === host) this.delete(key); });
@@ -698,6 +722,7 @@ export class ChatTailCache {
   }
 
   keepHosts(hostIds: string[]): void {
+    if (!hostIds.length) this.leases.clear();
     if (this.archive) {
       this.knownHosts.forEach(host => { if (!hostIds.includes(host)) this.forget(host); });
       hostIds.forEach(host => this.knownHosts.add(host));
@@ -752,10 +777,10 @@ export class ChatTailCache {
       }
     }
     if (!page.items.length) {
-      return this.delete(key);
+      return this.delete(key) || !!this.archive;
     }
     page.items.reverse();
-    if (prior && key === this.newestKey() && this.current(prior.page) && this.sameScope(page, prior.page)) {
+    if (prior && this.current(prior.page) && this.sameScope(page, prior.page)) {
       const elapsed = savedAt - (prior.page.savedAt ?? 0);
       const stablePage: CachedChatTail = {
         hostId: page.hostId, sessionId: page.sessionId, epoch: page.epoch, items: page.items,

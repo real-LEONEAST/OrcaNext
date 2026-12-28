@@ -201,6 +201,8 @@ export default class EntryAbility extends UIAbility {
     this.stopHosts?.();
     this.stopHosts = undefined;
     // Drain already queued manual choices. System teardown never sets a manual pause.
+    await this.client?.drafts.storage?.flush();
+    await this.client?.chatTails.flush().catch(() => {});
     await this.client?.disconnectAll();
   }
 

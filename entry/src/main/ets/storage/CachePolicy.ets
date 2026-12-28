@@ -10,4 +10,5 @@ export const CACHE_AGE_MS = 14 * 86400000;
 export const DRAFT_TOTAL_BYTES = 4 * 1024 * 1024;
 export const DRAFT_AGE_MS = 30 * 86400000;
 export const WRITE_DELAY_MS = 600;
+export const PREVIEW_GRACE_MS = 80;
 export const ANCHOR_PAGE_LIMIT = 3;

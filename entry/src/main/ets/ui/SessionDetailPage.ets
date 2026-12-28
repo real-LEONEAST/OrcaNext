@@ -791,7 +791,7 @@ export struct SessionDetailPage {
     try {
       const result = await this.service!.rpcFor(hostId).deleteChat(sessionId);
       if (result.outcome === 'deleted' || result.reason === 'not-found') {
-        this.service!.chatTails.remove(hostId, sessionId);
+        await this.service!.chatDeleted(hostId, sessionId, epoch);
       } else {
         problem = chatDeleteRefusal(result.reason);
       }

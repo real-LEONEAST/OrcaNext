@@ -127,3 +127,26 @@ test('user gesture supersedes deferred seek and delayed restore; programmatic se
   r.stop(capturePosition(rows,'e',0,0,true));r.restore(point);
   assert.equal(r.point.follow,true);assert.equal(r.requestPage(),false);
 });
+
+test('session leases expire on clear, disable and removal, never on disconnection or for a different chat',async()=>{
+  const cache=open(),a=cache.lease(host,'a'),b=cache.lease(host,'b');
+  store(cache,'a');store(cache,'b');await cache.flush();
+  cache.remove(host,'a');await cache.flush();
+  assert.equal(a(),false);assert.equal(b(),true);
+  assert.equal(files.size,1);
+  cache.setEnabled(false);cache.setEnabled(true);await cache.flush();
+  assert.equal(b(),false);assert.equal(files.size,0);
+  assert.notEqual(pairingScope({...profile,cacheIncarnation:'replacement'}),scope);
+});
+test('mixed directory and full-size chat budgets are inclusive and enforced on both writers',async()=>{
+  const dev=disk(),c=open(dev);
+  const groups=Array(1800).fill({id:'1',name:'long label '.repeat(46),members:[]});
+  for(let i=0;i<23;i++)await dev.write('d'+i,'groups',{groups});
+  const batch=Array.from({length:200},(_,i)=>({...items('汉'.repeat(12000))[0],itemId:'r'+i,sequence:i}));
+  for(let j=0;j<26;j++){c.write(host,'large'+j,'E',batch,undefined,undefined,scope);await c.flush()}
+  await dev.write('extra','groups',{groups});
+  const chats=[...files].filter(([k])=>k.includes('-c2-')).map(([,v])=>v);
+  const sum=arr=>arr.reduce((n,b)=>n+b.length,0);
+  assert.ok(chats.length<=24 && chats.length>18);assert.ok(sum(chats)<=12*1024*1024);
+  assert.ok(chats.every(v=>v.length<=512*1024));assert.ok(sum([...files.values()])<=32*1024*1024);
+});

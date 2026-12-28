@@ -27,8 +27,10 @@ export function digest(value: string): string {
 }
 
 export function pairingScope(profile?: HostProfile): string {
-  return profile?.hostId && profile.publicKeyB64 ? digest(JSON.stringify([profile.hostId,
-    profile.publicKeyB64, profile.pairedDeviceId, profile.hostDescriptor?.installationId])) : '';
+  if (!profile?.hostId || !profile.publicKeyB64) return '';
+  const original = digest(JSON.stringify([profile.hostId, profile.publicKeyB64, profile.pairedDeviceId,
+    profile.hostDescriptor?.installationId]));
+  return profile.cacheIncarnation ? digest(JSON.stringify([original, profile.cacheIncarnation])) : original;
 }
 
 export type SnapshotType = 'bots' | 'groups' | 'repos' | 'worktrees' | 'activity' | 'tasks' | 'items' | 'chats' | 'home' | 'tails';
@@ -518,6 +520,10 @@ export class EncryptedSnapshotCache {
     });
     if (!this.directory) return Promise.resolve();
     return this.queue(() => this.files.clear(prefix));
+  }
+
+  invalidate(hostId: string, kind: string): Promise<void> {
+    return this.erase(digest(hostId) + '-' + digest(kind));
   }
 
   removeHost(hostId: string): Promise<void> {
