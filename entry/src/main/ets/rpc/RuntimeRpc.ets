@@ -748,6 +748,7 @@ export class RuntimeRpc {
   private readingStatus?: Promise<RuntimeStatus>;
   private readingEpoch = -1;
   private statusGeneration = 0;
+  private chatStatusEpoch = -1;
   private chatStatusStream?: SessionSubscription;
   private chatStatusReady = false;
   private chatStatusFailed = false;
@@ -1757,53 +1758,103 @@ export class RuntimeRpc {
   }
 
   observeChatStatus(sessionId: string, listener: (status: ChatStatus | undefined, confirmed: boolean) => void): () => void {
-    return this.observeChatStatuses((statuses, ready, failed, event) => {
+    return this.observeChatStatuses((statuses, ready, failed, _generation, event) => {
       // Only a complete snapshot or an explicit removal can establish that a question is gone.
       const removed = event?.type === 'removed' && event.sessionIds?.includes(sessionId) === true;
       listener(statuses.get(sessionId), removed || (ready && !failed));
     });
   }
 
-  observeChatStatuses(listener: (statuses: Map<string, ChatStatus>, ready: boolean, failed: boolean,
-    event?: ChatStatusEvent) => void): () => void {
-    const notify = (event?: ChatStatusEvent): void =>
-      listener(this.chatStatuses, this.chatStatusReady, this.chatStatusFailed, event);
-    if (!this.chatStatusStream) {
-      this.chatStatusReady = false;
-      this.chatStatusFailed = false;
-      const generation = ++this.statusGeneration;
-      this.chatStatusStream = this.session.subscribe('agentSession.subscribeStatus', undefined, '', () => undefined,
-        (value?: Object, error?: Error) => {
-          if (generation !== this.statusGeneration) return;
-          const event = value as ChatStatusEvent | undefined;
-          if (error || event?.type === 'end') {
-            this.statusGeneration++;
-            this.chatStatusStream?.unsubscribe().catch(() => {});
-            this.chatStatusStream = undefined;
-            this.chatStatusReady = false;
-            this.chatStatusFailed = true;
-            this.chatStatuses.clear();
-          } else if (event?.type === 'snapshot') {
-            this.chatStatusReady = Array.isArray(event.sessions);
-            this.chatStatusFailed = !this.chatStatusReady;
-            this.chatStatuses.clear();
-            if (Array.isArray(event.sessions)) event.sessions.forEach(status => this.chatStatuses.set(status.sessionId, status));
-          } else if (event?.type === 'status' && event.session) {
-            this.chatStatuses.set(event.session.sessionId, event.session);
-          } else if (event?.type === 'removed') {
-            event.sessionIds?.forEach(id => this.chatStatuses.delete(id));
-          }
-          this.chatStatusListeners.forEach(read => read(error ? undefined : event));
-        });
+  // Only the generation whose first snapshot timed out is eligible for replacement.
+  retryChatStatuses(generation: number): void {
+    if (!this.chatStatusStream || this.chatStatusReady || this.chatStatusEpoch !== this.session.connectionEpoch ||
+      generation !== this.statusGeneration) return;
+    this.closeChatStatusStream(false);
+    this.ensureChatStatusStream();
+  }
+
+  private closeChatStatusStream(failed: boolean): void {
+    const stream = this.chatStatusStream;
+    this.statusGeneration++;
+    this.chatStatusStream = undefined;
+    this.chatStatusReady = false;
+    this.chatStatusFailed = failed;
+    this.chatStatuses.clear();
+    stream?.unsubscribe().catch(() => {});
+  }
+
+  private publishChatStatuses(event?: ChatStatusEvent): void {
+    this.chatStatusListeners.forEach(read => {
+      try {
+        read(event);
+      } catch {
+        // A detached page must not interrupt the other consumers of this host stream.
+      }
+    });
+  }
+
+  private startChatStatusStream(): void {
+    const generation = ++this.statusGeneration;
+    const epoch = this.session.connectionEpoch;
+    this.chatStatusEpoch = epoch;
+    this.chatStatusFailed = false;
+    const stream = this.session.subscribe('agentSession.subscribeStatus', undefined, '', () => undefined,
+      (value?: Object, error?: Error) => {
+        if (generation !== this.statusGeneration || epoch !== this.session.connectionEpoch) return;
+        const event = value as ChatStatusEvent | undefined;
+        if (error || event?.type === 'end') {
+          this.closeChatStatusStream(true);
+        } else if (event?.type === 'snapshot') {
+          this.chatStatusReady = Array.isArray(event.sessions);
+          this.chatStatusFailed = !this.chatStatusReady;
+          this.chatStatuses.clear();
+          if (Array.isArray(event.sessions)) event.sessions.forEach(status => this.chatStatuses.set(status.sessionId, status));
+        } else if (event?.type === 'status' && event.session) {
+          this.chatStatuses.set(event.session.sessionId, event.session);
+        } else if (event?.type === 'removed') {
+          event.sessionIds?.forEach(id => this.chatStatuses.delete(id));
+        }
+        this.publishChatStatuses(error ? undefined : event);
+      });
+    // A synchronous end can invalidate a stream even before subscribe returns its handle.
+    if (generation !== this.statusGeneration) {
+      stream.unsubscribe().catch(() => {});
+      return;
     }
+    this.chatStatusStream = stream;
+    if (!this.chatStatusReady && !this.chatStatusFailed) this.publishChatStatuses();
+  }
+
+  private ensureChatStatusStream(): void {
+    if (this.chatStatusEpoch !== this.session.connectionEpoch) {
+      if (this.chatStatusStream) this.closeChatStatusStream(false);
+      // Observers from a previous connection cannot consume or keep the new stream alive.
+      this.chatStatusListeners.clear();
+    }
+    if (this.chatStatusStream) return;
+    try {
+      this.startChatStatusStream();
+    } catch (error) {
+      this.closeChatStatusStream(true);
+      this.publishChatStatuses();
+      throw error as Error;
+    }
+  }
+
+  observeChatStatuses(listener: (statuses: Map<string, ChatStatus>, ready: boolean, failed: boolean,
+    generation: number, event?: ChatStatusEvent) => void): () => void {
+    const epoch = this.session.connectionEpoch;
+    const notify = (event?: ChatStatusEvent): void => {
+      if (epoch === this.session.connectionEpoch) {
+        listener(this.chatStatuses, this.chatStatusReady, this.chatStatusFailed, this.statusGeneration, event);
+      }
+    };
+    this.ensureChatStatusStream();
     this.chatStatusListeners.add(notify);
     notify();
     return () => {
       if (!this.chatStatusListeners.delete(notify) || this.chatStatusListeners.size) return;
-      this.statusGeneration++;
-      this.chatStatusStream?.unsubscribe().catch(() => {});
-      this.chatStatusStream = undefined;
-      this.chatStatuses.clear();
+      this.closeChatStatusStream(false);
     };
   }
 

@@ -319,3 +319,197 @@ test('D7 a chat with its own ask plus a worker is two sources even with repeated
   assert.deepEqual(botChatAsks([row,row],new Map([['one',{sessionId:'one',awaitsQuestion:{itemId:'q'}}]]))
     .map(a=>a.key),['chat:one','worker:w']);
 });
+
+function statusTransport() {
+  const frames = [], stopped = [];
+  const host = { profile, state: ConnectionState.Connected, connectionEpoch: 1 };
+  const wire = {
+    get connectionEpoch() { return host.connectionEpoch; },
+    subscribe(method, _params, _un, _args, receive) {
+      assert.equal(method, 'agentSession.subscribeStatus');
+      const index = frames.length;
+      frames.push(receive);
+      return { unsubscribe: async () => { stopped.push(index); } };
+    }
+  };
+  const rpc = new RuntimeRpc(wire, {});
+  rpc.status = async () => ({ capabilities: [BOTS_MOBILE, CHAT_STATUS_FEED, BOTS_ITEMS] });
+  const tree = { chats: [{ chatId: 'stable', liveSessionId: 'two' }] };
+  rpc.readBotChatTree = async () => tree;
+  const ask = { sessionId: 'two', awaitsQuestion: { itemId: 'ask', text: 'current' } };
+  return { frames, stopped, host, rpc, tree, ask };
+}
+
+function retainedItems({ host, rpc }) {
+  const route = { hostId: 'h', bot, identity };
+  const service = { getHostSnapshot: () => host, rpcFor: () => rpc };
+  const root = handlers(index, 'needsYouCount updateDetailCount', {
+    sharedNeedsYou: { h: { bot: 1 } }, countRoute: route, client: service
+  });
+  const timers = new Map(), clicks = [];
+  const previous = { key: 'chat:one', chat: old, question: 'old' };
+  let timer = 0;
+  const meta = handlers(index.slice(index.indexOf('struct BotDetailPage {')),
+    'loadMeta metaChanged botSegmentOptions aboutToDisappear', {
+      service, route, chatsRequest: 0, epoch: 1, active: true, visible: true, chatIdentity: identity,
+      state: host.state, itemCount: 1, needsYouCount: 1, asks: [previous],
+      onBadge: (...args) => root.updateDetailCount(route, ...args)
+    }, {
+      readBotConversations, BOTS_MOBILE, CHAT_STATUS_FEED, botChatAsks, botItemsLabel: String,
+      setTimeout(fn, ms) { assert.equal(ms, 10000); timers.set(++timer, fn); return timer; },
+      clearTimeout(id) { timers.delete(id); }
+    });
+  const list = handlers(items, 'manualRefresh openAsk visibleAsks online allConfirmed', {
+    visible: true, embedded: true, active: true, confirmed: true, state: host.state,
+    onItemsChanged: () => meta.loadMeta(true), requestRefresh: noop, onAsk: chat => clicks.push(chat.liveSessionId)
+  });
+  function sync() {
+    return Object.assign(list, { chatAsks: meta.asks, chatError: meta.metaFailed,
+      chatLoading: meta.chatsLoading, chatConfirmed: meta.chatConfirmed });
+  }
+  function expire() {
+    assert.equal(timers.size, 1);
+    const [[id, fn]] = timers;
+    timers.delete(id);
+    fn();
+    assert.equal(meta.metaFailed, true);
+    assert.equal(sync().allConfirmed(), false);
+    return fn;
+  }
+  function confirm() {
+    assert.equal(sync().allConfirmed(), true);
+    assert.equal(list.visibleAsks().length, 1);
+    assert.equal(list.visibleAsks()[0].chat.liveSessionId, 'two');
+    assert.equal(meta.botSegmentOptions()[0].badgeCount, 2);
+    assert.equal(root.needsYouCount(route), 2);
+    assert.equal(timers.size, 0);
+  }
+  return { meta, list, timers, clicks, previous, sync, expire, confirm };
+}
+
+for (const multiple of [false, true]) {
+  test('D7 manual refresh replaces a stalled stream once before a delayed tree with ' +
+    (multiple ? 'shared observers' : 'one observer'), async () => {
+    const transport = statusTransport();
+    const { frames, stopped, rpc, tree, ask } = transport;
+    const page = retainedItems(transport);
+    const peer = multiple ? retainedItems(transport) : undefined;
+    const observed = [];
+    const stop = multiple ? rpc.observeChatStatus('two', (row, confirmed) => {
+      if (confirmed) observed.push(row?.awaitsQuestion?.itemId);
+    }) : undefined;
+    await page.meta.loadMeta();
+    await peer?.meta.loadMeta();
+    assert.equal(frames.length, 1);
+    frames[0]({ type: 'status', session: { sessionId: 'unrelated' } });
+    const staleTimer = page.expire();
+    const peerTimer = peer?.expire();
+    assert.deepEqual(page.list.visibleAsks(), [page.previous]);
+    page.list.openAsk(page.previous);
+    assert.deepEqual(page.clicks, []);
+    const gate = Promise.withResolvers();
+    rpc.readBotChatTree = () => gate.promise;
+    page.list.manualRefresh();
+    assert.equal(frames.length, 2, 'do not wait for the directory to fence off the stalled subscription');
+    page.list.manualRefresh();
+    peer?.list.manualRefresh();
+    assert.equal(frames.length, 2);
+    assert.deepEqual(stopped, [0]);
+    frames[0]({ type: 'snapshot', sessions: [ask] });
+    frames[0]({ type: 'end' });
+    gate.resolve(tree);
+    await new Promise(setImmediate);
+    staleTimer();
+    peerTimer?.();
+    assert.equal(page.sync().allConfirmed(), false);
+    assert.equal(page.meta.metaFailed, false);
+    assert.equal(page.timers.size, 1);
+    page.list.manualRefresh();
+    await new Promise(setImmediate);
+    assert.equal(frames.length, 2);
+    frames[1]({ type: 'snapshot', sessions: [ask] });
+    page.confirm();
+    peer?.confirm();
+    assert.deepEqual(observed, multiple ? ['ask'] : []);
+    frames[0]({ type: 'removed', sessionIds: ['two'] });
+    frames[0](undefined, new Error('late'));
+    page.confirm();
+    page.list.openAsk(page.previous);
+    page.list.openAsk(page.list.visibleAsks()[0]);
+    assert.deepEqual(page.clicks, ['two']);
+    page.list.manualRefresh();
+    await new Promise(setImmediate);
+    assert.equal(frames.length, 2, 'healthy stream is shared');
+    page.confirm();
+    frames[1]({ type: 'end' });
+    assert.equal(page.sync().allConfirmed(), false);
+    assert.equal(page.list.visibleAsks().length, 1);
+    page.list.openAsk(page.list.visibleAsks()[0]);
+    assert.equal(page.clicks.length, 1);
+    page.list.manualRefresh();
+    await new Promise(setImmediate);
+    assert.equal(frames.length, 3);
+    assert.deepEqual(stopped, [0,1]);
+    frames[1]({ type: 'snapshot', sessions: [ask] });
+    assert.equal(page.sync().allConfirmed(), false);
+    frames[2]({ type: 'snapshot', sessions: [ask] });
+    page.confirm();
+    peer?.confirm();
+    page.meta.active = false;
+    page.meta.metaChanged();
+    page.meta.aboutToDisappear();
+    if (multiple) {
+      assert.deepEqual(stopped, [0,1]);
+      peer.meta.aboutToDisappear();
+      frames[2]({ type: 'status', session: { ...ask, awaitsQuestion: { ...ask.awaitsQuestion, itemId: 'later' } } });
+      assert.equal(observed.at(-1), 'later');
+      stop();
+    }
+    assert.deepEqual(stopped, [0,1,2]);
+  });
+}
+
+test('D7 deadlines and frames from hidden, abandoned or reconnected streams cannot clear newer data', async () => {
+  const transport = statusTransport();
+  const { frames, stopped, host, ask, rpc } = transport;
+  const page = retainedItems(transport);
+  await page.meta.loadMeta();
+  const hiddenTimer = [...page.timers.values()][0];
+  page.meta.active = false;
+  page.meta.metaChanged();
+  assert.equal(page.timers.size, 0);
+  hiddenTimer();
+  page.list.manualRefresh();
+  assert.equal(frames.length, 1);
+  assert.deepEqual(stopped, [0]);
+  page.meta.active = true;
+  await page.meta.loadMeta(true);
+  page.expire();
+  frames[1]({ type: 'snapshot', sessions: [ask] });
+  page.confirm();
+  page.list.manualRefresh();
+  await new Promise(setImmediate);
+  assert.equal(frames.length, 2, 'late full snapshot before refresh is authoritative');
+  const seen = [];
+  const close = rpc.observeChatStatus('two', state => seen.push(state));
+  host.connectionEpoch++;
+  page.meta.epoch = host.connectionEpoch;
+  await page.meta.loadMeta(true);
+  assert.equal(frames.length, 3);
+  assert.deepEqual(stopped, [0,1]);
+  frames[1]({ type: 'snapshot', sessions: [ask] });
+  assert.equal(page.sync().allConfirmed(), false);
+  frames[2]({ type: 'snapshot', sessions: [ask] });
+  page.confirm();
+  assert.equal(seen.length, 1, 'previous connection observer has no authority in the new epoch');
+  frames[2]({ type: 'end' });
+  await page.meta.loadMeta(true);
+  const late = [...page.timers.values()][0];
+  page.meta.aboutToDisappear();
+  assert.equal(page.timers.size, 0);
+  late();
+  assert.equal(page.meta.retryStatuses, undefined);
+  assert.deepEqual(stopped, [0,1,2,3], 'old observers cannot keep the new connection subscribed');
+  close();
+  assert.deepEqual(stopped, [0,1,2,3]);
+});

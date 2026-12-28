@@ -387,6 +387,7 @@ struct BotDetailPage {
   @State private metaFailed: boolean = false;
   @State private chatConfirmed: boolean = false;
   private statusTimer = -1;
+  private retryStatuses?: () => void;
   onBadge?: (epoch: number, asks: number, items: number) => void;
   @State private itemCount: number = -1;
   private stopStatuses?: () => void;
@@ -418,6 +419,7 @@ struct BotDetailPage {
         this.stopStatuses?.();
         this.stopStatuses = undefined;
         clearTimeout(this.statusTimer);
+        this.retryStatuses = undefined;
         this.chatConfirmed = false;
         this.itemCount = -1;
         if (identity !== this.chatIdentity) {
@@ -446,6 +448,7 @@ struct BotDetailPage {
     this.chatsRequest++;
     this.stopStatuses?.();
     clearTimeout(this.statusTimer);
+    this.retryStatuses = undefined;
     this.stopObserving?.();
     this.settingsScope = undefined;
     this.botSettingsOpen = false;
@@ -532,6 +535,7 @@ struct BotDetailPage {
     } else {
       this.chatsRequest++;
       clearTimeout(this.statusTimer);
+      this.retryStatuses = undefined;
       this.chatConfirmed = false;
       this.stopStatuses?.();
       this.stopStatuses = undefined;
@@ -551,12 +555,16 @@ struct BotDetailPage {
     this.chatConfirmed = false;
     this.metaFailed = false;
     clearTimeout(this.statusTimer);
+    const retry = this.retryStatuses;
+    this.retryStatuses = undefined;
     const request = ++this.chatsRequest;
     const identity = this.chatIdentity;
     const current = (): boolean => request === this.chatsRequest && this.visible && this.route === route && this.active &&
       this.chatIdentity === identity && this.state === ConnectionState.Connected && this.epoch === epoch;
     try {
       const rpc = this.service!.rpcFor(route.hostId);
+      // Retire the timed-out stream before a delayed tree read can accept another frame from it.
+      if (force) retry?.();
       const status = await rpc.status();
       if (!current()) return;
       const caps = status.capabilities;
@@ -566,9 +574,13 @@ struct BotDetailPage {
       this.botChats = chats;
       const previous = this.stopStatuses;
       let waiting = false;
-      const publish = (statuses?: Map<string, ChatStatus>, ready: boolean = true, failed: boolean = false): void => {
+      let observedGeneration = -1;
+      const publish = (statuses?: Map<string, ChatStatus>, ready: boolean = true, failed: boolean = false,
+        generation: number = -1): void => {
         if (!current() || this.service!.rpcFor(route.hostId) !== rpc) return;
-        if (!ready && !failed && waiting) return;
+        if (!ready && !failed && waiting && observedGeneration === generation) return;
+        observedGeneration = generation;
+        this.retryStatuses = undefined;
         clearTimeout(this.statusTimer);
         this.chatConfirmed = ready && !failed;
         this.metaFailed = failed;
@@ -576,7 +588,10 @@ struct BotDetailPage {
         waiting = this.chatsLoading;
         if (waiting) {
           this.statusTimer = setTimeout(() => {
-            if (current() && this.chatsLoading) {
+            if (current() && this.chatsLoading && observedGeneration === generation) {
+              this.retryStatuses = () => {
+                if (this.service!.rpcFor(route.hostId) === rpc) rpc.retryChatStatuses(generation);
+              };
               this.chatsLoading = false;
               this.metaFailed = true;
             }
