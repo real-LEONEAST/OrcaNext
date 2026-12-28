@@ -1,6 +1,6 @@
 import nacl from './vendor/tweetnacl/nacl';
 import { RandomSource } from './Random';
-import { concatBytes, equalBytes, fromBase64, readUtf8, toBase64, utf8 } from '../protocol/Bytes';
+import { concatBytes, decodeCanonicalBase64, equalBytes, readUtf8, toBase64, utf8 } from '../protocol/Bytes';
 import { SessionKeys } from './KeySchedule';
 
 export const FRAME_TEXT = 0;
@@ -43,7 +43,7 @@ export abstract class FrameCipher {
   }
 
   openText(frame: string): string {
-    return readUtf8(this.open(fromBase64(frame), FRAME_TEXT));
+    return readUtf8(this.open(decodeCanonicalBase64(frame), FRAME_TEXT));
   }
 }
 

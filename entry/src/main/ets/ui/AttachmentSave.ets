@@ -4,7 +4,6 @@ import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { attachmentDisplayName, botAttachmentFile } from '../rpc/BotItemAttachments';
-import { ATTACHMENT_RANGE_BYTES } from '../rpc/ChatMedia';
 import { RpcError } from '../rpc/RpcConnection';
 import type { RuntimeRpc } from '../rpc/RuntimeRpc';
 import type { DeliveryStage } from './models/AttachmentDelivery';
@@ -97,9 +96,12 @@ async function copyToSelection(local: string, uri: string, size: number, transfe
       checkActive(transfer);
       transfer.progress('copy', 0, size);
       let copied = 0;
+      let buffer = new ArrayBuffer(Math.min(1024 * 1024, size));
       while (copied < size) {
         checkActive(transfer);
-        const buffer = new ArrayBuffer(Math.min(ATTACHMENT_RANGE_BYTES, size - copied));
+        if (size - copied < buffer.byteLength) {
+          buffer = new ArrayBuffer(size - copied);
+        }
         const read = await fileIo.read(input, buffer);
         if (read !== buffer.byteLength) {
           throw new RpcError('attachment_incomplete', 'Incomplete cache read');
@@ -145,7 +147,9 @@ export async function transferAttachment(context: common.UIAbilityContext, trans
       const size = await withFile(local, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY,
         async (output: number): Promise<number> => {
           const length = await transfer.rpc.downloadAttachment(file.path, transfer.runtimeId, transfer.connectionEpoch,
-            transfer.active, bytes => fileIo.write(output, bytes.slice().buffer as ArrayBuffer),
+            transfer.active, bytes => fileIo.write(output,
+              bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ?
+                bytes.buffer as ArrayBuffer : bytes.slice().buffer as ArrayBuffer),
             (received, total) => transfer.progress('download', received, total));
           checkActive(transfer);
           await fileIo.fsync(output);

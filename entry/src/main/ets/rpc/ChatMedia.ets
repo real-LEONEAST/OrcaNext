@@ -2,7 +2,8 @@ export interface ChatMediaRef { kind: string; source: string; title: string }
 export const VISUAL_MAX_BYTES = 512 * 1024;
 export const VISUAL_INLINE_MAX_CHARS = 3 * 1024 * 1024;
 export const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
-export const ATTACHMENT_RANGE_BYTES = 192 * 1024;
+// Largest multiple of three within the 256 KiB RPC limit. Only the last range needs Base64 padding.
+export const ATTACHMENT_RANGE_BYTES = 262143;
 export const ATTACHMENT_READ = 'native-chat.text-attachment-read.v1';
 export interface VisualReply { ok: boolean; revision?: string; html?: string }
 export interface VisualImagePage {
