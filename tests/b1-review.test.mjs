@@ -842,3 +842,18 @@ for (const valid of [false,true])test('a pending host change also gates side act
   await ui.loadRequests(ui.requestMarker,false);
   assert.deepEqual(calls,valid?['continue','mcp','release','requests']:[]);
 });
+
+test('inline Bot answers require a current connection in addition to a loaded matching journal',()=>{
+  const ui=handlers(pane,'timelineReady canAnswerItems',{
+    journalEpoch:'E',timeline:{journalEpoch:'E'},loading:false,online:true,readOnly:false,
+    canWrite:true,canOpenBotItem:true,chatCurrent:()=>true
+  });
+  assert.equal(ui.canAnswerItems(),true);
+  for(const change of [{journalEpoch:''},{journalEpoch:'stale'},{loading:true},{online:false},
+    {readOnly:true},{canWrite:false},{canOpenBotItem:false},{chatCurrent:()=>false}]){
+    const before={...ui};
+    Object.assign(ui,change);
+    assert.equal(ui.canAnswerItems(),false);
+    Object.assign(ui,before);
+  }
+});
