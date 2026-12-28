@@ -150,3 +150,20 @@ test('mixed directory and full-size chat budgets are inclusive and enforced on b
   assert.ok(chats.length<=24 && chats.length>18);assert.ok(sum(chats)<=12*1024*1024);
   assert.ok(chats.every(v=>v.length<=512*1024));assert.ok(sum([...files.values()])<=32*1024*1024);
 });
+
+test('empty remote history clears stale content without revoking the first actual message', async () => {
+  const cache = open();
+  const current = cache.lease(host, 'a');
+  store(cache, 'a');
+  await cache.flush();
+  cache.write(host, 'a', 'E', [], undefined, undefined, scope);
+  await cache.flush();
+  assert.equal(files.size, 0);
+  assert.equal(current(), true);
+  store(cache, 'a', 'new');
+  await cache.flush();
+  assert.equal((await load(open(), 'a')).items[0].body.blocks[0].text, 'new');
+  cache.remove(host, 'a');
+  assert.equal(current(), false);
+  await cache.flush();
+});

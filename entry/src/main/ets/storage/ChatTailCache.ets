@@ -665,7 +665,7 @@ export class ChatTailCache {
       });
     }
     if (this.store(hostId, sessionId, epoch, items, location, homeBotId, pairing)) {
-      if (!this.entries.has(key)) this.remove(hostId, sessionId);
+      if (!this.entries.has(key)) this.clearPage(hostId, sessionId);
       else this.markDirty(key);
       changed = true;
     }
@@ -697,6 +697,12 @@ export class ChatTailCache {
   remove(hostId: string, sessionId: string): void {
     const key = this.key(hostId, sessionId);
     this.leases.delete(key);
+    this.clearPage(hostId, sessionId);
+  }
+
+  // An empty authoritative window removes stale previews but the open conversation remains live.
+  private clearPage(hostId: string, sessionId: string): void {
+    const key = this.key(hostId, sessionId);
     this.loading.delete(key);
     this.dirty.delete(key);
     const identity = this.archive?.identity(hostId);
