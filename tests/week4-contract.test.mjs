@@ -66,7 +66,7 @@ const methods = ['load', 'receive', 'stopStream', 'syncConnection', 'older', 're
 const js = ts.transpileModule('class Pane {\n' + methods.join('\n') + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText;
-const Pane = Function('workflowSummary', 'CHAT_TAIL_LIMIT', 'localized', '$r', 'friendlyError', 'RpcError',
+const Pane = Function('workflowSummary', 'CHAT_NETWORK_PAGE_SIZE', 'localized', '$r', 'friendlyError', 'RpcError',
   js + '\nreturn Pane;')(workflowSummary, 50, key => key, key => key, error => error.message, Error);
 const noop = () => {};
 const random = { bytes: n => new Uint8Array(n) };

@@ -66,7 +66,8 @@ import { META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
-import { CHAT_TAIL_LIMIT, ChatCacheLocation } from '../storage/ChatTailCache';
+import { CHAT_NETWORK_PAGE_SIZE } from '../storage/CachePolicy';
+import { ChatCacheLocation } from '../storage/ChatTailCache';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { ChatMediaRef, chatSections } from './models/ChatMarkdown';
 import { ChatTimeline } from './models/ChatTimeline';
@@ -494,7 +495,7 @@ export struct ChatPane {
     this.permissionOwn = false;
     try {
       const rpc = this.service!.rpcFor(this.hostId);
-      const tailRequest = rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: CHAT_TAIL_LIMIT });
+      const tailRequest = rpc.readChat({ sessionId: this.sessionId, direction: 'tail', limit: CHAT_NETWORK_PAGE_SIZE });
       this.service!.chatRequested(host);
       if (!this.readOnly) this.loadCapabilities(generation).catch(() => {});
       const result = await tailRequest;
@@ -509,7 +510,7 @@ export struct ChatPane {
       this.replaceWorkState(result.page);
       this.submissions = result.page.submissions ?? [];
       this.updateQueue(result.page, true);
-      if (this.follow) {
+      if (this.follow && !this.timeline.hasPreviews) {
         this.timeline.reset(result.page, result.fence);
       } else {
         this.timeline.refreshTail(result.page, result.fence);
@@ -614,7 +615,7 @@ export struct ChatPane {
         this.requestMarker = undefined;
         this.requestItems = undefined;
       }
-      if (this.follow) {
+      if (this.follow && !this.timeline.hasPreviews) {
         this.timeline.reset(event.page, event.fence);
       } else {
         this.timeline.refreshTail(event.page, event.fence);
@@ -923,7 +924,7 @@ export struct ChatPane {
     const location: ChatCacheLocation | undefined = this.cacheTabId && this.worktreeId ?
       { tabId: this.cacheTabId, worktreeId: this.worktreeId } : undefined;
     this.service!.chatTails.write(this.hostId, this.sessionId, this.timeline.journalEpoch,
-      this.timeline.confirmedTail(ordered, CHAT_TAIL_LIMIT), location, this.botHome && !this.readOnly ? this.botId : undefined, this.previewIdentity);
+      ordered, location, this.botHome && !this.readOnly ? this.botId : undefined, this.previewIdentity);
     if (this.botHome && !this.readOnly && this.botId && this.savedHome !== this.sessionId && this.canWrite) {
       this.savedHome = this.sessionId;
       snapshots.write(this.hostId, snapshotKind('home', this.previewIdentity, this.botId), { home: this.sessionId });
@@ -2151,7 +2152,7 @@ export struct ChatPane {
     this.reportTail(false);
     try {
       const result = await this.service!.rpcFor(this.hostId).readChat(
-        { sessionId: this.sessionId, direction: 'before', cursor, limit: CHAT_TAIL_LIMIT });
+        { sessionId: this.sessionId, direction: 'before', cursor, limit: CHAT_NETWORK_PAGE_SIZE });
       if (generation !== this.generation || version !== this.windowVersion) {
         return;
       }

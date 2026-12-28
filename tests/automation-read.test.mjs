@@ -70,7 +70,7 @@ const methods = ['verifiedTailCompletion', 'remoteTailChanged', 'reportTail', 'i
 const js = ts.transpileModule('class Pane {\n' + methods.join('\n') + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText;
-const Pane = Function('CHAT_TAIL_LIMIT', 'localized', '$r', js + '\nreturn Pane;')(50, key => key, key => key);
+const Pane = Function('CHAT_NETWORK_PAGE_SIZE', 'localized', '$r', js + '\nreturn Pane;')(50, key => key, key => key);
 const noop = () => {};
 
 function fixture({ hostId = 'a', epoch = 1, controller = new ViewedActivity(), actions = {} } = {}) {

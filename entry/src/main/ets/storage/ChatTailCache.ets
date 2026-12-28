@@ -4,12 +4,12 @@ import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatContentFields, ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 import { AutomationSnapshot, readAutomationMessage } from '../ui/models/AutomationMessage';
 
-export const CHAT_TAIL_LIMIT = 50;
+import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES, CHAT_PERSISTED_ITEM_LIMIT, WRITE_DELAY_MS } from './CachePolicy';
+
+// The serialized array codec is only for legacy v1 import/export.
 export const CHAT_CACHE_SESSIONS = 12;
 export const CHAT_CACHE_BYTES = 1024 * 1024;
-const SESSION_BYTES = 128 * 1024;
 const TEXT_LIMIT = 12000;
-const WRITE_DELAY_MS = 600;
 const DEDUP_RENEW_MS = 3600000;
 
 export interface ChatCacheLocation {
@@ -492,7 +492,7 @@ export class ChatTailCache {
 
   private current(page: CachedChatTail): boolean {
     const age = Date.now() - (page.savedAt ?? 0);
-    return age >= 0 && age < 14 * 86400000;
+    return age >= 0 && age < CACHE_AGE_MS;
   }
 
   pages(): CachedChatTail[] {
@@ -595,14 +595,15 @@ export class ChatTailCache {
     const page: CachedChatTail = { hostId, sessionId, epoch, items: [], location: scope, pairing: fingerprint, savedAt,
       homeBotId: validId(homeBotId ?? '') ? homeBotId : prior?.page.homeBotId };
     if (!Number.isSafeInteger(savedAt) || !this.current(page)) return false;
-    let remaining = SESSION_BYTES - utf8(JSON.stringify(page)).length;
-    for (const item of items.slice(-CHAT_TAIL_LIMIT).reverse()) {
-      const candidate = this.preview(item);
+    let remaining = CHAT_DISK_SESSION_BYTES - 128 - utf8(JSON.stringify(page)).length;
+    for (let i = items.length - 1; i >= 0 && page.items.length < CHAT_PERSISTED_ITEM_LIMIT; i--) {
+      const candidate = this.preview(items[i]);
       if (candidate) {
-        remaining -= candidate.bytes;
-        if (remaining < 0) {
-          break;
+        if (candidate.bytes > remaining) {
+          if (page.items.length) break;
+          continue;
         }
+        remaining -= candidate.bytes;
         page.items.push(candidate.item);
       }
     }

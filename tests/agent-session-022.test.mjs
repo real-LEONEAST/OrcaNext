@@ -200,7 +200,7 @@ const code = ts.transpileModule('class Pane {\n' + methods.join('\n') + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText;
 const dependencies = { rewindFloor, rewindTargets, PHONE_REWIND, REWIND_FILES, chatSections, transcriptRows,
-  CHAT_TAIL_LIMIT: 50, streamingAssistantKey: () => '', localized: key => key, $r: key => key,
+  CHAT_NETWORK_PAGE_SIZE: 50, streamingAssistantKey: () => '', localized: key => key, $r: key => key,
   chatRefusalMessage: code => code };
 const Pane = Function(...Object.keys(dependencies), code + '\nreturn Pane;')(...Object.values(dependencies));
 function paneFixture() {

@@ -5,8 +5,9 @@ import ts from 'typescript';
 import { cachedBotHome } from '../entry/src/main/ets/app/BotConversations.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import {
-  CHAT_CACHE_BYTES, CHAT_CACHE_SESSIONS, CHAT_TAIL_LIMIT, ChatTailCache,
+  CHAT_CACHE_BYTES, CHAT_CACHE_SESSIONS, ChatTailCache,
 } from '../entry/src/main/ets/storage/ChatTailCache.ets';
+import { CHAT_NETWORK_PAGE_SIZE } from '../entry/src/main/ets/storage/CachePolicy.ets';
 import { openChatTailCache } from '../entry/src/main/ets/storage/HarmonyStores.ets';
 import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import {
@@ -85,8 +86,8 @@ test('the Harmony cache reopens with the last page, strictly scoped by host, ses
   await cache.flush();
 
   const reopened = await openChatTailCache({}, hosts);
-  assert.equal(reopened.read(host, 'chat').items.length, CHAT_TAIL_LIMIT);
-  assert.equal(reopened.read(host, 'chat').items[0].sequence, 21);
+  assert.equal(reopened.read(host, 'chat').items.length, 70);
+  assert.equal(reopened.read(host, 'chat').items[0].sequence, 1);
   assert.equal(words(reopened.read(secondHost, 'chat').items[0]), 'secondary');
   assert.equal(reopened.read(host, 'wrong-session'), undefined);
   assert.equal(reopened.workspaceChat(host, 'tree', 'tab', '').sessionId, 'chat');
@@ -231,7 +232,7 @@ test('a cached transcript is visible before the tail RPC, then promotes revision
   const rpc = new RuntimeRpc({
     call(method, request) {
       assert.equal(method, 'agentSession.history');
-      assert.deepEqual(request, { sessionId: 'chat', direction: 'tail', limit: CHAT_TAIL_LIMIT });
+      assert.deepEqual(request, { sessionId: 'chat', direction: 'tail', limit: CHAT_NETWORK_PAGE_SIZE });
       return waitForRemote;
     },
     subscribe(method, request, _close, _closeParams, listener) {
@@ -247,7 +248,7 @@ test('a cached transcript is visible before the tail RPC, then promotes revision
   ]);
   source.replace(timeline.ordered());
   const anchored = source.getData(0);
-  const pending = rpc.readChat({ sessionId: 'chat', direction: 'tail', limit: CHAT_TAIL_LIMIT });
+  const pending = rpc.readChat({ sessionId: 'chat', direction: 'tail', limit: CHAT_NETWORK_PAGE_SIZE });
   assert.equal(timeline.fence, 0);
   assert.equal(timeline.liveCursor, undefined);
   assert.equal(words(source.getData(2).value), '短预览');
@@ -260,7 +261,7 @@ test('a cached transcript is visible before the tail RPC, then promotes revision
   assert.deepEqual(timeline.ordered().map(words), ['reading anchor', 'old row', '完整消息', 'recent']);
   assert.equal(timeline.fence, 8);
   assert.deepEqual(timeline.olderCursor, cursor(4));
-  assert.deepEqual(timeline.confirmedTail(timeline.ordered(), CHAT_TAIL_LIMIT).map(words), ['完整消息', 'recent']);
+  assert.deepEqual(timeline.confirmedTail(timeline.ordered(), CHAT_NETWORK_PAGE_SIZE).map(words), ['完整消息', 'recent']);
 
   rpc.subscribeChat('chat', event => {
     timeline.apply(event.batch, event.fence);

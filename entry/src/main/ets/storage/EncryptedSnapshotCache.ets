@@ -13,10 +13,12 @@ import type { TaskRow } from '../ui/models/TaskSources';
 import type { HostProfile } from './HostStores';
 import { CachedChatTail, ChatTailCache } from './ChatTailCache';
 
+import { CACHE_AGE_MS, CACHE_TOTAL_BYTES } from './CachePolicy';
+
 const VERSION = 1;
-const MAX_AGE = 14 * 86400000;
+const MAX_AGE = CACHE_AGE_MS;
 const ENTRY_BYTES = 1024 * 1024;
-const TOTAL_BYTES = 32 * ENTRY_BYTES;
+const TOTAL_BYTES = CACHE_TOTAL_BYTES;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
