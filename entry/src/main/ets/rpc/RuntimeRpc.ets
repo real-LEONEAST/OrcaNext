@@ -776,6 +776,10 @@ export class RuntimeRpc {
   private selectedEpoch = -1;
   private readonly worktreeReads = new CatalogReads<WorktreeList>();
 
+  get connectionEpoch(): number {
+    return this.session.connectionEpoch;
+  }
+
   constructor(session: HostSession, random: RandomSource) {
     this.workspace = new WorkspaceRpc(session);
     this.botFactsTools = new BotFactsToolsRpc(session);
@@ -1952,8 +1956,12 @@ export class RuntimeRpc {
     if (byteLength > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('Chat attachment is too large');
     }
+    // Reconnect can reuse both RuntimeRpc and HostSession. Upload IDs belong
+    // to the original connection, including the best-effort cancellation.
+    const epoch = this.session.connectionEpoch;
+    const current = (): boolean => this.session.connectionEpoch === epoch && active();
     // The attachment or its target can disappear while the picker awaits fileIo.stat.
-    if (!active()) {
+    if (!current()) {
       throw new RpcError('disconnected', 'Attachment upload canceled');
     }
     const start: ChatAttachmentStartParams = { sessionId, name, byteLength };
@@ -1964,7 +1972,7 @@ export class RuntimeRpc {
     try {
       let offset = 0;
       do {
-        if (!active()) {
+        if (!current()) {
           throw new RpcError('disconnected', 'Attachment upload canceled');
         }
         const length = Math.min(byteLength - offset, CHAT_ATTACHMENT_CHUNK_BYTES);
@@ -1972,29 +1980,33 @@ export class RuntimeRpc {
         if ((length > 0 && bytes.length === 0) || bytes.length > length) {
           throw new Error('Chat attachment file changed');
         }
-        if (!active()) {
+        if (!current()) {
           throw new RpcError('disconnected', 'Attachment upload canceled');
         }
         const params: ChatAttachmentAppendParams = {
           uploadId: upload.uploadId, offset, contentBase64: bytes.length ? toBase64(bytes) : ''
         };
         const receipt = await this.session.call('agentSessionAttachment.uploadAppend', params) as ChatAttachmentAppendReceipt;
+        if (!current()) throw new RpcError('disconnected', 'Attachment upload canceled');
         offset += bytes.length;
         if (receipt?.receivedBytes !== offset) {
           throw new RpcError('protocol', 'Invalid attachment upload offset');
         }
         onProgress?.(offset, byteLength);
       } while (offset < byteLength);
-      if (!active()) {
+      if (!current()) {
         throw new RpcError('disconnected', 'Attachment upload canceled');
       }
       const stored = await this.session.call('agentSessionAttachment.uploadCommit', upload) as UploadedChatAttachment;
+      if (!current()) throw new RpcError('disconnected', 'Attachment upload canceled');
       if (typeof stored?.path !== 'string' || !stored.path || stored.byteLength !== byteLength) {
         throw new RpcError('protocol', 'Invalid attachment upload receipt');
       }
       return stored;
     } catch (error) {
-      await this.session.call('agentSessionAttachment.uploadAbort', upload).catch(() => undefined);
+      if (this.session.connectionEpoch === epoch) {
+        await this.session.call('agentSessionAttachment.uploadAbort', upload).catch(() => undefined);
+      }
       throw error as Error;
     }
   }

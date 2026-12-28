@@ -128,9 +128,11 @@ async function prepareThumbnail(item: ChatDraftAttachment, fd: number, active: (
     const size = (await source.getImageInfo()).size;
     if (!active() || !size.width || !size.height || size.width * size.height > 64000000) return;
     const scale = Math.min(1, 512 / Math.max(size.width, size.height));
+    if (!active()) return;
     picture = await source.createPixelMap({ desiredSize: {
       width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale))
     } });
+    if (!active()) return;
     packer = image.createImagePacker();
     const bytes = await packer.packToData(picture, { format: 'image/jpeg', quality: 75 });
     if (active() && bytes.byteLength * 4 / 3 + 128 < PHOTO_BYTES) {
@@ -148,10 +150,15 @@ async function prepareThumbnail(item: ChatDraftAttachment, fd: number, active: (
 export async function uploadPickedChatAttachment(rpc: RuntimeRpc, sessionId: string,
   item: ChatDraftAttachment, active: () => boolean,
   progress: (received: number, total: number) => void): Promise<UploadedChatAttachment> {
+  const check = (): void => {
+    if (!active()) throw new Error('Attachment changed');
+  };
+  check();
   const bytes = item.bytes;
   if (bytes) {
     let offset = 0;
     const stored = await rpc.uploadChatAttachment(sessionId, item.name, bytes.byteLength, async (length: number) => {
+      check();
       const chunk = new Uint8Array(bytes, offset, length);
       offset += length;
       return chunk;
@@ -161,13 +168,17 @@ export async function uploadPickedChatAttachment(rpc: RuntimeRpc, sessionId: str
   }
   const file = await fileIo.open(item.uri, fileIo.OpenMode.READ_ONLY);
   try {
+    check();
     const size = (await fileIo.stat(file.fd)).size;
+    check();
     if (size > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('Chat attachment is too large');
     }
     const stored = await rpc.uploadChatAttachment(sessionId, item.name, size, async (length: number) => {
+      check();
       const buffer = new ArrayBuffer(length);
       const received = await fileIo.read(file.fd, buffer);
+      check();
       return new Uint8Array(buffer, 0, received);
     }, active, progress);
     await prepareThumbnail(item, file.fd, active);

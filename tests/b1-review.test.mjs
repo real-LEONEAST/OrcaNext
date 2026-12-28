@@ -857,3 +857,49 @@ test('inline Bot answers require a current connection in addition to a loaded ma
     Object.assign(ui,before);
   }
 });
+
+for(const phase of ['uploadStart','read','uploadAppend','uploadCommit','normal','cancel']){
+  test('upload callbacks never send even an abort to a replacement epoch '+phase,async()=>{
+    const {RuntimeRpc}=await import('../entry/src/main/ets/rpc/RuntimeRpc.ets');
+    let active=true;
+    const seen=[];
+    const session={connectionEpoch:3,call:async(method)=>{
+      const op=method.split('.')[1];seen.push([op,session.connectionEpoch]);
+      if(op===phase)session.connectionEpoch++;
+      if(op==='uploadStart')return {uploadId:'id'};
+      if(op==='uploadAppend')return {receivedBytes:1};
+      if(op==='uploadCommit')return {byteLength:1,path:'one'};
+    }};
+    const rpc=new RuntimeRpc(session,{});
+    const result=rpc.uploadChatAttachment('s','test',1,async()=>{
+      if(phase==='read')session.connectionEpoch++;
+      if(phase==='cancel')active=false;
+      return new Uint8Array([4]);
+    },()=>active);
+    if(phase==='normal')assert.equal((await result).path,'one');
+    else await assert.rejects(result,/canceled/);
+    assert.deepEqual(seen.map(r=>r[0]),phase==='cancel'?['uploadStart','uploadAbort']:
+      ['uploadStart','read'].includes(phase)?['uploadStart']:phase==='uploadAppend'?['uploadStart','uploadAppend']:
+      ['uploadStart','uploadAppend','uploadCommit']);
+    assert.ok(seen.every(row=>row[1]===3));
+  });
+}
+for(const reason of ['current','readOnly','permission','rpc','draft','session','connection']){
+  test('ordinary file retry rechecks ownership before upload and before applying its receipt '+reason,async()=>{
+    const {ui,actions,item,calls}=attachmentPage(),file=item('file.txt');
+    file.transfer.phase='failed';ui.draft.attachments=[file];
+    let valid=true;ui.chatCurrent=()=>valid;
+    const gate=Promise.withResolvers();actions.upload=()=>gate.promise;
+    if(reason==='readOnly')ui.readOnly=true;
+    const draft=ui.draft,job=ui.retryAttachment(file);
+    if(reason==='permission')ui.canWrite=false;
+    if(reason==='connection')valid=false;
+    if(reason==='rpc')ui.service.rpcFor=()=>({});
+    if(reason==='draft')ui.draft=new ChatDraft();
+    if(reason==='session')ui.sessionId='changed';
+    gate.resolve({path:'safe'});await job;
+    assert.deepEqual(calls,reason==='readOnly'?[]:['upload']);
+    assert.equal(draft.attachments[0].transfer.phase==='ready',reason==='current');
+    assert.equal(draft.busy,false);
+  });
+}
