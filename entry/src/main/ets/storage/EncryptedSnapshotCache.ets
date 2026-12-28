@@ -378,8 +378,17 @@ export class SealedDirectory {
     if (!this.directory) return;
     this.indexed = false;
     await this.scan();
+    // A failed clear (including preview disable) must leave all barriers in
+    // place until every matching data file has actually been removed.
+    const barriers: string[] = [];
     for (const name of Array.from(this.index.keys())) {
-      if (name.startsWith(prefix)) await this.remove(name);
+      if (!name.startsWith(prefix)) continue;
+      if (name.includes('-x2-')) barriers.push(name);
+      else await this.remove(name);
+    }
+    for (const marker of barriers) await this.remove(marker);
+    for (const marker of Array.from(this.removals.keys())) {
+      if (marker.startsWith(prefix)) this.removals.delete(marker);
     }
   }
 

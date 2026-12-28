@@ -313,3 +313,34 @@ test('one rejected direct create uses a synced temporary marker without exposing
   assert.equal(await load(open(),'a'),undefined);
   assert.equal((await load(open(),'b')).sessionId,'b');
 });
+
+for (const disable of [false,true]) {
+  for (const markerFirst of [false,true]) {
+    test('interrupted clear preserves barriers across restart, disable=' + disable + ' marker first=' + markerFirst,async t=>{
+      await legacy();
+      const dev=disk(), c=open(dev), barrier=v2('a').replace('-c2-','-x2-');
+      failRename(true);
+      assert.equal(await c.remove(host,'a'),false);
+      failRename(false);
+      const list=fileIo.listFile,unlink=fileIo.unlink,attempted=[];
+      t.mock.method(fileIo,'listFile',async path=>(await list(path)).sort((a,b)=>
+        (Number(b.includes('-x2-'))-Number(a.includes('-x2-')))*(markerFirst?1:-1)));
+      t.mock.method(fileIo,'unlink',async name=>{
+        attempted.push(name);
+        if(name===prefix+legacyName(host,scope)) throw Error('still present');
+        await unlink(name);
+      });
+      await assert.rejects(disable?dev.setEnabled(false):dev.clearAll());
+      assert.ok(!attempted.includes(barrier));
+      assert.ok(files.has(barrier));
+      t.mock.restoreAll();
+      const restart=open();
+      assert.equal(await load(restart,'a'),undefined);
+      assert.equal((await load(restart,'b')).sessionId,'b');
+      assert.ok(!files.has(barrier));
+      if(disable)await dev.setEnabled(false);
+      else await dev.clearAll();
+      assert.equal(await load(open(),'b'),undefined);
+    });
+  }
+}
