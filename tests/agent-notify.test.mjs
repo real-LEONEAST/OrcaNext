@@ -30,7 +30,7 @@ function notice(hostId = 'host') {
 function notification(sequence) {
   return {
     type: 'notification', source: 'agent-task-complete', notificationEpoch: 'epoch', notificationSeq: sequence,
-    worktreeId: 'worktree', paneKey: 'pane', title: 'Agent finished'
+    worktreeId: 'worktree', paneKey: 'pane', title: 'Input needed', agentState: 'waiting'
   };
 }
 
@@ -90,7 +90,7 @@ test('only live notifications reach the system notifier, catch-up stays in the f
   const { feed, live, delivered, snapshot } = await runningFeed(t);
   const hostId = 'host';
   const feedSnapshot = snapshot();
-  assert.deepEqual(feedSnapshot.notices.map(notice => notice.title), ['Agent finished']);
+  assert.deepEqual(feedSnapshot.notices.map(notice => notice.title), ['Input needed']);
   assert.equal(delivered.length, 0);
 
   live(notification(2));
@@ -102,7 +102,9 @@ test('only live notifications reach the system notifier, catch-up stays in the f
   await flush();
   assert.equal(delivered.length, 1);
 
-  feed.dismissTarget({ hostId, worktreeId: 'worktree', paneKey: 'pane' });
+  feed.dismiss(delivered[0].key);
+  assert.equal(snapshot().notices.length, 1);
+  feed.dismiss(snapshot().notices[0].key);
   assert.deepEqual(snapshot().notices, []);
 });
 
@@ -111,7 +113,8 @@ test('only the visible host and chat suppress banners, independent of live syste
   const { feed, live, delivered, snapshot } = await runningFeed(t, [event(1, 'main')]);
   const chat = { hostId: 'host', sessionId: 'live', conversationId: 'main' };
   feed.setVisibleChat(chat);
-  assert.deepEqual(snapshot().notices, [], 'opening a Bot consumes a queued completion');
+  assert.equal(snapshot().notices.length, 1, 'opening a Bot leaves a pending prompt intact');
+  feed.dismiss(snapshot().notices[0].key);
   live(event(2, 'live'));
   live({ ...notification(3), structuredOrigin: { sessionId: 'main' } });
   live(event(4, 'worker'));
@@ -121,7 +124,8 @@ test('only the visible host and chat suppress banners, independent of live syste
   assert.deepEqual(snapshot().notices.map(n => n.sessionId), ['live', 'worker']);
   feed.setVisibleChat({ hostId: 'host', sessionId: 'worker' });
   live(event(6, 'worker'));
-  assert.deepEqual(snapshot().notices.map(n => n.sessionId), ['live']);
+  assert.deepEqual(snapshot().notices.map(n => n.sessionId), ['live', 'worker']);
+  feed.dismiss(snapshot().notices[1].key);
   feed.setVisibleChat();
   live(event(7, 'worker'));
   assert.deepEqual(snapshot().notices.map(n => n.sessionId), ['worker', 'live']);
@@ -215,7 +219,7 @@ test('status and background notifications use the silent content slot with alert
   assert.equal(single.tapDismissed, true);
 
   const source = readFileSync(new URL('../entry/src/main/ets/app/AgentNotify.ets', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /SERVICE_INFORMATION/);
+  assert.match(source, /important \? notificationManager\.SlotType\.SERVICE_INFORMATION/);
   assert.equal(source.match(/SlotType\.CONTENT_INFORMATION/g).length, 2);
 });
 

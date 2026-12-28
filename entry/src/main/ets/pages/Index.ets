@@ -6,7 +6,7 @@ import {
   affectsBot, ReadChanges, verifiedBotChat, ViewedActivity, ViewedPane, ViewedTarget
 } from '../app/ViewedActivity';
 import { AgentNotify } from '../app/AgentNotify';
-import { decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
+import { AgentAlert, AgentNotifyTarget, decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import {
   cachedBotHome, findBotConversation, readBotConversations, readBotDirectory, readBotTabs, readOrOpenBotHome
 } from '../app/BotConversations';
@@ -71,7 +71,7 @@ import {
   sessionBrowserTabs,
   tabBadgeText
 } from '../ui/models/DrawerTabs';
-import { agentClearedKey, drawerWorkspaceRows, partitionAgentSessions } from '../ui/models/AgentSessionFilter';
+import { agentClearedKey, AgentSessionGroups, drawerWorkspaceRows, partitionAgentSessions } from '../ui/models/AgentSessionFilter';
 import {
   agentSemanticStatus,
   filterAgentSessions,
@@ -164,6 +164,15 @@ struct DetailPlaceholder {
     }.width('100%').height('100%').padding(24).justifyContent(FlexAlign.Center)
       .backgroundColor(this.expandedDesktop ? $r('app.color.orca_grouped') : $r('app.color.orca_background'))
   }
+}
+
+interface SessionListCache {
+  rows: AgentActivityRow[];
+  cleared: string[];
+  host: string;
+  query: string;
+  sort: string;
+  groups: AgentSessionGroups;
 }
 
 class SessionRoute {
@@ -1740,10 +1749,12 @@ struct Index {
   @State private detailHost: string = '';
   @State private filters: WorkspaceFilters = new WorkspaceFilters();
   @State private botId: string = '';
-  @State private section: PrimarySection = 'feed';
+  @State @Watch('rememberTab') private section: PrimarySection = 'feed';
+  @State private mountedTabs: PrimarySection[] = ['feed'];
   @State private agentFilterHost: string = '';
   @State private agentSortMode: string = 'recent';
   @State private sessionQuery: string = '';
+  private sessionCache?: SessionListCache;
   @State @Watch('syncVisibleChat') private sessionFilterOpen: boolean = false;
   @State private onlineProfiles: HostProfile[] = [];
   @State @Watch('syncVisibleChat') private workspaceStartOpen: boolean = false;
@@ -1757,7 +1768,7 @@ struct Index {
   @State private clearedDoneKeys: string[] = [];
   @State private clearedActivityKeys: string[] = [];
   @State private batchBusy: boolean = false;
-  @State private topRoute: string = '';
+  @State @Watch('rememberTab') private topRoute: string = '';
   @State private selectedBotChat: string = '';
   @State private preferredListWidth?: number = undefined;
   @State @Watch('syncVisibleChat') private sheetOpen: boolean = false;
@@ -1773,7 +1784,8 @@ struct Index {
   @State private replaceHostId: string = '';
   @LocalStorageLink('diagnosticPairRequest') @Watch('pairFromDiagnostics') diagnosticPairRequest: string = '';
   private pairAfterDiagnostics: string = '';
-  @State private shown: number = 0;
+  @State @Watch('rememberTab') private shown: number = 0;
+  @State private botShown: number = 0;
   @State private agentRows: AgentActivityRow[] = [];
   @State private activeAgentRows: AgentActivityRow[] = [];
   @State private workspaceAgents: AgentActivityRow[] = [];
@@ -1798,6 +1810,7 @@ struct Index {
   private security?: SecurityPreferences;
   private appLock?: AppLock;
   private navigationRequest = 0;
+  private resumeNotice?: () => void;
   private launch?: LaunchPlaceStore;
   @State private launchPreview?: CachedChatTail = undefined;
   private launchStarted = false;
@@ -2063,6 +2076,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.navigationRequest++;
+    this.resumeNotice?.();
     this.viewed.leave();
     this.launch?.dispose();
     this.itemCounts.stop();
@@ -2110,6 +2124,7 @@ struct Index {
   }
 
   private windowChanged(): void {
+    this.rememberTab();
     if (this.topRoute === 'settings' && !this.compact()) {
       this.diagnosticsOpen = false;
       this.diagnosticHost = '';
@@ -2168,6 +2183,7 @@ struct Index {
     if (this.clientReady && !this.client) {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
       this.stopObserving = this.client?.observeHosts(() => {
+        this.resumeNotice?.();
         if (this.launchPreview && !this.previewCurrent(this.launchPreview)) this.launchPreview = undefined;
         this.onlineProfiles = this.client!.listHostSnapshots()
           .filter(host => host.state === ConnectionState.Connected).map(host => host.profile);
@@ -2186,7 +2202,17 @@ struct Index {
           this.homeBots = rows;
         });
         this.syncHomeBots();
+        let publishedRows: AgentActivityRow[] | undefined = undefined;
+        let publishedWorktrees: AgentActivityRow[] | undefined = undefined;
         this.agentFeed = new AgentFeed(this.client, snapshot => {
+          this.agentNotices = snapshot.notices;
+          this.agentErrors = snapshot.errors;
+          this.agentTruncated = snapshot.truncated;
+          this.activeAgentRows = snapshot.activeRows;
+          // Dismissing one banner must not rebuild the session list or resync the status notification.
+          if (publishedRows === snapshot.rows && publishedWorktrees === snapshot.worktreeRows) return;
+          publishedRows = snapshot.rows;
+          publishedWorktrees = snapshot.worktreeRows;
           this.agentRows = snapshot.rows;
           if (this.interactive() && this.section === 'feed' && !this.topRoute) {
             const seen = new Set<string>();
@@ -2197,14 +2223,10 @@ struct Index {
                 RecoveryStage.FreshData : RecoveryStage.OldContentVisible);
             }
           }
-          this.activeAgentRows = snapshot.activeRows;
           this.workspaceAgents = snapshot.worktreeRows;
-          this.agentNotices = snapshot.notices;
-          this.agentErrors = snapshot.errors;
-          this.agentTruncated = snapshot.truncated;
           this.syncAgentStatus(snapshot.rows);
           this.syncVisibleChat();
-        }, (notice: AgentNotice) => this.deliverNotice(notice), this.readChanges);
+        }, (notice: AgentAlert) => this.deliverNotice(notice), this.readChanges);
         this.agentFeed.start();
       }
       this.receivePairing();
@@ -2230,7 +2252,7 @@ struct Index {
     this.notifier()?.syncStatus(running.length, needsYou.length, needsYou[0] ?? running[0]).catch(() => {});
   }
 
-  private deliverNotice(notice: AgentNotice): void {
+  private deliverNotice(notice: AgentAlert): void {
     if (this.isForeground) {
       return;
     }
@@ -2251,17 +2273,29 @@ struct Index {
     }
   }
 
-  private async openAgentClick(target: AgentTarget, request: number): Promise<void> {
+  private async openAgentClick(target: AgentNotifyTarget, request: number): Promise<void> {
+    this.resumeNotice?.();
     const deadline = Date.now() + 20000;
-    while (request === this.navigationRequest && Date.now() < deadline) {
-      const host = this.client?.getHostSnapshot(target.hostId);
-      if (host?.state === ConnectionState.Connected) {
-        await this.openAgent(target, undefined, undefined, true);
-        return;
-      }
-      await new Promise<void>(resolve => { setTimeout(resolve, 700); });
+    const connected = (): boolean =>
+      this.client?.getHostSnapshot(target.hostId)?.state === ConnectionState.Connected;
+    if (!connected()) {
+      // Reuse the host observer so a reconnect opens the target immediately, without polling.
+      await new Promise<void>(resolve => {
+        const finish = (): void => {
+          clearTimeout(timer);
+          this.resumeNotice = undefined;
+          resolve();
+        };
+        const timer = setTimeout(finish, deadline - Date.now());
+        this.resumeNotice = () => {
+          if (request !== this.navigationRequest || connected()) finish();
+        };
+      });
     }
-    if (request === this.navigationRequest) {
+    if (request !== this.navigationRequest) return;
+    if (connected()) {
+      await this.openAgent(target, undefined, undefined, true);
+    } else {
       this.agentProblem = localized($r('app.string.agent_problem_not_connected'));
     }
   }
@@ -2854,6 +2888,11 @@ struct Index {
   private async openAgent(target: AgentTarget, tree?: Worktree, time?: number, fromNotice: boolean = false): Promise<void> {
     this.launch?.cancel();
     const request = ++this.navigationRequest;
+    const notice = fromNotice ? target as AgentNotifyTarget : undefined;
+    if (notice?.key) {
+      this.agentFeed?.dismiss(notice.key);
+      this.notifier()?.cancel(notice);
+    }
     const host = this.client!.getHostSnapshot(target.hostId);
     if (host?.state !== ConnectionState.Connected) {
       this.agentProblem = localized($r('app.string.agent_problem_target_not_connected'));
@@ -2870,14 +2909,16 @@ struct Index {
       if (!current()) {
         return;
       }
-      const workspace = match ? undefined : tree ?? await rpc.readWorktree(target.worktreeId);
+      // Reuse only a verified, same-connection row. A reconnect preview never qualifies.
+      const workspace = match ? undefined : tree ??
+        this.agentFeed?.confirmedRows(target.hostId, host.connectionEpoch)?.find(row =>
+          row.worktreeId === target.worktreeId && row.paneKey === target.paneKey)?.tree ??
+        await rpc.readWorktree(target.worktreeId);
       if (!current()) {
         return;
       }
       this.agentProblem = '';
       this.selectHost(host.profile);
-      this.notifier()?.cancel(target);
-      this.agentFeed?.dismissTarget(target);
       if (match) {
         const route = new BotRoute(target.hostId, match.chat, match.bot);
         route.target = target;
@@ -2953,7 +2994,11 @@ struct Index {
     }
     this.launch?.cancel();
     this.navigationRequest++;
-    this.paths.clear(false);
+    if (this.paths.getAllPathName().length) {
+      this.paths.clear(false);
+    } else if (this.section === section) {
+      return;
+    }
     if (!this.compact() && section === 'workspace') {
       this.paths.pushPath({ name: 'workspace' }, false);
     }
@@ -2987,7 +3032,8 @@ struct Index {
 
   @Builder
   feed() {
-    HomePage({ service: this.client, shown: this.shown, wide: !this.compact(), bottomInset: this.bottomInset(),
+    HomePage({ service: this.client, shown: this.shown, inactive: !this.tabInteractive('feed'),
+      wide: !this.compact(), bottomInset: this.bottomInset(),
       pairing: this.$pairing,
       agentRows: this.agentRows, activeRows: this.activeAgentRows,
       onBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
@@ -3024,8 +3070,25 @@ struct Index {
   }
 
   private sessionBatchRows(): AgentActivityRow[] {
-    const groups = partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys);
+    const groups = this.sessionGroups();
     return groups.working.concat(groups.done);
+  }
+
+  // Counts, menus and both ForEach lists share one sort per immutable feed/filter snapshot.
+  private sessionGroups(): AgentSessionGroups {
+    const rows = this.agentRows;
+    const cleared = this.clearedDoneKeys;
+    const host = this.agentFilterHost;
+    const query = this.sessionQuery;
+    const sort = this.agentSortMode;
+    const prior = this.sessionCache;
+    if (prior && prior.rows === rows && prior.cleared === cleared && prior.host === host &&
+      prior.query === query && prior.sort === sort) {
+      return prior.groups;
+    }
+    const groups = partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys);
+    this.sessionCache = { rows, cleared, host, query, sort, groups };
+    return groups;
   }
 
   private sessionMenu(): MenuElement[] {
@@ -3137,7 +3200,8 @@ struct Index {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
           if (agentRunning(row.status)) {
-            WorkingSpinnerRing({ ringSize: 16, label: this.agentStatusText(row.status) })
+            WorkingSpinnerRing({ ringSize: 16, label: this.agentStatusText(row.status),
+              paused: !this.tabInteractive('agents') })
           } else {
             SemanticStatusDot({
               status: agentSemanticStatus(row.status),
@@ -3277,18 +3341,18 @@ struct Index {
   sessionListBody(bottomInset: number) {
     Scroll() {
       Column({ space: 14 }) {
-        if (partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length) {
+        if (this.sessionGroups().working.length) {
           Column({ space: 6 }) {
             Row({ space: 6 }) {
               Text($r('app.string.agent_status_working'))
                 .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
                 .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
-              Text(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length.toString())
+              Text(this.sessionGroups().working.length.toString())
                 .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
                 .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
             }.padding({ left: 4 })
             GroupedCard() {
-              ForEach(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working,
+              ForEach(this.sessionGroups().working,
                 (row: AgentActivityRow, index: number) => {
                   if (index > 0) {
                     GroupedDivider({ insetStart: 44 })
@@ -3298,13 +3362,13 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
-        if (partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length) {
+        if (this.sessionGroups().done.length) {
           Column({ space: 6 }) {
             Row({ space: 6 }) {
               Text($r('app.string.agent_section_done'))
                 .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
                 .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
-              Text(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length.toString())
+              Text(this.sessionGroups().done.length.toString())
                 .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
                 .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
               Blank()
@@ -3318,7 +3382,7 @@ struct Index {
                 .onClick(() => { this.clearDoneSessions(); })
             }.width('100%').padding({ left: 4 }).alignItems(VerticalAlign.Center)
             GroupedCard() {
-              ForEach(partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done,
+              ForEach(this.sessionGroups().done,
                 (row: AgentActivityRow, index: number) => {
                   if (index > 0) {
                     GroupedDivider({ insetStart: 44 })
@@ -3328,8 +3392,8 @@ struct Index {
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
         }
-        if (!partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).working.length &&
-          !partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys).done.length) {
+        if (!this.sessionGroups().working.length &&
+          !this.sessionGroups().done.length) {
           Notice({ title: localized($r('app.string.agent_empty')) })
         }
       }
@@ -3405,10 +3469,10 @@ struct Index {
   }
 
   @Builder
-  bots(active: boolean) {
-    BotConversationsPage({ service: this.client, hostId: this.hostId, active, wide: !this.compact(),
+  bots() {
+    BotConversationsPage({ service: this.client, hostId: this.hostId, active: this.tabInteractive('bot'), wide: !this.compact(),
       readChanges: this.readChanges,
-      bottomInset: this.bottomInset(), botId: this.$botId, refreshVersion: this.shown,
+      bottomInset: this.bottomInset(), botId: this.$botId, refreshVersion: this.botShown,
       onPair: () => this.openPairing(),
       onCreateGroup: (hostId: string) => this.openDetail('bot-groups', new HostToolsRoute(hostId, '', '', '', 'create')),
       onSelection: (id: string) => {
@@ -3810,44 +3874,89 @@ struct Index {
     return this.expanded() && !this.metrics.desktopTitle ? 17.5 : 0;
   }
 
+  // A wide detail can select a different sidebar without changing the saved root.
+  private rootTab(): PrimarySection {
+    return !this.compact() && wideLayout(this.section, this.topRoute) === 'list' ?
+      activeSection(this.section, this.topRoute) : this.section;
+  }
+
+  private rememberTab(): void {
+    const tab = this.rootTab();
+    if (!this.mountedTabs.includes(tab)) {
+      this.mountedTabs = this.mountedTabs.concat(tab);
+    }
+    // BotConversationsPage ignores refreshVersion while inactive. Deliver only the latest on reveal.
+    if (tab === 'bot' && this.tabInteractive(tab)) this.botShown = this.shown;
+  }
+
+  private tabInteractive(tab: PrimarySection): boolean {
+    return this.rootTab() === tab && (!this.topRoute ||
+      (!this.compact() && wideLayout(this.section, this.topRoute) === 'list'));
+  }
+
+  private tabsInPane(pane: string): PrimarySection[] {
+    return pane === 'compact' ? this.mountedTabs : this.mountedTabs.filter(tab => wideLayout(tab) === pane);
+  }
+
+  @Builder
+  tabContent(tab: PrimarySection) {
+    if (tab === 'agents') {
+      this.agentsSection(this.bottomInset())
+    } else if (tab === 'workspace') {
+      this.workspace(false)
+    } else if (tab === 'bot') {
+      this.bots()
+    } else if (tab === 'usage') {
+      this.accountUsage()
+    } else if (tab === 'automation') {
+      this.automation()
+    } else if (tab === 'activity') {
+      ActivityPage({
+        rows: this.activityRows(), errors: this.agentErrors, truncated: this.agentTruncated,
+        busy: this.batchBusy,
+        onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => this.runActivityBatch(action, rows),
+        root: true, bottomInset: this.bottomInset(),
+        onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
+        onRead: (row: AgentActivityRow) => this.markRead(row, row.time),
+        onBack: () => this.changeSection('feed')
+      })
+    } else if (tab === 'tasks') {
+      TasksPage({
+        service: this.client, hostId: this.hostId, root: true, wide: !this.compact(),
+        bottomInset: this.bottomInset(), onBack: () => this.changeSection('feed')
+      })
+    } else if (tab === 'artifacts') {
+      ArtifactsPage({
+        service: this.client, hostId: this.hostId, root: true, wide: !this.compact(),
+        bottomInset: this.bottomInset(), onBack: () => this.changeSection('feed')
+      })
+    } else {
+      this.feed()
+    }
+  }
+
+  @Builder
+  tabStack(pane: string) {
+    Stack() {
+      // The stable tab ID owns the subtree. Only visibility changes on a warm switch.
+      ForEach(this.tabsInPane(pane), (tab: PrimarySection) => {
+        Column() {
+          this.tabContent(tab)
+        }.width('100%').height('100%')
+          .visibility(this.rootTab() === tab ? Visibility.Visible : Visibility.None)
+          .enabled(this.tabInteractive(tab))
+          .hitTestBehavior(this.tabInteractive(tab) ? HitTestMode.Default : HitTestMode.None)
+          .accessibilityLevel(this.tabInteractive(tab) ? 'auto' : 'no-hide-descendants')
+      }, (tab: PrimarySection) => tab)
+    }.width('100%').height('100%')
+  }
+
   @Builder
   nativeRoot() {
     if (this.compact()) {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
-          if (this.section === 'agents') {
-            this.agentsSection(this.bottomInset())
-          } else if (this.section === 'workspace') {
-            this.workspace(false)
-          } else if (this.section === 'bot') {
-            this.bots(true)
-          } else if (this.section === 'usage') {
-            this.accountUsage()
-          } else if (this.section === 'automation') {
-            this.automation()
-          } else if (this.section === 'activity') {
-            ActivityPage({
-              rows: this.activityRows(), errors: this.agentErrors, truncated: this.agentTruncated,
-              busy: this.batchBusy,
-              onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => this.runActivityBatch(action, rows),
-              root: true, bottomInset: this.bottomInset(),
-              onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
-              onRead: (row: AgentActivityRow) => this.markRead(row, row.time),
-              onBack: () => this.changeSection('feed')
-            })
-          } else if (this.section === 'tasks') {
-            TasksPage({
-              service: this.client, hostId: this.hostId, root: true, wide: false,
-              bottomInset: this.bottomInset(), onBack: () => this.changeSection('feed')
-            })
-          } else if (this.section === 'artifacts') {
-            ArtifactsPage({
-              service: this.client, hostId: this.hostId, root: true, wide: false,
-              bottomInset: this.bottomInset(), onBack: () => this.changeSection('feed')
-            })
-          } else {
-            this.feed()
-          }
+          this.tabStack('compact')
         }.width('100%').height('100%').padding({ bottom: this.metrics.bottomSafeArea })
           .backgroundColor($r('app.color.orca_grouped'))
         // The page canvas continues under the gesture indicator. Only the capsule floats above it.
@@ -3857,37 +3966,17 @@ struct Index {
           }.width('100%').padding({ left: 14, right: 14, bottom: this.metrics.bottomSafeArea + NAV_BAR_GAP })
         }
       }.height('100%').width('100%')
-    } else if (wideLayout(this.section) === 'full') {
-      Column() {
-        if (this.section === 'usage') {
-          this.accountUsage()
-        } else if (this.section === 'activity') {
-          ActivityPage({
-            rows: this.activityRows(), errors: this.agentErrors, truncated: this.agentTruncated,
-            busy: this.batchBusy,
-            onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => this.runActivityBatch(action, rows),
-            root: true,
-            onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
-            onRead: (row: AgentActivityRow) => this.markRead(row, row.time),
-            onBack: () => this.changeSection('feed')
-          })
-        } else if (this.section === 'tasks') {
-          TasksPage({
-            service: this.client, hostId: this.hostId, root: true, wide: true,
-            onBack: () => this.changeSection('feed')
-          })
-        } else if (this.section === 'artifacts') {
-          ArtifactsPage({
-            service: this.client, hostId: this.hostId, root: true, wide: true,
-            onBack: () => this.changeSection('feed')
-          })
-        } else {
-          this.automation()
-        }
-      }.width('100%').height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
-        .backgroundColor($r('app.color.orca_grouped'))
     } else {
-      DetailPlaceholder({ expandedDesktop: this.expandedDesktop() })
+      Stack() {
+        Column() {
+          this.tabStack('full')
+        }.width('100%').height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
+          .backgroundColor($r('app.color.orca_grouped'))
+          .visibility(wideLayout(this.section) === 'full' ? Visibility.Visible : Visibility.None)
+        if (wideLayout(this.section) === 'list') {
+          DetailPlaceholder({ expandedDesktop: this.expandedDesktop() })
+        }
+      }.width('100%').height('100%')
     }
   }
 
@@ -3905,22 +3994,13 @@ struct Index {
     Column() {
       this.mediumNavigation()
       Column() {
-        if (activeSection(this.section, this.topRoute) === 'agents') {
-          this.agentsSection()
-        } else if (activeSection(this.section, this.topRoute) === 'workspace') {
-          this.workspace(false)
-        } else if (activeSection(this.section, this.topRoute) === 'bot') {
-          this.bots(true)
-        } else if (activeSection(this.section, this.topRoute) === 'usage') {
-          this.accountUsage()
-        } else if (activeSection(this.section, this.topRoute) === 'automation') {
-          this.automation()
-        } else {
-          this.feed()
-        }
+        this.tabStack('list')
       }.width('100%').layoutWeight(1)
     }.width(this.listWidth()).height('100%').padding({ top: this.rootTitleInset(), bottom: this.metrics.bottomSafeArea })
       .backgroundColor(this.expandedDesktop() ? $r('app.color.orca_grouped') : $r('app.color.orca_list_surface'))
+      .visibility(wideLayout(this.section, this.topRoute) === 'list' ? Visibility.Visible : Visibility.None)
+      .enabled(wideLayout(this.section, this.topRoute) === 'list')
+      .accessibilityLevel(wideLayout(this.section, this.topRoute) === 'list' ? 'auto' : 'no-hide-descendants')
   }
 
   @LocalBuilder
@@ -4104,9 +4184,11 @@ struct Index {
   contentPanes() {
     Row() {
       if (this.clientReady && this.client) {
-        if (!this.compact() && wideLayout(this.section, this.topRoute) === 'list') {
+        if (!this.compact()) {
           this.wideList()
-          this.listDivider()
+          if (wideLayout(this.section, this.topRoute) === 'list') {
+            this.listDivider()
+          }
         }
         Column() {
           if (wideLayout(this.section, this.topRoute) === 'full') {

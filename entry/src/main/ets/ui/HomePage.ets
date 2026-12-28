@@ -190,6 +190,7 @@ export struct HostRow {
 @Component
 export struct HomePage {
   @Require service?: OrcaClientService = undefined;
+  @Prop @Watch('visibilityChanged') inactive: boolean = false;
   @Prop @Watch('refreshBots') shown: number = 0;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
@@ -228,6 +229,8 @@ export struct HomePage {
   private botCatalog?: HomeBots;
   @State private catalogRows: HomeBotRow[] = [];
   private stopObserving?: () => void;
+  private refreshPending = false;
+  private stripPending = false;
 
   aboutToAppear(): void {
     this.stopPins = watchHomePins(this.getUIContext(), state => {
@@ -263,14 +266,32 @@ export struct HomePage {
   }
 
   private refreshBots(): void {
+    if (this.inactive) {
+      this.refreshPending = true;
+      return;
+    }
+    this.refreshPending = false;
     this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen);
   }
 
+  private visibilityChanged(): void {
+    if (this.inactive) return;
+    if (this.refreshPending) this.refreshBots();
+    if (this.stripPending) this.rebuildStrip();
+  }
+
   private rebuildStrip(): void {
+    this.stripPending = this.inactive;
+    if (this.inactive) return;
     const offline = new Set(this.hosts.filter(host => host.state !== ConnectionState.Connected)
       .map(host => host.profile.hostId));
     this.botHosts.filter(host => host.stale).forEach(host => offline.add(host.hostId));
     this.stripItems = homeBotStrip(this.catalogRows, this.botHosts, this.agentRows, this.pins, offline);
+  }
+
+  private showReadOnlyHint(): boolean {
+    return this.stripItems.length > 0 && this.botHosts.some(host =>
+      !host.syncing && (host.stale || (host.groupsStale === true && host.groups.length > 0)));
   }
 
   private openStripItem(key: string): void {
@@ -461,13 +482,12 @@ export struct HomePage {
               if (this.query.trim()) {
                 this.searchResults()
               } else {
-                if (this.catalogReady && !this.stripItems.length && this.botHosts.some(host => host.stale)) {
+                if (this.catalogReady && !this.stripItems.length && this.botHosts.some(host => host.stale && !host.syncing)) {
                   Text($r('app.string.cache_sync_unavailable')).fontSize(12).fontColor($r('app.color.orca_muted'))
-                }
-                if (this.botHosts.some(host => host.syncing || host.stale || (host.groupsStale && host.groups.length > 0)) &&
-                  this.stripItems.length) {
-                  Text(this.botHosts.some(host => host.syncing) ? $r('app.string.cache_sync_updating') :
-                    $r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 4 })
+                } else if (this.showReadOnlyHint()) {
+                  Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
+                    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 4 })
                 }
                 if (!this.catalogReady || this.stripItems.length) {
                   HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady || this.stripItems.length > 0, service: this.service,

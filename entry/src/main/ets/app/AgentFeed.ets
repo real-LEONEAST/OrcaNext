@@ -2,12 +2,32 @@ import { pairingScope, SessionSummary, snapshotKind, snapshots } from '../storag
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import {
   activeConversationRows, activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget,
-  agentActivityRows, agentNotice, copyAgentRow, currentAgentRows, NotificationCursor
+  agentActivityRows, agentNotice, copyAgentRow, currentAgentRows, NotificationCursor, notificationKey
 } from '../rpc/AgentActivity';
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { HostSnapshot, OrcaClientService } from './OrcaClientService';
 import type { ReadChanges } from './ViewedActivity';
+import { AgentAlert, requiresOwnerAction } from './AgentNotifyHint';
+
+interface PromptCause {
+  kind: string;
+}
+
+interface AlertOrigin {
+  sessionId: string;
+  cause?: PromptCause;
+}
+
+interface NotificationDelivery {
+  notificationEpoch: string;
+  notificationSeq: number;
+}
+
+interface AlertEvent extends AgentNotificationEvent {
+  structuredOrigin?: AlertOrigin;
+  dismissedDelivery?: NotificationDelivery;
+}
 
 const POLL_INTERVAL = 12000;
 function sameRows(left: AgentActivityRow[], right: AgentActivityRow[]): boolean {
@@ -115,12 +135,12 @@ export class AgentFeed {
   private timer = -1;
   private readonly service: OrcaClientService;
   private readonly publish: (snapshot: FeedSnapshot) => void;
-  private readonly onNotice?: (notice: AgentNotice) => void;
+  private readonly onNotice?: (notice: AgentAlert) => void;
   private readonly changes?: ReadChanges;
   private published?: FeedSnapshot;
 
   constructor(service: OrcaClientService, publish: (snapshot: FeedSnapshot) => void,
-    onNotice?: (notice: AgentNotice) => void, changes?: ReadChanges) {
+    onNotice?: (notice: AgentAlert) => void, changes?: ReadChanges) {
     this.service = service;
     this.publish = publish;
     this.onNotice = onNotice;
@@ -193,8 +213,7 @@ export class AgentFeed {
       row.key === key && row.time > 0 && row.time <= through ? copyAgentRow(row, row.status, false) : row;
     host.rows = host.rows.map(markRow);
     host.worktreeRows = host.worktreeRows.map(markRow);
-    this.notices = this.notices.filter(notice =>
-      activityKey(notice) !== key || !notice.time || notice.time > through);
+    // A read receipt covers a pane, not every outstanding question in that pane.
     this.refreshAfterRead(target.hostId, host.epoch, target.worktreeId, botId);
     this.update();
   }
@@ -224,8 +243,18 @@ export class AgentFeed {
   }
 
   dismiss(key: string): void {
+    if (!this.notices.some(notice => notice.key === key)) return;
     this.notices = this.notices.filter(notice => notice.key !== key);
-    this.update();
+    // A banner tap should not sort every activity row again before opening the chat.
+    const snapshot = this.published;
+    if (snapshot) {
+      this.published = {
+        rows: snapshot.rows, activeRows: snapshot.activeRows, worktreeRows: snapshot.worktreeRows,
+        notices: snapshot.notices.filter(notice => notice.key !== key), errors: snapshot.errors,
+        truncated: snapshot.truncated
+      };
+      this.publish(this.published);
+    }
   }
 
   private inVisibleChat(notice: AgentNotice): boolean {
@@ -235,18 +264,8 @@ export class AgentFeed {
   }
 
   setVisibleChat(chat?: VisibleAgentChat): void {
+    // Suppress new banners in the visible chat without consuming its pending siblings.
     this.visibleChat = chat;
-    // Consume queued banners too, so they cannot reappear after leaving the conversation.
-    if (chat && this.notices.some(notice => this.inVisibleChat(notice))) {
-      this.notices = this.notices.filter(notice => !this.inVisibleChat(notice));
-      this.update();
-    }
-  }
-
-  dismissTarget(target: AgentTarget): void {
-    this.notices = this.notices.filter(notice => notice.hostId !== target.hostId ||
-      notice.worktreeId !== target.worktreeId || notice.paneKey !== target.paneKey);
-    this.update();
   }
 
   private syncHosts(): void {
@@ -351,14 +370,6 @@ export class AgentFeed {
           throw new RpcError('protocol', 'Invalid agent activity reply');
         }
         const incoming = agentActivityRows(id, host.name, reply);
-        const cleared = new Map<string, number>();
-        incoming.forEach(row => {
-          if (!row.unread && row.status === 'done' && row.time > 0) {
-            cleared.set(row.key, row.time);
-          }
-        });
-        this.notices = this.notices.filter(notice =>
-          notice.hostId !== id || (notice.time ?? Number.MAX_SAFE_INTEGER) > (cleared.get(activityKey(notice)) ?? 0));
         host.rows = incoming;
         host.worktreeRows = agentActivityRows(id, host.name, reply, true);
         this.reconnecting.delete(id);
@@ -446,7 +457,7 @@ export class AgentFeed {
     }
   }
 
-  private acceptNotifications(id: string, host: OnlineHost, events: AgentNotificationEvent[],
+  private acceptNotifications(id: string, host: OnlineHost, events: AlertEvent[],
     live: boolean = false): void {
     let cursor = this.cursors.get(id) ?? this.service.notificationCursor(id);
     let changed = false;
@@ -463,14 +474,17 @@ export class AgentFeed {
       this.cursors.set(id, cursor);
       changed = true;
       if (event.type === 'dismiss' && event.notificationId) {
-        this.notices = this.notices.filter(notice =>
-          notice.hostId !== id || notice.notificationId !== event.notificationId);
+        const delivery = event.dismissedDelivery;
+        const key = delivery ? notificationKey(id, delivery.notificationEpoch, delivery.notificationSeq) : undefined;
+        // Older hosts send only a reusable desktop ID. Retire at most one matching delivery.
+        const dismissed = this.notices.find(notice => notice.hostId === id &&
+          notice.notificationId === event.notificationId && (!key || notice.key === key));
+        if (dismissed) this.notices = this.notices.filter(notice => notice.key !== dismissed.key);
       } else {
-        const notice = agentNotice(id, host.name, event);
+        const notice = agentNotice(id, host.name, event) as AgentAlert | undefined;
         if (notice) {
-          this.notices = this.notices.filter(item =>
-            item.hostId !== id || !notice.notificationId || item.notificationId !== notice.notificationId);
-          if (!this.inVisibleChat(notice)) {
+          notice.agentState = event.structuredOrigin?.cause?.kind === 'prompt' ? 'needs-input' : event.agentState;
+          if (requiresOwnerAction(notice) && !this.inVisibleChat(notice)) {
             this.notices = [notice, ...this.notices].slice(0, 20);
           }
           // System delivery has its own foreground check and never depends on the banner queue.
