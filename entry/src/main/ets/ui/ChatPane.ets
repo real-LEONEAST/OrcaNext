@@ -256,6 +256,7 @@ export struct ChatPane {
   private requestItems?: ChatItem[];
   private requestTimer = -1;
   private queueLeaseTimer = -1;
+  private queueOwner?: (release: boolean) => boolean;
   private journalEpoch: string = '';
   private readonly settledPrompts = new Map<string, number>();
   private readonly timeline = new ChatTimeline();
@@ -543,9 +544,11 @@ export struct ChatPane {
     const draft = this.draft;
     let bound: RuntimeRpc | undefined;
     const current = (releasing: boolean = false): boolean => {
-      if ((!this.visible && !releasing) || !this.online || connection !== this.connectionEpoch || host !== this.hostId ||
-        session !== this.sessionId || generation !== this.generation || draft !== this.draft || draft.retired ||
-        !identity || identity !== this.previewIdentity) return false;
+      if (!identity || draft.retired) return false;
+      // A release belongs to the captured transport, even after a view closes.
+      if (!releasing && (!this.visible || !this.online || connection !== this.connectionEpoch || host !== this.hostId ||
+        session !== this.sessionId || generation !== this.generation || draft !== this.draft ||
+        identity !== this.previewIdentity)) return false;
       const live = this.service!.getHostSnapshot(host);
       if (live?.state !== ConnectionState.Connected || live.connectionEpoch !== connection ||
         live.fault?.action === 'pair' || pairingScope(live.profile) !== identity) return false;
@@ -2718,13 +2721,13 @@ export struct ChatPane {
       this.canWrite && !this.readOnly && this.active !== false;
     const epoch = this.connectionEpoch;
     const editing = method === 'agentSession.queuedMessageUpdate' ? this.editing : undefined;
-    if (!valid()) return false;
+    if (!valid() || (editing && !this.queueOwner?.(false))) return false;
     this.queueBusy = true;
     this.queueProblem = '';
     try {
       const result = await this.service!.rpcFor(this.hostId).writeQueue(this.sessionId, this.timeline.fence,
         method, messageId, beforeMessageId, editing, editing ? this.queueText.trimEnd() : undefined);
-      if (!valid() || !this.visible || !this.online || this.connectionEpoch !== epoch || (editing && editing !== this.editing)) {
+      if (!valid() || !this.visible || !this.online || this.connectionEpoch !== epoch || (editing && (editing !== this.editing || !this.queueOwner?.(false)))) {
         return false;
       }
       this.timeline.trackFence(result.fence);
@@ -2750,7 +2753,7 @@ export struct ChatPane {
 
   private async startQueueEdit(message: QueuedMessage): Promise<void> {
     if ((this.chatCurrent && !this.chatCurrent()) ||
-      !this.online || !this.canWrite || this.queueBusy || this.editing || !this.capabilities?.includes(QUEUE_EDIT)) {
+      !this.visible || this.readOnly || !this.online || !this.canWrite || this.queueBusy || this.editing || !this.capabilities?.includes(QUEUE_EDIT)) {
       return;
     }
     const rpc = this.service!.rpcFor(this.hostId);
@@ -2760,15 +2763,24 @@ export struct ChatPane {
       return;
     }
     const generation = this.generation;
+    const origin = this.chatCurrent;
+    const owns = rpc.claimQueueEdit(editSession, edit);
+    const owner = (release: boolean): boolean => {
+      if (!owns(release) || (origin && !origin(release))) return false;
+      if (release) rpc.holdQueueEdit(editSession, edit, 'release').catch(() => {});
+      return true;
+    };
+    this.queueOwner = owner;
+    const current = (): boolean => this.queueOwner === owner && owner(false) && generation === this.generation &&
+      this.visible && this.active !== false && this.online && !this.readOnly && this.canWrite &&
+      this.capabilities?.includes(QUEUE_EDIT) === true;
     this.queueBusy = true;
     try {
-      const lease = await rpc.holdQueueEdit(this.sessionId, edit, 'acquire');
+      const lease = await rpc.holdQueueEdit(editSession, edit, 'acquire');
       if (lease.status !== 'held') {
-        this.queueProblem = localized($r('app.string.queue_message_changed'));
-      } else if (!this.visible || generation !== this.generation || (this.chatCurrent && !this.chatCurrent())) {
-        if (!this.chatCurrent || this.chatCurrent(true)) {
-          await rpc.holdQueueEdit(editSession, edit, 'release').catch(() => {});
-        }
+        if (current()) this.queueProblem = localized($r('app.string.queue_message_changed'));
+      } else if (!current()) {
+        owner(true);
       } else {
         this.editing = edit;
         this.queueText = edit.originalText;
@@ -2776,19 +2788,27 @@ export struct ChatPane {
         this.renewQueueEdit(rpc, edit, lease.remainingMs);
       }
     } catch (error) {
-      this.queueProblem = friendlyError(error as Error, localized($r('app.string.queue_edit_failed')));
+      if (current()) this.queueProblem = friendlyError(error as Error, localized($r('app.string.queue_edit_failed')));
     } finally {
-      this.queueBusy = false;
+      if (!this.editing || this.queueOwner !== owner) owns(true);
+      if (this.queueOwner === owner) {
+        this.queueBusy = false;
+        if (!this.editing) this.queueOwner = undefined;
+      }
     }
   }
 
   private renewQueueEdit(rpc: RuntimeRpc, edit: QueueEdit, remainingMs?: number): void {
+    const owner = this.queueOwner;
+    const current = (): boolean => !!owner && owner === this.queueOwner && owner(false) &&
+      this.editing?.editId === edit.editId && this.canWrite && !this.readOnly && this.active !== false &&
+      this.capabilities?.includes(QUEUE_EDIT) === true;
     this.queueLeaseTimer = setTimeout(async () => {
-      if (this.editing?.editId !== edit.editId || (this.chatCurrent && !this.chatCurrent())) {
+      if (!current()) {
         return;
       }
       const lease = await rpc.holdQueueEdit(this.sessionId, edit, 'renew').catch(() => undefined);
-      if (this.editing?.editId !== edit.editId || (this.chatCurrent && !this.chatCurrent())) {
+      if (!current()) {
         return;
       }
       if (lease?.status === 'held') {
@@ -2803,17 +2823,14 @@ export struct ChatPane {
   private closeQueueEdit(clearText: boolean = true): void {
     clearTimeout(this.queueLeaseTimer);
     const edit = this.editing;
+    const owner = this.queueOwner;
+    this.queueOwner = undefined;
     this.editing = undefined;
     if (clearText) {
       this.queueText = '';
     }
-    if (edit && this.online && (!this.chatCurrent || this.chatCurrent(true))) {
-      try {
-        this.service!.rpcFor(this.hostId).holdQueueEdit(this.sessionId, edit, 'release').catch(() => {});
-      } catch (_) {
-        // The old hold expires on the host if its connection has closed.
-      }
-    }
+    if (owner && edit) owner(true);
+    else if (owner) this.queueBusy = false;
   }
 
   private async saveQueueEdit(): Promise<void> {

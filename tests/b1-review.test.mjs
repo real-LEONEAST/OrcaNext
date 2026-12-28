@@ -836,7 +836,7 @@ for (const valid of [false,true])test('a pending host change also gates side act
   const ui=handlers(pane,'continueWork requestMcp closeQueueEdit loadRequests',{
     chatCurrent:()=>valid,online:true,visible:true,canWrite:true,continueTurnId:'turn',sessionId:'s',
     requestMarker:{version:2},capabilities:['continue','mcp'],generation:1,
-    editing:{editId:'old'},service:{rpcFor:()=>rpc}
+    editing:{editId:'old'},queueOwner:release=>{if(valid&&release)rpc.holdQueueEdit();return valid},service:{rpcFor:()=>rpc}
   },{PHONE_CONTINUE:'continue',CHAT_MCP:'mcp',friendlyError:String});
   await ui.continueWork();await ui.requestMcp({});ui.closeQueueEdit();
   await ui.loadRequests(ui.requestMarker,false);
@@ -937,3 +937,33 @@ for(const outcome of ['current','stale','stale-error','denied','reload'])for(con
     assert.equal(ui.continueRequested==='t',key==='continue'&&outcome==='current');
   });
 }
+
+for(const scenario of ['held','hide','reload','new epoch','same id','denied','other pane'])test('queue ownership survives '+scenario,async()=>{
+  const {RuntimeRpc}=await import('../entry/src/main/ets/rpc/RuntimeRpc.ets');
+  const gate=Promise.withResolvers(),seen=[];
+  const session={connectionEpoch:1,call:async(method,params)=>{
+    seen.push([params.action,session.connectionEpoch]);
+    if(seen.length===1)await gate.promise;
+    return {status:'held'};
+  }};
+  const rpc=new RuntimeRpc(session,{});
+  rpc.prepareQueueEdit=()=>({messageId:'m',editId:'same',originalText:'ok'});
+  const paneFor=()=>handlers(pane,'startQueueEdit closeQueueEdit renewQueueEdit',{
+    sessionId:'s',generation:1,service:{rpcFor:()=>rpc},chatCurrent:()=>true,
+    online:true,visible:true,canWrite:true,capabilities:['edit']
+  },{QUEUE_EDIT:'edit',friendlyError:String});
+  const first=paneFor(),job=first.startQueueEdit({});
+  const next=scenario==='other pane'?paneFor():first;
+  if(!['held','other pane'].includes(scenario)){
+    first.visible=scenario!=='hide';first.generation++;first.closeQueueEdit();first.queueBusy=false;
+    if(scenario==='new epoch')session.connectionEpoch++;
+  }
+  if(scenario==='denied')first.canWrite=false;
+  const again=['same id','other pane'].includes(scenario);
+  if(again)await next.startQueueEdit({});
+  gate.resolve();await job;
+  assert.equal(!!next.editing,again||scenario==='held');
+  if(again)assert.deepEqual(seen,[['acquire',1],['acquire',1]]);
+  first.closeQueueEdit();next.closeQueueEdit();next.closeQueueEdit();
+  assert.deepEqual(seen.filter(x=>x[0]==='release'),scenario==='new epoch'?[]:[['release',1]]);
+});

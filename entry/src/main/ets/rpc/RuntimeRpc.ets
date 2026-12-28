@@ -2158,6 +2158,23 @@ export class RuntimeRpc {
     return await this.session.call(method, params) as AgentMutationResult<QueueMutationReceipt>;
   }
 
+  // Handles are shared by panes on one transport. A later claim of the same
+  // wire ID supersedes even an acquire whose reply is still in flight.
+  private readonly queueOwners = new Map<string, number>();
+  private queueSerial = 0;
+
+  claimQueueEdit(sessionId: string, edit: QueueEdit): (finish: boolean) => boolean {
+    const epoch = this.session.connectionEpoch;
+    const key = JSON.stringify([epoch, sessionId, edit.messageId, edit.editId]);
+    const ticket = ++this.queueSerial;
+    this.queueOwners.set(key, ticket);
+    return (finish: boolean): boolean => {
+      if (this.queueOwners.get(key) !== ticket) return false;
+      if (finish) this.queueOwners.delete(key);
+      return this.session.connectionEpoch === epoch;
+    };
+  }
+
   prepareQueueEdit(sessionId: string, message: QueuedMessage): QueueEdit | undefined {
     const text = editableQueueText(message);
     if (text === undefined || message.steers || message.body.blocks?.[0].type !== 'text') {
