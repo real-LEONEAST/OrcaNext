@@ -653,3 +653,19 @@ test('rich paste count and byte caps leave text intact, ordinary clipboard dedup
   assert.deepEqual(ui.draft.attachments.map(x=>x.uri),['a.png','b.png']);
   assert.deepEqual(calls,['upload','upload']);
 });
+
+test('single PixelMap uses the same target gates and never falls back to reading the clipboard',async()=>{
+  const {ui,actions,item,calls,allow}=attachmentPage();
+  const picture = {id: 'one'};
+  const packed = [];
+  actions.pack=async source=>{packed.push(source);return item('single.png')};
+  actions.clipboard=async()=>{calls.push('clipboard');return []};
+  allow(false);
+  await ui.pasteImages(picture);
+  assert.deepEqual(packed,[]);
+  allow(true);
+  await ui.pasteImages(picture);
+  assert.deepEqual(packed,[picture]);
+  assert.deepEqual(ui.draft.attachments.map(x=>x.uri),['single.png']);
+  assert.deepEqual(calls,['upload']);
+});

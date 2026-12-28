@@ -2185,13 +2185,15 @@ export struct ChatPane {
       this.imagesAllowed();
   }
 
-  private async pasteImages(pictures?: image.PixelMap[]): Promise<void> {
+  private async pasteImages(source?: image.PixelMap | image.PixelMap[]): Promise<void> {
     if (this.picking) return;
     if (!this.canPasteImages() || !this.canWrite) {
       this.sendProblem = localized($r('app.string.chat_no_image'));
       return;
     }
     const draft = this.draft;
+    const pictures: image.PixelMap[] | undefined = source === undefined ? undefined :
+      Array.isArray(source) ? source : [source];
     const limit = MAX_DRAFT_ATTACHMENTS - draft.attachments.length;
     if (limit <= 0 || (pictures && pictures.length > limit)) {
       this.sendProblem = localized($r('app.string.attach_limit'));
