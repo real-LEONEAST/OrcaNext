@@ -189,7 +189,9 @@ struct ChatDisclosure {
       if (!this.hasContent()) {
         Row() {
           this.compactHeader(false)
-        }.width('100%').padding({ left: SPACING.sm, right: SPACING.sm })
+        }.width('100%').constraintSize({ minHeight: 36 })
+          .padding({ left: SPACING.sm, right: SPACING.sm, top: 2, bottom: 2 })
+          .alignItems(VerticalAlign.Center)
       } else if (this.compact()) {
         Row({ space: 2 }) {
           Button({ type: ButtonType.Normal }) {

@@ -2489,6 +2489,8 @@ export struct ChatPane {
         TextArea({ text: visibleBotMentions(this.editing?.originalText ?? ''), placeholder: localized($r('app.string.queue_edit_placeholder')) })
           .enabled(!this.queueBusy)
           .fontSize(14).constraintSize({ minHeight: 62, maxHeight: 120 })
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .barState(BarState.Off)
           .onChange((value, preview) => {
             if (!preview?.value) {
               this.queueText = editBotMentions(this.queueText, value).raw;
@@ -2814,7 +2816,10 @@ export struct ChatPane {
     }
     if (this.chatOptions?.threadGoal && this.capabilities?.includes(PHONE_THREAD_GOAL)) {
       TextArea({ text: this.goalText, placeholder: localized($r('app.string.agent22_goal_placeholder')) }).maxLength(4000)
-        .constraintSize({ minHeight: 80, maxHeight: 180 }).onChange(value => this.goalText = value)
+        .constraintSize({ minHeight: 80, maxHeight: 180 })
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .barState(BarState.Off)
+        .onChange(value => this.goalText = value)
       this.optionRow(localized($r('app.string.agent22_goal_save')), '', !this.goalBusy && !!this.goalText.trim() && this.canChangeOption(),
         () => this.changeGoal({ kind: 'set', objective: this.goalText.trim() }))
       if (this.goalStatusChange()) {

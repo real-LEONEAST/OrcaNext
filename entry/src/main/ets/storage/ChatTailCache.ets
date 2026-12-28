@@ -1,7 +1,7 @@
 import { utf8 } from '../protocol/Bytes';
 import { AgentMail, agentMail, chatMessageText, inputSource, mailCategory, mailHarness, mailItems } from '../rpc/AgentMail';
 import type { BotItemSummary } from '../rpc/BotItemMail';
-import type { ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
+import type { ChatContentFields, ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 import { AutomationSnapshot, readAutomationMessage } from '../ui/models/AutomationMessage';
 
 export const CHAT_TAIL_LIMIT = 50;
@@ -37,6 +37,236 @@ interface CacheEntry {
 interface PreviewItem {
   item: ChatItem;
   bytes: number;
+}
+
+interface RawToolFields extends ChatContentFields {
+  exitCode?: number;
+  error?: Object;
+}
+
+interface RawTurnFields {
+  turnId?: string;
+  state?: string;
+  outcome?: string;
+  startedAt?: number;
+  requestedAt?: number;
+  completedAt?: number;
+  durationMs?: number;
+  userItemId?: string;
+}
+
+const SAFE_PRESENTATIONS = ['provider-turn-start', 'pull-request-event', 'codex-browser-completion',
+  'image-operation', 'generated-image'];
+const SAFE_TOOL_KINDS = ['tool', 'tool-call', 'tool-result'];
+const SAFE_TOOL_STATES = ['completed', 'failed', 'interrupted'];
+const SAFE_TURN_STATES = ['completed', 'interrupted'];
+const SAFE_TURN_OUTCOMES = ['success', 'rejected', 'send-rejected', 'failed', 'interrupted'];
+
+function safePresentation(value?: string): string | undefined {
+  return value && SAFE_PRESENTATIONS.includes(value) ? value : undefined;
+}
+
+function safeToolType(kind: string): string {
+  const normalized = kind.toLowerCase().replace(/_/g, '-');
+  return SAFE_TOOL_KINDS.includes(normalized) ? normalized : '';
+}
+
+function previewToolFields(fields: ChatContentFields): ChatContentFields {
+  const raw = fields as RawToolFields;
+  const result: ChatContentFields = {};
+  const callId = previewId(fields.callId);
+  if (callId) {
+    result.callId = callId;
+  }
+  const rawName = [fields.name, fields.title, fields.filename].find(value => typeof value === 'string' && value);
+  if (rawName) {
+    const name = previewField(rawName, 80);
+    if (name) {
+      result.name = name;
+    }
+  }
+  if (fields.state && SAFE_TOOL_STATES.includes(fields.state)) {
+    result.state = fields.state;
+  }
+  if (fields.endedAs === 'completed' || fields.endedAs === 'interrupted') {
+    result.endedAs = fields.endedAs;
+  }
+  const hasExitError = typeof raw.exitCode === 'number' && Number.isFinite(raw.exitCode) && raw.exitCode !== 0;
+  if (fields.isError === true || hasExitError || !!raw.error) {
+    result.isError = true;
+  }
+  const presentation = safePresentation(fields.presentation);
+  if (presentation) {
+    result.presentation = presentation;
+  }
+  return result;
+}
+
+function finitePositive(value?: number): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function finiteNonNegative(value?: number): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function previewTurnFields(source?: RawTurnFields, requireTurnId: boolean = false): RawTurnFields | undefined {
+  if (!source || !source.state || !SAFE_TURN_STATES.includes(source.state)) {
+    return undefined;
+  }
+  const startedAt = finitePositive(source.startedAt);
+  const completedAt = finitePositive(source.completedAt);
+  const durationMs = finiteNonNegative(source.durationMs);
+  if (startedAt === undefined || (durationMs === undefined && (completedAt === undefined || completedAt < startedAt))) {
+    return undefined;
+  }
+  const turnId = previewId(source.turnId);
+  if (requireTurnId && !turnId) {
+    return undefined;
+  }
+  const result: RawTurnFields = { state: source.state, startedAt };
+  if (turnId) {
+    result.turnId = turnId;
+  }
+  if (source.outcome && SAFE_TURN_OUTCOMES.includes(source.outcome)) {
+    result.outcome = source.outcome;
+  }
+  const requestedAt = finitePositive(source.requestedAt);
+  if (requestedAt !== undefined) {
+    result.requestedAt = requestedAt;
+  }
+  if (completedAt !== undefined && completedAt >= startedAt) {
+    result.completedAt = completedAt;
+  }
+  if (durationMs !== undefined) {
+    result.durationMs = durationMs;
+  }
+  const userItemId = previewId(source.userItemId);
+  if (userItemId) {
+    result.userItemId = userItemId;
+  }
+  return result;
+}
+
+function previewTurnItem(item: ChatItem): ChatItem | undefined {
+  const isTurn = item.body.kind === 'turn';
+  const source: RawTurnFields | undefined = isTurn ? item.body as RawTurnFields : item.body.turnLifecycle;
+  const timing = previewTurnFields(source, !isTurn);
+  if (!timing) {
+    return undefined;
+  }
+  const body: ChatItemBody = { kind: isTurn ? 'turn' : 'status' };
+  if (isTurn) {
+    body.turnId = timing.turnId;
+    body.state = timing.state;
+    body.outcome = timing.outcome;
+    body.startedAt = timing.startedAt;
+    body.requestedAt = timing.requestedAt;
+    body.completedAt = timing.completedAt;
+    body.durationMs = timing.durationMs;
+    body.userItemId = timing.userItemId;
+  } else if (timing.turnId && timing.state) {
+    body.turnLifecycle = {
+      turnId: timing.turnId,
+      state: timing.state,
+      outcome: timing.outcome,
+      startedAt: timing.startedAt,
+      requestedAt: timing.requestedAt,
+      completedAt: timing.completedAt,
+      durationMs: timing.durationMs,
+      userItemId: timing.userItemId
+    };
+  }
+  const harness = mailHarness(item.body.harness ?? (typeof item.body.agent === 'string' ? item.body.agent : undefined));
+  if (harness && harness !== 'items') {
+    body.harness = harness;
+  }
+  return {
+    itemId: item.itemId, sequence: item.sequence, revision: item.revision, body,
+    sequenceIndex: Number.isSafeInteger(item.sequenceIndex) ? item.sequenceIndex : undefined,
+    observedAt: Number.isFinite(item.observedAt) ? item.observedAt : undefined,
+    turnScope: validId(item.turnScope?.turnItemId ?? '') ? { kind: 'turn', turnItemId: item.turnScope?.turnItemId } : undefined
+  };
+}
+
+function previewBlockVisible(role: string, presentation?: string): boolean {
+  if (role === 'system') {
+    return presentation === 'pull-request-event' || presentation === 'codex-browser-completion';
+  }
+  return presentation !== 'provider-turn-start';
+}
+
+function previewOrderedBlocks(item: ChatItem): ChatTextBlock[] {
+  const role = item.body.role ?? '';
+  const blocks: ChatTextBlock[] = [];
+  const original = item.body.blocks;
+  if (!Array.isArray(original)) {
+    const fallbackPresentation = safePresentation(item.body.presentation);
+    if (!previewBlockVisible(role, fallbackPresentation)) {
+      return blocks;
+    }
+    const text = previewMessageText(item.body);
+    if (text.trim()) {
+      const entry: ChatTextBlock = { type: 'text', text };
+      if (fallbackPresentation) {
+        entry.presentation = fallbackPresentation;
+      }
+      blocks.push(entry);
+    }
+    return blocks;
+  }
+  let remaining = TEXT_LIMIT;
+  for (const block of original) {
+    if (!block || typeof block.type !== 'string') {
+      continue;
+    }
+    const presentation = safePresentation(block.presentation);
+    if (!previewBlockVisible(role, presentation)) {
+      continue;
+    }
+    if (block.type === 'text') {
+      if (typeof block.text !== 'string' || !block.text.trim() || remaining <= 0) {
+        continue;
+      }
+      const safe = previewText(block.text);
+      const clipped = safe.length > remaining ? safe.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '') + '…' : safe;
+      remaining -= clipped.length;
+      const entry: ChatTextBlock = { type: 'text', text: clipped };
+      if (presentation) {
+        entry.presentation = presentation;
+      }
+      blocks.push(entry);
+    } else if (/^(?:attachment|file(?:[-_]ref)?|image(?:[-_]ref)?)$/.test(block.type)) {
+      const label = [block.name, block.filename, block.alt].find(value => typeof value === 'string' && value);
+      const entry: ChatTextBlock = { type: block.type, name: label ? previewText(label).slice(0, 180) : undefined };
+      if (presentation) {
+        entry.presentation = presentation;
+      }
+      blocks.push(entry);
+    } else if (safeToolType(block.type)) {
+      const fields = previewToolFields(block);
+      const entry: ChatTextBlock = {
+        type: block.type, callId: fields.callId, name: fields.name,
+        state: fields.state, endedAs: fields.endedAs, isError: fields.isError,
+        presentation: fields.presentation
+      };
+      blocks.push(entry);
+    }
+  }
+  if (!blocks.length && typeof item.body.text === 'string' && item.body.text.trim()) {
+    const fallbackPresentation = safePresentation(item.body.presentation);
+    if (previewBlockVisible(role, fallbackPresentation)) {
+      const text = previewMessageText(item.body);
+      if (text.trim()) {
+        const entry: ChatTextBlock = { type: 'text', text };
+        if (fallbackPresentation) {
+          entry.presentation = fallbackPresentation;
+        }
+        blocks.push(entry);
+      }
+    }
+  }
+  return blocks;
 }
 
 type SaveChatCache = (serialized: string) => Promise<void>;
@@ -130,6 +360,24 @@ function previewItem(item: ChatItem): ChatItem | undefined {
     !Number.isSafeInteger(item.revision)) {
     return undefined;
   }
+  if (item.body.kind === 'turn' || (item.body.kind === 'status' && item.body.turnLifecycle)) {
+    return previewTurnItem(item);
+  }
+  const standaloneTool = safeToolType(item.body.kind);
+  if (standaloneTool) {
+    const fields = previewToolFields(item.body);
+    const body: ChatItemBody = {
+      kind: standaloneTool, callId: fields.callId, name: fields.name,
+      state: fields.state, endedAs: fields.endedAs, isError: fields.isError,
+      presentation: fields.presentation
+    };
+    return {
+      itemId: item.itemId, sequence: item.sequence, revision: item.revision, body,
+      sequenceIndex: Number.isSafeInteger(item.sequenceIndex) ? item.sequenceIndex : undefined,
+      observedAt: Number.isFinite(item.observedAt) ? item.observedAt : undefined,
+      turnScope: validId(item.turnScope?.turnItemId ?? '') ? { kind: 'turn', turnItemId: item.turnScope?.turnItemId } : undefined
+    };
+  }
   const automatic = item.body.origin === 'automation-run';
   const automationRun = automatic ? previewAutomation(item) : undefined;
   const mail = automatic ? undefined : agentMail(item);
@@ -138,6 +386,7 @@ function previewItem(item: ChatItem): ChatItem | undefined {
     previewMail = {
       sender: previewText(mail.sender), subject: previewText(mail.subject), detail: previewText(mail.detail),
       category: mailCategory(item),
+      byBot: mail.byBot === true ? true : undefined,
       time: Number.isFinite(mail.time) ? mail.time : undefined, icon: mailHarness(mail.icon),
       itemEventId: /^e\d+$/.test(mail.itemEventId ?? '') ? mail.itemEventId : undefined, answered: mail.answered === true
     };
@@ -150,25 +399,42 @@ function previewItem(item: ChatItem): ChatItem | undefined {
     return undefined;
   }
   const note = item.body.kind === 'bot-item-note';
-  const text = note || automationRun ? '' : previewMessageText(item.body);
-  const blocks: ChatTextBlock[] = [];
-  if (text.trim()) {
-    blocks.push({ type: 'text', text });
-  }
-  const original = note ? undefined : item.body.blocks;
-  for (const block of Array.isArray(original) ? original : []) {
-    if (block && /^(?:attachment|file(?:[-_]ref)?|image(?:[-_]ref)?)$/.test(block.type)) {
-      const label = [block.name, block.filename, block.alt].find(value => typeof value === 'string' && value);
-      blocks.push({ type: block.type, name: label ? previewText(label).slice(0, 180) : undefined });
+  let blocks: ChatTextBlock[] = [];
+  if (note) {
+    blocks = [];
+  } else if (automatic) {
+    const text = automationRun ? '' : previewMessageText(item.body);
+    if (text.trim()) {
+      blocks.push({ type: 'text', text });
     }
+    const original = item.body.blocks;
+    for (const block of Array.isArray(original) ? original : []) {
+      if (block && /^(?:attachment|file(?:[-_]ref)?|image(?:[-_]ref)?)$/.test(block.type)) {
+        const label = [block.name, block.filename, block.alt].find(value => typeof value === 'string' && value);
+        blocks.push({ type: block.type, name: label ? previewText(label).slice(0, 180) : undefined });
+      }
+    }
+  } else {
+    blocks = previewOrderedBlocks(item);
   }
   if (!previewMail && !automationRun && !blocks.length) {
     return undefined;
   }
-  // Copy display fields only. Tool data, attachment payloads and RPC authorization stay out of storage.
+  // Copy display fields only. Tool payloads, attachment data and RPC authorization stay out of storage.
   const origin = item.body.origin ?? '';
   const body: ChatItemBody = { kind: item.body.kind, role: item.body.role, blocks,
     origin: ['card-answer', 'bot-created', 'automation-run'].includes(origin) ? origin : undefined };
+  const bodyPresentation = safePresentation(item.body.presentation);
+  if (bodyPresentation) {
+    body.presentation = bodyPresentation;
+  }
+  if (item.body.state && SAFE_TOOL_STATES.includes(item.body.state)) {
+    body.state = item.body.state;
+  }
+  const bodyHarness = mailHarness(item.body.harness);
+  if (bodyHarness && bodyHarness !== 'items') {
+    body.harness = bodyHarness;
+  }
   if (automationRun) {
     body.automationRun = automationRun;
   }
