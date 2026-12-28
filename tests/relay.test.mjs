@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import nacl from 'tweetnacl';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
 import { OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { ClientHandshake } from '../entry/src/main/ets/crypto/ClientHandshake.ets';
@@ -1761,7 +1762,9 @@ test('AgentFeed keeps same-host rows read-only through reconnect until the new e
   assert.equal(calls('worktree.ps'), 2);
   await assert.rejects(feed.markRead(row, row.time), { code: 'disconnected' });
   assert.ok(snapshots.length > before);
-  const stale = { ...row, status: 'unverifiable', paneKey: '', parentPaneKey: undefined };
+  const stale = { ...row, status: 'unverifiable', paneKey: '', parentPaneKey: undefined,
+    previewPairing: pairingScope(client.getHostSnapshot(hostId).profile) };
+  assert.ok(stale.previewPairing);
   for (const snapshot of snapshots.slice(before)) {
     assert.deepEqual(snapshot.rows, [stale]);
     assert.deepEqual(snapshot.worktreeRows, [stale]);
@@ -1770,6 +1773,7 @@ test('AgentFeed keeps same-host rows read-only through reconnect until the new e
   state.releaseRows({ snapshotId: 'fresh', worktrees: [] });
   await flush();
   assert.deepEqual(snapshots.at(-1).rows, []);
+  await assert.rejects(feed.markRead({ ...stale, paneKey: row.paneKey }, row.time), { code: 'disconnected' });
 });
 
 test('AgentFeed retains read-only rows after 30 seconds and manual disconnect, and erases on unpair', async t => {

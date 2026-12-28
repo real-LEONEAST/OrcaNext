@@ -272,6 +272,7 @@ class BotRoute {
     this.bot = bot;
     this.verifyHome = verifyHome;
     // replacePath creates a new detail page. Carry the inventory, never the old page's pending requests.
+    this.selectionEpoch = previous?.selectionEpoch ?? -1;
     this.tabOwner = previous?.tabOwner;
     this.tabs = previous?.tabs;
     this.selectTab = !!previous || !chat.home;
@@ -3063,9 +3064,7 @@ struct Index {
       return;
     }
     this.navigationRequest++;
-    const next = new BotRoute(route.hostId, chat, route.bot, false, route);
-    next.selectionEpoch = route.selectionEpoch;
-    this.paths.replacePath({ name: routeName, param: next }, false);
+    this.paths.replacePath({ name: routeName, param: new BotRoute(route.hostId, chat, route.bot, false, route) }, false);
     this.syncRoute();
   }
 

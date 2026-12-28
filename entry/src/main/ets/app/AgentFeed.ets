@@ -206,7 +206,7 @@ export class AgentFeed {
 
   async markRead(target: AgentTarget, through: number, botId?: string): Promise<void> {
     const host = this.online.get(target.hostId);
-    if (!host || !host.received || host.error || this.reconnecting.has(target.hostId) || !target.paneKey || !Number.isFinite(through) || through <= 0) {
+    if (target.previewPairing || !host || !host.received || host.error || this.reconnecting.has(target.hostId) || !target.paneKey || !Number.isFinite(through) || through <= 0) {
       throw new RpcError('disconnected', 'No confirmed activity to mark read');
     }
     const key = JSON.stringify([target.paneKey, through]);
