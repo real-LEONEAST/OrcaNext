@@ -21,7 +21,7 @@ export struct ChatRichInput {
   @Prop canPasteImages: boolean = false;
   onInput: (text: string, caret: number) => void = () => {};
   onEditingFocus: (focused: boolean) => void = () => {};
-  onImage: (picture: image.PixelMap) => void = () => {};
+  onImage: (pictures: image.PixelMap[]) => void = () => {};
   onPasteImages: () => void = () => {};
   onSend: () => void = () => {};
   onAcceptSuggestion: (token: string) => void = () => {};
@@ -104,13 +104,41 @@ export struct ChatRichInput {
     if (!change.replacedImageSpans?.length) {
       return true;
     }
-    // The native paste pipeline inserts text and image spans separately.
-    if (this.canPasteImages) {
-      for (const span of change.replacedImageSpans) {
-        if (span.valuePixelMap) {
-          this.onImage(span.valuePixelMap);
-        }
+    // Reject native image spans, but keep the text portion of a mixed
+    // replacement. A separate native text event continues through didChange.
+    if (this.replacing) return false;
+    const draft = this.draft;
+    const range = change.rangeBefore;
+    if (range && change.replacedSpans?.length && !draft.composing && !draft.retired && this.ready) {
+      const inserted = change.replacedSpans.map(span => {
+        const offsets = span.offsetInSpan;
+        return offsets ? span.value.slice(offsets[0], offsets[1]) : span.value;
+      }).join('');
+      const start = range.start;
+      const end = range.end;
+      const version = draft.version;
+      const original = draft.text;
+      const projection = botMentionProjection(original);
+      if (inserted && start !== undefined && end !== undefined && start >= 0 && end >= start &&
+        end <= projection.text.length) {
+        const visible = projection.text.slice(0, start) + inserted + projection.text.slice(end);
+        const raw = editBotMentions(original, visible).raw;
+        const caret = rawMentionCaret(botMentionProjection(raw), start + inserted.length);
+        // Do not update the controller inside its own onWillChange callback.
+        Promise.resolve().then(() => {
+          if (!this.ready || draft !== this.draft || draft.retired || draft.composing || draft.version !== version ||
+            draft.text !== original) return;
+          this.onInput(raw, caret);
+          draft.replacement = { raw, caret };
+        });
       }
+    }
+    if (this.canPasteImages) {
+      const pictures: image.PixelMap[] = [];
+      for (const span of change.replacedImageSpans) {
+        if (span.valuePixelMap) pictures.push(span.valuePixelMap);
+      }
+      if (pictures.length) this.onImage(pictures);
     }
     return false;
   }

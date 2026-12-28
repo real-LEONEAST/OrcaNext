@@ -149,7 +149,7 @@ export struct ChatComposer {
   onRetry: (item: ChatDraftAttachment) => void = () => {};
   onInput: (text: string, caret: number) => void = () => {};
   @Prop canPasteImages: boolean = false;
-  onImage: (picture: image.PixelMap) => void = () => {};
+  onImage: (pictures: image.PixelMap[]) => void = () => {};
   onPasteImages: () => void = () => {};
   onDictate: () => void = () => {};
   onSend: (queue?: boolean) => void = () => {};

@@ -2185,38 +2185,70 @@ export struct ChatPane {
       this.imagesAllowed();
   }
 
-  private async pasteImages(picture?: image.PixelMap): Promise<void> {
-    if (!this.canPasteImages()) {
+  private async pasteImages(pictures?: image.PixelMap[]): Promise<void> {
+    if (this.picking) return;
+    if (!this.canPasteImages() || !this.canWrite) {
       this.sendProblem = localized($r('app.string.chat_no_image'));
       return;
     }
-    const limit = MAX_DRAFT_ATTACHMENTS - this.draft.attachments.length;
-    if (limit <= 0) {
+    const draft = this.draft;
+    const limit = MAX_DRAFT_ATTACHMENTS - draft.attachments.length;
+    if (limit <= 0 || (pictures && pictures.length > limit)) {
       this.sendProblem = localized($r('app.string.attach_limit'));
       return;
     }
+    const host = this.hostId;
+    const identity = this.previewIdentity;
+    const session = this.sessionId;
+    const epoch = this.connectionEpoch;
+    const generation = this.generation;
+    const model = this.modelRevision;
+    const rpc = this.service!.rpcFor(host);
+    const current = (): boolean => this.visible && this.active && !this.readOnly && this.online &&
+      host === this.hostId && session === this.sessionId && identity === this.previewIdentity &&
+      epoch === this.connectionEpoch && generation === this.generation && model === this.modelRevision &&
+      draft === this.draft && !draft.retired && !draft.busy && !draft.pendingSend && !draft.pendingCommand &&
+      !this.dictating && this.canWrite && this.imagesAllowed() && this.service!.rpcFor(host) === rpc;
     this.picking = true;
     this.suggestionCleared = true;
     this.sendProblem = '';
-    const generation = this.generation;
-    const model = this.modelRevision;
-    const budget = CHAT_ATTACHMENT_MAX_BYTES - this.draft.attachments.reduce((total, item) =>
+    let budget = CHAT_ATTACHMENT_MAX_BYTES - draft.attachments.reduce((total, item) =>
       total + (item.bytes?.byteLength ?? 0), 0);
     try {
-      const attachments = picture ? [await packClipboardImage(picture, 'pasted-image.png', budget)] :
-        await readClipboardImages(limit, budget);
-      if (this.visible && generation === this.generation && model === this.modelRevision && this.imagesAllowed()) {
-        if (attachments.length) {
-          this.draft.attachments = [...this.draft.attachments, ...attachments];
-          attachments.forEach(item => this.preupload(item));
-        } else {
-          this.sendProblem = localized($r('app.string.clipboard_no_image'));
+      const attachments: ChatDraftAttachment[] = [];
+      if (pictures) {
+        for (const picture of pictures) {
+          if (!current()) return;
+          const name = 'pasted-image-' + (attachments.length + 1).toString() + '.png';
+          const item = await packClipboardImage(picture, name, budget);
+          if (!current()) return;
+          budget -= item.bytes?.byteLength ?? 0;
+          if (budget < 0) throw new Error('Clipboard image is too large');
+          attachments.push(item);
         }
+      } else {
+        attachments.push(...await readClipboardImages(limit, budget));
       }
+      if (!current()) return;
+      const seen = new Set(draft.attachments.map(item => item.uri));
+      const selected: ChatDraftAttachment[] = [];
+      for (const item of attachments) {
+        if (seen.has(item.uri)) continue;
+        seen.add(item.uri);
+        selected.push(item);
+      }
+      if (!selected.length) {
+        this.sendProblem = localized($r('app.string.clipboard_no_image'));
+        return;
+      }
+      if (selected.length + draft.attachments.length > MAX_DRAFT_ATTACHMENTS) {
+        this.sendProblem = localized($r('app.string.attach_limit'));
+        return;
+      }
+      draft.attachments = [...draft.attachments, ...selected];
+      selected.forEach(item => this.preupload(item));
     } catch {
-      if (this.visible && generation === this.generation) {
-        this.sendProblem = localized($r('app.string.clipboard_failed'));
-      }
+      if (current()) this.sendProblem = localized($r('app.string.clipboard_failed'));
     } finally {
       this.picking = false;
     }
@@ -3774,7 +3806,7 @@ export struct ChatPane {
             suggestion: this.suggestionValue(),
             suggestionToken: this.candidate?.token ?? '',
             onAcceptSuggestion: (token: string) => this.acceptSuggestion(token),
-            onImage: (picture: image.PixelMap) => this.pasteImages(picture),
+            onImage: (pictures: image.PixelMap[]) => this.pasteImages(pictures),
             onPasteImages: () => this.pasteImages(),
             onInput: (value: string, caret: number) => this.composerChanged(value, caret)
           })

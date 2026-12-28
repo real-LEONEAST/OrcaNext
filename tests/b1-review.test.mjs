@@ -175,6 +175,8 @@ function attachmentPage() {
     handleCommand:async()=>false,queueWhileBusy:()=>false,settlePublishedSend:noop,scheduleBottom:noop,
     renderTimeline:noop,wantsCommands:()=>false
   },{attachmentTiming,AttachmentStage,MAX_DRAFT_ATTACHMENTS:5,friendlyError:String,
+    CHAT_ATTACHMENT_MAX_BYTES:32,packClipboardImage:(...args)=>actions.pack(...args),
+    readClipboardImages:(...args)=>actions.clipboard(...args),
     pickChatAttachments:async()=>{calls.push('pick');return actions.pick();},
     uploadPickedChatAttachment:async()=>{calls.push('upload');return actions.upload();}});
   const allow=acceptsImages=>{ui.chatOptions={current:{},acceptsImages};ui.optionsBinding=ui.rewindBinding();};
@@ -559,4 +561,95 @@ test('pre-upload cannot claim a replacement URI, switched host, chat, epoch, mod
     if(mode==='uri')assert.equal(selected.attachments[0].transfer.uploaded.path,'fresh');
     assert.equal(calls.includes('submit'),false);
   }
+});
+
+import * as mentions from '../entry/src/main/ets/ui/models/ChatMentions.ets';
+
+test('mixed RichEditor paste keeps text and image order, retries only the failed upload, never submits automatically', async () => {
+  const {ui, actions, item, calls, allow, rpc} = attachmentPage();
+  allow(true);
+  ui.draft.editText('old!');
+  const packed = [];
+  actions.pack = async (picture, name, budget) => {
+    packed.push([picture.n, budget]);
+    return {...item(picture.n+'.png'), bytes:new ArrayBuffer(3)};
+  };
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), results = [first,second];
+  actions.upload = () => results.shift().promise;
+  let pending;
+  const editor = handlers(read('ui/ChatRichInput'), 'acceptChange', {
+    draft:ui.draft, ready:true, canPasteImages:true, onInput:(raw, caret)=>ui.draft.editText(raw,caret),
+    onImage:pictures=>{ pending=ui.pasteImages(pictures); }
+  }, mentions);
+  const images = [{valuePixelMap:{n:1}},{valuePixelMap:{n:2}}];
+  assert.equal(editor.acceptChange({rangeBefore:{start:0,end:3},
+    replacedSpans:[{value:'a文字',offsetInSpan:[1,3]}, {value:'🙂'}],replacedImageSpans:images}),false);
+  await ui.pasteImages([{n:3}]);
+  await pending;
+  assert.equal(ui.draft.text,'文字🙂!');
+  assert.equal(ui.draft.caret,4);
+  assert.deepEqual(packed,[[1,32],[2,29]]);
+  assert.deepEqual(calls,['upload','upload']);
+  second.resolve({path:'second'});first.reject(Error('failed'));
+  await new Promise(setImmediate);
+  await ui.send();
+  assert.deepEqual(ui.draft.attachments.map(x=>x.transfer.phase), ['failed','ready']);
+  actions.upload = async()=>({path:'first'});
+  await ui.retryAttachment(ui.draft.attachments[0]);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,['upload','upload','upload']);
+  const sent=[];
+  rpc.sendChat=async msg=>{sent.push(msg);return {ok:true}};
+  await Promise.all([ui.send(),ui.send()]);
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].body.blocks.map(x=>x.path),['first','second']);
+});
+
+test('clipboard and rich packing cannot follow a different destination even when the new one passes capability gates', async () => {
+  for(const mode of ['host','pair','connection','session','draft','rpc','model','retired']) {
+    for(const rich of [true,false]) {
+      const {ui,actions,item,calls,allow,rpc}=attachmentPage();
+      allow(true);
+      const wait=Promise.withResolvers();
+      actions.pack=actions.clipboard=()=>wait.promise;
+      const original=ui.draft;
+      const pending=ui.pasteImages(rich?[{}]:undefined);
+      assert.equal(ui.picking,true);
+      const next={...profile};
+      if(mode==='host') next.hostId=ui.hostId='other';
+      if(mode==='pair') next.pairedDeviceId='changed';
+      if(mode==='connection') ui.connectionEpoch++;
+      if(mode==='session') ui.sessionId='new';
+      if(mode==='draft') ui.draft=new ChatDraft();
+      if(mode==='retired') original.retire();
+      if(mode==='model') ui.modelRevision++;
+      if(mode==='rpc') { const other={...rpc};ui.service.rpcFor=()=>other; }
+      ui.previewIdentity=pairingScope(next);
+      ui.service.getHostSnapshot=()=>({state:ConnectionState.Connected,connectionEpoch:ui.connectionEpoch,profile:next});
+      allow(true);
+      wait.resolve(rich?item('a.png'):[item('a.png')]);
+      await pending;
+      assert.equal(ui.picking,false);
+      assert.deepEqual(calls,[],mode);
+      assert.equal(original.attachments.length,0);
+      assert.equal(ui.draft.attachments.length,0);
+    }
+  }
+});
+
+test('rich paste count and byte caps leave text intact, ordinary clipboard deduplicates URIs and retains order',async()=>{
+  const {ui,actions,item,calls,allow}=attachmentPage();
+  allow(true);
+  ui.draft.editText('typed');
+  actions.pack=async()=>({...item('large.png'),bytes:new ArrayBuffer(33)});
+  await ui.pasteImages(Array(6).fill({}));
+  assert.match(ui.sendProblem,/attach_limit/);
+  await ui.pasteImages([{}]);
+  assert.match(ui.sendProblem,/clipboard_failed/);
+  assert.deepEqual(calls,[]);
+  assert.equal(ui.draft.text,'typed');
+  actions.clipboard=async()=>[item('a.png'),item('a.png'),item('b.png')];
+  await ui.pasteImages();
+  assert.deepEqual(ui.draft.attachments.map(x=>x.uri),['a.png','b.png']);
+  assert.deepEqual(calls,['upload','upload']);
 });
