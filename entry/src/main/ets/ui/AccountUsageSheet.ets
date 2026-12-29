@@ -6,7 +6,7 @@ import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { DisclosureArrow, HostSwitcher, Notice, actionFocus } from './Chrome';
 import { IconButton } from './IconControls';
-import { usageMeterTone } from './models/Batch1Polish';
+import { shouldShowConnectionFault, usageMeterTone, withGestureBottom } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
 import { connectionLabel, friendlyError } from './models/Presentation';
@@ -237,6 +237,8 @@ export struct AccountUsageSheet {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('targetChanged') hostId: string = '';
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @Prop showHeader: boolean = true;
   @Prop @Watch('externalRefresh') refreshToken: number = 0;
   onLoadingChange: (loading: boolean) => void = () => {};
@@ -252,6 +254,7 @@ export struct AccountUsageSheet {
   private request = 0;
   private streamRevision = 0;
   private streamUpdates = 0;
+  private targetIdentity = '';
   private stream?: SessionSubscription;
 
   aboutToAppear(): void {
@@ -281,11 +284,17 @@ export struct AccountUsageSheet {
     if (!this.visible) {
       return;
     }
+    const identity = this.hostId + '\n' + this.sessionId;
+    const rebindSameTarget = identity === this.targetIdentity && this.targetIdentity !== '';
+    this.targetIdentity = identity;
     this.stopStream();
-    this.reading = undefined;
-    this.providers = [];
-    this.accountLabel = '';
-    this.summary = undefined;
+    if (!rebindSameTarget) {
+      // A real identity switch clears the previous host's usage; rebinding the same target keeps rows on screen.
+      this.reading = undefined;
+      this.providers = [];
+      this.accountLabel = '';
+      this.summary = undefined;
+    }
     if (!this.sessionId) {
       const revision = this.streamRevision;
       try {
@@ -303,24 +312,31 @@ export struct AccountUsageSheet {
     this.load(false);
   }
 
-  private async load(refresh: boolean): Promise<void> {
-    const request = ++this.request;
-    const streamUpdates = this.streamUpdates;
-    const host = this.hostId;
-    const current = (): boolean => this.visible && request === this.request && host === this.hostId;
-    this.loading = true;
-    this.onLoadingChange(true);
-    this.problem = '';
+  private currentRequest(request: number, host: string): boolean {
+    return this.visible && request === this.request && host === this.hostId;
+  }
+
+  // The summary and the usage meters are independent reads: start both before awaiting either.
+  private async loadSummary(request: number, host: string): Promise<void> {
     try {
       const rpc = this.service!.rpcFor(host);
       const status = await rpc.status().catch(() => undefined);
       const summary = await rpc.readUsageSummary(status?.capabilities).catch(() => undefined);
-      if (current()) {
+      if (this.currentRequest(request, host)) {
         this.summary = summary;
       }
-      if (this.sessionId) {
-        const usage = await rpc.chatUsage(this.sessionId);
-        if (current()) {
+    } catch {
+      // The summary card is optional; keep showing the usage meters if it is unavailable.
+    }
+  }
+
+  private async loadUsage(request: number, host: string, sessionId: string, refresh: boolean,
+    streamUpdates: number): Promise<void> {
+    try {
+      const rpc = this.service!.rpcFor(host);
+      if (sessionId) {
+        const usage = await rpc.chatUsage(sessionId);
+        if (this.currentRequest(request, host) && this.sessionId === sessionId) {
           if (usage.status === 'ok' && usage.rateLimits) {
             this.reading = usage.rateLimits;
             this.accountLabel = usage.account?.kind === 'managed' ? t('chat_ui_usage_account_managed', '会话使用托管账户') :
@@ -334,16 +350,32 @@ export struct AccountUsageSheet {
         }
       } else {
         const data = await rpc.hostUsage(refresh);
-        if (current() && streamUpdates === this.streamUpdates) {
+        if (this.currentRequest(request, host) && streamUpdates === this.streamUpdates) {
           this.providers = usageProviders(data);
         }
       }
     } catch (error) {
-      if (current() && !this.providers.length) {
+      if (this.currentRequest(request, host) && !this.providers.length) {
         this.problem = friendlyError(error as Error, localized($r('app.string.aux_usage_read_failed')));
       }
+    }
+  }
+
+  private async load(refresh: boolean): Promise<void> {
+    const request = ++this.request;
+    const streamUpdates = this.streamUpdates;
+    const host = this.hostId;
+    const sessionId = this.sessionId;
+    this.loading = true;
+    this.onLoadingChange(true);
+    this.problem = '';
+    try {
+      await Promise.all([
+        this.loadSummary(request, host),
+        this.loadUsage(request, host, sessionId, refresh, streamUpdates)
+      ]);
     } finally {
-      if (current()) {
+      if (this.currentRequest(request, host)) {
         this.loading = false;
         this.onLoadingChange(false);
       }
@@ -459,7 +491,8 @@ export struct AccountUsageSheet {
           }, (provider: UsageProvider) => provider.id)
         }
       }.width('100%').constraintSize({ maxWidth: 700 })
-        .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: this.showHeader ? 4 : 6, bottom: 16 + this.bottomInset })
+        .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: this.showHeader ? 4 : 6,
+          bottom: withGestureBottom(16 + this.bottomInset, this.gestureBottom, this.keyboardVisible) })
         .alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
     .scrollBar(BarState.Off)
@@ -471,6 +504,8 @@ export struct AccountUsagePage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('syncHost') hostId: string = '';
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   onSwitchHost: (host: HostProfile) => void = () => {};
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private problem: string = '';
@@ -489,7 +524,10 @@ export struct AccountUsagePage {
   private syncHost(): void {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
-    this.problem = host?.lastError ? friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
+    const fault = host?.fault;
+    const showFault = !!fault && shouldShowConnectionFault(this.state, true, fault.action === 'pair');
+    this.problem = host?.lastError && showFault ?
+      friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
   }
 
   build() {
@@ -529,6 +567,8 @@ export struct AccountUsagePage {
             service: this.service,
             hostId: this.hostId,
             bottomInset: this.bottomInset,
+            gestureBottom: this.gestureBottom,
+            keyboardVisible: this.keyboardVisible,
             showHeader: false,
             refreshToken: this.refreshToken,
             onLoadingChange: (loading: boolean) => this.refreshing = loading

@@ -19,7 +19,8 @@ import {
   filterAgentSessions,
   homeCompactBottomPadding,
   hostSemanticStatus,
-  hostSummarySubtitle
+  hostSummarySubtitle,
+  shouldShowConnectionFault
 } from './models/Batch1Polish';
 import { homeBotStrip, StripItem } from './models/HomeBotStrip';
 import {
@@ -104,6 +105,24 @@ export struct HostRow {
     );
   }
 
+  private showFault(): boolean {
+    const fault = this.host.fault;
+    return !!fault && shouldShowConnectionFault(this.host.state, true, fault.action === 'pair');
+  }
+
+  private faultText(): string {
+    const fault = this.host.fault;
+    return fault ? faultMessage(fault, localized($r('app.string.ws_connect_failed'))) : '';
+  }
+
+  private faultWarning(): boolean {
+    return this.host.fault?.warning === true;
+  }
+
+  private faultNeedsPairing(): boolean {
+    return this.showFault() && this.host.fault?.action === 'pair';
+  }
+
   build() {
     Column() {
       if (this.settings) {
@@ -164,19 +183,19 @@ export struct HostRow {
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       }
-      if (this.host.fault) {
-        Text(faultMessage(this.host.fault, localized($r('app.string.ws_connect_failed'))))
+      if (this.showFault()) {
+        Text(this.faultText())
           .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
-          .fontColor(this.host.fault.warning ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
+          .fontColor(this.faultWarning() ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
           .padding({ left: 16, right: 16, bottom: 8 })
-        if (this.host.fault.action === 'pair') {
+        if (this.faultNeedsPairing()) {
           Button(localized($r('app.string.pairing_again')), { type: ButtonType.Normal })
             .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
             .onClick(() => this.onPairAgain(this.host.profile.hostId)).focusBox(actionFocus())
         }
       }
-      if (this.problem && !this.host.fault) {
+      if (this.problem && !this.showFault()) {
         Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 16, bottom: 8 })
       }
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -201,6 +220,8 @@ export struct HomePage {
   @Prop @Watch('shownChanged') shown: number = 0;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @Prop @Watch('rebuildStrip') agentRows: AgentActivityRow[] = [];
   @Prop @Watch('rebuildStrip') stripAgentRows?: AgentActivityRow[] = undefined;
   @Prop activeRows: AgentActivityRow[] = [];
@@ -773,7 +794,8 @@ export struct HomePage {
             }
             .width('100%')
             .constraintSize({ maxWidth: 640 })
-            .padding({ bottom: homeCompactBottomPadding(this.bottomInset, false) })
+            .padding({ bottom: homeCompactBottomPadding(this.bottomInset, false,
+              this.gestureBottom, this.keyboardVisible) })
             .alignItems(HorizontalAlign.Start)
           }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
           }.width('100%').height('100%').onRefreshing(() => {
@@ -787,6 +809,8 @@ export struct HomePage {
             showFilter: false, showAdd: this.online(),
             addLabel: localized(this.sideChats().length ? $r('app.string.home_start') : $r('app.string.ws_new')),
             bottomInset: this.bottomInset,
+            gestureBottom: this.gestureBottom,
+            keyboardVisible: this.keyboardVisible,
             onQueryChange: (value: string) => this.query = value,
             onAdd: () => this.start()
           }).constraintSize({ maxWidth: 640 })

@@ -10,7 +10,7 @@ import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, HostSwitcher, Notice, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
-import { automationRunSemanticStatus } from './models/Batch1Polish';
+import { automationRunSemanticStatus, withGestureBottom } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
 import { friendlyError } from './models/Presentation';
@@ -64,6 +64,8 @@ export struct AutomationsPage {
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop root: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @Prop initialBotId: string = '';
   @Prop initialBotName: string = '';
   onSwitchHost: (host: HostProfile) => void = () => {};
@@ -987,13 +989,15 @@ export struct AutomationsPage {
               }
             }
           }.width('100%').constraintSize({ maxWidth: 640 })
-            .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 4, bottom: 84 + this.bottomInset })
+            .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 4,
+              bottom: withGestureBottom(84 + this.bottomInset, this.gestureBottom, this.keyboardVisible) })
             .alignItems(HorizontalAlign.Start)
         }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
         if (!this.selected) {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.plus')).fontSize(24).fontColor([$r('app.color.orca_on_primary')])
-          }.width(52).height(52).borderRadius(26).margin({ right: 16, bottom: 16 + this.bottomInset })
+          }.width(52).height(52).borderRadius(26).margin({ right: 16,
+            bottom: withGestureBottom(16 + this.bottomInset, this.gestureBottom, this.keyboardVisible) })
             .backgroundColor($r('app.color.orca_primary'))
             .shadow(surfaceShadow('capsule', this.theme === 'dark'))
             .accessibilityText(localized($r('app.string.auto_new')))
