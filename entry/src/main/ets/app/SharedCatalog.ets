@@ -301,8 +301,10 @@ export class SharedCatalog {
     });
   }
 
+  // Bump generation while retaining readable snapshots so a live change during an in-flight read
+  // cannot let the stale pre-change reply overwrite the cache or suppress the follow-up read.
   markStale(hostId: string, category?: CatalogCategory, scope?: string): void {
-    this.invalidate(hostId, category, scope, false);
+    this.invalidate(hostId, category, scope, true);
   }
 
   purgeCategory(category: CatalogCategory): void {
