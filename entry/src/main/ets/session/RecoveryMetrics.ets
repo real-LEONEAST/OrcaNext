@@ -94,6 +94,10 @@ export interface RecoverySummary {
 
 let recording = false;
 
+export function recoveryRecording(): boolean {
+  return recording;
+}
+
 export enum LaunchResult {
   Empty = '无记录', Invalid = '记录异常', Expired = '已过期', Unstable = '连续异常',
   Home = '默认首页', Root = '恢复栏目', Preview = '命中聊天缓存', Parent = '上级页面待验证',
@@ -166,7 +170,7 @@ class AttachmentTiming {
   begin(): number {
     this.stages.clear();
     this.sequence++;
-    this.start = recoveryClock();
+    this.start = recording ? recoveryClock() : 0;
     return recording ? this.sequence : 0;
   }
 
@@ -222,10 +226,10 @@ export class RecoveryMetrics {
     active.delete(this);
   }
 
-  begin(trigger: RecoveryTrigger, started: number = this.now()): void {
-    if (!recording || !RECOVERY_TRIGGERS.includes(trigger) || !Number.isSafeInteger(started) || started < 0) {
-      return;
-    }
+  begin(trigger: RecoveryTrigger, start?: number): void {
+    if (!recording || !RECOVERY_TRIGGERS.includes(trigger)) return;
+    const started = start ?? this.now();
+    if (!Number.isSafeInteger(started) || started < 0) return;
     this.cancel();
     this.pending = { trigger, started, timings: [] };
     active.add(this);

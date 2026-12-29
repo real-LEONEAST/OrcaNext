@@ -1,6 +1,9 @@
-import { attachmentTiming, launchTiming, RECOVERY_TRIGGERS, RecoveryMetrics, RecoveryStage, RecoverySummary, setRecoveryRecording } from './RecoveryMetrics';
+import {
+  attachmentTiming, launchTiming, RECOVERY_TRIGGERS, recoveryClock, RecoveryMetrics, RecoveryStage, RecoverySummary,
+  setRecoveryRecording
+} from './RecoveryMetrics';
 import { HandshakeError } from '../crypto/ClientHandshake';
-import { RpcError, SocketHandshakeError } from '../rpc/RpcConnection';
+import { RpcConnection, RpcError, SocketHandshakeError } from '../rpc/RpcConnection';
 import { LocalStorageError, assetCode } from '../storage/HostStores';
 import { RelayError, transportCode } from '../transport/relay/RelayProtocol';
 
@@ -8,10 +11,20 @@ export const DIAGNOSTIC_LIMIT = 30;
 
 // Diagnostics are opt-in: nothing is collected until the user enables the switch.
 let recording = false;
+// Dropping the maps also forgets the clocks of live sockets and any outstanding first frames.
+// Neither the timeline nor the reset mechanism needs a host identifier or a registry of past sessions.
+let histories = new WeakMap<ConnectionDiagnostics, DiagnosticHistory>();
+let sockets = new WeakMap<RpcConnection, SocketTiming>();
+const observed = new Set<ConnectionDiagnostics>();
 
 export function setDiagnosticsRecording(enabled: boolean): void {
   recording = enabled;
   setRecoveryRecording(enabled);
+  if (!enabled) {
+    histories = new WeakMap<ConnectionDiagnostics, DiagnosticHistory>();
+    sockets = new WeakMap<RpcConnection, SocketTiming>();
+    observed.forEach(log => log.notifyReset());
+  }
 }
 
 export function diagnosticsRecording(): boolean {
@@ -79,6 +92,79 @@ export interface DiagnosticEvent {
   readonly phase?: string;
   readonly reason?: string;
   readonly nativeCode?: number;
+}
+
+export interface TimingEvent {
+  readonly step: string;
+  readonly channel?: DiagnosticChannel;
+  readonly phase?: string;
+  readonly elapsed?: string;
+  readonly queue?: string;
+  readonly inbound?: string;
+  readonly closeCode?: number;
+}
+
+type UsageStep = '用量首帧' | '不支持订阅，回退读取' | '订阅失败，回退读取' | '首帧超时，回退读取' | '首帧前离开';
+type FastStep = '快拨开始' | '快拨取消' | '快拨胜出' | '快拨失败';
+
+export interface UsageTiming {
+  mark: (step: UsageStep) => void;
+}
+
+class DiagnosticHistory {
+  readonly events: DiagnosticEvent[] = [];
+  readonly timeline: TimingEvent[] = [];
+  readonly usageStarts = new WeakMap<UsageTiming, number>();
+  fastStart?: number;
+}
+
+class SocketTiming {
+  inbound?: number;
+  queued?: number;
+  dispatched?: number;
+}
+
+function timingClock(): number {
+  try {
+    return recoveryClock();
+  } catch {
+    // An unavailable clock drops the duration, never a dial, an unsubscribe or an inbound frame.
+    return Number.NaN;
+  }
+}
+
+function bucket(now: number, start?: number): string | undefined {
+  if (start === undefined || !Number.isFinite(now - start) || now < start) return undefined;
+  const ms = now - start;
+  if (ms < 50) return '<50ms';
+  if (ms < 500) return '50–499ms';
+  if (ms < 1000) return '500–999ms';
+  if (ms < 4000) return '1–4s';
+  if (ms < 8000) return '4–8s';
+  if (ms < 20000) return '8–20s';
+  if (ms < 35000) return '20–35s';
+  return '≥35s';
+}
+
+function socketTiming(connection: RpcConnection): SocketTiming {
+  let timing = sockets.get(connection);
+  if (!timing) {
+    timing = new SocketTiming();
+    sockets.set(connection, timing);
+  }
+  return timing;
+}
+
+const USAGE_PHASES = ['idle', 'offline', 'connecting', 'connected', 'reconnecting', 'manual_disconnected',
+  'no_network', 'pair_required', 'unlock_required', 'failed'];
+const USAGE_STEPS: UsageStep[] = ['用量首帧', '不支持订阅，回退读取', '订阅失败，回退读取', '首帧超时，回退读取',
+  '首帧前离开'];
+const FAST_STEPS: FastStep[] = ['快拨开始', '快拨取消', '快拨胜出', '快拨失败'];
+
+function timingLine(event: TimingEvent): string {
+  return event.step + (event.channel ? ' · ' + event.channel : '') + (event.phase ? ' · ' + event.phase : '') +
+    (event.closeCode ? ' · ' + event.closeCode : '') + (event.elapsed ? ' · 耗时 ' + event.elapsed : '') +
+    (event.queue ? ' · 排队 ' + event.queue : '') + (event.inbound ? ' · 距有效入站 ' + event.inbound : '');
 }
 
 export interface ConnectionFault {
@@ -176,15 +262,129 @@ export class ConnectionDiagnostics {
   markRecovery(stage: RecoveryStage): void {
     this.recovery.mark(stage);
   }
-  private readonly events: DiagnosticEvent[] = [];
+
+  private get history(): DiagnosticHistory {
+    let log = histories.get(this);
+    if (!log) {
+      log = new DiagnosticHistory();
+      histories.set(this, log);
+    }
+    return log;
+  }
+
+  private get events(): DiagnosticEvent[] {
+    return this.history.events;
+  }
+
+  // Only fixed labels, allowlisted close codes and coarse durations leave the timing collector.
+  private trace(event: TimingEvent): void {
+    const timeline = this.history.timeline;
+    if (timeline.length === DIAGNOSTIC_LIMIT) timeline.shift();
+    timeline.push(event);
+  }
+
+  get timeline(): TimingEvent[] {
+    return this.history.timeline.map((row): TimingEvent => ({
+      step: row.step, channel: row.channel, phase: row.phase, elapsed: row.elapsed, queue: row.queue,
+      inbound: row.inbound, closeCode: row.closeCode
+    }));
+  }
+
+  usageEntered(phase: string, fromActivity: boolean, transport?: string): void {
+    if (!recording || !USAGE_PHASES.includes(phase)) return;
+    this.trace({ step: fromActivity === true ? '动态进入用量' : '进入用量', phase,
+      channel: transport ? diagnosticChannel(transport) : undefined });
+  }
+
+  beginUsage(): UsageTiming | undefined {
+    if (!recording) return undefined;
+    // A settings sheet and a root page can overlap. Each ticket belongs to a single visible binding.
+    const ticket: UsageTiming = {
+      mark: (step: UsageStep): void => {
+        if (!recording || !USAGE_STEPS.includes(step)) return;
+        const starts = this.history.usageStarts;
+        const started = starts.get(ticket);
+        if (started === undefined) return;
+        this.trace({ step, elapsed: bucket(timingClock(), started) });
+        if (step === '用量首帧' || step === '首帧前离开') starts.delete(ticket);
+      }
+    };
+    this.history.usageStarts.set(ticket, timingClock());
+    this.trace({ step: '订阅用量' });
+    return ticket;
+  }
+
+  fastDial(step: FastStep, channel: DiagnosticChannel): void {
+    if (!recording || !FAST_STEPS.includes(step) || !CHANNELS.includes(channel)) return;
+    const history = this.history;
+    const now = timingClock();
+    if (step === '快拨开始') {
+      history.fastStart = now;
+      this.trace({ step, channel });
+    } else if (history.fastStart !== undefined) {
+      this.trace({ step, channel, elapsed: bucket(now, history.fastStart) });
+      history.fastStart = undefined;
+    }
+  }
+
+  inbound(connection: RpcConnection): void {
+    if (recording) socketTiming(connection).inbound = timingClock();
+  }
+
+  probeQueued(connection: RpcConnection, foreground: boolean, switching: boolean): void {
+    if (!recording) return;
+    const timing = socketTiming(connection);
+    timing.queued = timingClock();
+    timing.dispatched = undefined;
+    this.trace({ step: switching ? '换网探测' : foreground ? '前台探测' : '定时探测',
+      channel: diagnosticChannel(connection.transportType), inbound: bucket(timing.queued, timing.inbound) ?? '未知' });
+  }
+
+  probeDispatched(connection: RpcConnection): void {
+    if (!recording) return;
+    const timing = sockets.get(connection);
+    if (timing?.queued === undefined) return;
+    timing.dispatched = timingClock();
+    this.trace({ step: '探测发出', channel: diagnosticChannel(connection.transportType),
+      queue: bucket(timing.dispatched, timing.queued) });
+  }
+
+  probeFinished(connection: RpcConnection, error?: Error): void {
+    if (!recording) return;
+    const timing = sockets.get(connection);
+    if (timing?.queued === undefined) return;
+    const now = timingClock();
+    const step = !error ? '探测通过' : error instanceof RpcError && error.remote ? '探测收到错误回复' :
+      error instanceof RpcError && error.code === 'timeout' ? '探测超时' : '探测失败';
+    this.trace({ step, channel: diagnosticChannel(connection.transportType), elapsed: bucket(now, timing.queued),
+      queue: timing.dispatched === undefined ? '未发出' : bucket(timing.dispatched, timing.queued),
+      inbound: bucket(now, timing.inbound) ?? '未知' });
+    timing.queued = undefined;
+  }
+
+  transportClosed(connection: RpcConnection, code: number): void {
+    if (!recording) return;
+    // Observe the original close callback, even if Relay delivered onError first. Never consume its reason.
+    const closeCode = code === 1009 ? 1009 : code >= 1000 && code < 5000 ? transportCode(code) : undefined;
+    this.trace({ step: closeCode === 1009 ? '传输关闭，消息过大' : '传输关闭',
+      channel: diagnosticChannel(connection.transportType), closeCode,
+      inbound: bucket(timingClock(), sockets.get(connection)?.inbound) ?? '未知' });
+  }
+
   private readonly listeners = new Set<() => void>();
 
   observe(listener: () => void): () => void {
+    observed.add(this);
     this.listeners.add(listener);
     listener();
     return () => {
       this.listeners.delete(listener);
+      if (!this.listeners.size) observed.delete(this);
     };
+  }
+
+  notifyReset(): void {
+    this.publish();
   }
 
   private publish(): void {
@@ -198,10 +398,11 @@ export class ConnectionDiagnostics {
   }
 
   record(channel: DiagnosticChannel, stage: DiagnosticStage, code: DiagnosticCode, startedAt: number,
-    time: number = Date.now()): void {
+    timestamp?: number): void {
     if (!recording) {
       return;
     }
+    const time = timestamp ?? Date.now();
     if (!CHANNELS.includes(channel) || !STAGES.includes(stage) || !CODES.includes(code) ||
       !Number.isSafeInteger(time) || time < 0 || time > 8640000000000000) {
       return;
@@ -229,9 +430,11 @@ export class ConnectionDiagnostics {
   }
 
   merge(log: ConnectionDiagnostics): void {
+    if (!recording) return;
     const ordered = this.events.concat(log.events).sort((left, right) => left.time - right.time);
     this.events.splice(0);
     ordered.slice(-DIAGNOSTIC_LIMIT).forEach(event => this.append(event));
+    log.timeline.forEach(event => this.trace(event));
     this.publish();
   }
 
@@ -243,6 +446,7 @@ export class ConnectionDiagnostics {
   }
 
   report(status: DiagnosticStatus, preference: DiagnosticPreference, channel?: DiagnosticChannel): string {
+    if (!recording) return 'OrcaNext 脱敏连接诊断\n暂无连接记录';
     const state = STATUSES.includes(status) ? status : DiagnosticStatus.Idle;
     const route = PREFERENCES.includes(preference) ? preference : DiagnosticPreference.Auto;
     const active = channel !== undefined && CHANNELS.includes(channel) ? channel : '无';
@@ -253,6 +457,9 @@ export class ConnectionDiagnostics {
     const metrics = this.recovery.summary();
     const last = metrics.latest;
     const recovery = launchTiming.report().concat(attachmentTiming.report());
+    if (this.history.timeline.length) {
+      recovery.push('连接与用量时序（旧到新）', ...this.history.timeline.map(timingLine));
+    }
     if (last) {
       recovery.push('最近恢复　' + last.trigger + ' · ' + last.elapsedMs + ' ms · ' +
         (last.channel ?? last.failure ?? '已取消') + ' · 首次业务响应 (ms) ' + (last.businessMs ?? '—'));
