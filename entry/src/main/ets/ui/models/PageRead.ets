@@ -1,6 +1,6 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
-export type ReadPhase = 'idle' | 'loading' | 'slow' | 'ready' | 'failed';
+export type ReadPhase = 'idle' | 'loading' | 'ready' | 'failed';
 type ReadOperation = 'worktree.list' | 'repo.list' | 'bots.list' | 'bots.chats';
 
 export const LOADING_DELAY_MS = 300;
@@ -65,13 +65,11 @@ export function nextReadPage(): number {
 
 export class PageRead {
   private generation = 0;
-  private timer = -1;
   private attemptedEpoch = 0;
 
   cancel(): void {
     this.generation++;
     this.attemptedEpoch = 0;
-    clearTimeout(this.timer);
   }
 
   async ensure<T>(page: number, operation: ReadOperation, epoch: number, all: boolean, force: boolean,
@@ -90,12 +88,6 @@ export class PageRead {
     };
     log('start');
     state(new ReadState('loading'));
-    this.timer = setTimeout(() => {
-      if (generation === this.generation) {
-        state(new ReadState('slow'));
-        log('ui-slow');
-      }
-    }, 4000);
     try {
       const value = await fetch();
       log('finish');
@@ -111,10 +103,6 @@ export class PageRead {
       if (generation === this.generation) {
         state(new ReadState('failed', message(error as Error)));
         log('ui-failed');
-      }
-    } finally {
-      if (generation === this.generation) {
-        clearTimeout(this.timer);
       }
     }
   }

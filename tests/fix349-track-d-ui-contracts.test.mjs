@@ -90,7 +90,7 @@ test('scrollable pages append gestureBottom to their existing tail padding', () 
   assert.match(bots, /gestureBottom: this\.gestureBottom,\s+keyboardVisible: this\.keyboardVisible/);
 
   const workspace = read('ui/WorkspaceListPage.ets');
-  assert.match(workspace, /padding\(\{ bottom: withGestureBottom\(8, this\.gestureBottom, this\.keyboardVisible\) \}\)/);
+  assert.match(workspace, /if \(this\.wide\) \{\s+List\(\)[^]*?\.padding\(\{ bottom: 8 \}\)\s+Row\(/);
   assert.match(workspace, /bottom: withGestureBottom\(8, this\.gestureBottom, this\.keyboardVisible\) \}\)/);
   assert.match(workspace, /padding\(\{ bottom: withGestureBottom\(68 \+ Math\.max\(0, this\.bottomInset\), this\.gestureBottom, this\.keyboardVisible\) \}\)/);
   assert.match(workspace, /gestureBottom: this\.gestureBottom,\s+keyboardVisible: this\.keyboardVisible/);

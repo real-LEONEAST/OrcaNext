@@ -1079,8 +1079,8 @@ export struct BotConversationsPage {
       } else if (this.botStatus.phase === 'ready') {
         this.botActions(bot)
       }
-      ReadNotice({ read: this.chatStatus, subject: localized($r('app.string.bot_chats')), retry: () => this.loadChats(true) })
-      if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
+      ReadNotice({ read: this.chatStatus, retry: () => this.loadChats(true) })
+      if (!this.chats.length && this.chatStatus.phase === 'loading') {
         LoadingSkeleton({ label: localized($r('app.string.bot_loading_chats')), rows: [0, 1] })
       } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
         Notice({ title: localized($r('app.string.bot_no_chats')) })
@@ -1286,11 +1286,11 @@ export struct BotConversationsPage {
           Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
             .padding({ left: 16, right: 16, top: 6, bottom: 6 })
         }
-        ReadNotice({ read: this.botStatus, subject: localized($r('app.string.nav_bots')), retry: () => this.refresh() })
+        ReadNotice({ read: this.botStatus, retry: () => this.refresh() })
         if (!this.acrossHosts() && !this.botsEnabled) {
           Notice({ title: localized($r('app.string.bot_pc_closed')) })
         } else if (this.acrossHosts() ? !this.hasHomeRows() : this.bots.length === 0) {
-          if (this.botStatus.phase === 'loading' || this.botStatus.phase === 'slow') {
+          if (this.botStatus.phase === 'loading') {
             LoadingSkeleton({ label: localized($r('app.string.bot_loading')) })
           } else if (this.botStatus.phase === 'ready') {
             Notice({ title: this.emptyMessage(), action: localized($r('app.string.action_retry')),
