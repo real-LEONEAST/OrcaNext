@@ -12,6 +12,11 @@ import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { localized, localizedArgs } from './models/Localized';
 import { RADIUS } from './theme/Theme';
 
+export interface GroupImageSelection {
+  message: GroupMessage;
+  index: number;
+}
+
 @Component
 struct GroupPostView {
   @ObjectLink row: DataRow<GroupMessage>;
@@ -20,7 +25,12 @@ struct GroupPostView {
   @Prop bots: DesktopBot[] = [];
   @Prop previewEnabled: boolean = false;
   service?: OrcaClientService;
-  preview: (image: GroupImage) => void = () => {};
+  preview: (image: GroupImageSelection) => void = () => {};
+
+  private openImage(index: number): void {
+    const image: GroupImageSelection = { message: this.row.value, index };
+    this.preview(image);
+  }
 
   private remoteText(ask: GroupRemoteReply): string {
     return groupRemoteReplyText(ask, {
@@ -52,17 +62,19 @@ struct GroupPostView {
   private post() {
     Column({ space: 6 }) {
       if (this.row.value.text) {
-        this.body(groupTranscriptText(this.row.value.text, localized($r('app.string.bg_attachment'))))
+        Column() {
+          this.body(groupTranscriptText(this.row.value.text, localized($r('app.string.bg_attachment'))))
+        }.padding(12).borderRadius(this.row.value.author.kind === 'owner' ? RADIUS.bubble : RADIUS.surface)
+          .backgroundColor(this.row.value.author.kind === 'owner' ? $r('app.color.orca_chat_user_surface') :
+            $r('app.color.orca_raised'))
       }
-      ForEach(this.row.value.images ?? [], (image: GroupImage) => {
+      ForEach(this.row.value.images ?? [], (image: GroupImage, index: number) => {
         Button(image.name, { type: ButtonType.Normal }).constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
+          .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
           .accessibilityText(localizedArgs($r('app.string.bg_preview_image'), image.name)).focusBox(actionFocus())
-          .onClick(() => this.preview(image)).enabled(this.previewEnabled)
+          .onClick(() => this.openImage(index)).enabled(this.previewEnabled)
       }, (image: GroupImage, index: number) => JSON.stringify([index, image.path, image.name, image.bytes]))
-    }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '88%' }).padding(12)
-      .borderRadius(this.row.value.author.kind === 'owner' ? RADIUS.bubble : RADIUS.surface)
-      .backgroundColor(this.row.value.author.kind === 'owner' ? $r('app.color.orca_chat_user_surface') :
-        $r('app.color.orca_raised'))
+    }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '88%' })
   }
 
   build() {
@@ -123,7 +135,7 @@ export struct BotGroupTranscript {
   @State private unread: boolean = false;
   service?: OrcaClientService;
   earlier: () => void = () => {};
-  preview: (image: GroupImage) => void = () => {};
+  preview: (image: GroupImageSelection) => void = () => {};
   private readonly rows = new KeyedDataSource<GroupMessage>(message => message.id, sameGroupMessage);
   private readonly scroller = new ListScroller();
   private readonly tail = new FollowTail();
