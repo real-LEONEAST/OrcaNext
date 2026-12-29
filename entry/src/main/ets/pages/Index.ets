@@ -1380,7 +1380,7 @@ struct BotDetail {
       const mobile = Array.isArray(caps) && caps.includes(BOTS_MOBILE);
       const directory = await readBotDirectory(rpc, route.bot, mobile, undefined, pendingTabs, chats => {
         if (current()) this.acceptTarget(chats);
-      });
+      }, force);
       if (current() && !directory.chatsError && this.acceptTarget(directory.chats)) {
         this.botChats = directory.chats;
         if (this.onAskCount) {

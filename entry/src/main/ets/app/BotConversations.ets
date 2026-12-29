@@ -133,11 +133,11 @@ function restoreAgent(rpc: RuntimeRpc, bot: DesktopBot, chat: BotConversation, s
   chat.agentSource = explicit ? 'selected' : published ? 'tab' : remembered ? 'selected' : legacy ? chat.agentSource : 'bot';
 }
 
-async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Promise<BotConversation[]> {
+async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean, force: boolean = false): Promise<BotConversation[]> {
   if (!mobile) {
-    return (await rpc.listBotConversations(bot.id)).chats;
+    return (await rpc.listBotConversations(bot.id, force)).chats;
   }
-  const tree = await rpc.readBotChatTree(bot.id);
+  const tree = await rpc.readBotChatTree(bot.id, force);
   // "run" addresses a terminal. Only the desktop can certify a successful,
   // run-only conversation via foldableRunOf.
   return tree.chats.filter(row => !row.run).map((row: RuntimeBotChatTreeRow): BotConversation => {
@@ -162,7 +162,7 @@ async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Pro
 
 export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
   selected?: BotConversation, pendingTabs?: Promise<SessionTabs | undefined>,
-  onTree?: (chats: BotConversation[]) => void): Promise<BotDirectory> {
+  onTree?: (chats: BotConversation[]) => void, force: boolean = false): Promise<BotDirectory> {
   const scope = directories.get(rpc);
   const ticket = (scope?.requests.get(bot.id) ?? 0) + 1;
   scope?.requests.set(bot.id, ticket);
@@ -171,7 +171,7 @@ export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile:
   const published = (pendingTabs ?? readBotTabs(rpc, bot)).catch(() => undefined);
   let chats: BotConversation[];
   try {
-    chats = await readChats(rpc, bot, mobile);
+    chats = await readChats(rpc, bot, mobile, force);
   } catch (error) {
     const tabs = await published;
     if (!tabs) {
@@ -199,10 +199,10 @@ export async function readBotDirectory(rpc: RuntimeRpc, bot: DesktopBot, mobile:
 }
 
 export async function readBotConversations(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean,
-  selected?: BotConversation, includeTabs: boolean = true): Promise<BotConversation[]> {
+  selected?: BotConversation, includeTabs: boolean = true, force: boolean = false): Promise<BotConversation[]> {
   // Items only need the tree. Do not wait for tabs or overwrite the richer directory snapshot.
-  if (!includeTabs) return readChats(rpc, bot, mobile);
-  const directory = await readBotDirectory(rpc, bot, mobile, selected);
+  if (!includeTabs) return readChats(rpc, bot, mobile, force);
+  const directory = await readBotDirectory(rpc, bot, mobile, selected, undefined, undefined, force);
   if (directory.chatsError) {
     throw directory.chatsError;
   }
