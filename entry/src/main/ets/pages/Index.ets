@@ -2948,7 +2948,10 @@ struct Index {
       this.client = this.getUIContext().getSharedLocalStorage()?.get<OrcaClientService>('orcaClient');
       if (this.client) {
         this.drafts = this.client.drafts;
-        this.client.onMemoryPressure = () => this.drafts.trim(1);
+        this.client.onMemoryPressure = () => {
+          this.drafts.trim(1);
+          this.client?.catalog.sweepIdle();
+        };
         this.client.onPairingRetired = (id: string) => {
           this.discardHostPages(id);
         };

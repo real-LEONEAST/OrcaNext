@@ -440,7 +440,7 @@ export struct WorkspaceListPage {
             this.updateRows();
           }
         }).catch(() => {});
-        return !scope && refreshed ? refreshed : rpc.readWorktrees(scope, force);
+        return !scope && refreshed ? refreshed : rpc.readWorktreesCatalog(scope, undefined, force);
       }, listing => {
         this.treeConfirmed = true;
         if (!scope) {
@@ -464,7 +464,7 @@ export struct WorkspaceListPage {
       this.applyRepos(cached);
     }
     this.repoRead.ensure<RepoList>(this.pageId, 'repo.list', this.epoch, this.filters.repoIds.length === 0, force,
-      () => rpc.readRepos(force), listing => {
+      () => rpc.readReposCatalog(force), listing => {
         this.reposConfirmed = true;
         snapshots.write(this.hostId, snapshotKind('repos', this.identity), { repos: listing.repos });
         this.applyRepos(listing);

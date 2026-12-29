@@ -319,8 +319,8 @@ export struct BotConversationsPage {
         if (shared) {
           return await shared;
         }
-        const status = await rpc.status().catch(() => undefined);
-        const listing = await rpc.listBots();
+        const status = await rpc.status(false, force).catch(() => undefined);
+        const listing = await rpc.listBots(force);
         return { bots: listing.bots, botsEnabled: listing.botsEnabled, needsYou: listing.needsYou,
           capabilities: status?.capabilities };
       }, listing => {

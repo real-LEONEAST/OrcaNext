@@ -159,7 +159,7 @@ export class HomeBots {
     if (!catalog?.online || catalog.stale || !catalog.capabilities?.includes(BOTS_MOBILE)) return;
     const generation = catalog.generation;
     const current = (): boolean => this.catalogs.get(hostId) === catalog && catalog.generation === generation;
-    this.loadLiveSummaries(hostId, catalog, current, botIds);
+    this.loadLiveSummaries(hostId, catalog, current, botIds, true);
   }
 
   constructor(client: OrcaClientService, publish: (rows: HomeBotRow[], hosts: HomeBotHost[], settled: boolean) => void) {
@@ -200,7 +200,7 @@ export class HomeBots {
         catalog.discovering = discover;
         catalog.statusPending = discover;
         catalog.capabilities = undefined;
-        catalog.request = this.load(id, catalog, ++catalog.generation, includeLive);
+        catalog.request = this.load(id, catalog, ++catalog.generation, includeLive, force);
         // Only the selected host's conversation pane also awaits this request.
         catalog.request.catch(() => {});
       }
@@ -274,7 +274,8 @@ export class HomeBots {
     }
   }
 
-  private async load(id: string, catalog: BotCatalog, generation: number, includeLive: boolean): Promise<DesktopBotList> {
+  private async load(id: string, catalog: BotCatalog, generation: number, includeLive: boolean,
+    force: boolean = false): Promise<DesktopBotList> {
     const current = (): boolean => this.catalogs.get(id) === catalog && generation === catalog.generation;
     try {
       const rpc = this.client.rpcFor(id);
@@ -289,7 +290,7 @@ export class HomeBots {
         return snapshot?.state === ConnectionState.Connected && snapshot.connectionEpoch === epoch &&
           snapshot.fault?.action !== 'pair' && pairingScope(snapshot.profile) === identity && client.rpcFor(id) === rpc;
       });
-      const listing = await rpc.listBots();
+      const listing = await rpc.listBots(force);
       if (!Array.isArray(listing?.bots) || (listing.bots.length && !listing.bots.some(bot =>
         typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name.trim()))) {
         throw new RpcError('protocol', 'Invalid Bot listing');
@@ -334,7 +335,7 @@ export class HomeBots {
         }
         this.update();
         if (supportsLive) {
-          this.loadLiveSummaries(id, catalog, current);
+          this.loadLiveSummaries(id, catalog, current, undefined, force);
         }
         return { bots: listing.bots, botsEnabled: listing.botsEnabled, needsYou: listing.needsYou,
           needsYouAt: listing.needsYouAt, needsYouStaleInMs: listing.needsYouStaleInMs,
@@ -354,7 +355,7 @@ export class HomeBots {
   }
 
   private async loadLiveSummaries(id: string, catalog: BotCatalog, current: () => boolean,
-    botIds?: string[]): Promise<void> {
+    botIds?: string[], forceLive: boolean = false): Promise<void> {
     const bots = (catalog.listing?.bots ?? []).slice(0, 8);
     bots.forEach(bot => {
       if (!botIds || botIds.includes(bot.id)) catalog.liveQueue.add(bot.id);
@@ -366,7 +367,7 @@ export class HomeBots {
       const botId = Array.from(catalog.liveQueue)[0];
       catalog.liveQueue.delete(botId);
       try {
-        const tree = await this.client.rpcFor(id).readBotChatTree(botId);
+        const tree = await this.client.rpcFor(id).readBotChatTree(botId, forceLive);
         if (!current()) {
           return;
         }

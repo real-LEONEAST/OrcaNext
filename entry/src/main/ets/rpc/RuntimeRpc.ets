@@ -1,5 +1,6 @@
 import { BotFactsToolsRpc } from './BotFactsToolsRpc';
 import { BotGroupsRpc } from './BotGroupsRpc';
+import { CatalogCategory, SharedCatalog } from '../app/SharedCatalog';
 import { SidebarOptions, WorkspaceVisibility } from './WorkspaceVisibility';
 import { AutomationRpc } from './AutomationRpc';
 import { rememberedWrite, RememberedWriteResult, requireConfirmed } from './RememberedWrite';
@@ -745,8 +746,178 @@ class ClientEvents {
   }
 }
 
+type TabEventListener = (event?: SessionTabsEvent, error?: Error) => void;
+
+class SharedTabStream {
+  readonly key: string;
+  readonly listeners = new Set<TabEventListener>();
+  stream?: SessionSubscription;
+  latestEvent?: SessionTabsEvent;
+  latestEpoch: number = -1;
+  ended: boolean = false;
+  epoch: number;
+
+  constructor(key: string, epoch: number) {
+    this.key = key;
+    this.epoch = epoch;
+  }
+}
+
+function cloneNumberRecord(source?: Record<string, number>): Record<string, number> | undefined {
+  if (!source) return undefined;
+  const copy: Record<string, number> = {};
+  Object.keys(source).forEach(key => { copy[key] = source[key]; });
+  return copy;
+}
+
+function cloneStringRecord(source?: Record<string, string>): Record<string, string> | undefined {
+  if (!source) return undefined;
+  const copy: Record<string, string> = {};
+  Object.keys(source).forEach(key => { copy[key] = source[key]; });
+  return copy;
+}
+
+function cloneDesktopBot(bot: DesktopBot): DesktopBot {
+  return {
+    id: bot.id, name: bot.name, avatar: bot.avatar, avatarColor: bot.avatarColor,
+    avatarOutfit: bot.avatarOutfit, paused: bot.paused, agent: bot.agent,
+    folderWorkspaceId: bot.folderWorkspaceId
+  };
+}
+
+function cloneBotList(listing: DesktopBotList): DesktopBotList {
+  const folders = listing.botSidebarFolders ? {
+    folders: listing.botSidebarFolders.folders.map((folder): BotSidebarFolder => ({
+      id: folder.id, name: folder.name, folded: folder.folded, keys: folder.keys.slice()
+    }))
+  } : undefined;
+  return {
+    bots: Array.isArray(listing.bots) ? listing.bots.map(cloneDesktopBot) : [],
+    botSidebarFolders: folders,
+    botsEnabled: listing.botsEnabled,
+    capabilities: Array.isArray(listing.capabilities) ? listing.capabilities.slice() : undefined,
+    needsYou: cloneNumberRecord(listing.needsYou),
+    needsYouAt: listing.needsYouAt,
+    needsYouStaleInMs: listing.needsYouStaleInMs
+  };
+}
+
+function cloneRuntimeStatus(status: RuntimeStatus): RuntimeStatus {
+  const hostDescriptor = status.hostDescriptor ? {
+    installationId: status.hostDescriptor.installationId,
+    os: status.hostDescriptor.os,
+    machineName: status.hostDescriptor.machineName
+  } : undefined;
+  return {
+    runtimeId: status.runtimeId,
+    machineName: status.machineName,
+    graphStatus: status.graphStatus,
+    capabilities: Array.isArray(status.capabilities) ? status.capabilities.slice() : undefined,
+    pairedDeviceId: status.pairedDeviceId,
+    hostDescriptor
+  };
+}
+
+function cloneBotConversation(chat: BotConversation): BotConversation {
+  return {
+    id: chat.id, sessionId: chat.sessionId, title: chat.title, home: chat.home, closed: chat.closed,
+    liveSessionId: chat.liveSessionId, agent: chat.agent, agentSource: chat.agentSource,
+    worktreeId: chat.worktreeId, origin: chat.origin, originLabel: chat.originLabel,
+    foldableRunOf: chat.foldableRunOf, lastActiveAt: chat.lastActiveAt, unread: chat.unread,
+    activityUnread: chat.activityUnread, unseen: chat.unseen, turnDone: chat.turnDone,
+    ownNeedsYou: chat.ownNeedsYou,
+    waitingWorkers: Array.isArray(chat.waitingWorkers) ? chat.waitingWorkers.slice() : undefined,
+    needsYou: chat.needsYou, replying: chat.replying, runningWorkers: chat.runningWorkers,
+    working: chat.working
+  };
+}
+
+function cloneBotConversationList(list: BotConversationList): BotConversationList {
+  return { chats: Array.isArray(list.chats) ? list.chats.map(cloneBotConversation) : [] };
+}
+
+function cloneBotChatTree(tree: RuntimeBotChatTree): RuntimeBotChatTree {
+  return {
+    chats: Array.isArray(tree.chats) ? tree.chats.map((row): RuntimeBotChatTreeRow => ({
+      chatId: row.chatId, title: row.title, origin: row.origin, originLabel: row.originLabel,
+      closed: row.closed, liveSessionId: row.liveSessionId, foldableRunOf: row.foldableRunOf,
+      lastActiveAt: row.lastActiveAt, unread: row.unread, activityUnread: row.activityUnread,
+      unseen: row.unseen, turnDone: row.turnDone, live: row.live, preview: row.preview,
+      run: row.run, runningTotal: row.runningTotal,
+      running: Array.isArray(row.running) ? row.running.slice() : undefined
+    })) : []
+  };
+}
+
+function cloneWorktree(tree: Worktree): Worktree {
+  return {
+    id: tree.id, repoId: tree.repoId, name: tree.name, displayName: tree.displayName, path: tree.path,
+    branch: tree.branch, isMainWorktree: tree.isMainWorktree, isArchived: tree.isArchived,
+    isUnread: tree.isUnread, isPinned: tree.isPinned, linkedPR: tree.linkedPR,
+    workspaceStatus: tree.workspaceStatus, lastActivityAt: tree.lastActivityAt, createdAt: tree.createdAt
+  };
+}
+
+function cloneWorktreeList(list: WorktreeList): WorktreeList {
+  return {
+    worktrees: Array.isArray(list.worktrees) ? list.worktrees.map(cloneWorktree) : [],
+    totalCount: list.totalCount,
+    truncated: list.truncated
+  };
+}
+
+function cloneRepoList(list: RepoList): RepoList {
+  return {
+    repos: Array.isArray(list.repos) ? list.repos.map((repo): Repo => ({
+      hiddenAt: repo.hiddenAt, id: repo.id, displayName: repo.displayName, path: repo.path,
+      kind: repo.kind, hostId: repo.hostId, repoIcon: repo.repoIcon, badgeColor: repo.badgeColor,
+      executionHostId: repo.executionHostId, connectionId: repo.connectionId
+    })) : [],
+    repoIconIds: cloneStringRecord(list.repoIconIds)
+  };
+}
+
+function cloneSessionTabs(snapshot: SessionTabs): SessionTabs {
+  return {
+    worktree: snapshot.worktree,
+    publicationEpoch: snapshot.publicationEpoch,
+    snapshotVersion: snapshot.snapshotVersion,
+    activeTabId: snapshot.activeTabId,
+    activeTabType: snapshot.activeTabType,
+    tabs: Array.isArray(snapshot.tabs) ? snapshot.tabs.slice() : [],
+    agentSessionsUnverifiable: snapshot.agentSessionsUnverifiable,
+    clientHostedPagesUnreconciled: snapshot.clientHostedPagesUnreconciled
+  };
+}
+
+function cloneSessionTabsEvent(event: SessionTabsEvent): SessionTabsEvent {
+  return {
+    type: event.type,
+    worktree: event.worktree,
+    publicationEpoch: event.publicationEpoch,
+    snapshotVersion: event.snapshotVersion,
+    activeTabId: event.activeTabId,
+    activeTabType: event.activeTabType,
+    tabs: Array.isArray(event.tabs) ? event.tabs.slice() : undefined,
+    agentSessionsUnverifiable: event.agentSessionsUnverifiable,
+    clientHostedPagesUnreconciled: event.clientHostedPagesUnreconciled
+  };
+}
+
+function isConfirmedTabFrame(event?: SessionTabsEvent): boolean {
+  if (!event || (event.type !== 'snapshot' && event.type !== 'updated') || !Array.isArray(event.tabs)) {
+    return false;
+  }
+  const epoch = event.publicationEpoch;
+  return typeof epoch === 'string' && epoch.length > 0 && epoch !== 'none' && !epoch.startsWith('none:');
+}
+
 export class RuntimeRpc {
   private clientEvents?: ClientEvents;
+  private readonly tabStreams = new Map<string, SharedTabStream>();
+  private catalog: SharedCatalog = new SharedCatalog();
+  private catalogHostId: string = '__local__';
+  private catalogIdentity: string = '__local__';
   readonly visibility = new WorkspaceVisibility();
   private viewRequest = 0;
   private readingStatus?: Promise<RuntimeStatus>;
@@ -780,6 +951,27 @@ export class RuntimeRpc {
     return this.session.connectionEpoch;
   }
 
+  bindCatalog(catalog: SharedCatalog, hostId: string, identity: string): void {
+    this.catalog = catalog;
+    this.catalogHostId = hostId || '__local__';
+    this.catalogIdentity = identity || '__local__';
+  }
+
+  setCatalogCategoryEnabled(category: CatalogCategory, enabled: boolean): void {
+    this.catalog.setCategoryEnabled(category, enabled);
+    if (category === 'tabSnapshot' && !enabled) {
+      this.tabStreams.clear();
+    }
+  }
+
+  invalidateCatalog(category?: CatalogCategory, scope?: string): void {
+    this.catalog.invalidate(this.catalogHostId, category, scope, true);
+  }
+
+  markCatalogStale(category?: CatalogCategory, scope?: string): void {
+    this.catalog.markStale(this.catalogHostId, category, scope);
+  }
+
   constructor(session: HostSession, random: RandomSource) {
     this.workspace = new WorkspaceRpc(session);
     this.botFactsTools = new BotFactsToolsRpc(session);
@@ -792,11 +984,23 @@ export class RuntimeRpc {
     this.random = random;
   }
 
-  async status(probe: boolean = false): Promise<RuntimeStatus> {
+  async status(probe: boolean = false, force: boolean = false): Promise<RuntimeStatus> {
     const params: StatusParams = { probe: probe ? true : undefined };
     if (probe) return await this.session.call('status.get', params, 8000) as RuntimeStatus;
-    // Join only simultaneous status reads on the same connection. Probes always run independently.
     const epoch = this.session.connectionEpoch;
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('hostCapabilities')) {
+      return await this.catalog.read<RuntimeStatus>({
+        category: 'hostCapabilities',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: 'status',
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, async () => await this.session.call('status.get', params, 15000, false) as RuntimeStatus, cloneRuntimeStatus);
+    }
+    // Fallback when hostCapabilities sharing is disabled or session has no positive epoch.
     if (this.readingStatus && this.readingEpoch === epoch) return this.readingStatus;
     const read = this.session.call('status.get', params, 15000, false) as Promise<RuntimeStatus>;
     this.readingEpoch = epoch;
@@ -872,15 +1076,71 @@ export class RuntimeRpc {
   }
 
   readRepos(force: boolean = false): Promise<RepoList> {
-    return this.repoReads.read('', this.session, force, () => this.listRepos());
+    if (!this.catalog.isCategoryEnabled('workspaces')) {
+      return this.listRepos();
+    }
+    const epoch = this.session.connectionEpoch;
+    return this.repoReads.read('', this.session, force, async () => {
+      const list = await this.listRepos();
+      if (epoch === this.session.connectionEpoch) {
+        this.catalog.seed<RepoList>('workspaces', this.catalogIdentity, this.catalogHostId, epoch, 'repos',
+          list, cloneRepoList);
+      }
+      return list;
+    });
+  }
+
+  readReposCatalog(force: boolean = false): Promise<RepoList> {
+    const epoch = this.session.connectionEpoch;
+    if (!this.catalog.isCategoryEnabled('workspaces') || !(typeof epoch === 'number' && epoch > 0)) {
+      return this.readRepos(force);
+    }
+    return this.catalog.read<RepoList>({
+      category: 'workspaces',
+      identity: this.catalogIdentity,
+      hostId: this.catalogHostId,
+      epoch,
+      scope: 'repos',
+      force,
+      currentEpoch: () => this.session.connectionEpoch
+    }, () => this.readRepos(force), cloneRepoList);
   }
 
   readWorktrees(repo?: string, force: boolean = false): Promise<WorktreeList> {
-    return this.worktreeReads.read(repo ?? '', this.session, force, () => this.listWorktrees(repo));
+    if (!this.catalog.isCategoryEnabled('workspaces')) {
+      return this.listWorktrees(repo);
+    }
+    const epoch = this.session.connectionEpoch;
+    const scope = JSON.stringify(['worktrees', repo ?? '', undefined]);
+    return this.worktreeReads.read(repo ?? '', this.session, force, async () => {
+      const list = await this.listWorktrees(repo);
+      if (epoch === this.session.connectionEpoch) {
+        this.catalog.seed<WorktreeList>('workspaces', this.catalogIdentity, this.catalogHostId, epoch, scope,
+          list, cloneWorktreeList);
+      }
+      return list;
+    });
   }
 
-  async listBots(): Promise<DesktopBotList> {
+  readWorktreesCatalog(repo?: string, limit?: number, force: boolean = false): Promise<WorktreeList> {
     const epoch = this.session.connectionEpoch;
+    const scope = JSON.stringify(['worktrees', repo ?? '', limit]);
+    if (!this.catalog.isCategoryEnabled('workspaces') || !(typeof epoch === 'number' && epoch > 0)) {
+      return limit === undefined ? this.readWorktrees(repo, force) : this.listWorktrees(repo, limit);
+    }
+    return this.catalog.read<WorktreeList>({
+      category: 'workspaces',
+      identity: this.catalogIdentity,
+      hostId: this.catalogHostId,
+      epoch,
+      scope,
+      force,
+      currentEpoch: () => this.session.connectionEpoch
+    }, () => limit === undefined ? this.readWorktrees(repo, force) : this.listWorktrees(repo, limit),
+      cloneWorktreeList);
+  }
+
+  private async fetchBots(epoch: number): Promise<DesktopBotList> {
     const listing = await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
     if (epoch === this.session.connectionEpoch && Array.isArray(listing?.bots)) {
       this.botDefaults.clear();
@@ -890,6 +1150,23 @@ export class RuntimeRpc {
       listing.botSidebarFolders = sidebarFolders(listing.botSidebarFolders);
     }
     return listing;
+  }
+
+  async listBots(force: boolean = false, scope: string = ''): Promise<DesktopBotList> {
+    const epoch = this.session.connectionEpoch;
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('bots')) {
+      return await this.catalog.read<DesktopBotList>({
+        category: 'bots',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: scope || 'default',
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, () => this.fetchBots(epoch), cloneBotList);
+    }
+    return await this.fetchBots(epoch);
   }
 
   // The management sheet and foreground observer share one host subscription.
@@ -973,8 +1250,10 @@ export class RuntimeRpc {
   async updateBot(botId: string, updates: BotUpdatePatch): Promise<DesktopBot | undefined> {
     const epoch = this.session.connectionEpoch;
     const params: BotUpdateParams = { botId, updates };
+    this.invalidateCatalog('bots');
     const result = await this.session.call('bots.update', params, 45000, false) as BotUpdateReply;
     this.rememberBot(result?.bot, epoch);
+    this.invalidateCatalog('bots');
     return result?.bot;
   }
 
@@ -1037,6 +1316,7 @@ export class RuntimeRpc {
       return receipt;
     });
     this.rememberBot(result.value?.bot, result.connectionEpoch);
+    this.invalidateCatalog('bots');
     return result;
   }
 
@@ -1104,18 +1384,50 @@ export class RuntimeRpc {
     }
   }
 
-  async listBotConversations(botId: string): Promise<BotConversationList> {
-    const params: BotParams = { botId };
-    const listing = await this.session.call('bots.chats', params, this.readTimeout, false) as BotConversationList;
-    retainActivityUnread(listing.chats);
-    return listing;
+  async listBotConversations(botId: string, force: boolean = false): Promise<BotConversationList> {
+    const epoch = this.session.connectionEpoch;
+    const fetch = async (): Promise<BotConversationList> => {
+      const params: BotParams = { botId };
+      const listing = await this.session.call('bots.chats', params, this.readTimeout, false) as BotConversationList;
+      retainActivityUnread(listing.chats);
+      return listing;
+    };
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('botConversations')) {
+      return await this.catalog.read<BotConversationList>({
+        category: 'botConversations',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: 'chats:' + botId,
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, fetch, cloneBotConversationList);
+    }
+    return await fetch();
   }
 
-  async readBotChatTree(botId: string): Promise<RuntimeBotChatTree> {
-    const params: BotParams = { botId };
-    const tree = await this.session.call('bots.chatTree', params, this.readTimeout, false) as RuntimeBotChatTree;
-    retainActivityUnread(tree.chats);
-    return tree;
+  async readBotChatTree(botId: string, force: boolean = false): Promise<RuntimeBotChatTree> {
+    const epoch = this.session.connectionEpoch;
+    const fetch = async (): Promise<RuntimeBotChatTree> => {
+      const params: BotParams = { botId };
+      const tree = await this.session.call('bots.chatTree', params, this.readTimeout, false) as RuntimeBotChatTree;
+      retainActivityUnread(tree.chats);
+      return tree;
+    };
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('botConversations')) {
+      return await this.catalog.read<RuntimeBotChatTree>({
+        category: 'botConversations',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: 'tree:' + botId,
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, fetch, cloneBotChatTree);
+    }
+    return await fetch();
   }
 
   async markBotChatsSeen(sessionIds: string[]): Promise<boolean> {
@@ -1138,22 +1450,36 @@ export class RuntimeRpc {
     }
     const params: SessionIdsParams = { sessionIds: Array.from(ids) };
     const result = await this.session.call('bots.chats.seen', params, this.readTimeout, false) as OkResult;
+    if (result?.ok === true) {
+      this.invalidateCatalog('botConversations');
+    }
     return result?.ok === true;
   }
 
   async openBotHome(botId: string): Promise<BotSession> {
     const params: BotParams = { botId };
-    return await this.session.call('bots.chat.open', params, 45000) as BotSession;
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
+    const session = await this.session.call('bots.chat.open', params, 45000) as BotSession;
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
+    return session;
   }
 
   async resetBotHome(botId: string): Promise<BotResetHomeResult> {
     const params: BotParams = { botId };
     const epoch = this.session.connectionEpoch;
+    this.invalidateCatalog('bots');
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
     const result = await this.session.call('bots.chat.reset', params, 45000, false) as BotResetHomeResult;
     if (!result || (result.bot && result.bot.id !== botId)) {
       throw new RpcError('protocol', 'Bot home reset was not confirmed');
     }
     this.rememberBot(result.bot, epoch);
+    this.invalidateCatalog('bots');
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
     return result;
   }
 
@@ -1167,10 +1493,14 @@ export class RuntimeRpc {
       }
       params.agent = agent;
     }
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
     const opened = await this.session.call('bots.session.start', params, 45000, false) as BotSession;
     if (typeof opened?.sessionId !== 'string' || !opened.sessionId.trim()) {
       throw new RpcError('protocol', 'Bot conversation was not confirmed');
     }
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
     if (epoch === this.session.connectionEpoch) {
       if (this.selectedEpoch !== epoch) {
         this.selectedAgents.clear();
@@ -1224,8 +1554,36 @@ export class RuntimeRpc {
     await this.session.call('bots.items.owner.snooze', params);
   }
 
-  async listTabs(worktree: string): Promise<SessionTabs> {
+  async listTabs(worktree: string, force: boolean = false): Promise<SessionTabs> {
     const params: WorktreeParams = { worktree };
+    const epoch = this.session.connectionEpoch;
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('tabSnapshot')) {
+      const stream = this.tabStreams.get(worktree.trim());
+      if (!force && stream && !stream.ended && stream.latestEpoch === epoch && isConfirmedTabFrame(stream.latestEvent)) {
+        const frame = stream.latestEvent!;
+        return cloneSessionTabs({
+          worktree: frame.worktree ?? worktree,
+          publicationEpoch: frame.publicationEpoch ?? '',
+          snapshotVersion: frame.snapshotVersion ?? 0,
+          activeTabId: frame.activeTabId ?? null,
+          activeTabType: frame.activeTabType ?? null,
+          tabs: frame.tabs ?? [],
+          agentSessionsUnverifiable: frame.agentSessionsUnverifiable,
+          clientHostedPagesUnreconciled: frame.clientHostedPagesUnreconciled
+        });
+      }
+      return await this.catalog.read<SessionTabs>({
+        category: 'tabSnapshot',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: 'tabs:' + worktree.trim(),
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, async () => await this.session.call('session.tabs.list', params, this.readTimeout, false) as SessionTabs,
+        cloneSessionTabs);
+    }
     return await this.session.call('session.tabs.list', params, this.readTimeout, false) as SessionTabs;
   }
 
@@ -1236,6 +1594,8 @@ export class RuntimeRpc {
     if (result?.name !== name || typeof result.applied !== 'boolean') {
       throw new RpcError('protocol', 'Agent session rename was not confirmed');
     }
+    this.invalidateCatalog('botConversations');
+    this.invalidateCatalog('tabSnapshot');
   }
 
   async closeSessionTab(worktree: string, tabId: string, terminal?: string): Promise<void> {
@@ -1247,6 +1607,7 @@ export class RuntimeRpc {
     if (result?.closed !== true || (result.refused !== undefined && result.refused !== false)) {
       throw new RpcError('protocol', 'Tab close was not confirmed');
     }
+    this.invalidateCatalog('tabSnapshot', 'tabs:' + worktree.trim());
   }
 
   async listAgentHistory(path: string, force: boolean): Promise<HistoryScan> {
@@ -1322,10 +1683,11 @@ export class RuntimeRpc {
       clientMutationReplayOnly: replayOnly ? true : undefined
     };
     const result = await this.session.call('worktree.create', request, 180000, false) as WorktreeCreateResult;
-    if (!result?.worktree?.id || typeof result.worktree.displayName !== 'string') {
-      throw new RpcError('protocol', 'Invalid worktree creation receipt');
+    if (result?.worktree?.id && typeof result.worktree.displayName === 'string') {
+      this.invalidateCatalog('workspaces');
+      return result;
     }
-    return result;
+    throw new RpcError('protocol', 'Invalid worktree creation receipt');
   }
 
   async readWorktree(worktreeId: string): Promise<Worktree> {
@@ -1362,6 +1724,8 @@ export class RuntimeRpc {
     if (result?.applied !== true) {
       throw new RpcError('protocol', 'Agent read was not confirmed');
     }
+    this.invalidateCatalog('workspaces');
+    this.invalidateCatalog('botConversations');
   }
 
   async clearAgentActivity(paneKeys: string[], upToTimestamp?: number): Promise<boolean> {
@@ -1389,9 +1753,68 @@ export class RuntimeRpc {
 
   subscribeTabs(worktree: string, listener: (event?: SessionTabsEvent, error?: Error) => void): SessionSubscription {
     const params: WorktreeParams = { worktree };
-    return this.session.subscribe('session.tabs.subscribe', params, 'session.tabs.unsubscribe',
+    const key = worktree.trim();
+    const epoch = this.session.connectionEpoch;
+    if (!this.catalog.isCategoryEnabled('tabSnapshot') || !(typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0)) {
+      return this.session.subscribe('session.tabs.subscribe', params, 'session.tabs.unsubscribe',
+        (id: string): TabUnsubscribe => ({ worktree, subscriptionId: id }),
+        (value?: Object, error?: Error) => listener(value as SessionTabsEvent | undefined, error), this.readTimeout, false);
+    }
+    const existing = this.tabStreams.get(key);
+    if (existing && !existing.ended) {
+      existing.listeners.add(listener);
+      if (existing.latestEvent && existing.latestEpoch === this.session.connectionEpoch) {
+        try {
+          listener(cloneSessionTabsEvent(existing.latestEvent));
+        } catch {
+          // A failing listener must not disrupt other observers on the shared stream.
+        }
+      }
+      return {
+        unsubscribe: async (): Promise<void> => {
+          if (!existing.listeners.delete(listener) || existing.listeners.size > 0) return;
+          if (this.tabStreams.get(key) === existing) this.tabStreams.delete(key);
+          if (!existing.ended) {
+            await existing.stream?.unsubscribe();
+          }
+        }
+      };
+    }
+    const shared = new SharedTabStream(key, epoch);
+    shared.listeners.add(listener);
+    let endedSync = false;
+    const stream = this.session.subscribe('session.tabs.subscribe', params, 'session.tabs.unsubscribe',
       (id: string): TabUnsubscribe => ({ worktree, subscriptionId: id }),
-      (value?: Object, error?: Error) => listener(value as SessionTabsEvent | undefined, error), this.readTimeout, false);
+      (value?: Object, error?: Error) => {
+        const event = value as SessionTabsEvent | undefined;
+        if (error || event?.type === 'end') {
+          endedSync = true;
+          shared.ended = true;
+          if (this.tabStreams.get(key) === shared) this.tabStreams.delete(key);
+        } else if (isConfirmedTabFrame(event)) {
+          shared.latestEvent = cloneSessionTabsEvent(event!);
+          shared.latestEpoch = this.session.connectionEpoch;
+        }
+        Array.from(shared.listeners).forEach(callback => {
+          if (!shared.listeners.has(callback)) return;
+          try {
+            callback(event ? cloneSessionTabsEvent(event) : undefined, error);
+          } catch {
+            // A detached observer must not interrupt sibling observers of this worktree.
+          }
+        });
+      }, this.readTimeout, false);
+    shared.stream = stream;
+    if (!endedSync && shared.listeners.size > 0) {
+      this.tabStreams.set(key, shared);
+    }
+    return {
+      unsubscribe: async (): Promise<void> => {
+        if (!shared.listeners.delete(listener) || shared.listeners.size > 0) return;
+        if (this.tabStreams.get(key) === shared) this.tabStreams.delete(key);
+        await shared.stream?.unsubscribe();
+      }
+    };
   }
 
   async readTerminal(params: TerminalReadParams): Promise<TerminalReadResult> {
@@ -1521,7 +1944,10 @@ export class RuntimeRpc {
 
   async deleteChat(sessionId: string): Promise<DeleteChatResult> {
     const params: SessionIdParams = { sessionId };
-    return await this.session.call('agentSession.delete', params, 120000, false) as DeleteChatResult;
+    this.invalidateCatalog('botConversations');
+    const result = await this.session.call('agentSession.delete', params, 120000, false) as DeleteChatResult;
+    this.invalidateCatalog('botConversations');
+    return result;
   }
 
   async modelCatalog(params: ModelCatalogParams): Promise<ModelCatalogResult> {

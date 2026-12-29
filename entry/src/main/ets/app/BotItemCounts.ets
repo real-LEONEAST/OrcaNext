@@ -160,7 +160,7 @@ export class BotItemCounts {
 
   private start(watch: CountWatch): void {
     this.watches.set(watch.hostId, watch);
-    this.read(watch);
+    this.read(watch, false);
     if (this.current(watch)) this.subscribe(watch);
   }
 
@@ -264,15 +264,15 @@ export class BotItemCounts {
       if ((hostId && watch.hostId !== hostId) || watch.paused) return;
       watch.deferred = false;
       if (watch.reading) watch.queued = true;
-      else this.read(watch);
+      else this.read(watch, true);
     });
   }
 
-  private async read(watch: CountWatch): Promise<void> {
+  private async read(watch: CountWatch, force: boolean = false): Promise<void> {
     watch.reading = true;
     const revision = watch.revision;
     try {
-      const listing = await watch.rpc.listBots();
+      const listing = await watch.rpc.listBots(force);
       if (this.current(watch) && watch.revision === revision && listing.needsYou) {
         this.accept(watch, { counts: listing.needsYou, at: listing.needsYouAt, staleInMs: listing.needsYouStaleInMs });
       }
@@ -288,7 +288,7 @@ export class BotItemCounts {
         }
         if (watch.queued) {
           watch.queued = false;
-          this.read(watch);
+          this.read(watch, true);
         }
       }
     }

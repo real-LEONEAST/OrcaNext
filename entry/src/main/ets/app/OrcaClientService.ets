@@ -1,4 +1,5 @@
 import { SentImagePreviews } from '../storage/SentImagePreviews';
+import { SharedCatalog } from './SharedCatalog';
 import { Drafts } from '../ui/models/DetailState';
 import { EncryptedDraftStore } from '../storage/EncryptedDraftStore';
 import { common } from '@kit.AbilityKit';
@@ -128,6 +129,7 @@ export class OrcaClientService {
   onHostRemoved?: (hostId: string) => void;
   readonly sentImages = new SentImagePreviews();
   readonly drafts = new Drafts();
+  readonly catalog = new SharedCatalog();
   readonly chatTails: ChatTailCache;
   private readonly paths: HostPathMemory;
   private readonly manual = new Set<string>();
@@ -911,6 +913,7 @@ export class OrcaClientService {
   }
 
   private retireLocalState(host: string): Promise<void> {
+    this.catalog.purgeHost(host);
     this.sentImages.clear(host);
     this.chatTails.forget(host);
     this.drafts.retire(host);
@@ -1076,6 +1079,7 @@ export class OrcaClientService {
     this.network.stop();
     this.selection++;
     this.selectedId = undefined;
+    this.catalog.purgeAll();
     this.operations.forEach((_operation, hostId) => this.cancelOperation(hostId));
     this.pairingRuns.forEach(run => this.stopOperation(run.operation));
     this.connections.forEach((_entry, hostId) => this.release(hostId));
@@ -1228,6 +1232,7 @@ export class OrcaClientService {
     if (!entry) {
       return;
     }
+    this.catalog.purgeHost(hostId);
     this.connections.delete(hostId);
     entry.stopObserving?.();
     entry.session?.disconnect();
@@ -1247,6 +1252,8 @@ export class OrcaClientService {
 
   private attach(hostId: string, entry: HostConnection, session: HostSession): RuntimeRpc {
     const rpc = new RuntimeRpc(session, this.random);
+    const stored = this.hosts.list().find(item => item.profile.hostId === hostId);
+    rpc.bindCatalog(this.catalog, hostId, pairingScope(stored?.profile));
     entry.session = session;
     entry.rpc = rpc;
     const stop = session.observe(() => this.publish());
