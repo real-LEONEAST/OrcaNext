@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import ts from 'typescript';
+import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+import { ViewedPane } from '../entry/src/main/ets/app/ViewedActivity.ets';
+import { viewedTabPane } from '../entry/src/main/ets/ui/models/ChatActions.ets';
+import { detailKey, Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { publishedSession } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
+import { publishedTabCount } from '../entry/src/main/ets/ui/models/OfficialParity.ets';
+import { tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
+import * as management from '../entry/src/main/ets/ui/models/SessionManagement.ets';
+import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
+
+const read = path => readFileSync(new URL('../entry/src/main/ets/' + path + '.ets', import.meta.url), 'utf8').replaceAll('\r', '');
+const session = read('ui/SessionDetailPage');
+const index = read('pages/Index');
+const chat = { type: 'agent-session', id: 'a', sessionId: 'A', terminal: 'tty', title: 'one' };
+const next = { type: 'agent-session', id: 'b', sessionId: 'B', title: 'two' };
+const web = { type: 'browser', id: 'web', browserPageId: 'page' };
+const frame = (tabs, snapshotVersion = 1) => ({ worktree: 'tree', publicationEpoch: 'p', snapshotVersion, tabs });
+
+// Run production handlers with synchronous ArkUI watch/animation callbacks and no host.
+function pageFor(tabs = [chat, next, web]) {
+  const names = ['setTabsOpen', 'drawerChanged', 'tabsAction', 'chooseTab', 'select', 'selectMode', 'publishView',
+    'openNewTab', 'creationBusy', 'canLaunch', 'tabsClosed', 'cancelBrowserFocus', 'applyTabs', 'applyTabSnapshot',
+    'missingSession', 'runSessionMenuAction', 'beginTabAction', 'tabScope', 'tabActionReason', 'canSubmitTabAction',
+    'submitTabAction', 'updatePresence', 'createdSession'];
+  const methods = names.map(name => session.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
+  const js = ts.transpileModule('class Page {\n' + methods.join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const deps = { ...management, ConnectionState, ViewedPane, viewedTabPane, publishedTabCount, publishedSession,
+    tabBadgeText, detailKey, RpcError, localized: String, localizedArgs: String, $r: String, friendlyError: String,
+    PANEL_MS: 200, Curve: { EaseOut: 1 }, motionAnimateParam: ms => ms };
+  const page = Function(...Object.keys(deps), js + 'return new Page();')(...Object.values(deps));
+  Object.assign(page, {
+    state: ConnectionState.Connected, present: true, visible: true, hostId: 'h', identity: 'pair', connectionEpoch: 1, version: -1,
+    isCurrentRoute: () => true, connectedTo: () => true, worktree: { id: 'tree' }, exactSession: 'A',
+    views: [], tabs: [], drafts: new Drafts(), selection: {}, selectionVersion: 0, unavailableWrites: [],
+    onSelection() {}, onRestoreMissing() {}, launchDraft: {}, stopTabs() {}, browserFocusRequest: 0,
+    bindDrawer(dismiss) { this.dismiss = dismiss; }, coverage: [], onView(view) { this.coverage.push(view?.covered); },
+    focusClears: 0, animations: [], getUIContext: () => ({
+      getFocusController: () => ({ clearFocus: () => page.focusClears++ }),
+      animateTo: (ms, change) => { page.animations.push(ms); change(); }
+    })
+  });
+  for (const key of ['tabsOpen', 'launchOpen', 'detailSheetOpen']) {
+    const watch = session.match(new RegExp("@Watch\\('(\\w+)'\\) private " + key + ':'))[1];
+    let value = false;
+    Object.defineProperty(page, key, { get: () => value, set(v) {
+      if (value !== v) { value = v; page[watch](); }
+    } });
+  }
+  page.applyTabs(frame(tabs));
+  return page;
+}
+
+test('count opens only the drawer, first Back dismisses it, and + keeps the old chat covered through Agent creation', () => {
+  assert.match(session, /if \(this\.tabsOpen\) \{\s*this\.tabDrawer\(\)/);
+  assert.doesNotMatch(session, /bindSheet\(\$\$this\.tabsOpen/);
+  assert.match(session, /bindSheet\(\$\$this\.launchOpen, this\.newTabSheet\(\)/);
+  assert.match(session, /this\.agentOpen && this\.launchOpen && this\.canLaunch\(\)/);
+  assert.match(session, /hitTestBehavior\(HitTestMode\.Block\)\s*\.onClick\(\(\) => this\.setTabsOpen\(false\)\)/);
+  assert.match(index, /this\.sessionDrawerOpen && !this\.compact\(\)[^]*?HitTestMode\.Block[^]*?dismissTabs/);
+  const back = index.match(/\.onBackPressed\(\(\) => \{([^]*?)\n    \}\)/)[1];
+  class SessionRoute {}
+  const route = new SessionRoute();
+  const press = Function('name', 'param', 'SessionRoute', back).bind(null, 'session', route, SessionRoute);
+  for (const reducedEffects of [true, false]) {
+    const page = pageFor();
+    page.reducedEffects = reducedEffects;
+    page.bindDrawer = dismiss => route.dismissTabs = dismiss;
+    const button = page.tabsAction();
+    assert.equal(button.badgeText, '3');
+    button.action();
+    button.action();
+    assert.equal(page.focusClears, 1);
+    assert.equal(page.tabsOpen, true);
+    assert.equal(page.launchOpen, false);
+    assert.equal(page.pane.covered, true);
+    assert.equal(press(), true);
+    assert.equal(press(), false);
+    assert.deepEqual(page.animations, reducedEffects ? [] : [200, 200]);
+    button.action();
+    page.coverage.length = 0;
+    page.openNewTab();
+    page.agentOpen = true;
+    page.openNewTab();
+    button.action();
+    assert.equal(page.agentOpen, true);
+    assert.equal(page.launchOpen, true);
+    assert.equal(page.tabsOpen, false);
+    assert.ok(page.coverage.every(Boolean));
+    let loads = 0;
+    page.loadTabs = () => loads++;
+    page.createdSession('B', 'agent');
+    assert.equal(page.views[0].target, 'B');
+    assert.equal(page.launchOpen, false);
+    assert.equal(loads, 1);
+  }
+});
+
+test('rapid changes reject retired chat and page targets, preserve drafts and ignore late row clicks', () => {
+  const page = pageFor();
+  const draft = page.activeDraft;
+  draft.editText('A only');
+  const open = () => page.tabsAction().action();
+  open();
+  page.chooseTab({ ...next, sessionId: 'retired' }, 'chat');
+  page.chooseTab({ ...web, browserPageId: 'old' }, 'browser');
+  assert.equal(page.selectionVersion, 0);
+  page.chooseTab(next, 'chat');
+  page.chooseTab(chat, 'chat');
+  assert.equal(page.views[0].target, 'B');
+  assert.equal(page.activeDraft.text, '');
+  for (const [row, mode, target] of [[web, 'browser', 'page'], [chat, 'terminal', 'tty'], [chat, 'chat', 'A']]) {
+    open();
+    page.chooseTab(row, mode);
+    assert.equal(page.views[0].target, target);
+    assert.equal(page.selection.mode, mode);
+    assert.equal(page.tabsOpen, false);
+  }
+  assert.equal(page.activeDraft, draft);
+  assert.equal(page.activeDraft.text, 'A only');
+  assert.equal(page.selectionVersion, 4);
+});
+
+test('unverified and hidden sessions cannot switch from stale rows and restore from the next publication', () => {
+  const page = pageFor();
+  const button = page.tabsAction();
+  button.action();
+  page.applyTabs({ ...frame([next], 2), agentSessionsUnverifiable: true });
+  page.chooseTab(next, 'chat');
+  assert.equal(page.tabsAction().badgeText, '0');
+  assert.equal(page.views[0].target, 'A');
+  page.updatePresence(false);
+  button.action();
+  assert.equal(page.tabsOpen, false);
+  page.state = ConnectionState.Idle;
+  assert.equal(page.tabsAction().enabled, false);
+  page.ensureTabs = () => { page.state = ConnectionState.Connected; page.applyTabs(frame([next, chat], 3)); };
+  page.updatePresence(true);
+  assert.equal(page.tabsAction().badgeText, '2');
+  assert.equal(page.views[0].target, 'A');
+  button.action();
+  page.chooseTab(next, 'chat');
+  assert.equal(page.views[0].target, 'B');
+});
+
+test('menu close is single-flight, retains the tab on refusal and allows explicit choice after an exact target closes', async () => {
+  const page = pageFor([chat, next]);
+  let writes = 0;
+  const rpc = {
+    listTabs: async () => writes === 2 ? frame([next], 2) : frame([chat, next]),
+    async closeSessionTab(tree, id) {
+      assert.deepEqual([tree, id], ['id:tree', 'a']);
+      if (++writes === 1) throw new Error('refused');
+    }
+  };
+  page.service = { rpcFor: () => rpc };
+  page.runSessionMenuAction({ id: 'close', enabled: true, tabId: 'a' });
+  assert.equal(page.detailSheetOpen, true);
+  await Promise.all([page.submitTabAction(), page.submitTabAction()]);
+  assert.equal(writes, 1);
+  assert.equal(page.tabsAction().badgeText, '2');
+  assert.equal(page.views[0].target, 'A');
+  await page.submitTabAction();
+  assert.equal(writes, 2);
+  assert.equal(page.detailSheetOpen, false);
+  assert.equal(page.tabsAction().badgeText, '1');
+  assert.deepEqual(page.views, []);
+  page.tabsAction().action();
+  page.chooseTab(next, 'chat');
+  assert.equal(page.views[0].target, 'B');
+});
