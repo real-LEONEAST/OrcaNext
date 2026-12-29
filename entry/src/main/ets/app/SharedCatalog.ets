@@ -154,6 +154,12 @@ export class SharedCatalog {
     return clone ? clone(value) : value;
   }
 
+  private current(request: CatalogReadRequest): boolean {
+    return this.isCategoryEnabled(request.category) && this.validEpoch(request.epoch) &&
+      (!request.currentEpoch || request.currentEpoch() === request.epoch) &&
+      (!request.currentIdentity || request.currentIdentity() === request.identity);
+  }
+
   private entryFor(request: CatalogReadRequest, now: number): CatalogEntry {
     const key = catalogEntryKey(request.category, request.identity, request.hostId, request.scope);
     let entry = this.entries.get(key);
@@ -177,9 +183,22 @@ export class SharedCatalog {
   // Direct workspace reads also seed this catalog. Share the same invalidation
   // boundary so a superseded direct response cannot repopulate a stale entry.
   guard(request: CatalogReadRequest): () => boolean {
+    if (!this.current(request)) return () => false;
     const entry = this.entryFor(request, this.now());
     const generation = entry.generation;
-    return () => this.entries.get(entry.key) === entry && entry.generation === generation;
+    return () => this.current(request) && this.entries.get(entry.key) === entry &&
+      entry.generation === generation && entry.epoch === request.epoch && entry.identity === request.identity;
+  }
+
+  // Preview consumers bind to one exact generation. Unlike a normal directory
+  // read, even a freshly reconciled replacement must not satisfy an old ticket.
+  async readFresh<T extends Object>(request: CatalogReadRequest, fetch: () => Promise<T>,
+    clone?: (item: T) => T): Promise<T> {
+    const valid = this.guard(request);
+    if (!valid()) throw new RpcError('disconnected', 'Shared catalog read was superseded');
+    const value = await this.read<T>(request, fetch, clone);
+    if (!valid()) throw new RpcError('disconnected', 'Shared catalog read was superseded');
+    return value;
   }
 
   read<T extends Object>(request: CatalogReadRequest, fetch: () => Promise<T>, clone?: (item: T) => T): Promise<T> {
@@ -191,12 +210,23 @@ export class SharedCatalog {
     this.sweepIdle(now);
     const entry = this.entryFor(request, now);
     const key = entry.key;
+    const startedGeneration = entry.generation;
+    const deliver = (value: Object): T => {
+      if (this.entries.get(key) === entry && entry.epoch === request.epoch && this.current(request)) {
+        if (entry.generation === startedGeneration) return this.cloneResult(value as T, clone);
+        // A reconciliation may have already completed while the old RPC was
+        // still on the wire. Only its fresh replacement can satisfy this read.
+        const replacement = this.lookup<T>(request, clone);
+        if (replacement !== undefined) return replacement;
+      }
+      throw new RpcError('disconnected', 'Shared catalog read was superseded');
+    };
     // Force skips a completed value and joins an equivalent RPC on the wire.
     // Mutations and stream gaps invalidate the generation and detach that RPC.
     const active = entry.inFlight;
     if (active && active.epoch === request.epoch && active.generation === entry.generation) {
       this.coalesced++;
-      return active.promise.then(value => this.cloneResult(value as T, clone));
+      return active.promise.then(deliver);
     }
     const ttl = request.freshMs !== undefined ? request.freshMs : catalogFreshMs(request.category);
     const force = request.force === true;
@@ -204,10 +234,9 @@ export class SharedCatalog {
       (ttl === Number.POSITIVE_INFINITY || (now - entry.fetchedAt) < ttl);
     if (!force && fresh) {
       this.hits++;
-      return Promise.resolve(this.cloneResult(entry.value as T, clone));
+      return Promise.resolve(entry.value as T).then(deliver);
     }
     const startedEpoch = request.epoch;
-    const startedGeneration = entry.generation;
     const target = entry;
     this.fetches++;
     const promise: Promise<Object> = fetch().then((value: T): Object => {
@@ -236,22 +265,31 @@ export class SharedCatalog {
       }
     });
     target.inFlight = { epoch: startedEpoch, generation: startedGeneration, promise };
-    return promise.then(value => this.cloneResult(value as T, clone));
+    return promise.then(deliver);
   }
 
   peek<T extends Object>(category: CatalogCategory, identity: string, hostId: string, epoch: number,
     scope: string, clone?: (item: T) => T, allowStale: boolean = false): T | undefined {
-    if (!this.isCategoryEnabled(category) || !this.validEpoch(epoch)) {
+    return this.lookup<T>({ category, identity, hostId, epoch, scope }, clone, allowStale);
+  }
+
+  peekFresh<T extends Object>(request: CatalogReadRequest, clone?: (item: T) => T): T | undefined {
+    return request.force ? undefined : this.lookup<T>(request, clone, false);
+  }
+
+  private lookup<T extends Object>(request: CatalogReadRequest, clone?: (item: T) => T,
+    allowStale: boolean = false): T | undefined {
+    if (!this.current(request)) {
       return undefined;
     }
     const now = this.now();
     this.sweepIdle(now);
-    const key = catalogEntryKey(category, identity, hostId, scope);
+    const key = catalogEntryKey(request.category, request.identity, request.hostId, request.scope);
     const entry = this.entries.get(key);
-    if (!entry || !entry.hasValue || entry.epoch !== epoch || entry.identity !== identity) {
+    if (!entry || !entry.hasValue || entry.epoch !== request.epoch) {
       return undefined;
     }
-    const ttl = catalogFreshMs(category);
+    const ttl = Math.min(catalogFreshMs(request.category), request.freshMs ?? Number.POSITIVE_INFINITY);
     const fresh = !entry.stale && ttl > 0 && (ttl === Number.POSITIVE_INFINITY || (now - entry.fetchedAt) < ttl);
     if (!allowStale && !fresh) {
       return undefined;
