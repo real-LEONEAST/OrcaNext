@@ -1,5 +1,7 @@
 import { BotFactsToolsRpc } from './BotFactsToolsRpc';
 import { BotGroupsRpc } from './BotGroupsRpc';
+import { CatalogCategory, SharedCatalog } from '../app/SharedCatalog';
+import { AVATAR_UPLOAD_BYTES } from '../storage/CachePolicy';
 import { SidebarOptions, WorkspaceVisibility } from './WorkspaceVisibility';
 import { AutomationRpc } from './AutomationRpc';
 import { rememberedWrite, RememberedWriteResult, requireConfirmed } from './RememberedWrite';
@@ -110,6 +112,10 @@ export interface WorktreePullRequest { number: number }
 
 export interface Worktree {
   id: string;
+  hostId?: string;
+  executionHostId?: string;
+  removing?: boolean;
+  lastOutputAt?: number;
   repoId: string;
   name?: string;
   displayName: string;
@@ -138,6 +144,8 @@ export interface WorktreeCreateResult {
 interface CatalogRequest<T> {
   epoch: number;
   requestId: number;
+  forced: boolean;
+  valid: () => boolean;
   result: Promise<T>;
 }
 
@@ -150,29 +158,33 @@ class CatalogReads<T> {
     return this.cache.get(key);
   }
 
-  read(key: string, session: HostSession, force: boolean, fetch: () => Promise<T>): Promise<T> {
+  read(key: string, session: HostSession, force: boolean, valid: () => boolean,
+    fetch: () => Promise<T>, publish: (value: T) => void): Promise<T> {
     const epoch = session.connectionEpoch;
     if (session.state !== ConnectionState.Connected) {
       return Promise.reject(new RpcError('disconnected', 'RPC connection is unavailable'));
     }
     const previous = this.pending.get(key);
-    if (!force && previous?.epoch === epoch) {
+    // Direct manual retries can replace a stuck normal read. Concurrent retries
+    // still join unless a mutation or a host event invalidated the first.
+    if (previous?.epoch === epoch && previous.valid() && (!force || previous.forced)) {
       return previous.result;
     }
     const requestId = ++this.nextRequestId;
     const current = (): boolean => this.pending.get(key)?.requestId === requestId;
     const result = fetch().then(value => {
-      if (!current() || session.connectionEpoch !== epoch || session.state !== ConnectionState.Connected) {
+      if (!current() || !valid() || session.connectionEpoch !== epoch || session.state !== ConnectionState.Connected) {
         throw new RpcError('disconnected', 'Catalog read was superseded');
       }
       this.cache.set(key, value);
+      publish(value);
       return value;
     }).finally(() => {
       if (current()) {
         this.pending.delete(key);
       }
     });
-    this.pending.set(key, { epoch, requestId, result });
+    this.pending.set(key, { epoch, requestId, forced: force, valid, result });
     return result;
   }
 }
@@ -295,6 +307,8 @@ function retainActivityUnread(rows: Array<BotConversation | RuntimeBotChatTreeRo
 
 interface TabAgentStatus {
   state: string;
+  restoredUnconfirmed?: boolean;
+  workingMode?: string;
   agentType?: string;
   interrupted?: boolean;
 }
@@ -564,7 +578,10 @@ export interface ChatBatch {
   submissions?: ChatSubmissionState[];
 }
 
+export interface PromptSuggestion { id: string; text: string }
+
 export interface ChatEvent extends ChatWorkState, QueuePublication {
+  promptSuggestion?: PromptSuggestion | null;
   type: string;
   sessionId?: string;
   backgroundTasks?: Object | null;
@@ -709,13 +726,14 @@ interface RosterParams { withoutChats: boolean }
 interface MemoryUndoParams extends BotParams { id: string }
 interface TidyUpUndoParams extends BotParams { rowId: string }
 interface BotUpdateParams { botId: string; updates: BotUpdatePatch }
-interface BotAvatarReply { png: string | null }
-const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(2 * 1024 * 1024 / 3) * 4;
-interface BotItemsParams extends BotParams { closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
+interface BotAvatarReply { png: string | null; avatar?: string }
+const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(AVATAR_UPLOAD_BYTES / 3) * 4;
+interface BotItemsParams extends BotParams { summary?: boolean; closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
 interface BotItemReadParams { item: string; newest: boolean; before?: string; botId?: string }
 interface BotItemSnoozeParams { items: BotItemSnoozeTarget[]; until: number | null }
 interface TerminalUnsubscribe { subscriptionId: string; requestId: string }
-interface ChatParams { sessionId: string; cursor?: JournalCursor }
+interface SubscribeCapabilities { promptSuggestions: number }
+interface ChatParams { sessionId: string; cursor?: JournalCursor; capabilities?: SubscribeCapabilities }
 interface ChatUnsubscribe { sessionId: string; subscriptionId: string }
 interface AgentActivityParams { limit: number; afterSnapshotId: string | null }
 interface AgentReadParams { paneKeys: string[]; read: boolean; upToTimestamp: number }
@@ -741,13 +759,199 @@ class ClientEvents {
   }
 }
 
+type TabEventListener = (event?: SessionTabsEvent, error?: Error) => void;
+
+class SharedTabStream {
+  readonly key: string;
+  readonly listeners = new Set<TabEventListener>();
+  stream?: SessionSubscription;
+  latestEvent?: SessionTabsEvent;
+  latestEpoch: number = -1;
+  ended: boolean = false;
+  epoch: number;
+
+  constructor(key: string, epoch: number) {
+    this.key = key;
+    this.epoch = epoch;
+  }
+}
+
+function cloneNumberRecord(source?: Record<string, number>): Record<string, number> | undefined {
+  if (!source) return undefined;
+  const copy: Record<string, number> = {};
+  Object.keys(source).forEach(key => { copy[key] = source[key]; });
+  return copy;
+}
+
+function cloneStringRecord(source?: Record<string, string>): Record<string, string> | undefined {
+  if (!source) return undefined;
+  const copy: Record<string, string> = {};
+  Object.keys(source).forEach(key => { copy[key] = source[key]; });
+  return copy;
+}
+
+function cloneDesktopBot(bot: DesktopBot): DesktopBot {
+  return {
+    id: bot.id, name: bot.name, avatar: bot.avatar, avatarColor: bot.avatarColor,
+    avatarOutfit: bot.avatarOutfit, paused: bot.paused, agent: bot.agent,
+    folderWorkspaceId: bot.folderWorkspaceId
+  };
+}
+
+function cloneBotList(listing: DesktopBotList): DesktopBotList {
+  const folders: BotSidebarFolders | undefined = listing.botSidebarFolders ? {
+    folders: listing.botSidebarFolders.folders.map((folder): BotSidebarFolder => ({
+      id: folder.id, name: folder.name, folded: folder.folded, keys: folder.keys.slice()
+    }))
+  } : undefined;
+  return {
+    bots: Array.isArray(listing.bots) ? listing.bots.map(cloneDesktopBot) : [],
+    botSidebarFolders: folders,
+    botsEnabled: listing.botsEnabled,
+    capabilities: Array.isArray(listing.capabilities) ? listing.capabilities.slice() : undefined,
+    needsYou: cloneNumberRecord(listing.needsYou),
+    needsYouAt: listing.needsYouAt,
+    needsYouStaleInMs: listing.needsYouStaleInMs
+  };
+}
+
+function cloneRuntimeStatus(status: RuntimeStatus): RuntimeStatus {
+  const hostDescriptor: HostDescriptor | undefined = status.hostDescriptor ? {
+    installationId: status.hostDescriptor.installationId,
+    machineBinding: status.hostDescriptor.machineBinding
+  } : undefined;
+  return {
+    runtimeId: status.runtimeId,
+    machineName: status.machineName,
+    graphStatus: status.graphStatus,
+    capabilities: Array.isArray(status.capabilities) ? status.capabilities.slice() : undefined,
+    pairedDeviceId: status.pairedDeviceId,
+    hostDescriptor
+  };
+}
+
+function cloneBotConversation(chat: BotConversation): BotConversation {
+  return {
+    id: chat.id, sessionId: chat.sessionId, title: chat.title, home: chat.home, closed: chat.closed,
+    liveSessionId: chat.liveSessionId, agent: chat.agent, agentSource: chat.agentSource,
+    worktreeId: chat.worktreeId, origin: chat.origin, originLabel: chat.originLabel,
+    foldableRunOf: chat.foldableRunOf, lastActiveAt: chat.lastActiveAt, unread: chat.unread,
+    activityUnread: chat.activityUnread, unseen: chat.unseen, turnDone: chat.turnDone,
+    ownNeedsYou: chat.ownNeedsYou,
+    waitingWorkers: Array.isArray(chat.waitingWorkers) ? chat.waitingWorkers.slice() : undefined,
+    needsYou: chat.needsYou, replying: chat.replying, runningWorkers: chat.runningWorkers,
+    working: chat.working
+  };
+}
+
+function cloneBotConversationList(list: BotConversationList): BotConversationList {
+  return { chats: Array.isArray(list.chats) ? list.chats.map(cloneBotConversation) : [] };
+}
+
+function cloneBotChatTree(tree: RuntimeBotChatTree): RuntimeBotChatTree {
+  return {
+    chats: Array.isArray(tree.chats) ? tree.chats.map((row): RuntimeBotChatTreeRow => ({
+      chatId: row.chatId, title: row.title, origin: row.origin, originLabel: row.originLabel,
+      closed: row.closed, liveSessionId: row.liveSessionId, foldableRunOf: row.foldableRunOf,
+      lastActiveAt: row.lastActiveAt, unread: row.unread, activityUnread: row.activityUnread,
+      unseen: row.unseen, turnDone: row.turnDone, live: row.live, preview: row.preview,
+      run: row.run, runningTotal: row.runningTotal,
+      running: Array.isArray(row.running) ? row.running.slice() : undefined
+    })) : []
+  };
+}
+
+function cloneWorktree(tree: Worktree): Worktree {
+  return {
+    hostId: tree.hostId, executionHostId: tree.executionHostId, removing: tree.removing, lastOutputAt: tree.lastOutputAt,
+    id: tree.id, repoId: tree.repoId, name: tree.name, displayName: tree.displayName, path: tree.path,
+    branch: tree.branch, isMainWorktree: tree.isMainWorktree, isArchived: tree.isArchived,
+    isUnread: tree.isUnread, isPinned: tree.isPinned, linkedPR: tree.linkedPR,
+    workspaceStatus: tree.workspaceStatus, lastActivityAt: tree.lastActivityAt, createdAt: tree.createdAt
+  };
+}
+
+function cloneWorktreeList(list: WorktreeList): WorktreeList {
+  return {
+    worktrees: Array.isArray(list.worktrees) ? list.worktrees.map(cloneWorktree) : [],
+    totalCount: list.totalCount,
+    truncated: list.truncated
+  };
+}
+
+function cloneRepoList(list: RepoList): RepoList {
+  return {
+    repos: Array.isArray(list.repos) ? list.repos.map((repo): Repo => ({
+      hiddenAt: repo.hiddenAt, id: repo.id, displayName: repo.displayName, path: repo.path,
+      kind: repo.kind, hostId: repo.hostId, repoIcon: repo.repoIcon, badgeColor: repo.badgeColor,
+      executionHostId: repo.executionHostId, connectionId: repo.connectionId
+    })) : [],
+    repoIconIds: cloneStringRecord(list.repoIconIds)
+  };
+}
+
+function cloneSessionTabs(snapshot: SessionTabs): SessionTabs {
+  return {
+    worktree: snapshot.worktree,
+    publicationEpoch: snapshot.publicationEpoch,
+    snapshotVersion: snapshot.snapshotVersion,
+    activeTabId: snapshot.activeTabId,
+    activeTabType: snapshot.activeTabType,
+    tabs: Array.isArray(snapshot.tabs) ? snapshot.tabs.slice() : [],
+    agentSessionsUnverifiable: snapshot.agentSessionsUnverifiable,
+    clientHostedPagesUnreconciled: snapshot.clientHostedPagesUnreconciled
+  };
+}
+
+function cloneSessionTabsEvent(event: SessionTabsEvent): SessionTabsEvent {
+  return {
+    type: event.type,
+    worktree: event.worktree,
+    publicationEpoch: event.publicationEpoch,
+    snapshotVersion: event.snapshotVersion,
+    activeTabId: event.activeTabId,
+    activeTabType: event.activeTabType,
+    tabs: Array.isArray(event.tabs) ? event.tabs.slice() : undefined,
+    agentSessionsUnverifiable: event.agentSessionsUnverifiable,
+    clientHostedPagesUnreconciled: event.clientHostedPagesUnreconciled
+  };
+}
+
+function isConfirmedTabFrame(event?: SessionTabsEvent): boolean {
+  if (!event || (event.type !== 'snapshot' && event.type !== 'updated') || !Array.isArray(event.tabs)) {
+    return false;
+  }
+  const epoch = event.publicationEpoch;
+  return typeof epoch === 'string' && epoch.length > 0 && epoch !== 'none' && !epoch.startsWith('none:');
+}
+
+export type ChatStatusFailureKind = 'none' | 'timeout' | 'malformed' | 'disconnected';
+
+function isValidChatStatusSnapshot(event?: ChatStatusEvent): boolean {
+  if (!event || event.type !== 'snapshot' || !Array.isArray(event.sessions)) {
+    return false;
+  }
+  return event.sessions.every(entry => !!entry && typeof entry.sessionId === 'string' && entry.sessionId.trim().length > 0);
+}
+
 export class RuntimeRpc {
   private clientEvents?: ClientEvents;
+  private readonly tabStreams = new Map<string, SharedTabStream>();
+  private catalog: SharedCatalog = new SharedCatalog();
+  private catalogHostId: string = '__local__';
+  private catalogIdentity: string = '__local__';
   readonly visibility = new WorkspaceVisibility();
   private viewRequest = 0;
+  private readingStatus?: Promise<RuntimeStatus>;
+  private readingEpoch = -1;
+  private statusGeneration = 0;
+  private chatStatusEpoch = -1;
   private chatStatusStream?: SessionSubscription;
+  private chatStatusReady = false;
+  private chatStatusFailed = false;
+  private chatStatusFailureKind: ChatStatusFailureKind = 'none';
   private chatStatuses = new Map<string, ChatStatus>();
-  private chatStatusListeners = new Set<() => void>();
+  private chatStatusListeners = new Set<(event?: ChatStatusEvent) => void>();
   readonly workspace: WorkspaceRpc;
   readonly groups: BotGroupsRpc;
   readonly botFactsTools: BotFactsToolsRpc;
@@ -763,8 +967,40 @@ export class RuntimeRpc {
   private readonly botDefaults = new Map<string, DesktopBot>();
   private readonly selectedAgents = new Map<string, string>();
   private botDefaultsEpoch = -1;
+  private botDefaultsGeneration = 0;
   private selectedEpoch = -1;
   private readonly worktreeReads = new CatalogReads<WorktreeList>();
+
+  get connectionEpoch(): number {
+    return this.session.connectionEpoch;
+  }
+
+  bindCatalog(catalog: SharedCatalog, hostId: string, identity: string): void {
+    this.catalog = catalog;
+    this.catalogHostId = hostId || '__local__';
+    this.catalogIdentity = identity || '__local__';
+  }
+
+  setCatalogCategoryEnabled(category: CatalogCategory, enabled: boolean): void {
+    this.catalog.setCategoryEnabled(category, enabled);
+    if (category === 'tabSnapshot' && !enabled) {
+      this.tabStreams.clear();
+    }
+  }
+
+  invalidateCatalog(category?: CatalogCategory, scope?: string): void {
+    if (!category || category === 'bots') {
+      this.botDefaultsGeneration++;
+    }
+    this.catalog.invalidate(this.catalogHostId, category, scope, true);
+  }
+
+  markCatalogStale(category?: CatalogCategory, scope?: string): void {
+    if (!category || category === 'bots') {
+      this.botDefaultsGeneration++;
+    }
+    this.catalog.markStale(this.catalogHostId, category, scope);
+  }
 
   constructor(session: HostSession, random: RandomSource) {
     this.workspace = new WorkspaceRpc(session);
@@ -780,7 +1016,41 @@ export class RuntimeRpc {
 
   async status(probe: boolean = false): Promise<RuntimeStatus> {
     const params: StatusParams = { probe: probe ? true : undefined };
-    return await this.session.call('status.get', params, probe ? 8000 : 15000) as RuntimeStatus;
+    if (probe) return await this.session.call('status.get', params, 8000) as RuntimeStatus;
+    const epoch = this.session.connectionEpoch;
+    if (this.readingStatus && this.readingEpoch === epoch) return this.readingStatus;
+    const read = (this.session.call('status.get', params, 15000, false) as Promise<RuntimeStatus>).then(result => {
+      if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+        epoch === this.session.connectionEpoch && this.catalog.isCategoryEnabled('hostCapabilities')) {
+        this.catalog.seed<RuntimeStatus>('hostCapabilities', this.catalogIdentity, this.catalogHostId, epoch,
+          'status', result, cloneRuntimeStatus);
+      }
+      return result;
+    });
+    this.readingEpoch = epoch;
+    this.readingStatus = read;
+    try {
+      return await read;
+    } finally {
+      if (this.readingStatus === read) this.readingStatus = undefined;
+    }
+  }
+
+  async readHostCapabilities(force: boolean = false): Promise<RuntimeStatus> {
+    const epoch = this.session.connectionEpoch;
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('hostCapabilities')) {
+      return await this.catalog.read<RuntimeStatus>({
+        category: 'hostCapabilities',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: 'status',
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, () => this.status(false), cloneRuntimeStatus);
+    }
+    return await this.status(false);
   }
 
   async listRepos(): Promise<RepoList> {
@@ -847,17 +1117,70 @@ export class RuntimeRpc {
   }
 
   readRepos(force: boolean = false): Promise<RepoList> {
-    return this.repoReads.read('', this.session, force, () => this.listRepos());
+    if (!this.catalog.isCategoryEnabled('workspaces')) {
+      return this.listRepos();
+    }
+    const epoch = this.session.connectionEpoch;
+    const valid = this.catalog.guard({ category: 'workspaces', identity: this.catalogIdentity,
+      hostId: this.catalogHostId, epoch, scope: 'repos' });
+    return this.repoReads.read('', this.session, force, valid, () => this.listRepos(), list => {
+      this.catalog.seed<RepoList>('workspaces', this.catalogIdentity, this.catalogHostId, epoch, 'repos',
+        list, cloneRepoList);
+    });
+  }
+
+  readReposCatalog(force: boolean = false): Promise<RepoList> {
+    const epoch = this.session.connectionEpoch;
+    if (!this.catalog.isCategoryEnabled('workspaces') || !(typeof epoch === 'number' && epoch > 0)) {
+      return this.readRepos(force);
+    }
+    return this.catalog.read<RepoList>({
+      category: 'workspaces',
+      identity: this.catalogIdentity,
+      hostId: this.catalogHostId,
+      epoch,
+      scope: 'repos',
+      force,
+      currentEpoch: () => this.session.connectionEpoch
+    }, () => this.readRepos(force), cloneRepoList);
   }
 
   readWorktrees(repo?: string, force: boolean = false): Promise<WorktreeList> {
-    return this.worktreeReads.read(repo ?? '', this.session, force, () => this.listWorktrees(repo));
+    if (!this.catalog.isCategoryEnabled('workspaces')) {
+      return this.listWorktrees(repo);
+    }
+    const epoch = this.session.connectionEpoch;
+    const scope = JSON.stringify(['worktrees', repo ?? '', undefined]);
+    const valid = this.catalog.guard({ category: 'workspaces', identity: this.catalogIdentity,
+      hostId: this.catalogHostId, epoch, scope });
+    return this.worktreeReads.read(repo ?? '', this.session, force, valid, () => this.listWorktrees(repo), list => {
+      this.catalog.seed<WorktreeList>('workspaces', this.catalogIdentity, this.catalogHostId, epoch, scope,
+        list, cloneWorktreeList);
+    });
   }
 
-  async listBots(): Promise<DesktopBotList> {
+  readWorktreesCatalog(repo?: string, limit?: number, force: boolean = false): Promise<WorktreeList> {
     const epoch = this.session.connectionEpoch;
+    const scope = JSON.stringify(['worktrees', repo ?? '', limit]);
+    if (!this.catalog.isCategoryEnabled('workspaces') || !(typeof epoch === 'number' && epoch > 0)) {
+      return limit === undefined ? this.readWorktrees(repo, force) : this.listWorktrees(repo, limit);
+    }
+    return this.catalog.read<WorktreeList>({
+      category: 'workspaces',
+      identity: this.catalogIdentity,
+      hostId: this.catalogHostId,
+      epoch,
+      scope,
+      force,
+      currentEpoch: () => this.session.connectionEpoch
+    }, () => limit === undefined ? this.readWorktrees(repo, force) : this.listWorktrees(repo, limit),
+      cloneWorktreeList);
+  }
+
+  private async fetchBots(epoch: number): Promise<DesktopBotList> {
+    const generation = this.botDefaultsGeneration;
     const listing = await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
-    if (epoch === this.session.connectionEpoch && Array.isArray(listing?.bots)) {
+    if (epoch === this.session.connectionEpoch && generation === this.botDefaultsGeneration && Array.isArray(listing?.bots)) {
       this.botDefaults.clear();
       listing.bots.forEach(bot => this.rememberBot(bot, epoch));
     }
@@ -865,6 +1188,23 @@ export class RuntimeRpc {
       listing.botSidebarFolders = sidebarFolders(listing.botSidebarFolders);
     }
     return listing;
+  }
+
+  async listBots(force: boolean = false, scope: string = ''): Promise<DesktopBotList> {
+    const epoch = this.session.connectionEpoch;
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('bots')) {
+      return await this.catalog.read<DesktopBotList>({
+        category: 'bots',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: scope || (this.catalogHostId + '|' + this.catalogIdentity),
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, () => this.fetchBots(epoch), cloneBotList);
+    }
+    return await this.fetchBots(epoch);
   }
 
   // The management sheet and foreground observer share one host subscription.
@@ -948,8 +1288,10 @@ export class RuntimeRpc {
   async updateBot(botId: string, updates: BotUpdatePatch): Promise<DesktopBot | undefined> {
     const epoch = this.session.connectionEpoch;
     const params: BotUpdateParams = { botId, updates };
+    this.invalidateCatalog('bots');
     const result = await this.session.call('bots.update', params, 45000, false) as BotUpdateReply;
     this.rememberBot(result?.bot, epoch);
+    this.invalidateCatalog('bots');
     return result?.bot;
   }
 
@@ -1012,6 +1354,7 @@ export class RuntimeRpc {
       return receipt;
     });
     this.rememberBot(result.value?.bot, result.connectionEpoch);
+    this.invalidateCatalog('bots');
     return result;
   }
 
@@ -1052,45 +1395,80 @@ export class RuntimeRpc {
     }
   }
 
-  async readBotAvatar(botId: string, version: string): Promise<string | undefined> {
-    const key = JSON.stringify([this.session.connectionEpoch, botId, version]);
+  // Only share in-flight transfers here. The bounded thumbnail LRU belongs to
+  // the encrypted preview store, so clearing previews also drops warm hits.
+  async readBotAvatar(botId: string, version: string, hostId: string = this.catalogHostId,
+    identity: string = this.catalogIdentity): Promise<string | undefined> {
+    const epoch = this.session.connectionEpoch;
+    const current = (): boolean => hostId === this.catalogHostId && identity === this.catalogIdentity &&
+      epoch === this.session.connectionEpoch;
+    if (!current()) return undefined;
+    const key = JSON.stringify([hostId, identity, epoch, botId, version]);
     const cached = this.botAvatars.get(key);
     if (cached) {
       return cached;
     }
     const params: BotParams = { botId };
     const request = this.session.call('bots.avatar.read', params, this.readTimeout, false).then(reply => {
-      const png = (reply as BotAvatarReply)?.png;
+      const result = reply as BotAvatarReply;
+      if (!current() || (result?.avatar !== undefined && result.avatar !== version)) return undefined;
+      const png = result?.png;
       return typeof png === 'string' && png.startsWith('iVBORw0KGgo') && png.length <= MAX_BOT_AVATAR_BASE64_LENGTH ? png : undefined;
     });
     this.botAvatars.set(key, request);
-    // Only the home preview uses uploads; hold up to its three most recent images per host.
-    if (this.botAvatars.size > 3) {
-      this.botAvatars.delete(Array.from(this.botAvatars.keys())[0]);
-    }
-    let png: string | undefined;
     try {
-      png = await request;
-      return png;
+      return await request;
     } finally {
-      if (png === undefined && this.botAvatars.get(key) === request) {
+      if (this.botAvatars.get(key) === request) {
         this.botAvatars.delete(key);
       }
     }
   }
 
-  async listBotConversations(botId: string): Promise<BotConversationList> {
-    const params: BotParams = { botId };
-    const listing = await this.session.call('bots.chats', params, this.readTimeout, false) as BotConversationList;
-    retainActivityUnread(listing.chats);
-    return listing;
+  async listBotConversations(botId: string, force: boolean = false): Promise<BotConversationList> {
+    const epoch = this.session.connectionEpoch;
+    const fetch = async (): Promise<BotConversationList> => {
+      const params: BotParams = { botId };
+      const listing = await this.session.call('bots.chats', params, this.readTimeout, false) as BotConversationList;
+      retainActivityUnread(listing.chats);
+      return listing;
+    };
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('botConversations')) {
+      return await this.catalog.read<BotConversationList>({
+        category: 'botConversations',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: 'chats:' + botId,
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, fetch, cloneBotConversationList);
+    }
+    return await fetch();
   }
 
-  async readBotChatTree(botId: string): Promise<RuntimeBotChatTree> {
-    const params: BotParams = { botId };
-    const tree = await this.session.call('bots.chatTree', params) as RuntimeBotChatTree;
-    retainActivityUnread(tree.chats);
-    return tree;
+  async readBotChatTree(botId: string, force: boolean = false): Promise<RuntimeBotChatTree> {
+    const epoch = this.session.connectionEpoch;
+    const fetch = async (): Promise<RuntimeBotChatTree> => {
+      const params: BotParams = { botId };
+      const tree = await this.session.call('bots.chatTree', params, this.readTimeout, false) as RuntimeBotChatTree;
+      retainActivityUnread(tree.chats);
+      return tree;
+    };
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('botConversations')) {
+      return await this.catalog.read<RuntimeBotChatTree>({
+        category: 'botConversations',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: 'tree:' + botId,
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, fetch, cloneBotChatTree);
+    }
+    return await fetch();
   }
 
   async markBotChatsSeen(sessionIds: string[]): Promise<boolean> {
@@ -1113,22 +1491,36 @@ export class RuntimeRpc {
     }
     const params: SessionIdsParams = { sessionIds: Array.from(ids) };
     const result = await this.session.call('bots.chats.seen', params, this.readTimeout, false) as OkResult;
+    if (result?.ok === true) {
+      this.invalidateCatalog('botConversations');
+    }
     return result?.ok === true;
   }
 
   async openBotHome(botId: string): Promise<BotSession> {
     const params: BotParams = { botId };
-    return await this.session.call('bots.chat.open', params, 45000) as BotSession;
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
+    const session = await this.session.call('bots.chat.open', params, 45000) as BotSession;
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
+    return session;
   }
 
   async resetBotHome(botId: string): Promise<BotResetHomeResult> {
     const params: BotParams = { botId };
     const epoch = this.session.connectionEpoch;
+    this.invalidateCatalog('bots');
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
     const result = await this.session.call('bots.chat.reset', params, 45000, false) as BotResetHomeResult;
     if (!result || (result.bot && result.bot.id !== botId)) {
       throw new RpcError('protocol', 'Bot home reset was not confirmed');
     }
     this.rememberBot(result.bot, epoch);
+    this.invalidateCatalog('bots');
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
     return result;
   }
 
@@ -1142,10 +1534,14 @@ export class RuntimeRpc {
       }
       params.agent = agent;
     }
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
     const opened = await this.session.call('bots.session.start', params, 45000, false) as BotSession;
     if (typeof opened?.sessionId !== 'string' || !opened.sessionId.trim()) {
       throw new RpcError('protocol', 'Bot conversation was not confirmed');
     }
+    this.invalidateCatalog('botConversations', 'tree:' + botId);
+    this.invalidateCatalog('botConversations', 'chats:' + botId);
     if (epoch === this.session.connectionEpoch) {
       if (this.selectedEpoch !== epoch) {
         this.selectedAgents.clear();
@@ -1168,13 +1564,13 @@ export class RuntimeRpc {
   }
 
   async readBotItems(botId: string, closedCursor?: string): Promise<BotItemsList> {
-    const params: BotItemsParams = { botId, closedCursor, closedOnly: closedCursor ? true : undefined };
-    return await this.session.call('bots.items.owner.list', params) as BotItemsList;
+    const params: BotItemsParams = { botId, summary: true, closedCursor, closedOnly: closedCursor ? true : undefined };
+    return await this.session.call('bots.items.owner.list', params, this.readTimeout, false) as BotItemsList;
   }
 
   async readBotItem(item: string, before?: string, botId?: string): Promise<BotItemPage> {
     const params: BotItemReadParams = { item, newest: true, before, botId };
-    return await this.session.call('bots.items.owner.show', params) as BotItemPage;
+    return await this.session.call('bots.items.owner.show', params, this.readTimeout, false) as BotItemPage;
   }
 
   async markBotItemsOpened(botId: string, seenEventId: string): Promise<void> {
@@ -1199,8 +1595,36 @@ export class RuntimeRpc {
     await this.session.call('bots.items.owner.snooze', params);
   }
 
-  async listTabs(worktree: string): Promise<SessionTabs> {
+  async listTabs(worktree: string, force: boolean = false): Promise<SessionTabs> {
     const params: WorktreeParams = { worktree };
+    const epoch = this.session.connectionEpoch;
+    if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+      this.catalog.isCategoryEnabled('tabSnapshot')) {
+      const stream = this.tabStreams.get(worktree.trim());
+      if (!force && stream && !stream.ended && stream.latestEpoch === epoch && isConfirmedTabFrame(stream.latestEvent)) {
+        const frame = stream.latestEvent!;
+        return cloneSessionTabs({
+          worktree: frame.worktree ?? worktree,
+          publicationEpoch: frame.publicationEpoch ?? '',
+          snapshotVersion: frame.snapshotVersion ?? 0,
+          activeTabId: frame.activeTabId ?? null,
+          activeTabType: frame.activeTabType ?? null,
+          tabs: frame.tabs ?? [],
+          agentSessionsUnverifiable: frame.agentSessionsUnverifiable,
+          clientHostedPagesUnreconciled: frame.clientHostedPagesUnreconciled
+        });
+      }
+      return await this.catalog.read<SessionTabs>({
+        category: 'tabSnapshot',
+        identity: this.catalogIdentity,
+        hostId: this.catalogHostId,
+        epoch,
+        scope: 'tabs:' + worktree.trim(),
+        force,
+        currentEpoch: () => this.session.connectionEpoch
+      }, async () => await this.session.call('session.tabs.list', params, this.readTimeout, false) as SessionTabs,
+        cloneSessionTabs);
+    }
     return await this.session.call('session.tabs.list', params, this.readTimeout, false) as SessionTabs;
   }
 
@@ -1211,6 +1635,8 @@ export class RuntimeRpc {
     if (result?.name !== name || typeof result.applied !== 'boolean') {
       throw new RpcError('protocol', 'Agent session rename was not confirmed');
     }
+    this.invalidateCatalog('botConversations');
+    this.invalidateCatalog('tabSnapshot');
   }
 
   async closeSessionTab(worktree: string, tabId: string, terminal?: string): Promise<void> {
@@ -1222,6 +1648,7 @@ export class RuntimeRpc {
     if (result?.closed !== true || (result.refused !== undefined && result.refused !== false)) {
       throw new RpcError('protocol', 'Tab close was not confirmed');
     }
+    this.invalidateCatalog('tabSnapshot', 'tabs:' + worktree.trim());
   }
 
   async listAgentHistory(path: string, force: boolean): Promise<HistoryScan> {
@@ -1297,10 +1724,11 @@ export class RuntimeRpc {
       clientMutationReplayOnly: replayOnly ? true : undefined
     };
     const result = await this.session.call('worktree.create', request, 180000, false) as WorktreeCreateResult;
-    if (!result?.worktree?.id || typeof result.worktree.displayName !== 'string') {
-      throw new RpcError('protocol', 'Invalid worktree creation receipt');
+    if (result?.worktree?.id && typeof result.worktree.displayName === 'string') {
+      this.invalidateCatalog('workspaces');
+      return result;
     }
-    return result;
+    throw new RpcError('protocol', 'Invalid worktree creation receipt');
   }
 
   async readWorktree(worktreeId: string): Promise<Worktree> {
@@ -1337,6 +1765,8 @@ export class RuntimeRpc {
     if (result?.applied !== true) {
       throw new RpcError('protocol', 'Agent read was not confirmed');
     }
+    this.invalidateCatalog('workspaces');
+    this.invalidateCatalog('botConversations');
   }
 
   async clearAgentActivity(paneKeys: string[], upToTimestamp?: number): Promise<boolean> {
@@ -1364,9 +1794,68 @@ export class RuntimeRpc {
 
   subscribeTabs(worktree: string, listener: (event?: SessionTabsEvent, error?: Error) => void): SessionSubscription {
     const params: WorktreeParams = { worktree };
-    return this.session.subscribe('session.tabs.subscribe', params, 'session.tabs.unsubscribe',
+    const key = worktree.trim();
+    const epoch = this.session.connectionEpoch;
+    if (!this.catalog.isCategoryEnabled('tabSnapshot') || !(typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0)) {
+      return this.session.subscribe('session.tabs.subscribe', params, 'session.tabs.unsubscribe',
+        (id: string): TabUnsubscribe => ({ worktree, subscriptionId: id }),
+        (value?: Object, error?: Error) => listener(value as SessionTabsEvent | undefined, error), this.readTimeout, false);
+    }
+    const existing = this.tabStreams.get(key);
+    if (existing && !existing.ended) {
+      existing.listeners.add(listener);
+      if (existing.latestEvent && existing.latestEpoch === this.session.connectionEpoch) {
+        try {
+          listener(cloneSessionTabsEvent(existing.latestEvent));
+        } catch {
+          // A failing listener must not disrupt other observers on the shared stream.
+        }
+      }
+      return {
+        unsubscribe: async (): Promise<void> => {
+          if (!existing.listeners.delete(listener) || existing.listeners.size > 0) return;
+          if (this.tabStreams.get(key) === existing) this.tabStreams.delete(key);
+          if (!existing.ended) {
+            await existing.stream?.unsubscribe();
+          }
+        }
+      };
+    }
+    const shared = new SharedTabStream(key, epoch);
+    shared.listeners.add(listener);
+    let endedSync = false;
+    const stream = this.session.subscribe('session.tabs.subscribe', params, 'session.tabs.unsubscribe',
       (id: string): TabUnsubscribe => ({ worktree, subscriptionId: id }),
-      (value?: Object, error?: Error) => listener(value as SessionTabsEvent | undefined, error), this.readTimeout, false);
+      (value?: Object, error?: Error) => {
+        const event = value as SessionTabsEvent | undefined;
+        if (error || event?.type === 'end') {
+          endedSync = true;
+          shared.ended = true;
+          if (this.tabStreams.get(key) === shared) this.tabStreams.delete(key);
+        } else if (isConfirmedTabFrame(event)) {
+          shared.latestEvent = cloneSessionTabsEvent(event!);
+          shared.latestEpoch = this.session.connectionEpoch;
+        }
+        Array.from(shared.listeners).forEach(callback => {
+          if (!shared.listeners.has(callback)) return;
+          try {
+            callback(event ? cloneSessionTabsEvent(event) : undefined, error);
+          } catch {
+            // A detached observer must not interrupt sibling observers of this worktree.
+          }
+        });
+      }, this.readTimeout, false);
+    shared.stream = stream;
+    if (!endedSync && shared.listeners.size > 0) {
+      this.tabStreams.set(key, shared);
+    }
+    return {
+      unsubscribe: async (): Promise<void> => {
+        if (!shared.listeners.delete(listener) || shared.listeners.size > 0) return;
+        if (this.tabStreams.get(key) === shared) this.tabStreams.delete(key);
+        await shared.stream?.unsubscribe();
+      }
+    };
   }
 
   async readTerminal(params: TerminalReadParams): Promise<TerminalReadResult> {
@@ -1496,7 +1985,10 @@ export class RuntimeRpc {
 
   async deleteChat(sessionId: string): Promise<DeleteChatResult> {
     const params: SessionIdParams = { sessionId };
-    return await this.session.call('agentSession.delete', params, 120000, false) as DeleteChatResult;
+    this.invalidateCatalog('botConversations');
+    const result = await this.session.call('agentSession.delete', params, 120000, false) as DeleteChatResult;
+    this.invalidateCatalog('botConversations');
+    return result;
   }
 
   async modelCatalog(params: ModelCatalogParams): Promise<ModelCatalogResult> {
@@ -1740,30 +2232,131 @@ export class RuntimeRpc {
     return imageData(mimeType, parts.join(''));
   }
 
-  observeChatStatus(sessionId: string, listener: (status?: ChatStatus) => void): () => void {
-    const notify = (): void => listener(this.chatStatuses.get(sessionId));
-    if (!this.chatStatusStream) {
-      this.chatStatusStream = this.session.subscribe('agentSession.subscribeStatus', undefined, '', () => undefined,
-        (value?: Object, error?: Error) => {
-          const event = value as ChatStatusEvent | undefined;
-          if (error || event?.type === 'end') {
-            this.chatStatusStream?.unsubscribe().catch(() => {});
-            this.chatStatusStream = undefined;
-            this.chatStatuses.clear();
-          } else if (event?.type === 'snapshot') {
-            this.chatStatuses.clear();
-            event.sessions?.forEach(status => this.chatStatuses.set(status.sessionId, status));
-          } else if (event?.type === 'status' && event.session) {
-            this.chatStatuses.set(event.session.sessionId, event.session);
-          } else if (event?.type === 'removed') {
-            event.sessionIds?.forEach(id => this.chatStatuses.delete(id));
-          }
-          this.chatStatusListeners.forEach(read => read());
-        });
+  get lastChatStatusFailure(): ChatStatusFailureKind {
+    return this.chatStatusFailureKind;
+  }
+
+  observeChatStatus(sessionId: string, listener: (status: ChatStatus | undefined, confirmed: boolean) => void): () => void {
+    return this.observeChatStatuses((statuses, ready, failed, _generation, event) => {
+      // Only a complete snapshot or an explicit removal can establish that a question is gone.
+      const removed = event?.type === 'removed' && event.sessionIds?.includes(sessionId) === true;
+      listener(statuses.get(sessionId), removed || (ready && !failed));
+    });
+  }
+
+  // Replace a timed-out or malformed generation without keeping the broken stream alive.
+  retryChatStatuses(generation: number): void {
+    if (this.chatStatusEpoch !== this.session.connectionEpoch) return;
+    if (this.chatStatusReady && !this.chatStatusFailed) return;
+    if (this.chatStatusStream && generation !== this.statusGeneration) return;
+    const kind: ChatStatusFailureKind = this.chatStatusFailed ? this.chatStatusFailureKind : 'timeout';
+    this.closeChatStatusStream(false, this.chatStatuses.size > 0, kind);
+    this.ensureChatStatusStream();
+  }
+
+  private closeChatStatusStream(failed: boolean, preserveReadable: boolean = false,
+    failureKind: ChatStatusFailureKind = 'none'): void {
+    const stream = this.chatStatusStream;
+    this.statusGeneration++;
+    this.chatStatusStream = undefined;
+    this.chatStatusReady = false;
+    this.chatStatusFailed = failed;
+    this.chatStatusFailureKind = failed ? failureKind : 'none';
+    if (!preserveReadable) {
+      this.chatStatuses.clear();
     }
+    stream?.unsubscribe().catch(() => {});
+  }
+
+  private publishChatStatuses(event?: ChatStatusEvent): void {
+    this.chatStatusListeners.forEach(read => {
+      try {
+        read(event);
+      } catch {
+        // A detached page must not interrupt the other consumers of this host stream.
+      }
+    });
+  }
+
+  private startChatStatusStream(): void {
+    const generation = ++this.statusGeneration;
+    const epoch = this.session.connectionEpoch;
+    this.chatStatusEpoch = epoch;
+    this.chatStatusFailed = false;
+    this.chatStatusFailureKind = 'none';
+    const stream = this.session.subscribe('agentSession.subscribeStatus', undefined, '', () => undefined,
+      (value?: Object, error?: Error) => {
+        if (generation !== this.statusGeneration || epoch !== this.session.connectionEpoch) return;
+        const event = value as ChatStatusEvent | undefined;
+        if (error || event?.type === 'end') {
+          this.closeChatStatusStream(true, this.chatStatuses.size > 0, 'disconnected');
+          this.publishChatStatuses(error ? undefined : event);
+          return;
+        }
+        if (event?.type === 'snapshot') {
+          if (isValidChatStatusSnapshot(event)) {
+            this.chatStatusReady = true;
+            this.chatStatusFailed = false;
+            this.chatStatusFailureKind = 'none';
+            this.chatStatuses.clear();
+            event.sessions!.forEach(status => this.chatStatuses.set(status.sessionId, status));
+            this.publishChatStatuses(event);
+          } else {
+            // Malformed/truncated snapshot (e.g. missing sessions): retire the bad stream immediately
+            // so future refreshes open a fresh stream, while preserving previously readable state.
+            this.closeChatStatusStream(true, this.chatStatuses.size > 0, 'malformed');
+            this.publishChatStatuses(undefined);
+          }
+          return;
+        }
+        if (event?.type === 'status' && event.session) {
+          this.chatStatuses.set(event.session.sessionId, event.session);
+        } else if (event?.type === 'removed') {
+          event.sessionIds?.forEach(id => this.chatStatuses.delete(id));
+        }
+        this.publishChatStatuses(event);
+      });
+    // A synchronous end or malformed snapshot can invalidate a stream before subscribe returns.
+    if (generation !== this.statusGeneration) {
+      stream.unsubscribe().catch(() => {});
+      return;
+    }
+    this.chatStatusStream = stream;
+    if (!this.chatStatusReady && !this.chatStatusFailed) this.publishChatStatuses();
+  }
+
+  private ensureChatStatusStream(): void {
+    if (this.chatStatusEpoch !== this.session.connectionEpoch) {
+      if (this.chatStatusStream) this.closeChatStatusStream(false, false, 'none');
+      else this.chatStatuses.clear();
+      // Observers from a previous connection cannot consume or keep the new stream alive.
+      this.chatStatusListeners.clear();
+    }
+    if (this.chatStatusStream) return;
+    try {
+      this.startChatStatusStream();
+    } catch (error) {
+      this.closeChatStatusStream(true, this.chatStatuses.size > 0, 'disconnected');
+      this.publishChatStatuses();
+      throw error as Error;
+    }
+  }
+
+  observeChatStatuses(listener: (statuses: Map<string, ChatStatus>, ready: boolean, failed: boolean,
+    generation: number, event?: ChatStatusEvent) => void): () => void {
+    const epoch = this.session.connectionEpoch;
+    const notify = (event?: ChatStatusEvent): void => {
+      if (epoch === this.session.connectionEpoch) {
+        listener(this.chatStatuses, this.chatStatusReady, this.chatStatusFailed, this.statusGeneration, event);
+      }
+    };
+    this.ensureChatStatusStream();
     this.chatStatusListeners.add(notify);
     notify();
-    return () => { this.chatStatusListeners.delete(notify); };
+    return () => {
+      if (!this.chatStatusListeners.delete(notify) || this.chatStatusListeners.size) return;
+      this.closeChatStatusStream(false);
+    };
   }
 
   async readChatOptions(sessionId: string): Promise<ChatOptions> {
@@ -1856,8 +2449,12 @@ export class RuntimeRpc {
     if (byteLength > CHAT_ATTACHMENT_MAX_BYTES) {
       throw new Error('Chat attachment is too large');
     }
+    // Reconnect can reuse both RuntimeRpc and HostSession. Upload IDs belong
+    // to the original connection, including the best-effort cancellation.
+    const epoch = this.session.connectionEpoch;
+    const current = (): boolean => this.session.connectionEpoch === epoch && active();
     // The attachment or its target can disappear while the picker awaits fileIo.stat.
-    if (!active()) {
+    if (!current()) {
       throw new RpcError('disconnected', 'Attachment upload canceled');
     }
     const start: ChatAttachmentStartParams = { sessionId, name, byteLength };
@@ -1868,7 +2465,7 @@ export class RuntimeRpc {
     try {
       let offset = 0;
       do {
-        if (!active()) {
+        if (!current()) {
           throw new RpcError('disconnected', 'Attachment upload canceled');
         }
         const length = Math.min(byteLength - offset, CHAT_ATTACHMENT_CHUNK_BYTES);
@@ -1876,39 +2473,78 @@ export class RuntimeRpc {
         if ((length > 0 && bytes.length === 0) || bytes.length > length) {
           throw new Error('Chat attachment file changed');
         }
-        if (!active()) {
+        if (!current()) {
           throw new RpcError('disconnected', 'Attachment upload canceled');
         }
         const params: ChatAttachmentAppendParams = {
           uploadId: upload.uploadId, offset, contentBase64: bytes.length ? toBase64(bytes) : ''
         };
         const receipt = await this.session.call('agentSessionAttachment.uploadAppend', params) as ChatAttachmentAppendReceipt;
+        if (!current()) throw new RpcError('disconnected', 'Attachment upload canceled');
         offset += bytes.length;
         if (receipt?.receivedBytes !== offset) {
           throw new RpcError('protocol', 'Invalid attachment upload offset');
         }
         onProgress?.(offset, byteLength);
       } while (offset < byteLength);
-      if (!active()) {
+      if (!current()) {
         throw new RpcError('disconnected', 'Attachment upload canceled');
       }
       const stored = await this.session.call('agentSessionAttachment.uploadCommit', upload) as UploadedChatAttachment;
+      if (!current()) throw new RpcError('disconnected', 'Attachment upload canceled');
       if (typeof stored?.path !== 'string' || !stored.path || stored.byteLength !== byteLength) {
         throw new RpcError('protocol', 'Invalid attachment upload receipt');
       }
       return stored;
     } catch (error) {
-      await this.session.call('agentSessionAttachment.uploadAbort', upload).catch(() => undefined);
+      if (this.session.connectionEpoch === epoch) {
+        await this.session.call('agentSessionAttachment.uploadAbort', upload).catch(() => undefined);
+      }
       throw error as Error;
     }
   }
 
-  subscribeChat(sessionId: string, listener: (event?: ChatEvent, error?: Error) => void,
-    cursor?: JournalCursor): SessionSubscription {
-    const params: ChatParams = { sessionId, cursor };
-    return this.session.subscribe('agentSession.subscribe', params, 'agentSession.unsubscribe',
-      (id: string): ChatUnsubscribe => ({ sessionId, subscriptionId: id }),
-      (value?: Object, error?: Error) => listener(value as ChatEvent | undefined, error));
+  private rejectedPredictionEpoch = -1;
+
+  subscribeChat(sessionId: string, listener: (event?: ChatEvent, error?: Error, negotiated?: boolean) => void,
+    cursor?: JournalCursor, ask: boolean = false): SessionSubscription {
+    const epoch = this.session.connectionEpoch;
+    let generation = 0;
+    let current: SessionSubscription | undefined;
+    let closed = false;
+    const start = (suggestions: boolean): void => {
+      const version = ++generation;
+      const params: ChatParams = { sessionId, cursor };
+      if (suggestions) params.capabilities = { promptSuggestions: 1 };
+      let received = false;
+      const handle = this.session.subscribe('agentSession.subscribe', params, 'agentSession.unsubscribe',
+        (id: string): ChatUnsubscribe => ({ sessionId, subscriptionId: id }),
+        (value?: Object, error?: Error) => {
+          if (closed || generation !== version || epoch !== this.session.connectionEpoch) return;
+          const code = (error as RpcError | undefined)?.code;
+          if (suggestions && !received && (code === 'invalid_params' || code === 'unsupported_capability' ||
+            code === 'INVALID_PARAMS' || code === 'bad_request')) {
+            this.rejectedPredictionEpoch = epoch;
+            current?.unsubscribe().catch(() => {});
+            try {
+              start(false);
+            } catch (fallback) {
+              listener(undefined, fallback as Error, false);
+            }
+            return;
+          }
+          received = true;
+          listener(value as ChatEvent | undefined, error, suggestions);
+        });
+      if (version === generation) current = handle;
+      else handle.unsubscribe().catch(() => {});
+    };
+    start(ask && this.rejectedPredictionEpoch !== epoch);
+    return { unsubscribe: async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      await current?.unsubscribe();
+    } };
   }
 
   prepareChatMessage(sessionId: string, fence: number, text: string, imagePaths: string[] = [],
@@ -1932,8 +2568,8 @@ export class RuntimeRpc {
     return { envelope: this.chatEnvelope(sessionId, fence, 'agentSession.send', fields), body, delivery };
   }
 
-  async sendChat(message: ChatSendParams): Promise<ChatSendResult> {
-    return await this.session.call('agentSession.send', message, 90000) as ChatSendResult;
+  async sendChat(message: ChatSendParams, extendOnKeepalive: boolean = true): Promise<ChatSendResult> {
+    return await this.session.call('agentSession.send', message, 90000, extendOnKeepalive) as ChatSendResult;
   }
 
   async chatSendRecorded(sessionId: string, clientMessageId: string): Promise<RecordedSend> {
@@ -2013,6 +2649,23 @@ export class RuntimeRpc {
     const params: QueuedMessageParams = { envelope, beforeMessageId, expectedBodyFingerprint: fields.expectedBodyFingerprint,
       messageId, text };
     return await this.session.call(method, params) as AgentMutationResult<QueueMutationReceipt>;
+  }
+
+  // Handles are shared by panes on one transport. A later claim of the same
+  // wire ID supersedes even an acquire whose reply is still in flight.
+  private readonly queueOwners = new Map<string, number>();
+  private queueSerial = 0;
+
+  claimQueueEdit(sessionId: string, edit: QueueEdit): (finish: boolean) => boolean {
+    const epoch = this.session.connectionEpoch;
+    const key = JSON.stringify([epoch, sessionId, edit.messageId, edit.editId]);
+    const ticket = ++this.queueSerial;
+    this.queueOwners.set(key, ticket);
+    return (finish: boolean): boolean => {
+      if (this.queueOwners.get(key) !== ticket) return false;
+      if (finish) this.queueOwners.delete(key);
+      return this.session.connectionEpoch === epoch;
+    };
   }
 
   prepareQueueEdit(sessionId: string, message: QueuedMessage): QueueEdit | undefined {

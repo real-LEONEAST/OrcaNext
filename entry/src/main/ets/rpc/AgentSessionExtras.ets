@@ -52,10 +52,63 @@ export interface McpServer {
 }
 export interface McpSignIn { server: string; url: string; finish: string }
 export interface McpResult { status: string; servers?: McpServer[]; signIn?: McpSignIn; message?: string }
-export interface AsyncQuestion { itemId: string; text: string }
+export interface AsyncChoice { label: string; description?: string }
+export interface AsyncQuestion {
+  itemId: string;
+  text: string;
+  singlePick?: boolean;
+  header?: string;
+  options?: AsyncChoice[];
+}
+
+interface AsyncToolQuestion { title: string; options?: string[] }
+interface AsyncToolInput { questions?: AsyncToolQuestion[] }
+
+// Older hosts can omit choices from status. Only the matching structured call can supply them.
+function toolChoices(question: AsyncQuestion, item?: ChatItem): AsyncChoice[] | undefined {
+  if (!item || item.itemId !== question.itemId || item.agentId || item.shortened || item.previewMail ||
+    item.body.kind !== 'message' || item.body.role !== 'assistant' || !Array.isArray(item.body.blocks)) return undefined;
+  const calls = item.body.blocks.filter(block => block?.type === 'tool-call' && block.name === 'request_user_input_async');
+  if (calls.length !== 1) return undefined;
+  try {
+    const input = calls[0].input;
+    const parsed = (typeof input === 'string' ? JSON.parse(input) : input) as AsyncToolInput | undefined;
+    if (!parsed || !Array.isArray(parsed.questions) || parsed.questions.length !== 1) return undefined;
+    const entry = parsed.questions[0];
+    if (entry?.title !== question.text || !Array.isArray(entry.options)) return undefined;
+    return entry.options.map((label: string): AsyncChoice => ({ label }));
+  } catch {
+    return undefined;
+  }
+}
+
+export function currentAsyncQuestion(status: ChatStatus | undefined, sessionId: string, item?: ChatItem): AsyncQuestion | undefined {
+  const raw = status?.awaitsQuestion;
+  if (!raw || status?.sessionId !== sessionId || typeof raw.itemId !== 'string' || !raw.itemId.trim() ||
+    typeof raw.text !== 'string' || !raw.text.trim() || raw.itemId === status.asyncQuestionsSkippedThrough) return undefined;
+  const result: AsyncQuestion = { itemId: raw.itemId, text: raw.text };
+  const options = raw.singlePick === true ? raw.options : raw.singlePick === undefined && !raw.options ?
+    toolChoices(raw, item) : undefined;
+  if (!Array.isArray(options) || !options.length || options.some(option =>
+    typeof option?.label !== 'string' || !option.label.trim()) ||
+    new Set(options.map(option => option.label.trim())).size !== options.length) return result;
+  result.header = typeof raw.header === 'string' ? raw.header : undefined;
+  result.singlePick = true;
+  result.options = options.map((option: AsyncChoice): AsyncChoice => ({
+    label: option.label, description: typeof option.description === 'string' ? option.description : undefined
+  }));
+  return result;
+}
+
+export function questionReply(question: AsyncQuestion, index: number): string {
+  const choice = question.singlePick && question.options?.[index];
+  return choice ? '> ' + question.text.replace(/[\r\n]+/g, ' ') + '\n\n' + choice.label : '';
+}
+
 export interface ChatStatus {
   sessionId: string;
   awaitsQuestion?: AsyncQuestion;
+  awaitsBlockingQuestion?: AsyncQuestion;
   asyncQuestionsSkippedThrough?: string;
   rewindBlockedReason?: string;
 }

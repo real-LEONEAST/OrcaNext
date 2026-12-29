@@ -1,10 +1,10 @@
+import { launchTiming, LaunchResult } from '../session/RecoveryMetrics';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import {
-  canRestore, decodeLaunchPlace, launchRecord, LaunchPlace, LaunchRoute, sameLaunchRoute, localLaunchPreview, VerifiedLaunch, verifyLaunch
+  canRestore, decodeLaunchPlace, launchRecord, LaunchPlace, LaunchRoute, sameLaunchRoute, localLaunch, LocalLaunch
 } from '../ui/models/LaunchPlace';
-import type { CachedChatTail } from './ChatTailCache';
 import { snapshots } from './EncryptedSnapshotCache';
 
 const KEY = 'orca:launchPlace:v1';
@@ -20,8 +20,12 @@ export class LaunchPlaceStore {
   private started = false;
   private settled = false;
   private counting = false;
+  private revision = 0;
+  private missing = LaunchResult.Empty;
+  private suspension = 0;
   private deadlineTimer = -1;
   private stableTimer = -1;
+  onSuperseded?: () => void;
   private readonly removed = new Set<string>();
 
   constructor(context: common.UIAbilityContext) {
@@ -42,8 +46,10 @@ export class LaunchPlaceStore {
     try {
       const prefs = await this.opening;
       const raw = await prefs?.get(KEY, '');
+      this.missing = !prefs ? LaunchResult.Storage : raw === '' ? LaunchResult.Empty : LaunchResult.Invalid;
       return typeof raw === 'string' ? decodeLaunchPlace(raw) : undefined;
     } catch {
+      this.missing = LaunchResult.Storage;
       return undefined;
     }
   }
@@ -54,8 +60,13 @@ export class LaunchPlaceStore {
 
   // Sticky, even after Index consumes a Want or closes the sheet it opened.
   cancel(): void {
+    if (!this.settled) launchTiming.decide(LaunchResult.Canceled);
+    this.revision++;
     this.settled = true;
     clearTimeout(this.deadlineTimer);
+    const superseded = this.onSuperseded;
+    this.onSuperseded = undefined;
+    superseded?.();
     // A later intent can arrive while put/flush is still in flight. Queue its safe root after
     // the counter so an interrupted decision cannot count as an unstable page visit.
     if (this.counting) {
@@ -106,37 +117,37 @@ export class LaunchPlaceStore {
     });
   }
 
+  get backgroundVersion(): number {
+    return this.suspension;
+  }
+
   background(): void {
-    this.cancel();
+    this.suspension++;
+    if (!this.settled) this.cancel();
     if (this.last) {
       this.remember(this.last, true);
     }
   }
 
   dispose(): void {
+    this.onSuperseded = undefined;
     this.cancel();
     clearTimeout(this.stableTimer);
   }
 
-  // A navigation timeout settles restore(), not a preview already shown by the caller.
-  async preview(client: OrcaClientService, allowed: () => boolean): Promise<CachedChatTail | undefined> {
-    const saved = await this.initial;
-    if (!saved || !saved.hostId) return undefined;
-    const current = (): boolean => !this.settled && allowed() && !this.removed.has(saved.hostId!);
-    return localLaunchPreview(saved, client, current);
-  }
-
   // The read starts in onCreate. The budget starts only at the first interactive foreground.
   async restore(client: OrcaClientService, allowed: () => boolean, uptime: () => number,
-    apply: (place: LaunchPlace, target: VerifiedLaunch) => void): Promise<void> {
+    apply: (place: LaunchPlace, target: LocalLaunch) => void): Promise<void> {
     if (this.started || this.settled || !allowed()) {
       return;
     }
     this.started = true;
+    launchTiming.interactive();
     const deadline = uptime() + DECISION_MS;
     const active = (): boolean => !this.settled && allowed() && uptime() < deadline;
     const fallback = (): void => {
       if (!this.settled) {
+        if (uptime() >= deadline) launchTiming.decide(LaunchResult.Timeout);
         // Only navigation expires. Keep the previous location until the UI reports its next route.
         this.cancel();
       }
@@ -146,34 +157,46 @@ export class LaunchPlaceStore {
       const saved = await this.initial;
       if (!active()) return;
       if (!saved || !canRestore(saved, Date.now())) {
+        launchTiming.decide(!saved ? this.missing : saved.attempts >= 2 ? LaunchResult.Unstable :
+          saved.leftAt > Date.now() ? LaunchResult.Invalid : LaunchResult.Expired);
         // Forget invalid, expired and repeatedly interrupted routes, independently of network timeouts.
         this.cancel();
         this.remember({ tab: 'feed', kind: 'tab' });
         return;
       }
-      if (saved.kind === 'tab' && saved.tab === 'feed') return;
-      const current = (): boolean => active() && !this.removed.has(saved.hostId ?? '');
-      const target = await verifyLaunch(saved, client, current);
-      if (!target || !target.current()) {
+      if (saved.kind === 'tab' && saved.tab === 'feed') {
+        launchTiming.decide(LaunchResult.Home);
+        return;
+      }
+      const revision = this.revision;
+      const current = (): boolean => this.revision === revision && !this.removed.has(saved.hostId ?? '');
+      const target = await localLaunch(saved, client, current);
+      if (!active() || !target?.current()) {
+        if (active()) launchTiming.decide(LaunchResult.Identity);
         return;
       }
       const attempt = launchRecord(saved, saved.leftAt, saved.attempts + 1)!;
       this.counting = true;
       await this.enqueue(JSON.stringify(attempt));
-      if (!target.current()) {
+      if (!active() || !target.current()) {
+        if (active()) launchTiming.decide(LaunchResult.Identity);
         return;
       }
       this.counting = false;
-      this.cancel();
+      this.settled = true;
+      clearTimeout(this.deadlineTimer);
       this.last = attempt;
       this.stableTimer = setTimeout(() => {
         if (this.last === attempt) {
           this.remember(attempt, true);
         }
       }, STABLE_MS);
+      launchTiming.decide(target.preview ? LaunchResult.Preview :
+        saved.kind === 'tab' ? LaunchResult.Root : LaunchResult.Parent);
       apply(saved, target);
     } catch {
-      // An unreadable preference, failed attempt flush or unavailable RPC leaves the original home intact.
+      launchTiming.decide(LaunchResult.Storage);
+      // An unreadable preference, failed attempt flush or unavailable cache leaves the original home intact.
     } finally {
       fallback();
     }

@@ -31,6 +31,9 @@ interface HostAgentRow {
 
 interface HostActivityWorktree extends SidebarFacts {
   repoId: string;
+  executionHostId?: string;
+  lastActivityAt?: number;
+  lastOutputAt?: number;
   displayName: string;
   path: string;
   branch?: string;
@@ -45,6 +48,7 @@ export interface AgentActivityReply {
 }
 
 export interface AgentTarget {
+  previewPairing?: string;
   hostId: string;
   worktreeId: string;
   paneKey: string;
@@ -148,9 +152,17 @@ export function agentRunning(status: string): boolean {
   return status === 'working' || status === 'monitoring';
 }
 
+export function agentWorking(status: string): boolean {
+  return status === 'working';
+}
+
+export function agentMonitoring(status: string): boolean {
+  return status === 'monitoring';
+}
+
 export function copyAgentRow(row: AgentActivityRow, status: string, unread: boolean): AgentActivityRow {
   return {
-    key: row.key, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
+    key: row.key, previewPairing: row.previewPairing, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,
     tree: row.tree, title: row.title, agentType: row.agentType, model: row.model, parentPaneKey: row.parentPaneKey,
     time: row.time, stateStartedAt: row.stateStartedAt, statusExpiresAt: row.statusExpiresAt, status, unread,
     paneUnread: unread && row.paneUnread === true
@@ -187,6 +199,9 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
       id: workspace.worktreeId, repoId: workspace.repoId, displayName: workspace.displayName,
       path: workspace.path, branch: workspace.branch, isMainWorktree: workspace.isMainWorktree, isUnread: workspace.unread
     };
+    if (workspace.executionHostId) tree.executionHostId = workspace.executionHostId;
+    if (workspace.lastActivityAt) tree.lastActivityAt = workspace.lastActivityAt;
+    if (workspace.lastOutputAt) tree.lastOutputAt = workspace.lastOutputAt;
     for (const agent of workspace.agents ?? []) {
       const state = agent.activity?.status ?? agent.state;
       if (!agent.paneKey || agent.activity?.listed === false || (!includeIdle && (agent.interrupted ||

@@ -1,3 +1,5 @@
+import { hostConnectionDisplay } from '../entry/src/main/ets/ui/models/Presentation.ets';
+import { verifiedBotChat } from '../entry/src/main/ets/app/ViewedActivity.ets';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -10,7 +12,7 @@ import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import {
-  botChatTab, botDrawerTabCount, botTabsNeedingYou, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText
+  botChatTab, botDrawerTabCount, botTabsNeedingYou, isCurrentBotChat, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText
 } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 
 export const tabBadgeResources = [
@@ -131,9 +133,9 @@ const source = [
   '  click(item) {', click, '}', '}'
 ].join('\n');
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const bindings = {
+const bindings = { hostConnectionDisplay, verifiedBotChat,
   ConnectionState, BOTS_ITEMS, BOTS_MOBILE, readBotDirectory, readBotTabsResult, isPublishedTabSnapshot, botFolderWorktreeTarget,
-  botDrawerTabCount, botChatTab, botTabsNeedingYou, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText,
+  botDrawerTabCount, botChatTab, botTabsNeedingYou, isCurrentBotChat, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText,
   $r: key => key.slice('app.string.'.length),
   localizedArgs: (key, count) => (tabBadgeResources.find(entry => entry.key === key)?.en ?? '%d tabs')
     .replace('%d', String(count))
@@ -172,7 +174,7 @@ function fixture(initial = snapshot()) {
   function mount() {
     const route = current.param;
     const page = Object.assign(new Detail(), {
-      route, epoch: 0, pushedFrames: 0, streamGeneration: 0, chatsRequest: 0, tabRequest: 0, webTabsRequest: 0, botChats: [], webTabs: [],
+      route, connectionDisplay: hostConnectionDisplay(), epoch: 0, pushedFrames: 0, streamGeneration: 0, chatsRequest: 0, tabRequest: 0, webTabsRequest: 0, botChats: [], webTabs: [],
       isCurrentRoute: () => current.param === route,
       service: { rpcFor: () => rpc, getHostSnapshot: () => host,
         observeHosts(listener) { page.notify = listener; listener(); return () => {}; } },

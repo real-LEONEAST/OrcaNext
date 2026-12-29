@@ -1,6 +1,7 @@
 import { BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
+import { affectsBot, ReadChange, ReadChanges } from '../app/ViewedActivity';
 import { AgentActivityRow } from '../rpc/AgentActivity';
 import { ConnectionState } from '../session/HostSession';
 import { HomePinState } from '../storage/HomeBotPins';
@@ -18,11 +19,15 @@ import {
   filterAgentSessions,
   homeCompactBottomPadding,
   hostSemanticStatus,
-  hostSummarySubtitle
+  hostSummarySubtitle,
+  withGestureBottom
 } from './models/Batch1Polish';
 import { homeBotStrip, StripItem } from './models/HomeBotStrip';
+import {
+  hasPendingHostConnection, resolveHostActiveCount, resolveTotalActiveCount, showActivitySkeleton
+} from './models/HomeFeedSkeleton';
 import { localized } from './models/Localized';
-import { connectionLabel, faultMessage, friendlyError, transportLabel } from './models/Presentation';
+import { connectionLabel, friendlyError, transportLabel, hostConnectionDisplay, visibleConnectionError } from './models/Presentation';
 import { PairingSheet } from './PairingSheet';
 import {
   DIVIDER_INSET_ICON,
@@ -100,6 +105,22 @@ export struct HostRow {
     );
   }
 
+  private showFault(): boolean {
+    return this.faultText().length > 0;
+  }
+
+  private faultText(): string {
+    return visibleConnectionError(this.host, localized($r('app.string.ws_connect_failed')));
+  }
+
+  private faultWarning(): boolean {
+    return this.host.fault?.warning === true;
+  }
+
+  private faultNeedsPairing(): boolean {
+    return this.showFault() && this.host.fault?.action === 'pair';
+  }
+
   build() {
     Column() {
       if (this.settings) {
@@ -160,19 +181,19 @@ export struct HostRow {
         .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       }
-      if (this.host.fault) {
-        Text(faultMessage(this.host.fault, localized($r('app.string.ws_connect_failed'))))
+      if (this.showFault()) {
+        Text(this.faultText())
           .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
-          .fontColor(this.host.fault.warning ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
+          .fontColor(this.faultWarning() ? $r('app.color.orca_secondary') : $r('app.color.orca_danger'))
           .padding({ left: 16, right: 16, bottom: 8 })
-        if (this.host.fault.action === 'pair') {
+        if (this.faultNeedsPairing()) {
           Button(localized($r('app.string.pairing_again')), { type: ButtonType.Normal })
             .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
             .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
             .onClick(() => this.onPairAgain(this.host.profile.hostId)).focusBox(actionFocus())
         }
       }
-      if (this.problem && !this.host.fault) {
+      if (this.problem && !this.showFault() && !hostConnectionDisplay(this.host).suppressError) {
         Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 16, bottom: 8 })
       }
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -191,12 +212,20 @@ export struct HostRow {
 @Component
 export struct HomePage {
   @Require service?: OrcaClientService = undefined;
+  readChanges?: ReadChanges;
+  private stopReads?: () => void;
   @Prop @Watch('visibilityChanged') inactive: boolean = false;
-  @Prop @Watch('refreshBots') shown: number = 0;
+  @Prop @Watch('shownChanged') shown: number = 0;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @Prop @Watch('rebuildStrip') agentRows: AgentActivityRow[] = [];
+  @Prop @Watch('rebuildStrip') stripAgentRows?: AgentActivityRow[] = undefined;
   @Prop activeRows: AgentActivityRow[] = [];
+  @Prop hostActiveCounts: Record<string, number> = {};
+  @Prop activeTotalCount: number = 0;
+  @Prop feedSettled: boolean = false;
   @Link pairing: boolean;
   onAdd: () => void = () => {};
   onPairAgain: (id: string) => void = () => {};
@@ -267,13 +296,29 @@ export struct HomePage {
       if (this.inactive) this.refreshPending = true;
       else this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
     });
+    this.stopReads = this.readChanges?.observe(change => this.refreshRead(change));
   }
 
   aboutToDisappear(): void {
     this.stopPins?.();
+    this.stopReads?.();
     this.stopObserving?.();
     this.botCatalog?.stop();
     this.botCatalog = undefined;
+  }
+
+  private refreshRead(change: ReadChange): void {
+    if (!this.botCatalog) return;
+    if (this.inactive) {
+      this.refreshPending = true;
+      return;
+    }
+    const host = this.hosts.find(row => row.profile.hostId === change.hostId);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
+    const ids = this.catalogRows.filter(row => affectsBot(change, row.hostId, row.bot)).map(row => row.bot.id);
+    if (ids.length) {
+      this.botCatalog.refreshLive(change.hostId, ids);
+    }
   }
 
   private syncCounts(): void {
@@ -293,6 +338,18 @@ export struct HomePage {
       this.botCatalog.sync(this.hosts, true, true, !!this.onGroupOpen, true, change.hostId);
     } else if (!change.chatBotIds || change.chatBotIds.length) {
       this.botCatalog.refreshLive(change.hostId, change.chatBotIds);
+    }
+  }
+
+  private shownChanged(): void {
+    if (this.inactive) {
+      this.refreshPending = true;
+      return;
+    }
+    if (this.refreshPending || !this.catalogReady || this.botHosts.some(host => host.stale)) {
+      this.refreshBots();
+    } else {
+      this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
     }
   }
 
@@ -370,7 +427,8 @@ export struct HomePage {
     const offline = new Set(this.hosts.filter(host => host.state !== ConnectionState.Connected)
       .map(host => host.profile.hostId));
     this.botHosts.filter(host => host.stale).forEach(host => offline.add(host.hostId));
-    this.stripItems = homeBotStrip(this.catalogRows, this.botHosts, this.agentRows, this.pins, offline);
+    this.stripItems = homeBotStrip(this.catalogRows, this.botHosts,
+      this.stripAgentRows ?? this.agentRows, this.pins, offline);
   }
 
   private showReadOnlyHint(): boolean {
@@ -487,7 +545,7 @@ export struct HomePage {
   private searchResults() {
     Column({ space: 10 }) {
       if (this.matchingBots().length) {
-        HomeBotStrip({ items: this.matchingBots(), loaded: true, service: this.service,
+        HomeBotStrip({ items: this.matchingBots(), loaded: true, paused: this.inactive, service: this.service,
           onOpen: (key: string) => this.openStripItem(key) })
       }
       if (this.matchingAgents().length) {
@@ -515,8 +573,32 @@ export struct HomePage {
     if (row.paneKey && row.status !== 'unverifiable') this.onAgentOpen(row);
   }
 
+  private anyHostLoading(): boolean {
+    return hasPendingHostConnection(this.hosts.map(host => host.state));
+  }
+
   private activeCountForHost(hostId: string): number {
-    return this.activeRows.filter((row: AgentActivityRow) => row.hostId === hostId).length;
+    return resolveHostActiveCount(hostId, this.hostActiveCounts, this.agentRows);
+  }
+
+  @Builder
+  private activitySkeletonRow(index: number) {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Row().width(10).height(10).borderRadius(5).backgroundColor($r('app.color.orca_skeleton'))
+      }.width(18).height(21).flexShrink(0)
+      Column({ space: 8 }) {
+        Blank().width(index % 2 === 0 ? '68%' : '56%').height(13).borderRadius(6.5)
+          .backgroundColor($r('app.color.orca_skeleton'))
+        Blank().width(index % 2 === 0 ? '42%' : '34%').height(10).borderRadius(5)
+          .backgroundColor($r('app.color.orca_skeleton'))
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 74 })
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityLevel('no-hide-descendants')
   }
 
   @Builder
@@ -558,7 +640,8 @@ export struct HomePage {
               this.sectionAction(localized($r('app.string.pairing_back_hosts')), () => this.showFirstPairing = false)
             }.padding({ top: 6, bottom: 10 })
           }
-        }.width('100%').layoutWeight(1).padding({ bottom: this.bottomInset })
+        }.width('100%').layoutWeight(1)
+          .padding({ bottom: withGestureBottom(this.bottomInset, this.gestureBottom, this.keyboardVisible) })
       } else {
         Stack({ alignContent: Alignment.Bottom }) {
           Refresh({ refreshing: $$this.pullRefreshing }) {
@@ -575,7 +658,8 @@ export struct HomePage {
                     .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 4 })
                 }
                 if (!this.catalogReady || this.stripItems.length) {
-                  HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady || this.stripItems.length > 0, service: this.service,
+                  HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady || this.stripItems.length > 0,
+                    paused: this.inactive, service: this.service,
                     onOpen: (key: string) => this.openStripItem(key) })
                 }
                 Column() {
@@ -632,7 +716,7 @@ export struct HomePage {
                   if (this.activeRows.length) {
                     SectionHeader({
                       title: localized($r('app.string.home_active')),
-                      count: this.activeRows.length,
+                      count: resolveTotalActiveCount(this.activeTotalCount, this.activeRows, this.agentRows),
                       actionLabel: localized($r('app.string.home_view_all_activity')),
                       onAction: this.onAllActivity
                     })
@@ -643,6 +727,21 @@ export struct HomePage {
                         }
                         ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, paused: this.inactive, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
                       }, (key: string) => key)
+                    }
+                  } else if (showActivitySkeleton(this.hosts.length, this.feedSettled, this.activeRows.length,
+                    this.agentRows.length, this.anyHostLoading())) {
+                    SectionHeader({
+                      title: localized($r('app.string.home_active')),
+                      actionLabel: localized($r('app.string.home_view_all_activity')),
+                      onAction: this.onAllActivity
+                    })
+                    GroupedCard() {
+                      ForEach([0, 1, 2], (index: number) => {
+                        if (index > 0) {
+                          GroupedDivider({ insetStart: 44 })
+                        }
+                        this.activitySkeletonRow(index)
+                      }, (index: number) => 'activity-skeleton-' + index.toString())
                     }
                   }
                   SectionHeader({ title: localized($r('app.string.home_computers')) })
@@ -694,7 +793,8 @@ export struct HomePage {
             }
             .width('100%')
             .constraintSize({ maxWidth: 640 })
-            .padding({ bottom: homeCompactBottomPadding(this.bottomInset, false) })
+            .padding({ bottom: homeCompactBottomPadding(this.bottomInset, false,
+              this.gestureBottom, this.keyboardVisible) })
             .alignItems(HorizontalAlign.Start)
           }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
           }.width('100%').height('100%').onRefreshing(() => {
@@ -708,6 +808,8 @@ export struct HomePage {
             showFilter: false, showAdd: this.online(),
             addLabel: localized(this.sideChats().length ? $r('app.string.home_start') : $r('app.string.ws_new')),
             bottomInset: this.bottomInset,
+            gestureBottom: this.gestureBottom,
+            keyboardVisible: this.keyboardVisible,
             onQueryChange: (value: string) => this.query = value,
             onAdd: () => this.start()
           }).constraintSize({ maxWidth: 640 })

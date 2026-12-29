@@ -133,6 +133,23 @@ test('recovery diagnostics and attachment delivery have complete bilingual label
   }
 });
 
+test('attachment feedback and connection strings include both languages and format host names once', () => {
+  const keys = ['attach_target_changed', 'attach_not_available', 'attach_duplicate', 'attach_too_large', 'attach_waiting',
+    'conn_reconnecting', 'conn_reconnecting_host', 'conn_connecting', 'conn_connecting_host', 'conn_offline',
+    'conn_offline_host', 'conn_no_network', 'conn_manual', 'conn_manual_host', 'conn_pair_required',
+    'conn_action_pair', 'conn_unlock_required'];
+  for (const locale of ['base', 'en_US']) {
+    const map = strings(locale);
+    for (const key of keys) {
+      const value = map.get(key);
+      assert.match(value, locale === 'base' ? /\p{Script=Han}/u : /[a-z]/i, key);
+      if (locale === 'en_US') assert.doesNotMatch(value, /\p{Script=Han}/u, key);
+      assert.deepEqual(value.match(/%[dsf]/g) ?? [], key.endsWith('_host') ? ['%s'] : [], key);
+      assert.doesNotMatch(value, /\{\{host\}\}/, key);
+    }
+  }
+});
+
 test('Index string references resolve in both locales with matching format arguments', () => {
   const base = strings('base');
   const english = strings('en_US');

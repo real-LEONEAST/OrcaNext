@@ -20,10 +20,13 @@ export function groupBotChats(chats: BotConversation[]): BotChatGroup[] {
         last.latest = chat;
       }
       last.working = last.working || chat.working;
+      last.replying = last.replying || chat.replying;
+      last.runningWorkers = (last.runningWorkers ?? 0) + (chat.runningWorkers ?? 0);
       last.needsYou = last.needsYou || chat.needsYou;
       last.unread = last.unread || chat.unread;
     } else {
       groups.push({ automationId: id, chats: [chat], latest: chat, working: chat.working,
+        replying: chat.replying, runningWorkers: chat.runningWorkers ?? 0,
         needsYou: chat.needsYou, unread: chat.unread });
     }
   }
@@ -35,4 +38,9 @@ export function groupBotChats(chats: BotConversation[]): BotChatGroup[] {
 export function botChatGroupKey(hostId: string, botId: string, group: BotChatGroup): string {
   return JSON.stringify([hostId, botId, group.automationId, !!group.latest.closed,
     group.chats[group.chats.length - 1].id]);
+}
+
+export function isChatActivityUnread(flags: BotChatFlags): boolean {
+  const members: BotConversation[] = (flags as BotChatGroup).chats ?? [flags as BotConversation];
+  return members.some(chat => chat.activityUnread ?? (!!chat.unread && !chat.unseen));
 }

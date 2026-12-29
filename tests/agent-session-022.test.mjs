@@ -1,3 +1,4 @@
+import { CHAT_STATUS_FEED } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -199,7 +200,7 @@ const code = ts.transpileModule('class Pane {\n' + methods.join('\n') + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText;
 const dependencies = { rewindFloor, rewindTargets, PHONE_REWIND, REWIND_FILES, chatSections, transcriptRows,
-  CHAT_TAIL_LIMIT: 50, streamingAssistantKey: () => '', localized: key => key, $r: key => key,
+  CHAT_NETWORK_PAGE_SIZE: 50, streamingAssistantKey: () => '', localized: key => key, $r: key => key,
   chatRefusalMessage: code => code };
 const Pane = Function(...Object.keys(dependencies), code + '\nreturn Pane;')(...Object.values(dependencies));
 function paneFixture() {
@@ -382,3 +383,366 @@ test('attachment ranges pin the snapshot and visual image ranges pin the revisio
     '<img src="data:image/png;base64,AAECAwQF"><img src="https://remote/image">');
   assert.deepEqual(calls.slice(4).map(call => [call.params.src, call.params.offset]), [['local.png', 0], ['local.png', 3]]);
 });
+
+test('status reads join only within the same connection and Bot summaries bound list and closed page reads', async () => {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  let calls = 0;
+  const session = { connectionEpoch: 1, call() { return gates[calls++].promise; } };
+  const rpc = new RuntimeRpc(session, {});
+  const one = rpc.status(), joined = rpc.status();
+  session.connectionEpoch++;
+  const next = rpc.status();
+  assert.equal(calls, 2);
+  gates[1].resolve({ runtimeId: 'new' });
+  gates[0].resolve({ runtimeId: 'old' });
+  assert.equal((await next).runtimeId, 'new');
+  assert.deepEqual(await one, await joined);
+  const items = mockRpc(() => ({ items: [] }));
+  await items.rpc.readBotItems('b');
+  await items.rpc.readBotItems('b', 'page');
+  assert.deepEqual(items.calls.map(c => c.params), [{ botId: 'b', summary: true },
+    { botId: 'b', summary: true, closedCursor: 'page', closedOnly: true }]);
+  assert.ok(items.calls.every(c => c.queue === false && c.timeout > 0));
+});
+
+import { currentAsyncQuestion, questionReply, SKIP_ASYNC_QUESTIONS } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
+import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+
+const waiting = { sessionId: 'chat', awaitsQuestion: { itemId: 'ask', text: 'Pick\none?', singlePick: true,
+  options: [{ label: 'Alpha' }, { label: 'Beta', description: 'Second' }, { label: 'Gamma' }] } };
+test('only structured choices from the same live question can become selectable', () => {
+  const prompt = currentAsyncQuestion(waiting, 'chat');
+  assert.equal(prompt.options.length, 3);
+  assert.equal(questionReply(prompt, 1), '> Pick one?\n\nBeta');
+  assert.equal(questionReply(prompt, -1), '');
+  assert.equal(currentAsyncQuestion(waiting, 'other'), undefined);
+  assert.equal(currentAsyncQuestion({ ...waiting, asyncQuestionsSkippedThrough: 'ask' }, 'chat'), undefined);
+  const old = { sessionId: 'chat', awaitsQuestion: { itemId: 'ask', text: 'Pick A or B?' } };
+  const row = { itemId: 'ask', body: { kind: 'message', role: 'assistant', blocks: [{ type: 'tool-call',
+    name: 'request_user_input_async', input: JSON.stringify({ questions: [{ title: 'Pick A or B?', options: ['A', 'B'] }] }) }] } };
+  assert.equal(currentAsyncQuestion(old, 'chat').options, undefined);
+  assert.deepEqual(currentAsyncQuestion(old, 'chat', row).options.map(choice => choice.label), ['A', 'B']);
+  for (const bad of [{ ...row, itemId: 'other' }, { ...row, agentId: 'worker' }, { ...row, shortened: true },
+    { ...row, body: { ...row.body, blocks: [...row.body.blocks, ...row.body.blocks] } }]) {
+    assert.equal(currentAsyncQuestion(old, 'chat', bad).options, undefined);
+  }
+  for (const options of [[], [{ label: 'a' }, { label: 'a' }], [{}], ['Only'], [null]]) {
+    assert.equal(currentAsyncQuestion({ ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, options } }, 'chat').options, undefined);
+  }
+  const withInput = input => ({ ...row, body: { ...row.body, blocks: [{ type: 'tool-call', name: 'request_user_input_async', input }] } });
+  assert.deepEqual(currentAsyncQuestion(old, 'chat', withInput({ questions: [{ title: 'Pick A or B?', options: ['A', 'B'] }] })).options.map(choice => choice.label), ['A', 'B']);
+  for (const input of [undefined, null, 'null', '{bad json', '[]', { questions: [null] }, { questions: [{ title: 'Pick A or B?', options: 'not-array' }] }]) {
+    assert.equal(currentAsyncQuestion(old, 'chat', withInput(input)).options, undefined);
+  }
+});
+
+function questionFixture(seed = true) {
+  const handlers = ['rememberPromptEpoch', 'receive', 'replaceWorkState', 'loadCapabilities', 'showQuestion', 'questionKey', 'questionReady', 'answerQuestion', 'timelineReady',
+    'canChangeOption', 'deliveryUncertain'].map(name =>
+    paneSource.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
+  const js = ts.transpileModule('class Chat {\n' + handlers.join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const imports = { ...dependencies, CHAT_STATUS_FEED, currentAsyncQuestion, questionReply, SKIP_ASYNC_QUESTIONS, pairingScope, ConnectionState, RpcError };
+  const ui = Function(...Object.keys(imports), js + 'return new Chat();')(...Object.values(imports));
+  const host = { state: ConnectionState.Connected, connectionEpoch: 2, profile: { hostId: 'h', publicKeyB64: 'paired' } };
+  const gate = Promise.withResolvers();
+  const { rpc, calls } = mockRpc(() => gate.promise);
+  Object.assign(ui, { messages: new Map(), questionVersion: 0, visible: true, active: true, online: true, canWrite: true, promptReady: true, prompts: [],
+    hostId: 'h', sessionId: 'chat', journalEpoch: 'j', timeline: { journalEpoch: 'j', fence: 8, trackFence() {}, wasRemoved: () => false },
+    generation: 1, connectionEpoch: 2, activeEpoch: 2, capabilities: [SKIP_ASYNC_QUESTIONS], draft: new ChatDraft(),
+    previewIdentity: pairingScope(host.profile), service: { getHostSnapshot: () => host, rpcFor: () => rpc }, queueWhileBusy: () => false });
+  ui.draft.text = 'unrelated draft';
+  if (seed) ui.showQuestion(waiting);
+  return { ui, gate, calls, host };
+}
+
+test('question send and skip check identity, current revision, active prompt and duplicate taps without settling a draft', async () => {
+  for (const skip of [false, true]) {
+    const { ui, calls, gate, host } = questionFixture();
+    const first = ui.asyncQuestion;
+    ui.questionChoice = 1;
+    const revision = ui.questionVersion;
+    ui.showQuestion(waiting);
+    assert.equal(ui.questionVersion, revision);
+    ui.showQuestion({ ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, header: 'revision' } });
+    assert.equal(ui.questionChoice, -1);
+    assert.equal(ui.questionVersion, revision + 1);
+    await ui.answerQuestion(first, skip);
+    const question = ui.asyncQuestion;
+    ui.questionChoice = 1;
+    for (const [field, value] of [['active', false], ['prompts', [{}]], ['canWrite', false], ['online', false],
+      ['readOnly', true], ['promptReady', false], ['activeEpoch', 3]]) {
+      const original = ui[field];
+      ui[field] = value;
+      await ui.answerQuestion(question, skip);
+      ui[field] = original;
+    }
+    host.profile.publicKeyB64 = 'other';
+    await ui.answerQuestion(question, skip);
+    host.profile.publicKeyB64 = 'paired';
+    assert.equal(calls.length, 0);
+    const pending = ui.answerQuestion(question, skip);
+    await ui.answerQuestion(question, !skip);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, skip ? 'agentSession.skipAsyncQuestions' : 'agentSession.send');
+    assert.equal(calls[0].queue, false);
+    if (skip) assert.deepEqual(calls[0].params, { sessionId: 'chat', itemId: 'ask' });
+    else assert.deepEqual(calls[0].params.body.blocks, [{ type: 'text', text: '> Pick one?\n\nBeta' }]);
+    gate.resolve({ ok: true, fence: 9 });
+    await pending;
+    await ui.answerQuestion(question, skip);
+    assert.equal(calls.length, 1);
+    assert.equal(ui.draft.text, 'unrelated draft');
+    assert.equal(ui.draft.busy, false);
+  }
+});
+
+test('status snapshots, updates and removals are isolated from closed streams and uncertain sends never replay', async () => {
+  // Start with the real stream's initial pending value. A synthetic earlier question would be revoked by removal.
+  const { ui, calls, gate } = questionFixture(false);
+  const listeners = [];
+  let releases = 0;
+  const rpc = new RuntimeRpc({ subscribe(_m, _p, _u, _a, cb) {
+    listeners.push(cb);
+    return { unsubscribe: async () => { releases++; } };
+  } }, {});
+  const attach = () => rpc.observeChatStatus('chat', (status, confirmed) => ui.showQuestion(status, confirmed));
+  const stop = attach();
+  listeners[0]({ type: 'snapshot', sessions: [waiting] });
+  assert.equal(ui.asyncQuestion.options.length, 3);
+  listeners[0]({ type: 'status', session: { ...waiting, asyncQuestionsSkippedThrough: 'ask' } });
+  assert.equal(ui.asyncQuestion, undefined);
+  stop();
+  assert.equal(releases, 1);
+  const end = attach();
+  listeners[0]({ type: 'status', session: waiting });
+  assert.equal(ui.asyncQuestion, undefined);
+  listeners[1]({ type: 'status', session: waiting });
+  assert.equal(ui.asyncQuestion, undefined);
+  listeners[1]({ type: 'snapshot', sessions: [waiting] });
+  assert.equal(ui.asyncQuestion, undefined, 'a confirmed skip receipt cannot be replayed');
+  const fresh = { ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, itemId: 'fresh' } };
+  listeners[1]({ type: 'status', session: fresh });
+  assert.equal(ui.asyncQuestion.options.length, 3);
+  ui.questionChoice = 2;
+  const pending = ui.answerQuestion(ui.asyncQuestion, false);
+  listeners[1]({ type: 'removed', sessionIds: ['chat'] });
+  assert.equal(ui.asyncQuestion, undefined);
+  gate.reject(new Error('timeout'));
+  await pending;
+  listeners[1]({ type: 'snapshot', sessions: [fresh] });
+  ui.questionChoice = 2;
+  await ui.answerQuestion(ui.asyncQuestion, false);
+  assert.equal(calls.length, 1);
+  end();
+});
+
+test('D4 reset and removal retire both stale controls and replayed status even out of order', async () => {
+  for (const mode of ['new-journal','same-journal','snapshot','removed','blocking','answered']) {
+    const { ui, calls, gate }=questionFixture();
+    const old=ui.asyncQuestion;
+    ui.questionChoice=1;
+    let listener,unsub=0;
+    const rpc=ui.service.rpcFor();
+    rpc.status=async()=>({capabilities:[CHAT_STATUS_FEED,SKIP_ASYNC_QUESTIONS]});
+    rpc.observeChatStatus=(_,cb)=>{listener=cb;return ()=>unsub++;};
+    Object.assign(ui,{statusRead:0,questionStream:0,settledPrompts:new Map(),windowVersion:0,
+      follow:true,loading:false,resetWorkflow(){},updateQueue(){},replaceWorkflow(){},remoteTailChanged(){},
+      renderTimeline(){this.promptReady=true;},timeline:{...ui.timeline,apply:()=>true,
+        reset(page,fence){this.journalEpoch=page.epoch;this.fence=fence;}}});
+    await ui.loadCapabilities(1);
+    const stale=listener;
+    if(mode==='answered') {
+      gate.resolve({ok:true,fence:10});
+      await ui.answerQuestion(old,false);
+    }
+    if(mode==='blocking') {
+      listener({...waiting,awaitsBlockingQuestion:{itemId:'blocking',text:'first'}});
+      assert.equal(ui.questionReady(ui.asyncQuestion),false);
+      await ui.answerQuestion(ui.asyncQuestion,true);
+      listener(waiting);
+      assert.notEqual(ui.asyncQuestion,old);
+    } else if(mode==='removed') {
+      ui.receive({batch:{items:[],removedItemIds:['ask'],cursor:{sequence:2,epoch:'j'}}});
+      listener(waiting);
+      assert.equal(ui.asyncQuestion,undefined);
+    } else {
+      ui.receive({type:mode==='snapshot'?'snapshot':'reset',page:{epoch:mode==='same-journal'?'j':'next',items:[]},fence:11});
+      await new Promise(setImmediate);
+      assert.equal(unsub,1);
+      stale({...waiting,awaitsQuestion:{...waiting.awaitsQuestion,itemId:'other'}});
+      listener(waiting);
+      assert.equal(ui.asyncQuestion,undefined);
+    }
+    assert.equal(ui.questionChoice,-1);
+    ui.questionChoice=1;
+    await ui.answerQuestion(old,true);
+    await ui.answerQuestion(old,false);
+    assert.equal(calls.length,mode==='answered'?1:0);
+    listener({...waiting,awaitsQuestion:{...waiting.awaitsQuestion,itemId:'fresh'}});
+    assert.equal(ui.questionReady(ui.asyncQuestion),true);
+    assert.equal(ui.questionChoice,-1);
+  }
+});
+
+test('D4 transcript removal before the first matching status cannot resurrect a detached prompt',async()=>{
+  const {ui,calls}=questionFixture(false);
+  ui.timeline=new ChatTimeline();
+  ui.timeline.reset({epoch:'j',items:[],liveCursor:{epoch:'j',sequence:2}},4);
+  assert.equal(ui.timeline.apply({items:[],removedItemIds:['ask'],cursor:{epoch:'j',sequence:3}},5),true);
+  ui.showQuestion(waiting);
+  assert.equal(ui.asyncQuestion,undefined);
+  await ui.answerQuestion(waiting.awaitsQuestion,true);
+  assert.equal(calls.length,0);
+});
+
+function recoveringQuestion() {
+  const draft = new ChatDraft();
+  const frames = [], calls = [];
+  const wire = { connectionEpoch: 2, subscribe(_method, _params, _un, _args, receive) {
+    frames.push(receive);
+    return { unsubscribe: async () => {} };
+  }};
+  const rpc = new RuntimeRpc(wire, {});
+  rpc.status = async () => ({ capabilities: [CHAT_STATUS_FEED, SKIP_ASYNC_QUESTIONS] });
+  rpc.prepareChatMessage = (sessionId, fence, text) => ({ sessionId, fence, text });
+  rpc.sendChat = async message => { calls.push(message); return { ok: true, fence: message.fence }; };
+  rpc.skipAsyncQuestions = async (_session, id) => { calls.push({ skip: id }); return { ok: true }; };
+  async function enter(epoch = 'j') {
+    const { ui, host } = questionFixture(false);
+    Object.assign(ui, { draft, statusRead: 0, questionStream: 0, settledPrompts: new Map() });
+    ui.service.rpcFor = () => rpc;
+    ui.rememberPromptEpoch(epoch);
+    ui.timeline.journalEpoch = epoch;
+    ui.promptReady = true;
+    await ui.loadCapabilities(ui.generation);
+    return { ui, host };
+  }
+  return { frames, calls, draft, enter };
+}
+
+for (const close of ['leave', 'error', 'end']) {
+  test('D4 a new snapshot restores the unanswered question exactly once after ' + close, async () => {
+    const { frames, calls, draft, enter } = recoveringQuestion();
+    const { ui: first } = await enter();
+    frames[0]({ type: 'snapshot', sessions: [waiting] });
+    const old = first.asyncQuestion;
+    assert.equal(first.questionReady(old), true);
+    first.questionChoice = 1;
+    if (close === 'error') frames[0](undefined, new Error('temporary'));
+    if (close === 'end') frames[0]({ type: 'end' });
+    if (close !== 'leave') {
+      assert.equal(first.questionChoice, -1);
+      assert.equal(first.asyncQuestion, undefined);
+      assert.equal(first.lastStatus, undefined);
+      assert.equal(first.questionReady(old), false);
+      await first.answerQuestion(old, true);
+      await first.answerQuestion(old, false);
+    }
+    first.active = false;
+    first.stopChatStatus();
+    assert.equal(draft.pendingQuestion, 'ask');
+    assert.equal(draft.retiredQuestions.has('ask'), false);
+    const { ui } = await enter();
+    assert.equal(frames.length, 2);
+    frames[0]({ type: 'removed', sessionIds: ['chat'] });
+    frames[1]({ type: 'status', session: waiting });
+    assert.equal(ui.asyncQuestion, undefined, 'delta alone cannot reauthorize');
+    frames[1]({ type: 'snapshot', sessions: [waiting] });
+    assert.equal(ui.questionChoice, -1);
+    const current = ui.asyncQuestion;
+    assert.equal(current.itemId, old.itemId);
+    assert.notEqual(current, old);
+    assert.equal(ui.questionReady(current), true);
+    ui.questionChoice = 1;
+    await ui.answerQuestion(old, false);
+    await ui.answerQuestion(old, true);
+    assert.equal(calls.length, 0);
+    await Promise.all([ui.answerQuestion(current, false), ui.answerQuestion(current, false), ui.answerQuestion(current, true)]);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].text, /Beta$/);
+    frames[1]({ type: 'snapshot', sessions: [waiting] });
+    assert.equal(ui.asyncQuestion, undefined);
+    ui.stopChatStatus();
+    const { ui: again } = await enter();
+    frames[2]({ type: 'snapshot', sessions: [waiting] });
+    assert.equal(again.asyncQuestion, undefined, 'settled question stays retired');
+    frames[2]({ type: 'status', session: { ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, itemId: 'next' } } });
+    assert.equal(again.questionReady(again.asyncQuestion), true);
+    await again.answerQuestion(again.asyncQuestion, true);
+    assert.deepEqual(calls[1], { skip: 'next' });
+    again.stopChatStatus();
+  });
+}
+
+test('D4 a gap cannot bypass withdrawal, removal, reset, changed pairing or blocking prompts', async () => {
+  for (const mode of ['withdrawn', 'empty', 'removed', 'reset', 'identity', 'blocked']) {
+    const { frames, calls, enter } = recoveringQuestion();
+    const { ui: first } = await enter();
+    frames[0]({ type: 'snapshot', sessions: [waiting] });
+    const old = first.asyncQuestion;
+    frames[0](undefined, new Error('temporary'));
+    first.stopChatStatus();
+    const { ui, host } = await enter(mode === 'reset' ? 'j2' : 'j');
+    if (mode === 'removed') frames[1]({ type: 'removed', sessionIds: ['chat'] });
+    if (mode === 'empty') frames[1]({ type: 'snapshot', sessions: [] });
+    if (mode === 'withdrawn') frames[1]({ type: 'snapshot', sessions: [{ sessionId: 'chat' }] });
+    if (mode === 'identity') host.profile.pairedDeviceId = 'different';
+    const entry = mode === 'blocked' ? { ...waiting, awaitsBlockingQuestion: { itemId: 'first', text: 'block' } } : waiting;
+    frames[1]({ type: 'snapshot', sessions: [entry] });
+    if (!['identity', 'blocked'].includes(mode)) assert.equal(ui.asyncQuestion, undefined, mode);
+    if (mode === 'blocked') assert.equal(ui.questionReady(ui.asyncQuestion), false);
+    ui.questionChoice = 1;
+    for (const question of [old, ui.asyncQuestion]) {
+      await ui.answerQuestion(question, false);
+      await ui.answerQuestion(question, true);
+    }
+    assert.deepEqual(calls, [], mode);
+    ui.stopChatStatus();
+  }
+});
+
+for (const reason of ['journal removal', 'skip receipt']) {
+  test('D4 a confirmed ' + reason + ' during a status gap survives re-entry', async () => {
+    const { frames, calls, draft, enter } = recoveringQuestion();
+    const { ui: first } = await enter();
+    frames[0]({ type: 'snapshot', sessions: [waiting] });
+    const old = first.asyncQuestion;
+    frames[0]({ type: 'end' });
+    assert.equal(first.asyncQuestion, undefined);
+    assert.equal(draft.pendingQuestion, 'ask');
+    first.stopChatStatus();
+    if (reason === 'journal removal') {
+      Object.assign(first, { timeline: new ChatTimeline(), updateQueue() {}, renderTimeline() {}, remoteTailChanged() {} });
+      first.timeline.reset({ epoch: 'j', items: [], liveCursor: { epoch: 'j', sequence: 2 } }, 4);
+      const remove = (sequence, sessionId) => first.receive({ sessionId,
+        batch: { items: [], removedItemIds: ['ask'], cursor: { epoch: 'j', sequence } } });
+      remove(1, 'chat');
+      remove(3, 'other');
+      assert.equal(draft.retiredQuestions.has('ask'), false);
+      remove(3, 'chat');
+      assert.equal(first.timeline.wasRemoved('ask'), true);
+    } else {
+      const { ui: retry } = await enter();
+      frames[1]({ type: 'status', session: { sessionId: 'other', asyncQuestionsSkippedThrough: 'ask' } });
+      assert.equal(draft.retiredQuestions.has('ask'), false);
+      frames[1]({ type: 'status', session: { ...waiting, asyncQuestionsSkippedThrough: 'ask' } });
+      retry.stopChatStatus();
+    }
+    const { ui } = await enter();
+    frames.at(-1)({ type: 'snapshot', sessions: [waiting] });
+    ui.questionChoice = 1;
+    for (const question of [old, ui.asyncQuestion]) {
+      await ui.answerQuestion(question, false);
+      await ui.answerQuestion(question, true);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(ui.asyncQuestion, undefined);
+    assert.equal(draft.retiredQuestions.has('ask'), true);
+    frames.at(-1)({ type: 'status', session: { ...waiting, awaitsQuestion: { ...waiting.awaitsQuestion, itemId: 'new' } } });
+    assert.equal(ui.questionReady(ui.asyncQuestion), true);
+    ui.stopChatStatus();
+  });
+}

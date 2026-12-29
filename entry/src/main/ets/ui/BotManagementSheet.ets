@@ -28,6 +28,7 @@ export interface BotSettingsDraft {
 @Component
 export struct BotManagementSheet {
   scope?: BotUpkeepScope = undefined;
+  @Prop @Watch('presenceChanged') active: boolean = false;
   @Link page: string;
   @Link draft: BotSettingsDraft;
   @Prop readOnlyReason: string = '';
@@ -50,15 +51,29 @@ export struct BotManagementSheet {
   private refreshPending = false;
   private pollTimer = -1;
   private polls = 0;
+  private observing = false;
+  private lifecycle = 0;
 
   aboutToAppear(): void {
     this.visible = true;
-    if (!this.current()) return;
-    this.verify();
+    this.presenceChanged();
+  }
+
+  private presenceChanged(): void {
+    if (!this.current()) {
+      this.pause();
+      return;
+    }
+    if (this.observing) return;
+    this.observing = true;
+    const cycle = ++this.lifecycle;
+    if (!this.bot) this.verify();
+    else if (this.refreshPending || this.pendingStart || this.view?.running) this.refresh();
     try {
       this.stream = this.scope!.rpc.subscribeClientEvents((event?: RuntimeClientEvent) => {
-        if (event && this.current() && affectsBot(event, this.scope!.botId) && this.eventTimer === -1) {
+        if (event && cycle === this.lifecycle && this.current() && affectsBot(event, this.scope!.botId) && this.eventTimer === -1) {
           this.eventTimer = setTimeout(() => {
+            if (cycle !== this.lifecycle) return;
             this.eventTimer = -1;
             if (!this.current() || !this.bot) return;
             if (this.locked) this.refreshPending = true;
@@ -74,16 +89,29 @@ export struct BotManagementSheet {
   aboutToDisappear(): void {
     this.visible = false;
     if (this.locked) this.endWrite(false);
-    clearTimeout(this.eventTimer);
-    clearTimeout(this.pollTimer);
-    this.stream?.unsubscribe().catch(() => {});
-    this.stream = undefined;
+    this.pause();
     this.bot = undefined;
     this.view = undefined;
   }
 
+  private pause(): void {
+    if (!this.observing) return;
+    this.observing = false;
+    this.lifecycle++;
+    this.verification++;
+    this.snapshot++;
+    if (this.eventTimer !== -1 || this.reading || this.locked) this.refreshPending = true;
+    this.reading = false;
+    clearTimeout(this.eventTimer);
+    clearTimeout(this.pollTimer);
+    this.eventTimer = -1;
+    this.pollTimer = -1;
+    this.stream?.unsubscribe().catch(() => {});
+    this.stream = undefined;
+  }
+
   private current(): boolean {
-    return this.visible && !this.readOnlyReason && this.scope?.current() === true;
+    return this.visible && this.active && !this.readOnlyReason && this.scope?.current() === true;
   }
 
   private back(page: string): void {
@@ -126,6 +154,8 @@ export struct BotManagementSheet {
   private async readTidy(): Promise<void> {
     if (!this.current() || this.locked) return;
     clearTimeout(this.pollTimer);
+    this.pollTimer = -1;
+    const cycle = this.lifecycle;
     const request = ++this.snapshot;
     const scope = this.scope!;
     this.reading = true;
@@ -149,7 +179,9 @@ export struct BotManagementSheet {
       if (next.running || this.pendingStart) {
         if (this.polls < MAX_TIDY_READS) {
           this.polls++;
-          this.pollTimer = setTimeout(() => this.readTidy(), this.polls <= 2 ? 3000 : 10000);
+          this.pollTimer = setTimeout(() => {
+            if (cycle === this.lifecycle && this.current() && this.snapshot === request + 1) this.readTidy();
+          }, this.polls <= 2 ? 3000 : 10000);
         } else if (this.pendingStart) {
           this.tidyProblem = t('bot_mgmt_unknown', '结果尚未确认，请刷新核对。');
           this.pendingStart = false;

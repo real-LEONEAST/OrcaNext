@@ -1,3 +1,5 @@
+import { botChatAsks } from '../entry/src/main/ets/app/BotConversations.ets';
+import { CHAT_STATUS_FEED } from '../entry/src/main/ets/rpc/AgentSessionExtras.ets';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
@@ -194,10 +196,11 @@ test('the actual session handlers fence A-B-A callbacks, overlays, synthetic pre
   const f = fixture();
   const other = { ...tab, id: 'b', sessionId: 'b' };
   const page = component(session, ['select', 'selectMode', 'publishView', 'viewVisibility', 'visibleTail', 'targetReady'], {
+    drawerReads: new Map(), refreshDrawerRows() {},
     views: [], selection: {}, tabs: [tab, other], drafts: { chat() {} }, hostId: 'a', worktree: { id: 'tree' },
     state: connected, tabsReady: true, connectionEpoch: 1, publishedChats: true, visible: true, onSelection() {},
     onView: view => view ? f.sync(view) : f.controller.leave()
-  });
+  }, { drawerReadKey: tab => tab.id });
   const enter = selected => {
     page.select(selected, 'chat');
     const view = page.views[0];
@@ -270,7 +273,7 @@ test('the top route alone can confirm. Cold restore, lock, modal focus, group an
   const page = component(index, ['syncRead', 'syncVisibleChat', 'viewChanged', 'chatVisibility', 'canShowFeedback',
     'interactive', 'activateRestored', 'destinationVisibility', 'destinationFocus', 'botAgentOpened', 'markRead'], {
     paths: { size: () => stack.length, getAllPathName: () => stack.map(r => r.name), getParamByIndex: i => stack[i]?.param },
-    clientReady: true, privacyChecked: true, privacyAgreed: true, securityReady: true, isForeground: true,
+    pageVisible: true, clientReady: true, privacyChecked: true, privacyAgreed: true, securityReady: true, isForeground: true,
     security: { privacyAccepted: () => true }, metrics: { width: 320, height: 480 },
     client: { rpcFor: () => rpc, getHostSnapshot: () => ({ state: connected, connectionEpoch: 1 }) },
     viewed: new ViewedActivity(),
@@ -313,16 +316,16 @@ test('the top route alone can confirm. Cold restore, lock, modal focus, group an
 test('same-epoch drawer and items-directory reads discard late older trees and never issue a reveal', async () => {
   for (const [text, name] of [[botDetail, 'loadBotChats'], [index, 'loadMeta']]) {
     const reads = [];
-    const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE] }), readBotChatTree: () => {
+    const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE] }), readHostCapabilities: async () => ({ capabilities: [BOTS_MOBILE] }), readBotChatTree: () => {
       const pending = Promise.withResolvers();
       reads.push(pending);
       return pending.promise;
     } };
-    const page = component(text, [name], {
-      visible: true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0,
+    const page = component(text, name === 'loadBotChats' ? [name,'acceptTarget'] : [name], {
+      visible: true, active: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0, chatIdentity: 'paired',
       route: { hostId: 'a', chat, bot }, service: { rpcFor: () => rpc },
       publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
-    }, { BOTS_ITEMS: 'items' });
+    }, { BOTS_ITEMS: 'items', botChatAsks, CHAT_STATUS_FEED });
     const old = page[name]();
     await settle();
     const fresh = page[name](true);
@@ -500,7 +503,7 @@ test('cached Bot home and a web tab do not qualify. A verified home uses its dir
   const opened = { ...chat, id: live };
   const route = { bot, hostId: 'a', chat: opened };
   const page = component(botDetail, ['publishView', 'paneVisibility', 'readOnly'], {
-    visible: true, visibleId: '', epoch: 1, verifiedEpoch: 1, state: connected, route, chat: opened,
+    visible: true, present: true, visibleId: '', epoch: 1, verifiedEpoch: 1, state: connected, route, chat: opened,
     homeReady: false, botChats: [{ ...chat, activityUnread: true, unseen: true }],
     onView(view) { if (view) f.sync(view); else f.controller.leave(); }
   });
@@ -524,4 +527,76 @@ test('cached Bot home and a web tab do not qualify. A verified home uses its dir
   page.publishView();
   assert.equal(f.reads[0].paneKey, paneKey);
   assert.deepEqual(f.seen, [['original', live]]);
+});
+
+test('items join live questions with the owned tree independently from slow tabs and failed reads', async () => {
+  let frame, stopped = 0, fail = false;
+  const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE, CHAT_STATUS_FEED] }),
+    listTabs() { assert.fail('items waited for tabs'); },
+    async readBotChatTree() {
+      if (fail) throw Error('timeout');
+      return { chats: [
+        { chatId: 'first', liveSessionId: 's', unread: true }, { chatId: 'duplicate', liveSessionId: 's' },
+        { chatId: 'closed', live: 'needs-you', closed: true }, { chatId: 'tool', run: {}, live: 'needs-you' },
+        { chatId: 'second', running: [{ state: 'needs-you', key: 'w' }, { state: 'needs-you', key: 'w' }] }
+      ] };
+    }, observeChatStatuses(fn) { frame = fn; return () => stopped++; } };
+  const page = component(index, ['loadMeta', 'metaChanged'], {
+    visible: true, active: true, state: connected, epoch: 1, chatsEpoch: -1, chatsRequest: 0, chatIdentity: 'paired',
+    route: { hostId: 'a', bot }, service: { rpcFor: () => rpc }
+  }, { botChatAsks, CHAT_STATUS_FEED });
+  await page.loadMeta();
+  const status = { sessionId: 's', awaitsQuestion: { itemId: 'q', text: 'Example?' } };
+  const live = new Map([['s', status], ['unrelated', { ...status, sessionId: 'unrelated' }]]);
+  frame(live);
+  assert.deepEqual(page.asks.map(a => a.key), ['chat:s', 'worker:w']);
+  assert.equal(page.asks[0].question, 'Example?');
+  fail = true;
+  await page.loadMeta(true);
+  assert.equal(page.metaFailed, true);
+  assert.equal(page.chatsLoading, false);
+  assert.equal(page.asks.length, 2);
+  const newer = new Map([['s', { ...status, asyncQuestionsSkippedThrough: 'q' }]]);
+  frame(newer);
+  assert.deepEqual(page.asks.map(a => a.key), ['chat:s','worker:w'], 'a detached stream cannot edit retained data');
+  assert.equal(page.chatConfirmed, false);
+  fail = false;
+  await page.loadMeta(true);
+  assert.equal(page.chatConfirmed, false);
+  assert.equal(page.chatsLoading, true);
+  frame(newer);
+  assert.deepEqual(page.asks.map(a => a.key), ['worker:w']);
+  assert.equal(page.chatConfirmed, true);
+  assert.equal(page.metaFailed, false);
+  assert.equal(stopped, 1);
+  page.active = false;
+  page.metaChanged();
+  frame(live);
+  assert.equal(stopped, 2);
+  assert.deepEqual(page.asks.map(a => a.key), ['worker:w']);
+});
+
+test('a restored Bot on a new connection waits through partial failure and closes on authoritative removal', async () => {
+  const route = { hostId: 'a', bot, chat, restoreEpoch: 1 };
+  let closed = 0, entries;
+  const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE] }), readHostCapabilities: async () => ({ capabilities: [BOTS_MOBILE] }), readBotChatTree: async () => {
+    if (!entries) throw Error('timeout');
+    return { chats: entries };
+  } };
+  const page = component(botDetail, ['loadBotChats','acceptTarget'], {
+    visible: true, present: true, isCurrentRoute: () => true, state: connected, epoch: 2, chatsEpoch: -1,
+    chatsRequest: 0, route, service: { rpcFor: () => rpc }, verifiedEpoch: -1, stopTabStream() {}, onBack() { closed++; },
+    publishView() {}, catalogChatId() { return ''; }, loadWebTabs() {}, async loadBotTabs() {}
+  }, { BOTS_ITEMS: 'items' });
+  await page.loadBotChats();
+  assert.equal(page.verifiedEpoch, -1);
+  assert.equal(closed, 0);
+  entries = [{ chatId: chat.id, liveSessionId: live, origin: 'home' }];
+  await page.loadBotChats(true);
+  assert.equal(page.verifiedEpoch, 2);
+  entries = [];
+  page.epoch++;
+  await page.loadBotChats();
+  assert.equal(closed, 1);
+  assert.notEqual(page.verifiedEpoch, page.epoch);
 });

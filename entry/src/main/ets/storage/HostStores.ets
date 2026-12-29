@@ -63,6 +63,7 @@ export interface HostProfile {
   publicKeyB64: string;
   e2eeVersion: number;
   pairedDeviceId?: string;
+  cacheIncarnation?: string;
   hostDescriptor?: HostDescriptor;
   relay?: RelayRoute;
   transportPreference?: TransportPreference;

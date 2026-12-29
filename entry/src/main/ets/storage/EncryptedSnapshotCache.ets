@@ -10,32 +10,40 @@ import type { BotGroup, GroupMember } from '../rpc/BotGroupsRpc';
 import type { BotItem } from '../rpc/BotRpc';
 import type { BotConversation, BotSidebarFolder, DesktopBot, DesktopBotList, Repo, Worktree } from '../rpc/RuntimeRpc';
 import type { TaskRow } from '../ui/models/TaskSources';
+import { safeAvatarColor, safeAvatarOutfit, safeBotAvatar } from '../ui/models/BotAvatar';
+import type { BotItemReadEntry } from './BotItemReadStore';
 import type { HostProfile } from './HostStores';
 import { CachedChatTail, ChatTailCache } from './ChatTailCache';
 
+import { AVATAR_DISK_LIMIT, CACHE_AGE_MS, CACHE_TOTAL_BYTES, CHAT_DISK_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES,
+  DRAFT_AGE_MS, DRAFT_TOTAL_BYTES } from './CachePolicy';
+
 const VERSION = 1;
-const MAX_AGE = 14 * 86400000;
+const MAX_AGE = CACHE_AGE_MS;
 const ENTRY_BYTES = 1024 * 1024;
-const TOTAL_BYTES = 32 * ENTRY_BYTES;
+const TOTAL_BYTES = CACHE_TOTAL_BYTES;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
-function digest(value: string): string {
+export function digest(value: string): string {
   return toHex(sha256(utf8(value)));
 }
 
 export function pairingScope(profile?: HostProfile): string {
-  return profile?.hostId && profile.publicKeyB64 ? digest(JSON.stringify([profile.hostId,
-    profile.publicKeyB64, profile.pairedDeviceId, profile.hostDescriptor?.installationId])) : '';
+  if (!profile?.hostId || !profile.publicKeyB64) return '';
+  const original = digest(JSON.stringify([profile.hostId, profile.publicKeyB64, profile.pairedDeviceId,
+    profile.hostDescriptor?.installationId]));
+  return profile.cacheIncarnation ? digest(JSON.stringify([original, profile.cacheIncarnation])) : original;
 }
 
-export type SnapshotType = 'bots' | 'groups' | 'repos' | 'worktrees' | 'activity' | 'tasks' | 'items' | 'chats' | 'home' | 'tails';
+export type SnapshotType = 'bots' | 'groups' | 'repos' | 'worktrees' | 'activity' | 'tasks' | 'items' | 'chats' | 'home' | 'tails' | 'itemReads';
 
 export function snapshotKind(type: SnapshotType, identity: string, query: string = ''): string {
   return identity ? type + ':' + digest(JSON.stringify([identity, query])) : '';
 }
 
 export interface SessionSummary {
+  sessionId?: string;
   title: string;
   tree: Worktree;
   time: number;
@@ -54,6 +62,7 @@ export interface SnapshotPayload {
   items?: BotItem[];
   chats?: BotConversation[];
   home?: string;
+  itemReads?: BotItemReadEntry[];
 }
 
 export interface Snapshot {
@@ -104,6 +113,8 @@ function project(kind: string, data: SnapshotPayload): SnapshotPayload | undefin
       if (!data.listing) return undefined;
       return { listing: { botsEnabled: data.listing.botsEnabled !== false,
         bots: data.listing.bots.map((bot): DesktopBot => ({ id: label(bot.id), name: label(bot.name),
+          avatar: safeBotAvatar(bot.avatar), avatarColor: safeAvatarColor(bot.avatarColor),
+          avatarOutfit: safeAvatarOutfit(bot.avatarOutfit),
           folderWorkspaceId: label(bot.folderWorkspaceId), paused: bot.paused === true })),
         botSidebarFolders: { folders: (data.listing.botSidebarFolders?.folders ?? []).map((folder): BotSidebarFolder =>
           ({ id: label(folder.id), name: label(folder.name), folded: folder.folded === true,
@@ -118,6 +129,8 @@ function project(kind: string, data: SnapshotPayload): SnapshotPayload | undefin
       return { worktrees: data.worktrees?.map(treeSummary), truncated: data.truncated === true };
     case 'activity':
       return { activity: data.activity?.map((row): SessionSummary => ({ tree: treeSummary(row.tree), time: numberValue(row.time),
+        sessionId: row.sessionId && row.sessionId.length <= 256 && row.sessionId === label(row.sessionId) &&
+          row.tree.id === label(row.tree.id) ? row.sessionId : undefined,
         title: label(row.title), active: row.active === true })) };
     case 'tasks':
       return { tasks: data.tasks?.map(taskSummary) };
@@ -132,6 +145,18 @@ function project(kind: string, data: SnapshotPayload): SnapshotPayload | undefin
         lastActiveAt: numberValue(chat.lastActiveAt) })) };
     case 'home':
       return { home: label(data.home) };
+    case 'itemReads':
+      return {
+        itemReads: (data.itemReads ?? []).slice(0, 500)
+          .filter(entry => !!entry && typeof entry.botId === 'string' && typeof entry.uid === 'string' &&
+            Number.isSafeInteger(entry.eventNum) && entry.eventNum > 0)
+          .map((entry): BotItemReadEntry => ({
+            botId: label(entry.botId),
+            uid: label(entry.uid),
+            eventNum: numberValue(entry.eventNum),
+            updatedAt: numberValue(entry.updatedAt)
+          }))
+      };
     default:
       return undefined;
   }
@@ -208,6 +233,315 @@ interface DiskEntry {
   size: number;
 }
 
+// Rebuilt once per private directory from opaque names and file sizes, never by
+// decrypting all sessions. All methods except run() are used inside the lane.
+export class SealedDirectory {
+  private readonly index = new Map<string, DiskEntry>();
+  private readonly legacy = new Set<string>();
+  private readonly evictionChecks = new Map<string, (name: string) => Promise<void>>();
+  private readonly legacyByPrefix = new Map<string, string>();
+  private indexed = false;
+  private pending: Promise<void> = Promise.resolve();
+  private readonly directory: string;
+  private readonly drafts: boolean;
+
+  constructor(directory: string, drafts: boolean = false) {
+    this.directory = directory;
+    this.drafts = drafts;
+  }
+
+  run(action: () => Promise<void>): Promise<void> {
+    const result = this.pending.then(action);
+    this.pending = result.catch(() => {});
+    return result;
+  }
+
+  registerLegacy(name: string, prefix: string, beforeDrop: (name: string) => Promise<void>): void {
+    this.legacy.add(name);
+    this.legacyByPrefix.set(prefix, name);
+    this.evictionChecks.set(prefix, beforeDrop);
+  }
+
+  // A committed v2 record can be the only proof that its v1 copy is obsolete.
+  // Resolve any collision on the same disk lane before dropping that proof.
+  private async evict(name: string): Promise<boolean> {
+    if (name.includes('-c2-')) {
+      const prefix = name.slice(0, name.lastIndexOf('-') + 1);
+      const legacy = this.legacyByPrefix.get(prefix);
+      if (legacy && this.index.has(legacy)) {
+        try {
+          await this.evictionChecks.get(prefix)!(name);
+        } catch {
+          // Protect this particular record and try another victim.
+          return false;
+        }
+      }
+    }
+    await this.remove(name);
+    return true;
+  }
+
+  async exists(name: string): Promise<boolean> {
+    await this.scan();
+    return this.index.has(name);
+  }
+
+  // All operations below run in this directory's serialized disk queue. Remember
+  // the intent even when the medium cannot create any file. Never hold content.
+  private readonly removals = new Map<string, () => Promise<void>>();
+
+  async blocked(marker: string): Promise<boolean> {
+    return this.removals.has(marker) || await this.exists(marker);
+  }
+
+  retryRemoval(marker: string): Promise<void> {
+    return this.run(async () => {
+      const retry = this.removals.get(marker);
+      if (retry) await retry();
+    });
+  }
+
+  async draftBarriers(): Promise<string[]> {
+    if (!this.drafts) return [];
+    await this.scan();
+    return Array.from(this.index.keys()).filter(name => /^[0-9a-f]{64}-x2-[0-9a-f]{64}-[0-9a-f]{64}$/.test(name));
+  }
+
+  retryRemovals(): Promise<void> {
+    if (!this.removals.size) return Promise.resolve();
+    return this.run(async () => {
+      for (const retry of Array.from(this.removals.values())) {
+        await retry().catch(() => {});
+      }
+    });
+  }
+
+  async retireFiles(marker: string, names: string[], removeCopies: () => Promise<void>): Promise<void> {
+    const attempt = async (): Promise<void> => {
+      await this.scan();
+      let staged = false;
+      if (names.some(name => this.index.has(name))) {
+        staged = await this.invalidate(marker);
+        await removeCopies();
+      }
+      await this.remove(marker);
+      this.removals.delete(marker);
+      if (staged) throw new Error('Deletion recovered after a storage failure');
+    };
+    this.removals.set(marker, attempt);
+    await attempt();
+  }
+
+  // A zero-byte marker contains no plaintext. Re-sync even an existing marker:
+  // its directory entry may have survived a previous failed fsync.
+  private async invalidate(name: string): Promise<boolean> {
+    if (!name.includes('-x2-')) throw new Error('Invalid retirement marker');
+    const path = this.path(name);
+    const flags = fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY;
+    let file: fs.File;
+    try {
+      file = await fs.open(path, flags);
+    } catch {
+      // If direct creation failed, try publishing a synced empty file atomically.
+      const temp = path + '.tmp';
+      try {
+        const staged = await fs.open(temp, flags | fs.OpenMode.TRUNC);
+        try {
+          await fs.fsync(staged.fd);
+        } finally {
+          await fs.close(staged);
+        }
+        await fs.rename(temp, path);
+        this.index.set(name, { name, used: Date.now(), size: 0 });
+        return true;
+      } finally {
+        await fs.unlink(temp).catch(() => {});
+      }
+    }
+    try {
+      this.index.set(name, { name, used: Date.now(), size: 0 });
+      await fs.fsync(file.fd);
+    } finally {
+      await fs.close(file);
+    }
+    return false;
+  }
+
+  private chat(name: string): boolean {
+    return name.includes('-c2-') || name.includes('-p2-') || this.legacy.has(name);
+  }
+
+  private path(name: string): string {
+    if (!this.directory || !/^[a-z0-9-]+$/.test(name)) throw new Error('Storage unavailable');
+    return this.directory + '/' + name;
+  }
+
+  private async scan(): Promise<void> {
+    if (this.indexed) return;
+    if (!this.directory) throw new Error('Storage unavailable');
+    await fs.mkdir(this.directory, true).catch(() => {});
+    this.index.clear();
+    for (const name of await fs.listFile(this.directory)) {
+      if (/^[a-z0-9-]+\.tmp$/.test(name)) {
+        // A temp without a rename never committed. The old file is still authoritative.
+        await fs.unlink(this.directory + '/' + name);
+        continue;
+      }
+      if (!/^[a-z0-9-]+$/.test(name)) continue;
+      const stat = await fs.stat(this.path(name));
+      this.index.set(name, { name, used: stat.mtime * 1000, size: stat.size });
+    }
+    this.indexed = true;
+  }
+
+  async remove(name: string): Promise<void> {
+    await this.scan();
+    if (!this.index.has(name)) return;
+    try {
+      await fs.unlink(this.path(name));
+    } catch (error) {
+      if ((error as BusinessError).code !== 13900002) throw error as Error;
+    }
+    this.index.delete(name);
+  }
+
+  async clear(prefix: string): Promise<void> {
+    if (!this.directory) return;
+    this.indexed = false;
+    await this.scan();
+    // A failed clear (including preview disable) must leave all barriers in
+    // place until every matching data file has actually been removed.
+    // A newer tail also shadows its legacy row after interrupted migration.
+    // Remove every possible v1 aggregate before dropping those newer records,
+    // even during startup before the host list has registered legacy names.
+    const tails: string[] = [];
+    const barriers: string[] = [];
+    for (const name of Array.from(this.index.keys())) {
+      if (!name.startsWith(prefix)) continue;
+      if (name.includes('-x2-')) barriers.push(name);
+      else if (name.includes('-c2-')) tails.push(name);
+      else await this.remove(name);
+    }
+    for (const tail of tails) await this.remove(tail);
+    for (const marker of barriers) await this.remove(marker);
+    for (const marker of Array.from(this.removals.keys())) {
+      if (marker.startsWith(prefix)) this.removals.delete(marker);
+    }
+  }
+
+  touch(name: string): void {
+    const entry = this.index.get(name);
+    if (!entry || this.drafts) return;
+    entry.used = Date.now();
+    fs.utimes(this.path(name), entry.used);
+  }
+
+  async read(name: string, limit: number): Promise<string | undefined> {
+    await this.scan();
+    const entry = this.index.get(name);
+    if (!entry) return undefined;
+    const size = entry.size;
+    if (size <= IV_BYTES + TAG_BYTES || size > limit) throw new Error('Invalid record');
+    const file = await fs.open(this.path(name), fs.OpenMode.READ_ONLY);
+    const bytes = new ArrayBuffer(size);
+    try {
+      if (await fs.read(file.fd, bytes) !== size) throw new Error('Short read');
+    } finally {
+      await fs.close(file);
+    }
+    return readUtf8(await crypt(name, new Uint8Array(bytes), false));
+  }
+
+  private async reserve(name: string, size: number, protect: string): Promise<void> {
+    let total = size;
+    let chats = this.chat(name) ? size : 0;
+    let count = name.includes('-c2-') ? 1 : 0;
+    let avatars = name.includes('-a1-') ? 1 : 0;
+    const victims: DiskEntry[] = [];
+    for (const entry of Array.from(this.index.values())) {
+      if (entry.name === name) continue;
+      // Never discard a deletion barrier before the corresponding copies are gone.
+      if (entry.name.includes('-x2-')) {
+        total += entry.size;
+        chats += entry.size;
+        continue;
+      }
+      if (entry.name !== protect && Date.now() - entry.used >= (this.drafts ? DRAFT_AGE_MS : CACHE_AGE_MS)) {
+        if (await this.evict(entry.name)) continue;
+      }
+      total += entry.size;
+      if (this.chat(entry.name)) chats += entry.size;
+      if (entry.name.includes('-c2-')) count++;
+      if (entry.name.includes('-a1-')) avatars++;
+      if (entry.name !== protect) victims.push(entry);
+    }
+    if (this.drafts) {
+      if (total > DRAFT_TOTAL_BYTES) throw new Error('Draft capacity');
+      return;
+    }
+    victims.sort((a, b) => a.used - b.used);
+    for (const entry of victims) {
+      if (avatars <= AVATAR_DISK_LIMIT) break;
+      if (!entry.name.includes('-a1-')) continue;
+      await this.remove(entry.name);
+      total -= entry.size;
+      avatars--;
+    }
+    for (const entry of victims) {
+      if (chats <= CHAT_DISK_TOTAL_BYTES && count <= CHAT_DISK_SESSION_LIMIT) break;
+      if (!this.chat(entry.name) || this.legacy.has(entry.name)) continue;
+      if (!await this.evict(entry.name)) continue;
+      total -= entry.size;
+      chats -= entry.size;
+      if (entry.name.includes('-c2-')) count--;
+    }
+    for (const entry of victims) {
+      if (total <= TOTAL_BYTES) break;
+      if (!this.index.has(entry.name) || this.legacy.has(entry.name)) continue;
+      if (!await this.evict(entry.name)) continue;
+      total -= entry.size;
+    }
+    if (total > TOTAL_BYTES || chats > CHAT_DISK_TOTAL_BYTES || count > CHAT_DISK_SESSION_LIMIT) {
+      throw new Error('Cache capacity');
+    }
+  }
+
+  async replace(name: string, text: string, limit: number, current: () => boolean,
+    protect: string = ''): Promise<boolean> {
+    if (!current()) return false;
+    const bytes = utf8(text);
+    if (bytes.length + IV_BYTES + TAG_BYTES > limit) return false;
+    const sealed = await crypt(name, bytes, true);
+    await this.scan();
+    if (!current()) return false;
+    const path = this.path(name);
+    const temp = path + '.tmp';
+    try {
+      const file = await fs.open(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        if (await fs.write(file.fd, sealed.buffer as ArrayBuffer) !== sealed.length) return false;
+        await fs.fsync(file.fd);
+      } finally {
+        await fs.close(file);
+      }
+      if (!current()) return false;
+      // Eviction may shrink a legacy aggregate. Shrinking cannot raise either
+      // budget, and must not start another round of eviction recursively.
+      if (!this.legacy.has(name) || !this.index.has(name)) {
+        await this.reserve(name, sealed.length, protect);
+      } else if (sealed.length > this.index.get(name)!.size) {
+        return false;
+      }
+      if (!current()) return false;
+      await fs.rename(temp, path);
+      this.index.set(name, { name, size: sealed.length, used: Date.now() });
+      return true;
+    } finally {
+      await fs.unlink(temp).catch(() => {});
+    }
+  }
+}
+
 interface MemoryEntry {
   text: string;
   content: string;
@@ -227,17 +561,38 @@ export class EncryptedSnapshotCache {
   private enabled = true;
   private readonly memory = new Map<string, MemoryEntry>();
   private readonly reading = new Map<string, Set<number>>();
+  private readonly clearListeners = new Set<(hostId?: string) => void>();
   private serial = 0;
-  private pending: Promise<void> = Promise.resolve();
+  files = new SealedDirectory('');
 
   bind(cacheDir: string): void {
-    if (cacheDir) this.directory = cacheDir + '/orca-snapshots-v1';
+    const directory = cacheDir ? cacheDir + '/orca-snapshots-v1' : '';
+    if (directory === this.directory) return;
+    this.directory = directory;
+    this.memory.clear();
+    this.reading.clear();
+    this.files = new SealedDirectory(directory);
+    this.notifyClear();
+  }
+
+  private notifyClear(hostId?: string): void {
+    this.clearListeners.forEach(listener => {
+      try {
+        listener(hostId);
+      } catch {
+        // A disappearing view cannot interrupt privacy cleanup.
+      }
+    });
+  }
+
+  // Sidecars must drop memory and fence deferred work before the disk barrier.
+  observeClear(listener: (hostId?: string) => void): () => void {
+    this.clearListeners.add(listener);
+    return () => { this.clearListeners.delete(listener); };
   }
 
   private queue(action: () => Promise<void>): Promise<void> {
-    const result = this.pending.then(action);
-    this.pending = result.catch(() => {});
-    return result;
+    return this.files.run(action);
   }
 
   private keep(name: string, entry: MemoryEntry): void {
@@ -253,6 +608,15 @@ export class EncryptedSnapshotCache {
         total += value.size;
       }
     }
+  }
+
+  // Empty is an authoritative removal. Undefined means the mapping has not
+  // been loaded, and a home shortcut must resolve it before using a warm tail.
+  homeTarget(host: string, scope: string, bot: string): string | undefined {
+    if (!this.enabled || !host || !scope || !bot) return '';
+    const entry = this.memory.get(digest(host) + '-' + digest(snapshotKind('home', scope, bot)));
+    if (!entry) return undefined;
+    return validTime(entry.savedAt) ? (JSON.parse(entry.text) as Snapshot).payload.home ?? '' : '';
   }
 
   async read(hostId: string, kind: string): Promise<Snapshot | undefined> {
@@ -273,26 +637,18 @@ export class EncryptedSnapshotCache {
     try {
       await this.queue(async () => {
         if (this.reading.get(name) !== readers) return;
-        const path = this.directory + '/' + name;
-        const size = (await fs.stat(path)).size;
-        if (size <= IV_BYTES + TAG_BYTES || size > ENTRY_BYTES) return;
-        const file = await fs.open(path, fs.OpenMode.READ_ONLY);
-        const bytes = new ArrayBuffer(size);
-        try {
-          if (await fs.read(file.fd, bytes) !== size) return;
-        } finally {
-          await fs.close(file);
-        }
-        const text = readUtf8(await crypt(name, new Uint8Array(bytes), false));
+        const text = await this.files.read(name, ENTRY_BYTES);
+        if (text === undefined) return;
+        const size = utf8(text).length + IV_BYTES + TAG_BYTES;
         const page = JSON.parse(text) as Snapshot;
         if (page.version !== VERSION || !validTime(page.savedAt) || !page.payload) {
-          await fs.unlink(path);
+          await this.files.remove(name);
           return;
         }
         if (this.reading.get(name) === readers) {
           result = page;
           this.keep(name, { text, content: digest(JSON.stringify(page.payload)), size, savedAt: page.savedAt });
-          fs.utimes(path, Date.now());
+          this.files.touch(name);
         }
       });
     } catch {
@@ -307,7 +663,7 @@ export class EncryptedSnapshotCache {
   private touch(name: string): void {
     if (!this.directory) return;
     this.queue(async () => {
-      fs.utimes(this.directory + '/' + name, Date.now());
+      this.files.touch(name);
     }).catch(() => {});
   }
 
@@ -337,51 +693,10 @@ export class EncryptedSnapshotCache {
       if (!this.directory) return;
       await this.queue(async () => {
         if (this.memory.get(name) !== entry) return;
-        const sealed = await crypt(name, utf8(entry.text), true);
-        const path = this.directory + '/' + name;
-        const temp = path + '.tmp';
-        await fs.mkdir(this.directory, true).catch(() => {});
-        await this.prune(name, sealed.length);
-        try {
-          const file = await fs.open(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-          try {
-            if (await fs.write(file.fd, sealed.buffer as ArrayBuffer) !== sealed.length) return;
-            await fs.fsync(file.fd);
-          } finally {
-            await fs.close(file);
-          }
-          if (this.memory.get(name) === entry) await fs.rename(temp, path);
-        } finally {
-          await fs.unlink(temp).catch(() => {});
-        }
+        await this.files.replace(name, entry.text, ENTRY_BYTES, () => this.memory.get(name) === entry);
       });
     } catch {
       // Memory only. Never retry with Preferences or a plaintext file.
-    }
-  }
-
-  private async prune(replacing: string, total: number): Promise<void> {
-    try {
-      const entries: DiskEntry[] = [];
-      for (const name of await fs.listFile(this.directory)) {
-        if (name === replacing) continue;
-        const path = this.directory + '/' + name;
-        const stat = await fs.stat(path);
-        if (name.endsWith('.tmp') || stat.size > ENTRY_BYTES || Date.now() - stat.mtime * 1000 >= MAX_AGE) {
-          await fs.unlink(path);
-          continue;
-        }
-        entries.push({ name, used: stat.mtime, size: stat.size });
-        total += stat.size;
-      }
-      for (const entry of entries.sort((a, b) => a.used - b.used)) {
-        if (total <= TOTAL_BYTES) break;
-        await fs.unlink(this.directory + '/' + entry.name);
-        total -= entry.size;
-      }
-    } catch {
-      // Never write if the size limit cannot be checked or enforced.
-      throw new Error('Could not prune snapshots');
     }
   }
 
@@ -393,22 +708,20 @@ export class EncryptedSnapshotCache {
       if (key.startsWith(prefix)) this.reading.delete(key);
     });
     if (!this.directory) return Promise.resolve();
-    return this.queue(async () => {
-      try {
-        for (const name of await fs.listFile(this.directory)) {
-          if (name.startsWith(prefix)) await fs.unlink(this.directory + '/' + name);
-        }
-      } catch (error) {
-        if ((error as BusinessError).code !== 13900002) throw error as Error;
-      }
-    });
+    return this.queue(() => this.files.clear(prefix));
+  }
+
+  invalidate(hostId: string, kind: string): Promise<void> {
+    return this.erase(digest(hostId) + '-' + digest(kind));
   }
 
   removeHost(hostId: string): Promise<void> {
+    this.notifyClear(hostId);
     return this.erase(digest(hostId) + '-');
   }
 
   clearAll(): Promise<void> {
+    this.notifyClear();
     return this.erase('');
   }
 

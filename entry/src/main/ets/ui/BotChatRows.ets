@@ -2,7 +2,7 @@ import { formatRelativeTime } from '../rpc/BotRpc';
 import { BotChatFlags, BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
 import { actionFocus, DisclosureArrow } from './Chrome';
 import { UiIcon } from './IconControls';
-import { BotChatGroup, botChatGroupKey, groupBotChats } from './models/BotChatGroups';
+import { BotChatGroup, botChatGroupKey, groupBotChats, isChatActivityUnread } from './models/BotChatGroups';
 import { conversationTitle } from './models/BotSearch';
 import { localized, localizedArgs } from './models/Localized';
 import { DIVIDER_INSET_ICON, GroupedDivider } from './primitives/GroupedCard';
@@ -10,6 +10,8 @@ import { UnreadDotBadge, WorkingSpinnerRing } from './primitives/StatusIndicator
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import { META, ROW_SUBTITLE, lineHeightFp } from './theme/Typography';
+
+export { isChatActivityUnread };
 
 export function botChatGlyph(chat: BotConversation): Resource {
   if (chat.origin === 'automation') {
@@ -30,15 +32,29 @@ function unseenChat(flags: BotChatFlags): boolean {
   return chatMembers(flags).some(chat => chat.unseen === true);
 }
 
+function isBotReplying(flags: BotChatFlags): boolean {
+  if (flags.replying !== undefined) {
+    return flags.replying === true;
+  }
+  return flags.working === true && !(flags.runningWorkers && flags.runningWorkers > 0);
+}
+
+function activeWorkerCount(flags: BotChatFlags): number {
+  return typeof flags.runningWorkers === 'number' && Number.isFinite(flags.runningWorkers) ?
+    Math.max(0, Math.floor(flags.runningWorkers)) : 0;
+}
+
 export function chatStatusLabel(flags: BotChatFlags): string {
+  const workers = activeWorkerCount(flags);
   return (flags.needsYou ? ' · ' + localized($r('app.string.bot_items_group_needs_you')) : '') +
-    (flags.working ? ' · ' + localized($r('app.string.agent_status_working')) : '') +
+    (isBotReplying(flags) ? ' · ' + localized($r('app.string.agent_status_working')) : '') +
+    (workers > 0 ? ' · ' + localized($r('app.string.bot_workers_running')).replace('%d', workers.toString()) : '') +
     (activityUnread(flags) ? ' · ' + localized($r('app.string.read_state_unread')) : '') +
     (unseenChat(flags) ? ' · ' + localized($r('app.string.read_state_unseen')) : '');
 }
 
 @Builder
-export function chatBadges(flags: BotChatFlags, runAt?: number) {
+export function chatBadges(flags: BotChatFlags, runAt?: number, paused: boolean = false) {
   if (runAt && runAt > 0) {
     Text(formatRelativeTime(runAt)).fontSize(META.fontSize)
       .fontColor($r('app.color.orca_muted')).maxLines(1)
@@ -47,8 +63,11 @@ export function chatBadges(flags: BotChatFlags, runAt?: number) {
     Text($r('app.string.bot_items_group_needs_you')).fontSize(META.fontSize)
       .fontColor($r('app.color.orca_status_question')).maxLines(1)
   }
-  if (flags.working) {
-    WorkingSpinnerRing({ ringSize: 12, label: localized($r('app.string.agent_status_working')) })
+  if (isBotReplying(flags)) {
+    WorkingSpinnerRing({ ringSize: 12, paused, label: localized($r('app.string.agent_status_working')) })
+  } else if (activeWorkerCount(flags) > 0) {
+    Text(localizedArgs($r('app.string.bot_workers_running'), activeWorkerCount(flags))).fontSize(META.fontSize)
+      .fontColor($r('app.color.orca_secondary')).maxLines(1)
   }
   if (unseenChat(flags)) {
     Text($r('app.string.read_state_unseen')).fontSize(META.fontSize).fontColor($r('app.color.orca_brand_accent'))
@@ -95,7 +114,7 @@ export struct BotChatRows {
         UiIcon({ glyph: botChatGlyph(group.latest), iconSize: 17, tint: $r('app.color.orca_secondary') })
         Column({ space: 2 }) {
           Text(this.title(group)).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
-            .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .fontWeight(isChatActivityUnread(group) ? FontWeight.Bold : FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.summary(group)).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
             .fontColor($r('app.color.orca_secondary'))

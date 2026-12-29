@@ -7,8 +7,9 @@ import type { NotificationCursor } from '../rpc/AgentActivity';
 import { CredentialStore, HostStore, LocalStorageError, StorageSource, StoredHost, endpointVersion, storageError } from './HostStores';
 import { HostPathMemory, HostPathRecord } from '../transport/HostPathMemory';
 import { pairingAddress, validRelayRoute } from '../protocol/PairingOffer';
-import { CachedChatTail, ChatTailCache } from './ChatTailCache';
-import { pairingScope, snapshotKind, snapshots } from './EncryptedSnapshotCache';
+import { EncryptedChatArchive } from './EncryptedChatArchive';
+import { ChatTailCache } from './ChatTailCache';
+import { snapshots } from './EncryptedSnapshotCache';
 
 interface Catalog {
   hosts: StoredHost[];
@@ -85,31 +86,8 @@ export async function openChatTailCache(context: common.UIAbilityContext, hosts:
   snapshots.bind(context.cacheDir);
   const enabled = await snapshotPreference(context);
   await snapshots.setEnabled(enabled);
-  const pages: CachedChatTail[] = [];
-  const persisted = new Set<string>();
-  for (const host of hosts.list()) {
-    const id = host.profile.hostId;
-    const identity = pairingScope(host.profile);
-    const saved = await snapshots.read(id, snapshotKind('tails', identity));
-    if (saved?.payload.tails?.length) {
-      persisted.add(id);
-      pages.push(...saved.payload.tails.filter(page => page.hostId === id && page.pairing === identity));
-    }
-  }
-  const cache = new ChatTailCache('', async (serialized: string) => {
-    const current = JSON.parse(serialized) as CachedChatTail[];
-    for (const host of hosts.list()) {
-      const id = host.profile.hostId;
-      const identity = pairingScope(host.profile);
-      const tails = current.filter(page => page.hostId === id && page.pairing === identity);
-      if (!tails.length && !persisted.has(id)) continue;
-      await snapshots.write(id, snapshotKind('tails', identity), { tails });
-      if (tails.length) persisted.add(id);
-      else persisted.delete(id);
-    }
-  });
+  const cache = new ChatTailCache('', undefined, new EncryptedChatArchive(snapshots.files, hosts));
   cache.setEnabled(enabled);
-  cache.restore(pages);
   return cache;
 }
 

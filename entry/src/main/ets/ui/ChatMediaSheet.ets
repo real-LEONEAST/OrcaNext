@@ -11,7 +11,7 @@ import { attachmentProblem } from './AttachmentSave';
 import { BotItemAttachments } from './BotItemAttachments';
 import { Notice, actionFocus } from './Chrome';
 import { attachmentRpc, attachmentStatus } from './models/AttachmentDelivery';
-import { ChatImageReads, ChatImageTicket, readScopedChatImage, safeImageFileName } from './models/ChatImageReads';
+import { ChatImageReads, ChatImageTicket, immutableChatAttachment, readScopedChatImage, safeImageFileName } from './models/ChatImageReads';
 import type { ChatMediaRef } from './models/ChatMarkdown';
 import { clampPanOffset, doubleTapZoom, ImageZoom, MIN_SCALE, pinchZoom } from './models/ImageZoom';
 import { DISCLOSURE_MS, motionAnimateParam, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
@@ -395,6 +395,7 @@ export struct BotItemPicture {
 // Message and table images share the visible-only, bounded queue owned by ChatPane.
 @Component
 export struct ChatImageThumbnail {
+  @Prop showName: boolean = true;
   @Require @Prop @Watch('onMediaChanged') media: ChatMediaRef;
   imageReads?: ChatImageReads<image.PixelMap> = undefined;
   @Prop @Watch('onConnectionChanged') hostId: string = '';
@@ -410,6 +411,7 @@ export struct ChatImageThumbnail {
   private visibleFlag: boolean = false;
   private requestId = 0;
   private ticket?: ChatImageTicket = undefined;
+  private loadingTimer = -1;
 
   aboutToDisappear(): void {
     this.visibleFlag = false;
@@ -426,6 +428,7 @@ export struct ChatImageThumbnail {
 
   private unload(): void {
     this.requestId++;
+    clearTimeout(this.loadingTimer);
     this.ticket?.cancel();
     this.ticket = undefined;
     this.picture = undefined;
@@ -449,7 +452,14 @@ export struct ChatImageThumbnail {
       return;
     }
     const request = this.requestId;
-    this.loading = true;
+    // Fast local hits keep a stable frame without flashing a remote loading message.
+    if (immutableChatAttachment(media.source)) {
+      this.loadingTimer = setTimeout(() => {
+        if (request === this.requestId && !this.picture && !this.failed) this.loading = true;
+      }, 150);
+    } else {
+      this.loading = true;
+    }
     const ticket = reads.request({
       hostId: this.hostId,
       connectionEpoch: this.connectionEpoch,
@@ -482,6 +492,7 @@ export struct ChatImageThumbnail {
   }
 
   private displayName(): string {
+    if (!this.showName) return localized($r('app.string.agent22_media_image'));
     const name = safeImageFileName(this.media.title, this.media.source);
     return name || localized($r('app.string.agent22_media_image'));
   }
@@ -493,7 +504,7 @@ export struct ChatImageThumbnail {
     if (this.loading) {
       return localized($r('app.string.tool_loading'));
     }
-    return localized($r('app.string.agent22_media_read_error'));
+    return this.failed ? localized($r('app.string.agent22_media_read_error')) : '';
   }
 
   private openImage(): void {
@@ -538,9 +549,11 @@ export struct ChatImageThumbnail {
       } else {
         this.placeholderFrame()
       }
-      Text(this.displayName()).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
-        .fontColor($r('app.color.orca_secondary')).maxLines(2)
-        .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').accessibilityLevel('no')
+      if (this.showName) {
+        Text(this.displayName()).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
+          .fontColor($r('app.color.orca_secondary')).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').accessibilityLevel('no')
+      }
     }.width('100%').constraintSize({ maxWidth: 200 }).alignItems(HorizontalAlign.Start)
       .onVisibleAreaChange([0], (visible: boolean) => {
         if (visible === this.visibleFlag) {

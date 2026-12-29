@@ -39,21 +39,41 @@ test('summarizeBotLive maps chatTree live state, running workers, and clean prev
     { chatId: 'c1', title: 'Main', origin: 'home', closed: false, live: 'idle', lastActiveAt: 2000, preview: '**已完成** `构建`' },
     { chatId: 'c2', title: 'Old', origin: 'chat', closed: false, live: 'idle', lastActiveAt: 1000, preview: '旧消息' }
   ], 0);
-  assert.deepEqual(idle, { state: 'idle', needsYouCount: 0, workingCount: 0, preview: '已完成 构建', lastActiveAt: 2000 });
+  assert.deepEqual(idle, { state: 'idle', needsYouCount: 0, workingCount: 0, workerCount: 0, unread: false,
+    preview: '已完成 构建', lastActiveAt: 2000 });
+
+  const dispatchedOnly = summarizeBotLive([
+    { chatId: 'c1', title: 'Main', origin: 'home', closed: false, live: 'idle', runningTotal: 2,
+      running: [{ state: 'running' }, { state: 'running' }], unread: true, lastActiveAt: 2600 }
+  ], 0);
+  assert.equal(dispatchedOnly.state, 'idle');
+  assert.equal(dispatchedOnly.workingCount, 0);
+  assert.equal(dispatchedOnly.workerCount, 2);
+  assert.equal(dispatchedOnly.unread, true);
+
+  const workerNeedsYou = summarizeBotLive([
+    { chatId: 'c1', title: 'Main', origin: 'home', closed: false, live: 'idle', runningTotal: 1,
+      running: [{ state: 'needs-you' }], unread: false }
+  ], 0);
+  assert.equal(workerNeedsYou.state, 'needs-you');
+  assert.equal(workerNeedsYou.workingCount, 0);
+  assert.equal(workerNeedsYou.workerCount, 0);
 
   const working = summarizeBotLive([
     { chatId: 'c1', title: 'Main', origin: 'home', closed: false, live: 'replying', runningTotal: 2, lastActiveAt: 3000 },
     { chatId: 'c2', title: 'Side', origin: 'chat', closed: false, live: 'replying', lastActiveAt: 2500 }
   ], 0);
   assert.equal(working.state, 'replying');
-  assert.equal(working.workingCount, 3);
+  assert.equal(working.workingCount, 2);
+  assert.equal(working.workerCount, 2);
 
   const needsYou = summarizeBotLive([
     { chatId: 'c1', title: 'Main', origin: 'home', closed: false, live: 'needs-you', runningTotal: 1 }
   ], 1);
   assert.equal(needsYou.state, 'needs-you');
   assert.equal(needsYou.needsYouCount, 1);
-  assert.equal(needsYou.workingCount, 1);
+  assert.equal(needsYou.workingCount, 0);
+  assert.equal(needsYou.workerCount, 1);
 });
 
 test('formatDecisionAnswer uses bare single answers and headed lines only for multi-question asks', () => {

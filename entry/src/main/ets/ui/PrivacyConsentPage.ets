@@ -2,8 +2,14 @@ import { localized } from './models/Localized';
 
 @Component
 export struct PrivacyConsentPage {
+  @Prop bottomSafeArea: number = 0;
   onAgree: () => void = () => {};
   onDecline: () => void = () => {};
+
+  private bottomPadding(): number {
+    const safe = Number.isFinite(this.bottomSafeArea) && this.bottomSafeArea > 0 ? this.bottomSafeArea : 0;
+    return Math.max(20, safe + 16);
+  }
 
   build() {
     Column() {
@@ -25,16 +31,17 @@ export struct PrivacyConsentPage {
       Row({ space: 12 }) {
         Button(localized($r('app.string.consent_decline')))
           .fontSize(15).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_list_surface'))
-          .layoutWeight(1).height(46).onClick(() => this.onDecline())
+          .layoutWeight(1).constraintSize({ minHeight: 46 }).padding({ top: 6, bottom: 6 })
+          .onClick(() => this.onDecline())
         Button(localized($r('app.string.consent_accept')))
-          .fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1).height(46)
-          .onClick(() => this.onAgree())
+          .fontSize(15).fontWeight(FontWeight.Medium).layoutWeight(1).constraintSize({ minHeight: 46 })
+          .padding({ top: 6, bottom: 6 }).onClick(() => this.onAgree())
       }.width('100%').margin({ top: 16 })
 
       Text($r('app.string.consent_footer'))
         .fontSize(12).fontColor($r('app.color.orca_muted')).margin({ top: 10 })
     }
-    .width('100%').height('100%').padding({ left: 20, right: 20, top: 24, bottom: 20 })
+    .width('100%').height('100%').padding({ left: 20, right: 20, top: 24, bottom: this.bottomPadding() })
     .backgroundColor($r('app.color.orca_background'))
   }
 }

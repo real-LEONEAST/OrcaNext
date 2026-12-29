@@ -73,7 +73,9 @@ test('completed tabs exclude working, interrupted, pinned and dirty tabs', () =>
 });
 
 test('a prompt suggestion is capability gated, hidden offline, and acceptance only writes the draft', () => {
-  const options = { models: [], current: {}, promptSuggestion: '检查一下测试' };
+  const options = { id: 'candidate', text: '检查一下测试' };
+  assert.equal(PROMPT_SUGGESTION, 'agent-session.prompt-suggestions.v1');
+  assert.equal(promptSuggestion({promptSuggestion:'not a batch'}, [PROMPT_SUGGESTION]), '');
   assert.equal(promptSuggestion(options, []), '');
   assert.equal(promptSuggestion(options, [PROMPT_SUGGESTION]), '检查一下测试');
   assert.equal(canShowPromptSuggestion('检查一下测试', false, false, '', 0, false, false, false, false), false);

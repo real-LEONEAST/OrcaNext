@@ -1,3 +1,4 @@
+import { chatPaneKey } from './AgentActivity';
 import { t } from '../ui/models/Localizer';
 import type { DesktopBot } from './RuntimeRpc';
 
@@ -22,6 +23,8 @@ export interface BotTurnDone {
 }
 
 export interface BotRunWorker {
+  key?: string;
+  title?: string;
   state: string;
   startedAt?: number;
   settledAt?: number;
@@ -50,6 +53,7 @@ export interface BotChatTreeRow {
   finishedTotal?: number;
   failedTotal?: number;
   unread?: boolean;
+  activityUnread?: boolean;
   unseen?: boolean;
   preview?: string;
 }
@@ -179,11 +183,15 @@ export interface BotResetHomeResult { sessionId?: string; bot?: BotInfo }
 
 export interface BotChatFlags {
   working?: boolean;
+  replying?: boolean;
+  runningWorkers?: number;
   needsYou?: boolean;
   unread?: boolean;
 }
 
 export interface BotConversation extends BotChatFlags {
+  waitingWorkers?: BotRunWorker[];
+  ownNeedsYou?: boolean;
   id: string;
   sessionId?: string;
   title: string | null;
@@ -454,13 +462,19 @@ export interface BotItemSnoozeTarget {
 }
 
 export function itemEventNumber(id: string): number {
-  return /^e[0-9]+$/.test(id) ? Number(id.slice(1)) : 0;
+  const value = typeof id === 'string' && /^e[0-9]+$/.test(id) ? Number(id.slice(1)) : 0;
+  return Number.isSafeInteger(value) ? value : 0;
+}
+
+export function itemOthersEventNumber(item: BotItemEvents): number {
+  // Only legacy hosts omit the field. An explicit empty value means no event by others.
+  const event = item.othersLastEventId === undefined ? item.lastEventId : item.othersLastEventId;
+  return itemEventNumber(event ?? '');
 }
 
 export function isBotItemUnread(item: BotItemEvents, seenEventId: string | number): boolean {
   const seen = typeof seenEventId === 'number' ? seenEventId : itemEventNumber(seenEventId);
-  const event = item.othersLastEventId === undefined ? item.lastEventId : item.othersLastEventId;
-  return itemEventNumber(event ?? '') > seen;
+  return itemOthersEventNumber(item) > seen;
 }
 
 export interface BotItemGroups {
@@ -609,26 +623,86 @@ export interface BotLiveSummary {
   state: BotLiveState;
   needsYouCount: number;
   workingCount: number;
+  workerCount: number;
+  unread: boolean;
   preview: string;
   lastActiveAt: number;
 }
 
+export function countRunningWorkers(running?: BotRunWorker[], runningTotal?: number): number {
+  const total = typeof runningTotal === 'number' && Number.isFinite(runningTotal) ?
+    Math.max(0, Math.floor(runningTotal)) : 0;
+  if (Array.isArray(running)) {
+    let active = 0;
+    for (const worker of running) {
+      if (worker?.state === 'running') {
+        active += 1;
+      }
+    }
+    const overflow = Math.max(0, total - running.length);
+    return active + overflow;
+  }
+  return total;
+}
+
+export interface BotLiveEvidence {
+  workerPaneKeys: string[];
+  idlePaneTimes: Record<string, number>;
+}
+
+function recordIdlePane(idlePaneTimes: Record<string, number>, paneKey: string, at: number): void {
+  if (!paneKey || !Number.isFinite(at) || at <= 0) {
+    return;
+  }
+  const previous = idlePaneTimes[paneKey] ?? 0;
+  if (at > previous) {
+    idlePaneTimes[paneKey] = at;
+  }
+}
+
+export function collectBotLiveEvidence(chats: BotChatTreeRow[]): BotLiveEvidence {
+  const workerPanes = new Set<string>();
+  const idlePaneTimes: Record<string, number> = {};
+  for (const chat of chats) {
+    if (chat.closed || chat.run) {
+      continue;
+    }
+    if (Array.isArray(chat.running)) {
+      for (const worker of chat.running) {
+        const key = typeof worker?.paneKey === 'string' ? worker.paneKey.trim() : '';
+        if (key) {
+          workerPanes.add(key);
+        }
+      }
+    }
+    if (chat.live === 'idle') {
+      const lastAt = typeof chat.lastActiveAt === 'number' && Number.isFinite(chat.lastActiveAt) ? chat.lastActiveAt : 0;
+      const doneAt = typeof chat.turnDone?.at === 'number' && Number.isFinite(chat.turnDone.at) ? chat.turnDone.at : 0;
+      const at = Math.max(lastAt, doneAt);
+      if (at > 0) {
+        if (typeof chat.liveSessionId === 'string' && chat.liveSessionId.trim()) {
+          recordIdlePane(idlePaneTimes, chatPaneKey(chat.liveSessionId.trim()), at);
+        }
+        if (typeof chat.chatId === 'string' && chat.chatId.trim()) {
+          recordIdlePane(idlePaneTimes, chatPaneKey(chat.chatId.trim()), at);
+        }
+        if (typeof chat.turnDone?.paneKey === 'string' && chat.turnDone.paneKey.trim()) {
+          recordIdlePane(idlePaneTimes, chat.turnDone.paneKey.trim(), at);
+        }
+      }
+    }
+  }
+  return { workerPaneKeys: Array.from(workerPanes).sort(), idlePaneTimes };
+}
+
 export function summarizeBotLive(chats: BotChatTreeRow[], needsYouCount: number = 0): BotLiveSummary {
   let workingCount = 0;
+  let workerCount = 0;
   let hasNeedsYou = needsYouCount > 0;
+  let unread = false;
   let latestAt = 0;
   let latestPreview = '';
   for (const chat of chats) {
-    if (chat.live === 'needs-you') {
-      hasNeedsYou = true;
-    }
-    const workers = typeof chat.runningTotal === 'number' && Number.isFinite(chat.runningTotal) ?
-      Math.max(0, chat.runningTotal) : (Array.isArray(chat.running) ? chat.running.length : 0);
-    if (workers > 0) {
-      workingCount += workers;
-    } else if (chat.live === 'replying') {
-      workingCount += 1;
-    }
     const at = typeof chat.lastActiveAt === 'number' && Number.isFinite(chat.lastActiveAt) ? chat.lastActiveAt : 0;
     const text = stripMarkdownPreview(chat.preview);
     if (at > latestAt || (at === latestAt && !latestPreview && text)) {
@@ -639,9 +713,25 @@ export function summarizeBotLive(chats: BotChatTreeRow[], needsYouCount: number 
     } else if (!latestPreview && text) {
       latestPreview = text;
     }
+    if (chat.closed || chat.run) {
+      continue;
+    }
+    const waitingWorker = Array.isArray(chat.running) &&
+      chat.running.some(worker => worker?.state === 'needs-you');
+    if (chat.live === 'needs-you' || waitingWorker) {
+      hasNeedsYou = true;
+    }
+    if (chat.live === 'replying') {
+      workingCount += 1;
+    }
+    workerCount += countRunningWorkers(chat.running, chat.runningTotal);
+    const chatUnread = chat.activityUnread !== undefined ? chat.activityUnread === true : chat.unread === true;
+    if (chatUnread) {
+      unread = true;
+    }
   }
   const state: BotLiveState = hasNeedsYou ? 'needs-you' : workingCount > 0 ? 'replying' : 'idle';
-  return { state, needsYouCount, workingCount, preview: latestPreview, lastActiveAt: latestAt };
+  return { state, needsYouCount, workingCount, workerCount, unread, preview: latestPreview, lastActiveAt: latestAt };
 }
 
 export function botItemStatusLabel(status: string): string {

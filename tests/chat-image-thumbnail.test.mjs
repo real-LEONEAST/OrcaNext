@@ -505,8 +505,8 @@ test('inline ask inputs reach BotItemChatCard and canAnswer waits for the real t
     assert.ok(paneHead.includes(field), field);
   }
   assert.match(pane, /canAnswerItems\(\): boolean \{\s*return this\.timelineReady\(\) && this\.online && !this\.readOnly && this\.canWrite && this\.canOpenBotItem;\s*\}/);
-  assert.match(pane, /timelineReady\(\): boolean \{\s*return !!this\.journalEpoch && this\.journalEpoch === this\.timeline\.journalEpoch && !this\.loading;\s*\}/);
-  const paneMessage = pane.slice(pane.indexOf('ChatMessage({ row: message, disclosures: this.disclosures,'));
+  assert.match(pane, /timelineReady\(\): boolean \{\s*return !!this\.journalEpoch && this\.journalEpoch === this\.timeline\.journalEpoch && !this\.loading &&\s*\(!this\.chatCurrent \|\| this\.chatCurrent\(\)\);\s*\}/);
+  const paneMessage = pane.slice(pane.indexOf('ChatMessage({ row: message, disclosures: this.draft.disclosures,'));
   const paneMessageBlock = paneMessage.slice(0, paneMessage.indexOf('canOpenDiff:'));
   for (const fragment of [
     'online: this.online',

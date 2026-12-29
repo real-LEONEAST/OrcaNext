@@ -17,11 +17,12 @@ export enum RecoveryTrigger {
 export enum RecoveryStage {
   OldContentVisible = '首条旧内容可见',
   Authenticated = '认证通路可用',
+  TabsReady = '当前会话标签恢复',
   FreshData = '首份最新数据',
   SafeToSend = '可安全发送'
 }
 
-const STAGES = [RecoveryStage.OldContentVisible, RecoveryStage.Authenticated, RecoveryStage.FreshData,
+const STAGES = [RecoveryStage.TabsReady, RecoveryStage.OldContentVisible, RecoveryStage.Authenticated, RecoveryStage.FreshData,
   RecoveryStage.SafeToSend];
 
 export interface RecoveryTiming {
@@ -83,6 +84,8 @@ export interface RecoverySummary {
   count: number;
   canceled: number;
   duplicates: number;
+  reused: number;
+  reconnected: number;
   latest?: RecoverySample;
   p50?: number;
   p95?: number;
@@ -90,12 +93,106 @@ export interface RecoverySummary {
 }
 
 let recording = false;
+
+export enum LaunchResult {
+  Empty = '无记录', Invalid = '记录异常', Expired = '已过期', Unstable = '连续异常',
+  Home = '默认首页', Root = '恢复栏目', Preview = '命中聊天缓存', Parent = '上级页面待验证',
+  Timeout = '本地超时', Identity = '身份无效', Storage = '读写失败', Canceled = '入口变化'
+}
+
+const RESULTS = [LaunchResult.Empty, LaunchResult.Invalid, LaunchResult.Expired, LaunchResult.Unstable,
+  LaunchResult.Home, LaunchResult.Root, LaunchResult.Preview, LaunchResult.Parent, LaunchResult.Timeout,
+  LaunchResult.Identity, LaunchResult.Storage, LaunchResult.Canceled];
+
+// Ability-wide: a miss or an offline launch need not have a connected host.
+class LaunchTiming {
+  private start?: number;
+  private decisionStart?: number;
+  private visibleMs?: number;
+  private decisionMs?: number;
+  private result?: LaunchResult;
+
+  begin(started?: number): void {
+    this.start = started;
+    this.decisionStart = undefined;
+    this.visibleMs = undefined;
+    this.decisionMs = undefined;
+    this.result = undefined;
+  }
+
+  interactive(): void {
+    if (recording && this.start !== undefined && this.decisionStart === undefined) this.decisionStart = recoveryClock();
+  }
+
+  decide(result: LaunchResult): void {
+    if (!recording || this.start === undefined || this.result || !RESULTS.includes(result)) return;
+    const elapsed = recoveryClock() - (this.decisionStart ?? this.start);
+    if (!Number.isSafeInteger(elapsed) || elapsed < 0) return;
+    this.result = result;
+    this.decisionMs = elapsed;
+  }
+
+  visible(): void {
+    if (!recording || this.start === undefined || this.visibleMs !== undefined) return;
+    const elapsed = recoveryClock() - this.start;
+    if (Number.isSafeInteger(elapsed) && elapsed >= 0) this.visibleMs = elapsed;
+  }
+
+  report(): string[] {
+    if (!recording || this.start === undefined) return [];
+    const rows: string[] = [];
+    if (this.visibleMs !== undefined) rows.push('启动至本地页面显示　' + this.visibleMs + ' ms');
+    if (this.result) rows.push('本地恢复　' + this.result + ' · ' + this.decisionMs + ' ms');
+    return rows;
+  }
+}
+
+export const launchTiming = new LaunchTiming();
+
+export enum AttachmentStage {
+  Menu = '菜单出现', Photo = '照片项出现', File = '文件项出现', Picker = '调用系统选择器',
+  Returned = '选择器返回', Preview = '附件预览'
+}
+
+const ATTACHMENT_STAGES = [AttachmentStage.Menu, AttachmentStage.Photo, AttachmentStage.File, AttachmentStage.Picker,
+  AttachmentStage.Returned, AttachmentStage.Preview];
+
+// Keep only the latest tap. A previous picker or delayed thumbnail cannot mark a newer sample.
+class AttachmentTiming {
+  private sequence = 0;
+  private start = 0;
+  private stages = new Map<AttachmentStage, number>();
+
+  begin(): number {
+    this.stages.clear();
+    this.sequence++;
+    this.start = recoveryClock();
+    return recording ? this.sequence : 0;
+  }
+
+  mark(ticket: number, stage: AttachmentStage): void {
+    if (!recording || !ticket || ticket !== this.sequence || !ATTACHMENT_STAGES.includes(stage) ||
+      this.stages.has(stage)) return;
+    const elapsed = recoveryClock() - this.start;
+    if (Number.isSafeInteger(elapsed) && elapsed >= 0) this.stages.set(stage, elapsed);
+  }
+
+  report(): string[] {
+    if (!recording) return [];
+    return ATTACHMENT_STAGES.filter(stage => this.stages.has(stage))
+      .map(stage => '加号至' + stage + '　' + this.stages.get(stage) + ' ms');
+  }
+}
+
+export const attachmentTiming = new AttachmentTiming();
 // Only retain collectors while a deadline or temporary deduplication entry exists.
 const active = new Set<RecoveryMetrics>();
 
 export function setRecoveryRecording(enabled: boolean): void {
   recording = enabled;
   if (!enabled) {
+    launchTiming.begin();
+    attachmentTiming.begin();
     active.forEach(metrics => metrics.stop());
   }
 }
@@ -267,6 +364,8 @@ export class RecoveryMetrics {
       timings: last.timings.map((item): RecoveryTiming => ({ stage: item.stage, elapsedMs: item.elapsedMs }))
     } : undefined;
     return {
+      reused: group.filter(item => item.replaced === false).length,
+      reconnected: group.filter(item => item.replaced === true && item.trigger !== RecoveryTrigger.ColdStart).length,
       count: group.length, canceled: group.length - completed, duplicates: this.duplicates, latest,
       p50: times[Math.ceil(0.50 * times.length) - 1], p95: times[Math.ceil(0.95 * times.length) - 1],
       failureRate: completed ? failures / completed : undefined

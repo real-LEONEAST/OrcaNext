@@ -8,60 +8,8 @@ import { preferences } from '@kit.ArkData';
 import { openChatTailCache, saveSnapshotPreference } from '../entry/src/main/ets/storage/HarmonyStores.ets';
 import { EncryptedSnapshotCache, pairingScope, snapshotKind } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 
-// Run the real cache, including the disk lane, against a simulated private directory.
-// Use Node's AES-GCM to check nonce/tag layout, AAD and authentication failures.
-const files = new Map();
-const times = new Map();
-let failedRename = false;
-let beforeRead;
-Object.assign(fileIo, {
-  OpenMode: { CREATE: 1, WRITE_ONLY: 2, READ_ONLY: 4, TRUNC: 8 },
-  async mkdir() {},
-  async listFile(dir) { return [...files.keys()].map(key => key.slice(dir.length + 1)); },
-  async stat(path) { return { size: files.get(path).length, mtime: times.get(path) / 1000 }; },
-  async open(path) { return { fd: path }; },
-  async close() {},
-  async fsync() {},
-  async read(fd, buffer) {
-    await beforeRead?.();
-    new Uint8Array(buffer).set(files.get(fd));
-    return buffer.byteLength;
-  },
-  async write(fd, buffer) {
-    assert.ok(fd.endsWith('.tmp'));
-    files.set(fd, Buffer.from(buffer));
-    return buffer.byteLength;
-  },
-  async rename(temp, dest) {
-    if (failedRename) throw Error('disk full');
-    files.set(dest, files.get(temp));
-    times.set(dest, Date.now());
-    files.delete(temp);
-  },
-  async unlink(path) { files.delete(path); },
-  utimes(path, time) { times.set(path, time); }
-});
-Object.assign(cryptoFramework, {
-  CryptoMode: { ENCRYPT_MODE: 1, DECRYPT_MODE: 2 },
-  createSymKeyGenerator: () => ({ convertKey: async ({ data }) => ({ key: data.slice(), clearMem() {} }) }),
-  createCipher: alg => {
-    assert.equal(alg, 'AES256|GCM|NoPadding');
-    let cipher, encrypt;
-    return {
-      async init(mode, { key }, params) {
-        encrypt = mode === 1;
-        cipher = (encrypt ? createCipheriv : createDecipheriv)('aes-256-gcm', key, params.iv.data);
-        cipher.setAAD(params.aad.data);
-        if (!encrypt) cipher.setAuthTag(params.authTag.data);
-      },
-      async doFinal({ data }) {
-        const parts = [cipher.update(data), cipher.final()];
-        if (encrypt) parts.push(cipher.getAuthTag());
-        return { data: Uint8Array.from(Buffer.concat(parts)) };
-      }
-    };
-  }
-});
+import { files, times, failRename, interceptRead } from './platform/sealed.mjs';
+import { EncryptedChatArchive } from '../entry/src/main/ets/storage/EncryptedChatArchive.ets';
 function cache() {
   const device = new EncryptedSnapshotCache();
   device.bind('/private/cache');
@@ -69,7 +17,7 @@ function cache() {
 }
 const host = 'desktop-private';
 const kind = snapshotKind('home', pairingScope({ hostId: host, publicKeyB64: 'key' }), 'bot');
-test.beforeEach(() => { files.clear(); times.clear(); failedRename = false; beforeRead = undefined; });
+test.beforeEach(() => { files.clear(); times.clear(); failRename(false); interceptRead(undefined); });
 
 test('cold restore, random nonce, authenticated partition, tamper and atomic replacement', async () => {
   const device = cache();
@@ -78,11 +26,11 @@ test('cold restore, random nonce, authenticated partition, tamper and atomic rep
   const [path, sealed] = [...files][0];
   assert.ok(!path.includes(host) && !sealed.includes('private-session'));
   assert.equal((await cache().read(host, kind)).payload.home, 'private-session');
-  failedRename = true;
+  failRename(true);
   await device.write(host, kind, { home: 'not-committed' });
   assert.equal(files.size, 1);
   assert.equal((await cache().read(host, kind)).payload.home, 'private-session');
-  failedRename = false;
+  failRename(false);
   await device.write(host, kind, { home: 'new' });
   assert.notDeepEqual(files.get(path).subarray(0, 12), sealed.subarray(0, 12));
   await device.write('other', kind, { home: 'other' });
@@ -115,8 +63,8 @@ test('chat tails replace plaintext, restore from encrypted disk, expire separate
   assert.equal(await prefs.get('preview-v1'), '');
   assert.equal(files.size, 1);
   assert.ok(![...files.values()][0].includes('private preview'));
-  const kind = snapshotKind('tails', scope);
-  const saved = (await cache().read(host, kind)).payload.tails;
+  const saved = await new EncryptedChatArchive(cache().files, hosts).load(host, scope, 'old', () => true);
+  assert.equal(saved.sessionId, 'old');
   assert.ok(JSON.stringify(saved).includes('private preview'));
   assert.ok(!JSON.stringify(saved).includes('tool-secret'));
   t.mock.timers.tick(13 * 86400000);
@@ -124,6 +72,9 @@ test('chat tails replace plaintext, restore from encrypted disk, expire separate
   await tails.flush();
   t.mock.timers.tick(86400000);
   const restored = await openChatTailCache(context, hosts);
+  assert.equal(restored.pages().length, 0);
+  await restored.hydrate(host, scope, 'old');
+  await restored.hydrate(host, scope, 'new');
   assert.equal(restored.read(host, 'old'), undefined);
   assert.ok(restored.read(host, 'new'));
   await saveSnapshotPreference(context, false);
@@ -200,7 +151,7 @@ test('two observers can hydrate, but a late disk result loses to live data or re
   for (const clear of [false, true]) {
     const target = cache();
     const started = Promise.withResolvers(), release = Promise.withResolvers();
-    beforeRead = () => { started.resolve(); return release.promise; };
+    interceptRead(() => { started.resolve(); return release.promise; });
     const late = target.read(host, kind);
     await started.promise;
     const update = clear ? target.removeHost(host) : target.write(host, kind, { home: 'live' });

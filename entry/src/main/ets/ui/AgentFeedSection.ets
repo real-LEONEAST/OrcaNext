@@ -1,4 +1,4 @@
-import { agentNeedsYou, agentRunning, AgentActivityRow, AgentNotice } from '../rpc/AgentActivity';
+import { agentMonitoring, agentNeedsYou, agentRunning, agentWorking, AgentActivityRow, AgentNotice } from '../rpc/AgentActivity';
 import { formatRelativeTime } from '../rpc/BotRpc';
 import { ActionIcon, actionFocus } from './Chrome';
 import { agentSemanticStatus } from './models/Batch1Polish';
@@ -6,7 +6,7 @@ import { localized, localizedArgs } from './models/Localized';
 import { worktreeTitle } from './models/RecentWorktrees';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { HarnessIcon } from './primitives/HarnessIcon';
-import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { MonitoringWaveIcon, SemanticStatusDot, UnreadBellIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import {
@@ -57,8 +57,10 @@ export struct ActiveConversationRow {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
-          if (agentRunning(this.row.status)) {
+          if (agentWorking(this.row.status)) {
             WorkingSpinnerRing({ ringSize: 16, paused: this.paused, label: this.statusLabel() })
+          } else if (agentMonitoring(this.row.status)) {
+            MonitoringWaveIcon({ iconSize: 15, label: this.statusLabel() })
           } else {
             SemanticStatusDot({ status: agentSemanticStatus(this.row.status), dotSize: 8, label: this.statusLabel() })
           }
@@ -69,7 +71,7 @@ export struct ActiveConversationRow {
             Text(this.row.title)
               .fontSize(ROW_TITLE_MEDIUM.fontSize)
               .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(this.row.unread ? FontWeight.Medium : ROW_TITLE_MEDIUM.fontWeight)
+              .fontWeight(this.row.unread ? FontWeight.Bold : FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -102,6 +104,9 @@ export struct ActiveConversationRow {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
+            if (this.row.unread) {
+              UnreadBellIcon({ iconSize: 12 })
+            }
           }.width('100%').alignItems(VerticalAlign.Center)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%').alignItems(VerticalAlign.Top)
@@ -130,6 +135,19 @@ export struct AgentFeedSection {
   onRead: (row: AgentActivityRow) => void = () => {};
 
   @Builder
+  rowItem(row: AgentActivityRow) {
+    Row({ space: 4 }) {
+      Column() {
+        ActiveConversationRow({ row, paused: this.paused, onOpen: this.onOpen })
+      }.layoutWeight(1)
+      if (row.unread && row.time > 0) {
+        ActionIcon({ glyph: $r('sys.symbol.checkmark'), label: localizedArgs($r('app.string.agent_mark_read'), row.title),
+          action: () => this.onRead(row) })
+      }
+    }.width('100%').padding({ right: row.unread && row.time > 0 ? 4 : 0 })
+  }
+
+  @Builder
   section(title: string, rows: AgentActivityRow[]) {
     if (rows.length) {
       Row({ space: 6 }) {
@@ -145,21 +163,12 @@ export struct AgentFeedSection {
           .fontColor($r('app.color.orca_muted'))
       }.padding({ left: 4, top: 14, bottom: 6 })
       GroupedCard() {
-        ForEach(rows, (row: AgentActivityRow, index: number) => {
+        ForEach(rows.map(row => row.key), (key: string, index: number) => {
           if (index > 0) {
             GroupedDivider({ insetStart: DIVIDER_INSET_ICON })
           }
-          Row({ space: 4 }) {
-            Column() {
-              ActiveConversationRow({ row, paused: this.paused, onOpen: this.onOpen })
-            }.layoutWeight(1)
-            if (row.unread && row.time > 0) {
-              ActionIcon({ glyph: $r('sys.symbol.checkmark'), label: localizedArgs($r('app.string.agent_mark_read'), row.title),
-                action: () => this.onRead(row) })
-            }
-          }.width('100%').padding({ right: row.unread && row.time > 0 ? 4 : 0 })
-        }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.hostName, row.tree.displayName,
-          row.time, row.unread, row.status, row.agentType, row.model]))
+          this.rowItem(rows.find(row => row.key === key)!)
+        }, (key: string) => key)
       }
     }
   }

@@ -1,3 +1,5 @@
+import { hostConnectionDisplay } from '../entry/src/main/ets/ui/models/Presentation.ets';
+import { findBotConversation, beginBotHome } from '../entry/src/main/ets/app/BotConversations.ets';
 import test from 'node:test';
 import { parseHiddenTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import assert from 'node:assert/strict';
@@ -5,16 +7,17 @@ import { readFileSync } from 'node:fs';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
 import { preferences } from './platform/storage.mjs';
-import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
+import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
+import { chatPaneKey, sessionIdForPane } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { BOTS_MOBILE } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { LaunchPlaceStore } from '../entry/src/main/ets/storage/LaunchPlaceStore.ets';
-import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+import { snapshots, pairingScope, snapshotKind } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { chatMessageText } from '../entry/src/main/ets/rpc/AgentMail.ets';
-import { replaceTopDetail, SessionSelection } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { ChatDraft, Drafts, replaceTopDetail, SessionSelection } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import {
-  launchRoot, launchTab, publishedSession, verifyLaunch
+  launchDenied, launchRoot, launchTab, publishedSession, verifyLaunch
 } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
 import { publishedTab, reconcilePublishedTabs } from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 
@@ -82,6 +85,7 @@ function desktop() {
     groups: { list: read('groups'), read: read('history') }
   };
   env.client = {
+    chatTails: new ChatTailCache(),
     listHosts: () => env.hosts,
     getHostSnapshot: id => id === hostId ? env.host : undefined,
     rpcFor(id) { assert.equal(id, hostId); return env.rpc; },
@@ -96,7 +100,8 @@ function router(env, launch) {
     part(index, '  private syncRoute()', '  private foregroundChanged()'),
     part(index, '  private canShowFeedback()', '  private syncItemCounts()'),
     part(index, '  private handleBottomTabTap(', '  private openMoreTab('),
-    part(index, '  private changeSection(', '  @Builder\n  diagnosticsContent()'),
+    part(index, '  private openHomeBot(', '  // Called by ViewedActivity'),
+    part(index, '  private openDetail(', '  @Builder\n  diagnosticsContent()'),
     part(index, '  private selectHost(host:', '  private openHost('),
     part(index, '  onBackPress(): boolean', '  private compact()'),
     part(index, '  private receiveAgentClick()', '  private async openAgentClick('),
@@ -104,16 +109,17 @@ function router(env, launch) {
   ].join('\n');
   const page = methods(handlers, {
     SessionSelection, ConnectionState, launchRoot, launchTab, parseHiddenTabs, decodeAgentNotifyTarget: JSON.parse,
-    pairingScope, chatMessageText,
+    findBotConversation, beginBotHome, pairingScope, localized: key => key, $r: key => key,
+    verifyLaunch, launchDenied, ChatDraft, replaceTopDetail, sessionIdForPane,
     systemDateTime: { getUptime: Date.now, TimeType: { STARTUP: 0 } }, WorkspaceFilters: class {}
   }, part(index, 'class SessionRoute', '@Component\nstruct BotDetailPage'));
   const stack = [];
   const paths = {
     getAllPathName: () => stack.map(p => p.name), size: () => stack.length, getParamByIndex: i => stack[i]?.param,
-    pushPath: path => stack.push(path), clear: () => stack.splice(0), pop: () => stack.pop()
+    replacePath: path => stack.splice(-1, 1, path), pushPath: path => stack.push(path), clear: () => stack.splice(0), pop: () => stack.pop()
   };
   return Object.assign(page, {
-    launch, stack, paths, navigationRequest: 0, section: 'feed', topRoute: '', isForeground: true, locked: false,
+    launch, stack, paths, launchDraft: new ChatDraft(), drafts: new Drafts(), pageVisible: true, navigationRequest: 0, section: 'feed', topRoute: '', isForeground: true, locked: false,
     privacyChecked: true, privacyAgreed: true, securityReady: true, security: { privacyAccepted: () => true },
     client: env.client, clientReady: true, metrics: { width: 420, height: 780 }, compact: () => true, tabOrder: () => [],
     hostId: 'other', agentClick: '', pairingUri: '', reportChrome() {}, syncVisibleChat() {}, syncItemCounts() {}
@@ -221,27 +227,114 @@ test('no name matching, no reconnect. Identity, directory, RPC reference and aut
   }
 });
 
-test('Index previews a scoped tail in parallel without navigation, and removes it on verified restore', async t => {
+function cache(env, id = session.sessionId, homeBotId) {
+  const identity = pairingScope(env.host.profile);
+  env.client.chatTails.write(hostId, id, 'epoch', [{ itemId: 'msg', revision: 1, sequence: 1,
+    body: { kind: 'message', role: 'assistant', text: 'Last reply' } }],
+    homeBotId ? undefined : { worktreeId: env.tree.id, tabId: targetTab.id }, homeBotId, identity);
+}
+
+test('one scoped offline route with a draft survives slow status, then promotes in place after verification', async t => {
   const { env, page, writes } = fixture(t);
   const gate = Promise.withResolvers();
   env.before = key => key === 'status' ? gate.promise : undefined;
-  const identity = pairingScope(env.host.profile);
-  env.client.chatTails = new ChatTailCache();
-  env.client.chatTails.write(hostId, session.sessionId, 'epoch', [{ itemId: 'msg', revision: 1, sequence: 1,
-    body: { kind: 'message', role: 'assistant', text: 'Last reply' } }],
-    { worktreeId: env.tree.id, tabId: targetTab.id }, undefined, identity);
+  cache(env);
   page.tryLaunch();
   await settle();
-  assert.equal(page.previewText(page.launchPreview), 'Last reply');
+  assert.equal(chatMessageText(page.launchPreview.items[0].body), 'Last reply');
   assert.deepEqual(env.calls, [['status']]);
-  assert.deepEqual([page.stack, env.selected, writes], [[], [], []]);
+  assert.equal(page.stack[0].name, 'launch-preview');
+  assert.deepEqual(env.selected, [hostId]);
+  assert.deepEqual(writes, [{ ...session, attempts: 1 }]);
+  assert.equal(page.launchCurrent(page.pendingLaunch), true);
   env.host.profile.publicKeyB64 = 'replacement';
-  assert.equal(page.previewCurrent(page.launchPreview), false);
+  assert.equal(page.launchCurrent(page.pendingLaunch), false);
   env.host.profile.publicKeyB64 = 'original-key';
+  page.launchDraft.editText('local draft');
+  t.mock.timers.tick(6000);
+  await settle();
+  assert.equal(page.stack[0].name, 'launch-preview');
+  assert.equal(writes.at(-1).attempts, 0);
+  const preview = part(index, "if (name === 'launch-preview')", "} else if (name === 'session')");
+  assert.match(preview, /ChatPane[^]*draft: this.launchDraft[^]*online: false, connectionEpoch: 0/);
+  assert.doesNotMatch(preview, /onVisibleTail|onOpenItem|onView|onReady|markRead/);
   gate.resolve();
   await settle();
   assert.equal(page.launchPreview, undefined);
+  assert.equal(page.stack.length, 1);
   assert.equal(page.stack[0].param.publishedSessionId, session.sessionId);
+  assert.equal(page.drafts.chat(hostId, session.sessionId).text, 'local draft');
+});
+
+test('offline and timed-out previews remain readable, confirmed absence exits to the safe parent', async t => {
+  const { env, page } = fixture(t);
+  cache(env);
+  env.host.state = ConnectionState.Idle;
+  page.tryLaunch();
+  await settle();
+  assert.deepEqual(env.calls, []);
+  assert.equal(page.stack[0].name, 'launch-preview');
+  env.host.state = ConnectionState.Connected;
+  env.before = async () => { throw new RpcError('timeout', 'slow'); };
+  page.checkLaunch();
+  await settle();
+  assert.equal(page.stack[0].name, 'launch-preview');
+  env.before = undefined;
+  env.activity.worktrees = [];
+  page.checkLaunch();
+  await settle();
+  assert.deepEqual(page.stack, []);
+  assert.equal(page.section, 'agents');
+  assert.equal(page.launchPreview, undefined);
+});
+
+for (const reason of ['permission_denied', 'repaired', 'removed', 'cleared', 'missing-tab']) {
+  test('local preview cannot survive ' + reason, async t => {
+    const { env, page } = fixture(t);
+    cache(env);
+    const gate = Promise.withResolvers();
+    env.before = async key => {
+      if (key === 'status') await gate.promise;
+      if (reason === 'permission_denied') throw new RpcError(reason, 'denied');
+    };
+    page.tryLaunch();
+    await settle();
+    assert.equal(page.stack.length, 1);
+    if (reason === 'repaired') env.host.profile.pairedDeviceId = 'new';
+    if (reason === 'removed') env.hosts.pop();
+    if (reason === 'cleared') env.client.chatTails.keepHosts([]);
+    if (reason === 'missing-tab') env.tabs.tabs.pop();
+    page.checkLaunch();
+    gate.resolve();
+    await settle();
+    assert.equal(page.launchPreview, undefined);
+    assert.deepEqual(page.stack, []);
+  });
+}
+
+test('Bot preview needs exact scoped directory and a matching tail, verifies the stable id before enabling actions', async t => {
+  const { env, page } = fixture(t, chat);
+  const identity = pairingScope(env.host.profile);
+  const key = snapshotKind('chats', identity, bot.botId);
+  t.mock.method(snapshots, 'read', async (id, kind) => {
+    assert.equal(id, hostId);
+    assert.equal(kind, key);
+    return { payload: { chats: [{ id: chat.chatId, liveSessionId: 'original-live', home: true }] } };
+  });
+  cache(env, 'original-live', bot.botId);
+  env.host.state = ConnectionState.Reconnecting;
+  page.tryLaunch();
+  await settle();
+  assert.equal(page.launchPreview.sessionId, 'original-live');
+  assert.deepEqual(env.calls, []);
+  page.launchDraft.editText('draft');
+  env.host.state = ConnectionState.Connected;
+  page.checkLaunch();
+  await settle();
+  assert.equal(page.stack.length, 1);
+  assert.equal(page.stack[0].param.chat.liveSessionId, 'live-now');
+  assert.equal(page.stack[0].param.selectTab, false);
+  assert.equal(page.drafts.chat(hostId, 'live-now').text, 'draft');
 });
 
 test('only first interactive foreground counts. At 999ms one exact detail opens over its logical root', async t => {
@@ -249,7 +342,7 @@ test('only first interactive foreground counts. At 999ms one exact detail opens 
   const gate = Promise.withResolvers();
   env.before = key => key === 'tabs' ? gate.promise : undefined;
   for (const [field, value] of [
-    ['isForeground', false], ['privacyAgreed', false], ['privacyChecked', false], ['locked', true],
+    ['isForeground', false], ['pageVisible', false], ['sheetOpen', true], ['privacyAgreed', false], ['privacyChecked', false], ['locked', true],
     ['security', undefined], ['appLock', { isLocked: () => true }], ['clientReady', false], ['metrics', { width: 0, height: 0 }]
   ]) {
     const previous = page[field];
@@ -264,7 +357,8 @@ test('only first interactive foreground counts. At 999ms one exact detail opens 
   page.tryLaunch();
   await settle();
   t.mock.timers.tick(999);
-  assert.deepEqual(writes, []);
+  assert.deepEqual(writes, [{ ...session, attempts: 1 }]);
+  assert.equal(launch.decided, true);
   gate.resolve();
   await settle();
   page.tryLaunch();
@@ -282,7 +376,7 @@ test('only first interactive foreground counts. At 999ms one exact detail opens 
   assert.equal(writes.at(-1).kind, 'tab');
 });
 
-test('at exactly 1s slow network is out of budget and late results cannot overwrite a new page', async t => {
+test('missing mapping shows its safe root and late network results cannot overwrite a new page', async t => {
   const { env, launch, page, writes } = fixture(t);
   const gate = Promise.withResolvers();
   env.before = () => gate.promise;
@@ -290,7 +384,8 @@ test('at exactly 1s slow network is out of budget and late results cannot overwr
   await settle();
   t.mock.timers.tick(1000);
   assert.equal(launch.decided, true);
-  assert.equal(page.section, 'feed');
+  assert.equal(page.section, 'agents');
+  assert.deepEqual(page.stack, []);
   page.changeSection('activity');
   gate.resolve();
   await settle();
@@ -300,24 +395,44 @@ test('at exactly 1s slow network is out of budget and late results cannot overwr
   assert.equal(writes.at(-1).tab, 'activity');
 });
 
-test('wait briefly for an already connecting host and recheck epoch after the attempt flush', async t => {
+test('exactly 1s is too late for pending local I/O, and no online request or selection can escape', async t => {
   const { env, launch, page, prefs } = fixture(t);
-  env.host.state = ConnectionState.Connecting;
   const gate = Promise.withResolvers();
   prefs.flush = () => gate.promise;
+  cache(env);
   page.tryLaunch();
   await settle();
   assert.deepEqual(env.calls, []);
+  t.mock.timers.tick(1000);
+  assert.equal(launch.decided, true);
+  gate.resolve();
+  await settle();
+  assert.deepEqual([page.stack, env.calls, env.selected], [[], [], []]);
+});
+
+test('a connecting host starts no poll, authenticates on host signal and rechecks epoch after tabs', async t => {
+  const { env, page } = fixture(t);
+  env.host.state = ConnectionState.Connecting;
+  const gate = Promise.withResolvers();
+  env.before = key => key === 'tabs' ? gate.promise : undefined;
+  page.tryLaunch();
+  await settle();
+  t.mock.timers.tick(1500);
+  assert.deepEqual(env.calls, []);
+  assert.equal(page.section, 'agents');
   env.host.state = ConnectionState.Connected;
-  t.mock.timers.tick(25);
+  page.checkLaunch();
+  page.checkLaunch();
   await settle();
   assert.equal(env.calls.at(-1)[0], 'tabs');
   env.host.connectionEpoch++;
   gate.resolve();
   await settle();
-  assert.equal(launch.decided, true);
   assert.deepEqual(page.stack, []);
-  assert.deepEqual(env.selected, []);
+  assert.deepEqual(env.selected, [hostId]);
+  page.checkLaunch();
+  await settle();
+  assert.equal(page.stack.length, 1);
 });
 
 test('Want precedence is sticky before and after consumption. Preserve the separate 20s notification path', async t => {
@@ -354,7 +469,7 @@ test('manual navigation, gestures, overlays, foreground loss, lock, destruction 
     p => p.changeSection('activity'), p => p.changeSection('feed'), p => p.selectHost(env.host.profile),
     p => p.handleBottomTabTap('more'), p => p.openPairing(), p => p.openDiagnostics(hostId),
     p => p.openSessionFilter(), p => p.onBackPress(), p => p.navigationRequest++,
-    p => p.locked = true, p => p.isForeground = false, p => p.launch.background(), p => p.launch.dispose(),
+    p => p.pageVisible = false, p => p.sheetOpen = true, p => p.locked = true, p => p.isForeground = false, p => p.launch.background(), p => p.launch.dispose(),
     p => p.launch.removeHost(hostId), p => p.stack.push({ name: 'manual' }),
     p => { p.agentClick = '{}'; p.openAgentClick = () => {}; p.receiveAgentClick(); }
   ]) {
@@ -385,10 +500,10 @@ test('real detail handlers bypass the preview and active tab, and return to feed
     part(detail, '  aboutToAppear()', '  private adoptCreatedSession()'),
     part(detail, '  private applyTabSnapshot(', '  private targetReady()'),
     part(detail, '  private select(tab?', '  @Builder')
-  ].join('\n'), { parseAgentViewPreference: () => 'tui', publishedSession, publishedTab, reconcilePublishedTabs });
+  ].join('\n'), { pairingScope, sessionIdForPane, parseAgentViewPreference: () => 'tui', publishedSession, publishedTab, reconcilePublishedTabs });
   Object.assign(view, {
     hostId, restoredTabs: route.restoredTabs, restoredSessionId: route.publishedSessionId, worktree: route.tree,
-    service: { observeHosts() {} }, selection: route.selection, drafts: { chat: (_, id) => ({ id }) },
+    service: { observeHosts() {}, getHostSnapshot: () => env.host }, selection: route.selection, drafts: { chat: (_, id) => ({ id }) },
     views: [], tabs: [], epoch: '', version: -1, selectedId: '',
     onSelection(id) { selected.push(id); page.sessionSelected(route, id); },
     onRestoreMissing() { page.restoreMissing(route); },
@@ -540,4 +655,304 @@ test('both compact and wide navigation allow one create route at a time and prom
     assert.equal(stack.length, 2);
     assert.equal(stack[1].param.hostId, 'b');
   }
+});
+
+for (const compact of [true, false]) {
+  test('same restored detail stays single and Back reveals its root, compact=' + compact, async t => {
+    const { env, page } = fixture(t);
+    page.compact = () => compact;
+    page.activateRestored = route => route.restored = false;
+    cache(env);
+    page.tryLaunch();
+    await settle();
+    const route = page.stack[0].param;
+    page.openDetail('session', route);
+    assert.equal(route.restored, false);
+    assert.equal(page.stack.length, 1);
+    page.popPage();
+    assert.equal(page.section, 'agents');
+    assert.equal(page.stack.length, 0);
+  });
+}
+for (const action of ['pair', 'notification', 'back', 'gesture', 'manual']) {
+  test(action + ' retires the pending preview and its delayed verification', async t => {
+    const { env, page } = fixture(t);
+    cache(env);
+    const gate = Promise.withResolvers();
+    env.before = () => gate.promise;
+    page.tryLaunch();
+    await settle();
+    assert.equal(page.stack[0].name, 'launch-preview');
+    if (action === 'notification') {
+      page.agentClick = '{}';
+      page.openAgentClick = () => {};
+      page.receiveAgentClick();
+    } else if (action === 'pair') {
+      page.pairingUri = 'orca://pair?code=sample';
+      page.receivePairing();
+    } else if (action === 'back') {
+      assert.equal(page.onBackPress(), true);
+    } else if (action === 'gesture') {
+      page.paths.pop();
+      page.syncRoute();
+    } else page.changeSection('activity');
+    gate.resolve();
+    await settle();
+    assert.equal(page.stack.length, 0);
+    assert.equal(page.launchPreview, undefined);
+    assert.deepEqual(env.calls, [['status']]);
+    assert.equal(page.section, action === 'manual' ? 'activity' : 'agents');
+  });
+}
+
+for (const compact of [true, false]) {
+  test('a tap commits detail before any awaited RPC and late A cannot displace B, compact=' + compact, async t => {
+    const { page, env } = fixture(t);
+    page.compact = () => compact;
+    const gate = Promise.withResolvers();
+    env.before = () => gate.promise;
+    const target = { hostId, paneKey: chatPaneKey('live-now'), worktreeId: 'folder:folder' };
+    const first = page.openAgent(target);
+    assert.equal(page.stack[0].name, 'opening-session');
+    page.openAgent(target);
+    assert.equal(page.stack.length, 1);
+    t.mock.timers.tick(2000);
+    const b = page.openAgent({ hostId, paneKey: chatPaneKey('wanted'), worktreeId: env.tree.id }, env.tree);
+    assert.equal(page.stack.length, 1);
+    assert.equal(page.stack[0].name, 'session');
+    assert.equal(page.stack[0].param.tree.id, env.tree.id);
+    gate.resolve();
+    await Promise.all([first, b]);
+    assert.equal(page.stack[0].name, 'session');
+    assert.deepEqual(env.calls, [['listing']]);
+    page.popPage();
+    assert.equal(page.stack.length, 0);
+  });
+}
+
+test('pending Bot lookup is backable, offline stays retryable, cold and warm homes never await open', async t => {
+  const { page, env } = fixture(t);
+  const gate = Promise.withResolvers();
+  env.before = () => gate.promise;
+  const target = { hostId, paneKey: chatPaneKey('live-now'), worktreeId: 'folder:folder' };
+  const first = page.openAgent(target);
+  page.popPage();
+  gate.resolve();
+  await first;
+  assert.equal(page.stack.length, 0);
+  env.host.state = ConnectionState.Idle;
+  await page.openAgent(target);
+  assert.ok(page.openingProblem);
+  const opening = page.stack[0].param;
+  env.host.state = ConnectionState.Connected;
+  await page.resolveAgent(opening);
+  assert.equal(page.stack[0].name, 'bot-chat');
+  page.popPage();
+  env.calls = [];
+  const row = { hostId, bot: env.listing.bots[0] };
+  page.openHomeBot(row);
+  assert.equal(page.stack[0].name, 'home-bot-chat');
+  assert.equal(page.stack[0].param.verifyHome, true);
+  assert.equal(page.stack[0].param.chat.id, '');
+  page.popPage();
+  cache(env, 'warm', row.bot.id);
+  page.openHomeBot(row);
+  assert.equal(page.stack[0].param.chat.id, 'warm');
+  assert.deepEqual(env.calls, []);
+});
+
+test('ordinary session subscribes only while shown, drops retired frames and resumes once per connection', async t => {
+  const { env } = fixture(t);
+  const view = methods(part(detail, '  private updatePresence(', '  private applyTabSnapshot('),
+    { ConnectionState, pairingScope, hostConnectionDisplay, isPublishedTabSnapshot: () => true });
+  const streams = [], frames = [];
+  const list = Promise.withResolvers();
+  const rpc = {
+    listTabs: () => list.promise,
+    subscribeTabs(tree, emit) {
+      assert.equal(tree, 'id:' + env.tree.id);
+      const stream = { emit, closed: 0, async unsubscribe() { this.closed++; } };
+      streams.push(stream);
+      return stream;
+    }
+  };
+  env.client.rpcFor = () => rpc;
+  let shown = false;
+  Object.assign(view, { hostId, worktree: env.tree, service: env.client, visible: true, present: false,
+    connectionDisplay: hostConnectionDisplay(),
+    state: ConnectionState.Connected, generation: 0, startedEpoch: 0, connectionEpoch: 4, capabilityRequest: 0,
+    selectionVersion: 0, isCurrentRoute: () => shown, tabsClosed() {}, readCapabilities() {}, cancelBrowserFocus() {},
+    publishView() {}, views: [{ kind: 'chat', target: 'wanted' }], applyTabs: event => frames.push(event),
+    applyTabSnapshot: () => assert.fail('late list') });
+  view.ensureTabs();
+  assert.equal(streams.length, 0);
+  shown = true;
+  view.updatePresence(true);
+  view.updatePresence(true);
+  view.ensureTabs();
+  assert.equal(streams.length, 1);
+  const frame = { type: 'snapshot', ...env.tabs };
+  streams[0].emit(frame);
+  for (const ms of [10000, 600000, 10]) {
+    shown = false;
+    view.updatePresence(false);
+    view.ensureTabs();
+    t.mock.timers.tick(ms);
+    assert.equal(view.views[0].target, 'wanted');
+    streams.at(-1).emit(frame);
+    assert.equal(streams.at(-1).closed, 1);
+    shown = true;
+    view.updatePresence(true);
+    view.updatePresence(true);
+    assert.equal(streams.filter(s => !s.closed).length, 1);
+  }
+  env.host.connectionEpoch++;
+  view.ensureTabs();
+  view.ensureTabs();
+  assert.equal(streams.length, 5);
+  assert.equal(streams.filter(s => !s.closed).length, 1);
+  streams.at(-1).emit(frame);
+  list.resolve(env.tabs);
+  await settle();
+  assert.deepEqual(frames, [frame, frame]);
+  view.aboutToDisappear();
+  assert.equal(streams.every(s => s.closed === 1), true);
+});
+
+test('D2 a legacy summary without a pane opens a backable placeholder without reading another session', async t => {
+  const { page, env } = fixture(t);
+  const scope = pairingScope(env.host.profile);
+  cache(env, 'A');
+  cache(env, 'B');
+  const target = { hostId, worktreeId: env.tree.id, paneKey: '', previewPairing: scope };
+  env.host.state = ConnectionState.Idle;
+  await page.openAgent(target, env.tree);
+  assert.equal(page.stack[0].name, 'opening-session');
+  const opening = page.stack[0].param;
+  assert.equal(opening.preview, undefined);
+  env.host.state = ConnectionState.Connected;
+  await page.resolveAgent(opening);
+  assert.equal(page.stack[0].name, 'opening-session');
+  assert.deepEqual(env.calls, []);
+  page.popPage();
+  assert.equal(page.stack.length, 0);
+  await page.openAgent({...target,previewPairing:'stale',paneKey:chatPaneKey('A')},env.tree);
+  assert.equal(page.stack.length,0);
+});
+
+for(const value of ['replacement',''])test('opening-session preserves a new edit through the old send callback and route swap: '+value,async t=>{
+  const {env,page}=fixture(t);
+  cache(env);
+  const scope=pairingScope(env.host.profile);
+  const live=page.drafts.chat(hostId,session.sessionId,scope);
+  live.editText('sent');
+  live.busy=true;
+  live.pendingVersion=live.version;
+  const message=live.pendingSend={envelope:{clientOperationId:'op'}};
+  const gate=Promise.withResolvers();
+  env.before=key=>key==='tree'?gate.promise:undefined;
+  const opening=page.openAgent({hostId,paneKey:chatPaneKey(session.sessionId),worktreeId:env.tree.id});
+  assert.equal(page.stack.at(-1).name,'opening-session');
+  const copy=page.openingDraft;
+  copy.editText('first');
+  copy.editText(value);
+  const pane=source('ui/ChatPane');
+  const sender=methods(part(pane,'  private settleSend(', '  private settlePublishedSend('));
+  Object.assign(sender,{draft:live,service:{},scheduleBottom:()=>{}}).settleSend(message);
+  live.busy=false;
+  gate.resolve();
+  await opening;
+  assert.equal(page.stack.at(-1).name,'session');
+  assert.equal(page.drafts.chat(hostId,session.sessionId,scope).text,value);
+  assert.equal(copy.pendingSend,undefined);
+  assert.equal(live.pendingSend,undefined);
+});
+
+for(const preview of [true,false])test('directory result cannot discard an independent editor before a versioned choice '+preview,async t=>{
+  const {env,page}=fixture(t);
+  cache(env);
+  const live=page.drafts.chat(hostId,session.sessionId,pairingScope(env.host.profile));
+  const gate=Promise.withResolvers();
+  env.before=key=>key==='tree'?gate.promise:undefined;
+  const opening=page.openAgent({hostId,paneKey:chatPaneKey(session.sessionId),worktreeId:env.tree.id});
+  const copy=page.openingDraft;
+  copy.editText('mine');
+  live.editText('other');
+  gate.resolve();
+  await opening;
+  assert.equal(page.stack.at(-1).name,'opening-session');
+  assert.ok(copy.previewConflict);
+  const version=copy.originalVersion;
+  live.editText('newer');
+  copy.choosePreview(preview,version);
+  assert.deepEqual([copy.text,copy.originalText,copy.previewConflict],['mine','newer',true]);
+  copy.choosePreview(preview,copy.originalVersion);
+  assert.equal(copy.holdPreview(),false);
+  assert.equal(live.text,preview?'mine':'newer');
+  assert.equal(copy.text,live.text);
+  await page.resolveAgent(page.stack.at(-1).param);
+  assert.equal(page.stack.at(-1).name,'session');
+});
+
+for(const keep of [true,false])test('startup verification waits for composition and an explicit draft choice '+keep, async t=>{
+  const {env,page}=fixture(t);
+  cache(env);
+  const live=page.drafts.chat(hostId,session.sessionId,pairingScope(env.host.profile));
+  env.host.state=ConnectionState.Idle;
+  page.tryLaunch();await settle();
+  const copy=page.launchDraft;
+  copy.composing=true;
+  env.host.state=ConnectionState.Connected;
+  page.checkLaunch();await settle();
+  assert.equal(page.stack[0].name,'launch-preview');
+  copy.composing=false;copy.editText('here');live.editText('there');
+  page.checkLaunch();await settle();
+  assert.equal(page.stack[0].name,'launch-preview');
+  assert.equal(copy.previewConflict,true);
+  copy.choosePreview(keep,copy.originalVersion);
+  page.checkLaunch();await settle();
+  assert.equal(page.stack[0].name,'session');
+  assert.equal(live.text,keep?'here':'there');
+});
+
+test('discardHostPages ignores undefined and unrelated nav params while retiring target host routes', () => {
+  class SessionRoute { constructor(hostId) { this.hostId = hostId; this.calls = []; this.refreshTabs = shown => this.calls.push(shown); } }
+  class BotRoute { constructor(hostId) { this.hostId = hostId; this.refreshTabs = () => {}; } }
+  class BotItemsRoute { constructor(hostId) { this.hostId = hostId; } }
+  class OpeningSession { constructor(hostId) { this.hostId = hostId; this.generation = 0; } }
+  class BotCatalogRoute { constructor(hostId) { this.hostId = hostId; } }
+  class HostToolsRoute { constructor(hostId) { this.hostId = hostId; } }
+  const source = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const fn = source.match(/^  private discardHostPages\([^]*?^  }/m)?.[0];
+  assert.ok(fn);
+  const js = ts.transpileModule('class Page {\n' + fn + '\n}', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const Page = Function('SessionRoute', 'BotRoute', 'BotItemsRoute', 'OpeningSession', 'BotCatalogRoute', 'HostToolsRoute', js + '\nreturn Page;')(
+    SessionRoute, BotRoute, BotItemsRoute, OpeningSession, BotCatalogRoute, HostToolsRoute);
+  const kept = new SessionRoute('h2');
+  const dropped = new SessionRoute('h1');
+  const opening = new OpeningSession('h1');
+  const stack = [undefined, { unrelated: true }, dropped, kept, opening];
+  let retired = 0;
+  let synced = 0;
+  const page = Object.assign(new Page(), {
+    detailCount: { hostId: 'h1' },
+    navigationRequest: 0,
+    openingDraft: { retire: () => { retired++; } },
+    launchDraft: { retire: () => { retired++; } },
+    syncRoute: () => { synced++; },
+    exitPreview: () => {},
+    paths: {
+      size: () => stack.length,
+      getParamByIndex: i => stack[i],
+      removeByIndexes: idxs => { for (const i of idxs.sort((a, b) => b - a)) stack.splice(i, 1); }
+    }
+  });
+  page.discardHostPages('h1');
+  assert.equal(page.detailCount, undefined);
+  assert.equal(opening.generation, 1);
+  assert.equal(retired, 1);
+  assert.equal(synced, 1);
+  assert.deepEqual(dropped.calls, [false]);
+  assert.deepEqual(kept.calls, []);
+  assert.deepEqual(stack, [undefined, { unrelated: true }, kept]);
 });

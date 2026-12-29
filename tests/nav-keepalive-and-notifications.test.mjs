@@ -226,7 +226,7 @@ test('opening a banner reuses the verified workspace and leaves other prompts in
   assert.equal(notificationManager.published[2].notificationSlotType, notificationManager.SlotType.SERVICE_INFORMATION);
   const page = Object.assign(handlers(index, ['openAgent'], index.slice(index.indexOf('class SessionRoute'),
     index.indexOf('class BotRoute'))), {
-    client: service, agentFeed: feed, notifier: () => notify, navigationRequest: 0,
+    interactive: () => true, client: service, agentFeed: feed, notifier: () => notify, navigationRequest: 0,
     selectHost() {}, openDetail(name, route) { this.opened = { name, route }; }
   });
   const tapped = snapshot.notices[0];
@@ -255,7 +255,7 @@ test('a notification waiting for a connection opens on the host signal and respe
   const host = { state: ConnectionState.Connecting };
   const opened = [];
   const page = Object.assign(handlers(index, ['openAgentClick']), {
-    client: { getHostSnapshot: () => host }, navigationRequest: 1, openAgent: item => opened.push(item)
+    interactive: () => true, client: { getHostSnapshot: () => host }, navigationRequest: 1, openAgent: item => opened.push(item)
   });
   const first = page.openAgentClick(alert(1), 1);
   page.navigationRequest++;
@@ -271,4 +271,22 @@ test('a notification waiting for a connection opens on the host signal and respe
   t.mock.timers.tick(20000);
   await failed;
   assert.equal(page.agentProblem, 'app.string.agent_problem_not_connected');
+});
+
+test('an already connected notification waits for an unlocked visible page within its own deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const opened = [];
+  const page = Object.assign(handlers(index, ['openAgentClick']), {
+    interactive() { return this.visible; }, visible: false,
+    client: { getHostSnapshot: () => ({ state: ConnectionState.Connected }) },
+    navigationRequest: 2, openAgent: item => opened.push(item)
+  });
+  const request = page.openAgentClick(alert(4), 2);
+  t.mock.timers.tick(15000);
+  page.resumeNotice();
+  assert.deepEqual(opened, []);
+  page.visible = true;
+  page.resumeNotice();
+  await request;
+  assert.deepEqual(opened.map(x => x.key), [alert(4).key]);
 });

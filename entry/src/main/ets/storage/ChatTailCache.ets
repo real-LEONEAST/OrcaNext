@@ -1,15 +1,16 @@
+import { ReadingPosition, validPosition } from '../ui/models/ReadingAnchor';
 import { utf8 } from '../protocol/Bytes';
 import { AgentMail, agentMail, chatMessageText, inputSource, mailCategory, mailHarness, mailItems } from '../rpc/AgentMail';
 import type { BotItemSummary } from '../rpc/BotItemMail';
 import type { ChatContentFields, ChatItem, ChatItemBody, ChatTextBlock } from '../rpc/RuntimeRpc';
 import { AutomationSnapshot, readAutomationMessage } from '../ui/models/AutomationMessage';
 
-export const CHAT_TAIL_LIMIT = 50;
+import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES, CHAT_DISK_SESSION_LIMIT, CHAT_MEMORY_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES, CHAT_PERSISTED_ITEM_LIMIT, PREVIEW_GRACE_MS, WRITE_DELAY_MS } from './CachePolicy';
+
+// The serialized array codec is only for legacy v1 import/export.
 export const CHAT_CACHE_SESSIONS = 12;
 export const CHAT_CACHE_BYTES = 1024 * 1024;
-const SESSION_BYTES = 128 * 1024;
 const TEXT_LIMIT = 12000;
-const WRITE_DELAY_MS = 600;
 const DEDUP_RENEW_MS = 3600000;
 
 export interface ChatCacheLocation {
@@ -18,6 +19,7 @@ export interface ChatCacheLocation {
 }
 
 export interface CachedChatTail {
+  position?: ReadingPosition;
   savedAt?: number;
   pairing?: string;
   hostId: string;
@@ -26,6 +28,24 @@ export interface CachedChatTail {
   items: ChatItem[];
   location?: ChatCacheLocation;
   homeBotId?: string;
+}
+
+export interface ChatArchive {
+  identity(host: string): string;
+  homeTarget(host: string, scope: string, bot: string): string | undefined;
+  home(host: string, scope: string, bot: string): Promise<string>;
+  load(host: string, pairing: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined>;
+  save(page: CachedChatTail, current: () => boolean): Promise<boolean>;
+  remove(host: string, pairing: string, session: string): Promise<void>;
+  retryRemoval(host: string, pairing: string, session: string): Promise<void>;
+  retryRemovals?(): Promise<void>;
+  forget(host: string): Promise<void>;
+  touch(host: string, pairing: string, session: string): void;
+}
+
+interface Hydration {
+  host: string;
+  promise?: Promise<CachedChatTail | undefined>;
 }
 
 interface CacheEntry {
@@ -451,7 +471,200 @@ function previewItem(item: ChatItem): ChatItem | undefined {
 }
 
 export class ChatTailCache {
+  private readonly leases = new Map<string, number>();
+  private revision = 0;
+
+  lease(host: string, session: string): () => boolean {
+    const key = this.key(host, session);
+    const revision = this.leases.get(key) ?? ++this.revision;
+    this.leases.set(key, revision);
+    return () => this.enabled && this.leases.get(key) === revision;
+  }
+  private readonly loading = new Map<string, Hydration>();
+  private readonly knownHosts = new Set<string>();
+  private readonly dirty = new Map<string, CachedChatTail>();
+  private readonly dirtyBytes = new Map<string, number>();
+  private readonly failed = new Set<CachedChatTail>();
+  private dirtyTotalBytes = 0;
+  private drainingRetries = false;
+  private readonly writing = new Set<CachedChatTail>();
+  private readonly archive?: ChatArchive;
+
+  readonly previewGraceMs = PREVIEW_GRACE_MS;
+
+  hydrateHome(host: string, pairing: string, bot: string): Promise<CachedChatTail | undefined> | undefined {
+    const disk = this.archive;
+    if (!this.enabled || !disk || !pairing || !validId(bot) || disk.identity(host) !== pairing) return undefined;
+    return disk.home(host, pairing, bot).then(async (session: string): Promise<CachedChatTail | undefined> => {
+      if (!validId(session) || !this.enabled || disk.identity(host) !== pairing) return undefined;
+      const page = await this.hydrate(host, pairing, session);
+      if (!page || page.homeBotId !== bot || page.pairing !== pairing || page.sessionId !== session) return undefined;
+      return this.localPreview(host, pairing, session, '', '', bot);
+    });
+  }
+
+  hydrate(host: string, pairing: string, session: string): Promise<CachedChatTail | undefined> {
+    const disk = this.archive;
+    if (!this.enabled || !pairing || !validId(session) || (disk && disk.identity(host) !== pairing)) {
+      return Promise.resolve(undefined);
+    }
+    const key = this.key(host, session);
+    const hit = this.localPreview(host, pairing, session) ?? this.dirty.get(key);
+    if (hit?.pairing === pairing && this.current(hit)) {
+      if (!this.entries.has(key)) this.restore([hit]);
+      this.read(host, session);
+      return Promise.resolve(hit);
+    }
+    if (!disk) return Promise.resolve(undefined);
+    const inflight = this.loading.get(key);
+    if (inflight?.promise) return inflight.promise;
+    this.knownHosts.add(host);
+    const job: Hydration = { host };
+    this.loading.set(key, job);
+    const current = (): boolean => this.enabled && this.loading.get(key) === job && disk.identity(host) === pairing;
+    job.promise = disk.load(host, pairing, session, current).then(page => {
+      if (!current() || !page || page.hostId !== host || page.sessionId !== session || page.pairing !== pairing ||
+        !this.current(page)) return undefined;
+      this.restore([page]);
+      return this.localPreview(host, pairing, session);
+    }).catch(() => undefined).finally(() => {
+      if (this.loading.get(key) === job) this.loading.delete(key);
+    });
+    return job.promise;
+  }
+
+  private deleteDirty(key: string): void {
+    const prior = this.dirty.get(key);
+    if (prior) {
+      this.failed.delete(prior);
+      this.dirty.delete(key);
+    }
+    const bytes = this.dirtyBytes.get(key);
+    if (bytes !== undefined) {
+      this.dirtyTotalBytes -= bytes;
+      this.dirtyBytes.delete(key);
+    }
+  }
+
+  private touchDirty(key: string): void {
+    const page = this.dirty.get(key);
+    if (!page) return;
+    this.dirty.delete(key);
+    this.dirty.set(key, page);
+  }
+
+  private trimDirty(keep: string): void {
+    if (this.dirty.size <= CHAT_DISK_SESSION_LIMIT && this.dirtyTotalBytes <= CHAT_DISK_TOTAL_BYTES) return;
+    for (const candidate of Array.from(this.dirty.keys())) {
+      if (this.dirty.size <= CHAT_DISK_SESSION_LIMIT && this.dirtyTotalBytes <= CHAT_DISK_TOTAL_BYTES) break;
+      if (candidate === keep || candidate === this.pinned) continue;
+      this.deleteDirty(candidate);
+    }
+  }
+
+  private markDirty(key: string): void {
+    const entry = this.entries.get(key);
+    if (!this.archive || !entry) return;
+    const page = entry.page;
+    const snapshot: CachedChatTail = { hostId: page.hostId, pairing: page.pairing, sessionId: page.sessionId,
+      epoch: page.epoch, location: page.location, homeBotId: page.homeBotId, items: page.items,
+      savedAt: page.savedAt, position: page.position };
+    this.deleteDirty(key);
+    this.dirty.set(key, snapshot);
+    this.dirtyBytes.set(key, entry.bytes);
+    this.dirtyTotalBytes += entry.bytes;
+    this.trimDirty(key);
+  }
+
+  private invokeSave(disk: ChatArchive, page: CachedChatTail, current: () => boolean): Promise<boolean> {
+    try {
+      return Promise.resolve(disk.save(page, current));
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
+  }
+
+  private saveOne(disk: ChatArchive, key: string, page: CachedChatTail): Promise<boolean> {
+    this.writing.add(page);
+    const current = (): boolean => this.enabled && this.dirty.get(key) === page &&
+      disk.identity(page.hostId) === page.pairing;
+    return this.invokeSave(disk, page, current).then((committed: boolean) => {
+      this.writing.delete(page);
+      if (committed || !current()) {
+        if (this.dirty.get(key) === page) this.deleteDirty(key);
+        return true;
+      }
+      this.failed.add(page);
+      return false;
+    }, (error: Error) => {
+      this.writing.delete(page);
+      if (!current()) {
+        if (this.dirty.get(key) === page) this.deleteDirty(key);
+        return true;
+      }
+      this.failed.add(page);
+      throw error;
+    });
+  }
+
+  private persist(): Promise<void> {
+    const disk = this.archive!;
+    const work: Promise<void>[] = [];
+    if (disk.retryRemovals) work.push(disk.retryRemovals());
+    const fresh: Array<[string, CachedChatTail]> = [];
+    const retries: Array<[string, CachedChatTail]> = [];
+    this.dirty.forEach((page, key) => {
+      if (this.writing.has(page)) return;
+      if (this.failed.has(page)) retries.push([key, page]);
+      else fresh.push([key, page]);
+    });
+    const freshJobs = fresh.map(pair => this.saveOne(disk, pair[0], pair[1]));
+    if (freshJobs.length) {
+      work.push(Promise.all(freshJobs).then(() => {}));
+    }
+    if (retries.length && !this.drainingRetries) {
+      this.drainingRetries = true;
+      const drain = async (): Promise<void> => {
+        try {
+          if (freshJobs.length) {
+            const results = await Promise.allSettled(freshJobs);
+            if (results.some(r => r.status === 'rejected' || !r.value)) return;
+          }
+          for (const pair of retries) {
+            if (this.dirty.get(pair[0]) !== pair[1] || this.writing.has(pair[1])) continue;
+            const ok = await this.saveOne(disk, pair[0], pair[1]);
+            if (!ok) break;
+          }
+        } finally {
+          this.drainingRetries = false;
+        }
+      };
+      work.push(drain());
+    }
+    const prior = this.pending;
+    const batch = Promise.all([prior, ...work]).then(() => {});
+    this.pending = Promise.allSettled([prior, ...work, ...freshJobs]).then(() => {});
+    return batch;
+  }
+
+  private pinned = '';
   private enabled = true;
+
+  pin(host: string, session: string): void {
+    this.pinned = this.key(host, session);
+    this.read(host, session);
+  }
+
+  unpin(host: string, session: string): void {
+    if (this.pinned === this.key(host, session)) this.pinned = '';
+  }
+
+  trim(limit: number = 1): void {
+    for (const key of Array.from(this.entries.keys())) {
+      if (this.entries.size <= limit) break;
+      if (key !== this.pinned) this.delete(key);
+    }
+  }
   private readonly entries = new Map<string, CacheEntry>();
   private readonly previews = new WeakMap<ChatItem, PreviewItem>();
   private readonly save?: SaveChatCache;
@@ -459,7 +672,8 @@ export class ChatTailCache {
   private timer = -1;
   private pending: Promise<void> = Promise.resolve();
 
-  constructor(serialized: string = '', save?: SaveChatCache) {
+  constructor(serialized: string = '', save?: SaveChatCache, archive?: ChatArchive) {
+    this.archive = archive;
     this.save = save;
     if (!serialized || utf8(serialized).length > CHAT_CACHE_BYTES) {
       return;
@@ -480,7 +694,7 @@ export class ChatTailCache {
     entries.forEach(page => {
       if (page && Array.isArray(page.items)) {
         this.store(page.hostId, page.sessionId, page.epoch, page.items, page.location, page.homeBotId,
-          page.pairing, page.savedAt);
+          page.pairing, page.savedAt, page.position);
       }
     });
   }
@@ -492,7 +706,7 @@ export class ChatTailCache {
 
   private current(page: CachedChatTail): boolean {
     const age = Date.now() - (page.savedAt ?? 0);
-    return age >= 0 && age < 14 * 86400000;
+    return age >= 0 && age < CACHE_AGE_MS;
   }
 
   pages(): CachedChatTail[] {
@@ -502,8 +716,12 @@ export class ChatTailCache {
   // Pure lookup. Legacy entries without a pairing fingerprint cannot bootstrap a preview.
   localPreview(hostId: string, pairing: string, sessionId: string, worktreeId: string = '',
     tabId: string = '', homeBotId: string = ''): CachedChatTail | undefined {
-    if (!pairing || (!sessionId && !worktreeId && !homeBotId)) return undefined;
+    if (!pairing || (!sessionId && !worktreeId && !homeBotId) ||
+      (this.archive && this.archive.identity(hostId) !== pairing)) return undefined;
+    const mapped = homeBotId ? this.archive?.homeTarget(hostId, pairing, homeBotId) : undefined;
+    if (homeBotId && this.archive && !mapped) return undefined;
     return this.pages().reverse().find(page =>
+      (mapped === undefined || mapped === page.sessionId) &&
       page.hostId === hostId && pairing === page.pairing && (!sessionId || sessionId === page.sessionId) &&
       (!worktreeId || page.location?.worktreeId === worktreeId) && (!tabId || page.location?.tabId === tabId) &&
       (!homeBotId || page.homeBotId === homeBotId));
@@ -513,6 +731,8 @@ export class ChatTailCache {
     const key = this.key(hostId, sessionId);
     const entry = this.entries.get(key);
     if (entry && !this.current(entry.page)) return undefined;
+    if (entry?.page.pairing) this.archive?.touch(hostId, entry.page.pairing, sessionId);
+    if (this.dirty.has(key)) this.touchDirty(key);
     if (entry && key !== this.newestKey()) {
       this.entries.delete(key);
       this.entries.set(key, entry);
@@ -535,32 +755,102 @@ export class ChatTailCache {
   write(hostId: string, sessionId: string, epoch: string, items: ChatItem[], location?: ChatCacheLocation,
     homeBotId?: string, pairing?: string): void {
     if (!this.enabled) return;
+    if (this.archive && (!pairing || this.archive.identity(hostId) !== pairing)) return;
+    const key = this.key(hostId, sessionId);
+    this.knownHosts.add(hostId);
+    this.loading.delete(key);
     let changed = false;
     if (homeBotId && validId(homeBotId) && validId(sessionId) && validId(epoch)) {
       this.entries.forEach(entry => {
         const page = entry.page;
         if (page.hostId === hostId && page.sessionId !== sessionId && page.homeBotId === homeBotId) {
-          page.homeBotId = undefined;
-          entry.encoded = JSON.stringify(page);
+          entry.page = { hostId: page.hostId, sessionId: page.sessionId, pairing: page.pairing,
+            location: page.location, epoch: page.epoch, position: page.position, savedAt: page.savedAt, items: page.items };
+          entry.encoded = JSON.stringify(entry.page);
           this.bytes -= entry.bytes;
           entry.bytes = utf8(entry.encoded).length + 1;
           this.bytes += entry.bytes;
+          this.markDirty(this.key(page.hostId, page.sessionId));
           changed = true;
         }
       });
     }
-    if (this.store(hostId, sessionId, epoch, items, location, homeBotId, pairing) || changed) {
+    if (this.store(hostId, sessionId, epoch, items, location, homeBotId, pairing)) {
+      if (!this.entries.has(key)) this.clearPage(hostId, sessionId);
+      else this.markDirty(key);
+      changed = true;
+    }
+    if (changed) {
       this.scheduleSave();
     }
   }
 
-  remove(hostId: string, sessionId: string): void {
-    if (this.delete(this.key(hostId, sessionId))) {
+  savePosition(host: string, pairing: string, session: string, position: ReadingPosition): void {
+    const key = this.key(host, session);
+    const entry = this.entries.get(key);
+    if (!entry || !this.enabled || entry.page.pairing !== pairing || !this.current(entry.page)) return;
+    const point = validPosition(position, entry.page.epoch);
+    if (!point || JSON.stringify(point) === JSON.stringify(entry.page.position)) return;
+    const page = entry.page;
+    page.position = point;
+    this.bytes -= entry.bytes;
+    entry.encoded = JSON.stringify(page);
+    while (utf8(entry.encoded).length + 128 > CHAT_DISK_SESSION_BYTES && page.items.length > 1) {
+      page.items = page.items.slice(1);
+      entry.encoded = JSON.stringify(page);
+    }
+    entry.bytes = utf8(entry.encoded).length + 1;
+    this.bytes += entry.bytes;
+    this.markDirty(key);
+    this.scheduleSave();
+  }
+
+  retryRemoval(host: string, pairing: string, session: string): Promise<void> {
+    return this.archive?.retryRemoval(host, pairing, session) ?? Promise.resolve();
+  }
+
+  remove(hostId: string, sessionId: string): Promise<boolean> {
+    const key = this.key(hostId, sessionId);
+    this.leases.delete(key);
+    return this.clearPage(hostId, sessionId);
+  }
+
+  // An empty authoritative window removes stale previews but the open conversation remains live.
+  private clearPage(hostId: string, sessionId: string): Promise<boolean> {
+    const key = this.key(hostId, sessionId);
+    this.loading.delete(key);
+    this.deleteDirty(key);
+    const identity = this.archive?.identity(hostId);
+    const removal = this.archive && identity ? this.archive.remove(hostId, identity, sessionId) : Promise.resolve();
+    this.track(removal);
+    if (this.delete(key)) {
       this.scheduleSave();
     }
+    return removal.then(() => true, () => false);
+  }
+
+  private track(job: Promise<void>): void {
+    this.pending = Promise.all([this.pending, job]).then(() => {}).catch(() => {});
+  }
+
+  forget(host: string): void {
+    this.knownHosts.delete(host);
+    this.leases.forEach((_revision, key) => {
+      if ((JSON.parse(key) as string[])[0] === host) this.leases.delete(key);
+    });
+    this.loading.forEach((job, key) => { if (job.host === host) this.loading.delete(key); });
+    this.dirty.forEach((page, key) => { if (page.hostId === host) this.deleteDirty(key); });
+    this.entries.forEach((entry, key) => { if (entry.page.hostId === host) this.delete(key); });
+    if (this.archive) this.track(this.archive.forget(host));
   }
 
   keepHosts(hostIds: string[]): void {
+    if (!hostIds.length) this.leases.clear();
+    if (this.archive) {
+      this.knownHosts.forEach(host => { if (!hostIds.includes(host)) this.forget(host); });
+      hostIds.forEach(host => this.knownHosts.add(host));
+      return;
+    }
     let changed = false;
     this.entries.forEach((entry, key) => {
       if (!hostIds.includes(entry.page.hostId)) {
@@ -575,6 +865,7 @@ export class ChatTailCache {
   flush(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = -1;
+    if (this.archive) return this.persist();
     const serialized = '[' + Array.from(this.entries.values()).map(entry => entry.encoded).join(',') + ']';
     const write = this.pending.then(() => this.save?.(serialized));
     this.pending = write.catch(() => {});
@@ -582,7 +873,7 @@ export class ChatTailCache {
   }
 
   private store(hostId: string, sessionId: string, epoch: string, items: ChatItem[],
-    location?: ChatCacheLocation, homeBotId?: string, pairing?: string, savedAt: number = Date.now()): boolean {
+    location?: ChatCacheLocation, homeBotId?: string, pairing?: string, savedAt: number = Date.now(), position?: ReadingPosition): boolean {
     if (!validId(hostId) || !validId(sessionId) || !validId(epoch)) {
       return false;
     }
@@ -593,28 +884,30 @@ export class ChatTailCache {
     const scope: ChatCacheLocation | undefined = location && validId(location.worktreeId) && validId(location.tabId) ?
       { worktreeId: location.worktreeId, tabId: location.tabId } : prior?.page.location;
     const page: CachedChatTail = { hostId, sessionId, epoch, items: [], location: scope, pairing: fingerprint, savedAt,
+      position: validPosition(position ?? prior?.page.position, epoch),
       homeBotId: validId(homeBotId ?? '') ? homeBotId : prior?.page.homeBotId };
     if (!Number.isSafeInteger(savedAt) || !this.current(page)) return false;
-    let remaining = SESSION_BYTES - utf8(JSON.stringify(page)).length;
-    for (const item of items.slice(-CHAT_TAIL_LIMIT).reverse()) {
-      const candidate = this.preview(item);
+    let remaining = CHAT_DISK_SESSION_BYTES - 128 - utf8(JSON.stringify(page)).length;
+    for (let i = items.length - 1; i >= 0 && page.items.length < CHAT_PERSISTED_ITEM_LIMIT; i--) {
+      const candidate = this.preview(items[i]);
       if (candidate) {
-        remaining -= candidate.bytes;
-        if (remaining < 0) {
-          break;
+        if (candidate.bytes > remaining) {
+          if (page.items.length) break;
+          continue;
         }
+        remaining -= candidate.bytes;
         page.items.push(candidate.item);
       }
     }
     if (!page.items.length) {
-      return this.delete(key);
+      return this.delete(key) || !!this.archive;
     }
     page.items.reverse();
-    if (prior && key === this.newestKey() && this.current(prior.page) && this.sameScope(page, prior.page)) {
+    if (prior && this.current(prior.page) && this.sameScope(page, prior.page)) {
       const elapsed = savedAt - (prior.page.savedAt ?? 0);
       const stablePage: CachedChatTail = {
         hostId: page.hostId, sessionId: page.sessionId, epoch: page.epoch, items: page.items,
-        location: page.location, pairing: page.pairing, savedAt: prior.page.savedAt, homeBotId: page.homeBotId
+        location: page.location, pairing: page.pairing, savedAt: prior.page.savedAt, position: page.position, homeBotId: page.homeBotId
       };
       const stable = JSON.stringify(stablePage);
       if (elapsed >= 0 && elapsed < DEDUP_RENEW_MS && prior.encoded === stable) {
@@ -629,8 +922,12 @@ export class ChatTailCache {
     const bytes = utf8(encoded).length + 1;
     this.entries.set(key, { page, encoded, bytes });
     this.bytes += bytes;
-    while (this.entries.size > CHAT_CACHE_SESSIONS || this.bytes > CHAT_CACHE_BYTES) {
-      this.delete(Array.from(this.entries.keys())[0]);
+    const countLimit = this.archive ? CHAT_MEMORY_SESSION_LIMIT : CHAT_CACHE_SESSIONS;
+    const byteLimit = this.archive ? CHAT_DISK_TOTAL_BYTES : CHAT_CACHE_BYTES;
+    while (this.entries.size > countLimit || this.bytes > byteLimit) {
+      const oldest = Array.from(this.entries.keys()).find(candidate => candidate !== this.pinned);
+      if (!oldest) break;
+      this.delete(oldest);
     }
     return true;
   }
@@ -673,7 +970,7 @@ export class ChatTailCache {
   }
 
   private scheduleSave(): void {
-    if (this.save && this.timer === -1) {
+    if ((this.archive || this.save) && this.timer === -1) {
       this.timer = setTimeout(() => this.flush().catch(() => {}), WRITE_DELAY_MS);
     }
   }

@@ -3,10 +3,17 @@ import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
-import { connectionLabel } from './models/Presentation';
+import {
+  ConnectionDisplayPhase,
+  connectionBannerColorName,
+  connectionBannerIconName,
+  connectionBannerShowsAction,
+  connectionLabel,
+  sanitizeSingleLine
+} from './models/Presentation';
 import { hostSemanticStatus } from './models/Batch1Polish';
 import { localized } from './models/Localized';
-import { ReadState } from './models/PageRead';
+import { DelayedReveal, LOADING_DELAY_MS, LOADING_FADE_MS, ReadState } from './models/PageRead';
 import { disclosureDirection } from './models/UiPolish';
 import { SemanticStatusDot } from './primitives/StatusIndicator';
 import {
@@ -17,8 +24,9 @@ import {
   resolveDisclosureAngle,
   resolvePressScale
 } from './theme/Motion';
-import { RADIUS, SCREEN_INSET } from './theme/Theme';
+import { RADIUS, SCREEN_INSET, SPACING } from './theme/Theme';
 import {
+  EMPTY_BODY,
   HOME_TITLE,
   META,
   NAV_TITLE,
@@ -326,5 +334,178 @@ export struct ReadNotice {
           .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
       }.width('100%').padding({ left: 16, right: 4 })
     }
+  }
+}
+
+// Compact single-line banner aligned with official HostOfflineBanner.
+@Component
+export struct ConnectionBanner {
+  @Prop phase: ConnectionDisplayPhase = 'offline';
+  @Prop message: string = '';
+  @Prop asOf: string = '';
+  @Prop actionLabel: string = '';
+  @Prop showAction: boolean = false;
+  @Prop showBorder: boolean = true;
+  onAction: () => void = () => {};
+
+  private hasAction(): boolean {
+    return this.showAction && this.actionLabel.length > 0 && connectionBannerShowsAction(this.phase);
+  }
+
+  private iconResource(): Resource {
+    switch (connectionBannerIconName(this.phase)) {
+      case 'ui_shield_alert': return $r('app.media.ui_shield_alert');
+      case 'ui_x_circle': return $r('app.media.ui_x_circle');
+      default: return $r('app.media.ui_info');
+    }
+  }
+
+  private iconTint(): Resource {
+    switch (connectionBannerColorName(this.phase)) {
+      case 'orca_danger': return $r('app.color.orca_danger');
+      case 'orca_warning': return $r('app.color.orca_warning');
+      default: return $r('app.color.orca_secondary');
+    }
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      if (connectionBannerIconName(this.phase) === 'spinner') {
+        LoadingProgress()
+          .width(14)
+          .height(14)
+          .color($r('app.color.orca_secondary'))
+          .flexShrink(0)
+          .accessibilityLevel('no')
+      } else {
+        Image(this.iconResource())
+          .width(14)
+          .height(14)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.iconTint())
+          .flexShrink(0)
+          .accessibilityLevel('no')
+      }
+      Column({ space: 2 }) {
+        Text(sanitizeSingleLine(this.message))
+          .fontSize(13)
+          .lineHeight('17fp')
+          .fontColor($r('app.color.orca_secondary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        if (sanitizeSingleLine(this.asOf).length > 0) {
+          Text(sanitizeSingleLine(this.asOf))
+            .fontSize(12)
+            .lineHeight('16fp')
+            .fontColor($r('app.color.orca_muted'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+      }
+      .layoutWeight(1)
+      .constraintSize({ minWidth: 0, minHeight: 32 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Start)
+      .accessibilityGroup(true)
+      .accessibilityText(sanitizeSingleLine(this.asOf).length > 0 ?
+        sanitizeSingleLine(this.message) + '，' + sanitizeSingleLine(this.asOf) : sanitizeSingleLine(this.message))
+      if (this.hasAction()) {
+        Button({ type: ButtonType.Normal }) {
+          Text(this.actionLabel)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_accent'))
+            .maxLines(1)
+        }
+        .constraintSize({ minWidth: 44, minHeight: 44 })
+        .padding({ left: 8, right: 8 })
+        .flexShrink(0)
+        .borderRadius(RADIUS.control)
+        .backgroundColor(Color.Transparent)
+        .hoverEffect(HoverEffect.Highlight)
+        .focusBox(actionFocus())
+        .accessibilityText(this.actionLabel)
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+        .onClick(() => this.onAction())
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .alignItems(VerticalAlign.Center)
+    .padding(this.hasAction() ? { left: 16, right: 4, top: 2, bottom: 2 } : { left: 16, right: 12, top: 8, bottom: 8 })
+    .border(this.showBorder ? { width: { bottom: 0.5 }, color: $r('app.color.orca_border_subtle') } : { width: 0 })
+  }
+}
+
+// Centered empty-screen loading state aligned with official contentSwap (300ms delay, 150ms fade-in).
+@Component
+export struct CenteredLoadingState {
+  @Prop label: string = '';
+  @Prop bottomInset: number = 0;
+  @Prop delayMs: number = LOADING_DELAY_MS;
+  @Prop fadeMs: number = LOADING_FADE_MS;
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
+  @State private revealed: boolean = false;
+  @State private shouldFade: boolean = false;
+  private reveal: DelayedReveal = new DelayedReveal();
+
+  aboutToAppear(): void {
+    if (this.delayMs <= 0) {
+      this.revealed = true;
+      this.shouldFade = false;
+      return;
+    }
+    this.reveal.start(this.delayMs, () => {
+      this.shouldFade = true;
+      this.revealed = true;
+    });
+  }
+
+  aboutToDisappear(): void {
+    this.reveal.cancel();
+    this.revealed = false;
+    this.shouldFade = false;
+  }
+
+  build() {
+    Column() {
+      if (this.revealed) {
+        Column({ space: 6 }) {
+          LoadingProgress()
+            .width(20)
+            .height(20)
+            .color($r('app.color.orca_secondary'))
+            .accessibilityLevel('no')
+          if (this.label) {
+            Text(this.label)
+              .fontSize(EMPTY_BODY.fontSize)
+              .lineHeight(lineHeightFp(EMPTY_BODY))
+              .fontWeight(EMPTY_BODY.fontWeight)
+              .fontColor($r('app.color.orca_secondary'))
+              .textAlign(TextAlign.Center)
+              .constraintSize({ maxWidth: 280 })
+          }
+        }
+        .alignItems(HorizontalAlign.Center)
+        .justifyContent(FlexAlign.Center)
+        .transition(!this.shouldFade || this.reducedEffects || this.fadeMs <= 0 ?
+          TransitionEffect.IDENTITY :
+          TransitionEffect.OPACITY.animation(motionAnimateParam(this.fadeMs, false, Curve.EaseOut)))
+        .accessibilityGroup(true)
+        .accessibilityText(this.label)
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({
+      left: SPACING.lg,
+      right: SPACING.lg,
+      top: SPACING.lg,
+      bottom: SPACING.lg + Math.max(0, this.bottomInset)
+    })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
   }
 }

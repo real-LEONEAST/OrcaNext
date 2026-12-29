@@ -188,8 +188,8 @@ test('automations filter by bot id, prefill selected bot on create, and keep glo
 
   const index = read('entry/src/main/ets/pages/Index.ets');
   assert.match(index, /class HostToolsRoute \{[\s\S]*?readonly initialBotId: string;/);
-  assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: this\.hostId, root: true,\s*(?:bottomInset: [^,]+,\s*)?onSwitchHost:/);
-  assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: \(param as HostToolsRoute\)\.hostId,\s*initialBotId: \(param as HostToolsRoute\)\.initialBotId/);
+  assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: this\.hostId, root: true,\s*bottomInset: this\.bottomInset\(\),\s*gestureBottom: this\.metrics\.gestureBottom \?\? 0, keyboardVisible: this\.metrics\.keyboardVisible,\s*onSwitchHost:/);
+  assert.match(index, /AutomationsPage\(\{ service: this\.client, hostId: \(param as HostToolsRoute\)\.hostId,\s*gestureBottom: this\.metrics\.gestureBottom \?\? 0, keyboardVisible: this\.metrics\.keyboardVisible,\s*initialBotId: \(param as HostToolsRoute\)\.initialBotId/);
 
   // A2 moves Bot-scoped automations out of the root overflow. Keep checking the
   // reachable Items action and its original host instead of requiring that duplicate.

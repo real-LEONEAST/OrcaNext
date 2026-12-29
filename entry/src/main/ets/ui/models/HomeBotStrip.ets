@@ -5,7 +5,7 @@ import type { BotConversation, DesktopBot } from '../../rpc/RuntimeRpc';
 import { botFolderWorktreeTarget } from '../../rpc/BotRpc';
 import { homePinKey, HomePinState } from '../../storage/HomeBotPins';
 
-export type StripStatus = 'needs-you' | 'working' | 'paused' | 'offline' | 'unread' | 'idle';
+export type StripStatus = 'needs-you' | 'working' | 'monitoring' | 'paused' | 'offline' | 'unread' | 'idle';
 
 export interface StripFace {
   x: number;
@@ -25,6 +25,8 @@ export interface StripItem {
   row?: HomeBotRow;
   faces: StripFace[];
   status: StripStatus;
+  hasUnread?: boolean;
+  workerCount?: number;
   unreadPanes?: number;
   time: number;
 }
@@ -46,14 +48,46 @@ export function groupFaces(members: DesktopBot[]): StripFace[] {
 
 class Activity {
   needsYou = false;
-  working = false;
+  ownWorking = false;
+  monitoring = false;
+  latestMainSettledAt = 0;
+  workerRunningCount = 0;
   readonly unread = new Set<string>();
   time = 0;
 
-  add(agent: AgentActivityRow): void {
+  add(agent: AgentActivityRow, row?: HomeBotRow): void {
     this.needsYou = this.needsYou || agentNeedsYou(agent.status);
-    this.working = this.working || agentRunning(agent.status);
-    if (agent.unread && agent.paneKey) {
+    const hasParent = typeof agent.parentPaneKey === 'string' && agent.parentPaneKey.trim().length > 0;
+    const knownWorker = !!row?.workerPaneKeys?.length && !!agent.paneKey &&
+      row.workerPaneKeys.includes(agent.paneKey);
+    const isChildWorker = hasParent || knownWorker;
+    const agentAt = Math.max(
+      Number.isFinite(agent.time) && agent.time > 0 ? agent.time : 0,
+      typeof agent.stateStartedAt === 'number' && Number.isFinite(agent.stateStartedAt) && agent.stateStartedAt > 0 ?
+        agent.stateStartedAt : 0
+    );
+    if (isChildWorker) {
+      if (agentRunning(agent.status)) {
+        this.workerRunningCount += 1;
+      }
+    } else if (agent.status === 'working') {
+      const idleAt = agent.paneKey ? row?.idlePaneTimes?.[agent.paneKey] : undefined;
+      const supersededByIdle = typeof idleAt === 'number' && Number.isFinite(idleAt) && idleAt > 0 && agentAt <= idleAt;
+      if (!supersededByIdle) {
+        this.ownWorking = true;
+      }
+    } else if (agent.status === 'monitoring') {
+      this.monitoring = true;
+      if (agentAt > this.latestMainSettledAt) {
+        this.latestMainSettledAt = agentAt;
+      }
+    } else if (agent.status === 'done' || agent.status === 'idle') {
+      if (agentAt > this.latestMainSettledAt) {
+        this.latestMainSettledAt = agentAt;
+      }
+    }
+    const agentUnread = row?.liveState !== undefined ? (agent.paneUnread !== false && agent.unread) : agent.unread;
+    if (!isChildWorker && agentUnread && agent.paneKey) {
       this.unread.add(agent.paneKey);
     }
     if (Number.isFinite(agent.time)) {
@@ -61,11 +95,34 @@ class Activity {
     }
   }
 
+  hasUnread(offline: boolean, row?: HomeBotRow): boolean {
+    if (!row || offline || row.bot.paused) {
+      return false;
+    }
+    return this.unread.size > 0 || row.unread === true;
+  }
+
+  private replying(row?: HomeBotRow): boolean {
+    if (this.ownWorking) {
+      return true;
+    }
+    if (row && (row.liveState === 'replying' || (row.workingCount ?? 0) > 0)) {
+      // Stale replying from an older chatTree snapshot must not mask a fresher settled or monitoring verdict.
+      const staleReplying = this.latestMainSettledAt > 0 &&
+        typeof row.lastActiveAt === 'number' && Number.isFinite(row.lastActiveAt) && row.lastActiveAt > 0 &&
+        this.latestMainSettledAt > row.lastActiveAt;
+      if (!staleReplying) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   status(offline: boolean, row?: HomeBotRow): StripStatus {
     if (this.needsYou || row?.needsYou || (row?.needsYouCount ?? 0) > 0 || row?.liveState === 'needs-you') {
       return 'needs-you';
     }
-    if (this.working || (row?.workingCount ?? 0) > 0 || row?.liveState === 'replying') {
+    if (this.replying(row)) {
       return 'working';
     }
     if (row?.bot.paused) {
@@ -75,7 +132,10 @@ class Activity {
       return 'offline';
     }
     // A group pane's unread flag belongs to the member session, not the room.
-    return row && this.unread.size > 0 ? 'unread' : 'idle';
+    if (this.hasUnread(offline, row)) {
+      return 'unread';
+    }
+    return this.monitoring ? 'monitoring' : 'idle';
   }
 }
 
@@ -161,14 +221,14 @@ function disambiguate(items: StripItem[]): void {
 
 export function homeBotStrip(rows: HomeBotRow[], hosts: HomeBotHost[], agents: AgentActivityRow[],
   pins: HomePinState, offlineHosts: Set<string> = new Set<string>()): StripItem[] {
-  const folders = new Map<string, Activity>();
+  const folderAgents = new Map<string, AgentActivityRow[]>();
   const panes = new Map<string, AgentActivityRow>();
   for (const agent of agents) {
     if (typeof agent.worktreeId === 'string' && agent.worktreeId.startsWith('folder:')) {
       const key = scoped(agent.hostId, agent.worktreeId);
-      const activity = folders.get(key) ?? new Activity();
-      activity.add(agent);
-      folders.set(key, activity);
+      const list = folderAgents.get(key) ?? [];
+      list.push(agent);
+      folderAgents.set(key, list);
     }
     if (agent.paneKey) {
       panes.set(scoped(agent.hostId, agent.paneKey), agent);
@@ -178,9 +238,18 @@ export function homeBotStrip(rows: HomeBotRow[], hosts: HomeBotHost[], agents: A
   for (const row of rows) {
     const key = homePinKey(row.hostId, 'bot', row.bot.id);
     const folder = botFolderWorktreeTarget(row.bot.folderWorkspaceId).slice(3);
-    const activity = folder ? folders.get(scoped(row.hostId, folder)) ?? new Activity() : new Activity();
+    const activity = new Activity();
+    if (folder) {
+      const list = folderAgents.get(scoped(row.hostId, folder)) ?? [];
+      for (const agent of list) {
+        activity.add(agent, row);
+      }
+    }
+    const offline = offlineHosts.has(row.hostId);
+    const workers = Math.max(row.workerCount ?? 0, activity.workerRunningCount);
     items.set(key, { key, hostId: row.hostId, id: row.bot.id, name: row.bot.name, source: row.hostName, row,
-      faces: [], status: activity.status(offlineHosts.has(row.hostId), row), unreadPanes: activity.unread.size,
+      faces: [], status: activity.status(offline, row), hasUnread: activity.hasUnread(offline, row),
+      workerCount: workers, unreadPanes: activity.unread.size,
       time: Math.max(activity.time, row.lastActiveAt ?? 0) });
   }
   for (const host of hosts) {

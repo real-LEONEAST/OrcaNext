@@ -1,4 +1,4 @@
-import type { ChatOptions } from '../../rpc/ChatComposerOptions';
+import type { PromptSuggestion } from '../../rpc/RuntimeRpc';
 import type { SessionTab } from '../../rpc/RuntimeRpc';
 import type { WorktreeCreateParams } from '../../rpc/AgentControl';
 import { RpcError } from '../../rpc/RpcConnection';
@@ -6,7 +6,7 @@ import { ChatDraft } from './DetailState';
 import { visibleTabCount } from './DrawerTabs';
 import { tabActionUnavailable } from './SessionManagement';
 
-export const PROMPT_SUGGESTION = 'agent-session.prompt-suggestion.phone.v1';
+export const PROMPT_SUGGESTION = 'agent-session.prompt-suggestions.v1';
 
 export function publishedTabCount(tabs: SessionTab[], tabsReady: boolean): number {
   return tabsReady ? visibleTabCount(tabs) : 0;
@@ -38,12 +38,42 @@ export function closableCompletedTabs(tabs: SessionTab[], capabilities: string[]
   return completedSessionTabs(tabs).filter(tab => !tabActionUnavailable('close', tab, tabs, capabilities));
 }
 
-export function promptSuggestion(options: ChatOptions | undefined, capabilities: string[] | undefined): string {
-  if (!capabilities || !capabilities.includes(PROMPT_SUGGESTION)) {
-    return '';
+export function promptSuggestion(value: PromptSuggestion | null | undefined, capabilities: string[] | undefined): string {
+  if (!capabilities?.includes(PROMPT_SUGGESTION) || !value || typeof value.id !== 'string' ||
+    !value.id.trim() || value.id.length > 512 || typeof value.text !== 'string') return '';
+  const text = value.text.trim();
+  if (!text || text.length > 1000 || text === 'NO_PREDICTION' || /^\{[\s\S]*\}$/.test(text)) return '';
+  return text;
+}
+
+export interface PromptCandidate {
+  text: string;
+  token: string;
+  edit: number;
+}
+
+export class PromptSuggestions {
+  private readonly seen = new Set<string>();
+  private sequence = 0;
+
+  reset(): void {
+    this.seen.clear();
+    this.sequence++;
   }
-  const value = options?.promptSuggestion;
-  return typeof value === 'string' ? value.trim() : '';
+
+  receive(value: PromptSuggestion | null, capabilities: string[] | undefined, edit: number,
+    previous?: PromptCandidate): PromptCandidate | undefined {
+    const text = promptSuggestion(value, capabilities);
+    if (!value || !text) return undefined;
+    if (this.seen.has(value.id)) return previous;
+    this.seen.add(value.id);
+    if (this.seen.size > 128) this.seen.delete(Array.from(this.seen)[0]);
+    return { text, token: (++this.sequence).toString(), edit };
+  }
+}
+
+export function acceptsSwipe(start: number, dx: number, dy: number, speed: number): boolean {
+  return start >= 24 && dx > Math.abs(dy) && (dx >= 40 || (dx >= 16 && speed >= 450));
 }
 
 export function canShowPromptSuggestion(value: string, online: boolean, readOnly: boolean, text: string,
@@ -55,7 +85,7 @@ export function canShowPromptSuggestion(value: string, online: boolean, readOnly
 // Accepting a suggestion only writes the draft. It must never send or queue a message.
 export function acceptPromptSuggestion(draft: ChatDraft, suggestion: string): boolean {
   const value = suggestion.trim();
-  if (!value || draft.text.length > 0 || draft.busy || draft.sending || draft.pendingSend || draft.pendingCommand) {
+  if (!value || draft.retired || draft.composing || draft.attachments.length || draft.text.length > 0 || draft.busy || draft.sending || draft.pendingSend || draft.pendingCommand) {
     return false;
   }
   draft.replaceText(value, value.length);

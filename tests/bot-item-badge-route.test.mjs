@@ -1,3 +1,6 @@
+import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+import { sessionIdForPane } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -247,20 +250,20 @@ function router() {
     '}'
   ].join('\n');
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const bindings = { ConnectionState, findBotConversation, SessionSelection: class {}, $r: x => x, localized: x => x };
+  const bindings = { ConnectionState, findBotConversation, ChatDraft, pairingScope, sessionIdForPane, SessionSelection: class {}, $r: x => x, localized: x => x };
   const Router = Function(...Object.keys(bindings), js + '\nreturn Router;')(...Object.values(bindings));
   const stack = [{ name: 'chat', param: {} }];
   const paths = {
     size: () => stack.length, getAllPathName: () => stack.map(row => row.name), getParamByIndex: i => stack[i].param,
-    pushPathByName: (name, param) => stack.push({ name, param }), pop: () => stack.pop()
+    replacePath: path => stack.splice(-1, 1, path), pushPathByName: (name, param) => stack.push({ name, param }), pop: () => stack.pop()
   };
   const client = {
     listHostSnapshots() { return [this.getHostSnapshot('h')]; },
-    getHostSnapshot: hostId => ({ profile: { hostId }, state: ConnectionState.Connected, connectionEpoch: 1 }),
+    chatTails: { localPreview() {} }, getHostSnapshot: hostId => ({ profile: { hostId, publicKeyB64: 'key' }, state: ConnectionState.Connected, connectionEpoch: 1 }),
     rpcFor: () => ({ listBots: async () => ({ bots: [bot] }) })
   };
   const page = Object.assign(new Router(), {
-    paths, client, navigationRequest: 0, reportChrome() {}, notifier() {}, selectHost() {},
+    paths, client, pageVisible: true, interactive: () => true, navigationRequest: 0, reportChrome() {}, notifier() {}, selectHost() {},
     itemCounts: { syncHosts() {} },
     openDetail(name, param) {
       paths.pushPathByName(name, param);
@@ -296,7 +299,7 @@ test('openAgent routes a verified notification to the Bot and keeps normal sessi
 test('banner visibility follows actual chat panes, top route, background and lock state', () => {
   const { page, stack } = router();
   let current;
-  page.agentFeed = { setVisibleChat: chat => { current = chat; } };
+  page.agentFeed = { resumePolling() {}, pausePolling() {}, setVisibleChat: chat => { current = chat; } };
   page.privacyAgreed = page.isForeground = true;
   const session = { hostId: 'h', tree: { id: 'tree' } };
   stack.push({ name: 'session', param: session });
@@ -458,7 +461,17 @@ test('the clipboard dot and segment badge disappear at zero without replacing th
   assert.match(quick, /badgeText:[^]*?this\.setChatsOpen\(true\)/);
   assert.match(index, /if \(!this.itemDetail\) \{\s*DetailHeader\([^]*?this.botSegmentBar\(\)/);
   assert.match(index, /onBackPressed\(\(\) => \{[^]*?param.detailBack\(\)/);
-  assert.match(index, /value: 'items',\s+label: itemsLabel,\s+badgeCount: this\.needsYouCount/);
+  const segments = index.slice(index.indexOf('  private botSegmentOptions('), index.indexOf('  @Builder\n  botSettingsSheet'));
+  const code = ts.transpileModule('class Segments { ' + segments + ' }', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const page = Function('localized', '$r', 'botItemsLabel', code + 'return new Segments()')(String, String, String);
+  for (const [needsYouCount, itemCount, pending, expected] of [[3, -1, 1, 4], [0, -1, 1, 1], [2, 1, 1, 2], [2, 0, 0, 0]]) {
+    Object.assign(page, { needsYouCount, itemCount, asks: Array(pending) });
+    const items = page.botSegmentOptions().find(option => option.value === 'items');
+    assert.equal(items.badgeCount, expected);
+    assert.equal(items.accessibilityLabel, String(expected));
+  }
   assert.match(index, /if \(this\.needsYouCount > 0\) \{\s+UnreadDotBadge/);
 });
 

@@ -29,6 +29,14 @@ export class ChatTimeline {
     return this.epoch;
   }
 
+  wasRemoved(id: string): boolean {
+    return this.removed.has(id);
+  }
+
+  get hasPreviews(): boolean {
+    return this.previews.size > 0;
+  }
+
   isPreview(id: string): boolean {
     return this.previews.has(id);
   }
@@ -122,6 +130,14 @@ export class ChatTimeline {
     this.mergeSubmissions(page.submissions, true);
     this.markPage(page);
     page.items.forEach(item => this.merge(item));
+    // Retire orphan previews once this range has actually been covered by the host.
+    const first = page.window?.oldest?.sequence ?? page.items[0]?.sequence;
+    this.previews.forEach(id => {
+      if (page.hasOlder === false || (first !== undefined && this.items.get(id)!.sequence >= first)) {
+        this.previews.delete(id);
+        this.items.delete(id);
+      }
+    });
     this.setOlderCursor(page);
     return true;
   }

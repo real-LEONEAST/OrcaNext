@@ -6,6 +6,7 @@ import { DirectoryEntry, FilePreview, workspacePath } from '../rpc/WorkspaceRpc'
 import { LoadingSkeleton, Notice, actionFocus } from './Chrome';
 import { FloatingSearchBar } from './FloatingSearchBar';
 import { UiIcon } from './IconControls';
+import { withGestureBottom } from './models/Batch1Polish';
 import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
@@ -21,6 +22,8 @@ export struct BotFilesPane {
   @Prop @Watch('targetChanged') epoch: number = 0;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @State private loading: boolean = false;
   @State private problem: string = '';
   @State private hint: string = '';
@@ -204,7 +207,8 @@ export struct BotFilesPane {
   }
 
   private listBottomPadding(): number {
-    return this.wide ? 16 : 74 + Math.max(0, this.bottomInset);
+    return withGestureBottom(this.wide ? 16 : 74 + Math.max(0, this.bottomInset),
+      this.gestureBottom, this.keyboardVisible);
   }
 
   @Builder
@@ -216,6 +220,8 @@ export struct BotFilesPane {
       showFilter: false,
       showAdd: false,
       bottomInset: this.wide ? 0 : this.bottomInset,
+      gestureBottom: this.gestureBottom,
+      keyboardVisible: this.keyboardVisible,
       onQueryChange: (value: string) => {
         this.search(value);
       },

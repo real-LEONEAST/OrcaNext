@@ -185,3 +185,35 @@ test('a stuck network query falls back instead of indefinitely blocking saved se
   assert.equal(source.stops, 1);
   assert.equal(monitor.available, true);
 });
+
+test('active detail probes first and releases other hosts after the tail starts or a bounded fallback', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const source = { async read() { return wifi; }, watch() { return () => {}; } };
+  const client = new OrcaClientService({}, {}, {}, () => assert.fail('dial'), undefined, undefined,
+    new DefaultNetworkMonitor(source));
+  t.after(() => client.disconnectAll());
+  const calls = [];
+  for (const id of ['other', 'active', 'manual']) client.connections.set(id, { session: {
+    disconnect() {}, settled() {}, onBackground() {}, onNetworkChanged() {}, onForeground() { calls.push(id); }
+  } });
+  await flush();
+  client.manual.add('manual');
+  client.setForegroundTarget('active');
+  client.onBackground();
+  client.onForeground();
+  client.onForeground();
+  assert.deepEqual(calls, ['active']);
+  client.chatRequested('other');
+  assert.deepEqual(calls, ['active']);
+  client.chatRequested('active');
+  assert.deepEqual(calls, ['active', 'other']);
+  client.onBackground();
+  client.onForeground();
+  client.onBackground();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(calls, ['active', 'other', 'active']);
+  client.onForeground();
+  t.mock.timers.tick(750);
+  assert.deepEqual(calls.slice(-2), ['active', 'other']);
+  assert.equal(client.delayingRefresh, false);
+});

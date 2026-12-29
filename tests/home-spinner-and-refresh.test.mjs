@@ -14,7 +14,7 @@ function ringHarness(animateTo) {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
   const Ring = Function('shouldAnimateMotion', 'SPINNER_CYCLE_MS', 'Curve', js + ';return Ring;')(
-    (reduced, paused) => !reduced && !paused, 900, {});
+    (reduced, paused) => !reduced && !paused, 1000, {});
   return Object.assign(new Ring(), {
     mounted: false, running: false, startFailures: 0, angle: 0, paused: false, forceStatic: false,
     reducedEffects: false, ringSize: 64, strokeWidth: 2.5, getUIContext: () => ({ animateTo })
@@ -67,7 +67,7 @@ test('WorkingSpinnerRing resets and restarts after paused and Visibility keep-al
   ring.syncAnimation();
   ring.syncAnimation();
   assert.equal(calls.length, 1, 'an already running animation is not duplicated');
-  assert.equal(calls[0].duration, 900);
+  assert.equal(calls[0].duration, 1000);
   assert.equal(calls[0].iterations, -1);
   assert.equal(ring.running, true);
   assert.equal(ring.angle, 360);
@@ -82,7 +82,7 @@ test('WorkingSpinnerRing resets and restarts after paused and Visibility keep-al
   ring.syncAnimation();
   assert.equal(ring.running, true);
   assert.equal(ring.angle, 360);
-  assert.equal(calls.at(-1).duration, 900);
+  assert.equal(calls.at(-1).duration, 1000);
   assert.equal(calls.at(-1).iterations, -1);
 
   const hidden = calls.length;
@@ -95,14 +95,15 @@ test('WorkingSpinnerRing resets and restarts after paused and Visibility keep-al
   ring.visibilityChanged(true);
   assert.equal(ring.running, true, 'returning restarts the animation');
   assert.equal(ring.angle, 360);
-  assert.equal(calls.at(-1).duration, 900);
+  assert.equal(calls.at(-1).duration, 1000);
   assert.equal(calls.at(-1).iterations, -1);
   assert.ok(calls.length > hidden + 1);
 
   const shown = calls.length;
   ring.visibilityChanged(true);
   assert.equal(ring.running, true, 'a visible flip restarts even when a hidden callback was skipped');
-  assert.equal(calls.length, shown + 1);
+  assert.equal(calls.length, shown + 2, 'restarting from 360 commits a 0-degree reset before starting the infinite loop');
+  assert.equal(calls.at(-2).duration, 0);
   assert.equal(calls.at(-1).iterations, -1);
 
   ring.reducedEffects = true;
@@ -138,7 +139,7 @@ test('AgentFeedSection pauses its working spinner through ActiveConversationRow 
   const feed = readUI('AgentFeedSection');
   const strip = readUI('HomeBotStrip');
   const home = readUI('HomePage');
-  assert.match(strip, /WorkingSpinnerRing\(\{ ringSize: 64, strokeWidth: 2\.5, paused: !this\.visible \}\)/);
+  assert.match(strip, /WorkingSpinnerRing\(\{ ringSize: 64, strokeWidth: 2\.5, paused: !this\.visible \|\| this\.paused \}\)/);
 
   const row = feed.slice(feed.indexOf('export struct ActiveConversationRow'), feed.indexOf('export struct AgentFeedSection'));
   assert.match(row, /@Prop paused: boolean = false;/);

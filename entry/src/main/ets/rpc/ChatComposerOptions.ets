@@ -56,8 +56,6 @@ export interface ChatOptions {
   accountUsage?: boolean;
   conversationCommands?: string[];
   compactInstructions?: boolean;
-  // Optional host-provided ghost text for the empty composer. Older hosts omit it.
-  promptSuggestion?: string;
 }
 
 export interface ChatContextSnapshot {

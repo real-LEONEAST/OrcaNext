@@ -70,7 +70,7 @@ const methods = ['verifiedTailCompletion', 'remoteTailChanged', 'reportTail', 'i
 const js = ts.transpileModule('class Pane {\n' + methods.join('\n') + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText;
-const Pane = Function('CHAT_TAIL_LIMIT', 'localized', '$r', js + '\nreturn Pane;')(50, key => key, key => key);
+const Pane = Function('CHAT_NETWORK_PAGE_SIZE', 'localized', '$r', js + '\nreturn Pane;')(50, key => key, key => key);
 const noop = () => {};
 
 function fixture({ hostId = 'a', epoch = 1, controller = new ViewedActivity(), actions = {} } = {}) {
@@ -332,7 +332,8 @@ test('setRead is exact and bounded, then both directories follow the host verdic
     await settle();
     f.sync();
     assert.deepEqual(writes, [{ paneKeys: [paneKey], read: true, upToTimestamp: 101 }]);
-    assert.equal(calls.filter(method => method === 'bots.chatTree').length, verdict === 'not applied' ? 1 : 3);
+    // B3-02 SharedCatalog coalesces the two simultaneous post-markRead bots.chatTree directory refreshes into one RPC.
+    assert.equal(calls.filter(method => method === 'bots.chatTree').length, verdict === 'not applied' ? 1 : 2);
     assert.equal(f.failures.length, verdict === 'not applied' ? 1 : 0);
     assert.deepEqual(f.seen, []);
     for (const chats of [list, drawer]) {

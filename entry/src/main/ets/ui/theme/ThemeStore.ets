@@ -262,6 +262,7 @@ export class ThemeStore {
     AppStorage.setOrCreate<boolean>(SettingsKeys.terminalSendEnter, prefs.terminalSendEnter);
     AppStorage.setOrCreate<boolean>(SettingsKeys.terminalKeepScreenOn, prefs.terminalKeepScreenOn);
     AppStorage.setOrCreate<boolean>(SettingsKeys.chatWrapCode, prefs.chatWrapCode);
+    AppStorage.setOrCreate<boolean>(SettingsKeys.chatSuggestions, prefs.chatSuggestions);
     AppStorage.setOrCreate<string>(SettingsKeys.chatEnterAction, prefs.chatEnterAction);
     AppStorage.setOrCreate<boolean>(SettingsKeys.chatAutoFollow, prefs.chatAutoFollow);
     AppStorage.setOrCreate<boolean>(SettingsKeys.chatShowElapsed, prefs.chatShowElapsed);

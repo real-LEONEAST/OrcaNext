@@ -1,9 +1,11 @@
+import { attachmentTiming, AttachmentStage } from '../session/RecoveryMetrics';
 import { LengthMetrics } from '@kit.ArkUI';
 import { IconListRow, UiIcon } from './IconControls';
 import { actionFocus } from './Chrome';
 import { ChatModelChoice } from '../rpc/ChatComposerOptions';
-import { ChatDraftAttachment } from './models/AttachmentTransfer';
+import { ChatDraftAttachment, traceAttachment } from './models/AttachmentTransfer';
 import { ChatDraft } from './models/DetailState';
+import { acceptsSwipe } from './models/OfficialParity';
 import { canSendDraft } from './models/UiPolish';
 import { image } from '@kit.ImageKit';
 import { ChatRichInput } from './ChatRichInput';
@@ -24,7 +26,7 @@ const COMPOSER_PILL_PADDING: number = 8;
 const COMPOSER_IDLE_HEIGHT: number = 56;
 
 @Component
-struct AttachmentChip {
+export struct AttachmentChip {
   @Prop item: ChatDraftAttachment = { uri: '', name: '', image: false, transfer: { phase: 'queued', percent: 0 } };
   thumbnailBytes?: ArrayBuffer;
   @State private preview?: image.PixelMap = undefined;
@@ -43,6 +45,12 @@ struct AttachmentChip {
     this.preview?.release().catch(() => {});
   }
 
+  private previewFailed(): void {
+    if (!this.visible || this.thumbnailFailed) return;
+    this.thumbnailFailed = true;
+    traceAttachment('preview-fallback');
+  }
+
   private async readThumbnail(bytes: ArrayBuffer): Promise<void> {
     let source: image.ImageSource | undefined;
     try {
@@ -50,7 +58,8 @@ struct AttachmentChip {
       const size = (await source.getImageInfo()).size;
       const width = size.width;
       const height = size.height;
-      if (!this.visible || !width || !height) {
+      if (!this.visible || !width || !height || width * height > 64000000) {
+        this.previewFailed();
         return;
       }
       const scale = Math.min(1, 96 / Math.max(width, height));
@@ -63,12 +72,14 @@ struct AttachmentChip {
         await preview.release();
       }
     } catch {
-      this.thumbnailFailed = true;
+      this.previewFailed();
     } finally {
       await source?.release().catch(() => {});
     }
   }
   @Prop canRetry: boolean = false;
+  @Prop showRetry: boolean = true;
+  @Prop waiting: string = '';
   @Prop canRemove: boolean = true;
   onRetry: (item: ChatDraftAttachment) => void = () => {};
   onRemove: (uri: string) => void = () => {};
@@ -78,7 +89,7 @@ struct AttachmentChip {
       case 'uploading': return localizedArgs($r('app.string.upload_uploading'), this.item.transfer.percent);
       case 'failed': return localized($r('app.string.upload_failed'));
       case 'ready': return localized($r('app.string.upload_ready'));
-      default: return localized($r('app.string.upload_pending'));
+      default: return this.waiting || localized($r('app.string.upload_pending'));
     }
   }
 
@@ -86,18 +97,23 @@ struct AttachmentChip {
     Row({ space: 5 }) {
       if (this.item.image && !this.thumbnailFailed && (this.preview || !this.thumbnailBytes)) {
         Image(this.preview ?? this.item.uri).width(32).height(32).borderRadius(5).objectFit(ImageFit.Cover)
-          .onError(() => this.thumbnailFailed = true).accessibilityLevel('no')
+          .onComplete(() => {
+            attachmentTiming.mark(this.item.previewTicket ?? 0, AttachmentStage.Preview);
+            traceAttachment('preview-ok');
+          })
+          .onError(() => this.previewFailed()).accessibilityLevel('no')
       } else {
         SymbolGlyph(this.item.image ? $r('sys.symbol.picture') : $r('sys.symbol.paperclip'))
           .fontSize(16).fontColor([$r('app.color.orca_muted')])
       }
       Column({ space: 2 }) {
-        Text(this.item.name).fontSize(12).fontColor($r('app.color.orca_ink')).maxLines(1)
+        Text(this.item.image ? localized($r('app.string.agent22_media_image')) : this.item.name).fontSize(12).fontColor($r('app.color.orca_ink')).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-        Text(this.status()).fontSize(11).fontColor(this.item.transfer.phase === 'failed' ?
+        Text(this.status()).fontSize(11).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor(this.item.transfer.phase === 'failed' ?
           $r('app.color.orca_danger') : $r('app.color.orca_muted'))
       }.width(104).alignItems(HorizontalAlign.Start)
-      if (this.item.transfer.phase === 'failed') {
+      if (this.showRetry && (this.item.transfer.phase === 'failed' || (this.item.image && this.item.transfer.phase === 'queued'))) {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(16).fontColor([$r('app.color.orca_accent')])
         }.width(34).height(36).padding(0).borderRadius(RADIUS.tile).backgroundColor(Color.Transparent)
@@ -116,6 +132,40 @@ struct AttachmentChip {
   }
 }
 
+// A sibling of the vertically scrolling editor, so IME resize and a long queue
+// cannot scroll the upload progress, retry or remove controls out of view.
+@Component
+export struct ChatAttachmentBar {
+  @ObjectLink draft: ChatDraft;
+  @Prop photoTarget: string = '';
+  @Prop canAttach: boolean = false;
+  @Prop waiting: string = '';
+  onRetry: (item: ChatDraftAttachment) => void = () => {};
+  onRemove: (uri: string) => void = () => {};
+
+  build() {
+    Column({ space: 4 }) {
+      if (this.photoTarget && this.draft.attachments.some(item => item.image)) {
+        Text(localizedArgs($r('app.string.photo_destination'), this.photoTarget)).fontSize(12)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor($r('app.color.orca_secondary')).width('100%')
+      }
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(this.draft.attachments.map(item => item.uri), (uri: string) => {
+            AttachmentChip({ item: this.draft.attachments.find(item => item.uri === uri)!,
+              thumbnailBytes: this.draft.attachments.find(item => item.uri === uri)?.bytes,
+              waiting: this.draft.attachments.find(item => item.uri === uri)?.image ? this.waiting : '',
+              canRetry: this.canAttach && !this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand,
+              canRemove: !this.draft.submitting && !this.draft.pendingSend && !this.draft.pendingCommand,
+              onRetry: this.onRetry, onRemove: this.onRemove })
+          }, (uri: string) => uri)
+        }
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(40).align(Alignment.Start)
+    }.width('100%').padding(4)
+  }
+}
+
 @Component
 export struct ChatComposer {
   @ObjectLink draft: ChatDraft;
@@ -123,7 +173,7 @@ export struct ChatComposer {
   @Prop modelId: string = '';
   @Prop permissionLabel: string = '';
   @Prop contextText: string = '';
-  @Prop canAttach: boolean = false;
+  @Prop compact: boolean = false;
   @Prop canAdd: boolean = false;
   @Prop canOptions: boolean = false;
   @Prop canSend: boolean = false;
@@ -137,18 +187,18 @@ export struct ChatComposer {
   @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
   @Prop dictating: boolean = false;
+  @Prop suggestionToken: string = '';
   @Prop suggestion: string = '';
   onAdd: () => void = () => {};
   onOptions: () => void = () => {};
-  onRetry: (item: ChatDraftAttachment) => void = () => {};
   onInput: (text: string, caret: number) => void = () => {};
   @Prop canPasteImages: boolean = false;
-  onImage: (picture: image.PixelMap) => void = () => {};
+  onImage: (pictures: image.PixelMap[]) => void = () => {};
   onPasteImages: () => void = () => {};
   onDictate: () => void = () => {};
   onSend: (queue?: boolean) => void = () => {};
   onStop: () => void = () => {};
-  onAcceptSuggestion: () => void = () => {};
+  onAcceptSuggestion: (token: string) => void = () => {};
 
   private currentModelLabel(): string {
     return this.models.find(model => model.id === this.modelId)?.label || this.modelId || localized($r('app.string.composer_model'));
@@ -160,7 +210,7 @@ export struct ChatComposer {
   }
 
   private expanded(): boolean {
-    return this.focused || this.draft.text.length > 0 || this.draft.attachments.length > 0;
+    return !this.compact && (this.focused || this.draft.text.length > 0 || this.draft.attachments.length > 0);
   }
 
   private setFocused(next: boolean): void {
@@ -181,31 +231,40 @@ export struct ChatComposer {
     }
   }
 
+  private swipeStart = -1;
+
   private suggestionVisible(): boolean {
-    return this.suggestion.length > 0 && this.draft.text.length === 0 && this.draft.attachments.length === 0 &&
+    return !this.draft.composing && this.suggestion.length > 0 && this.draft.text.length === 0 && this.draft.attachments.length === 0 &&
       !this.draft.busy && !this.draft.sending && !this.draft.pendingSend && !this.draft.pendingCommand &&
       !this.dictating && !this.picking;
   }
 
   @Builder
-  suggestionRow() {
+  suggestionRow(token: string) {
     Row({ space: 8 }) {
       Text(this.suggestion).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
         .fontColor($r('app.color.orca_muted')).layoutWeight(1)
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 4 }) {
-          Text($r('app.string.composer_suggestion_accept')).fontSize(META.fontSize).fontColor($r('app.color.orca_accent'))
+        Row() {
+          UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 14, tint: $r('app.color.orca_accent') })
           UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 14, tint: $r('app.color.orca_accent') })
         }
       }.height(34).padding({ left: 10, right: 10 }).borderRadius(17).backgroundColor($r('app.color.orca_soft_accent'))
         .accessibilityText(localized($r('app.string.composer_suggestion_accept')))
         .accessibilityDescription(localized($r('app.string.composer_suggestion_hint')))
-        .onClick(this.onAcceptSuggestion).focusBox(actionFocus())
+        .onClick(() => this.onAcceptSuggestion(token)).focusBox(actionFocus())
         .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
     }.width('100%').padding({ left: 10, right: 4, top: 4, bottom: 4 }).borderRadius(RADIUS.control)
       .backgroundColor($r('app.color.orca_raised'))
-      .gesture(SwipeGesture({ direction: SwipeDirection.Horizontal }).onAction(() => this.onAcceptSuggestion()))
+      .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 16 })
+        .onActionStart((event: GestureEvent) => {
+          this.swipeStart = (event.fingerList[0]?.globalX ?? 0) - event.offsetX;
+        })
+        .onActionEnd((event: GestureEvent) => {
+          if (acceptsSwipe(this.swipeStart, event.offsetX, event.offsetY, event.velocityX)) this.onAcceptSuggestion(token);
+          this.swipeStart = -1;
+        }))
   }
 
   @Builder
@@ -367,22 +426,10 @@ export struct ChatComposer {
 
   build() {
     Column({ space: 6 }) {
-      if (this.draft.attachments.length) {
-        Scroll() {
-          Row({ space: 6 }) {
-            ForEach(this.draft.attachments.map(item => item.uri), (uri: string) => {
-              AttachmentChip({ item: this.draft.attachments.find(item => item.uri === uri)!,
-                thumbnailBytes: this.draft.attachments.find(item => item.uri === uri)?.bytes,
-                canRetry: this.canAttach && !this.draft.busy && !this.picking && !this.draft.pendingSend,
-                canRemove: !this.draft.submitting && !this.draft.pendingSend && !this.draft.pendingCommand,
-                onRetry: this.onRetry,
-                onRemove: (uri: string) => this.draft.attachments = this.draft.attachments.filter(item => item.uri !== uri) })
-            }, (uri: string) => uri)
-          }
-        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
-      }
       if (this.suggestionVisible()) {
-        this.suggestionRow()
+        ForEach([this.suggestionToken], (token: string) => {
+          this.suggestionRow(token)
+        }, (token: string) => token)
       }
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(8) } }) {
         if (!this.expanded()) {
@@ -391,12 +438,14 @@ export struct ChatComposer {
         ChatRichInput({
           draft: this.draft,
           expanded: this.expanded(),
+          compact: this.compact,
           editable: !this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand,
-          placeholder: this.suggestionVisible() ? this.suggestion : localized($r('app.string.composer_placeholder')),
+          suggestionToken: this.suggestionToken,
+          placeholder: localized($r('app.string.composer_placeholder')),
           suggestionAvailable: this.suggestionVisible(),
           onAcceptSuggestion: this.onAcceptSuggestion,
           onInput: (raw: string, caret: number) => {
-            this.draft.editText(raw);
+            this.draft.editText(raw, caret);
             this.onInput(raw, caret);
           },
           onEditingFocus: (focused: boolean) => this.setFocused(focused),

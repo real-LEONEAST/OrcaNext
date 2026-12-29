@@ -1,4 +1,4 @@
-import { AgentActivityRow, agentNeedsYou, agentRunning } from '../../rpc/AgentActivity';
+import { AgentActivityRow, agentMonitoring, agentNeedsYou, agentRunning, agentWorking } from '../../rpc/AgentActivity';
 import { HarnessKind, resolveHarnessKind } from '../../rpc/AgentHarness';
 import { formatRelativeTime } from '../../rpc/BotRpc';
 import type { Worktree } from '../../rpc/RuntimeRpc';
@@ -18,6 +18,7 @@ export function workspaceAgentsByTree(hostId: string, rows: AgentActivityRow[]):
 
 export interface WorkspaceActivity {
   status: SemanticStatus;
+  monitoring?: boolean;
   sleeping: boolean;
   unread: boolean;
   time: string;
@@ -38,6 +39,8 @@ export function workspaceActivity(agents: AgentActivityRow[], now: number, tree?
   let unread = tree?.isUnread === true;
   let needsYou = false;
   let running = false;
+  let working = false;
+  let monitoring = false;
   let sleeping = agents.length > 0;
   let hasCustomHarness = false;
   const harnesses: HarnessKind[] = [];
@@ -48,6 +51,8 @@ export function workspaceActivity(agents: AgentActivityRow[], now: number, tree?
     unread = unread || agent.unread === true;
     needsYou = needsYou || agentNeedsYou(agent.status);
     running = running || agentRunning(agent.status);
+    working = working || agentWorking(agent.status);
+    monitoring = monitoring || agentMonitoring(agent.status);
     sleeping = sleeping && (agent.status === 'sleeping' || agent.status === 'asleep');
     if (harnesses.length < 3) {
       const kind = resolveHarnessKind(agent.agentType ?? '', agent.model);
@@ -66,12 +71,17 @@ export function workspaceActivity(agents: AgentActivityRow[], now: number, tree?
   const facts = tree as ActivityTree | undefined;
   const inactive = facts?.hasHostSidebarActivity === false || (facts?.hasHostSidebarActivity === undefined &&
     (facts?.status === 'inactive' || sleeping));
-  return { status, sleeping: status === 'idle' && inactive, unread, time: formatRelativeTime(latest, now), harnesses };
+  const summary: WorkspaceActivity = { status, sleeping: status === 'idle' && inactive, unread, time: formatRelativeTime(latest, now), harnesses };
+  if (!needsYou && !working && monitoring) {
+    summary.monitoring = true;
+  }
+  return summary;
 }
 
 export function sameWorkspaceActivity(left?: WorkspaceActivity, right?: WorkspaceActivity): boolean {
-  return left === right || (!!left && !!right && left.status === right.status && left.sleeping === right.sleeping &&
-    left.unread === right.unread && left.time === right.time && left.harnesses.length === right.harnesses.length &&
+  return left === right || (!!left && !!right && left.status === right.status && !!left.monitoring === !!right.monitoring &&
+    left.sleeping === right.sleeping && left.unread === right.unread && left.time === right.time &&
+    left.harnesses.length === right.harnesses.length &&
     left.harnesses.every((kind, index) => kind === right.harnesses[index]));
 }
 

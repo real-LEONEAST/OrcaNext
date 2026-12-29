@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
 import { resolveSurfaceMaterialForPreference } from '../entry/src/main/ets/ui/theme/SurfaceMaterial.ets';
 
 const ui = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '.ets', import.meta.url), 'utf8')
@@ -68,7 +69,7 @@ test('elapsed title and details use the same compact transparent layout at the t
   assert.match(title, feedback);
   assert.match(title, /focusBox\(actionFocus\(\)\)/);
   assert.match(elapsed, /chat_turn_details[^]*?\.onClick\(\(\) => this\.turnDetailsOpen = !this\.turnDetailsOpen\)/);
-  assert.match(elapsed, /WorkingSpinnerRing\(\{ ringSize: 14 \}\)[^]*?fontSize\(META\.fontSize\)[^]*?TABULAR_NUMS_FEATURE[^]*?\.maxLines\(1\)/);
+  assert.match(elapsed, /WorkingSpinnerRing\(\{ ringSize: 14, paused: !this\.active \}\)[^]*?fontSize\(META\.fontSize\)[^]*?TABULAR_NUMS_FEATURE[^]*?\.maxLines\(1\)/);
   assert.match(elapsed, /\.layoutWeight\(1\)\s+DisclosureArrow\(\{ expanded: this\.turnDetailsOpen \}\)\s+\}\.width\('100%'\)/);
   const detail = section(elapsed, 'if (this.turnDetailsOpen)', 'maxWidth: 780');
   assert.match(detail, /\}\s*\.width\('100%'\)/);
@@ -100,16 +101,16 @@ test('subtasks grow with content, keep elapsed time and navigation, and share tr
 
 test('messages scroll behind the transparent gaps around the task pills and composer', () => {
   const layout = section(pane, 'Stack({ alignContent: Alignment.BottomEnd })', '.bindSheet($$this.promptOpen');
-  assert.match(layout, /this\.transcript\(\)[^]*?if \(!this\.readOnly \|\| this\.sendProblem\) \{\s+this\.composerDock\(\)\s+}\s+}\s+\.width\('100%'\)\.layoutWeight\(1\)/);
+  assert.match(layout, /this\.transcript\(\)[^]*?if \(!this\.readOnly \|\| this\.sendProblem\) \{\s+this\.composerDock\(\)\s+}\s+if \(this\.gestureInset > 0\) \{[^]*?\.height\(this\.gestureInset\)\.backgroundColor\(Color\.Transparent\)\s+\.hitTestBehavior\(HitTestMode\.Block\)\.accessibilityLevel\('no'\)\s+}\s+}\s+\.width\('100%'\)\.layoutWeight\(1\)/);
   assert.match(layout, /back_to_bottom[^]*?bottom: this\.transcriptEndInset\(\)/);
   assert.match(layout, /no_messages[^]*?bottom: this\.transcriptEndInset\(\)/);
   const list = section(pane, '  transcript() {', '  turnElapsedBar() {');
   assert.match(list, /\.height\('100%'\)\s+\.padding\(\{ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING\.md \}\)\s+\.contentEndOffset\(this\.transcriptEndInset\(\)\)/);
-  assert.match(list, /\.onSizeChange\(\(\) => this\.scheduleBottom\(\)\)/);
+  assert.match(list, /\.onSizeChange\(\(\) => \{\s+this\.scheduleBottom\(\);\s+this\.alignReading\(\);\s+}\)/);
   const dock = section(pane, '  composerDock() {', '.bindSheet($$this.optionOpen');
   assert.match(dock, /this\.completions\(\)[^]*?this\.runningSubtasksBar\(\)[^]*?this\.queueCard\(\)[^]*?ChatComposer\(/);
   assert.doesNotMatch(dock, /\.backgroundColor|\.backgroundBlurStyle|\.border\(|\.shadow\(/);
-  assert.match(dock, /this\.resizeDock\(size, true\)[^]*?maxHeight: 'calc\(100% - 64vp\)'[^]*?this\.resizeDock\(size, false\)/);
+  assert.match(dock, /this\.resizeDock\(size, true\)[^]*?maxHeight: 'calc\(100% - ' \+ \(64 \+ this\.gestureInset\)\.toString\(\) \+ 'vp\)'[^]*?\.margin\(\{ bottom: this\.gestureInset \}\)[^]*?this\.resizeDock\(size, false\)/);
   assert.match(dock, /this\.dockContentHeight > this\.dockHeight \? HitTestMode\.Default : HitTestMode\.None/);
   const tasks = section(pane, '  runningSubtasksBar() {', '  deliveryNotices() {');
   assert.equal(tasks.match(/\.backgroundColor\(/g).length, 1);
@@ -172,4 +173,23 @@ test('Bot item actions keep independent rounded targets and lightweight turn fee
   assert.match(button(effects, 'this.statusIcon(item.event ?? item.status)'), control);
   assert.match(button(effects, 'Text(this.label())'), feedback);
   assert.match(effects, /Button\(\{ type: ButtonType.Normal, stateEffect: false \}\)/);
+});
+
+test('measured dock and gesture area contribute once each, including read-only errors and a short IME window', () => {
+  const body = section(pane, '  private resizeDock(', '  private tailIndex(');
+  const code = ts.transpile('class Pane {\n' + body + '\n}', {target: ts.ScriptTarget.ES2022});
+  const Pane = Function('SPACING', code + '\nreturn Pane;')({sm: 8});
+  const offsets = [];
+  const view = Object.assign(new Pane(), { gestureInset: 22, dockContentHeight: 0, scheduleBottom() {},
+    dockScroller: { scrollTo: ({ yOffset }) => offsets.push(yOffset) } });
+  view.resizeDock({ height: 64 }, false);
+  assert.equal(view.transcriptEndInset(), 94);
+  view.resizeDock({ height: 154 }, true);
+  assert.deepEqual(offsets, [90]);
+  view.readOnly = true;
+  assert.equal(view.transcriptEndInset(), 30);
+  view.sendProblem = 'error';
+  assert.equal(view.transcriptEndInset(), 94);
+  view.gestureInset = 0;
+  assert.equal(view.transcriptEndInset(), 72);
 });

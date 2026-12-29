@@ -4,14 +4,15 @@ import { BotAvatar } from './BotAvatar';
 import { actionFocus } from './Chrome';
 import { StripFace, StripItem, stripCellWidth, stripFadeStops, stripPlaceholders } from './models/HomeBotStrip';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
-import { localized } from './models/Localized';
-import { WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { localized, localizedArgs } from './models/Localized';
+import { MonitoringWaveIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { RADIUS } from './theme/Theme';
 
 @Component
 struct StripButton {
   @ObjectLink item: DataRow<StripItem>;
   @Prop cellWidth: number = 0;
+  @Prop paused: boolean = false;
   service?: OrcaClientService;
   onOpen: (key: string) => void = () => {};
   @State private visible: boolean = false;
@@ -24,6 +25,7 @@ struct StripButton {
     switch (this.item.value.status) {
       case 'needs-you': return localized($r('app.string.bot_items_group_needs_you'));
       case 'working': return localized($r('app.string.agent_status_working'));
+      case 'monitoring': return localized($r('app.string.agent_status_monitoring'));
       case 'paused': return localized($r('app.string.queue_paused'));
       case 'offline': return localized($r('app.string.pres_not_connected'));
       case 'unread': return localized($r('app.string.unread'));
@@ -31,14 +33,24 @@ struct StripButton {
     }
   }
 
+  private showUnreadDot(): boolean {
+    const item = this.item.value;
+    return item.status === 'unread' || (item.status === 'working' && item.hasUnread === true);
+  }
+
   private label(): string {
     const item = this.item.value;
     const status = this.statusLabel();
-    return item.name + (item.source ? ' · ' + item.source : '') + (status ? ' · ' + status : '');
+    const extraUnread = item.status === 'working' && item.hasUnread === true ?
+      ' · ' + localized($r('app.string.unread')) : '';
+    const workers = (item.workerCount ?? 0) > 0 ?
+      ' · ' + localizedArgs($r('app.string.bot_workers_running'), item.workerCount!) : '';
+    return item.name + (item.source ? ' · ' + item.source : '') + (status ? ' · ' + status : '') +
+      extraUnread + workers;
   }
 
   private highlighted(): boolean {
-    return this.item.value.status === 'needs-you' || this.item.value.status === 'unread';
+    return this.item.value.status === 'needs-you' || this.showUnreadDot();
   }
 
   private dimmed(): boolean {
@@ -77,12 +89,21 @@ struct StripButton {
 
   @Builder
   private badge() {
-    if (this.item.value.status === 'unread') {
+    if (this.showUnreadDot()) {
       Row().width(16).height(16)
         .backgroundColor($r('app.color.orca_status_done'))
         .border({ width: 2.5, color: $r('app.color.orca_grouped') })
         .borderRadius(8)
         .position({ x: 44, y: 44 })
+    } else if (this.item.value.status === 'monitoring') {
+      Stack({ alignContent: Alignment.Center }) {
+        MonitoringWaveIcon({ iconSize: 12 })
+      }
+      .width(20).height(20)
+      .backgroundColor($r('app.color.orca_panel'))
+      .border({ width: 2, color: $r('app.color.orca_grouped') })
+      .borderRadius(10)
+      .position({ x: 42, y: 42 })
     } else if (this.item.value.status === 'needs-you' || this.dimmed()) {
       Stack() {
         if (this.item.value.status === 'needs-you') {
@@ -118,7 +139,7 @@ struct StripButton {
           .border({ width: 2.5, color: $r('app.color.orca_status_question') })
           .borderRadius(32)
       } else if (this.item.value.status === 'working') {
-        WorkingSpinnerRing({ ringSize: 64, strokeWidth: 2.5, paused: !this.visible })
+        WorkingSpinnerRing({ ringSize: 64, strokeWidth: 2.5, paused: !this.visible || this.paused })
       }
       this.badge()
     }.width(64).height(64)
@@ -161,6 +182,7 @@ struct StripButton {
 export struct HomeBotStrip {
   @Prop @Watch('reload') items: StripItem[] = [];
   @Prop @Watch('stopDelay') loaded: boolean = false;
+  @Prop paused: boolean = false;
   service?: OrcaClientService;
   onOpen: (key: string) => void = () => {};
   private readonly rows = new KeyedDataSource<StripItem>(item => item.key);
@@ -249,10 +271,10 @@ export struct HomeBotStrip {
   @Builder
   private skeleton() {
     Column({ space: 8 }) {
-      Row().width(54).height(54).borderRadius(27).backgroundColor('#787880')
-      Row().width(40).height(10).borderRadius(5).backgroundColor('#787880')
+      Row().width(54).height(54).borderRadius(27).backgroundColor($r('app.color.orca_skeleton'))
+      Row().width(40).height(10).borderRadius(5).backgroundColor($r('app.color.orca_skeleton'))
     }.width(this.cellWidth()).padding({ top: 5 })
-      .opacity(this.showSkeleton ? (this.theme === 'dark' ? 0.36 : 0.16) : 0)
+      .opacity(this.showSkeleton ? 1 : 0)
       .accessibilityLevel('no-hide-descendants')
   }
 
@@ -261,7 +283,7 @@ export struct HomeBotStrip {
       List({ scroller: this.scroller }) {
         LazyForEach(this.rows, (row: DataRow<StripItem>) => {
           ListItem() {
-            StripButton({ item: row, cellWidth: this.cellWidth(), service: this.service,
+            StripButton({ item: row, cellWidth: this.cellWidth(), paused: this.paused, service: this.service,
               onOpen: (key: string) => this.open(key) })
           }.width(this.cellWidth())
         }, (row: DataRow<StripItem>) => row.key)
@@ -299,7 +321,8 @@ export struct HomeBotStrip {
         }
       }
     })
-    .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+    .blendMode(this.items.length > 4 ? BlendMode.SRC_OVER : BlendMode.NONE,
+      this.items.length > 4 ? BlendApplyType.OFFSCREEN : BlendApplyType.FAST)
     .margin({ top: 8, bottom: 16 })
   }
 }

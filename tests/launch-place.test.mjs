@@ -91,12 +91,15 @@ test('reject malformed JSON, illegal times, paths, URI, worktree separators, con
   }
 });
 
-test('age includes 0 and exactly four hours. Two unsettled launches exhaust the budget', () => {
+test('age includes 0 and 23h59m and exactly 24 hours. Two unsettled launches exhaust the budget', () => {
   const place = record(agents);
   assert.equal(canRestore(place, now - 1), false);
   assert.equal(canRestore(place, now), true);
-  assert.equal(canRestore(place, now + 14_400_000), true);
-  assert.equal(canRestore(place, now + 14_400_001), false);
+  assert.equal(canRestore(place, now + 86_340_000), true);
+  assert.equal(canRestore(place, now + 86_400_000), true);
+  assert.equal(canRestore(place, NaN), false);
+  assert.equal(canRestore(place, now + 0.5), false);
+  assert.equal(canRestore(place, now + 86_400_001), false);
   assert.equal(canRestore(record(agents, 1), now), true);
   assert.equal(canRestore(record(agents, 2), now), false);
 });
@@ -158,7 +161,7 @@ test('two abrupt deaths cannot lead to a third restore, bad JSON and expiry fail
   }
   assert.equal(saved().tab, 'feed');
   assert.equal(apply.length, 1);
-  for (const raw of ['{', JSON.stringify({ ...record(agents), leftAt: now - 14_400_001 })]) {
+  for (const raw of ['{', JSON.stringify({ ...record(agents), leftAt: now - 86_400_001 })]) {
     prefs.get = async () => raw;
     await new LaunchPlaceStore({}).restore({}, () => true, Date.now, place => apply.push(place));
   }
@@ -220,4 +223,12 @@ test('background or a manual choice during the attempt write supersedes the in-f
   await settle();
   assert.deepEqual(opened, []);
   assert.deepEqual(saved(), record(chat));
+});
+
+test('expired navigation resets only the location and never reads or evicts an independent chat tail', async t => {
+  const { store, writes } = fixture(t, { ...record(session), leftAt: now - 86_400_001 });
+  const client = { get chatTails() { assert.fail('must not touch chat cache'); } };
+  await store.restore(client, () => true, Date.now, () => assert.fail('expired'));
+  await settle();
+  assert.deepEqual(writes.map(JSON.parse), [record(feed)]);
 });

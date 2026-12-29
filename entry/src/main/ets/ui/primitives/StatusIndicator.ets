@@ -19,14 +19,19 @@ export type UnreadBadgeTone = 'accent' | 'danger' | 'question';
 export struct WorkingSpinnerRing {
   @Prop ringSize: number = 14;
   @Prop strokeWidth: number = 0;
-  @Prop @Watch('syncAnimation') paused: boolean = false;
+  @Prop @Watch('resumeStateChanged') paused: boolean = false;
   @Prop @Watch('syncAnimation') forceStatic: boolean = false;
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) @Watch('syncAnimation') reducedEffects: boolean = false;
+  @StorageProp('orcaIsForeground') @Watch('resumeStateChanged') foreground: boolean = true;
   @Prop label: string = '';
 
   @State private angle: number = 0;
   private mounted: boolean = false;
+  private areaVisible: boolean = true;
   private running: boolean = false;
+  private stateActive: boolean = false;
+  private startCount: number = 0;
+  private stopCount: number = 0;
   private startFailures: number = 0;
 
   aboutToAppear(): void {
@@ -35,11 +40,14 @@ export struct WorkingSpinnerRing {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.stateActive = false;
     this.running = false;
+    this.angle = 0;
   }
 
   private isStatic(): boolean {
-    return !shouldAnimateMotion(this.reducedEffects || this.forceStatic, this.paused);
+    return !shouldAnimateMotion(this.reducedEffects || this.forceStatic,
+      this.paused || this.foreground === false || this.areaVisible === false);
   }
 
   private resolvedStroke(): number {
@@ -57,15 +65,35 @@ export struct WorkingSpinnerRing {
   }
 
   private stopAnimation(): void {
+    const wasRunning = this.running;
+    this.stateActive = false;
     this.running = false;
+    if (wasRunning) {
+      this.stopCount++;
+    }
     this.resetAngle();
   }
 
+  private resumeStateChanged(): void {
+    if (!this.mounted) {
+      return;
+    }
+    if (this.isStatic()) {
+      this.stopAnimation();
+      return;
+    }
+    // Returning from pause or background must clear any stale running latch so ArkUI restarts cleanly.
+    this.running = false;
+    this.syncAnimation();
+  }
+
   private visibilityChanged(visible: boolean): void {
+    this.areaVisible = visible;
     if (!visible) {
       if (this.mounted) {
         this.stopAnimation();
       } else {
+        this.stateActive = false;
         this.running = false;
       }
       return;
@@ -82,11 +110,15 @@ export struct WorkingSpinnerRing {
       this.stopAnimation();
       return;
     }
+    this.stateActive = true;
     if (this.running) {
       return;
     }
     this.running = true;
-    this.angle = 0;
+    // Commit a 0-degree snapshot before restarting from 360 so ArkUI never elides a 360->360 no-op.
+    if (this.angle !== 0) {
+      this.resetAngle();
+    }
     try {
       this.getUIContext().animateTo({
         duration: SPINNER_CYCLE_MS,
@@ -95,6 +127,7 @@ export struct WorkingSpinnerRing {
       }, () => {
         this.angle = 360;
       });
+      this.startCount++;
     } catch {
       this.running = false;
       this.startFailures++;
@@ -200,5 +233,52 @@ export struct UnreadDotBadge {
         .accessibilityLevel(this.label ? 'auto' : 'no')
         .accessibilityText(this.label)
     }
+  }
+}
+
+@Component
+export struct UnreadBellIcon {
+  @Prop iconSize: number = 12;
+
+  build() {
+    Image($r('app.media.ui_bell'))
+      .width(this.iconSize)
+      .height(this.iconSize)
+      .objectFit(ImageFit.Contain)
+      .fillColor($r('app.color.orca_unread_bell'))
+      .flexShrink(0)
+      .accessibilityLevel('no')
+  }
+}
+
+@Component
+export struct UnreadItemDot {
+  @Prop dotSize: number = 6;
+
+  build() {
+    Blank()
+      .width(this.dotSize)
+      .height(this.dotSize)
+      .borderRadius(this.dotSize / 2)
+      .backgroundColor($r('app.color.orca_ink'))
+      .flexShrink(0)
+      .accessibilityLevel('no')
+  }
+}
+
+@Component
+export struct MonitoringWaveIcon {
+  @Prop iconSize: number = 15;
+  @Prop label: string = '';
+
+  build() {
+    Image($r('app.media.ui_activity'))
+      .width(this.iconSize)
+      .height(this.iconSize)
+      .objectFit(ImageFit.Contain)
+      .fillColor($r('app.color.orca_status_working'))
+      .flexShrink(0)
+      .accessibilityLevel(this.label ? 'auto' : 'no')
+      .accessibilityText(this.label)
   }
 }

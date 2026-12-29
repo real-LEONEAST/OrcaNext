@@ -4,6 +4,7 @@ import { OrcaClientService } from '../app/OrcaClientService';
 import { ArtifactsRpc } from '../rpc/ArtifactsRpc';
 import { formatRelativeTime } from '../rpc/BotRpc';
 import { ConnectionState } from '../session/HostSession';
+import { withGestureBottom } from './models/Batch1Polish';
 import { t } from './models/Localizer';
 import { MarkdownText } from './ChatMarkdown';
 import { LoadingSkeleton, Notice, PageTitle, actionFocus } from './Chrome';
@@ -32,6 +33,8 @@ export struct ArtifactsPage {
   @Prop root: boolean = false;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   onBack: () => void = () => {};
   @State private online: boolean = false;
   @State private loading: boolean = false;
@@ -287,7 +290,8 @@ export struct ArtifactsPage {
   }
 
   private bottomPadding(): number {
-    return this.wide ? 16 : 74 + Math.max(0, this.bottomInset);
+    return withGestureBottom(this.wide ? 16 : 74 + Math.max(0, this.bottomInset),
+      this.gestureBottom, this.keyboardVisible);
   }
 
   @Builder
@@ -299,6 +303,8 @@ export struct ArtifactsPage {
       showFilter: false,
       showAdd: false,
       bottomInset: this.wide ? 0 : this.bottomInset,
+      gestureBottom: this.gestureBottom,
+      keyboardVisible: this.keyboardVisible,
       onQueryChange: (value: string) => {
         this.query = value;
       },

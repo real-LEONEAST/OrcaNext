@@ -4,8 +4,11 @@ import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
 import { readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
+import { SentImagePreviews } from '../entry/src/main/ets/storage/SentImagePreviews.ets';
+import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
+import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { attachmentRpc } from '../entry/src/main/ets/ui/models/AttachmentDelivery.ets';
 import {
   ChatImageReads, allowedChatImageSource, chatImageWorktreeId, immutableChatAttachment, readScopedChatImage
@@ -26,7 +29,7 @@ const sheetSource = ui('ChatMediaSheet');
 const pane = ui('ChatPane');
 function handlers(body) {
   const deps = {
-    ChatImageReads, attachmentRpc, chatImageWorktreeId, readScopedChatImage,
+    ChatImageReads, immutableChatAttachment, pairingScope, attachmentRpc, chatImageWorktreeId, readScopedChatImage,
     webview: { WebviewController: class {} }, localized: key => key, $r: key => key,
     decodeChatImage: async (uri, limit) => ({ picture: { uri, limit }, bytes: 4 }),
     decodeChatThumbnail: async uri => ({ picture: { uri, release: async () => {} }, bytes: 4 })
@@ -45,10 +48,11 @@ function fixture(response = () => preview) {
     calls.push({ method, params, timeout, queue });
     return response(method, params);
   } });
-  const host = { profile: { hostId: 'host' }, connectionEpoch: 7, state: ConnectionState.Connected };
-  const service = { getHostSnapshot: () => host, rpcFor: id => id === 'host' ? rpc : undefined };
+  const host = { profile: { hostId: 'host', publicKeyB64: 'synthetic' }, connectionEpoch: 7, state: ConnectionState.Connected };
+  const service = { sentImages: new SentImagePreviews(), getHostSnapshot: () => host, rpcFor: id => id === 'host' ? rpc : undefined };
   const view = Object.assign(new Pane(), { hostId: 'host', sessionId: 'chat', online: true, visible: true,
-    service, connectionEpoch: 7, worktreeId: uuid, botFolderWorkspaceId: uuid });
+    service, draft: new ChatDraft(), chatCurrent: () => service.rpcFor('host') === rpc,
+    previewIdentity: pairingScope(host.profile), connectionEpoch: 7, worktreeId: uuid, botFolderWorkspaceId: uuid });
   const thumb = Object.assign(new Thumb(), { hostId: 'host', sessionId: 'chat', online: true, visibleFlag: true,
     connectionEpoch: 7, worktreeId: view.imageWorktreeId(), canOpenMedia: true, onMedia: media => view.openMedia(media),
     media: { kind: 'image', title: filename, source: screenshot, allowOutsideWorktree: true }, imageReads: view.createImageReads() });
@@ -163,7 +167,10 @@ test('late thumbnails and sheet retries cannot follow a changed host, session, w
   for (const change of [
     ({ view }) => { view.hostId = 'other'; }, ({ view }) => { view.sessionId = 'other'; },
     ({ view }) => { view.worktreeId = 'other'; }, ({ host }) => { host.connectionEpoch++; },
-    ({ host }) => { host.state = ConnectionState.Reconnecting; }
+    ({ host }) => { host.profile.publicKeyB64 = 'other'; },
+    ({ host }) => { host.state = ConnectionState.Reconnecting; },
+    ({ view }) => { view.draft.retire(); },
+    ({ view }) => { view.service.rpcFor = () => new RuntimeRpc({}); }
   ]) {
     const pending = Promise.withResolvers();
     const ctx = fixture(() => pending.promise);
@@ -183,3 +190,42 @@ test('late thumbnails and sheet retries cannot follow a changed host, session, w
     assert.equal(ctx.calls.length, 2);
   }
 });
+
+test('only sent immutable thumbnails reuse local data without flashing loading, a miss follows its own attachment API', async () => {
+  const { thumb, view, calls } = fixture();
+  const jpg = 'data:image/jpeg;base64,AAEC';
+  const media = { kind: 'image', source: attachment, title: '' };
+  view.service.sentImages.remember('host', view.previewIdentity, 'chat', [
+    { image: true, thumbnail: jpg, transfer: { phase: 'ready', uploaded: { path: attachment } } }
+  ], false);
+  thumb.media = media;
+  thumb.load();
+  assert.equal(thumb.statusText(), '');
+  await settle();
+  assert.equal(thumb.picture.uri, jpg);
+  assert.equal(calls.length, 0);
+  thumb.aboutToDisappear();
+  const cold = fixture();
+  cold.thumb.media = media;
+  cold.thumb.load();
+  await settle();
+  assert.equal(cold.thumb.picture.uri, data);
+  assert.deepEqual(cold.calls.map(call => call.method), ['agentSessionAttachment.read']);
+  cold.thumb.aboutToDisappear();
+});
+
+for (const mode of ['draft', 'rpc', 'pair']) {
+  test('a thumbnail already on screen cannot open the viewer after changing ' + mode, async () => {
+    const { thumb, view, calls, host } = fixture();
+    thumb.load();
+    await settle();
+    assert.equal(thumb.picture.uri, data);
+    if (mode === 'draft') view.draft.retire();
+    if (mode === 'pair') host.profile.cacheIncarnation = 'new';
+    if (mode === 'rpc') view.service.rpcFor = () => new RuntimeRpc({});
+    thumb.openImage();
+    assert.equal(!!view.mediaOpen, false);
+    assert.equal(calls.length, 1);
+    thumb.aboutToDisappear();
+  });
+}

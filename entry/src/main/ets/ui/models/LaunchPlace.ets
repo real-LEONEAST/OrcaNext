@@ -3,6 +3,7 @@ import type { CachedChatTail } from '../../storage/ChatTailCache';
 import type { OrcaClientService } from '../../app/OrcaClientService';
 import { readBotConversations } from '../../app/BotConversations';
 import { agentActivityRows, sessionIdForPane } from '../../rpc/AgentActivity';
+import { RpcError } from '../../rpc/RpcConnection';
 import type { GroupPage } from '../../rpc/BotGroupsRpc';
 import { BOTS_MOBILE, botFolderWorktreeTarget } from '../../rpc/BotRpc';
 import type { BotConversation, DesktopBot, SessionTab, SessionTabs, SessionTabsEvent, Worktree } from '../../rpc/RuntimeRpc';
@@ -11,6 +12,9 @@ import type { HostProfile } from '../../storage/HostStores';
 import type { PrimarySection } from './DetailState';
 import { isPublishedTabSnapshot } from './SessionManagement';
 import { isReorderableTabId, ReorderableTabId } from './TabOrder';
+
+const RESTORE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_ATTEMPTS = 2;
 
 export type LaunchTab = 'feed' | ReorderableTabId;
 export type LaunchKind = 'tab' | 'session' | 'bot' | 'bot-chat' | 'group';
@@ -71,7 +75,7 @@ function validId(id?: string): boolean {
 // Project explicitly in both directions. Never serialize a route object from NavPathStack.
 export function launchRecord(route: LaunchRoute, leftAt: number, attempts: number): LaunchPlace | undefined {
   if (!route || (route.tab !== 'feed' && !isReorderableTabId(route.tab)) ||
-    !Number.isSafeInteger(leftAt) || leftAt < 0 || !Number.isInteger(attempts) || attempts < 0 || attempts > 2) {
+    !Number.isSafeInteger(leftAt) || leftAt < 0 || !Number.isInteger(attempts) || attempts < 0 || attempts > MAX_ATTEMPTS) {
     return undefined;
   }
   const record: LaunchPlace = { tab: route.tab, kind: route.kind, leftAt, attempts };
@@ -129,7 +133,8 @@ export function decodeLaunchPlace(raw: string): LaunchPlace | undefined {
 }
 
 export function canRestore(place: LaunchPlace, now: number): boolean {
-  return place.attempts < 2 && now >= place.leftAt && now - place.leftAt <= 4 * 60 * 60 * 1000;
+  return Number.isSafeInteger(now) && place.attempts < MAX_ATTEMPTS && now >= place.leftAt &&
+    now - place.leftAt <= RESTORE_TTL_MS;
 }
 
 export function sameLaunchRoute(a: LaunchRoute, b: LaunchRoute): boolean {
@@ -145,12 +150,36 @@ export function publishedSession(snapshot: SessionTabs | SessionTabsEvent, workt
   }
   const matches = snapshot.tabs!.filter(tab => tab.sessionId === sessionId);
   const tab = matches[0];
-  return matches.length === 1 && tab.id && tab.type === 'agent-session' &&
+  return matches.length === 1 && tab.id && !tab.closed && tab.type === 'agent-session' &&
+    (!tab.worktreeId || tab.worktreeId === worktreeId || tab.worktreeId === 'id:' + worktreeId) &&
     snapshot.tabs!.filter(row => row.id === tab.id).length === 1 ? tab : undefined;
 }
 
 function hostIdentity(host: HostProfile): string {
   return JSON.stringify([host.hostId, host.publicKeyB64, host.pairedDeviceId, host.hostDescriptor?.installationId]);
+}
+
+// Carries no RPC, published tab, action target or read receipt capability.
+export interface LocalLaunch {
+  current: () => boolean;
+  preview?: CachedChatTail;
+}
+
+export async function localLaunch(place: LaunchPlace, client: OrcaClientService,
+  allowed: () => boolean): Promise<LocalLaunch | undefined> {
+  const id = place.hostId;
+  if (!id) return allowed() && place.kind === 'tab' ? { current: allowed } : undefined;
+  const identity = pairingScope(client.getHostSnapshot(id)?.profile);
+  const current = (): boolean => {
+    if (!allowed() || !identity) return false;
+    const listed = client.listHosts().filter(profile => profile.hostId === id);
+    const host = client.getHostSnapshot(id);
+    return listed.length === 1 && pairingScope(listed[0]) === identity && pairingScope(host?.profile) === identity &&
+      host?.fault?.action !== 'pair' && host?.state !== ConnectionState.Failed;
+  };
+  if (!current()) return undefined;
+  const preview = await localLaunchPreview(place, client, current);
+  return current() ? { current, preview } : undefined;
 }
 
 // Read-only data, deliberately incompatible with VerifiedLaunch. No RPC or navigation.
@@ -168,27 +197,43 @@ export async function localLaunchPreview(place: LaunchPlace, client: OrcaClientS
   };
   if (!current()) return undefined;
   if (place.kind === 'session' && place.sessionId) {
+    await client.chatTails.hydrate(id, identity, place.sessionId);
+    if (!current()) return undefined;
     const page = client.chatTails.localPreview(id, identity, place.sessionId);
     return page?.location ? page : undefined;
   }
   if (place.kind !== 'bot-chat' || !place.botId || !place.chatId) return undefined;
   const directory = await snapshots.read(id, snapshotKind('chats', identity, place.botId));
   if (!current()) return undefined;
-  const matches = directory?.payload.chats?.filter(chat => chat.id === place.chatId && !chat.closed);
+  const matches = directory?.payload.chats?.filter(chat => chat.id === place.chatId);
   if (matches?.length === 1) {
     const chat = matches[0];
-    return client.chatTails.localPreview(id, identity, chat.liveSessionId || chat.id, '', '',
-      chat.home ? place.botId : '');
+    if (chat.closed || !validId(chat.liveSessionId || chat.id)) return undefined;
+    const session = chat.liveSessionId || chat.id;
+    await client.chatTails.hydrate(id, identity, session);
+    if (!current()) return undefined;
+    const page = client.chatTails.localPreview(id, identity, session, '', '', chat.home ? place.botId : '');
+    if (page || !chat.home || snapshots.homeTarget(id, identity, place.botId) !== undefined) return page;
+    const home = await snapshots.read(id, snapshotKind('home', identity, place.botId));
+    return current() && home?.payload.home === session ?
+      client.chatTails.localPreview(id, identity, session, '', '', place.botId) : undefined;
   }
   if (directory) return undefined;
   const mapping = await snapshots.read(id, snapshotKind('home', identity, place.botId));
+  if (current() && mapping?.payload.home === place.chatId) await client.chatTails.hydrate(id, identity, place.chatId);
   return current() && mapping?.payload.home === place.chatId ?
     client.chatTails.localPreview(id, identity, place.chatId, '', '', place.botId) : undefined;
 }
 
-// The caller owns the deadline and cancellation. Never dial, change selection or open a chat here.
+// Network verification is event-driven. Caller retries on a new connection or explicit refresh.
+// An incomplete publication, timeout or obsolete reply cannot invalidate a local preview.
+export function launchDenied(error: Error): boolean {
+  return error instanceof RpcError && ['not_found', 'agent_session_not_found', 'session_not_found',
+    'worktree_not_found', 'permission_denied', 'forbidden', 'not_authenticated'].includes(error.code);
+}
+
 export async function verifyLaunch(place: LaunchPlace, client: OrcaClientService,
-  active: () => boolean): Promise<VerifiedLaunch | undefined> {
+  active: () => boolean, invalid: () => void = () => {}): Promise<VerifiedLaunch | undefined> {
   const id = place.hostId;
   if (!id) {
     return active() && place.kind === 'tab' ? { current: active } : undefined;
@@ -207,14 +252,7 @@ export async function verifyLaunch(place: LaunchPlace, client: OrcaClientService
     return listed.length === 1 && hostIdentity(listed[0]) === identity && !!snapshot &&
       hostIdentity(snapshot.profile) === identity;
   };
-  let host = client.getHostSnapshot(id);
-  while (matches() && host?.state === ConnectionState.Connecting) {
-    await new Promise<void>(resolve => { setTimeout(resolve, 25); });
-    if (!matches()) {
-      return undefined;
-    }
-    host = client.getHostSnapshot(id);
-  }
+  const host = client.getHostSnapshot(id);
   if (!matches() || host?.state !== ConnectionState.Connected || !(host.connectionEpoch > 0)) {
     return undefined;
   }
@@ -227,12 +265,16 @@ export async function verifyLaunch(place: LaunchPlace, client: OrcaClientService
     const latest = client.getHostSnapshot(id);
     return latest?.state === ConnectionState.Connected && latest.connectionEpoch === epoch && client.rpcFor(id) === rpc;
   };
+  const reject = (): undefined => {
+    if (current()) invalid();
+    return undefined;
+  };
   const status = await rpc.status();
   if (!current() || !status?.runtimeId ||
     (host.profile.hostDescriptor && status.hostDescriptor &&
       host.profile.hostDescriptor.installationId !== status.hostDescriptor.installationId) ||
     (host.profile.pairedDeviceId && status.pairedDeviceId && host.profile.pairedDeviceId !== status.pairedDeviceId)) {
-    return undefined;
+    return reject();
   }
   if (place.kind === 'tab') {
     return { current };
@@ -245,15 +287,16 @@ export async function verifyLaunch(place: LaunchPlace, client: OrcaClientService
     const rows = agentActivityRows(id, '', activity, true).filter(row =>
       sessionIdForPane(row.paneKey) === place.sessionId);
     if (rows.length !== 1 || rows[0].status === 'unverifiable') {
-      return undefined;
+      return rows.length === 1 ? undefined : reject();
     }
     const worktreeId = rows[0].worktreeId;
     const tree = await rpc.readWorktree(worktreeId);
     if (!current() || tree?.id !== worktreeId || tree.isArchived) {
-      return undefined;
+      return reject();
     }
     const tabs = await rpc.listTabs('id:' + worktreeId);
-    return current() && publishedSession(tabs, worktreeId, place.sessionId!) ? { current, tree, tabs } : undefined;
+    if (!current() || !isPublishedTabSnapshot(tabs) || tabs.agentSessionsUnverifiable) return undefined;
+    return publishedSession(tabs, worktreeId, place.sessionId!) ? { current, tree, tabs } : reject();
   }
   if (place.kind === 'group') {
     const groups = await rpc.groups.list();
@@ -265,11 +308,11 @@ export async function verifyLaunch(place: LaunchPlace, client: OrcaClientService
   }
   const listing = await rpc.listBots();
   if (!current() || listing.botsEnabled !== true) {
-    return undefined;
+    return reject();
   }
   const bots = listing.bots.filter(bot => bot.id === place.botId);
   if (bots.length !== 1) {
-    return undefined;
+    return reject();
   }
   const bot = bots[0];
   if (place.kind === 'bot') {
@@ -284,7 +327,7 @@ export async function verifyLaunch(place: LaunchPlace, client: OrcaClientService
   if (found.length !== 1 || chat.closed || !validId(chat.liveSessionId ?? chat.id) ||
     (chat.worktreeId && bot.folderWorkspaceId &&
       botFolderWorktreeTarget(chat.worktreeId) !== botFolderWorktreeTarget(bot.folderWorkspaceId))) {
-    return undefined;
+    return reject();
   }
   return { current, bot, chat };
 }

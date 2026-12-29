@@ -205,6 +205,49 @@ export function sessionFilterActiveCount(hostId: string, sortMode: string): numb
   return count;
 }
 
-export function homeCompactBottomPadding(bottomInset: number, wide: boolean): number {
-  return wide ? 16 : 74 + Math.max(0, bottomInset);
+export function homeCompactBottomPadding(bottomInset: number, wide: boolean,
+  gestureBottom: number = 0, keyboardVisible: boolean = false): number {
+  return (wide ? 16 : 74 + Math.max(0, bottomInset)) +
+    effectiveGestureBottom(gestureBottom, keyboardVisible);
+}
+
+// The gesture indicator only reserves extra room while the keyboard is hidden. Any scrolling
+// page extends its background under the indicator and appends this amount to its own tail.
+export function effectiveGestureBottom(gestureBottom: number, keyboardVisible: boolean): number {
+  if (keyboardVisible) {
+    return 0;
+  }
+  return Number.isFinite(gestureBottom) && gestureBottom > 0 ? gestureBottom : 0;
+}
+
+export function withGestureBottom(baseBottom: number, gestureBottom: number, keyboardVisible: boolean): number {
+  const base = Number.isFinite(baseBottom) && baseBottom > 0 ? baseBottom : 0;
+  return base + effectiveGestureBottom(gestureBottom, keyboardVisible);
+}
+
+// Active recovery keeps the last error for diagnostics but must not paint it as a final failure.
+export function shouldShowConnectionFault(state: ConnectionState, hasFault: boolean, needsPairing: boolean = false): boolean {
+  if (!hasFault) {
+    return false;
+  }
+  if (needsPairing) {
+    return true;
+  }
+  return state !== ConnectionState.Connected && state !== ConnectionState.Connecting &&
+    state !== ConnectionState.Reconnecting;
+}
+
+// Only keep the cached read-only hint when the content really cannot be refreshed or written.
+export function shouldShowCachedReadOnly(hasContent: boolean, phase: string, online: boolean): boolean {
+  if (!hasContent) {
+    return false;
+  }
+  if (phase === 'loading' || phase === 'slow' || phase === 'ready') {
+    return false;
+  }
+  return phase === 'failed' || !online;
+}
+
+export function shouldShowActivityEmpty(settled: boolean, visibleCount: number): boolean {
+  return settled && visibleCount === 0;
 }

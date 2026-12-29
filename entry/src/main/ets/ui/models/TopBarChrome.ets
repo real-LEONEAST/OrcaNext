@@ -25,3 +25,24 @@ export function resolveChromeSurface(topRoute: string, section: string): ChromeS
 export function chromeSurfaceForRoute(topRoute: string): ChromeSurface {
   return resolveChromeSurface(topRoute, '');
 }
+
+// A group room paints its transcript on the chat canvas; the group list stays grouped.
+export function resolveGroupChromeSurface(hasActiveGroup: boolean): ChromeSurface {
+  return hasActiveGroup ? 'orca_chat_canvas' : 'orca_grouped';
+}
+
+// Opening and launch-preview routes only use the chat canvas while a preview pane exists.
+export function resolveTransitionChromeSurface(hasChatPreview: boolean): ChromeSurface {
+  return hasChatPreview ? 'orca_chat_canvas' : 'orca_grouped';
+}
+
+export function resolveChromeSurfaceForRoute(topRoute: string, section: string,
+  hasActiveGroup: boolean = false, hasChatPreview: boolean = false): ChromeSurface {
+  if (topRoute === 'bot-groups') {
+    return resolveGroupChromeSurface(hasActiveGroup);
+  }
+  if (topRoute === 'opening-session' || topRoute === 'launch-preview') {
+    return resolveTransitionChromeSurface(hasChatPreview);
+  }
+  return resolveChromeSurface(topRoute, section);
+}

@@ -3,6 +3,7 @@ import { IconButton, UiIcon } from './IconControls';
 import { localized } from './models/Localized';
 import {
   DrawerWebTab,
+  drawerFabBottomPadding,
   drawerTabSubtitle,
   drawerTabTitle
 } from './models/DrawerTabs';
@@ -107,6 +108,7 @@ export struct BotDrawerTabsFab {
   @Prop visible: boolean = false;
   @Prop creating: boolean = false;
   @Prop connected: boolean = true;
+  @Prop bottomInset: number = 0;
   onNewTab?: () => void;
   onCreateTab?: (url: string) => void;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
@@ -150,7 +152,9 @@ export struct BotDrawerTabsFab {
     if (this.visible && (this.onNewTab || this.onCreateTab)) {
       Row() {
         this.newTabPill()
-      }.width('100%').justifyContent(FlexAlign.End).padding({ right: 12, bottom: 12 })
+      }.width('100%').justifyContent(FlexAlign.End)
+        .padding({ right: 12, bottom: drawerFabBottomPadding(this.bottomInset) })
+        .hitTestBehavior(HitTestMode.Transparent)
         .bindSheet($$this.open, this.legacyWebSheet(), {
           title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true
         })

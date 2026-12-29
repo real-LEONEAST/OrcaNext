@@ -1,11 +1,41 @@
 import { image } from '@kit.ImageKit';
 import type { OrcaClientService } from '../app/OrcaClientService';
-import { fromBase64 } from '../protocol/Bytes';
-import type { DesktopBot } from '../rpc/RuntimeRpc';
+import { toBase64 } from '../protocol/Bytes';
+import type { DesktopBot, RuntimeRpc } from '../rpc/RuntimeRpc';
+import { ConnectionState } from '../session/HostSession';
+import { AVATAR_EDGE, AVATAR_PNG_BYTES } from '../storage/CachePolicy';
+import { avatarPng, AvatarPng, AvatarTarget, botAvatars } from '../storage/BotAvatarCache';
+import { pairingScope, snapshots } from '../storage/EncryptedSnapshotCache';
 import { botAvatarAppearance, BotAvatarAppearance } from './models/BotAvatar';
 
 const DEFAULT_AVATAR_SIZE = 38;
 const AVATAR_ASSETS = 'bot-avatars/';
+
+async function decodeAvatar(png: AvatarPng): Promise<image.PixelMap> {
+  const source = image.createImageSource(png.bytes.buffer as ArrayBuffer);
+  try {
+    const edge = Math.min(png.size, AVATAR_EDGE);
+    return await source.createPixelMap({ desiredSize: { width: edge, height: edge } });
+  } finally {
+    await source.release().catch(() => {});
+  }
+}
+
+async function resizeAvatar(source: AvatarPng): Promise<string> {
+  const pixels = await decodeAvatar(source);
+  let packer: image.ImagePacker | undefined;
+  try {
+    packer = image.createImagePacker();
+    const bytes = await packer.packToData(pixels, { format: 'image/png', quality: 100 });
+    return bytes.byteLength <= AVATAR_PNG_BYTES ? toBase64(new Uint8Array(bytes)) : '';
+  } catch {
+    // A failed encoder produces no cache entry. The cell keeps its fallback avatar.
+    return '';
+  } finally {
+    await packer?.release().catch(() => {});
+    await pixels.release().catch(() => {});
+  }
+}
 
 @Component
 export struct BotAvatar {
@@ -18,71 +48,114 @@ export struct BotAvatar {
   @State private picture?: image.PixelMap = undefined;
   private pictureKey = '';
   private generation = 0;
+  private visible = false;
+  private stopHosts?: () => void;
+  private stopClear?: () => void;
+  private rpc?: RuntimeRpc;
+  private epoch = -1;
+  private loading = false;
+  private attempts = 0;
 
   aboutToAppear(): void {
+    this.visible = true;
     this.syncAvatar();
   }
 
   aboutToDisappear(): void {
-    this.generation++;
+    this.visible = false;
+    this.stopWatching();
+  }
+
+  private stopWatching(): void {
+    this.stopHosts?.();
+    this.stopClear?.();
+    this.stopHosts = undefined;
+    this.stopClear = undefined;
+    this.rpc = undefined;
+    this.epoch = -1;
+    this.attempts = 0;
     this.pictureKey = '';
     this.releasePicture();
   }
 
   private releasePicture(): void {
+    this.generation++;
+    this.loading = false;
     const picture = this.picture;
     this.picture = undefined;
     picture?.release().catch(() => {});
   }
 
   private syncAvatar(): void {
-    const appearance = botAvatarAppearance(this.bot, this.hostId);
-    this.appearance = appearance;
-    const key = appearance.upload ? JSON.stringify([this.hostId, this.bot.id, appearance.upload]) : '';
-    if (key === this.pictureKey) {
+    this.appearance = botAvatarAppearance(this.bot, this.hostId);
+    if (!this.visible || !this.appearance.upload || !this.hostId || !this.service) {
+      this.stopWatching();
       return;
     }
+    if (this.stopHosts) {
+      this.hostChanged();
+      return;
+    }
+    this.stopClear = snapshots.observeClear(host => {
+      if (host === undefined || host === this.hostId) {
+        this.attempts = 2;
+        this.releasePicture();
+      }
+    });
+    // observeHosts publishes immediately, including before the socket is ready.
+    this.stopHosts = this.service.observeHosts(() => this.hostChanged());
+  }
+
+  private hostChanged(): void {
+    const host = this.service?.getHostSnapshot(this.hostId);
+    const identity = host?.state === ConnectionState.Failed || host?.fault?.action === 'pair' ?
+      '' : pairingScope(host?.profile);
+    const upload = this.appearance.upload;
+    const key = identity && upload ? JSON.stringify([identity, this.hostId, this.bot.id, upload]) : '';
+    let rpc: RuntimeRpc | undefined;
+    if (key && host?.state === ConnectionState.Connected) {
+      try {
+        rpc = this.service?.rpcFor(this.hostId);
+      } catch {
+        // Remain subscribed while the host is being attached.
+      }
+    }
+    const epoch = rpc?.connectionEpoch ?? -1;
+    const changed = key !== this.pictureKey;
+    if (!changed && this.picture) return;
+    const same = !changed && this.rpc === rpc && this.epoch === epoch;
+    // A ready publication may follow the first connected frame in the same
+    // epoch. Allow one more attempt without retrying on every host update.
+    if (same && (this.loading || !rpc || this.attempts >= 2)) return;
+    this.attempts = same ? this.attempts + 1 : 1;
+    this.rpc = rpc;
+    this.epoch = epoch;
     this.pictureKey = key;
-    const generation = ++this.generation;
     this.releasePicture();
     if (key) {
-      this.loadPicture(this.hostId, this.bot.id, appearance.upload, generation);
+      this.loading = true;
+      this.loadPicture({ hostId: this.hostId, identity, botId: this.bot.id, upload }, rpc, this.generation);
     }
   }
 
-  private async loadPicture(hostId: string, botId: string, upload: string, generation: number): Promise<void> {
-    let source: image.ImageSource | undefined;
+  private async loadPicture(target: AvatarTarget, rpc: RuntimeRpc | undefined, generation: number): Promise<void> {
     try {
-      const png = await this.service?.rpcFor(hostId).readBotAvatar(botId, upload);
-      if (!png || generation !== this.generation) {
-        return;
-      }
-      const bytes = fromBase64(png);
-      const header = new DataView(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
-      if (bytes.length < 24 || bytes.length > 2 * 1024 * 1024 ||
-        header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
-        header.getUint32(12) !== 0x49484452) {
-        return;
-      }
-      const size = header.getUint32(16);
-      if (!size || size > 2000 || size !== header.getUint32(20)) {
-        return;
-      }
-      source = image.createImageSource(bytes.buffer as ArrayBuffer);
-      const target = Math.min(size, Math.round(this.avatarSize) * 3);
-      const picture = await source.createPixelMap({ desiredSize: { width: target, height: target } });
+      let png = await botAvatars.read(target);
+      if (generation !== this.generation) return;
+      if (!png && rpc) png = await botAvatars.fetch(target, rpc, resizeAvatar);
+      if (!png || generation !== this.generation) return;
+      const source = avatarPng(png, true);
+      if (!source) return;
+      const picture = await decodeAvatar(source);
       if (generation === this.generation) {
         this.picture = picture;
       } else {
         await picture.release();
       }
     } catch {
-      // Older hosts and broken uploads retain the bot's initial.
+      // Keep the fallback while waiting for the next ready signal.
     } finally {
-      if (generation === this.generation && !this.picture) {
-        this.pictureKey = '';
-      }
-      await source?.release().catch(() => {});
+      if (generation === this.generation) this.loading = false;
     }
   }
 

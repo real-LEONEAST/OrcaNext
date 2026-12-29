@@ -36,6 +36,7 @@ export interface WindowMetrics extends EdgeInsets {
   width: number;
   height: number;
   bottomSafeArea: number;
+  gestureBottom?: number;
   keyboardVisible: boolean;
   desktopTitle?: DesktopTitleLayout;
 }
@@ -159,7 +160,9 @@ export function desktopTitleLayout(windowWidth: number, drawable: AreaRect, inse
 export function safeWindow(width: number, height: number, system: EdgeInsets, cutout: EdgeInsets,
   navigation: EdgeInsets, keyboard: AreaRect, crease?: AreaRect): WindowMetrics {
   let top = Math.max(system.top, cutout.top);
-  let bottom = Math.max(system.bottom, navigation.bottom);
+  // Keep a landscape cutout notch that reaches the bottom edge inside the protected area too.
+  const baseBottom = Math.max(system.bottom, cutout.bottom, navigation.bottom);
+  let bottom = baseBottom;
   let left = Math.max(system.left, cutout.left, navigation.left);
   let right = Math.max(system.right, cutout.right, navigation.right);
   const keyboardVisible = keyboard.height > 0 && keyboard.width > 0;
@@ -188,7 +191,22 @@ export function safeWindow(width: number, height: number, system: EdgeInsets, cu
       }
     }
   }
-  const bottomSafeArea = coversBottom ? bottom - Math.max(system.bottom, navigation.bottom) : bottom;
+  const bottomSafeArea = coversBottom ? Math.max(0, bottom - baseBottom) : bottom;
   return { top, bottom, left, right, width: Math.max(0, width - left - right),
     height: Math.max(0, height - top - bottom), bottomSafeArea, keyboardVisible };
+}
+
+// Manual immersive extension is safe only when the gesture indicator is the whole bottom inset
+// and no keyboard covers it; three-button navigation and keyboards keep the full bottom safe area.
+export function resolveGestureBottom(bottomSafeArea: number, indicatorBottom: number,
+  keyboardVisible: boolean, manualInsets: boolean): number {
+  if (!manualInsets || keyboardVisible) {
+    return 0;
+  }
+  const indicator = Number.isFinite(indicatorBottom) && indicatorBottom > 0 ? indicatorBottom : 0;
+  const bottom = Number.isFinite(bottomSafeArea) && bottomSafeArea > 0 ? bottomSafeArea : 0;
+  if (indicator <= 0 || bottom !== indicator) {
+    return 0;
+  }
+  return indicator;
 }

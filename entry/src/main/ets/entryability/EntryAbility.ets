@@ -1,5 +1,6 @@
 import { Configuration, UIAbility, Want } from '@kit.AbilityKit';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { launchTiming } from '../session/RecoveryMetrics';
+import { BusinessError, deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { OrcaClientService } from '../app/OrcaClientService';
@@ -28,8 +29,11 @@ export default class EntryAbility extends UIAbility {
   private appLock?: AppLock;
   private language?: AppLanguageStore;
   private launch?: LaunchPlaceStore;
+  private started = 0;
 
   onCreate(want: Want): void {
+    this.started = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+    launchTiming.begin(this.started);
     bindResourceManager(this.context.resourceManager);
     this.launch = new LaunchPlaceStore(this.context);
     this.ui.setOrCreate('orcaLaunchPlace', this.launch);
@@ -39,6 +43,7 @@ export default class EntryAbility extends UIAbility {
     this.ui.setOrCreate('orcaForeground', 0);
     this.ui.setOrCreate('orcaAgentClick', '');
     this.ui.setOrCreate('orcaIsForeground', false);
+    AppStorage.setOrCreate('orcaIsForeground', false);
     this.ui.setOrCreate('orcaSecurityReady', false);
     this.ui.setOrCreate('orcaLocked', false);
     this.openSecurity();
@@ -65,15 +70,16 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want): void {
-    this.launch?.cancel();
     this.receivePairing(want);
     this.receiveAgent(want);
   }
 
   onForeground(): void {
+    const resume = this.backgrounded;
     this.backgrounded = false;
-    this.client?.onForeground();
+    if (resume) this.client?.onForeground();
     this.ui.setOrCreate('orcaIsForeground', true);
+    AppStorage.setOrCreate('orcaIsForeground', true);
     this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
     this.maybeRequestNotifyPermission();
     this.safeArea?.refresh();
@@ -84,11 +90,17 @@ export default class EntryAbility extends UIAbility {
     this.notify?.requestPermissionOnce((this.client?.listHosts().length ?? 0) > 0);
   }
 
+  onMemoryLevel(): void {
+    this.client?.chatTails.trim();
+    this.client?.onMemoryPressure?.();
+  }
+
   onBackground(): void {
     this.backgrounded = true;
     this.launch?.background();
     this.client?.onBackground();
     this.ui.setOrCreate('orcaIsForeground', false);
+    AppStorage.setOrCreate('orcaIsForeground', false);
     this.appLock?.background();
     this.ui.set('orcaLocked', this.appLock?.isLocked() ?? false);
     this.client?.chatTails.flush().catch(() => {});
@@ -176,7 +188,7 @@ export default class EntryAbility extends UIAbility {
         this.ui.setOrCreate('orcaClient', client);
         this.ui.setOrCreate('clientFailed', false);
         this.ui.setOrCreate('clientReady', true);
-        client.connectSavedHosts();
+        client.connectSavedHosts(this.started);
       }
     }).catch(() => {
       this.ui.setOrCreate('clientFailed', true);
@@ -192,6 +204,8 @@ export default class EntryAbility extends UIAbility {
     this.stopHosts?.();
     this.stopHosts = undefined;
     // Drain already queued manual choices. System teardown never sets a manual pause.
+    await this.client?.drafts.storage?.flush();
+    await this.client?.chatTails.flush().catch(() => {});
     await this.client?.disconnectAll();
   }
 

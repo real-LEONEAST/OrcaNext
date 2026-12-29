@@ -24,7 +24,7 @@ export struct ConnectionDiagnosticsSheet {
   @LocalStorageLink('diagnosticPairRequest') diagnosticPairRequest: string = '';
   @State private host?: HostSnapshot = undefined;
   @State private events: DiagnosticEvent[] = [];
-  @State private recovery: RecoverySummary = { count: 0, canceled: 0, duplicates: 0 };
+  @State private recovery: RecoverySummary = { count: 0, canceled: 0, duplicates: 0, reused: 0, reconnected: 0 };
   @State private reconnecting: boolean = false;
   @State private problem: string = '';
   private stopObserving?: () => void;
