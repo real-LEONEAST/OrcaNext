@@ -202,6 +202,7 @@ export struct HomePage {
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
   @Prop @Watch('rebuildStrip') agentRows: AgentActivityRow[] = [];
+  @Prop @Watch('rebuildStrip') stripAgentRows?: AgentActivityRow[] = undefined;
   @Prop activeRows: AgentActivityRow[] = [];
   @Prop hostActiveCounts: Record<string, number> = {};
   @Prop activeTotalCount: number = 0;
@@ -407,7 +408,8 @@ export struct HomePage {
     const offline = new Set(this.hosts.filter(host => host.state !== ConnectionState.Connected)
       .map(host => host.profile.hostId));
     this.botHosts.filter(host => host.stale).forEach(host => offline.add(host.hostId));
-    this.stripItems = homeBotStrip(this.catalogRows, this.botHosts, this.agentRows, this.pins, offline);
+    this.stripItems = homeBotStrip(this.catalogRows, this.botHosts,
+      this.stripAgentRows ?? this.agentRows, this.pins, offline);
   }
 
   private showReadOnlyHint(): boolean {

@@ -1354,7 +1354,7 @@ struct BotDetail {
 
   private async loadBotChats(force: boolean = false): Promise<void> {
     if (!this.visible || !this.present || !this.isCurrentRoute() || this.state !== ConnectionState.Connected ||
-      (!force && this.chatsEpoch === this.epoch)) {
+      (!force && this.chatsEpoch === this.epoch && this.verifiedEpoch === this.epoch)) {
       return;
     }
     const route = this.route!;
@@ -1368,7 +1368,7 @@ struct BotDetail {
       const rpc = this.service!.rpcFor(route.hostId);
       // Publish the badge independently of status and chat-tree latency. Share the same read for agent restoration.
       const pendingTabs = this.loadBotTabs();
-      const status = await rpc.status();
+      const status = rpc.readHostCapabilities ? await rpc.readHostCapabilities() : await rpc.status();
       if (!current()) {
         return;
       }
@@ -1857,8 +1857,12 @@ struct BotDetail {
       const unreadHistory = revealHistory && !inventory.activeChats.some(item => !this.matchesCurrentChat(item) &&
         item.activityUnread === true) && inventory.historyChats.some(item => item.activityUnread === true);
       this.historyExpanded = viewingHistory || unreadHistory;
-      this.onItemsChanged();
-      this.loadBotChats(true);
+      if (this.verifiedEpoch !== this.epoch) {
+        this.onItemsChanged();
+        this.loadBotChats(true);
+      } else {
+        this.loadBotChats(false);
+      }
       this.loadWebTabs(true);
     }
     if (this.chatsOpen === open) {
@@ -3468,7 +3472,7 @@ struct Index {
     if (this.countRoute instanceof BotRoute && this.countRoute.shown) this.countRoute.refreshTabs?.(true);
     this.shown++;
     this.agentFeed?.refresh();
-    this.syncHomeBots(true);
+    this.syncHomeBots(false);
     this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.syncBars();
   }
 
@@ -4153,7 +4157,7 @@ struct Index {
       sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
       wide: !this.compact(), bottomInset: this.bottomInset(),
       pairing: this.$pairing,
-      agentRows: this.agentRows, activeRows: this.activeAgentRows,
+      agentRows: this.agentRows, stripAgentRows: this.workspaceAgents, activeRows: this.activeAgentRows,
       hostActiveCounts: this.hostActiveCounts, activeTotalCount: this.activeTotalCount, feedSettled: this.feedSettled,
       onBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
       onGroupOpen: (hostId: string, groupId: string) => this.openHomeGroup(hostId, groupId),
