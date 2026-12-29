@@ -115,6 +115,24 @@ export class BotAvatarCache {
     else this.transfers--;
   }
 
+  async peekAvatar(target: AvatarTarget): Promise<string | undefined> {
+    const name = avatarName(target);
+    const files = this.store.files;
+    const generation = files.peekGeneration();
+    if (!name || !this.store.isEnabled() || generation < 0 || !/^[0-9a-f]{64}$/.test(target.identity)) return undefined;
+    const cached = this.memory.get(name);
+    if (cached && validTime(cached.savedAt)) return cached.png;
+    try {
+      const text = await files.peek(name, RECORD_BYTES);
+      if (!text || generation !== files.peekGeneration() || files !== this.store.files ||
+        name !== avatarName(target) || this.memory.get(name) !== cached) return undefined;
+      const entry = JSON.parse(text) as Thumbnail;
+      return validTime(entry.savedAt) && avatarPng(entry.png, true) ? entry.png : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   read(target: AvatarTarget): Promise<string | undefined> {
     const name = avatarName(target);
     if (!name || !this.store.isEnabled()) return Promise.resolve(undefined);

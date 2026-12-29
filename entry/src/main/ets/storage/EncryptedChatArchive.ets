@@ -1,7 +1,9 @@
 import { CachedChatTail, ChatArchive, ChatTailCache } from './ChatTailCache';
 import { CACHE_AGE_MS, CHAT_DISK_SESSION_BYTES } from './CachePolicy';
 import type { HostStore } from './HostStores';
-import { digest, pairingScope, SealedDirectory, Snapshot, snapshotKind, snapshots } from './EncryptedSnapshotCache';
+import { chatName, digest, pairingScope, SealedDirectory, Snapshot, snapshotKind, snapshots } from './EncryptedSnapshotCache';
+
+export { chatName };
 
 interface RecordV2 {
   version: number;
@@ -12,16 +14,12 @@ export function legacyName(host: string, scope: string): string {
   return digest(host) + '-' + digest(snapshotKind('tails', scope));
 }
 
-export function chatName(host: string, scope: string, session: string): string {
-  return digest(host) + '-c2-' + digest(scope) + '-' + digest(session);
-}
-
 function validated(page: CachedChatTail, host: string, scope: string, session: string): CachedChatTail | undefined {
   if (page?.hostId !== host || page.pairing !== scope || page.sessionId !== session ||
     !Number.isSafeInteger(page.savedAt) || !Array.isArray(page.items)) return undefined;
   const projection = new ChatTailCache();
   projection.restore([page]);
-  return projection.read(host, session);
+  return projection.pages()[0];
 }
 
 export class EncryptedChatArchive implements ChatArchive {
@@ -58,6 +56,18 @@ export class EncryptedChatArchive implements ChatArchive {
     if (this.files !== snapshots.files || this.identity(host) !== scope) return '';
     const mapping = await snapshots.read(host, snapshotKind('home', scope, bot));
     return this.files === snapshots.files && this.identity(host) === scope ? mapping?.payload.home ?? '' : '';
+  }
+
+  async peekHomeMapping(host: string, scope: string, bot: string): Promise<string | undefined> {
+    const generation = this.files.peekGeneration();
+    if (generation < 0 || !bot || !scope || this.files !== snapshots.files || this.identity(host) !== scope) {
+      return undefined;
+    }
+    const mapping = await snapshots.peekSnapshot(host, 'home', scope, bot);
+    const session = mapping?.payload.home;
+    if (!mapping || !session || generation !== this.files.peekGeneration()) return undefined;
+    const age = Date.now() - mapping.savedAt;
+    return age >= 0 && age < CACHE_AGE_MS && this.identity(host) === scope ? session : undefined;
   }
 
   private async legacy(name: string): Promise<Snapshot | undefined> {
@@ -108,6 +118,19 @@ export class EncryptedChatArchive implements ChatArchive {
       await this.files.remove(name);
       await this.retire(old, host, scope, session, () => true);
     });
+  }
+
+  async peekTail(host: string, scope: string, session: string): Promise<CachedChatTail | undefined> {
+    const generation = this.files.peekGeneration();
+    if (generation < 0 || !host || !session || !scope || this.identity(host) !== scope) return undefined;
+    try {
+      const text = await this.files.peek(chatName(host, scope, session), CHAT_DISK_SESSION_BYTES);
+      if (!text || generation !== this.files.peekGeneration() || this.identity(host) !== scope) return undefined;
+      const record = JSON.parse(text) as RecordV2;
+      return record.version === 2 ? validated(record.tail, host, scope, session) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async load(host: string, scope: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined> {
@@ -172,7 +195,7 @@ export class EncryptedChatArchive implements ChatArchive {
   }
 
   remove(host: string, scope: string, session: string): Promise<void> {
-    return this.files.run(() => this.purge(host, scope, session));
+    return this.files.runBarrier(() => this.purge(host, scope, session));
   }
 
   retryRemoval(host: string, scope: string, session: string): Promise<void> {
@@ -184,6 +207,6 @@ export class EncryptedChatArchive implements ChatArchive {
   }
 
   forget(host: string): Promise<void> {
-    return this.files.run(() => this.files.clear(digest(host) + '-'));
+    return this.files.clearQueued(digest(host) + '-');
   }
 }

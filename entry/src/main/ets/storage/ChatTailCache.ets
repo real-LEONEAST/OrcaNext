@@ -35,6 +35,8 @@ export interface ChatArchive {
   identity(host: string): string;
   homeTarget(host: string, scope: string, bot: string): string | undefined;
   home(host: string, scope: string, bot: string): Promise<string>;
+  peekTail(host: string, scope: string, session: string): Promise<CachedChatTail | undefined>;
+  peekHomeMapping(host: string, scope: string, bot: string): Promise<string | undefined>;
   load(host: string, pairing: string, session: string, current: () => boolean): Promise<CachedChatTail | undefined>;
   save(page: CachedChatTail, current: () => boolean): Promise<boolean>;
   remove(host: string, pairing: string, session: string): Promise<void>;
@@ -494,6 +496,31 @@ export class ChatTailCache {
 
   readonly previewGraceMs = PREVIEW_GRACE_MS;
 
+  // Unlike hydration, a peek never adopts a page or registers a known host.
+  // Only the archive can verify the v2 origin and the on-disk deletion marker.
+  private peekRevision = 0;
+
+  async peekChatTail(host: string, pairing: string, session: string): Promise<CachedChatTail | undefined> {
+    const disk = this.archive;
+    if (!this.enabled || !disk || !pairing || !validId(session) || disk.identity(host) !== pairing) return undefined;
+    const revision = this.peekRevision;
+    const key = this.key(host, session);
+    if (this.dirty.has(key)) return undefined;
+    const page = await disk.peekTail(host, pairing, session);
+    if (!page || !this.enabled || revision !== this.peekRevision || disk.identity(host) !== pairing ||
+      page.hostId !== host || page.pairing !== pairing || page.sessionId !== session || !this.current(page)) return undefined;
+    return page;
+  }
+
+  async peekHomeMapping(host: string, pairing: string, bot: string): Promise<string | undefined> {
+    const disk = this.archive;
+    if (!this.enabled || !disk || !pairing || !validId(bot) || disk.identity(host) !== pairing) return undefined;
+    const revision = this.peekRevision;
+    const session = await disk.peekHomeMapping(host, pairing, bot);
+    return this.enabled && revision === this.peekRevision && disk.identity(host) === pairing &&
+      session && validId(session) ? session : undefined;
+  }
+
   hydrateHome(host: string, pairing: string, bot: string): Promise<CachedChatTail | undefined> | undefined {
     const disk = this.archive;
     if (!this.enabled || !disk || !pairing || !validId(bot) || disk.identity(host) !== pairing) return undefined;
@@ -758,6 +785,7 @@ export class ChatTailCache {
     homeBotId?: string, pairing?: string): void {
     if (!this.enabled) return;
     if (this.archive && (!pairing || this.archive.identity(hostId) !== pairing)) return;
+    this.peekRevision++;
     const key = this.key(hostId, sessionId);
     this.knownHosts.add(hostId);
     this.loading.delete(key);
@@ -819,6 +847,7 @@ export class ChatTailCache {
 
   // An empty authoritative window removes stale previews but the open conversation remains live.
   private clearPage(hostId: string, sessionId: string): Promise<boolean> {
+    this.peekRevision++;
     const key = this.key(hostId, sessionId);
     this.loading.delete(key);
     this.deleteDirty(key);
@@ -836,6 +865,7 @@ export class ChatTailCache {
   }
 
   forget(host: string): void {
+    this.peekRevision++;
     this.knownHosts.delete(host);
     this.leases.forEach((_revision, key) => {
       if ((JSON.parse(key) as string[])[0] === host) this.leases.delete(key);
@@ -847,6 +877,7 @@ export class ChatTailCache {
   }
 
   keepHosts(hostIds: string[]): void {
+    this.peekRevision++;
     if (!hostIds.length) this.leases.clear();
     if (this.archive) {
       this.knownHosts.forEach(host => { if (!hostIds.includes(host)) this.forget(host); });
