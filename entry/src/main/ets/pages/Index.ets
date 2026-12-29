@@ -693,7 +693,7 @@ struct BotDetailPage {
           .fontWeight(isChatActivityUnread(item) ? FontWeight.SemiBold : FontWeight.Medium)
           .fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined)
+        chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined, !this.visible || !this.active)
         if (item.closed) {
           Text(localized($r('app.string.bot_closed'))).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
@@ -1983,7 +1983,7 @@ struct BotDetail {
           .fontWeight(isChatActivityUnread(item) ? FontWeight.SemiBold : FontWeight.Regular)
           .fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined)
+        chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined, !this.present || !this.chatsOpen)
         if (item.closed) {
           Text(localized($r('app.string.bot_closed'))).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
@@ -2153,8 +2153,10 @@ struct BotDetail {
                       Button({ type: ButtonType.Normal }) {
                         Row({ space: 10 }) {
                           Stack({ alignContent: Alignment.Center }) {
-                            if (agentRunning(row.status)) {
+                            if (agentWorking(row.status)) {
                               WorkingSpinnerRing({ ringSize: 14, paused: !this.present || !this.chatsOpen })
+                            } else if (agentMonitoring(row.status)) {
+                              MonitoringWaveIcon({ iconSize: 13 })
                             } else {
                               SemanticStatusDot({ status: agentSemanticStatus(row.status), dotSize: 7 })
                             }
@@ -4568,7 +4570,8 @@ struct Index {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
       onPairAgain: (id: string) => this.openPairing(id),
       readChanges: this.readChanges,
-      showBack: back, embedded, bottomInset: back ? 0 : this.bottomInset(),
+      showBack: back, embedded, paused: !this.appActive || (this.compact() && this.tab !== 'workspace' && !back),
+      bottomInset: back ? 0 : this.bottomInset(),
       selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
       onBack: () => this.popPage(),
       wide: !this.compact(),

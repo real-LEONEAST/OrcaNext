@@ -53,7 +53,7 @@ export function chatStatusLabel(flags: BotChatFlags): string {
 }
 
 @Builder
-export function chatBadges(flags: BotChatFlags, runAt?: number) {
+export function chatBadges(flags: BotChatFlags, runAt?: number, paused: boolean = false) {
   if (runAt && runAt > 0) {
     Text(formatRelativeTime(runAt)).fontSize(META.fontSize)
       .fontColor($r('app.color.orca_muted')).maxLines(1)
@@ -63,7 +63,7 @@ export function chatBadges(flags: BotChatFlags, runAt?: number) {
       .fontColor($r('app.color.orca_status_question')).maxLines(1)
   }
   if (isBotReplying(flags)) {
-    WorkingSpinnerRing({ ringSize: 12, label: localized($r('app.string.agent_status_working')) })
+    WorkingSpinnerRing({ ringSize: 12, paused, label: localized($r('app.string.agent_status_working')) })
   } else if (activeWorkerCount(flags) > 0) {
     Text(localizedArgs($r('app.string.bot_workers_running'), activeWorkerCount(flags))).fontSize(META.fontSize)
       .fontColor($r('app.color.orca_secondary')).maxLines(1)

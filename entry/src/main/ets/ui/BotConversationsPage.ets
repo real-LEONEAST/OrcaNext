@@ -1042,7 +1042,7 @@ export struct BotConversationsPage {
           .fontWeight(isChatActivityUnread(chat) ? FontWeight.SemiBold : FontWeight.Regular)
           .fontColor(this.isSelected(chat, row) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-        chatBadges(chat, chat.origin === 'automation' ? chat.lastActiveAt : undefined)
+        chatBadges(chat, chat.origin === 'automation' ? chat.lastActiveAt : undefined, !this.active)
         if (chat.closed || (chat.home && chat.title)) {
           Text(chat.closed ? localized($r('app.string.bot_closed')) : localized($r('app.string.bot_main_chat')))
             .fontSize(12).fontColor($r('app.color.orca_muted'))

@@ -169,3 +169,25 @@ test('WorkingSpinnerRing runs at 1000ms/rev, separates stateActive vs running la
   const indicatorSrc = read('ui/primitives/StatusIndicator.ets');
   assert.doesNotMatch(indicatorSrc, /setInterval|setTimeout/, 'WorkingSpinnerRing must never use polling timers');
 });
+
+test('workspace rows with only monitoring agents render static waveform and pass paused state to working rings', async () => {
+  const { workspaceActivity, sameWorkspaceActivity } = await import('../entry/src/main/ets/ui/models/WorkspacePresentation.ets');
+  const now = 1000000;
+  const monOnly = workspaceActivity([{ hostId: 'h', worktreeId: 'w', paneKey: 'p1', status: 'monitoring', time: now, unread: false }], now);
+  const workOnly = workspaceActivity([{ hostId: 'h', worktreeId: 'w', paneKey: 'p1', status: 'working', time: now, unread: false }], now);
+  const both = workspaceActivity([
+    { hostId: 'h', worktreeId: 'w', paneKey: 'p1', status: 'monitoring', time: now, unread: false },
+    { hostId: 'h', worktreeId: 'w', paneKey: 'p2', status: 'working', time: now, unread: false }
+  ], now);
+  assert.equal(monOnly.monitoring, true);
+  assert.equal(workOnly.monitoring, undefined);
+  assert.equal(both.monitoring, undefined);
+  assert.equal(sameWorkspaceActivity(monOnly, workOnly), false);
+
+  const wsSrc = read('ui/WorkspaceListPage.ets');
+  assert.match(wsSrc, /activity\?\.monitoring[^]*?MonitoringWaveIcon/);
+  assert.match(wsSrc, /WorkingSpinnerRing\(\{ ringSize: 14, paused: this\.paused \}\)/);
+
+  const indexSrc = read('pages/Index.ets');
+  assert.match(indexSrc, /agentWorking\(row\.status\)[^]*?WorkingSpinnerRing\(\{ ringSize: 14, paused: !this\.present \|\| !this\.chatsOpen \}\)[^]*?agentMonitoring\(row\.status\)[^]*?MonitoringWaveIcon/);
+});

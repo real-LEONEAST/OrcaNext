@@ -81,6 +81,7 @@ struct WorkspaceRowView {
   @Prop selectedHost: string = '';
   @Prop hostId: string = '';
   @Prop wide: boolean = false;
+  @Prop paused: boolean = false;
   onOpen: (worktree: Worktree) => void = () => {};
   onAgentOpen: (row: AgentActivityRow) => void = () => {};
   onToggleWorktree: (worktree: Worktree) => void = () => {};
@@ -136,10 +137,10 @@ struct WorkspaceRowView {
   @Builder
   private indicator() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.row.value.agent?.status === 'monitoring') {
+      if (this.row.value.agent?.status === 'monitoring' || this.row.value.activity?.monitoring) {
         MonitoringWaveIcon({ iconSize: 14, label: localized($r('app.string.ws_monitoring')) })
       } else if (this.row.value.activity?.status === 'working') {
-        WorkingSpinnerRing({ ringSize: 14 })
+        WorkingSpinnerRing({ ringSize: 14, paused: this.paused })
       } else if (this.row.value.activity?.sleeping) {
         SymbolGlyph($r('sys.symbol.moon')).fontSize(14).fontColor([$r('app.color.orca_muted')])
           .accessibilityLevel('no')
@@ -262,6 +263,7 @@ export struct WorkspaceListPage {
   @Prop showBack: boolean = true;
   @Prop wide: boolean = false;
   @Prop embedded: boolean = false;
+  @Prop paused: boolean = false;
   @Prop bottomInset: number = 0;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Prop @Watch('syncHost') shown: number = 0;
@@ -1078,7 +1080,7 @@ export struct WorkspaceListPage {
         List() {
           LazyForEach(this.rows, (item: DataRow<WorkspaceRow>) => {
             ListItem() {
-              WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
+              WorkspaceRowView({ row: item, wide: this.wide, paused: this.paused || !this.visible, hostId: this.hostId, selectedHost: this.selectedHost,
                 selectedWorktree: this.selectedWorktree,
                 onOpen: (tree: Worktree) => this.openTree(tree), onAgentOpen: (row: AgentActivityRow) => this.openAgent(row),
                 onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
@@ -1116,7 +1118,7 @@ export struct WorkspaceListPage {
           List() {
             LazyForEach(this.rows, (item: DataRow<WorkspaceRow>) => {
               ListItem() {
-                WorkspaceRowView({ row: item, wide: this.wide, hostId: this.hostId, selectedHost: this.selectedHost,
+                WorkspaceRowView({ row: item, wide: this.wide, paused: this.paused || !this.visible, hostId: this.hostId, selectedHost: this.selectedHost,
                   selectedWorktree: this.selectedWorktree,
                   onOpen: (tree: Worktree) => this.openTree(tree), onAgentOpen: (row: AgentActivityRow) => this.openAgent(row),
                   onToggleWorktree: (tree: Worktree) => this.toggleWorktree(tree.id),
