@@ -18,6 +18,7 @@ import { ClosedGroupThreadsStore } from '../storage/ClosedGroupThreadsStore';
 import { createUnconfirmed } from './models/BotCreateTargets';
 import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { pickChatAttachments, uploadPickedChatAttachment } from './ChatAttachmentPicker';
+import { AttachmentChip } from './ChatComposer';
 import { ChatPromptCard } from './ChatPromptCard';
 import { ActionIcon, Notice, LoadingSkeleton, actionFocus } from './Chrome';
 import { clampPanOffset, doubleTapZoom, ImageZoom, MIN_SCALE, pinchZoom } from './models/ImageZoom';
@@ -26,11 +27,12 @@ import { RADIUS } from './theme/Theme';
 import { homePinMenu, watchHomePins } from './HomeBotList';
 import { InitialGroup } from './models/HomeBotList';
 import { localized, localizedArgs } from './models/Localized';
-import { ChatDraftAttachment } from './models/AttachmentTransfer';
+import { AttachmentIssue, AttachmentPhase, ChatDraftAttachment } from './models/AttachmentTransfer';
 import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
 import { botMentionRank, chatMentionAt, editBotMentions } from './models/ChatMentions';
 import { GroupWorkFeed, GroupContact, groupAcceptsAttachments, groupContacts, groupPostHasAttachments, groupPostRefused,
-  groupPostText, groupTranscriptText,
+  attachmentNotice, groupAttachmentTarget, groupPairing, groupPostText, groupTranscriptText, groupTransfer,
+  selectAttachments, traceAttachment,
   MAX_GROUP_DRAFT_ATTACHMENTS, uploadGroupAttachments } from './models/BotGroupRoom';
 import { friendlyError } from './models/Presentation';
 
@@ -57,11 +59,15 @@ export struct BotGroupsPage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('hostChanged') hostId: string = '';
   @Prop initialGroupId: string = '';
+  // The route passes the gesture-only inset, zero when the IME covers the bottom.
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   restoredGroup?: GroupPage;
   entryMode: GroupEntryMode = 'list';
   onGroupChanged?: (hostId: string, groupId: string) => void;
   bindBack?: (handler?: () => boolean) => void;
   private boundHost = '';
+  private pairing = '';
   @State private directId: string = '';
   private routeInvalidated = false;
   private rosterRequest = 0;
@@ -100,6 +106,8 @@ export struct BotGroupsPage {
   private closedStore?: ClosedGroupThreadsStore;
   @State private draft: string = '';
   @State private attachments: ChatDraftAttachment[] = [];
+  @State private attachmentMessage: string = '';
+  private afterAttachmentSheet?: () => void;
   @State private contact?: GroupContact = undefined;
   @State private mentionCaret: number = -1;
   private readonly groupInput = new TextAreaController();
@@ -158,6 +166,7 @@ export struct BotGroupsPage {
     this.revisions = session.revisions;
     this.drafts = session.drafts;
     this.boundHost = this.hostId;
+    this.pairing = groupPairing(this.service?.getHostSnapshot?.(this.hostId));
     this.bindBack?.(() => {
       this.back();
       return true;
@@ -215,9 +224,11 @@ export struct BotGroupsPage {
     if (!this.alive) {
       return;
     }
+    this.interruptGroupUploads();
     this.saveDraft(this.boundHost);
     this.deferred = [];
     this.boundHost = this.hostId;
+    this.pairing = groupPairing(this.service?.getHostSnapshot?.(this.hostId));
     this.routeInvalidated = true;
     this.createPending = false;
     this.cancellingEdit = false;
@@ -249,11 +260,19 @@ export struct BotGroupsPage {
       return;
     }
     const snapshot = this.service!.getHostSnapshot(this.hostId);
+    if (this.pairing && groupPairing(snapshot) !== this.pairing) {
+      const selected = this.attachments.length > 0;
+      this.hostChanged();
+      if (selected) this.attachmentFeedback('target', true);
+      return;
+    }
+    this.pairing = groupPairing(snapshot);
     this.hostName = snapshot?.profile.name ?? localized($r('app.string.bg_host_default'));
     const wasOnline = this.online;
     this.online = snapshot?.state === ConnectionState.Connected;
     const epoch = this.online ? snapshot?.connectionEpoch ?? 0 : 0;
     if (!this.online || !wasOnline || epoch !== this.epoch) {
+      this.interruptGroupUploads();
       if (this.editorOpen && !this.editing && this.busy) this.createUnknown = true;
       this.epoch = epoch;
       this.connection++;
@@ -382,7 +401,20 @@ export struct BotGroupsPage {
   }
 
   private roomKey(): string {
-    return JSON.stringify([this.hostId, this.group?.id ?? this.directId ?? '', this.thread]);
+    return this.draftKey(this.hostId);
+  }
+
+  private draftKey(hostId: string): string {
+    return JSON.stringify([hostId, this.group?.id ?? this.directId ?? '', this.thread, this.pairing || '']);
+  }
+
+  private interruptGroupUploads(): void {
+    for (const item of this.attachments ?? []) {
+      if (item.transfer?.phase === 'uploading') {
+        this.attachments = groupTransfer(this.attachments, item.uri, 'queued');
+        this.attachmentMessage = localized($r('app.string.bg_prepare_failed'));
+      }
+    }
   }
 
   private roomScope(): string {
@@ -407,7 +439,7 @@ export struct BotGroupsPage {
     if (!this.group) {
       return;
     }
-    const key = JSON.stringify([hostId, this.group.id, this.thread]);
+    const key = this.draftKey(hostId);
     // Keep ownership even after a newer page clears the draft. An old
     // disappearance must neither overwrite new data nor resurrect a sent post.
     if (this.draftOwners && this.draftOwners.get(key) !== this.instanceGeneration) {
@@ -430,6 +462,7 @@ export struct BotGroupsPage {
     const draft = this.drafts.get(key);
     this.draft = draft?.text ?? '';
     this.attachments = draft?.attachments ?? [];
+    this.attachmentMessage = '';
     this.contact = draft?.contact;
     this.mentionCaret = -1;
     this.held = draft?.post;
@@ -449,6 +482,11 @@ export struct BotGroupsPage {
     this.connection++;
     this.preview++;
     this.sheetBatch++;
+    if (this.afterAttachmentSheet) {
+      this.afterAttachmentSheet = undefined;
+      this.attachmentFeedback('target', true);
+    }
+    this.interruptGroupUploads();
     this.saveDraft(this.hostId);
     this.closePrompts();
   }
@@ -472,6 +510,7 @@ export struct BotGroupsPage {
     if (this.exiting) {
       return;
     }
+    this.interruptGroupUploads();
     this.saveDraft(this.hostId);
     this.request++;
     this.directId = '';
@@ -766,7 +805,19 @@ export struct BotGroupsPage {
 
   private roomCurrent(): () => boolean {
     const scope = this.roomScope();
-    return (): boolean => this.alive && this.online && this.ownsRoom() && this.roomReady && this.roomScope() === scope;
+    return (): boolean => this.alive && this.online && this.ownsRoom() && this.roomReady && this.roomScope() === scope &&
+      (!this.pairing || this.livePairing());
+  }
+
+  private livePairing(): boolean {
+    const live = this.service?.getHostSnapshot?.(this.hostId);
+    return !!this.pairing && live?.state === ConnectionState.Connected && live.connectionEpoch === this.epoch &&
+      groupPairing(live) === this.pairing;
+  }
+
+  private attachmentsChanged(): boolean {
+    const target = groupAttachmentTarget(this.roomKey(), this.group);
+    return this.attachments.some(item => !!item.destination && item.destination !== target);
   }
 
   private composerReady(): boolean {
@@ -775,12 +826,14 @@ export struct BotGroupsPage {
 
   private canSend(): boolean {
     return this.alive && this.online && this.ownsRoom() && this.roomReady && !this.busy && !this.picking &&
-      (this.attachments.length === 0 || groupAcceptsAttachments(this.capabilities, this.group)) &&
+      (this.attachments.length === 0 || (groupAcceptsAttachments(this.capabilities, this.group) &&
+        !this.attachmentsChanged())) &&
       (!!this.held || !!this.draft.trim() || this.attachments.length > 0);
   }
 
   private removable(): boolean {
-    return !this.busy && !this.picking && (!this.held || !groupAcceptsAttachments(this.capabilities, this.group));
+    return !this.busy && !this.picking &&
+      (!this.held || this.attachmentsChanged() || !groupAcceptsAttachments(this.capabilities, this.group));
   }
 
   private removeAttachment(uri: string): void {
@@ -791,6 +844,7 @@ export struct BotGroupsPage {
       this.deferHeld();
     } else {
       this.attachments = this.attachments.filter(item => item.uri !== uri);
+      this.attachmentMessage = '';
       this.saveDraft(this.hostId);
     }
   }
@@ -819,7 +873,8 @@ export struct BotGroupsPage {
 
   private canRetryDeferred(post: GroupPost): boolean {
     return this.alive && this.online && this.ownsRoom() && this.roomReady && !this.loading && !this.busy && !this.picking &&
-      (!groupPostHasAttachments(post) || groupAcceptsAttachments(this.capabilities, this.group));
+      (!groupPostHasAttachments(post) || (groupAcceptsAttachments(this.capabilities, this.group) &&
+        (post.revision === undefined || post.revision === this.group?.revision) && (!this.pairing || this.livePairing())));
   }
 
   private async retryDeferred(post: GroupPost): Promise<void> {
@@ -858,34 +913,81 @@ export struct BotGroupsPage {
     this.draft = '';
     this.contact = undefined;
     this.attachments = [];
+    this.attachmentMessage = '';
     this.saveDraft(this.hostId);
   }
 
+  private attachmentFeedback(issue: AttachmentIssue, stale: boolean = false, ui?: UIContext): void {
+    traceAttachment(issue, 0, this.attachments.length);
+    const message = attachmentNotice(issue);
+    if (this.alive && !stale) this.attachmentMessage = message;
+    if (issue === 'target' || stale || !this.alive || !this.active || !this.group) {
+      try { (ui ?? this.getUIContext()).getPromptAction().showToast({ message }); } catch {}
+    }
+  }
+
+  private chooseAttachment(images: boolean): void {
+    traceAttachment('tap', 0, this.attachments.length);
+    const current = this.roomCurrent();
+    const ui = this.getUIContext();
+    const target = groupAttachmentTarget(this.roomKey(), this.group);
+    this.afterAttachmentSheet = () => {
+      traceAttachment('sheet-closed', 0, this.attachments.length);
+      if (!current() || target !== groupAttachmentTarget(this.roomKey(), this.group)) {
+        this.attachmentFeedback('target', true, ui);
+        return;
+      }
+      this.pickAttachments(images);
+    };
+    this.sheetOpen = false;
+  }
+
   private async pickAttachments(images: boolean): Promise<void> {
-    if (!this.composerReady() || !groupAcceptsAttachments(this.capabilities, this.group) ||
-      this.attachments.length >= MAX_GROUP_DRAFT_ATTACHMENTS) {
+    if (!this.composerReady() || !this.active || !groupAcceptsAttachments(this.capabilities, this.group) ||
+      !this.livePairing()) {
+      this.attachmentFeedback('unavailable');
+      return;
+    }
+    if (this.attachments.length >= MAX_GROUP_DRAFT_ATTACHMENTS) {
+      this.attachmentFeedback('limit');
       return;
     }
     const current = this.roomCurrent();
     const scope = this.roomScope();
+    const key = this.roomKey();
+    const ui = this.getUIContext();
+    const target = groupAttachmentTarget(key, this.group);
+    const valid = (): boolean => current() && target === groupAttachmentTarget(this.roomKey(), this.group);
+    const stale = (): void => this.attachmentFeedback('target', key !== this.roomKey() || !this.ownsRoom() ||
+      (scope !== this.roomScope() && this.picking), ui);
     this.picking = true;
-    this.sheetOpen = false;
+    this.attachmentMessage = '';
+    this.problem = '';
     try {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const context = ui.getHostContext() as common.UIAbilityContext;
+      traceAttachment('picker-start', 0, this.attachments.length);
       const picked = await pickChatAttachments(context, images, MAX_GROUP_DRAFT_ATTACHMENTS - this.attachments.length);
-      if (current()) {
-        const added = picked.filter(item => !this.attachments.some(existing => existing.uri === item.uri));
-        this.attachments = [...this.attachments, ...added].slice(0, MAX_GROUP_DRAFT_ATTACHMENTS);
+      traceAttachment('returned', picked.length, this.attachments.length);
+      if (!valid()) {
+        stale();
+      } else if (!picked.length) {
+        this.attachmentFeedback('cancelled');
+      } else if (this.held || this.busy || !groupAcceptsAttachments(this.capabilities, this.group)) {
+        this.attachmentFeedback('unavailable');
+      } else {
+        const result = selectAttachments(this.attachments, picked, MAX_GROUP_DRAFT_ATTACHMENTS, target);
+        this.attachmentMessage = result.notice;
+        this.attachments = [...this.attachments, ...result.added];
+        if (result.added.length) traceAttachment('queued', result.added.length, this.attachments.length);
         this.saveDraft(this.hostId);
       }
     } catch (_) {
-      if (current()) {
-        this.problem = localized($r('app.string.bg_attach_failed'));
-      }
+      if (valid()) this.attachmentFeedback('picker-failed');
+      else stale();
     } finally {
       if (this.alive && scope === this.roomScope()) {
         this.picking = false;
-        this.focusDraft();
+        if (this.active) this.focusDraft();
       }
     }
   }
@@ -904,12 +1006,22 @@ export struct BotGroupsPage {
     if (!group || !this.canSend()) {
       return;
     }
-    const current = this.roomCurrent();
+    const room = this.roomCurrent();
+    const destination = groupAttachmentTarget(this.roomKey(), group);
+    const count = this.attachments.length;
     const hostId = this.hostId;
     const thread = this.thread || undefined;
     let fallback = localized($r('app.string.bg_prepare_failed'));
+    this.attachmentMessage = '';
     await this.perform(() => fallback, async () => {
       const rpc = this.service!.rpcFor(hostId);
+      const current = (): boolean => room() && (!count || (this.active &&
+        groupAcceptsAttachments(this.capabilities, this.group) && this.service!.rpcFor(hostId) === rpc &&
+        groupAttachmentTarget(this.roomKey(), this.group) === destination && !this.attachmentsChanged()));
+      if (!current()) {
+        if (count) this.attachmentFeedback('target');
+        return;
+      }
       const retry = !!this.held;
       if (!this.held) {
         try {
@@ -933,8 +1045,14 @@ export struct BotGroupsPage {
           const paths = await uploadGroupAttachments(rpc, group, this.capabilities, this.attachments, current,
             (target: RuntimeRpc, sessionId: string, item: ChatDraftAttachment,
               active: () => boolean): Promise<UploadedChatAttachment> =>
-              uploadPickedChatAttachment(target, sessionId, item, active, () => {}));
+              uploadPickedChatAttachment(target, sessionId, item, active, (received, total) => {
+                if (active()) this.attachments = groupTransfer(this.attachments, item.uri, 'uploading',
+                  total ? Math.floor(received * 100 / total) : 99);
+              }), (uri: string, phase: AttachmentPhase, stored?: UploadedChatAttachment) => {
+              if (current()) this.attachments = groupTransfer(this.attachments, uri, phase, 0, stored);
+            });
           if (!current()) {
+            if (count) this.attachmentFeedback('target', !room());
             return;
           }
           const post = rpc.groups.preparePost(group, thread, text, paths.images, paths.files);
@@ -946,21 +1064,30 @@ export struct BotGroupsPage {
           // Publish the id before the RPC can time out or another page takes over.
           this.saveDraft(hostId);
         } catch (error) {
+          if (count && room()) {
+            this.interruptGroupUploads();
+            this.saveDraft(hostId);
+          }
           if (error instanceof RpcError && error.code === 'group_contact_changed') {
             fallback = localized($r('app.string.bg_members_changed'));
           } else if (error instanceof RpcError && error.code === 'group_images_too_large') {
             fallback = localized($r('app.string.bg_images_too_large'));
+          } else if ((error as Error).message === 'Chat attachment is too large') {
+            fallback = attachmentNotice('too-large');
           }
           throw error as Error;
         }
       }
       fallback = localized($r('app.string.bg_send_unconfirmed'));
       try {
+        if (count) traceAttachment('submit', count, count);
         const confirmed = await rpc.groups.send(this.held!);
+        if (count) traceAttachment(confirmed ? 'confirmed' : 'unconfirmed', count, count);
         if (!confirmed) {
           return;
         }
       } catch (error) {
+        if (count) traceAttachment('unconfirmed', count, count);
         if (!retry && current() && groupPostRefused(error as Error)) {
           this.held = undefined;
           this.saveDraft(hostId);
@@ -998,6 +1125,10 @@ export struct BotGroupsPage {
   }
 
   private showSheet(sheet: string): void {
+    if (this.afterAttachmentSheet) {
+      this.afterAttachmentSheet = undefined;
+      this.attachmentFeedback('target', true);
+    }
     this.sheetBatch++;
     this.sheet = sheet;
     this.sheetOpen = true;
@@ -1013,6 +1144,11 @@ export struct BotGroupsPage {
         }
       },
       onDisappear: () => {
+        if (this.afterAttachmentSheet && batch === this.sheetBatch) {
+          const action = this.afterAttachmentSheet;
+          this.afterAttachmentSheet = undefined;
+          action();
+        }
         if (!this.alive || batch !== this.sheetBatch) {
           return;
         }
@@ -1477,7 +1613,7 @@ export struct BotGroupsPage {
           .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
           .enabled(this.composerReady()).opacity(this.composerReady() ? 1 : 0.5)
           .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .onClick(() => this.pickAttachments(true))
+          .onClick(() => this.chooseAttachment(true))
         GroupedDivider({ insetStart: 44 })
         Button({ type: ButtonType.Normal }) {
           Row({ space: 10 }) {
@@ -1490,7 +1626,7 @@ export struct BotGroupsPage {
           .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
           .enabled(this.composerReady()).opacity(this.composerReady() ? 1 : 0.5)
           .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-          .onClick(() => this.pickAttachments(false))
+          .onClick(() => this.chooseAttachment(false))
       }
     }.width('100%').padding(16)
   }
@@ -1692,34 +1828,6 @@ export struct BotGroupsPage {
         .hoverEffect(HoverEffect.Highlight)
         .onClick(() => this.showSheet('prompts'))
     }
-    if (this.attachments.length) {
-      Scroll() {
-        Row({ space: 6 }) {
-          ForEach(this.attachments, (item: ChatDraftAttachment) => {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 6 }) {
-                if (item.image) {
-                  Image(item.uri).width(36).height(36).objectFit(ImageFit.Cover).borderRadius(RADIUS.control)
-                }
-                Text(item.name).maxLines(1).constraintSize({ maxWidth: 140 })
-                  .fontSize(13).fontColor($r('app.color.orca_ink')).textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text('×').fontColor($r('app.color.orca_secondary'))
-              }
-            }.height(48).padding(6).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
-              .accessibilityText(localizedArgs($r('app.string.bg_remove_attachment'), item.name))
-              .enabled(this.removable())
-              .onClick(() => this.removeAttachment(item.uri))
-              .focusBox(actionFocus())
-          }, (item: ChatDraftAttachment) => item.uri)
-        }
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
-      if (this.group?.remoteMembers?.length) {
-        Text($r('app.string.bg_attachment_hint')).fontSize(12).width('100%').fontColor($r('app.color.orca_secondary'))
-      }
-    }
-    if (this.problem && !this.held) {
-      Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
-    }
     if (this.deferred.length) {
       GroupedCard({ onSheet: true }) {
         ForEach(this.deferred, (post: GroupPost, index: number) => {
@@ -1807,14 +1915,36 @@ export struct BotGroupsPage {
 
   @Builder
   private composer() {
+    if (this.attachments.length) {
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(this.attachments.map(item => item.uri), (uri: string) => {
+            AttachmentChip({ item: this.attachments.find(item => item.uri === uri)!, showRetry: false,
+              canRemove: this.removable(), onRemove: (key: string) => this.removeAttachment(key) })
+          }, (uri: string) => uri)
+        }
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(40).align(Alignment.Start)
+      if (this.group?.remoteMembers?.length) {
+        Text($r('app.string.bg_attachment_hint')).fontSize(12).width('100%').fontColor($r('app.color.orca_secondary'))
+      }
+    }
+    if (this.attachmentsChanged()) {
+      Text(attachmentNotice('target')).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
+    } else if (this.attachmentMessage || (this.problem && !this.held)) {
+      Text(this.attachmentMessage || this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
+    } else if (this.attachments.length && this.roomReady && !groupAcceptsAttachments(this.capabilities, this.group)) {
+      Text(attachmentNotice('unavailable')).fontSize(13).fontColor($r('app.color.orca_danger')).width('100%')
+    }
     Scroll() {
       Column({ space: 4 }) {
         this.extras()
         Row({ space: 6 }) {
           if (groupAcceptsAttachments(this.capabilities, this.group)) {
             IconButton({ glyph: $r('app.media.ui_plus'), label: localized($r('app.string.bg_add_attachment')),
-              available: this.composerReady() && this.attachments.length < MAX_GROUP_DRAFT_ATTACHMENTS,
-              action: () => this.showSheet('attachments') })
+              available: this.composerReady(), action: () => {
+                if (this.attachments.length >= MAX_GROUP_DRAFT_ATTACHMENTS) this.attachmentFeedback('limit');
+                else this.showSheet('attachments');
+              } })
           }
           TextArea({ text: this.draft, placeholder: localized($r('app.string.bg_input_placeholder')), controller: this.groupInput })
             .barState(BarState.Off).id('group-input-' + this.roomKey()).maxLength(100000).borderRadius(RADIUS.control)
@@ -1847,7 +1977,11 @@ export struct BotGroupsPage {
     }.width('100%').constraintSize({ maxHeight: '50%' }).scrollBar(BarState.Off)
       .backgroundColor($r('app.color.orca_panel'))
       .border({ width: 1, color: $r('app.color.orca_composer_border') }).borderRadius(RADIUS.floating).clip(true)
-      .margin({ top: 6, bottom: 8 })
+      .margin({ top: 6, bottom: 8 + this.roomBottom() })
+  }
+
+  private roomBottom(): number {
+    return this.group && !this.keyboardVisible && Number.isFinite(this.gestureBottom) ? Math.max(0, this.gestureBottom) : 0;
   }
 
   @Builder
