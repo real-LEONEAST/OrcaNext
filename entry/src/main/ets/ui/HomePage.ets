@@ -20,14 +20,14 @@ import {
   homeCompactBottomPadding,
   hostSemanticStatus,
   hostSummarySubtitle,
-  shouldShowConnectionFault
+  withGestureBottom
 } from './models/Batch1Polish';
 import { homeBotStrip, StripItem } from './models/HomeBotStrip';
 import {
   hasPendingHostConnection, resolveHostActiveCount, resolveTotalActiveCount, showActivitySkeleton
 } from './models/HomeFeedSkeleton';
 import { localized } from './models/Localized';
-import { connectionLabel, faultMessage, friendlyError, transportLabel } from './models/Presentation';
+import { connectionLabel, friendlyError, transportLabel, hostConnectionDisplay, visibleConnectionError } from './models/Presentation';
 import { PairingSheet } from './PairingSheet';
 import {
   DIVIDER_INSET_ICON,
@@ -106,13 +106,11 @@ export struct HostRow {
   }
 
   private showFault(): boolean {
-    const fault = this.host.fault;
-    return !!fault && shouldShowConnectionFault(this.host.state, true, fault.action === 'pair');
+    return this.faultText().length > 0;
   }
 
   private faultText(): string {
-    const fault = this.host.fault;
-    return fault ? faultMessage(fault, localized($r('app.string.ws_connect_failed'))) : '';
+    return visibleConnectionError(this.host, localized($r('app.string.ws_connect_failed')));
   }
 
   private faultWarning(): boolean {
@@ -195,7 +193,7 @@ export struct HostRow {
             .onClick(() => this.onPairAgain(this.host.profile.hostId)).focusBox(actionFocus())
         }
       }
-      if (this.problem && !this.showFault()) {
+      if (this.problem && !this.showFault() && !hostConnectionDisplay(this.host).suppressError) {
         Text(this.problem).fontSize(13).fontColor($r('app.color.orca_danger')).padding({ left: 16, bottom: 8 })
       }
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -642,7 +640,8 @@ export struct HomePage {
               this.sectionAction(localized($r('app.string.pairing_back_hosts')), () => this.showFirstPairing = false)
             }.padding({ top: 6, bottom: 10 })
           }
-        }.width('100%').layoutWeight(1).padding({ bottom: this.bottomInset })
+        }.width('100%').layoutWeight(1)
+          .padding({ bottom: withGestureBottom(this.bottomInset, this.gestureBottom, this.keyboardVisible) })
       } else {
         Stack({ alignContent: Alignment.Bottom }) {
           Refresh({ refreshing: $$this.pullRefreshing }) {

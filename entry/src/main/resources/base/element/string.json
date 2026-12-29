@@ -1853,6 +1853,23 @@
     { "name": "chat_cleanup_pending", "value": "电脑上的会话已删除。本机清理未完成，请重试。重试只会处理该会话的残留数据。" },
     { "name": "bot_workers_running", "value": "%d 个 Worker 运行中" },
     { "name": "bot_drawer_history", "value": "历史对话" },
-    { "name": "bot_drawer_no_active_tabs", "value": "暂无打开的标签页" }
+    { "name": "bot_drawer_no_active_tabs", "value": "暂无打开的标签页" },
+    { "name": "attach_target_changed", "value": "配对、会话或成员已变更，请重新选择附件。" },
+    { "name": "attach_not_available", "value": "当前无法添加附件，请稍后重试。" },
+    { "name": "attach_duplicate", "value": "已跳过重复附件。" },
+    { "name": "attach_too_large", "value": "单个附件不能超过 50 MiB。" },
+    { "name": "attach_waiting", "value": "等待重连" },
+    { "name": "conn_reconnecting", "value": "正在重连…" },
+    { "name": "conn_reconnecting_host", "value": "正在重新连接 %s…" },
+    { "name": "conn_connecting", "value": "正在连接…" },
+    { "name": "conn_connecting_host", "value": "正在连接 %s…" },
+    { "name": "conn_offline", "value": "无法连接电脑" },
+    { "name": "conn_offline_host", "value": "无法连接 %s" },
+    { "name": "conn_no_network", "value": "当前无网络连接" },
+    { "name": "conn_manual", "value": "已手动断开" },
+    { "name": "conn_manual_host", "value": "已断开 %s" },
+    { "name": "conn_pair_required", "value": "需要重新配对" },
+    { "name": "conn_action_pair", "value": "重新配对" },
+    { "name": "conn_unlock_required", "value": "请解锁设备" }
   ]
 }

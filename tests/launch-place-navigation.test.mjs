@@ -1,4 +1,5 @@
-import { findBotConversation, cachedBotHome, pendingBotHome } from '../entry/src/main/ets/app/BotConversations.ets';
+import { hostConnectionDisplay } from '../entry/src/main/ets/ui/models/Presentation.ets';
+import { findBotConversation, beginBotHome } from '../entry/src/main/ets/app/BotConversations.ets';
 import test from 'node:test';
 import { parseHiddenTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import assert from 'node:assert/strict';
@@ -108,7 +109,7 @@ function router(env, launch) {
   ].join('\n');
   const page = methods(handlers, {
     SessionSelection, ConnectionState, launchRoot, launchTab, parseHiddenTabs, decodeAgentNotifyTarget: JSON.parse,
-    findBotConversation, cachedBotHome, pendingBotHome, pairingScope, localized: key => key, $r: key => key,
+    findBotConversation, beginBotHome, pairingScope, localized: key => key, $r: key => key,
     verifyLaunch, launchDenied, ChatDraft, replaceTopDetail, sessionIdForPane,
     systemDateTime: { getUptime: Date.now, TimeType: { STARTUP: 0 } }, WorkspaceFilters: class {}
   }, part(index, 'class SessionRoute', '@Component\nstruct BotDetailPage'));
@@ -763,7 +764,7 @@ test('pending Bot lookup is backable, offline stays retryable, cold and warm hom
 test('ordinary session subscribes only while shown, drops retired frames and resumes once per connection', async t => {
   const { env } = fixture(t);
   const view = methods(part(detail, '  private updatePresence(', '  private applyTabSnapshot('),
-    { ConnectionState, pairingScope, isPublishedTabSnapshot: () => true });
+    { ConnectionState, pairingScope, hostConnectionDisplay, isPublishedTabSnapshot: () => true });
   const streams = [], frames = [];
   const list = Promise.withResolvers();
   const rpc = {
@@ -778,6 +779,7 @@ test('ordinary session subscribes only while shown, drops retired frames and res
   env.client.rpcFor = () => rpc;
   let shown = false;
   Object.assign(view, { hostId, worktree: env.tree, service: env.client, visible: true, present: false,
+    connectionDisplay: hostConnectionDisplay(),
     state: ConnectionState.Connected, generation: 0, startedEpoch: 0, connectionEpoch: 4, capabilityRequest: 0,
     selectionVersion: 0, isCurrentRoute: () => shown, tabsClosed() {}, readCapabilities() {}, cancelBrowserFocus() {},
     publishView() {}, views: [{ kind: 'chat', target: 'wanted' }], applyTabs: event => frames.push(event),

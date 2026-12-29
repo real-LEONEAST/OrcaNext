@@ -539,7 +539,7 @@ test('dynamic avatar strip and Bots list wide/narrow entries all route through o
   const botsPage = readFileSync(new URL('../entry/src/main/ets/ui/BotConversationsPage.ets', import.meta.url), 'utf8');
   assert.match(index, /onBotOpen:\s*\(row:\s*HomeBotRow\)\s*=>\s*this\.openHomeBot\(row\)/);
   assert.match(index, /onHomeBotOpen:\s*\(row:\s*HomeBotRow\)\s*=>\s*this\.openHomeBot\(row\)/);
-  assert.match(index, /this\.showHomeBot\(row,\s*cached\s*\?\?\s*pendingBotHome\(row\.bot\),\s*true\)/);
+  assert.match(index, /beginBotHome\(cache, id, row\.bot, identity, sameTarget, \(chat, verify, preview\) => \{[^]*?this\.showHomeBot\(row, chat, verify, preview\)/);
   assert.match(botsPage, /if \(row && this\.onHomeBotOpen\) \{\s*this\.onHomeBotOpen\(row\);/);
   assert.match(botsPage, /this\.onOpen\(cached \?\? pendingBotHome\(bot\),\s*bot,\s*true\)/);
 });

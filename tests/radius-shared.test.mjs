@@ -27,14 +27,16 @@ test('shared IconListRow button carries the control radius', () => {
 
 test('Chrome action, notice and read-notice buttons are rounded', () => {
   const source = readUI('Chrome');
-  assert.match(source, /import \{ RADIUS, SCREEN_INSET \} from '\.\/theme\/Theme';/);
+  assert.match(source, /import \{ RADIUS, SCREEN_INSET, SPACING \} from '\.\/theme\/Theme';/);
   assert.match(block(source, 'export struct ActionIcon', 'export struct ConnectionBadge'),
     /\.width\(48\)\.height\(48\)\.padding\(0\)\.borderRadius\(RADIUS\.floating\)/);
+  assert.match(block(source, 'export struct ConnectionBanner', 'export struct CenteredLoadingState'),
+    /Button\([\s\S]*\.borderRadius\(RADIUS\.control\)/);
   assert.match(block(source, 'export struct SectionHeader', 'export struct Notice'),
     /Button\(this\.actionLabel[\s\S]*\.borderRadius\(RADIUS\.control\)/);
   assert.match(block(source, 'export struct Notice', 'export struct ReadNotice'),
     /Button\(this\.action[\s\S]*\.borderRadius\(RADIUS\.control\)/);
-  assert.match(block(source, 'export struct ReadNotice', null),
+  assert.match(block(source, 'export struct ReadNotice', 'export struct ConnectionBanner'),
     /Button\(localized\(\$r\('app\.string\.action_retry'\)\)[\s\S]*\.borderRadius\(RADIUS\.control\)/);
 });
 

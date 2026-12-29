@@ -147,7 +147,9 @@ test('successful pairing closes once, toasts the target host, and inline keeps a
   assert.match(home, /onPaired: \(host: HostProfile\) => void = \(\) => \{\};/);
   const inline = block(home, "if (this.showFirstPairing) {\n        Column()", '} else {');
   assert.match(inline, /onPaired: \(host: HostProfile\) => \{\s+this\.showFirstPairing = false;\s+this\.onPaired\(host\);/);
-  assert.match(inline, /\.padding\(\{ bottom: this\.bottomInset \}\)/);
+  assert.match(inline, /\.padding\(\{ bottom: withGestureBottom\(this\.bottomInset, this\.gestureBottom, this\.keyboardVisible\) \}\)/);
+  assert.equal((inline.match(/this\.gestureBottom/g) ?? []).length, 1);
+  assert.doesNotMatch(block(inline, 'PairingSheet({', '}).layoutWeight'), /gestureBottom|bottomSafeArea|bottomInset/);
   assert.equal((inline.match(/this\.bottomInset/g) ?? []).length, 1);
   assert.match(inline, /pairing_back_hosts/);
 });

@@ -23,7 +23,7 @@ import { BotListPosition } from './models/DetailState';
 import { HomeListItem } from './models/HomeBotList';
 import { localized, localizedArgs } from './models/Localized';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
-import { friendlyError, sendError } from './models/Presentation';
+import { friendlyError, sendError, visibleConnectionError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
 import { DIVIDER_INSET_AVATAR, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { UnreadDotBadge, WorkingSpinnerRing } from './primitives/StatusIndicator';
@@ -287,10 +287,7 @@ export struct BotConversationsPage {
       this.problem = '';
       this.loadBots(resume);
     } else {
-      const showError = !!host?.lastError && (this.state === ConnectionState.Failed ||
-        this.state === ConnectionState.Idle || host?.fault?.action === 'pair');
-      this.problem = showError && host?.lastError ?
-        friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
+      this.problem = host ? visibleConnectionError(host, localized($r('app.string.bot_connect_failed'))) : '';
     }
   }
 

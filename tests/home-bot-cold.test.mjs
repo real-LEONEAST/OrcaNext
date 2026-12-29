@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { setImmediate as settle } from 'node:timers/promises';
 import ts from 'typescript';
 import { files, times, interceptRead } from './platform/sealed.mjs';
-import { cachedBotHome, pendingBotHome } from '../entry/src/main/ets/app/BotConversations.ets';
+import { beginBotHome } from '../entry/src/main/ets/app/BotConversations.ets';
 import { pairingScope, snapshots, snapshotKind } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { openChatTailCache } from '../entry/src/main/ets/storage/HarmonyStores.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
@@ -12,8 +12,8 @@ import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 const index = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
 const open = index.match(/^  private openHomeBot\([^]*?^  }/m)[0];
 const code = ts.transpile('class Page {\n' + open + '\n}', {target:ts.ScriptTarget.ES2022});
-const Page = Function('pairingScope', 'cachedBotHome', 'pendingBotHome', code + '\nreturn Page;')(
-  pairingScope, cachedBotHome, pendingBotHome);
+const Page = Function('pairingScope', 'beginBotHome', code + '\nreturn Page;')(
+  pairingScope, beginBotHome);
 async function fixture() {
   snapshots.bind('');
   files.clear();
@@ -36,7 +36,10 @@ async function fixture() {
   const client = {getHostSnapshot:() => host, chatTails:await openChatTailCache(ctx, hosts),
     rpcFor:() => assert.fail('manual offline restore must not use RPC')};
   const page = Object.assign(new Page(), {client, navigationRequest:0, interactive:() => true,
-    showHomeBot:(row,chat,verify,preview) => calls.push({id:chat.id,verify,preview})});
+    showHomeBot:(row,chat,verify,preview) => {
+      page.navigationRequest++; // openDetail also advances the navigation generation.
+      calls.push({id:chat.id,verify,preview});
+    }});
   const row = id => ({hostId:'h', bot:{id, name:'same'}, pairing:scope});
   return {page,host,row,calls,scope,client};
 }
@@ -45,9 +48,9 @@ test('offline home tap reads only its mapping and conversation, warm is synchron
   let reads = 0;
   interceptRead(() => reads++);
   page.openHomeBot(row('a'));
-  await settle();
+  assert.equal(calls[0].id, '');
+  assert.equal((await calls[0].preview).id, 'live-a');
   assert.equal(reads, 2);
-  assert.equal(calls[0].id, 'live-a');
   assert.ok(calls[0].verify);
   page.openHomeBot(row('a'));
   assert.equal(calls[1].id, 'live-a');
@@ -60,7 +63,7 @@ test('wrong Bot mapping and stale row from a replaced pair cannot open another h
   page.openHomeBot({...row('a'), pairing:'other'});
   assert.equal(calls.length, 0);
   page.openHomeBot(row('b'));
-  await settle();
+  assert.equal(await calls[0].preview, undefined);
   assert.deepEqual(calls.map(c=>c.id), ['']);
   assert.ok(calls[0].verify);
 });
@@ -77,8 +80,9 @@ for (const mode of ['back','re-pair','epoch','other']) {
     if (mode==='other') page.openHomeBot(row('b'));
     interceptRead();
     gate.resolve();
-    await settle();
-    assert.deepEqual(calls.map(c=>c.id), mode==='other'?['live-b']:[]);
+    assert.equal(await calls[0].preview, undefined);
+    assert.deepEqual(calls.map(c=>[c.id,c.verify]), mode==='other'?[['',true],['',true]]:[['',true]]);
+    if (mode==='other') assert.equal((await calls[1].preview).id, 'live-b');
   });
 }
 test('a stalled read enters pending detail once and supplies the same unverified result without another navigation', async t => {
@@ -87,8 +91,8 @@ test('a stalled read enters pending detail once and supplies the same unverified
   const gate=Promise.withResolvers();
   interceptRead(()=>gate.promise);
   page.openHomeBot(row('a'));
-  t.mock.timers.tick(client.chatTails.previewGraceMs);
   assert.equal(calls.length, 1);
+  t.mock.timers.tick(client.chatTails.previewGraceMs);
   assert.equal(calls[0].id, '');
   assert.ok(calls[0].verify);
   gate.resolve();
@@ -107,7 +111,7 @@ for(const next of ['live-a','next',''])test('an authoritative home, including an
   const ctx=await fixture(),{page,row,calls,scope,client}=ctx;
   page.openHomeBot(row('a'));
   await settle();
-  assert.equal(calls[0].id,'live-a');
+  assert.equal((await calls[0].preview).id,'live-a');
   const writer=await openChatTailCache({cacheDir:'/home'},{list:()=>[ctx.host]});
   writer.write('h','next','E',[{itemId:'q',sequence:1,revision:1,body:{kind:'message',role:'user',text:'second'}}],
     undefined,'a',scope);
@@ -118,7 +122,8 @@ for(const next of ['live-a','next',''])test('an authoritative home, including an
   page.openHomeBot(row('a'));
   if(next==='live-a')assert.equal(calls[1].id,'live-a');
   await settle();
-  assert.deepEqual(calls.map(c=>[c.id,c.verify]),[['live-a',true],[next,true]]);
+  assert.deepEqual(calls.map(c=>[c.id,c.verify]),[['',true],[next==='live-a'?next:'',true]]);
+  assert.equal((await calls[1].preview)?.id ?? calls[1].id, next);
   assert.equal(reads,next==='next'?1:0);
   assert.equal(!!client.chatTails.localPreview('h',scope,'live-a','','','a'),next==='live-a');
   interceptRead();
@@ -133,6 +138,7 @@ test('a home clear during delayed tail hydration cannot bind the old target even
   gate.resolve();
   await settle();
   interceptRead();
+  assert.equal(await ctx.calls[0].preview, undefined);
   assert.deepEqual(ctx.calls.map(c=>[c.id,c.verify]),[['',true]]);
   assert.equal(ctx.client.chatTails.localPreview('h',ctx.scope,'live-a','','','a'),undefined);
 });
@@ -156,9 +162,9 @@ for(const next of ['next','','live-a'])test('a late open-home reply cannot resto
   await snapshots.files.run(async()=>{});
   assert.equal((await snapshots.read('h',snapshotKind('home',scope,'a'))).payload.home,next);
   if(next==='live-a'){
-    page.openHomeBot(row('a'));await settle();assert.equal(calls[0].id,next);
+    page.openHomeBot(row('a'));await settle();assert.equal((await calls[0].preview).id,next);
     snapshots.memory.clear();assert.equal(client.chatTails.localPreview('h',scope,next,'','','a'),undefined);
-    page.openHomeBot(row('a'));await settle();assert.equal(calls[1].id,next);
+    page.openHomeBot(row('a'));await settle();assert.equal((await calls[1].preview).id,next);
   }
   const verified=await readOrOpenBotHome(rpc,bot,()=>true);
   assert.equal(verified?.liveSessionId,next||undefined);

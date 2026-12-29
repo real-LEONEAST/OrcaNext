@@ -25,6 +25,19 @@ import { resetPreferences } from './platform/storage.mjs';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
+test('Bot and opening-session loading states consume gesture space once and keep recovery actions separate', () => {
+  const index = read('entry/src/main/ets/pages/Index.ets');
+  assert.match(index, /ConnectionBanner\(\{ phase: this\.connectionDisplay\.phase/);
+  assert.match(index, /this\.connectionDisplay\.phase === 'pair_required' \|\| this\.connectionDisplay\.phase === 'unlock_required'\) \{\s+Notice/);
+  assert.match(index, /CenteredLoadingState\(\{ label: localized\(\$r\('app\.string\.loading_chat'\)\), bottomInset: 0 \}\)/);
+  assert.match(index, /!this\.chat\.id \? this\.gestureInset : 0/);
+  assert.match(index, /CenteredLoadingState\(\{ label: localized\(\$r\('app\.string\.loading_chat'\)\), bottomInset: this\.metrics\.gestureBottom \?\? 0 \}\)/);
+  assert.doesNotMatch(index, /Notice\(\{ title: localized\(\$r\('app\.string\.loading_chat'\)/);
+  const host = { state: ConnectionState.Reconnecting, profile: { name: 'Desk$&' }, lastError: new RelayError('connect') };
+  assert.equal(hostConnectionDisplay(host).title, '正在重新连接 Desk$&…');
+  assert.equal(visibleConnectionError(host, 'error'), '');
+});
+
 test('reconnecting and rate-limit cooldown suppress stale R01/R09 while preserving diagnosticFault', () => {
   const r01 = new RelayError('connect');
   const reconnecting = resolveConnectionDisplay({
@@ -47,7 +60,7 @@ test('reconnecting and rate-limit cooldown suppress stale R01/R09 while preservi
   assert.equal(reconnecting.diagnosticFault?.code, 'R01');
   assert.equal(visibleConnectionError({
     state: ConnectionState.Reconnecting,
-    hostName: 'MateBook-Pro',
+    profile: { name: 'MateBook-Pro' },
     lastError: r01,
     networkAvailable: true
   }, 'fallback'), '');
@@ -152,7 +165,7 @@ test('no network, manual disconnect, pairing failure, locked storage, and termin
   assert.match(failed.detail, /R01/);
   assert.match(visibleConnectionError({
     state: ConnectionState.Failed,
-    hostName: 'Work-PC',
+    profile: { name: 'Work-PC' },
     lastError: r01
   }, 'fallback'), /R01/);
 });

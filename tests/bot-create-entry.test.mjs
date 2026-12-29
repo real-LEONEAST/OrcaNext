@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { visibleConnectionError } from '../entry/src/main/ets/ui/models/Presentation.ets';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setImmediate as settle } from 'node:timers/promises';
@@ -109,7 +110,7 @@ test('name uses UTF-16 units, controls are rejected, and purpose is confined to 
 function component(code, start, end) {
   const from = code.indexOf(start), to = code.indexOf(end, from);
   assert.ok(from >= 0 && to > from);
-  const deps = { botEntry, createTargets, ConnectionState, botCreateInput, createUnconfirmed, RpcError,
+  const deps = { visibleConnectionError, botEntry, createTargets, ConnectionState, botCreateInput, createUnconfirmed, RpcError,
     pairingScope, snapshotKind, snapshots, previewBotDirectory,
     localized: x => x, $r: x => x };
   const js = ts.transpileModule('class Page {\n' + code.slice(from, to) + '\n}', {

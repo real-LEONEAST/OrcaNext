@@ -13,7 +13,7 @@ import { shouldShowCachedReadOnly, withGestureBottom } from './models/Batch1Poli
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { distinctWorktreeBranch, worktreeTitle } from './models/RecentWorktrees';
-import { connectionLabel, faultMessage, friendlyError, sendError } from './models/Presentation';
+import { connectionLabel, friendlyError, sendError, visibleConnectionError } from './models/Presentation';
 import { isDetailSelected } from './models/UiPolish';
 import { WorkspaceCreateDraft, WorkspaceCreateSheet, WorkspaceIntent, creatableRepo } from './WorkspaceCreateSheet';
 import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceConversationRows';
@@ -418,10 +418,7 @@ export struct WorkspaceListPage {
     this.transport = host?.connectionTransport;
     const fault = host?.fault;
     this.needsPairing = !!fault && fault.action === 'pair';
-    const recovering = this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ||
-      this.state === ConnectionState.Connected;
-    this.connectionProblem = !!fault && (fault.action === 'pair' || !recovering) ?
-      faultMessage(fault, localized($r('app.string.ws_connect_failed'))) : '';
+    this.connectionProblem = host ? visibleConnectionError(host, localized($r('app.string.ws_connect_failed'))) : '';
     if (this.state === ConnectionState.Connected && !this.needsPairing) {
       if (this.epoch !== host?.connectionEpoch) this.cancelReads();
       this.epoch = host?.connectionEpoch ?? 0;

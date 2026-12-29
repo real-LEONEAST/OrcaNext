@@ -6,10 +6,10 @@ import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { DisclosureArrow, HostSwitcher, Notice, actionFocus } from './Chrome';
 import { IconButton } from './IconControls';
-import { shouldShowConnectionFault, usageMeterTone, withGestureBottom } from './models/Batch1Polish';
+import { usageMeterTone, withGestureBottom } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
-import { connectionLabel, friendlyError } from './models/Presentation';
+import { connectionLabel, friendlyError, visibleConnectionError } from './models/Presentation';
 import {
   DEFAULT_USAGE_DISPLAY_MODE,
   UsageDisplayMode,
@@ -524,10 +524,7 @@ export struct AccountUsagePage {
   private syncHost(): void {
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
-    const fault = host?.fault;
-    const showFault = !!fault && shouldShowConnectionFault(this.state, true, fault.action === 'pair');
-    this.problem = host?.lastError && showFault ?
-      friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
+    this.problem = host ? visibleConnectionError(host, localized($r('app.string.bot_connect_failed'))) : '';
   }
 
   build() {

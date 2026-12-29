@@ -28,6 +28,9 @@ async function resizeAvatar(source: AvatarPng): Promise<string> {
     packer = image.createImagePacker();
     const bytes = await packer.packToData(pixels, { format: 'image/png', quality: 100 });
     return bytes.byteLength <= AVATAR_PNG_BYTES ? toBase64(new Uint8Array(bytes)) : '';
+  } catch {
+    // A failed encoder produces no cache entry. The cell keeps its fallback avatar.
+    return '';
   } finally {
     await packer?.release().catch(() => {});
     await pixels.release().catch(() => {});

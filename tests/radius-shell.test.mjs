@@ -40,7 +40,7 @@ test('drawer and rail keep selection and highlight on the same rounded button', 
 
 test('session tabs and terminal layout options round their conditional backgrounds', () => {
   const detail = read('ui/SessionDetailPage');
-  const tab = checkButton(detail, 'this.select(tab, mode)');
+  const tab = checkButton(detail, 'this.chooseTab(tab, mode)');
   const single = checkButton(detail, 'app.string.session_single_terminal');
   const split = checkButton(detail, 'app.string.session_show_tab');
   assert.match(tab, /\.backgroundColor\(tab\.id === this\.selectedId && mode === this\.mode \?.*orca_soft_accent.*: Color\.Transparent/);

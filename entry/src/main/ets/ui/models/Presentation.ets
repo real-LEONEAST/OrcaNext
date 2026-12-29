@@ -4,7 +4,8 @@ import { RpcError } from '../../rpc/RpcConnection';
 import { ConnectionState } from '../../session/HostSession';
 import { ConnectionFault, connectionFault } from '../../session/ConnectionDiagnostics';
 import { PairingAttemptError } from '../../session/PairingRecovery';
-import { HostProfile, LocalStorageError } from '../../storage/HostStores';
+import type { HostSnapshot } from '../../app/OrcaClientService';
+import { LocalStorageError } from '../../storage/HostStores';
 import { TransportPreference, TransportType } from '../../transport/Transport';
 import { RelayError } from '../../transport/relay/RelayProtocol';
 import { t } from './Localizer';
@@ -184,20 +185,8 @@ export interface ConnectionDisplay {
   diagnosticFault?: ConnectionFault;
 }
 
-export interface ConnectionSnapshotLike {
-  profile?: HostProfile;
-  state: ConnectionState;
-  activeTransport?: TransportType;
-  connectionTransport?: TransportType;
-  lastError?: Error;
-  fault?: ConnectionFault;
-  manualDisconnect?: boolean;
-  networkAvailable?: boolean;
-  retryNotBeforeMs?: number;
-}
-
 function formatHostText(key: string, fallbackTemplate: string, host: string): string {
-  return t(key, fallbackTemplate).replace('{{host}}', host);
+  return t(key, fallbackTemplate).replace('%s', () => host);
 }
 
 export function sanitizeSingleLine(text: string): string {
@@ -294,7 +283,7 @@ export function resolveConnectionDisplay(input: ConnectionDisplayInput): Connect
       phase: 'manual_disconnected',
       tone: 'muted',
       visible: true,
-      title: host ? formatHostText('conn_manual_host', '已断开 {{host}}', host) : t('conn_manual', '已手动断开'),
+      title: host ? formatHostText('conn_manual_host', '已断开 %s', host) : t('conn_manual', '已手动断开'),
       detail: '',
       suppressError: true,
       coolingDown: false,
@@ -310,7 +299,7 @@ export function resolveConnectionDisplay(input: ConnectionDisplayInput): Connect
       phase: 'failed',
       tone: 'danger',
       visible: true,
-      title: host ? formatHostText('conn_offline_host', '无法连接 {{host}}', host) : t('conn_offline', '无法连接电脑'),
+      title: host ? formatHostText('conn_offline_host', '无法连接 %s', host) : t('conn_offline', '无法连接电脑'),
       detail: nonWarningFault ? faultMessage(nonWarningFault, t('ws_connect_failed', '无法连接电脑。')) :
         t('ws_connect_failed', '无法连接电脑。'),
       suppressError: false,
@@ -343,7 +332,7 @@ export function resolveConnectionDisplay(input: ConnectionDisplayInput): Connect
       phase: 'reconnecting',
       tone: 'progress',
       visible: true,
-      title: host ? formatHostText('conn_reconnecting_host', '正在重新连接 {{host}}…', host) :
+      title: host ? formatHostText('conn_reconnecting_host', '正在重新连接 %s…', host) :
         t('conn_reconnecting', '正在重连…'),
       detail: '',
       suppressError: true,
@@ -360,7 +349,7 @@ export function resolveConnectionDisplay(input: ConnectionDisplayInput): Connect
       phase: 'connecting',
       tone: 'progress',
       visible: true,
-      title: host ? formatHostText('conn_connecting_host', '正在连接 {{host}}…', host) :
+      title: host ? formatHostText('conn_connecting_host', '正在连接 %s…', host) :
         t('conn_connecting', '正在连接…'),
       detail: '',
       suppressError: true,
@@ -376,7 +365,7 @@ export function resolveConnectionDisplay(input: ConnectionDisplayInput): Connect
     phase: 'offline',
     tone: 'muted',
     visible: true,
-    title: host ? formatHostText('conn_offline_host', '无法连接 {{host}}', host) : t('conn_offline', '无法连接电脑'),
+    title: host ? formatHostText('conn_offline_host', '无法连接 %s', host) : t('conn_offline', '无法连接电脑'),
     detail: nonWarningFault ? faultMessage(nonWarningFault, '') : '',
     suppressError: false,
     coolingDown: false,
@@ -387,7 +376,7 @@ export function resolveConnectionDisplay(input: ConnectionDisplayInput): Connect
   };
 }
 
-export function hostConnectionDisplay(snapshot?: ConnectionSnapshotLike, nowMs?: number): ConnectionDisplay {
+export function hostConnectionDisplay(snapshot?: HostSnapshot, nowMs?: number): ConnectionDisplay {
   if (!snapshot) {
     return resolveConnectionDisplay({ state: ConnectionState.Idle, nowMs });
   }
@@ -404,8 +393,9 @@ export function hostConnectionDisplay(snapshot?: ConnectionSnapshotLike, nowMs?:
   });
 }
 
-export function visibleConnectionError(input: ConnectionDisplayInput, fallback: string): string {
-  const display = resolveConnectionDisplay(input);
+export function visibleConnectionError(input: HostSnapshot, fallback: string): string {
+  if (!input.fault && !input.lastError) return '';
+  const display = hostConnectionDisplay(input);
   if (!display.visible || display.suppressError) {
     return '';
   }

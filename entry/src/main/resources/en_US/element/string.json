@@ -1853,6 +1853,23 @@
     { "name": "chat_cleanup_pending", "value": "The conversation was deleted on the computer. Retry to finish cleaning up its remaining local data." },
     { "name": "bot_workers_running", "value": "Workers running: %d" },
     { "name": "bot_drawer_history", "value": "History" },
-    { "name": "bot_drawer_no_active_tabs", "value": "No open tabs" }
+    { "name": "bot_drawer_no_active_tabs", "value": "No open tabs" },
+    { "name": "attach_target_changed", "value": "The pairing, conversation, or members changed. Select the attachments again." },
+    { "name": "attach_not_available", "value": "Cannot add attachments right now. Try again later." },
+    { "name": "attach_duplicate", "value": "Duplicate attachment skipped." },
+    { "name": "attach_too_large", "value": "Each attachment must be 50 MiB or smaller." },
+    { "name": "attach_waiting", "value": "Waiting to reconnect" },
+    { "name": "conn_reconnecting", "value": "Reconnecting…" },
+    { "name": "conn_reconnecting_host", "value": "Reconnecting to %s…" },
+    { "name": "conn_connecting", "value": "Connecting…" },
+    { "name": "conn_connecting_host", "value": "Connecting to %s…" },
+    { "name": "conn_offline", "value": "Unable to reach computer" },
+    { "name": "conn_offline_host", "value": "Unable to reach %s" },
+    { "name": "conn_no_network", "value": "No network connection" },
+    { "name": "conn_manual", "value": "Disconnected" },
+    { "name": "conn_manual_host", "value": "Disconnected from %s" },
+    { "name": "conn_pair_required", "value": "Pairing required" },
+    { "name": "conn_action_pair", "value": "Re-pair" },
+    { "name": "conn_unlock_required", "value": "Unlock device to continue" }
   ]
 }

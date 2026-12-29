@@ -53,6 +53,28 @@ test('every root and secondary list page accepts an optional gestureBottom and k
   assert.match(accountUsage, /gestureBottom: this\.gestureBottom,\s+keyboardVisible: this\.keyboardVisible/);
 });
 
+test('Index forwards gesture insets to full pages, never to modal sheet contents', () => {
+  const index = read('pages/Index.ets');
+  const components = ['HomePage', 'BotGroupsPage', 'ActivityPage', 'BotConversationsPage', 'AccountUsagePage',
+    'AutomationsPage', 'WorkspaceListPage', 'TasksPage', 'ArtifactsPage', 'SettingsPage', 'BotDetailPage',
+    'BotFilesPane', 'BotItemsPage', 'FloatingSearchBar', 'HomeBotCatalogPage'];
+  for (const name of components) {
+    const calls = index.split(name + '({').slice(1);
+    const twice = ['ActivityPage', 'BotConversationsPage', 'AutomationsPage', 'TasksPage', 'ArtifactsPage'];
+    assert.equal(calls.length, twice.includes(name) ? 2 : 1, name);
+    for (const call of calls) {
+      const props = call.split('})')[0];
+      assert.match(props, /gestureBottom: this\.(?:metrics\.gestureBottom \?\? 0|gestureBottom), keyboardVisible: this\.(?:metrics\.)?keyboardVisible/, name);
+      if (name === 'ActivityPage') assert.match(props, /settled: this\.feedSettled/);
+    }
+  }
+  assert.match(index, /bottomInset: back \? 0 : this\.bottomInset\(\)/);
+  assert.match(index, /PrivacyConsentPage\(\{ bottomSafeArea: this\.metrics\.bottomSafeArea/);
+  for (const call of index.split(/(?:PairingSheet|AccountUsageSheet|BotSettingsSheet)\(\{/).slice(1)) {
+    assert.doesNotMatch(call.split('})')[0], /gestureBottom|bottomSafeArea/);
+  }
+});
+
 test('scrollable pages append gestureBottom to their existing tail padding', () => {
   const home = read('ui/HomePage.ets');
   assert.match(home, /homeCompactBottomPadding\(this\.bottomInset, false,\s+this\.gestureBottom, this\.keyboardVisible\)/);
@@ -121,21 +143,14 @@ test('every modified scrollable page keeps the global BarState.Off scrollbar pol
 
 test('recovering hosts never paint historical lastError or R01 beside the reconnect status', () => {
   const home = read('ui/HomePage.ets');
-  assert.match(home, /private showFault\(\): boolean \{[\s\S]*?shouldShowConnectionFault\(this\.host\.state, true, fault\.action === 'pair'\)/);
+  assert.match(home, /return visibleConnectionError\(this\.host,/);
   assert.match(home, /if \(this\.showFault\(\)\)/);
-  assert.match(home, /if \(this\.problem && !this\.showFault\(\)\)/);
-
-  const workspace = read('ui/WorkspaceListPage.ets');
-  assert.match(workspace, /const recovering = this\.state === ConnectionState\.Connecting \|\| this\.state === ConnectionState\.Reconnecting \|\|\s+this\.state === ConnectionState\.Connected;/);
-  assert.match(workspace, /this\.connectionProblem = !!fault && \(fault\.action === 'pair' \|\| !recovering\) \?\s+faultMessage\(fault/);
-
-  const bots = read('ui/BotConversationsPage.ets');
-  assert.match(bots, /const showError = !!host\?\.lastError && \(this\.state === ConnectionState\.Failed \|\|\s+this\.state === ConnectionState\.Idle \|\| host\?\.fault\?\.action === 'pair'\);/);
-  assert.match(bots, /this\.problem = showError && host\?\.lastError \?/);
-
-  const usage = read('ui/AccountUsageSheet.ets');
-  assert.match(usage, /const showFault = !!fault && shouldShowConnectionFault\(this\.state, true, fault\.action === 'pair'\);/);
-  assert.match(usage, /this\.problem = host\?\.lastError && showFault \?/);
+  assert.match(home, /if \(this\.problem && !this\.showFault\(\) && !hostConnectionDisplay\(this\.host\)\.suppressError\)/);
+  for (const page of ['WorkspaceListPage', 'BotConversationsPage', 'AccountUsageSheet']) {
+    const source = read('ui/' + page + '.ets');
+    assert.match(source, /this\.(?:connectionProblem|problem) = host \? visibleConnectionError\(host,/, page);
+    assert.doesNotMatch(source, /friendlyError\(host\.lastError|faultMessage\(fault/, page);
+  }
 });
 
 test('cached content keeps read-only silence during online refresh and lists show only one loading hint', () => {

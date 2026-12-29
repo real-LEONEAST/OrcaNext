@@ -1,3 +1,4 @@
+import { hostConnectionDisplay } from '../entry/src/main/ets/ui/models/Presentation.ets';
 import { verifiedBotChat } from '../entry/src/main/ets/app/ViewedActivity.ets';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -132,7 +133,7 @@ const source = [
   '  click(item) {', click, '}', '}'
 ].join('\n');
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const bindings = { verifiedBotChat,
+const bindings = { hostConnectionDisplay, verifiedBotChat,
   ConnectionState, BOTS_ITEMS, BOTS_MOBILE, readBotDirectory, readBotTabsResult, isPublishedTabSnapshot, botFolderWorktreeTarget,
   botDrawerTabCount, botChatTab, botTabsNeedingYou, isCurrentBotChat, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText,
   $r: key => key.slice('app.string.'.length),
@@ -173,7 +174,7 @@ function fixture(initial = snapshot()) {
   function mount() {
     const route = current.param;
     const page = Object.assign(new Detail(), {
-      route, epoch: 0, pushedFrames: 0, streamGeneration: 0, chatsRequest: 0, tabRequest: 0, webTabsRequest: 0, botChats: [], webTabs: [],
+      route, connectionDisplay: hostConnectionDisplay(), epoch: 0, pushedFrames: 0, streamGeneration: 0, chatsRequest: 0, tabRequest: 0, webTabsRequest: 0, botChats: [], webTabs: [],
       isCurrentRoute: () => current.param === route,
       service: { rpcFor: () => rpc, getHostSnapshot: () => host,
         observeHosts(listener) { page.notify = listener; listener(); return () => {}; } },

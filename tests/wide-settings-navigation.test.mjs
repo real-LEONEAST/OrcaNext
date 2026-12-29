@@ -7,7 +7,7 @@ import { launchTab } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
 import { moveTabOrderItem, parseHiddenTabs, parseTabOrder, resolveCompactBottomTabs, resolveMoreSheetTabs, resolveRailTabs } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import { LIST_DIVIDER_WIDTH, RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../entry/src/main/ets/ui/models/WideNavigation.ets';
 import { fitsTitleBesideRail, widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
-import { resolveChromeSurface } from '../entry/src/main/ets/ui/models/TopBarChrome.ets';
+import { resolveChromeSurfaceForRoute } from '../entry/src/main/ets/ui/models/TopBarChrome.ets';
 
 const read = name => readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8')
   .replaceAll('\r', '');
@@ -40,8 +40,8 @@ function router(width) {
   };
   const page = handlers(index, ['compact', 'expanded', 'listWidth', 'windowChanged', 'handleBottomTabTap',
     'openMoreTab', 'openDetail', 'changeSection', 'popPage', 'onBackPress', 'syncRoute',
-    'expandedDesktop', 'showRail', 'needsFullTitle', 'desktopDetailStart', 'chromeColor', 'rememberTab', 'rootTab'], {
-    widthClass, RAIL_WIDTH, LIST_DIVIDER_WIDTH, wideLayout, activeSection, fitsTitleBesideRail, resolveChromeSurface,
+    'expandedDesktop', 'showRail', 'needsFullTitle', 'desktopDetailStart', 'chromeSurface', 'chromeColor', 'viewportBottom', 'groupSelected', 'rememberTab', 'rootTab'], {
+    widthClass, RAIL_WIDTH, LIST_DIVIDER_WIDTH, wideLayout, activeSection, fitsTitleBesideRail, resolveChromeSurfaceForRoute,
     $r: key => key.split('.').at(-1), replaceTopDetail, parseHiddenTabs, isBotChatRoute: () => false
   });
   return Object.assign(page, {
@@ -205,6 +205,33 @@ test('desktop list, settings and empty canvas join the grouped strip, chat begin
   const empty = read('pages/Index').split('class SessionRoute')[0];
   assert.match(empty, /borderRadius\(18\)\.backgroundColor\(\$r\('app\.color\.orca_list_surface'\)\)/);
   assert.match(empty, /this\.expandedDesktop \? \$r\('app\.color\.orca_grouped'\) : \$r\('app\.color\.orca_background'\)/);
+});
+
+test('route colors follow actual group selection and preview availability, only the gesture inset is released', () => {
+  const page = router(400);
+  const route = { groupId: 'requested' };
+  Object.assign(page, { topRoute: 'bot-groups', privacyAgreed: true, rememberPlace() {} });
+  Object.assign(page.paths, { size: () => 1, getParamByIndex: () => route });
+  assert.equal(page.chromeColor(), 'orca_grouped');
+  page.groupSelected(route, 'joined');
+  assert.equal(page.chromeColor(), 'orca_chat_canvas');
+  page.groupSelected({}, '');
+  assert.equal(page.chromeColor(), 'orca_chat_canvas');
+  page.groupSelected(route, '');
+  assert.equal(page.chromeColor(), 'orca_grouped');
+  for (const [name, field] of [['opening-session', 'hasOpeningPreview'], ['launch-preview', 'launchPreview']]) {
+    page.topRoute = name;
+    assert.equal(page.chromeColor(), 'orca_grouped');
+    page[field] = true;
+    assert.equal(page.chromeColor(), 'orca_chat_canvas');
+    page.locked = true;
+    assert.equal(page.chromeColor(), 'orca_grouped');
+    page.locked = false;
+  }
+  page.metrics.bottomSafeArea = 24;
+  assert.equal(page.viewportBottom(), 24);
+  page.metrics.gestureBottom = 24;
+  assert.equal(page.viewportBottom(), 0);
 });
 
 test('wide categories change the detail without opening a sheet or changing a switch', () => {
