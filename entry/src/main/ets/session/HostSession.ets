@@ -327,6 +327,14 @@ export class HostSession {
     return this.connectionError;
   }
 
+  get networkAvailable(): boolean {
+    return this.online;
+  }
+
+  get retryNotBeforeMs(): number {
+    return this.retryNotBefore;
+  }
+
   get activeTransport(): TransportType | undefined {
     if (this.current !== ConnectionState.Connected || !this.connection?.isOpen) {
       return undefined;

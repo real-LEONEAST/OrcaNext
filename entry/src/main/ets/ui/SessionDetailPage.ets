@@ -18,7 +18,7 @@ import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { TransportType } from '../transport/Transport';
 import { ChatPane } from './ChatPane';
 import { BrowserPane } from './BrowserPane';
-import { Notice, actionFocus } from './Chrome';
+import { CenteredLoadingState, ConnectionBanner, Notice, actionFocus } from './Chrome';
 import { DetailHeader, HeaderQuickAction } from './DetailHeader';
 import { IconButton, UiIcon } from './IconControls';
 import {
@@ -36,7 +36,7 @@ import { sessionTabForPane, viewedTabPane } from './models/ChatActions';
 import { historyWorkspacePath } from './models/AgentHistoryRows';
 import { publishedSession } from './models/LaunchPlace';
 import { worktreeTitle } from './models/RecentWorktrees';
-import { connectionLabel, friendlyError, sendError } from './models/Presentation';
+import { ConnectionDisplay, connectionLabel, friendlyError, hostConnectionDisplay, resolveConnectionDisplay, sendError } from './models/Presentation';
 import {
   hasAuthoritativeTabRead, isPublishedTabSnapshot, missingSessionMethod, normalizeTabName, otherTerminalTabs, publishedTab,
   reconcilePublishedTabs, SESSION_NAME_LIMIT, TabAction, tabActionKey, tabActionObserved, tabActionUnavailable,
@@ -134,6 +134,7 @@ export struct SessionDetailPage {
   @State private state: ConnectionState = ConnectionState.Idle;
   @State private hostName: string = '';
   @State private transport?: TransportType = undefined;
+  @State private connectionDisplay: ConnectionDisplay = resolveConnectionDisplay({ state: ConnectionState.Idle });
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @State @Watch('drawerChanged') private tabsOpen: boolean = false;
@@ -317,6 +318,14 @@ export struct SessionDetailPage {
     this.state = host?.state ?? ConnectionState.Idle;
     this.hostName = host?.profile.name ?? '';
     this.transport = host?.connectionTransport;
+    const nextDisplay = hostConnectionDisplay(host);
+    if (nextDisplay.phase !== this.connectionDisplay.phase ||
+      nextDisplay.title !== this.connectionDisplay.title ||
+      nextDisplay.detail !== this.connectionDisplay.detail ||
+      nextDisplay.showAction !== this.connectionDisplay.showAction ||
+      nextDisplay.actionLabel !== this.connectionDisplay.actionLabel) {
+      this.connectionDisplay = nextDisplay;
+    }
     if (!host || host.fault?.action === 'pair') {
       this.views = [];
       this.tabs = [];
@@ -1889,10 +1898,23 @@ export struct SessionDetailPage {
           if (!this.launchOpen) this.agentOpen = false;
         }
       })
-      if (this.state !== ConnectionState.Connected) {
-        Notice({ title: this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ?
-          connectionLabel(this.state, this.transport) : localized($r('app.string.session_disconnected_short')),
-          action: localized($r('app.string.action_reconnect')), onAction: () => this.refresh() })
+      if (this.connectionDisplay.visible) {
+        if (this.connectionDisplay.phase === 'pair_required' || this.connectionDisplay.phase === 'unlock_required') {
+          Notice({
+            title: this.connectionDisplay.title,
+            detail: this.connectionDisplay.detail,
+            action: this.connectionDisplay.phase === 'unlock_required' ? this.connectionDisplay.actionLabel : '',
+            onAction: () => this.refresh()
+          })
+        } else {
+          ConnectionBanner({
+            phase: this.connectionDisplay.phase,
+            message: this.connectionDisplay.title,
+            actionLabel: this.connectionDisplay.actionLabel,
+            showAction: this.connectionDisplay.showAction,
+            onAction: () => this.refresh()
+          })
+        }
       } else if (this.slow || this.problem) {
         Notice({ title: this.slow ? localized($r('app.string.read_slow')) : localized($r('app.string.session_sync_problem')), detail: this.problem,
           action: localized($r('app.string.action_retry')), onAction: () => this.refresh() })
@@ -1944,7 +1966,8 @@ export struct SessionDetailPage {
           }, (view: SessionView) => view.key)
         }.width('100%').layoutWeight(1)
       } else if (this.loading && !this.slow) {
-        Notice({ title: localized($r('app.string.session_read_tabs')) })
+        // Parent Column already applies gestureInset while views is empty.
+        CenteredLoadingState({ label: localized($r('app.string.session_read_tabs')), bottomInset: 0 })
       } else if (this.missingTarget) {
         Notice({ title: localized($r('app.string.session_target_unavailable')), detail: localized($r('app.string.session_target_closed')), action: localized($r('app.string.action_refresh')),
           onAction: () => this.refresh() })

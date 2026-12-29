@@ -50,6 +50,9 @@ export interface HostSnapshot {
   lastError?: Error;
   fault?: ConnectionFault;
   transportPreference: TransportPreference;
+  manualDisconnect?: boolean;
+  networkAvailable?: boolean;
+  retryNotBeforeMs?: number;
 }
 
 export type HostsListener = () => void;
@@ -174,6 +177,7 @@ export class OrcaClientService {
           entry.session?.onNetworkChanged(available, trigger, started);
         }
       });
+      this.publish();
     });
   }
 
@@ -265,11 +269,15 @@ export class OrcaClientService {
   }
 
   private snapshot(profile: HostProfile): HostSnapshot {
+    const stored = this.hosts.list().find(host => host.profile.hostId === profile.hostId);
     const entry = this.connections.get(profile.hostId);
     const state = entry?.session?.state ?? entry?.state ?? ConnectionState.Idle;
     const connecting = state === ConnectionState.Connecting || state === ConnectionState.Reconnecting;
     const lastError = entry?.session?.error ?? entry?.lastError;
     const warning = entry?.session?.relayWarning;
+    const manualDisconnect = this.manual.has(profile.hostId) || !!stored?.manualDisconnect;
+    const networkAvailable = entry?.session ? entry.session.networkAvailable !== false : this.network.available !== false;
+    const retryNotBeforeMs = entry?.session?.retryNotBeforeMs ?? 0;
     return {
       profile, state,
       connectionEpoch: entry?.session?.connectionEpoch ?? 0,
@@ -277,7 +285,10 @@ export class OrcaClientService {
       fault: warning ? connectionFault(warning, true) : lastError ? connectionFault(lastError) : undefined,
       connectionTransport: entry?.session?.connectionTransport ?? (connecting ?
         (profile.transportPreference === 'relay' ? TransportType.RELAY : TransportType.LAN) : undefined),
-      transportPreference: profile.transportPreference ?? 'auto'
+      transportPreference: profile.transportPreference ?? 'auto',
+      manualDisconnect,
+      networkAvailable,
+      retryNotBeforeMs
     };
   }
 

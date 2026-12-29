@@ -4,7 +4,7 @@ import { RpcError } from '../../rpc/RpcConnection';
 import { ConnectionState } from '../../session/HostSession';
 import { ConnectionFault, connectionFault } from '../../session/ConnectionDiagnostics';
 import { PairingAttemptError } from '../../session/PairingRecovery';
-import { LocalStorageError } from '../../storage/HostStores';
+import { HostProfile, LocalStorageError } from '../../storage/HostStores';
 import { TransportPreference, TransportType } from '../../transport/Transport';
 import { RelayError } from '../../transport/relay/RelayProtocol';
 import { t } from './Localizer';
@@ -141,4 +141,273 @@ export function chatRefusalMessage(code?: string): string {
 export function pathSummary(path: string): string {
   const parts = path.split(/[\\/]/).filter(part => part.length > 0);
   return parts.length > 2 ? '…/' + parts.slice(-2).join('/') : path;
+}
+
+export type ConnectionDisplayPhase =
+  'connected' |
+  'connecting' |
+  'reconnecting' |
+  'manual_disconnected' |
+  'no_network' |
+  'pair_required' |
+  'unlock_required' |
+  'failed' |
+  'offline';
+
+export type ConnectionDisplayTone = 'none' | 'progress' | 'muted' | 'danger' | 'warning';
+
+export type ConnectionDisplayAction = 'none' | 'retry' | 'reconnect' | 'pair' | 'unlock';
+
+export interface ConnectionDisplayInput {
+  state: ConnectionState;
+  transport?: TransportType;
+  hostName?: string;
+  lastError?: Error;
+  fault?: ConnectionFault;
+  manualDisconnect?: boolean;
+  networkAvailable?: boolean;
+  retryNotBeforeMs?: number;
+  nowMs?: number;
+}
+
+export interface ConnectionDisplay {
+  phase: ConnectionDisplayPhase;
+  tone: ConnectionDisplayTone;
+  visible: boolean;
+  title: string;
+  detail: string;
+  suppressError: boolean;
+  coolingDown: boolean;
+  showAction: boolean;
+  action: ConnectionDisplayAction;
+  actionLabel: string;
+  diagnosticFault?: ConnectionFault;
+}
+
+export interface ConnectionSnapshotLike {
+  profile?: HostProfile;
+  state: ConnectionState;
+  activeTransport?: TransportType;
+  connectionTransport?: TransportType;
+  lastError?: Error;
+  fault?: ConnectionFault;
+  manualDisconnect?: boolean;
+  networkAvailable?: boolean;
+  retryNotBeforeMs?: number;
+}
+
+function formatHostText(key: string, fallbackTemplate: string, host: string): string {
+  return t(key, fallbackTemplate).replace('{{host}}', host);
+}
+
+export function sanitizeSingleLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+export function connectionBannerShowsAction(phase: ConnectionDisplayPhase): boolean {
+  return phase === 'offline' || phase === 'failed' || phase === 'manual_disconnected' ||
+    phase === 'pair_required' || phase === 'unlock_required';
+}
+
+export function connectionBannerIconName(phase: ConnectionDisplayPhase): string {
+  if (phase === 'connecting' || phase === 'reconnecting') {
+    return 'spinner';
+  }
+  if (phase === 'pair_required' || phase === 'unlock_required') {
+    return 'ui_shield_alert';
+  }
+  if (phase === 'failed') {
+    return 'ui_x_circle';
+  }
+  return 'ui_info';
+}
+
+export function connectionBannerColorName(phase: ConnectionDisplayPhase): string {
+  if (phase === 'failed' || phase === 'pair_required') {
+    return 'orca_danger';
+  }
+  if (phase === 'unlock_required') {
+    return 'orca_warning';
+  }
+  return 'orca_secondary';
+}
+
+export function resolveConnectionDisplay(input: ConnectionDisplayInput): ConnectionDisplay {
+  const host = (input.hostName ?? '').trim();
+  const fault = input.fault ?? (input.lastError ? connectionFault(input.lastError) : undefined);
+  const nonWarningFault = fault && !fault.warning ? fault : undefined;
+  const now = typeof input.nowMs === 'number' ? input.nowMs : Date.now();
+  const coolingDown = typeof input.retryNotBeforeMs === 'number' && input.retryNotBeforeMs > now;
+  const hasNetwork = input.networkAvailable !== false;
+  const manual = input.manualDisconnect === true;
+
+  if (input.state === ConnectionState.Connected) {
+    return {
+      phase: 'connected',
+      tone: 'none',
+      visible: false,
+      title: connectionLabel(ConnectionState.Connected, input.transport),
+      detail: '',
+      suppressError: false,
+      coolingDown: false,
+      showAction: false,
+      action: 'none',
+      actionLabel: '',
+      diagnosticFault: fault
+    };
+  }
+
+  if (nonWarningFault?.action === 'pair') {
+    return {
+      phase: 'pair_required',
+      tone: 'danger',
+      visible: true,
+      title: t('conn_pair_required', '需要重新配对'),
+      detail: faultMessage(nonWarningFault, t('ws_connect_failed', '无法连接电脑。')),
+      suppressError: false,
+      coolingDown: false,
+      showAction: true,
+      action: 'pair',
+      actionLabel: t('conn_action_pair', '重新配对'),
+      diagnosticFault: nonWarningFault
+    };
+  }
+
+  if (nonWarningFault?.action === 'unlock') {
+    return {
+      phase: 'unlock_required',
+      tone: 'warning',
+      visible: true,
+      title: t('conn_unlock_required', '请解锁设备'),
+      detail: faultMessage(nonWarningFault, t('pres_unlock_retry', '暂时无法访问配对资料，请解锁设备后重试。')),
+      suppressError: false,
+      coolingDown: false,
+      showAction: true,
+      action: 'unlock',
+      actionLabel: t('action_retry', '重试'),
+      diagnosticFault: nonWarningFault
+    };
+  }
+
+  if (manual && input.state === ConnectionState.Idle) {
+    return {
+      phase: 'manual_disconnected',
+      tone: 'muted',
+      visible: true,
+      title: host ? formatHostText('conn_manual_host', '已断开 {{host}}', host) : t('conn_manual', '已手动断开'),
+      detail: '',
+      suppressError: true,
+      coolingDown: false,
+      showAction: true,
+      action: 'reconnect',
+      actionLabel: t('action_reconnect', '重连'),
+      diagnosticFault: nonWarningFault
+    };
+  }
+
+  if (input.state === ConnectionState.Failed) {
+    return {
+      phase: 'failed',
+      tone: 'danger',
+      visible: true,
+      title: host ? formatHostText('conn_offline_host', '无法连接 {{host}}', host) : t('conn_offline', '无法连接电脑'),
+      detail: nonWarningFault ? faultMessage(nonWarningFault, t('ws_connect_failed', '无法连接电脑。')) :
+        t('ws_connect_failed', '无法连接电脑。'),
+      suppressError: false,
+      coolingDown: false,
+      showAction: true,
+      action: 'retry',
+      actionLabel: t('action_retry', '重试'),
+      diagnosticFault: nonWarningFault
+    };
+  }
+
+  if (!hasNetwork) {
+    return {
+      phase: 'no_network',
+      tone: 'muted',
+      visible: true,
+      title: t('conn_no_network', '当前无网络连接'),
+      detail: '',
+      suppressError: true,
+      coolingDown: false,
+      showAction: false,
+      action: 'none',
+      actionLabel: '',
+      diagnosticFault: nonWarningFault
+    };
+  }
+
+  if (input.state === ConnectionState.Reconnecting || coolingDown) {
+    return {
+      phase: 'reconnecting',
+      tone: 'progress',
+      visible: true,
+      title: host ? formatHostText('conn_reconnecting_host', '正在重新连接 {{host}}…', host) :
+        t('conn_reconnecting', '正在重连…'),
+      detail: '',
+      suppressError: true,
+      coolingDown,
+      showAction: false,
+      action: 'none',
+      actionLabel: '',
+      diagnosticFault: nonWarningFault
+    };
+  }
+
+  if (input.state === ConnectionState.Connecting) {
+    return {
+      phase: 'connecting',
+      tone: 'progress',
+      visible: true,
+      title: host ? formatHostText('conn_connecting_host', '正在连接 {{host}}…', host) :
+        t('conn_connecting', '正在连接…'),
+      detail: '',
+      suppressError: true,
+      coolingDown: false,
+      showAction: false,
+      action: 'none',
+      actionLabel: '',
+      diagnosticFault: nonWarningFault
+    };
+  }
+
+  return {
+    phase: 'offline',
+    tone: 'muted',
+    visible: true,
+    title: host ? formatHostText('conn_offline_host', '无法连接 {{host}}', host) : t('conn_offline', '无法连接电脑'),
+    detail: nonWarningFault ? faultMessage(nonWarningFault, '') : '',
+    suppressError: false,
+    coolingDown: false,
+    showAction: true,
+    action: 'retry',
+    actionLabel: t('action_retry', '重试'),
+    diagnosticFault: nonWarningFault
+  };
+}
+
+export function hostConnectionDisplay(snapshot?: ConnectionSnapshotLike, nowMs?: number): ConnectionDisplay {
+  if (!snapshot) {
+    return resolveConnectionDisplay({ state: ConnectionState.Idle, nowMs });
+  }
+  return resolveConnectionDisplay({
+    state: snapshot.state,
+    transport: snapshot.connectionTransport ?? snapshot.activeTransport,
+    hostName: snapshot.profile?.name ?? '',
+    lastError: snapshot.lastError,
+    fault: snapshot.fault,
+    manualDisconnect: snapshot.manualDisconnect,
+    networkAvailable: snapshot.networkAvailable,
+    retryNotBeforeMs: snapshot.retryNotBeforeMs,
+    nowMs
+  });
+}
+
+export function visibleConnectionError(input: ConnectionDisplayInput, fallback: string): string {
+  const display = resolveConnectionDisplay(input);
+  if (!display.visible || display.suppressError) {
+    return '';
+  }
+  return display.detail || (input.lastError ? friendlyError(input.lastError, fallback) : '');
 }
