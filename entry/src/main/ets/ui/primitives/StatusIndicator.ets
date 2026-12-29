@@ -46,8 +46,9 @@ export struct WorkingSpinnerRing {
   build() {
     Stack() {
       // A stable track stays visible through native animation start, pause and resume.
-      Row().width(this.ringSize).height(this.ringSize).borderRadius(this.ringSize / 2)
+      Row().width(this.ringSize).height(this.ringSize)
         .border({ width: this.resolvedStroke(), color: $r('app.color.orca_status_working') })
+        .borderRadius(this.ringSize / 2)
         .opacity(this.spinning() ? 0.42 : 1)
       if (this.spinning()) {
         Progress({ value: 0, type: ProgressType.Ring })
