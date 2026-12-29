@@ -269,7 +269,7 @@ export class SharedCatalog {
       }
       released = true;
       const current = this.entries.get(key);
-      if (current === entry && current.observers > 0) {
+      if (current && current === entry && current.observers > 0) {
         current.observers--;
         current.lastAccessAt = this.now();
       }

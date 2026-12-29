@@ -160,7 +160,7 @@ struct WorkspaceRowView {
       Column({ space: 2 }) {
         Row({ space: 6 }) {
           Text(this.row.value.title).fontSize(this.row.value.agent ? 14 : 16)
-            .fontWeight(this.hasUnreadMarker() ? FontWeight.SemiBold : FontWeight.Regular)
+            .fontWeight(this.hasUnreadMarker() ? FontWeight.Bold : FontWeight.Regular)
             .fontColor(this.isSelected() ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             .constraintSize({ minHeight: 22 })

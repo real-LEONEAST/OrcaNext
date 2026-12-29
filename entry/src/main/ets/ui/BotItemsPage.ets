@@ -1196,7 +1196,7 @@ export struct BotItemsPage {
             Text((Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
               .fontSize(ROW_TITLE_MEDIUM.fontSize)
               .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(this.itemUnread(item) ? FontWeight.SemiBold : FontWeight.Medium)
+              .fontWeight(this.itemUnread(item) ? FontWeight.Bold : FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (this.itemUnread(item) || this.itemRelativeTime(item)) {
@@ -1994,7 +1994,7 @@ struct BotCompactItemRow {
           }
           Text(this.titleText())
             .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
-            .fontWeight(this.unread ? FontWeight.SemiBold : FontWeight.Regular)
+            .fontWeight(this.unread ? FontWeight.Bold : FontWeight.Regular)
             .fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
           if (this.unread || this.timeLabel) {

@@ -65,18 +65,18 @@ test('List surfaces eliminate unread text labels, use bell/dot icons + bold titl
 
   // Feed uses bell icon + SemiBold title and stable row key (no ring rebuild on unread flip)
   assert.match(feed, /UnreadBellIcon\(/);
-  assert.match(feed, /this\.row\.unread \? FontWeight\.SemiBold : FontWeight\.Medium/);
+  assert.match(feed, /this\.row\.unread \? FontWeight\.Bold : FontWeight\.Medium/);
   assert.match(feed, /ForEach\(rows\.map\(row => row\.key\),[\s\S]*?\(key: string\) => key\)/);
 
   // Sessions use SessionActivityRowItem with stable sessionRowKey (omits unread) + bell icon + SemiBold title
   const keyFn = index.slice(index.indexOf('private sessionRowKey('), index.indexOf('sessionActivityRow('));
   assert.doesNotMatch(keyFn, /unread/, 'sessionRowKey must stay stable across unread-only changes so WorkingSpinnerRing is not rebuilt');
   assert.match(index, /struct SessionActivityRowItem[\s\S]*?UnreadBellIcon\(/);
-  assert.match(index, /struct SessionActivityRowItem[\s\S]*?this\.row\.unread \? FontWeight\.SemiBold : FontWeight\.Medium/);
+  assert.match(index, /struct SessionActivityRowItem[\s\S]*?this\.row\.unread \? FontWeight\.Bold : FontWeight\.Medium/);
 
   // ActivityPage uses ActivityRowItem with stable key + bell icon + SemiBold title + preserves unread filter & menu
   assert.match(activity, /struct ActivityRowItem[\s\S]*?UnreadBellIcon\(/);
-  assert.match(activity, /row\.unread \? FontWeight\.SemiBold : FontWeight\.Regular/);
+  assert.match(activity, /row\.unread \? FontWeight\.Bold : FontWeight\.Regular/);
   assert.match(activity, /ForEach\(this\.visibleRows\(\),[\s\S]*?\(row: AgentActivityRow\) => row\.key\)/);
   assert.match(activity, /activity_mark_all/);
   assert.match(activity, /read_state_unread_only/);
@@ -85,7 +85,7 @@ test('List surfaces eliminate unread text labels, use bell/dot icons + bold titl
   const detailsBody = workspaces.slice(workspaces.indexOf('private details()'), workspaces.indexOf('private activityLabel()'));
   assert.doesNotMatch(detailsBody, /ws_unread|ws_has_unread/, 'visible workspace row details must not print 未读/有未读 text');
   assert.match(workspaces, /UnreadBellIcon\(/);
-  assert.match(workspaces, /this\.hasUnreadMarker\(\) \? FontWeight\.SemiBold : FontWeight\.Regular/);
+  assert.match(workspaces, /this\.hasUnreadMarker\(\) \? FontWeight\.Bold : FontWeight\.Regular/);
   assert.match(workspaces, /this\.hasUnreadMarker\(\) \? localized\(\$r\('app\.string\.read_state_unread'\)\)/);
   assert.match(workspaces, /ws_mark_read/);
 
@@ -100,8 +100,8 @@ test('List surfaces eliminate unread text labels, use bell/dot icons + bold titl
   // Bot chats distinguish activityUnread bolding from selected/unseen/needs-you
   assert.equal(isChatActivityUnread({ unread: true, activityUnread: true, unseen: false }), true);
   assert.equal(isChatActivityUnread({ unread: true, activityUnread: false, unseen: true }), false);
-  assert.match(botConv, /isChatActivityUnread\(chat\) \? FontWeight\.SemiBold : FontWeight\.Regular/);
-  assert.match(index, /isChatActivityUnread\(item\) \? FontWeight\.SemiBold : FontWeight\.Regular/);
+  assert.match(botConv, /isChatActivityUnread\(chat\) \? FontWeight\.Bold : FontWeight\.Regular/);
+  assert.match(index, /isChatActivityUnread\(item\) \? FontWeight\.Bold : FontWeight\.Regular/);
 
   // Both light and dark color tokens define orca_unread_bell
   const lightColors = read('../resources/base/element/color.json');

@@ -309,7 +309,7 @@ class OnlineHost {
   catchup = false;
   caughtUp = false;
   queued: AgentNotificationEvent[] = [];
-  readonly seenDeliveries = new Set<string>();
+  seenDeliveries = new Set<string>();
 
   constructor(host: HostSnapshot, rpc: RuntimeRpc) {
     this.hostId = host.profile.hostId;
@@ -704,8 +704,8 @@ export class AgentFeed {
       }
       host.seenDeliveries.add(deliveryKey);
       if (host.seenDeliveries.size > 512) {
-        const oldest = host.seenDeliveries.values().next().value;
-        if (oldest !== undefined) host.seenDeliveries.delete(oldest);
+        const first = host.seenDeliveries.values().next();
+        if (!first.done) host.seenDeliveries.delete(first.value);
       }
       host.noticeEpoch = epoch;
       cursor = { epoch, sequence };

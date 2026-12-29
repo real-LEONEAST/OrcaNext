@@ -564,7 +564,7 @@ export struct HomePage {
   private activitySkeletonRow(index: number) {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
-        Blank().width(10).height(10).borderRadius(5).backgroundColor($r('app.color.orca_skeleton'))
+        Row().width(10).height(10).borderRadius(5).backgroundColor($r('app.color.orca_skeleton'))
       }.width(18).height(21).flexShrink(0)
       Column({ space: 8 }) {
         Blank().width(index % 2 === 0 ? '68%' : '56%').height(13).borderRadius(6.5)

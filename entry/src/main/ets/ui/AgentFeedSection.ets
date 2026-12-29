@@ -71,7 +71,7 @@ export struct ActiveConversationRow {
             Text(this.row.title)
               .fontSize(ROW_TITLE_MEDIUM.fontSize)
               .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(this.row.unread ? FontWeight.SemiBold : FontWeight.Medium)
+              .fontWeight(this.row.unread ? FontWeight.Bold : FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })

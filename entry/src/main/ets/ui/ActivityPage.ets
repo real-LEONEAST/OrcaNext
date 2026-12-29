@@ -154,7 +154,7 @@ struct ActivityRowItem {
           Row({ space: 8 }) {
             Text(row.title).fontSize(ROW_TITLE_MEDIUM.fontSize)
               .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(row.unread ? FontWeight.SemiBold : FontWeight.Regular)
+              .fontWeight(row.unread ? FontWeight.Bold : FontWeight.Regular)
               .fontColor($r('app.color.orca_ink')).layoutWeight(1)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             if (row.unread) {

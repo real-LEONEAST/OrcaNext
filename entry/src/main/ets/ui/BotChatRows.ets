@@ -3,7 +3,6 @@ import { BotChatFlags, BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
 import { actionFocus, DisclosureArrow } from './Chrome';
 import { UiIcon } from './IconControls';
 import { BotChatGroup, botChatGroupKey, groupBotChats, isChatActivityUnread } from './models/BotChatGroups';
-export { isChatActivityUnread };
 import { conversationTitle } from './models/BotSearch';
 import { localized, localizedArgs } from './models/Localized';
 import { DIVIDER_INSET_ICON, GroupedDivider } from './primitives/GroupedCard';
@@ -11,6 +10,8 @@ import { UnreadDotBadge, WorkingSpinnerRing } from './primitives/StatusIndicator
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import { META, ROW_SUBTITLE, lineHeightFp } from './theme/Typography';
+
+export { isChatActivityUnread };
 
 export function botChatGlyph(chat: BotConversation): Resource {
   if (chat.origin === 'automation') {
@@ -113,7 +114,7 @@ export struct BotChatRows {
         UiIcon({ glyph: botChatGlyph(group.latest), iconSize: 17, tint: $r('app.color.orca_secondary') })
         Column({ space: 2 }) {
           Text(this.title(group)).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
-            .fontWeight(isChatActivityUnread(group) ? FontWeight.SemiBold : FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .fontWeight(isChatActivityUnread(group) ? FontWeight.Bold : FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.summary(group)).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
             .fontColor($r('app.color.orca_secondary'))

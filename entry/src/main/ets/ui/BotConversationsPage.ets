@@ -319,7 +319,7 @@ export struct BotConversationsPage {
         if (shared) {
           return await shared;
         }
-        const status = await rpc.status(false, force).catch(() => undefined);
+        const status = await rpc.readHostCapabilities(force).catch(() => undefined);
         const listing = await rpc.listBots(force);
         return { bots: listing.bots, botsEnabled: listing.botsEnabled, needsYou: listing.needsYou,
           capabilities: status?.capabilities };
@@ -929,7 +929,7 @@ export struct BotConversationsPage {
             Text(bot.name)
               .fontSize(ROW_TITLE_MEDIUM.fontSize)
               .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(this.botUnread(bot, row) ? FontWeight.SemiBold : FontWeight.Medium)
+              .fontWeight(this.botUnread(bot, row) ? FontWeight.Bold : FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             if (this.botSubtitle(bot, row)) {
@@ -1039,7 +1039,7 @@ export struct BotConversationsPage {
         Text(conversationTitle(chat))
           .fontSize(ROW_SUBTITLE.fontSize)
           .lineHeight(lineHeightFp(ROW_SUBTITLE))
-          .fontWeight(isChatActivityUnread(chat) ? FontWeight.SemiBold : FontWeight.Regular)
+          .fontWeight(isChatActivityUnread(chat) ? FontWeight.Bold : FontWeight.Regular)
           .fontColor(this.isSelected(chat, row) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         chatBadges(chat, chat.origin === 'automation' ? chat.lastActiveAt : undefined, !this.active)

@@ -690,7 +690,7 @@ struct BotDetailPage {
         Text(conversationTitle(item))
           .fontSize(ROW_TITLE_MEDIUM.fontSize)
           .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-          .fontWeight(isChatActivityUnread(item) ? FontWeight.SemiBold : FontWeight.Medium)
+          .fontWeight(isChatActivityUnread(item) ? FontWeight.Bold : FontWeight.Medium)
           .fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined, !this.visible || !this.active)
@@ -1980,7 +1980,7 @@ struct BotDetail {
         }
         Text(conversationTitle(item))
           .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
-          .fontWeight(isChatActivityUnread(item) ? FontWeight.SemiBold : FontWeight.Regular)
+          .fontWeight(isChatActivityUnread(item) ? FontWeight.Bold : FontWeight.Regular)
           .fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined, !this.present || !this.chatsOpen)
@@ -2379,7 +2379,7 @@ struct SessionActivityRowItem {
             Text(this.row.title)
               .fontSize(ROW_TITLE_MEDIUM.fontSize)
               .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(this.row.unread ? FontWeight.SemiBold : FontWeight.Medium)
+              .fontWeight(this.row.unread ? FontWeight.Bold : FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
@@ -3053,7 +3053,15 @@ struct Index {
           this.discardHostPages(id);
         };
         this.eventRouter = new HostEventRouter(
-          (change: RoutedHostChange) => this.botChanged(change),
+          (change: RoutedHostChange) => this.botChanged({
+            hostId: change.hostId,
+            epoch: change.epoch,
+            version: change.version,
+            itemBotIds: change.itemBotIds,
+            chatBotIds: change.chatBotIds,
+            agentListChanged: change.agentListChanged,
+            catalog: change.catalog
+          }),
           this.client.catalog
         );
         this.eventRouter.setVisible(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
@@ -4570,7 +4578,7 @@ struct Index {
     WorkspaceListPage({ service: this.client, hostId: this.hostId, filters: this.filters, shown: this.shown,
       onPairAgain: (id: string) => this.openPairing(id),
       readChanges: this.readChanges,
-      showBack: back, embedded, paused: !this.appActive || (this.compact() && this.tab !== 'workspace' && !back),
+      showBack: back, embedded, paused: !this.isForeground || !this.pageVisible || (this.compact() && this.section !== 'workspace' && !back),
       bottomInset: back ? 0 : this.bottomInset(),
       selectedHost: this.detailHost, selectedWorktree: this.selectedTree, agents: this.workspaceAgents,
       onBack: () => this.popPage(),

@@ -786,7 +786,7 @@ function cloneDesktopBot(bot: DesktopBot): DesktopBot {
 }
 
 function cloneBotList(listing: DesktopBotList): DesktopBotList {
-  const folders = listing.botSidebarFolders ? {
+  const folders: BotSidebarFolders | undefined = listing.botSidebarFolders ? {
     folders: listing.botSidebarFolders.folders.map((folder): BotSidebarFolder => ({
       id: folder.id, name: folder.name, folded: folder.folded, keys: folder.keys.slice()
     }))
@@ -803,10 +803,9 @@ function cloneBotList(listing: DesktopBotList): DesktopBotList {
 }
 
 function cloneRuntimeStatus(status: RuntimeStatus): RuntimeStatus {
-  const hostDescriptor = status.hostDescriptor ? {
+  const hostDescriptor: HostDescriptor | undefined = status.hostDescriptor ? {
     installationId: status.hostDescriptor.installationId,
-    os: status.hostDescriptor.os,
-    machineName: status.hostDescriptor.machineName
+    machineBinding: status.hostDescriptor.machineBinding
   } : undefined;
   return {
     runtimeId: status.runtimeId,
