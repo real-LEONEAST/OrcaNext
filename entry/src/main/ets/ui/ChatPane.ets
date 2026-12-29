@@ -288,8 +288,6 @@ export struct ChatPane {
   private previewIdentity = '';
   private previewPending = false;
   private publishAfterPreview?: () => void;
-  private slowTimer = -1;
-  @State private slow: boolean = false;
   @State private follow: boolean = true;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
@@ -457,8 +455,6 @@ export struct ChatPane {
     this.skippingQuestion = false;
     this.rewindBusy = false;
     this.rewindStatusChecking = false;
-    clearTimeout(this.slowTimer);
-    this.slow = false;
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
     this.refreshPredictions = undefined;
@@ -596,13 +592,6 @@ export struct ChatPane {
     };
     this.chatCurrent = current;
     this.loading = !this.timeline.journalEpoch;
-    if (this.loading) {
-      this.slowTimer = setTimeout(() => {
-        if (generation === this.generation) {
-          this.slow = true;
-        }
-      }, 4000);
-    }
     this.loadingOlder = false;
     this.canWrite = false;
     this.problem = '';
@@ -678,8 +667,6 @@ export struct ChatPane {
       }
     } finally {
       if (generation === this.generation) {
-        clearTimeout(this.slowTimer);
-        this.slow = false;
         this.loading = false;
       }
     }
@@ -2868,7 +2855,8 @@ export struct ChatPane {
         () => this.visible && this.online && this.connectionEpoch === epoch && (!current || current()));
     } catch (error) {
       if (this.visible && this.draft === draft && (!current || current())) {
-        this.sendProblem = friendlyError(error as Error, localized($r('app.string.attach_upload_failed')));
+        this.sendProblem = (error as Error).message === 'Chat attachment is too large' ?
+          draft.attachmentProblem('too-large') : friendlyError(error as Error, localized($r('app.string.attach_upload_failed')));
       }
     } finally {
       draft.busy = false;
@@ -4258,9 +4246,6 @@ export struct ChatPane {
       }
       if (this.problem && this.online) {
         Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
-      }
-      if (this.slow) {
-        Notice({ title: localized($r('app.string.read_slow')), action: localized($r('app.string.retry_chat')), onAction: () => this.load() })
       }
       Stack({ alignContent: Alignment.BottomEnd }) {
         if (this.messageCount > 0 || this.workflows.length > 0 || (this.hasOlder && this.online) || this.historyProblem) {

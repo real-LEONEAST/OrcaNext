@@ -1053,8 +1053,8 @@ export struct WorkspaceListPage {
           Notice({ title: this.connectionProblem, action: this.needsPairing ? localized($r('app.string.pairing_again')) : '',
             onAction: () => this.onPairAgain(this.hostId) })
         }
-        ReadNotice({ read: this.treeStatus, subject: localized($r('app.string.ws_workspace')), retry: () => this.loadWorktrees(true) })
-        ReadNotice({ read: this.repoStatus, subject: localized($r('app.string.ws_repo')), retry: () => this.loadRepos(true) })
+        ReadNotice({ read: this.treeStatus, retry: () => this.loadWorktrees(true) })
+        ReadNotice({ read: this.repoStatus, retry: () => this.loadRepos(true) })
         if (this.organizeProblem && !this.organizeOpen) {
           Notice({ title: this.organizeProblem, action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
         }
@@ -1066,7 +1066,7 @@ export struct WorkspaceListPage {
           this.state === ConnectionState.Connected)) {
           Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
-        if (this.rowCount === 0 && !this.hasWorktrees && (this.treeStatus.phase === 'loading' || this.treeStatus.phase === 'slow')) {
+        if (this.rowCount === 0 && !this.hasWorktrees && this.treeStatus.phase === 'loading') {
           LoadingSkeleton({ label: localized($r('app.string.ws_loading')) })
         } else if (this.rowCount === 0 && this.hasWorktrees && this.treeStatus.phase === 'ready') {
           Notice({ title: this.filters.query || this.filters.repoIds.length || this.filters.status ?
@@ -1097,7 +1097,7 @@ export struct WorkspaceListPage {
           }, (row: DataRow<WorkspaceRow>) => row.key)
         }
         .scrollBar(BarState.Off)
-        .width('100%').layoutWeight(1).cachedCount(3).padding({ bottom: withGestureBottom(8, this.gestureBottom, this.keyboardVisible) })
+        .width('100%').layoutWeight(1).cachedCount(3).padding({ bottom: 8 })
         Row({ space: 8 }) {
           Button({ type: ButtonType.Circle }) {
             UiIcon({ glyph: $r('app.media.ui_list_filter'), iconSize: 19,
