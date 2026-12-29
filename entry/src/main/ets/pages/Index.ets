@@ -36,7 +36,7 @@ import { TransportType } from '../transport/Transport';
 import { AccountUsagePage } from '../ui/AccountUsageSheet';
 import { AppLockPage } from '../ui/AppLockPage';
 import { BotAvatar } from '../ui/BotAvatar';
-import { BotChatRows, botChatGlyph, chatBadges } from '../ui/BotChatRows';
+import { BotChatRows, botChatGlyph, chatBadges, isChatActivityUnread } from '../ui/BotChatRows';
 import { BotConversationsPage } from '../ui/BotConversationsPage';
 import { BotFilesPane } from '../ui/BotFilesPane';
 import { BotItemsPage } from '../ui/BotItemsPage';
@@ -111,7 +111,7 @@ import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from '../ui/primitives/GroupedCard';
 import { HarnessIcon } from '../ui/primitives/HarnessIcon';
 import { SegmentedControl, SegmentOption } from '../ui/primitives/SegmentedControl';
-import { SemanticStatusDot, UnreadDotBadge, WorkingSpinnerRing } from '../ui/primitives/StatusIndicator';
+import { SemanticStatusDot, UnreadBellIcon, UnreadDotBadge, WorkingSpinnerRing } from '../ui/primitives/StatusIndicator';
 import {
   PANEL_MS,
   PRESS_OPACITY,
@@ -690,7 +690,7 @@ struct BotDetailPage {
         Text(conversationTitle(item))
           .fontSize(ROW_TITLE_MEDIUM.fontSize)
           .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-          .fontWeight(FontWeight.Medium)
+          .fontWeight(isChatActivityUnread(item) ? FontWeight.SemiBold : FontWeight.Medium)
           .fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined)
@@ -1980,7 +1980,7 @@ struct BotDetail {
         }
         Text(conversationTitle(item))
           .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
-          .fontWeight(this.isCurrentChat(item) ? FontWeight.Medium : FontWeight.Regular)
+          .fontWeight(isChatActivityUnread(item) ? FontWeight.SemiBold : FontWeight.Regular)
           .fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined)
@@ -2341,6 +2341,91 @@ struct BotDetail {
         if (!this.newTabBusy && !this.webCreating) action.dismiss();
       }
     })
+  }
+}
+
+// Componentized session row so unread-only changes update bold title & bell in-place without rebuilding WorkingSpinnerRing.
+@Component
+struct SessionActivityRowItem {
+  @Require @Prop row: AgentActivityRow;
+  @Prop bot?: DesktopBot = undefined;
+  @Prop paused: boolean = false;
+  @Prop statusText: string = '';
+  @Prop previewText: string = '';
+  service?: OrcaClientService = undefined;
+  onOpen: (row: AgentActivityRow) => void = () => {};
+
+  build() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (agentRunning(this.row.status)) {
+            WorkingSpinnerRing({ ringSize: 16, label: this.statusText, paused: this.paused })
+          } else {
+            SemanticStatusDot({
+              status: agentSemanticStatus(this.row.status),
+              dotSize: 8,
+              label: this.statusText
+            })
+          }
+        }.width(18).height(21).flexShrink(0)
+
+        Column({ space: 4 }) {
+          Row({ space: 8 }) {
+            Text(this.row.title)
+              .fontSize(ROW_TITLE_MEDIUM.fontSize)
+              .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+              .fontWeight(this.row.unread ? FontWeight.SemiBold : FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            if (this.bot) {
+              BotAvatar({ bot: this.bot, hostId: this.row.hostId, avatarSize: 15, service: this.service })
+            } else {
+              HarnessIcon({ harness: this.row.agentType ?? '', model: this.row.model ?? '', iconSize: 15 })
+            }
+          }.width('100%').alignItems(VerticalAlign.Center)
+
+          Text(this.previewText)
+            .fontSize(ROW_SUBTITLE.fontSize)
+            .lineHeight(lineHeightFp(ROW_SUBTITLE))
+            .fontColor(agentNeedsYou(this.row.status) ? $r('app.color.orca_status_question') : $r('app.color.orca_secondary'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+
+          Row({ space: 6 }) {
+            Text(worktreeTitle(this.row.tree) + (this.row.hostName ? ' · ' + this.row.hostName : ''))
+              .fontSize(META.fontSize)
+              .lineHeight(lineHeightFp(META))
+              .fontColor($r('app.color.orca_muted'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            if (this.row.unread) {
+              UnreadBellIcon({ iconSize: 12 })
+            }
+            if (formatRelativeTime(this.row.time)) {
+              Text(formatRelativeTime(this.row.time))
+                .fontSize(META.fontSize)
+                .lineHeight(lineHeightFp(META))
+                .fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor($r('app.color.orca_muted'))
+                .maxLines(1).flexShrink(0)
+            }
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.width('100%').alignItems(VerticalAlign.Top)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 74 })
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .borderRadius(RADIUS.control)
+    .backgroundColor(Color.Transparent)
+    .accessibilityText(this.row.title + ' · ' + this.statusText + ' · ' + worktreeTitle(this.row.tree) +
+      (this.row.unread ? ' · ' + localized($r('app.string.read_state_unread')) : ''))
+    .onClick(() => this.onOpen(this.row))
+    .focusBox(actionFocus())
+    .hoverEffect(HoverEffect.Highlight)
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
   }
 }
 
@@ -4077,6 +4162,7 @@ struct Index {
   @Builder
   allActivity() {
     ActivityPage({ rows: this.activityRows(), errors: this.agentErrors, truncated: this.agentTruncated,
+      paused: !this.isForeground || !this.pageVisible,
       busy: this.batchBusy,
       onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => this.runActivityBatch(action, rows),
       onOpen: (row: AgentActivityRow) => this.openAgent(row, row.tree, row.time || undefined),
@@ -4209,79 +4295,20 @@ struct Index {
   }
 
   private sessionRowKey(row: AgentActivityRow): string {
-    const bot = resolveSessionBot(row, this.homeBots);
-    return JSON.stringify([row.key, row.status, row.time, row.agentType, row.model, row.hostId,
-      bot?.id ?? '', bot?.avatar ?? '', bot?.avatarOutfit ?? '', bot?.avatarColor ?? '']);
+    return JSON.stringify([row.key, row.hostId]);
   }
 
   @Builder
   sessionActivityRow(row: AgentActivityRow) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 12 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          if (agentRunning(row.status)) {
-            WorkingSpinnerRing({ ringSize: 16, label: this.agentStatusText(row.status),
-              paused: !this.tabInteractive('agents') || !this.isForeground || !this.pageVisible })
-          } else {
-            SemanticStatusDot({
-              status: agentSemanticStatus(row.status),
-              dotSize: 8,
-              label: this.agentStatusText(row.status)
-            })
-          }
-        }.width(18).height(21).flexShrink(0)
-
-        Column({ space: 4 }) {
-          Row({ space: 8 }) {
-            Text(row.title)
-              .fontSize(ROW_TITLE_MEDIUM.fontSize)
-              .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(row.unread ? FontWeight.Medium : ROW_TITLE_MEDIUM.fontWeight)
-              .fontColor($r('app.color.orca_ink'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            if (this.sessionBot(row)) {
-              BotAvatar({ bot: this.sessionBotOrPlaceholder(row), hostId: row.hostId, avatarSize: 15, service: this.client })
-            } else {
-              HarnessIcon({ harness: row.agentType ?? '', model: row.model ?? '', iconSize: 15 })
-            }
-          }.width('100%').alignItems(VerticalAlign.Center)
-
-          Text(this.sessionPreviewText(row))
-            .fontSize(ROW_SUBTITLE.fontSize)
-            .lineHeight(lineHeightFp(ROW_SUBTITLE))
-            .fontColor(agentNeedsYou(row.status) ? $r('app.color.orca_status_question') : $r('app.color.orca_secondary'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-
-          Row({ space: 6 }) {
-            Text(worktreeTitle(row.tree) + (row.hostName ? ' · ' + row.hostName : ''))
-              .fontSize(META.fontSize)
-              .lineHeight(lineHeightFp(META))
-              .fontColor($r('app.color.orca_muted'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            if (formatRelativeTime(row.time)) {
-              Text(formatRelativeTime(row.time))
-                .fontSize(META.fontSize)
-                .lineHeight(lineHeightFp(META))
-                .fontFeature(TABULAR_NUMS_FEATURE)
-                .fontColor($r('app.color.orca_muted'))
-                .maxLines(1).flexShrink(0)
-            }
-          }.width('100%').alignItems(VerticalAlign.Center)
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      }.width('100%').alignItems(VerticalAlign.Top)
-    }
-    .width('100%')
-    .constraintSize({ minHeight: 74 })
-    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-    .borderRadius(RADIUS.control)
-    .backgroundColor(Color.Transparent)
-    .onClick(() => this.openAgent(row, row.tree, row.time || undefined))
-    .focusBox(actionFocus())
-    .hoverEffect(HoverEffect.Highlight)
-    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+    SessionActivityRowItem({
+      row,
+      bot: this.sessionBot(row),
+      paused: !this.tabInteractive('agents') || !this.isForeground || !this.pageVisible,
+      statusText: this.agentStatusText(row.status),
+      previewText: this.sessionPreviewText(row),
+      service: this.client,
+      onOpen: (target: AgentActivityRow) => this.openAgent(target, target.tree, target.time || undefined)
+    })
   }
 
   @Builder
@@ -4935,6 +4962,7 @@ struct Index {
     } else if (tab === 'activity') {
       ActivityPage({
         rows: this.activityRows(), errors: this.agentErrors, truncated: this.agentTruncated,
+        paused: !this.tabInteractive('activity') || !this.isForeground || !this.pageVisible,
         busy: this.batchBusy,
         onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => this.runActivityBatch(action, rows),
         root: true, bottomInset: this.bottomInset(),

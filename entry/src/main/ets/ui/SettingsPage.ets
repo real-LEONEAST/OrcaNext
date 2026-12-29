@@ -489,6 +489,8 @@ export struct SettingsPage {
       if (clear) {
         this.service!.clearPathMemory();
         this.service!.sentImages.clear();
+        this.service!.catalog.purgeAll();
+        this.service!.itemReads.clear();
         tails.keepHosts([]);
         await tails.flush();
         await snapshots.clearAll();

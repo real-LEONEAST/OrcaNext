@@ -10,6 +10,7 @@ import type { BotGroup, GroupMember } from '../rpc/BotGroupsRpc';
 import type { BotItem } from '../rpc/BotRpc';
 import type { BotConversation, BotSidebarFolder, DesktopBot, DesktopBotList, Repo, Worktree } from '../rpc/RuntimeRpc';
 import type { TaskRow } from '../ui/models/TaskSources';
+import type { BotItemReadEntry } from './BotItemReadStore';
 import type { HostProfile } from './HostStores';
 import { CachedChatTail, ChatTailCache } from './ChatTailCache';
 
@@ -33,7 +34,7 @@ export function pairingScope(profile?: HostProfile): string {
   return profile.cacheIncarnation ? digest(JSON.stringify([original, profile.cacheIncarnation])) : original;
 }
 
-export type SnapshotType = 'bots' | 'groups' | 'repos' | 'worktrees' | 'activity' | 'tasks' | 'items' | 'chats' | 'home' | 'tails';
+export type SnapshotType = 'bots' | 'groups' | 'repos' | 'worktrees' | 'activity' | 'tasks' | 'items' | 'chats' | 'home' | 'tails' | 'itemReads';
 
 export function snapshotKind(type: SnapshotType, identity: string, query: string = ''): string {
   return identity ? type + ':' + digest(JSON.stringify([identity, query])) : '';
@@ -59,6 +60,7 @@ export interface SnapshotPayload {
   items?: BotItem[];
   chats?: BotConversation[];
   home?: string;
+  itemReads?: BotItemReadEntry[];
 }
 
 export interface Snapshot {
@@ -139,6 +141,18 @@ function project(kind: string, data: SnapshotPayload): SnapshotPayload | undefin
         lastActiveAt: numberValue(chat.lastActiveAt) })) };
     case 'home':
       return { home: label(data.home) };
+    case 'itemReads':
+      return {
+        itemReads: (data.itemReads ?? []).slice(0, 500)
+          .filter(entry => !!entry && typeof entry.botId === 'string' && typeof entry.uid === 'string' &&
+            Number.isSafeInteger(entry.eventNum) && entry.eventNum > 0)
+          .map((entry): BotItemReadEntry => ({
+            botId: label(entry.botId),
+            uid: label(entry.uid),
+            eventNum: numberValue(entry.eventNum),
+            updatedAt: numberValue(entry.updatedAt)
+          }))
+      };
     default:
       return undefined;
   }

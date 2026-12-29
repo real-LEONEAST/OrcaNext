@@ -1,4 +1,5 @@
 import { SentImagePreviews } from '../storage/SentImagePreviews';
+import { BotItemReadStore } from '../storage/BotItemReadStore';
 import { SharedCatalog } from './SharedCatalog';
 import { Drafts } from '../ui/models/DetailState';
 import { EncryptedDraftStore } from '../storage/EncryptedDraftStore';
@@ -130,6 +131,7 @@ export class OrcaClientService {
   readonly sentImages = new SentImagePreviews();
   readonly drafts = new Drafts();
   readonly catalog = new SharedCatalog();
+  readonly itemReads = new BotItemReadStore();
   readonly chatTails: ChatTailCache;
   private readonly paths: HostPathMemory;
   private readonly manual = new Set<string>();
@@ -914,6 +916,7 @@ export class OrcaClientService {
 
   private retireLocalState(host: string): Promise<void> {
     this.catalog.purgeHost(host);
+    this.itemReads.forgetHost(host);
     this.sentImages.clear(host);
     this.chatTails.forget(host);
     this.drafts.retire(host);

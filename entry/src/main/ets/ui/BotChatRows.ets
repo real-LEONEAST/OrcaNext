@@ -2,7 +2,8 @@ import { formatRelativeTime } from '../rpc/BotRpc';
 import { BotChatFlags, BotConversation, DesktopBot } from '../rpc/RuntimeRpc';
 import { actionFocus, DisclosureArrow } from './Chrome';
 import { UiIcon } from './IconControls';
-import { BotChatGroup, botChatGroupKey, groupBotChats } from './models/BotChatGroups';
+import { BotChatGroup, botChatGroupKey, groupBotChats, isChatActivityUnread } from './models/BotChatGroups';
+export { isChatActivityUnread };
 import { conversationTitle } from './models/BotSearch';
 import { localized, localizedArgs } from './models/Localized';
 import { DIVIDER_INSET_ICON, GroupedDivider } from './primitives/GroupedCard';
@@ -112,7 +113,7 @@ export struct BotChatRows {
         UiIcon({ glyph: botChatGlyph(group.latest), iconSize: 17, tint: $r('app.color.orca_secondary') })
         Column({ space: 2 }) {
           Text(this.title(group)).fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
-            .fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .fontWeight(isChatActivityUnread(group) ? FontWeight.SemiBold : FontWeight.Medium).fontColor($r('app.color.orca_ink'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.summary(group)).fontSize(META.fontSize).lineHeight(lineHeightFp(META))
             .fontColor($r('app.color.orca_secondary'))

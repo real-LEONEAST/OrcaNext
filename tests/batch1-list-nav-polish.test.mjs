@@ -133,23 +133,26 @@ test('Index.ets removes native Select from agentsSection, migrates segments to S
   assert.match(index, /botSegmentBar\(\)[\s\S]{0,300}SegmentedControl\(/);
   assert.match(index, /sessionSegmentBar\(\)[\s\S]{0,300}SegmentedControl\(/);
 
+  const rowItemStart = index.indexOf('struct SessionActivityRowItem');
+  const rowItemEnd = index.indexOf('@Entry({ useSharedStorage: true })');
+  const rowItemCode = index.slice(rowItemStart, rowItemEnd);
   const rowStart = index.indexOf('sessionActivityRow(');
   const rowEnd = index.indexOf('sessionFilterOptionRow(');
   const rowCode = index.slice(rowStart, rowEnd);
-  assert.match(rowCode, /WorkingSpinnerRing\(/);
-  assert.match(rowCode, /SemanticStatusDot\(/);
-  assert.equal(rowCode.match(/HarnessIcon\(/g)?.length, 1);
-  const rows = rowCode.split(/Row\(\{ space: \d+ \}\) \{/);
-  const title = rows.find(r => r.includes('Text(row.title)'));
-  const footer = rows.find(r => r.includes('worktreeTitle(row.tree)'));
-  assert.match(title, /Text\(row\.title\)[^]*?HarnessIcon\(\{[^}]*iconSize: 1[456] \}\)[^]*?sessionPreviewText\(row\)/);
+  assert.match(rowItemCode, /WorkingSpinnerRing\(/);
+  assert.match(rowItemCode, /SemanticStatusDot\(/);
+  assert.equal(rowItemCode.match(/HarnessIcon\(/g)?.length, 1);
+  const rows = rowItemCode.split(/Row\(\{ space: \d+ \}\) \{/);
+  const title = rows.find(r => r.includes('Text(this.row.title)'));
+  const footer = rows.find(r => r.includes('worktreeTitle(this.row.tree)'));
+  assert.match(title, /Text\(this\.row\.title\)[^]*?HarnessIcon\(\{[^}]*iconSize: 1[456] \}\)[^]*?this\.previewText/);
   assert.doesNotMatch(title, /formatRelativeTime/);
-  assert.match(footer, /worktreeTitle\(row\.tree\)[^]*?Text\(formatRelativeTime\(row\.time\)\)/);
-  assert.match(rowCode, /this\.openAgent\(row, row\.tree, row\.time \|\| undefined\)/);
+  assert.match(footer, /worktreeTitle\(this\.row\.tree\)[^]*?Text\(formatRelativeTime\(this\.row\.time\)\)/);
+  assert.match(rowCode, /this\.openAgent\(target, target\.tree, target\.time \|\| undefined\)/);
   assert.equal(index.match(/\(row: AgentActivityRow\) => this\.sessionRowKey\(row\)/g)?.length, 2);
-  assert.match(rowCode, /BotAvatar\(\{[^}]*hostId: row\.hostId[^}]*service: this\.client/);
+  assert.match(rowItemCode, /BotAvatar\(\{[^}]*hostId: this\.row\.hostId[^}]*service: this\.service/);
   assert.doesNotMatch(index, /TODO\(MB-B\)/);
-  assert.match(rowCode, /TABULAR_NUMS_FEATURE/);
+  assert.match(rowItemCode, /TABULAR_NUMS_FEATURE/);
 
   const drawerStart = index.indexOf('private switcherChatRow(');
   const drawerEnd = index.indexOf('private readOnly()');

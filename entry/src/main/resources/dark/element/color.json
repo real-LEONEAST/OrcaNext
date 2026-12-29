@@ -58,6 +58,7 @@
     { "name": "orca_answer_destructive", "value": "#FF8080" },
     { "name": "orca_status_working", "value": "#EAB308" },
     { "name": "orca_status_working_track", "value": "#40EAB308" },
+    { "name": "orca_unread_bell", "value": "#EAB308" },
     { "name": "orca_status_done", "value": "#10B981" },
     { "name": "orca_status_question", "value": "#F97316" },
     { "name": "orca_status_question_tint", "value": "#1FF97316" },

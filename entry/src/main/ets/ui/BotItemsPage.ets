@@ -39,7 +39,7 @@ import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
 import { friendlyError, sendError } from './models/Presentation';
 import { closedItemsSummary, ClosedItemsSummary } from './models/Batch3aModels';
-import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { SemanticStatusDot, UnreadItemDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
@@ -134,6 +134,8 @@ export struct BotItemsPage {
   private visible = false;
   private pendingInitialItem = false;
   @State private stale: boolean = true;
+  @State private localReadVersion: number = 0;
+  private identity = '';
   private scope = '';
   private confirmed = false;
 
@@ -153,13 +155,14 @@ export struct BotItemsPage {
     this.stopObserving = this.service!.observeHosts(() => {
       const host = this.service!.getHostSnapshot(this.hostId);
       this.state = host?.state ?? ConnectionState.Idle;
-      const scope = host?.fault?.action === 'pair' ? '' :
-        snapshotKind('items', pairingScope(host?.profile), this.bot?.id);
+      const identity = host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+      const scope = identity ? snapshotKind('items', identity, this.bot?.id) : '';
       if (this.scope !== scope) {
         this.token++;
         this.epoch = 0;
         this.loading = false;
         this.revalidating = false;
+        this.identity = identity;
         this.scope = scope;
         this.confirmed = false;
         this.stale = true;
@@ -177,7 +180,14 @@ export struct BotItemsPage {
         this.pending = undefined;
         this.comment = '';
         this.note = '';
-        if (scope) this.previewItems(scope);
+        if (scope) {
+          this.previewItems(scope);
+          this.service?.itemReads?.hydrate(this.hostId, identity).then(changed => {
+            if (changed && this.visible && this.scope === scope) {
+              this.localReadVersion++;
+            }
+          });
+        }
       }
       if (this.state === ConnectionState.Connected && host?.fault?.action !== 'pair' && this.epoch !== host?.connectionEpoch) {
         this.stale = true;
@@ -471,6 +481,14 @@ export struct BotItemsPage {
     this.mediaEpoch = this.epoch;
     this.page = data;
     if (item.status === 'done' || item.status === 'canceled') this.closedOpen = true;
+    // Record per-item local read ONLY when this exact item detail is visibly rendered on screen.
+    // Never advance the shared Bot seenEventId cursor for a single item view.
+    if (this.visible && this.active && this.uid === item.uid && this.identity && this.bot?.id) {
+      if (this.service?.itemReads?.recordViewed(this.identity, this.hostId, this.bot.id, item.uid,
+        item.othersLastEventId, item.lastEventId)) {
+        this.localReadVersion++;
+      }
+    }
   }
 
   private async readItem(uid: string, token: number, before?: string): Promise<void> {
@@ -874,6 +892,10 @@ export struct BotItemsPage {
   }
 
   private itemUnread(item: BotItem): boolean {
+    const version = this.localReadVersion;
+    if (version >= 0 && this.service?.itemReads && this.identity && this.bot?.id) {
+      return this.service.itemReads.isUnread(this.identity, this.hostId, this.bot.id, item.uid, item, this.seen);
+    }
     return isBotItemUnread(item, this.seen);
   }
 
@@ -1019,13 +1041,26 @@ export struct BotItemsPage {
         '', group)
       if (expanded) {
         GroupedCard() {
-          ForEach(sliceGroupOverflow(this.activeItems(group), this.expandedOverflow.includes(group)).visible,
-            (item: BotItem, index: number) => {
+          ForEach(sliceGroupOverflow(this.activeItems(group), this.expandedOverflow.includes(group)).visible.map(item => item.uid),
+            (uid: string, index: number) => {
               if (index > 0) {
                 Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
               }
-              this.compactItemRow(item)
-            }, (item: BotItem) => 'ac:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+              BotCompactItemRow({
+                item: this.activeItems(group).find(entry => entry.uid === uid)!,
+                unread: this.itemUnread(this.activeItems(group).find(entry => entry.uid === uid)!),
+                selectMode: this.selectMode,
+                selected: this.selected.includes(uid),
+                selectionEnabled: !this.busy && !this.loading && (this.selected.length < 200 || this.selected.includes(uid)),
+                paused: !this.active,
+                timeLabel: this.snoozeLabel(this.activeItems(group).find(entry => entry.uid === uid)!.snoozedUntil) ||
+                  this.itemRelativeTime(this.activeItems(group).find(entry => entry.uid === uid)!),
+                onToggleSelect: (checked: boolean) => {
+                  this.selected = checked ? this.selected.concat(uid) : this.selected.filter(id => id !== uid);
+                },
+                onOpen: () => this.select(uid)
+              })
+            }, (uid: string) => 'ac:' + uid)
           if (sliceGroupOverflow(this.activeItems(group), this.expandedOverflow.includes(group)).hiddenCount > 0) {
             Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 14, right: 14 })
             this.showMoreButton(group, sliceGroupOverflow(this.activeItems(group), this.expandedOverflow.includes(group)).hiddenCount)
@@ -1153,22 +1188,36 @@ export struct BotItemsPage {
           .flexShrink(0)
         }
         Column({ space: 4 }) {
-          Text((isBotItemUnread(item, this.seen) ? localized($r('app.string.bot_unread_prefix')) : '') +
-            (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
-            .fontSize(ROW_TITLE_MEDIUM.fontSize)
-            .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-            .fontWeight(ROW_TITLE_MEDIUM.fontWeight)
-            .fontColor($r('app.color.orca_ink'))
-            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          if ((item.question?.gist && !this.listAsks.some(state => state.uid === item.uid)) || this.itemRelativeTime(item)) {
-            Text([this.listAsks.some(state => state.uid === item.uid) ? '' :
-              extractBotItemAttachments(item.question?.gist ?? '').cleanText,
-              this.itemRelativeTime(item) ? '• ' + this.itemRelativeTime(item) : ''].filter(part => part).join('  '))
+          Row({ space: 6 }) {
+            Text((Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
+              .fontSize(ROW_TITLE_MEDIUM.fontSize)
+              .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+              .fontWeight(this.itemUnread(item) ? FontWeight.SemiBold : FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink'))
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            if (this.itemUnread(item) || this.itemRelativeTime(item)) {
+              Row({ space: 5 }) {
+                if (this.itemUnread(item)) {
+                  UnreadItemDot({ dotSize: 6 })
+                }
+                if (this.itemRelativeTime(item)) {
+                  Text(this.itemRelativeTime(item))
+                    .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                    .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
+                    .maxLines(1).flexShrink(0)
+                }
+              }.alignItems(VerticalAlign.Center).flexShrink(0)
+            }
+          }.width('100%').alignItems(VerticalAlign.Top)
+          if (item.question?.gist && !this.listAsks.some(state => state.uid === item.uid)) {
+            Text(extractBotItemAttachments(item.question?.gist ?? '').cleanText)
               .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE)).fontColor($r('app.color.orca_secondary'))
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
           }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%').alignItems(VerticalAlign.Top)
+        .accessibilityText((Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') +
+          item.title + (this.itemUnread(item) ? ' · ' + localized($r('app.string.read_state_unread')) : ''))
         .onClick(() => this.select(item.uid))
       ForEach(this.listAsks.filter(state => !this.selectMode && state.uid === item.uid), (state: BotAskState) => {
         BotListAsk({
@@ -1207,42 +1256,19 @@ export struct BotItemsPage {
 
   @Builder
   compactItemRow(item: BotItem) {
-    Row({ space: 8 }) {
-      if (this.selectMode) {
-        Checkbox().select(this.selected.includes(item.uid))
-          .accessibilityText(localizedArgs($r('app.string.bot_select_item'), item.title))
-          .enabled(!this.busy && !this.loading && (this.selected.length < 200 || this.selected.includes(item.uid)))
-          .onChange(checked => {
-            this.selected = checked ? this.selected.concat(item.uid) : this.selected.filter(uid => uid !== item.uid);
-          })
-      }
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 10 }) {
-          if (item.status === 'done') {
-            UiIcon({ glyph: $r('app.media.ui_check_circle'), iconSize: 16, tint: $r('app.color.orca_status_done') })
-          } else if (item.status === 'working') {
-            WorkingSpinnerRing({ ringSize: 14 })
-          } else if (item.status === 'waiting' || item.status === 'needs_you') {
-            SemanticStatusDot({ status: 'question', dotSize: 10 })
-          } else {
-            SemanticStatusDot({ status: 'idle', dotSize: 10 })
-          }
-          Text((isBotItemUnread(item, this.seen) ? localized($r('app.string.bot_unread_prefix')) : '') +
-            (Number.isSafeInteger(item.number) && item.number > 0 ? '#' + item.number.toString() + ' ' : '') + item.title)
-            .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE)).fontColor($r('app.color.orca_ink'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-          if (this.snoozeLabel(item.snoozedUntil) || this.itemRelativeTime(item)) {
-            Text(this.snoozeLabel(item.snoozedUntil) || ('• ' + this.itemRelativeTime(item)))
-              .fontSize(META.fontSize).fontFeature(TABULAR_NUMS_FEATURE)
-              .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
-          }
-        }.width('100%').alignItems(VerticalAlign.Center)
-      }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding({ left: this.selectMode ? 2 : 14, right: 14, top: 8, bottom: 8 })
-        .borderRadius(RADIUS.control)
-        .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-        .onClick(() => this.select(item.uid))
-    }.width('100%').padding({ left: this.selectMode ? 8 : 0 })
+    BotCompactItemRow({
+      item,
+      unread: this.itemUnread(item),
+      selectMode: this.selectMode,
+      selected: this.selected.includes(item.uid),
+      selectionEnabled: !this.busy && !this.loading && (this.selected.length < 200 || this.selected.includes(item.uid)),
+      paused: !this.active,
+      timeLabel: this.snoozeLabel(item.snoozedUntil) || this.itemRelativeTime(item),
+      onToggleSelect: (checked: boolean) => {
+        this.selected = checked ? this.selected.concat(item.uid) : this.selected.filter(uid => uid !== item.uid);
+      },
+      onOpen: () => this.select(item.uid)
+    })
   }
 
   @Builder
@@ -1846,7 +1872,7 @@ export struct BotItemsPage {
                 ForEach(sliceGroupOverflow(this.groupedItems().needsYou, this.expandedOverflow.includes('needsYou')).visible,
                   (item: BotItem) => {
                     this.needsYouCard(item)
-                  }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+                  }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen, this.itemUnread(item)]))
                 if (sliceGroupOverflow(this.groupedItems().needsYou, this.expandedOverflow.includes('needsYou')).hiddenCount > 0) {
                   this.showMoreButton('needsYou', sliceGroupOverflow(this.groupedItems().needsYou, this.expandedOverflow.includes('needsYou')).hiddenCount)
                 }
@@ -1867,13 +1893,26 @@ export struct BotItemsPage {
                 this.closedSummary().closed.toString() + ' · 新增 ' + this.closedSummary().added.toString() + ' 项', 'closed')
               if (this.closedOpen) {
                 GroupedCard() {
-                  ForEach(sliceGroupOverflow(this.groupedItems().closed, this.expandedOverflow.includes('closed')).visible,
-                    (item: BotItem, index: number) => {
+                  ForEach(sliceGroupOverflow(this.groupedItems().closed, this.expandedOverflow.includes('closed')).visible.map(item => item.uid),
+                    (uid: string, index: number) => {
                       if (index > 0) {
                         Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
                       }
-                      this.compactItemRow(item)
-                    }, (item: BotItem) => 'cl:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+                      BotCompactItemRow({
+                        item: this.groupedItems().closed.find(entry => entry.uid === uid)!,
+                        unread: this.itemUnread(this.groupedItems().closed.find(entry => entry.uid === uid)!),
+                        selectMode: this.selectMode,
+                        selected: this.selected.includes(uid),
+                        selectionEnabled: !this.busy && !this.loading && (this.selected.length < 200 || this.selected.includes(uid)),
+                        paused: !this.active,
+                        timeLabel: this.snoozeLabel(this.groupedItems().closed.find(entry => entry.uid === uid)!.snoozedUntil) ||
+                          this.itemRelativeTime(this.groupedItems().closed.find(entry => entry.uid === uid)!),
+                        onToggleSelect: (checked: boolean) => {
+                          this.selected = checked ? this.selected.concat(uid) : this.selected.filter(id => id !== uid);
+                        },
+                        onOpen: () => this.select(uid)
+                      })
+                    }, (uid: string) => 'cl:' + uid)
                   if (sliceGroupOverflow(this.groupedItems().closed, this.expandedOverflow.includes('closed')).hiddenCount > 0) {
                     Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 14, right: 14 })
                     this.showMoreButton('closed', sliceGroupOverflow(this.groupedItems().closed, this.expandedOverflow.includes('closed')).hiddenCount)
@@ -1909,6 +1948,71 @@ export struct BotItemsPage {
           this.previewText = '';
         }
       })
+  }
+}
+
+// Keep a stable item uid key so unread-only changes update the dot and bold weight in-place without rebuilding WorkingSpinnerRing.
+@Component
+struct BotCompactItemRow {
+  @Require @Prop item: BotItem;
+  @Prop unread: boolean = false;
+  @Prop selectMode: boolean = false;
+  @Prop selected: boolean = false;
+  @Prop selectionEnabled: boolean = true;
+  @Prop paused: boolean = false;
+  @Prop timeLabel: string = '';
+  onToggleSelect: (checked: boolean) => void = () => {};
+  onOpen: () => void = () => {};
+
+  private titleText(): string {
+    return (Number.isSafeInteger(this.item.number) && this.item.number > 0 ?
+      '#' + this.item.number.toString() + ' ' : '') + this.item.title;
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      if (this.selectMode) {
+        Checkbox().select(this.selected)
+          .accessibilityText(localizedArgs($r('app.string.bot_select_item'), this.item.title))
+          .enabled(this.selectionEnabled)
+          .onChange(checked => this.onToggleSelect(checked))
+      }
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 10 }) {
+          if (this.item.status === 'done') {
+            UiIcon({ glyph: $r('app.media.ui_check_circle'), iconSize: 16, tint: $r('app.color.orca_status_done') })
+          } else if (this.item.status === 'working') {
+            WorkingSpinnerRing({ ringSize: 14, paused: this.paused })
+          } else if (this.item.status === 'waiting' || this.item.status === 'needs_you') {
+            SemanticStatusDot({ status: 'question', dotSize: 10 })
+          } else {
+            SemanticStatusDot({ status: 'idle', dotSize: 10 })
+          }
+          Text(this.titleText())
+            .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
+            .fontWeight(this.unread ? FontWeight.SemiBold : FontWeight.Regular)
+            .fontColor($r('app.color.orca_ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          if (this.unread || this.timeLabel) {
+            Row({ space: 5 }) {
+              if (this.unread) {
+                UnreadItemDot({ dotSize: 6 })
+              }
+              if (this.timeLabel) {
+                Text(this.timeLabel)
+                  .fontSize(META.fontSize).fontFeature(TABULAR_NUMS_FEATURE)
+                  .fontColor($r('app.color.orca_muted')).maxLines(1).flexShrink(0)
+              }
+            }.alignItems(VerticalAlign.Center).flexShrink(0)
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
+      }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding({ left: this.selectMode ? 2 : 14, right: 14, top: 8, bottom: 8 })
+        .borderRadius(RADIUS.control)
+        .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+        .accessibilityText(this.titleText() + (this.unread ? ' · ' + localized($r('app.string.read_state_unread')) : ''))
+        .onClick(() => this.onOpen())
+    }.width('100%').padding({ left: this.selectMode ? 8 : 0 })
   }
 }
 

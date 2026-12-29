@@ -210,3 +210,33 @@ export struct UnreadDotBadge {
     }
   }
 }
+
+@Component
+export struct UnreadBellIcon {
+  @Prop iconSize: number = 12;
+
+  build() {
+    Image($r('app.media.ui_bell'))
+      .width(this.iconSize)
+      .height(this.iconSize)
+      .objectFit(ImageFit.Contain)
+      .fillColor($r('app.color.orca_unread_bell'))
+      .flexShrink(0)
+      .accessibilityLevel('no')
+  }
+}
+
+@Component
+export struct UnreadItemDot {
+  @Prop dotSize: number = 6;
+
+  build() {
+    Blank()
+      .width(this.dotSize)
+      .height(this.dotSize)
+      .borderRadius(this.dotSize / 2)
+      .backgroundColor($r('app.color.orca_ink'))
+      .flexShrink(0)
+      .accessibilityLevel('no')
+  }
+}

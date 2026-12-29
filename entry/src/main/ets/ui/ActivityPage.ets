@@ -7,7 +7,7 @@ import { t } from './models/Localizer';
 import { UiIcon } from './IconControls';
 import { agentSemanticStatus } from './models/Batch1Polish';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
-import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { SemanticStatusDot, UnreadBellIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import {
   resolveSurfaceMaterialForPreference,
@@ -32,6 +32,7 @@ export function eligibleActivity(row: AgentActivityRow, action: ActivityBatch): 
 export struct ActivityPage {
   @Prop rows: AgentActivityRow[] = [];
   @Prop busy: boolean = false;
+  @Prop paused: boolean = false;
   onBatch: (action: ActivityBatch, rows: AgentActivityRow[]) => void = () => {};
   @Prop errors: number = 0;
   @Prop truncated: boolean = false;
@@ -59,47 +60,6 @@ export struct ActivityPage {
     ];
   }
 
-  @Builder
-  activityRow(row: AgentActivityRow) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 10 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          if (agentRunning(row.status)) {
-            WorkingSpinnerRing({ ringSize: 16, label: row.title })
-          } else {
-            SemanticStatusDot({ status: agentSemanticStatus(row.status), dotSize: 8, label: row.title })
-          }
-        }.width(18).height(20).flexShrink(0)
-        Column({ space: 3 }) {
-          Row({ space: 8 }) {
-            Text(row.title).fontSize(ROW_TITLE_MEDIUM.fontSize)
-              .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(row.unread ? FontWeight.Medium : FontWeight.Regular)
-              .fontColor($r('app.color.orca_ink')).layoutWeight(1)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (row.time > 0) {
-              Text(formatRelativeTime(row.time)).fontSize(META.fontSize)
-                .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
-                .flexShrink(0)
-            }
-          }.width('100%')
-          Text([agentNeedsYou(row.status) ? localized($r('app.string.activity_attention')) : !row.paneKey || row.status === 'unverifiable' ?
-            localized($r('app.string.cache_sync_read_only')) : row.status, row.hostName,
-            worktreeTitle(row.tree)].filter(part => part).join(' · '))
-            .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
-            .fontColor(row.unread ? $r('app.color.orca_secondary') : $r('app.color.orca_muted'))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      }.width('100%')
-    }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
-      .borderRadius(RADIUS.control)
-      .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
-      .accessibilityText(row.title + (row.unread ? ' · ' + localized($r('app.string.read_state_unread')) : ''))
-      .enabled(row.status !== 'unverifiable' && !!row.paneKey)
-      .onClick(() => this.onOpen(row))
-  }
-
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
@@ -122,7 +82,7 @@ export struct ActivityPage {
                   }
                   Row() {
                     Column() {
-                      this.activityRow(row)
+                      ActivityRowItem({ row, paused: this.paused, onOpen: this.onOpen })
                     }.layoutWeight(1)
                     if (eligibleActivity(row, 'mark-read')) {
                       Button({ type: ButtonType.Normal }) {
@@ -133,7 +93,7 @@ export struct ActivityPage {
                         .enabled(!this.busy).onClick(() => this.onRead(row))
                     }
                   }.width('100%')
-                }, (row: AgentActivityRow) => row.key + '/' + row.time.toString() + '/' + row.status + '/' + row.unread.toString())
+                }, (row: AgentActivityRow) => row.key)
               }
             } else {
               Text(this.unreadOnly ? $r('app.string.activity_no_unread') : (this.errors ? $r('app.string.activity_error') :
@@ -168,5 +128,61 @@ export struct ActivityPage {
         .accessibilityText(localized(this.unreadOnly ? $r('app.string.ws_all') : $r('app.string.read_state_unread_only')))
         .onClick(() => this.unreadOnly = !this.unreadOnly)
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
+  }
+}
+
+@Component
+struct ActivityRowItem {
+  @Require @Prop row: AgentActivityRow;
+  @Prop paused: boolean = false;
+  onOpen: (row: AgentActivityRow) => void = () => {};
+
+  @Builder
+  rowBody(row: AgentActivityRow) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (agentRunning(row.status)) {
+            WorkingSpinnerRing({ ringSize: 16, paused: this.paused, label: row.title })
+          } else {
+            SemanticStatusDot({ status: agentSemanticStatus(row.status), dotSize: 8, label: row.title })
+          }
+        }.width(18).height(20).flexShrink(0)
+        Column({ space: 3 }) {
+          Row({ space: 8 }) {
+            Text(row.title).fontSize(ROW_TITLE_MEDIUM.fontSize)
+              .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
+              .fontWeight(row.unread ? FontWeight.SemiBold : FontWeight.Regular)
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (row.unread) {
+              UnreadBellIcon({ iconSize: 12 })
+            }
+            if (row.time > 0) {
+              Text(formatRelativeTime(row.time)).fontSize(META.fontSize)
+                .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
+                .flexShrink(0)
+            }
+          }.width('100%').alignItems(VerticalAlign.Center)
+          Text([agentNeedsYou(row.status) ? localized($r('app.string.activity_attention')) :
+            !row.paneKey || row.status === 'unverifiable' ?
+            localized($r('app.string.cache_sync_read_only')) : row.status, row.hostName,
+            worktreeTitle(row.tree)].filter(part => part).join(' · '))
+            .fontSize(ROW_SUBTITLE.fontSize).lineHeight(lineHeightFp(ROW_SUBTITLE))
+            .fontColor(row.unread ? $r('app.color.orca_secondary') : $r('app.color.orca_muted'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .borderRadius(RADIUS.control)
+      .backgroundColor(Color.Transparent).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+      .accessibilityText(row.title + (row.unread ? ' · ' + localized($r('app.string.read_state_unread')) : ''))
+      .enabled(row.status !== 'unverifiable' && !!row.paneKey)
+      .onClick(() => this.onOpen(row))
+  }
+
+  build() {
+    this.rowBody(this.row)
   }
 }

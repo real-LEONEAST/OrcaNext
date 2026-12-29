@@ -10,7 +10,7 @@ import { ConnectionState } from '../session/HostSession';
 import { homePinKey, HomePinState } from '../storage/HomeBotPins';
 import { HostProfile } from '../storage/HostStores';
 import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
-import { BotChatRows, botChatGlyph, chatBadges, chatStatusLabel } from './BotChatRows';
+import { BotChatRows, botChatGlyph, chatBadges, chatStatusLabel, isChatActivityUnread } from './BotChatRows';
 import { BotCreateSheet } from './BotCreateSheet';
 import { botEntry, BotEntry, BotCreateKind, BotCreateTarget, createTargets } from './models/BotCreateTargets';
 import { BotAvatar } from './BotAvatar';
@@ -929,7 +929,7 @@ export struct BotConversationsPage {
             Text(bot.name)
               .fontSize(ROW_TITLE_MEDIUM.fontSize)
               .lineHeight(lineHeightFp(ROW_TITLE_MEDIUM))
-              .fontWeight(FontWeight.Medium)
+              .fontWeight(this.botUnread(bot, row) ? FontWeight.SemiBold : FontWeight.Medium)
               .fontColor($r('app.color.orca_ink'))
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             if (this.botSubtitle(bot, row)) {
@@ -1039,7 +1039,7 @@ export struct BotConversationsPage {
         Text(conversationTitle(chat))
           .fontSize(ROW_SUBTITLE.fontSize)
           .lineHeight(lineHeightFp(ROW_SUBTITLE))
-          .fontWeight(this.isSelected(chat, row) ? FontWeight.Medium : FontWeight.Regular)
+          .fontWeight(isChatActivityUnread(chat) ? FontWeight.SemiBold : FontWeight.Regular)
           .fontColor(this.isSelected(chat, row) ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         chatBadges(chat, chat.origin === 'automation' ? chat.lastActiveAt : undefined)

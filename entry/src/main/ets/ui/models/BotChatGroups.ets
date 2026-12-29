@@ -39,3 +39,8 @@ export function botChatGroupKey(hostId: string, botId: string, group: BotChatGro
   return JSON.stringify([hostId, botId, group.automationId, !!group.latest.closed,
     group.chats[group.chats.length - 1].id]);
 }
+
+export function isChatActivityUnread(flags: BotChatFlags): boolean {
+  const members: BotConversation[] = (flags as BotChatGroup).chats ?? [flags as BotConversation];
+  return members.some(chat => chat.activityUnread ?? (!!chat.unread && !chat.unseen));
+}

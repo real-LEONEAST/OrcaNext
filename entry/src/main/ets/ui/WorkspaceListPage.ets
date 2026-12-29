@@ -22,7 +22,7 @@ import {
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { UiIcon } from './IconControls';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
-import { SemanticStatusDot, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { SemanticStatusDot, UnreadBellIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { localized, localizedArgs } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
@@ -92,17 +92,23 @@ struct WorkspaceRowView {
       this.selectedWorktree);
   }
 
+  private hasUnreadMarker(): boolean {
+    const row = this.row.value;
+    if (row.agent) {
+      return row.agent.unread === true;
+    }
+    return row.showBadges !== false && row.activity?.unread === true;
+  }
+
   private details(): string {
     const row = this.row.value;
     const tree = row.worktree;
     if (row.agent) {
-      return row.agent.status === 'monitoring' ? localized($r('app.string.ws_monitoring')) :
-        row.agent.unread ? localized($r('app.string.ws_unread')) : '';
+      return row.agent.status === 'monitoring' ? localized($r('app.string.ws_monitoring')) : '';
     }
     return [row.repo?.displayName, row.branch,
       row.showBadges && tree?.isPinned ? localized($r('app.string.ws_pinned')) : '',
-      row.showBadges && tree?.isArchived ? localized($r('app.string.ws_archived')) : '',
-      row.showBadges && row.activity?.unread ? localized($r('app.string.ws_has_unread')) : '']
+      row.showBadges && tree?.isArchived ? localized($r('app.string.ws_archived')) : '']
       .filter(part => !!part).join(' · ');
   }
 
@@ -122,6 +128,7 @@ struct WorkspaceRowView {
     const row = this.row.value;
     return [row.agent ? agentTitle(row.agent.agentType ?? '') : '', row.title, this.details(),
       row.showBadges && row.worktree?.isMainWorktree ? localized($r('app.string.ws_main')) : '',
+      this.hasUnreadMarker() ? localized($r('app.string.read_state_unread')) : '',
       this.activityLabel(), row.activity?.time, this.isSelected() ? localized($r('app.string.ws_current')) : '']
       .filter(part => !!part).join(' · ');
   }
@@ -150,10 +157,13 @@ struct WorkspaceRowView {
       Column({ space: 2 }) {
         Row({ space: 6 }) {
           Text(this.row.value.title).fontSize(this.row.value.agent ? 14 : 16)
-            .fontWeight(this.row.value.activity?.unread || this.isSelected() ? FontWeight.Medium : FontWeight.Regular)
+            .fontWeight(this.hasUnreadMarker() ? FontWeight.SemiBold : FontWeight.Regular)
             .fontColor(this.isSelected() ? $r('app.color.orca_rail_active') : $r('app.color.orca_ink'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             .constraintSize({ minHeight: 22 })
+          if (this.hasUnreadMarker()) {
+            UnreadBellIcon({ iconSize: 12 })
+          }
           if (this.row.value.activity?.harnesses.length) {
             Row({ space: 4 }) {
               ForEach(this.row.value.activity.harnesses, (kind: string) => {
@@ -161,7 +171,7 @@ struct WorkspaceRowView {
               }, (kind: string) => kind)
             }.height(22)
           }
-        }.width('100%').alignItems(VerticalAlign.Top)
+        }.width('100%').alignItems(VerticalAlign.Center)
         if (this.details() || this.row.value.activity?.time) {
           Row({ space: 6 }) {
             if (this.details()) {
