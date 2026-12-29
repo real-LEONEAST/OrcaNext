@@ -297,6 +297,8 @@ export struct ChatPane {
   private activeEpoch = 0;
   private cacheCurrent?: () => boolean;
   private previewIdentity = '';
+  private warmPreviewEpoch = 0;
+  private stopWarmPreview?: () => void;
   private previewPending = false;
   private publishAfterPreview?: () => void;
   @State private follow: boolean = true;
@@ -338,8 +340,19 @@ export struct ChatPane {
   }
 
   private showPreview(): void {
-    const cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
+    let cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
       this.cacheTabId ? this.worktreeId : '', this.cacheTabId, this.botHome ? this.botId : '');
+    if (!cached && this.botId && !this.cacheTabId && this.active && this.visible && this.online &&
+      !this.timeline.journalEpoch && !this.canWrite && this.cacheCurrent?.() && !this.draft.retired) {
+      const warm = this.service!.readWarmTail(this.hostId, this.previewIdentity, this.connectionEpoch,
+        this.botId, this.sessionId);
+      if (warm && warm.hostId === this.hostId && warm.sessionId === this.sessionId &&
+        warm.pairing === this.previewIdentity && (!this.botHome || warm.homeBotId === this.botId)) {
+        cached = warm;
+        this.warmPreviewEpoch = this.connectionEpoch;
+        this.stopWarmPreview = this.service!.observeWarmTailReset(this.hostId, () => this.discardWarmTail());
+      }
+    }
     if (!cached) return;
     // A remote page owns all rows, cursors and the write fence. Late disk data
     // can only supply an untouched reading position in the same journal.
@@ -367,6 +380,7 @@ export struct ChatPane {
   }
 
   aboutToDisappear(): void {
+    this.stopWarmPreview?.();
     if (this.reader.dragging || this.follow) this.rememberReading();
     this.publishAfterPreview?.();
     this.publishAfterPreview = undefined;
@@ -512,6 +526,7 @@ export struct ChatPane {
   }
 
   private onChatTargetChanged(): void {
+    if (this.warmPreviewEpoch) this.discardWarmTail();
     this.checkMediaTarget();
     this.resetWorkflow();
   }
@@ -583,6 +598,10 @@ export struct ChatPane {
   }
 
   private syncConnection(): void {
+    if (this.warmPreviewEpoch && (!this.online || this.connectionEpoch !== this.warmPreviewEpoch ||
+      this.draft.retired || pairingScope(this.service?.getHostSnapshot(this.hostId)?.profile) !== this.previewIdentity)) {
+      this.discardWarmTail();
+    }
     if (this.activeEpoch !== this.connectionEpoch) {
       this.resetWorkflow();
     }
@@ -605,6 +624,16 @@ export struct ChatPane {
       this.canWrite = false;
       this.suggestionCleared = true;
     }
+  }
+
+  private discardWarmTail(): void {
+    this.stopWarmPreview?.();
+    this.stopWarmPreview = undefined;
+    this.warmPreviewEpoch = 0;
+    if (this.journalEpoch || this.timeline.fence) return;
+    this.timeline.restorePreview('', []);
+    this.reader.restore(undefined);
+    this.renderTimeline(false, true);
   }
 
   private async load(): Promise<void> {
@@ -666,6 +695,9 @@ export struct ChatPane {
         throw new RpcError('protocol', 'Invalid chat history window');
       }
       this.windowVersion++;
+      this.stopWarmPreview?.();
+      this.stopWarmPreview = undefined;
+      this.warmPreviewEpoch = 0;
       this.rememberPromptEpoch(result.page.epoch);
       this.replaceWorkState(result.page);
       this.submissions = result.page.submissions ?? [];
@@ -2778,6 +2810,7 @@ export struct ChatPane {
   }
 
   private rememberReading(): void {
+    if (this.warmPreviewEpoch) return;
     if (!this.visible || !this.previewIdentity || this.draft.retired || (this.cacheCurrent && !this.cacheCurrent()) || !this.lastDisplayRows.length) return;
     const first = Math.max(this.firstVisible, this.historyHeader());
     let offset = 0;
@@ -2819,6 +2852,7 @@ export struct ChatPane {
   }
 
   private readingVisibility(): void {
+    if (!this.active && this.warmPreviewEpoch) this.discardWarmTail();
     if (this.lastVisible >= 0) this.schedulePhotoHistory();
     if (!this.active) {
       if (this.media?.kind === 'image') this.mediaOpen = false;

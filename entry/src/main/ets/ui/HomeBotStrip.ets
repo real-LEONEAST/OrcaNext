@@ -184,6 +184,7 @@ struct StripButton {
 
 @Component
 export struct HomeBotStrip {
+  onBotVisibility?: (hostId: string, botId: string, visible: boolean) => void;
   @Prop @Watch('reload') items: StripItem[] = [];
   @Prop @Watch('stopDelay') loaded: boolean = false;
   @Prop paused: boolean = false;
@@ -290,6 +291,14 @@ export struct HomeBotStrip {
             StripButton({ item: row, cellWidth: this.cellWidth(), paused: this.paused, service: this.service,
               onOpen: (key: string) => this.open(key) })
           }.width(this.cellWidth())
+          .onVisibleAreaChange([0], (visible: boolean) => {
+            const bot = row.value.row;
+            if (bot) this.onBotVisibility?.(bot.hostId, bot.bot.id, visible);
+          })
+          .onDisAppear(() => {
+            const bot = row.value.row;
+            if (bot) this.onBotVisibility?.(bot.hostId, bot.bot.id, false);
+          })
         }, (row: DataRow<StripItem>) => row.key)
         ForEach([0, 1, 2, 3].slice(0, stripPlaceholders(this.loaded, this.items.length)), (index: number) => {
           ListItem() {

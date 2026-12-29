@@ -1,19 +1,38 @@
 import { SentImagePreviews } from '../storage/SentImagePreviews';
 import { BotItemReadStore } from '../storage/BotItemReadStore';
-import { SharedCatalog } from './SharedCatalog';
+import { CatalogReadRequest, SharedCatalog } from './SharedCatalog';
+import {
+  MAX_WINDOW_BYTES, PreloadCategory, PreloadCoordinator, PreloadEnvironment, PreloadKey, PreloadRequest,
+  PreloadResult, PreloadStats, PreloadTicket
+} from './PreloadCoordinator';
+import type { HostEventRouter, HostInvalidationReason } from './HostEventRouter';
+import type { WorkspaceWarmupSpec } from '../ui/WorkspaceListPage';
+import type { AgentFeed } from './AgentFeed';
+import { HomeBots, HomeBotsSyncOptions } from './HomeBots';
+import {
+  collectWarmupChatCandidates, discardBotWarmupPreviews, injectBotWarmupPreview, readBotWarmupPreview,
+  WarmupChatCandidate, WarmupChatCandidateInput
+} from './BotConversations';
+import { verifiedBotChat } from './ViewedActivity';
+import { AgentActivityRow, chatPaneKey } from '../rpc/AgentActivity';
+import { botAvatars } from '../storage/BotAvatarCache';
+import { CHAT_NETWORK_PAGE_SIZE } from '../storage/CachePolicy';
 import { Drafts } from '../ui/models/DetailState';
 import { EncryptedDraftStore } from '../storage/EncryptedDraftStore';
 import { common } from '@kit.AbilityKit';
 import { FramingLatch, HandshakeError } from '../crypto/ClientHandshake';
 import { buildDeviceKeyRegistration, defaultDeviceLabel, REGISTER_DEVICE_KEY_METHOD } from '../crypto/DeviceKey';
 import { RandomSource, SystemRandom } from '../crypto/Random';
-import { toHex } from '../protocol/Bytes';
+import { toHex, utf8 } from '../protocol/Bytes';
 import {
   HostDescriptor, PairingOffer, PairingRelay, RelayRoute, inspectPairingOffer, pairingAddress, parsePairingOffer
 } from '../protocol/PairingOffer';
 import { RpcConnection, RpcError, TransportFactory } from '../rpc/RpcConnection';
 import type { NotificationCursor } from '../rpc/AgentActivity';
-import { RuntimeRpc, RuntimeStatus } from '../rpc/RuntimeRpc';
+import {
+  BotConversation, BotConversationList, DesktopBotList, RepoList, RuntimeBotChatTree, RuntimeRpc,
+  RuntimeStatus, WorktreeList
+} from '../rpc/RuntimeRpc';
 import { ConnectionListener, ConnectionState, HostSession, SessionTarget } from '../session/HostSession';
 import {
   ConnectionDiagnostics, ConnectionFault, DiagnosticCode, DiagnosticStage, connectionFault, diagnosticChannel
@@ -24,7 +43,7 @@ import {
   PairingAttempt, PairingAttemptError, pairingAttemptId, readPairingAttempt, savePairingAttempt
 } from '../session/PairingRecovery';
 import { AssetCredentialStore, PreferencesHostStore, openChatTailCache } from '../storage/HarmonyStores';
-import { ChatTailCache } from '../storage/ChatTailCache';
+import { CachedChatTail, ChatTailCache } from '../storage/ChatTailCache';
 import { digest, pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { CredentialStore, HostProfile, HostStore, LocalStorageError, StoredHost, endpointVersion, storageError } from '../storage/HostStores';
 import { HostPathMemory, PathScope } from '../transport/HostPathMemory';
@@ -58,6 +77,9 @@ export interface HostSnapshot {
 export type HostsListener = () => void;
 
 interface HostConnection {
+  rpcInstanceId?: string;
+  preloadEpoch?: number;
+  pairing?: string;
   state: ConnectionState;
   resumeRead?: boolean;
   lastError?: Error;
@@ -126,6 +148,77 @@ function withTransport(stored: StoredHost, preference?: TransportPreference, rou
 
 const DETAIL_PRIORITY_MS = 750;
 
+export interface PreloadView {
+  foreground: boolean;
+  visible: boolean;
+  unlocked: boolean;
+  privacyAccepted: boolean;
+  snapshotsEnabled: boolean;
+  hostId: string;
+}
+
+export interface PreloadBindings {
+  router: HostEventRouter;
+  feed: AgentFeed;
+  decodeAvatar?: (png: string) => Promise<void>;
+  idleAllowed?: () => boolean;
+  options: () => HomeBotsSyncOptions;
+  workspace: (hostId: string, identity: string, epoch: number, truncated: boolean) => WorkspaceWarmupSpec;
+}
+
+const PREVIEW_TTL_MS = 15000;
+
+// One viewport per retained tab. Visibility may arrive after the directory
+// promise resolves, so reconcile newly exposed rows after scrolling settles.
+export class BotViewport {
+  private readonly rows = new Map<string, string>();
+  private readonly pending = new Map<string, string>();
+  private timer = -1;
+
+  options(selectedBotId: string = ''): HomeBotsSyncOptions {
+    return { visibleBotIds: Array.from(this.rows.values()), selectedBotId };
+  }
+
+  change(host: string, bot: string, visible: boolean, selected: string, catalog: HomeBots,
+    service: OrcaClientService, active: () => boolean): void {
+    const key = JSON.stringify([host, bot]);
+    if (!host || !bot || this.rows.has(key) === visible) return;
+    if (visible) {
+      this.rows.set(key, bot);
+      this.pending.set(key, host);
+    } else {
+      this.rows.delete(key);
+      this.pending.delete(key);
+    }
+    catalog.setSyncOptions(this.options(selected));
+    if (this.timer !== -1) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = -1;
+      const pending = new Map(this.pending);
+      this.pending.clear();
+      if (!active()) return;
+      for (const row of Array.from(pending.keys()).slice(0, 4)) {
+        const id = this.rows.get(row);
+        const hostId = pending.get(row);
+        if (!id || !hostId) continue;
+        const snapshot = service.getHostSnapshot(hostId);
+        if (snapshot?.state !== ConnectionState.Connected || snapshot.fault?.action === 'pair') continue;
+        const identity = pairingScope(snapshot.profile);
+        if (identity && !service.catalog.peekFresh<RuntimeBotChatTree>({
+          category: 'botConversations', identity, hostId, epoch: snapshot.connectionEpoch, scope: 'tree:' + id
+        })) catalog.refreshLive(hostId, [id]);
+      }
+    }, 160);
+  }
+
+  clear(): void {
+    if (this.timer !== -1) clearTimeout(this.timer);
+    this.timer = -1;
+    this.rows.clear();
+    this.pending.clear();
+  }
+}
+
 export class OrcaClientService {
   static openFailure?: LocalStorageError;
   onMemoryPressure?: () => void;
@@ -136,6 +229,22 @@ export class OrcaClientService {
   readonly catalog = new SharedCatalog();
   readonly itemReads = new BotItemReadStore();
   readonly chatTails: ChatTailCache;
+  private readonly coordinator = new PreloadCoordinator(key => this.preloadSnapshot(key), { enabled: true });
+  private readonly disabledPreloads = new Set<PreloadCategory>();
+  private readonly dataVersions = new Map<string, number>();
+  private readonly warmBots = new HomeBots(this, () => {});
+  private preloadView?: PreloadView;
+  private preloadBindings?: PreloadBindings;
+  private stopInvalidation?: () => void;
+  private stopSnapshotClear?: () => void;
+  private privacyGen = 0;
+  private rpcSerial = 0;
+  private idleTimer = -1;
+  private idleRound = 0;
+  private lastWarmScope = '';
+  private decodingAvatar = false;
+  private warmTail?: PreloadKey;
+  private readonly tailObservers = new Set<(id?: string) => void>();
   private readonly paths: HostPathMemory;
   private readonly manual = new Set<string>();
   private selectedId?: string;
@@ -181,7 +290,353 @@ export class OrcaClientService {
     });
   }
 
+  preloadStats(): PreloadStats {
+    return this.coordinator.stats();
+  }
+
+  setPreloadEnabled(enabled: boolean, category?: PreloadCategory): void {
+    if (category) {
+      if (enabled) this.disabledPreloads.delete(category);
+      else this.disabledPreloads.add(category);
+      this.coordinator.setCategoryEnabled(category, enabled);
+    } else {
+      this.coordinator.enabled = enabled;
+    }
+    this.cancelIdle();
+    if (!enabled) this.dropLocalPreviews(undefined, category);
+    this.coordinator.refreshGate();
+    if (enabled) this.scheduleIdle();
+  }
+
+  bindPreload(bindings: PreloadBindings): void {
+    this.stopPreload();
+    this.preloadBindings = bindings;
+    this.stopInvalidation = bindings.router.observeInvalidation(id => {
+      this.coordinator.invalidateHost(id);
+      this.cancelIdle();
+      this.dropLocalPreviews(id);
+      if (id === undefined) this.privacyGen++;
+      else this.dataVersions.set(id, (this.dataVersions.get(id) ?? 0) + 1);
+      this.coordinator.refreshGate();
+    });
+    this.stopSnapshotClear = snapshots.observeClear(id => {
+      bindings.router.invalidate(id, 'clear');
+      if (id === undefined) this.coordinator.clear();
+    });
+  }
+
+  private invalidatePreload(id: string | undefined, reason: HostInvalidationReason): void {
+    this.preloadBindings?.router.invalidate(id, reason);
+  }
+
+  private dropLocalPreviews(id?: string, category?: PreloadCategory): void {
+    this.lastWarmScope = '';
+    if (!category || category === 'directories') {
+      this.preloadBindings?.feed.discardWarmPreviews(id);
+      this.warmBots.stop();
+    }
+    if (!category || category === 'chatTail') {
+      if (!id || this.warmTail?.hostId === id) this.warmTail = undefined;
+      discardBotWarmupPreviews(id);
+      this.tailObservers.forEach(listener => listener(id));
+    }
+  }
+
+  observeWarmTailReset(hostId: string, reset: () => void): () => void {
+    const listener = (id?: string): void => {
+      if (!id || id === hostId) reset();
+    };
+    this.tailObservers.add(listener);
+    return () => { this.tailObservers.delete(listener); };
+  }
+
+  stopPreload(): void {
+    this.cancelIdle();
+    this.coordinator.clear();
+    this.stopInvalidation?.();
+    this.stopSnapshotClear?.();
+    this.stopInvalidation = undefined;
+    this.stopSnapshotClear = undefined;
+    if (this.preloadBindings) this.dropLocalPreviews();
+    this.tailObservers.clear();
+    this.preloadBindings = undefined;
+    this.preloadView = undefined;
+    this.privacyGen++;
+  }
+
+  preloadLowMemory(): void {
+    this.cancelIdle();
+    this.coordinator.onLowMemory();
+    this.dropLocalPreviews();
+  }
+
+  updatePreloadView(view: PreloadView): void {
+    const previous = this.preloadView;
+    this.preloadView = view;
+    if (previous && (previous.foreground !== view.foreground || previous.visible !== view.visible ||
+      previous.unlocked !== view.unlocked || previous.privacyAccepted !== view.privacyAccepted ||
+      previous.snapshotsEnabled !== view.snapshotsEnabled || previous.hostId !== view.hostId)) {
+      this.invalidatePreload(undefined, 'clear');
+    }
+    this.coordinator.refreshGate();
+    this.scheduleIdle();
+  }
+
+  notifyUserInteraction(priorityKey?: PreloadKey): PreloadTicket | undefined {
+    this.cancelIdle();
+    const ticket = this.coordinator.notifyUserInteraction(priorityKey);
+    this.scheduleIdle();
+    return ticket;
+  }
+
+  private cancelIdle(): void {
+    this.idleRound++;
+    if (this.idleTimer !== -1) clearTimeout(this.idleTimer);
+    this.idleTimer = -1;
+  }
+
+  private viewReady(): boolean {
+    const view = this.preloadView;
+    return !!view && this.coordinator.enabled && !!this.preloadBindings && !this.backgrounded &&
+      !this.delayingRefresh && view.foreground && view.visible && view.privacyAccepted && view.unlocked &&
+      view.snapshotsEnabled && snapshots.isEnabled();
+  }
+
+  private scheduleIdle(): void {
+    if (!this.viewReady() || this.idleTimer !== -1 || this.preloadBindings?.idleAllowed?.() === false) return;
+    const round = ++this.idleRound;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = -1;
+      this.warmIdle(round).catch(() => {});
+    }, DETAIL_PRIORITY_MS);
+  }
+
+  private preloadSnapshot(key: PreloadKey): PreloadEnvironment | undefined {
+    const id = key.hostId;
+    const view = this.preloadView;
+    const entry = this.connections.get(id);
+    const session = entry?.session;
+    const host = this.getHostSnapshot(id);
+    const transport = session?.activeTransport;
+    if (!view || !entry?.rpc || !entry.rpcInstanceId || !session || !host || view.hostId !== id ||
+      (transport !== TransportType.RELAY && transport !== TransportType.LAN)) return undefined;
+    const identity = pairingScope(host.profile);
+    return {
+      hostId: id, pairingScope: identity, rpcInstanceId: entry.rpcInstanceId, connectionEpoch: host.connectionEpoch,
+      dataGen: this.dataVersions.get(id) ?? 0, privacyGen: this.privacyGen, category: key.category,
+      resource: key.resource, canonicalParams: key.canonicalParams,
+      foreground: view.foreground && !this.backgrounded, visible: view.visible,
+      privacyAccepted: view.privacyAccepted, unlocked: view.unlocked,
+      snapshotsEnabled: view.snapshotsEnabled && snapshots.isEnabled(),
+      hostPaired: !!identity && entry.pairing === identity && host.fault?.action !== 'pair' && !this.operations.has(id),
+      hostStablyConnected: session.isStablyConnected && host.state === ConnectionState.Connected &&
+        !host.manualDisconnect && host.networkAvailable !== false && !this.delayingRefresh,
+      hostProbing: session.isProbing, hostFastDialing: session.isFastDialing,
+      hostBackingOff: session.isBackingOff, hostRateLimited: session.isRateLimited,
+      retryNotBeforeMs: host.retryNotBeforeMs, transport: transport === TransportType.RELAY ? 'relay' : 'lan'
+    };
+  }
+
+  private preloadKey(id: string, category: PreloadCategory, resource: string, canonicalParams: string): PreloadKey {
+    const entry = this.connections.get(id);
+    return {
+      hostId: id, pairingScope: entry?.pairing ?? '', rpcInstanceId: entry?.rpcInstanceId ?? '',
+      connectionEpoch: entry?.session?.connectionEpoch ?? 0, dataGen: this.dataVersions.get(id) ?? 0,
+      privacyGen: this.privacyGen, category, resource, canonicalParams
+    };
+  }
+
+  private async warmIdle(round: number): Promise<void> {
+    const bindings = this.preloadBindings;
+    const id = this.preloadView?.hostId;
+    if (!bindings || !id || !this.viewReady() || round !== this.idleRound || bindings.idleAllowed?.() === false) return;
+    const host = this.getHostSnapshot(id);
+    const identity = pairingScope(host?.profile);
+    if (!host || !identity || host.fault?.action === 'pair' || this.operations.has(id)) return;
+    const epoch = host.connectionEpoch;
+    const current = (): boolean => round === this.idleRound && this.viewReady() && bindings.idleAllowed?.() !== false &&
+      this.preloadView?.hostId === id && !this.operations.has(id) &&
+      pairingScope(this.getHostSnapshot(id)?.profile) === identity && this.getHostSnapshot(id)?.connectionEpoch === epoch;
+    const options = bindings.options();
+    const dirs = !this.disabledPreloads.has('directories');
+    const localScope = JSON.stringify([id, identity, epoch, options.visibleBotIds, options.selectedBotId]);
+    if (dirs && this.lastWarmScope !== localScope) {
+      const activity = await snapshots.peekSnapshot(id, 'activity', identity);
+      if (!current()) return;
+      const rows = activity?.payload.activity?.map((item, index): AgentActivityRow => {
+        return { hostId: id, hostName: host.profile.name, key: String(index), tree: item.tree,
+          worktreeId: item.tree.id, title: item.title, time: item.time, status: 'unverifiable',
+          paneKey: item.sessionId ? chatPaneKey(item.sessionId) : '', previewPairing: identity, unread: false };
+      });
+      if (rows) bindings.feed.warmActivityFromReadOnly(rows, current, { hostId: id, identity, epoch });
+      await this.warmBots.warmFromReadOnlyCache((hostId, kind) =>
+        snapshots.peekSnapshot(hostId, kind === snapshotKind('bots', identity) ? 'bots' : 'groups', identity), {
+        hosts: [{ hostId: id, identity, epoch, name: host.profile.name }], current, includeGroups: true,
+        selectedBotId: options.selectedBotId, visibleBotIds: options.visibleBotIds
+      });
+      if (!current()) return;
+    }
+    if (this.lastWarmScope !== localScope && !this.disabledPreloads.has('avatars')) {
+      for (const target of this.warmBots.buildWarmupAvatarTargets(4)) {
+        if (!current()) return;
+        if (target.hostId !== id || target.identity !== identity || this.decodingAvatar) continue;
+        const png = await botAvatars.peekAvatar(target);
+        if (png && current() && bindings.decodeAvatar && !this.decodingAvatar) {
+          this.decodingAvatar = true;
+          try {
+            await bindings.decodeAvatar(png);
+          } catch {
+            // An unreadable thumbnail must not block unrelated warmups.
+          } finally {
+            this.decodingAvatar = false;
+          }
+        }
+      }
+    }
+    if (!current()) return;
+    this.lastWarmScope = localScope;
+    if (host.state !== ConnectionState.Connected || !epoch) return;
+    const requests: PreloadRequest[] = [];
+    if (!this.disabledPreloads.has('chatTail')) {
+      const target = this.recentChat(id, identity, epoch);
+      if (target) {
+        const session = target.sessionId;
+        const mapped = target.home ? await this.chatTails.peekHomeMapping(id, identity, target.botId) : session;
+        if (!current()) return;
+        if (mapped === session) {
+          const tail = await this.chatTails.peekChatTail(id, identity, session);
+          if (!current()) return;
+          if (tail && (!target.home || tail.homeBotId === target.botId) && this.chatStillCurrent(target, epoch)) {
+            const key = this.preloadKey(id, 'chatTail', 'agentSession.history',
+              JSON.stringify([target.botId, target.chatId, session, 'tail', CHAT_NETWORK_PAGE_SIZE]));
+            discardBotWarmupPreviews(id);
+            this.warmTail = key;
+            injectBotWarmupPreview({ hostId: id, identity, epoch, botId: target.botId, sessionId: session,
+              savedAt: tail.savedAt ?? 0, data: tail }, current);
+            requests.push(this.tailRequest(key, target));
+          }
+        }
+      }
+    }
+    if (dirs && current() && this.catalog.isCategoryEnabled('workspaces')) {
+      const rpc = this.rpcFor(id);
+      const spec = bindings.workspace(id, identity, epoch, rpc.cachedWorktrees()?.truncated === true);
+      const scope = JSON.stringify(['worktrees', spec.worktreeScope ?? '', undefined]);
+      this.queueDirectory<RepoList>(requests, spec, 'repos', () => rpc.listRepos());
+      this.queueDirectory<WorktreeList>(requests, spec, scope, () => rpc.listWorktrees(spec.worktreeScope));
+    }
+    if (current() && requests.length) this.coordinator.enqueueIdle(requests);
+  }
+
+  private queueDirectory<T extends Object>(requests: PreloadRequest[], spec: WorkspaceWarmupSpec,
+    scope: string, fetch: () => Promise<T>): void {
+    const request: CatalogReadRequest = {
+      category: 'workspaces', identity: spec.identity, hostId: spec.hostId, epoch: spec.epoch, scope,
+      force: scope === 'repos' ? spec.forceRepos : spec.forceWorktrees
+    };
+    if (this.catalog.peekFresh<T>(request)) return;
+    const key = this.preloadKey(spec.hostId, 'directories', scope, spec.canonicalKey);
+    requests.push({
+      key, upperBoundBytes: MAX_WINDOW_BYTES, freshMs: 30000,
+      fetch: async (valid): Promise<PreloadResult> => {
+        request.currentEpoch = () => valid() ? spec.epoch : -1;
+        request.currentIdentity = () => valid() ? spec.identity : '';
+        const value = await this.catalog.readFresh<T>(request, fetch);
+        const bytes = utf8(JSON.stringify(value)).length;
+        // The catalog holds the only data copy. Never turn a preview into page state.
+        return { projection: valid() ? scope : undefined, bytes };
+      }
+    });
+  }
+
+  // Use only current, verified directory evidence. No speculative chat-tree RPCs.
+  private recentChat(hostId: string, identity: string, epoch: number): WarmupChatCandidate | undefined {
+    const listing = this.catalog.peekFresh<DesktopBotList>({
+      category: 'bots', identity, hostId, epoch, scope: hostId + '|' + identity
+    });
+    if (!listing || listing.botsEnabled === false || !Array.isArray(listing.bots)) return undefined;
+    const candidates: WarmupChatCandidateInput[] = [];
+    for (const bot of listing.bots) {
+      if (!bot?.id || bot.paused || !bot.folderWorkspaceId) continue;
+      const tree = this.catalog.peekFresh<RuntimeBotChatTree>({
+        category: 'botConversations', identity, hostId, epoch, scope: 'tree:' + bot.id
+      });
+      const chats = tree ? tree.chats.filter(row => !row.run).map((row): BotConversation => {
+        return { id: row.chatId, title: row.title, home: row.origin === 'home', agent: '',
+          origin: row.origin, liveSessionId: row.liveSessionId, closed: row.closed,
+          worktreeId: bot.folderWorkspaceId, lastActiveAt: row.lastActiveAt };
+      }) : this.catalog.peekFresh<BotConversationList>({
+        category: 'botConversations', identity, hostId, epoch, scope: 'chats:' + bot.id
+      })?.chats;
+      if (!chats) continue;
+      const ids = new Set<string>();
+      const sessions = new Set<string>();
+      const ambiguous = new Set<string>();
+      for (const chat of chats) {
+        if (ids.has(chat.id)) ambiguous.add(chat.id);
+        ids.add(chat.id);
+        if (!chat.liveSessionId) continue;
+        if (sessions.has(chat.liveSessionId)) ambiguous.add(chat.liveSessionId);
+        sessions.add(chat.liveSessionId);
+      }
+      for (const chat of chats) {
+        if (!chat.liveSessionId || chat.closed !== false || !chat.lastActiveAt ||
+          ambiguous.has(chat.id) || ambiguous.has(chat.liveSessionId) ||
+          chat.origin === 'automation' || chat.origin === 'group') continue;
+        candidates.push({ hostId, identity, botId: bot.id, botFolderWorkspaceId: bot.folderWorkspaceId, chat,
+          verified: !!verifiedBotChat(bot, chat, [chat]) });
+      }
+    }
+    return collectWarmupChatCandidates(candidates, 1)[0];
+  }
+
+  private chatStillCurrent(target: WarmupChatCandidate, epoch: number): boolean {
+    const latest = this.recentChat(target.hostId, target.identity, epoch);
+    return latest?.botId === target.botId && latest.chatId === target.chatId &&
+      latest.sessionId === target.sessionId && latest.home === target.home;
+  }
+
+  private tailRequest(key: PreloadKey, target: WarmupChatCandidate): PreloadRequest {
+    return {
+      key, upperBoundBytes: MAX_WINDOW_BYTES, freshMs: PREVIEW_TTL_MS, priority: 1,
+      fetch: async (valid): Promise<PreloadResult> => {
+        if (!valid() || !this.chatStillCurrent(target, key.connectionEpoch)) return {};
+        const result = await this.rpcFor(key.hostId).readChat({
+          sessionId: target.sessionId, direction: 'tail', limit: CHAT_NETWORK_PAGE_SIZE
+        });
+        const page = result?.page;
+        const bytes = utf8(JSON.stringify(result)).length;
+        if (!valid() || !result.ok || !page?.epoch || page.hasNewer || page.sessionId !== target.sessionId ||
+          !Array.isArray(page.items) || page.items.length > CHAT_NETWORK_PAGE_SIZE ||
+          !this.chatStillCurrent(target, key.connectionEpoch)) return { bytes };
+        // Reuse the existing redaction policy in an isolated, diskless projection.
+        const projection = new ChatTailCache();
+        projection.restore([{ hostId: key.hostId, pairing: key.pairingScope, sessionId: target.sessionId,
+          epoch: page.epoch, items: page.items, homeBotId: target.home ? target.botId : undefined }]);
+        const tail = projection.pages()[0];
+        return { bytes, projection: tail && valid() ? JSON.stringify(tail) : undefined };
+      }
+    };
+  }
+
+  readWarmTail(hostId: string, identity: string, epoch: number, botId: string, session: string): CachedChatTail | undefined {
+    const key = this.warmTail;
+    if (!key || !this.viewReady() || key.hostId !== hostId || key.pairingScope !== identity ||
+      key.connectionEpoch !== epoch || this.disabledPreloads.has('chatTail')) return undefined;
+    const env = this.preloadSnapshot(key);
+    if (!env?.hostPaired || env.rpcInstanceId !== key.rpcInstanceId || env.connectionEpoch !== epoch ||
+      env.dataGen !== key.dataGen || env.privacyGen !== key.privacyGen) return undefined;
+    const entry = readBotWarmupPreview(hostId, identity, epoch, botId, session);
+    if (!entry) return undefined;
+    const target = this.recentChat(hostId, identity, epoch);
+    if (!target || target.botId !== botId || target.sessionId !== session ||
+      key.canonicalParams !== JSON.stringify([botId, target.chatId, session, 'tail', CHAT_NETWORK_PAGE_SIZE])) return undefined;
+    const value = this.coordinator.peekFresh(key);
+    return value ? JSON.parse(value) as CachedChatTail : entry.data as CachedChatTail;
+  }
+
   clearPathMemory(): void {
+    this.invalidatePreload(undefined, 'clear');
     this.paths.clear();
   }
 
@@ -316,6 +771,7 @@ export class OrcaClientService {
     this.findHost(hostId);
     this.selection++;
     if (this.selectedId !== hostId) {
+      this.invalidatePreload(undefined, 'clear');
       this.selectedId = hostId;
       this.publish();
     }
@@ -666,6 +1122,7 @@ export class OrcaClientService {
       this.bindPaths(session, saved);
       session.adoptDiagnostics(this.diagnosticsFor(hostId));
       if (this.selection === selection) {
+        if (this.selectedId !== hostId) this.invalidatePreload(undefined, 'pairing');
         this.selectedId = hostId;
       }
       if (this.backgrounded) {
@@ -857,6 +1314,7 @@ export class OrcaClientService {
     }
     this.selection++;
     const changed = this.selectedId !== hostId;
+    if (changed) this.invalidatePreload(undefined, 'clear');
     this.selectedId = hostId;
     const ready = this.ensureConnection(stored);
     if (changed) {
@@ -889,6 +1347,7 @@ export class OrcaClientService {
     }
     this.begin(hostId);
     try {
+      this.invalidatePreload(hostId, 'removed');
       this.dropConnection(hostId);
       // Keep the catalog entry as a retry handle if secure storage fails partway through.
       await this.retiring.get(hostId);
@@ -940,6 +1399,11 @@ export class OrcaClientService {
     const snapshot = this.getHostSnapshot(host);
     const identity = pairingScope(snapshot?.profile);
     if (!identity || (expected && identity !== expected) || snapshot?.connectionEpoch !== epoch) return false;
+    if (this.preloadBindings) {
+      this.invalidatePreload(host, 'deleted');
+      // A removed session cannot become a candidate again from an old directory.
+      this.catalog.invalidate(host, 'botConversations');
+    }
     this.sentImages.clear(host, identity, session);
     const removal = this.chatTails.remove(host, session);
     try {
@@ -986,6 +1450,7 @@ export class OrcaClientService {
     this.resumeOthers = undefined;
     clearTimeout(this.resumeTimer);
     this.backgrounded = true;
+    this.invalidatePreload(undefined, 'clear');
     this.connections.forEach((entry, id) => {
       if (!entry.session && entry.ready) {
         // A keychain lookup has no cancellation API. Retire its owner, not the saved credential.
@@ -1015,6 +1480,7 @@ export class OrcaClientService {
       this.network.flush();
     }
     this.backgrounded = false;
+    this.coordinator.refreshGate();
     const cycle = this.lifecycle;
     const target = this.foregroundTarget;
     const primary = this.connections.get(target);
@@ -1087,6 +1553,7 @@ export class OrcaClientService {
   }
 
   disconnectAll(): Promise<void> {
+    this.stopPreload();
     this.lifecycle++;
     clearTimeout(this.resumeTimer);
     this.resumeOthers = undefined;
@@ -1112,6 +1579,7 @@ export class OrcaClientService {
       throw new Error('A host operation is in progress');
     }
     this.operations.set(hostId, operation);
+    this.invalidatePreload(hostId, 'pairing');
     return operation;
   }
 
@@ -1242,6 +1710,7 @@ export class OrcaClientService {
   }
 
   private release(hostId: string): void {
+    this.invalidatePreload(hostId, 'epoch');
     const entry = this.connections.get(hostId);
     if (!entry) {
       return;
@@ -1268,9 +1737,17 @@ export class OrcaClientService {
     const rpc = new RuntimeRpc(session, this.random);
     const stored = this.hosts.list().find(item => item.profile.hostId === hostId);
     rpc.bindCatalog(this.catalog, hostId, pairingScope(stored?.profile));
+    entry.rpcInstanceId = String(++this.rpcSerial);
+    entry.pairing = pairingScope(stored?.profile);
     entry.session = session;
     entry.rpc = rpc;
-    const stop = session.observe(() => this.publish());
+    const stop = session.observe(() => {
+      if (entry.preloadEpoch !== session.connectionEpoch || session.state !== ConnectionState.Connected) {
+        entry.preloadEpoch = session.connectionEpoch;
+        this.invalidatePreload(hostId, 'epoch');
+      }
+      this.publish();
+    });
     if (this.connections.get(hostId) === entry) {
       entry.stopObserving = stop;
     } else {
@@ -1280,6 +1757,11 @@ export class OrcaClientService {
   }
 
   private publish(): void {
+    const warm = this.warmTail;
+    if (warm && pairingScope(this.getHostSnapshot(warm.hostId)?.profile) !== warm.pairingScope) {
+      this.invalidatePreload(warm.hostId, 'pairing');
+    }
+    this.coordinator.refreshGate();
     this.listeners.forEach((listener) => {
       try {
         listener();

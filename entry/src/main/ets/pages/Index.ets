@@ -1,7 +1,9 @@
 import { ChatStatus, CHAT_STATUS_FEED } from '../rpc/AgentSessionExtras';
 import { common } from '@kit.AbilityKit';
+import { image } from '@kit.ImageKit';
+import { avatarPng } from '../storage/BotAvatarCache';
 import { systemDateTime } from '@kit.BasicServicesKit';
-import { OrcaClientService } from '../app/OrcaClientService';
+import { BotViewport, OrcaClientService } from '../app/OrcaClientService';
 import { AgentFeed, TaskStatusSummary } from '../app/AgentFeed';
 import { HostEventRouter, RoutedHostChange } from '../app/HostEventRouter';
 import {
@@ -14,7 +16,7 @@ import {
   readBotTabsResult, resolveBotAskTarget, resolveBotHome
 } from '../app/BotConversations';
 import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
-import { HomeBotRow, HomeBots } from '../app/HomeBots';
+import { HomeBotRow, HomeBots, HomeBotsSyncOptions } from '../app/HomeBots';
 import { otherUnreadChats } from '../ui/models/HomeBotStrip';
 import { AgentActivityRow, AgentNotice, AgentTarget, agentMonitoring, agentNeedsYou, agentRunning, agentWorking,
   copyAgentRow, sessionIdForPane } from '../rpc/AgentActivity';
@@ -28,7 +30,7 @@ import { BotConversation, DesktopBot, Repo, SessionTab, SessionTabs, Worktree } 
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { isPublishedTabSnapshot } from '../ui/models/SessionManagement';
 import { launchTiming, RecoveryStage } from '../session/RecoveryMetrics';
-import { pairingScope } from '../storage/EncryptedSnapshotCache';
+import { pairingScope, snapshots } from '../storage/EncryptedSnapshotCache';
 import { CachedChatTail } from '../storage/ChatTailCache';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
@@ -111,7 +113,7 @@ import { ActivityBatch, ActivityPage, eligibleActivity } from '../ui/ActivityPag
 import { ArtifactsPage } from '../ui/ArtifactsPage';
 import { TasksPage } from '../ui/TasksPage';
 import { creatableRepo, WorkspaceCreateDraft, WorkspaceCreateSheet, WorkspaceIntent } from '../ui/WorkspaceCreateSheet';
-import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
+import { createWorkspaceWarmupSpec, WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from '../ui/primitives/GroupedCard';
 import { HarnessIcon } from '../ui/primitives/HarnessIcon';
 import { SegmentedControl, SegmentOption } from '../ui/primitives/SegmentedControl';
@@ -2555,6 +2557,9 @@ struct Index {
   @State private visibleBotPage: number = 0;
   @State private itemVersion: number = 0;
   @State private pageVisible: boolean = true;
+  private preloadVisible = false;
+  private readonly feedViewport = new BotViewport();
+  private readonly botViewport = new BotViewport();
   private eventRouter?: HostEventRouter;
   private readonly itemCounts = new BotItemCounts(undefined,
     (counts: SharedNeedsYou, _staleHosts: string[]) => this.homeBotCatalog?.setSharedNeedsYou(counts),
@@ -2629,6 +2634,7 @@ struct Index {
 
   private securityLoaded(): void {
     this.readSecurity();
+    if (this.preloadVisible) this.syncPreload();
     this.tryLaunch();
   }
 
@@ -2664,6 +2670,7 @@ struct Index {
   }
 
   private declinePrivacy(): void {
+    this.client?.stopPreload();
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     context.terminateSelf().catch(() => {});
   }
@@ -2931,6 +2938,7 @@ struct Index {
   }
 
   private popPage(): void {
+    this.client?.notifyUserInteraction?.();
     this.navigationRequest++;
     this.launch?.cancel();
     if (this.topRoute || this.paths.getAllPathName().length) this.paths.pop();
@@ -2940,6 +2948,7 @@ struct Index {
   aboutToDisappear(): void {
     this.navigationRequest++;
     this.pageVisible = false;
+    this.client?.stopPreload();
     this.sessionRoute?.refreshTabs?.(false);
     if (this.countRoute instanceof BotRoute) this.countRoute.refreshTabs?.(false);
     this.resumeNotice?.();
@@ -2977,6 +2986,7 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    this.client?.notifyUserInteraction?.();
     if (this.sessionRoute?.dismissTabs) {
       this.sessionRoute.dismissTabs();
       return true;
@@ -3108,6 +3118,7 @@ struct Index {
       if (this.client) {
         this.drafts = this.client.drafts;
         this.client.onMemoryPressure = () => {
+          this.client?.preloadLowMemory();
           this.drafts.trim(1);
           this.client?.catalog.sweepIdle();
         };
@@ -3152,6 +3163,7 @@ struct Index {
         this.syncVisibleChat();
         if (!this.client!.getHostSnapshot(this.hostId)) {
           this.hostId = this.client!.activeHostId ?? this.client!.listHosts()[0]?.hostId ?? '';
+          if (this.preloadVisible) this.syncPreload();
           this.filters = new WorkspaceFilters();
           this.botId = '';
           this.chosenBot = '';
@@ -3187,6 +3199,26 @@ struct Index {
           this.syncVisibleChat();
         }, (notice: AgentAlert) => this.deliverNotice(notice), this.readChanges);
         this.agentFeed.start(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
+        this.client.bindPreload({
+          router: this.eventRouter!, feed: this.agentFeed, options: () => this.homeSyncOptions(),
+          decodeAvatar: async (png: string): Promise<void> => {
+            const thumbnail = avatarPng(png, true);
+            if (!thumbnail) return;
+            const source = image.createImageSource(thumbnail.bytes.buffer as ArrayBuffer);
+            try {
+              const pixels = await source.createPixelMap();
+              await pixels.release().catch(() => {});
+            } finally {
+              await source.release().catch(() => {});
+            }
+          },
+          idleAllowed: () => !this.topRoute && !this.sheetOpen && !this.pendingLaunch && !this.openingBotKey &&
+            (this.section === 'feed' || this.section === 'bot' || this.section === 'workspace'),
+          workspace: (hostId, identity, epoch, truncated) => createWorkspaceWarmupSpec({
+            hostId, identity, epoch, repoIds: this.filters.repoIds, cachedTruncated: truncated
+          })
+        });
+        this.syncPreload();
       }
       this.receivePairing();
       this.receiveAgentClick();
@@ -3224,7 +3256,7 @@ struct Index {
     if (change.agentListChanged) this.agentFeed?.refreshHost(id);
     if (change.catalog && this.client &&
       (!this.eventRouter || this.eventRouter.canAutoRefreshHomeBots(id, false))) {
-      this.homeBotCatalog?.sync(this.client.listHostSnapshots(), true, false, false, false, id);
+      this.homeBotCatalog?.sync(this.client.listHostSnapshots(), true, false, false, false, id, this.homeSyncOptions());
     }
     if (change.catalog || change.chatBotIds === undefined || change.chatBotIds.length) {
       this.chatRefreshSignal = change;
@@ -3244,7 +3276,25 @@ struct Index {
       !this.privacyAgreed || this.client.delayingRefresh) {
       return;
     }
-    this.homeBotCatalog.sync(this.client.listHostSnapshots(), refresh);
+    this.homeBotCatalog.sync(this.client.listHostSnapshots(), refresh, false, false, false, undefined,
+      this.homeSyncOptions());
+  }
+
+  private homeSyncOptions(): HomeBotsSyncOptions {
+    const selectedBotId = this.countRoute?.bot.id || this.chosenBot || this.botId;
+    if (this.tabInteractive('feed')) return this.feedViewport.options(selectedBotId);
+    if (this.tabInteractive('bot')) return this.botViewport.options(selectedBotId);
+    return { visibleBotIds: [], selectedBotId };
+  }
+
+  private syncPreload(): void {
+    this.client?.updatePreloadView({
+      foreground: this.isForeground, visible: this.pageVisible && this.preloadVisible,
+      unlocked: !this.locked && !this.appLock?.isLocked(),
+      privacyAccepted: this.securityReady && this.privacyChecked && this.privacyAgreed &&
+        this.security?.privacyAccepted() === true,
+      snapshotsEnabled: snapshots.isEnabled(), hostId: this.detailHost || this.hostId
+    });
   }
 
   private notifier(): AgentNotify | undefined {
@@ -3317,6 +3367,7 @@ struct Index {
   }
 
   private syncRoute(): void {
+    this.client?.notifyUserInteraction?.();
     const previous = this.topRoute;
     this.topRoute = this.paths.getAllPathName().pop() ?? '';
     if (this.topRoute) this.usageFromActivity = false;
@@ -3352,6 +3403,7 @@ struct Index {
     const detail = session ?? bot ?? items;
     if (detail && !detail.identity && this.client) detail.identity = pairingScope(this.client.getHostSnapshot(detail.hostId)?.profile);
     this.countRoute = bot ?? items;
+    if (this.preloadVisible) this.syncPreload();
     this.syncVisibleChat();
     if (previous === 'bot-items' && bot) {
       this.itemCounts.refresh(bot.hostId);
@@ -3493,6 +3545,7 @@ struct Index {
   }
 
   private syncPolling(): void {
+    if (this.preloadVisible) this.syncPreload();
     const visible = this.isForeground && this.pageVisible && this.privacyAgreed && !this.locked;
     if (!visible) this.usageFromActivity = false;
     const active = visible && !this.client?.delayingRefresh;
@@ -3697,6 +3750,7 @@ struct Index {
       this.chosenBot = '';
     }
     this.client!.selectHost(host.hostId);
+    if (this.preloadVisible) this.syncPreload();
     this.rememberPlace();
     const state = this.client!.getHostSnapshot(host.hostId)?.state;
     if (state === ConnectionState.Idle || state === ConnectionState.Failed) {
@@ -3933,6 +3987,7 @@ struct Index {
   }
 
   private openHomeBot(row: HomeBotRow): void {
+    this.client?.notifyUserInteraction?.();
     if (!this.interactive()) return;
     const host = this.client!.getHostSnapshot(row.hostId);
     if (!host || host.fault?.action === 'pair') return;
@@ -3972,6 +4027,7 @@ struct Index {
   }
 
   private async openAgent(target: AgentTarget, tree?: Worktree, time?: number, fromNotice: boolean = false): Promise<void> {
+    this.client?.notifyUserInteraction?.();
     if (!this.interactive()) return;
     const notice = fromNotice ? target as AgentNotifyTarget : undefined;
     if (notice?.key) {
@@ -4121,6 +4177,7 @@ struct Index {
   }
 
   private openDetail(name: string, param?: Object, fromNotice: boolean = false): void {
+    this.client?.notifyUserInteraction?.();
     if (name === 'bot-groups' && param instanceof HostToolsRoute && param.entryMode === 'create' &&
       (this.paths.getParamByName(name) as Object[]).some(route => route instanceof HostToolsRoute && route.entryMode === 'create')) {
       return;
@@ -4167,6 +4224,7 @@ struct Index {
   }
 
   private changeSection(section: PrimarySection): void {
+    this.client?.notifyUserInteraction?.();
     if (section === 'settings') {
       this.openDetail('settings');
       return;
@@ -4227,6 +4285,7 @@ struct Index {
   @Builder
   feed() {
     HomePage({ service: this.client, readChanges: this.readChanges, shown: this.shown, inactive: !this.tabInteractive('feed') || !this.isForeground || !this.pageVisible,
+      viewport: this.feedViewport, selectedBotId: this.countRoute?.bot.id || this.chosenBot || this.botId,
       gestureBottom: this.metrics.gestureBottom ?? 0, keyboardVisible: this.metrics.keyboardVisible,
       onRefresh: () => this.refreshHome(),
       sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
@@ -4655,6 +4714,7 @@ struct Index {
   @Builder
   bots() {
     BotConversationsPage({ service: this.client, hostId: this.hostId, active: this.tabInteractive('bot') && this.isForeground && this.pageVisible,
+      viewport: this.botViewport,
       gestureBottom: this.metrics.gestureBottom ?? 0, keyboardVisible: this.metrics.keyboardVisible,
       sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
       onRefreshCounts: () => this.itemCounts.refresh(), wide: !this.compact(),
@@ -5087,6 +5147,7 @@ struct Index {
   }
 
   private tabInteractive(tab: PrimarySection): boolean {
+    if ((tab === 'feed' || tab === 'bot') && (this.locked || this.privacyAgreed === false)) return false;
     return this.rootTab() === tab && (!this.topRoute ||
       (!this.compact() && wideLayout(this.section, this.topRoute) === 'list'));
   }
@@ -5484,6 +5545,8 @@ struct Index {
           .hideTitleBar(true).mode(NavigationMode.Stack)
           .navDestination(this.destination).width('100%').layoutWeight(1)
           .onVisibleAreaChange([0], (visible: boolean) => {
+            this.preloadVisible = visible;
+            this.syncPreload();
             if (visible && this.interactive()) launchTiming.visible();
           })
           .onNavBarStateChange(visible => {
@@ -5535,6 +5598,7 @@ struct Index {
       }
     }.width('100%').layoutWeight(1)
     .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) this.client?.notifyUserInteraction();
       // Child menus and sheets on the feed may not have a route of their own.
       if (event.type === TouchType.Down && this.launch && this.interactive() &&
         (!this.launch.decided || (this.pendingLaunch && !this.launchPreview))) {
