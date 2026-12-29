@@ -2,7 +2,8 @@ import { ChatStatus, CHAT_STATUS_FEED } from '../rpc/AgentSessionExtras';
 import { common } from '@kit.AbilityKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { OrcaClientService } from '../app/OrcaClientService';
-import { AgentFeed } from '../app/AgentFeed';
+import { AgentFeed, TaskStatusSummary } from '../app/AgentFeed';
+import { HostEventRouter, RoutedHostChange } from '../app/HostEventRouter';
 import {
   affectsBot, ReadChanges, verifiedBotChat, ViewedActivity, ViewedPane, ViewedTarget
 } from '../app/ViewedActivity';
@@ -2410,6 +2411,9 @@ struct Index {
   @State private agentNotices: AgentNotice[] = [];
   @State private agentErrors: number = 0;
   @State private agentTruncated: boolean = false;
+  @State private feedSettled: boolean = false;
+  @State private hostActiveCounts: Record<string, number> = {};
+  @State private activeTotalCount: number = 0;
   @State private agentProblem: string = '';
   @State private homeBots: HomeBotRow[] = [];
   @State private sharedNeedsYou: SharedNeedsYou = {};
@@ -2418,9 +2422,10 @@ struct Index {
   @State private visibleBotPage: number = 0;
   @State private itemVersion: number = 0;
   @State private pageVisible: boolean = true;
+  private eventRouter?: HostEventRouter;
   private readonly itemCounts = new BotItemCounts(undefined,
     (counts: SharedNeedsYou, _staleHosts: string[]) => this.homeBotCatalog?.setSharedNeedsYou(counts),
-    (change: BotSyncChange) => this.botChanged(change));
+    (change: BotSyncChange) => this.routeBotChange(change));
   private sessionRoute?: SessionRoute;
   private countRoute?: BotRoute | BotItemsRoute;
   private readonly paths = new NavPathStack();
@@ -2800,6 +2805,7 @@ struct Index {
       this.client.onMemoryPressure = undefined;
     }
     this.itemCounts.stop();
+    this.eventRouter?.stop();
     this.stopObserving?.();
     this.agentFeed?.stop();
     this.homeBotCatalog?.stop();
@@ -2953,8 +2959,14 @@ struct Index {
           this.client?.catalog.sweepIdle();
         };
         this.client.onPairingRetired = (id: string) => {
+          this.eventRouter?.dropHost(id);
           this.discardHostPages(id);
         };
+        this.eventRouter = new HostEventRouter(
+          (change: RoutedHostChange) => this.botChanged(change),
+          this.client.catalog
+        );
+        this.eventRouter.setVisible(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
         this.homeBotCatalog = new HomeBots(this.client, (rows: HomeBotRow[]) => this.publishBotCounts(rows));
         this.homeBotCatalog.setSharedNeedsYou({});
       }
@@ -2991,7 +3003,10 @@ struct Index {
           this.agentNotices = snapshot.notices;
           this.agentErrors = snapshot.errors;
           this.agentTruncated = snapshot.truncated;
+          this.feedSettled = snapshot.settled;
           this.activeAgentRows = snapshot.activeRows;
+          this.hostActiveCounts = snapshot.summary.activeByHost;
+          this.activeTotalCount = snapshot.summary.runningCount + snapshot.summary.needsYouCount;
           // Dismissing one banner must not rebuild the session list or resync the status notification.
           if (publishedRows === snapshot.rows && publishedWorktrees === snapshot.worktreeRows) return;
           publishedRows = snapshot.rows;
@@ -3007,7 +3022,7 @@ struct Index {
             }
           }
           this.workspaceAgents = snapshot.worktreeRows;
-          this.syncAgentStatus(snapshot.rows);
+          this.syncAgentStatus(snapshot.rows, snapshot.summary);
           this.syncVisibleChat();
         }, (notice: AgentAlert) => this.deliverNotice(notice), this.readChanges);
         this.agentFeed.start(this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed);
@@ -3033,12 +3048,21 @@ struct Index {
     this.botsBadgeCount = total;
   }
 
+  private routeBotChange(change: BotSyncChange): void {
+    if (this.eventRouter) {
+      this.eventRouter.onChange(change);
+    } else {
+      this.botChanged(change);
+    }
+  }
+
   private botChanged(change: BotSyncChange): void {
     const id = change.hostId;
     const host = this.client?.getHostSnapshot(id);
     if (!this.isForeground || host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
     if (change.agentListChanged) this.agentFeed?.refreshHost(id);
-    if (change.catalog && this.client) {
+    if (change.catalog && this.client &&
+      (!this.eventRouter || this.eventRouter.canAutoRefreshHomeBots(id, false))) {
       this.homeBotCatalog?.sync(this.client.listHostSnapshots(), true, false, false, false, id);
     }
     if (change.catalog || change.chatBotIds === undefined || change.chatBotIds.length) {
@@ -3066,10 +3090,11 @@ struct Index {
     return this.getUIContext().getSharedLocalStorage()?.get<AgentNotify>('orcaAgentNotify');
   }
 
-  private syncAgentStatus(rows: AgentActivityRow[]): void {
+  private syncAgentStatus(rows: AgentActivityRow[], summary?: TaskStatusSummary): void {
     const needsYou = rows.filter(row => row.unread && agentNeedsYou(row.status));
     const running = rows.filter(row => agentRunning(row.status));
-    this.notifier()?.syncStatus(running.length, needsYou.length, needsYou[0] ?? running[0]).catch(() => {});
+    const runningCount = summary ? summary.runningCount : running.length;
+    this.notifier()?.syncStatus(runningCount, needsYou.length, needsYou[0] ?? running[0]).catch(() => {});
   }
 
   private deliverNotice(notice: AgentAlert): void {
@@ -3302,7 +3327,9 @@ struct Index {
   }
 
   private syncPolling(): void {
-    if (this.isForeground && this.pageVisible && this.privacyAgreed && !this.locked && !this.client?.delayingRefresh) {
+    const active = this.isForeground && this.pageVisible && this.privacyAgreed && !this.locked && !this.client?.delayingRefresh;
+    this.eventRouter?.setVisible(active);
+    if (active) {
       this.agentFeed?.resumePolling();
     } else {
       this.agentFeed?.pausePolling();

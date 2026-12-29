@@ -1161,7 +1161,7 @@ export class RuntimeRpc {
         identity: this.catalogIdentity,
         hostId: this.catalogHostId,
         epoch,
-        scope: scope || 'default',
+        scope: scope || this.catalogIdentity,
         force,
         currentEpoch: () => this.session.connectionEpoch
       }, () => this.fetchBots(epoch), cloneBotList);

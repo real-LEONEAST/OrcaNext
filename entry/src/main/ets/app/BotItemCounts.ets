@@ -1,6 +1,7 @@
 import { BotNeedsYou, changedBotIds, RuntimeClientEvent, RuntimeRpc } from '../rpc/RuntimeRpc';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import { pairingScope } from '../storage/EncryptedSnapshotCache';
+import { EVENT_COALESCE_MS, nextFallbackDelay } from './HostEventRouter';
 import type { HostSnapshot, OrcaClientService } from './OrcaClientService';
 
 export interface BotItemCount {
@@ -40,12 +41,15 @@ class CountWatch {
   reconnect = -1;
   backoff = 1000;
   timer = -1;
+  deferTimer = -1;
   dueAt = 0;
   reading = false;
   queued = false;
   deferred = false;
   revision = 0;
   serverAt = 0;
+  lastEventReadAt = 0;
+  consecutiveFailures = 0;
 
   constructor(hostId: string, identity: string, epoch: number, rpc: RuntimeRpc) {
     this.hostId = hostId;
@@ -107,12 +111,13 @@ export class BotItemCounts {
         continue;
       }
       if (!watch || watch.paused || watch.rpc !== rpc) {
+        const resuming = !!watch;
         if (watch) this.detach(watch);
         const next = new CountWatch(id, identity, host.connectionEpoch, rpc);
         next.counts = watch?.counts;
         next.serverAt = watch?.serverAt ?? 0;
-        this.start(next);
-        if (watch) this.notify(next);
+        this.start(next, resuming);
+        if (resuming) this.notify(next);
         changed = true;
       }
     }
@@ -158,9 +163,9 @@ export class BotItemCounts {
     this.publishHosts(counts, stale);
   }
 
-  private start(watch: CountWatch): void {
+  private start(watch: CountWatch, force: boolean = false): void {
     this.watches.set(watch.hostId, watch);
-    this.read(watch, false);
+    this.read(watch, force);
     if (this.current(watch)) this.subscribe(watch);
   }
 
@@ -215,6 +220,20 @@ export class BotItemCounts {
       ['bot', 'chats', 'status', 'workers', 'automations', 'threads', 'lookAround']) : undefined;
     const itemBotIds: string[] | undefined = agents ? [] : event ? changedBotIds(event, ['items', 'workers', 'bot']) : undefined;
     const catalog = !!event && !agents && affected(changedBotIds(event, ['bot', 'settings']));
+    if (catalog) {
+      watch.rpc.markCatalogStale?.('bots');
+    }
+    if (chatBotIds === undefined) {
+      watch.rpc.markCatalogStale?.('botConversations');
+    } else if (chatBotIds.length > 0) {
+      for (const botId of chatBotIds) {
+        watch.rpc.markCatalogStale?.('botConversations', 'tree:' + botId);
+        watch.rpc.markCatalogStale?.('botConversations', 'chats:' + botId);
+      }
+    }
+    if (agents) {
+      watch.rpc.markCatalogStale?.('workspaces');
+    }
     if (event && !agents && (!event.needsYou || !this.accept(watch, event.needsYou)) &&
       affected(changedBotIds(event, ['items', 'bot']))) {
       this.defer(watch);
@@ -228,11 +247,29 @@ export class BotItemCounts {
   private defer(watch: CountWatch): void {
     if (watch.reading) {
       watch.queued = true;
-    } else if (!watch.deferred) {
-      watch.deferred = true;
+      return;
+    }
+    if (watch.deferred) {
+      return;
+    }
+    watch.deferred = true;
+    const elapsed = watch.lastEventReadAt > 0 ? Date.now() - watch.lastEventReadAt : EVENT_COALESCE_MS;
+    if (elapsed >= EVENT_COALESCE_MS) {
       Promise.resolve().then(() => {
-        if (this.current(watch) && watch.deferred) this.refresh(watch.hostId);
+        if (this.current(watch) && watch.deferred) {
+          watch.lastEventReadAt = Date.now();
+          this.refresh(watch.hostId);
+        }
       });
+    } else {
+      const wait = Math.max(10, EVENT_COALESCE_MS - elapsed);
+      watch.deferTimer = setTimeout(() => {
+        watch.deferTimer = -1;
+        if (this.current(watch) && watch.deferred) {
+          watch.lastEventReadAt = Date.now();
+          this.refresh(watch.hostId);
+        }
+      }, wait);
     }
   }
 
@@ -240,6 +277,7 @@ export class BotItemCounts {
     this.watches.delete(watch.hostId);
     watch.streamVersion++;
     clearTimeout(watch.timer);
+    clearTimeout(watch.deferTimer);
     clearTimeout(watch.reconnect);
     watch.stream?.unsubscribe().catch(() => {});
   }
@@ -263,6 +301,10 @@ export class BotItemCounts {
     this.watches.forEach(watch => {
       if ((hostId && watch.hostId !== hostId) || watch.paused) return;
       watch.deferred = false;
+      if (watch.deferTimer !== -1) {
+        clearTimeout(watch.deferTimer);
+        watch.deferTimer = -1;
+      }
       if (watch.reading) watch.queued = true;
       else this.read(watch, true);
     });
@@ -272,7 +314,7 @@ export class BotItemCounts {
     watch.reading = true;
     const revision = watch.revision;
     try {
-      const listing = await watch.rpc.listBots(force);
+      const listing = await watch.rpc.listBots(force, watch.identity);
       if (this.current(watch) && watch.revision === revision && listing.needsYou) {
         this.accept(watch, { counts: listing.needsYou, at: listing.needsYouAt, staleInMs: listing.needsYouStaleInMs });
       }
@@ -283,12 +325,20 @@ export class BotItemCounts {
       if (this.current(watch)) {
         if (watch.revision === revision) {
           watch.stale = true;
+          watch.consecutiveFailures++;
+          const retryWait = nextFallbackDelay(watch.consecutiveFailures, RETRY_MS, FALLBACK_MS);
           this.publishMaps();
-          if (!watch.dueAt || watch.dueAt > Date.now() + RETRY_MS) this.schedule(watch, RETRY_MS);
+          if (!watch.dueAt || watch.dueAt > Date.now() + retryWait) this.schedule(watch, retryWait);
         }
         if (watch.queued) {
           watch.queued = false;
-          this.read(watch, true);
+          const elapsed = watch.lastEventReadAt > 0 ? Date.now() - watch.lastEventReadAt : EVENT_COALESCE_MS;
+          if (elapsed < EVENT_COALESCE_MS) {
+            this.defer(watch);
+          } else {
+            watch.lastEventReadAt = Date.now();
+            this.read(watch, true);
+          }
         }
       }
     }
@@ -305,6 +355,7 @@ export class BotItemCounts {
     }
     watch.revision++;
     watch.stale = false;
+    watch.consecutiveFailures = 0;
     watch.counts = counts;
     const stale = snapshot.staleInMs;
     this.schedule(watch, stale !== undefined && Number.isFinite(stale) ? Math.max(100, stale) : undefined);

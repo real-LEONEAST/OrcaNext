@@ -142,6 +142,9 @@ export function previewBots(bots: HomeBotRow[], agents: AgentActivityRow[]): Hom
   return rankHomeBots(bots, agents).slice(0, 3);
 }
 
+const LIVE_SUMMARY_LIMIT = 8;
+const LIVE_SUMMARY_CONCURRENCY = 2;
+
 export class HomeBots {
   private readonly catalogs = new Map<string, BotCatalog>();
   private readonly client: OrcaClientService;
@@ -290,7 +293,7 @@ export class HomeBots {
         return snapshot?.state === ConnectionState.Connected && snapshot.connectionEpoch === epoch &&
           snapshot.fault?.action !== 'pair' && pairingScope(snapshot.profile) === identity && client.rpcFor(id) === rpc;
       });
-      const listing = await rpc.listBots(force);
+      const listing = await rpc.listBots(force, catalog.identity);
       if (!Array.isArray(listing?.bots) || (listing.bots.length && !listing.bots.some(bot =>
         typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name.trim()))) {
         throw new RpcError('protocol', 'Invalid Bot listing');
@@ -356,52 +359,60 @@ export class HomeBots {
 
   private async loadLiveSummaries(id: string, catalog: BotCatalog, current: () => boolean,
     botIds?: string[], forceLive: boolean = false): Promise<void> {
-    const bots = (catalog.listing?.bots ?? []).slice(0, 8);
+    const bots = (catalog.listing?.bots ?? []).slice(0, LIVE_SUMMARY_LIMIT);
     bots.forEach(bot => {
       if (!botIds || botIds.includes(bot.id)) catalog.liveQueue.add(bot.id);
     });
     if (catalog.loadingLive) return;
     catalog.loadingLive = true;
     let changed = false;
-    while (current() && catalog.liveQueue.size) {
-      const botId = Array.from(catalog.liveQueue)[0];
-      catalog.liveQueue.delete(botId);
-      try {
-        const tree = await this.client.rpcFor(id).readBotChatTree(botId, forceLive);
-        if (!current()) {
-          return;
-        }
-        const summary = summarizeBotLive(tree.chats ?? [], 0);
-        const evidence = collectBotLiveEvidence(tree.chats ?? []);
-        const next: BotLiveCache = {
-          workingCount: summary.workingCount,
-          workerCount: summary.workerCount,
-          workerPaneKeys: evidence.workerPaneKeys,
-          idlePaneTimes: evidence.idlePaneTimes,
-          unread: summary.unread,
-          liveState: summary.state,
-          preview: summary.preview,
-          lastActiveAt: summary.lastActiveAt
-        };
-        const prior = catalog.live.get(botId);
-        if (!prior || prior.workingCount !== next.workingCount || prior.workerCount !== next.workerCount ||
-          !sameStringList(prior.workerPaneKeys, next.workerPaneKeys) ||
-          !sameNumberMap(prior.idlePaneTimes, next.idlePaneTimes) ||
-          prior.unread !== next.unread || prior.liveState !== next.liveState ||
-          prior.preview !== next.preview || prior.lastActiveAt !== next.lastActiveAt) {
-          catalog.live.set(botId, next);
-          changed = true;
-        }
-      } catch {
-        // Older or busy hosts keep the basic list row; a failed refresh invalidates its old live summary.
-        if (current()) {
-          if (catalog.live.delete(botId)) {
+    const runWorker = async (): Promise<void> => {
+      while (current() && catalog.liveQueue.size) {
+        const botId = Array.from(catalog.liveQueue)[0];
+        catalog.liveQueue.delete(botId);
+        try {
+          const tree = await this.client.rpcFor(id).readBotChatTree(botId, forceLive);
+          if (!current()) {
+            return;
+          }
+          const summary = summarizeBotLive(tree.chats ?? [], 0);
+          const evidence = collectBotLiveEvidence(tree.chats ?? []);
+          const next: BotLiveCache = {
+            workingCount: summary.workingCount,
+            workerCount: summary.workerCount,
+            workerPaneKeys: evidence.workerPaneKeys,
+            idlePaneTimes: evidence.idlePaneTimes,
+            unread: summary.unread,
+            liveState: summary.state,
+            preview: summary.preview,
+            lastActiveAt: summary.lastActiveAt
+          };
+          const prior = catalog.live.get(botId);
+          if (!prior || prior.workingCount !== next.workingCount || prior.workerCount !== next.workerCount ||
+            !sameStringList(prior.workerPaneKeys, next.workerPaneKeys) ||
+            !sameNumberMap(prior.idlePaneTimes, next.idlePaneTimes) ||
+            prior.unread !== next.unread || prior.liveState !== next.liveState ||
+            prior.preview !== next.preview || prior.lastActiveAt !== next.lastActiveAt) {
+            catalog.live.set(botId, next);
             changed = true;
-            this.update();
+          }
+        } catch {
+          // Older or busy hosts keep the basic list row; a failed refresh invalidates its old live summary.
+          if (current()) {
+            if (catalog.live.delete(botId)) {
+              changed = true;
+              this.update();
+            }
           }
         }
       }
+    };
+    const workerCount = Math.min(LIVE_SUMMARY_CONCURRENCY, Math.max(1, catalog.liveQueue.size));
+    const workers: Promise<void>[] = [];
+    for (let i = 0; i < workerCount; i++) {
+      workers.push(runWorker());
     }
+    await Promise.all(workers);
     if (current()) catalog.loadingLive = false;
     if (changed && current()) {
       this.update();

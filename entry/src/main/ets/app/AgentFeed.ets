@@ -2,7 +2,8 @@ import { pairingScope, SessionSummary, snapshotKind, snapshots } from '../storag
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import {
   activeConversationRows, activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget,
-  agentActivityRows, agentNotice, chatPaneKey, sessionIdForPane, copyAgentRow, currentAgentRows, NotificationCursor, notificationKey
+  agentActivityRows, agentNeedsYou, agentNotice, agentRunning, chatPaneKey, sessionIdForPane, copyAgentRow,
+  currentAgentRows, NotificationCursor, notificationKey
 } from '../rpc/AgentActivity';
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
@@ -81,19 +82,215 @@ interface ReconnectingRows {
   active: AgentActivityRow[];
 }
 
-interface FeedSnapshot {
+export interface HostTaskSummary {
+  hostId: string;
+  hostName: string;
+  online: boolean;
+  confirmed: boolean;
+  activeCount: number;
+  workingCount: number;
+  monitoringCount: number;
+  needsYouCount: number;
+  unreadCount: number;
+  activeWorktreeIds: string[];
+  projectNames: string[];
+  lastSyncedAt: number;
+}
+
+export interface TaskStatusSummary {
+  onlineHostCount: number;
+  runningCount: number;
+  workingCount: number;
+  monitoringCount: number;
+  needsYouCount: number;
+  unreadCount: number;
+  activeByHost: Record<string, number>;
+  activeWorktreesByHost: Record<string, number>;
+  confirmedProjects: string[];
+  hosts: HostTaskSummary[];
+  lastSyncedAt: number;
+  confirmedByCurrentConnection: boolean;
+}
+
+export interface FeedSnapshot {
   rows: AgentActivityRow[];
   activeRows: AgentActivityRow[];
   worktreeRows: AgentActivityRow[];
   notices: AgentNotice[];
   errors: number;
   truncated: boolean;
+  settled: boolean;
+  summary: TaskStatusSummary;
+}
+
+function sameNumberRecord(left: Record<string, number>, right: Record<string, number>): boolean {
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    if (left[key] !== right[key]) return false;
+  }
+  return true;
+}
+
+function sameTaskSummary(left: TaskStatusSummary, right: TaskStatusSummary): boolean {
+  return left.onlineHostCount === right.onlineHostCount &&
+    left.runningCount === right.runningCount &&
+    left.workingCount === right.workingCount &&
+    left.monitoringCount === right.monitoringCount &&
+    left.needsYouCount === right.needsYouCount &&
+    left.unreadCount === right.unreadCount &&
+    left.lastSyncedAt === right.lastSyncedAt &&
+    left.confirmedByCurrentConnection === right.confirmedByCurrentConnection &&
+    sameNumberRecord(left.activeByHost, right.activeByHost) &&
+    sameNumberRecord(left.activeWorktreesByHost, right.activeWorktreesByHost) &&
+    left.hosts.length === right.hosts.length;
+}
+
+export function buildTaskStatusSummary(rows: AgentActivityRow[], onlineHosts: OnlineHostSummaryInput[]): TaskStatusSummary {
+  const onlineById = new Map<string, OnlineHostSummaryInput>();
+  onlineHosts.forEach(host => onlineById.set(host.hostId, host));
+  const hostMap = new Map<string, HostTaskSummary>();
+  const hostWorktrees = new Map<string, Set<string>>();
+  const hostProjects = new Map<string, Set<string>>();
+  const allProjects = new Set<string>();
+  let latestSyncedAt = 0;
+
+  for (const host of onlineHosts) {
+    const confirmed = host.received && !host.error;
+    if (confirmed && host.lastSyncedAt > latestSyncedAt) {
+      latestSyncedAt = host.lastSyncedAt;
+    }
+    hostMap.set(host.hostId, {
+      hostId: host.hostId,
+      hostName: host.name,
+      online: true,
+      confirmed,
+      activeCount: 0,
+      workingCount: 0,
+      monitoringCount: 0,
+      needsYouCount: 0,
+      unreadCount: 0,
+      activeWorktreeIds: [],
+      projectNames: [],
+      lastSyncedAt: confirmed ? host.lastSyncedAt : 0
+    });
+    hostWorktrees.set(host.hostId, new Set<string>());
+    hostProjects.set(host.hostId, new Set<string>());
+  }
+
+  let runningCount = 0;
+  let workingCount = 0;
+  let monitoringCount = 0;
+  let needsYouCount = 0;
+  let unreadCount = 0;
+
+  for (const row of rows) {
+    let summary = hostMap.get(row.hostId);
+    if (!summary) {
+      summary = {
+        hostId: row.hostId,
+        hostName: row.hostName,
+        online: false,
+        confirmed: false,
+        activeCount: 0,
+        workingCount: 0,
+        monitoringCount: 0,
+        needsYouCount: 0,
+        unreadCount: 0,
+        activeWorktreeIds: [],
+        projectNames: [],
+        lastSyncedAt: 0
+      };
+      hostMap.set(row.hostId, summary);
+      hostWorktrees.set(row.hostId, new Set<string>());
+      hostProjects.set(row.hostId, new Set<string>());
+    }
+    const isNeedsYou = agentNeedsYou(row.status);
+    const isWorking = row.status === 'working';
+    const isMonitoring = row.status === 'monitoring';
+    const isRunning = agentRunning(row.status);
+    const isConfirmedRow = !row.previewPairing && onlineById.get(row.hostId)?.received === true &&
+      onlineById.get(row.hostId)?.error !== true;
+    if (isNeedsYou || isRunning) {
+      summary.activeCount++;
+      if (row.worktreeId) {
+        hostWorktrees.get(row.hostId)?.add(row.worktreeId);
+      }
+    }
+    if (isWorking) {
+      summary.workingCount++;
+      workingCount++;
+    }
+    if (isMonitoring) {
+      summary.monitoringCount++;
+      monitoringCount++;
+    }
+    if (isRunning) {
+      runningCount++;
+    }
+    if (isNeedsYou) {
+      summary.needsYouCount++;
+      needsYouCount++;
+    }
+    if (row.unread) {
+      summary.unreadCount++;
+      unreadCount++;
+    }
+    if (isConfirmedRow && row.tree?.displayName) {
+      const name = row.tree.displayName.trim();
+      if (name) {
+        hostProjects.get(row.hostId)?.add(name);
+        allProjects.add(name);
+      }
+    }
+  }
+
+  const activeByHost: Record<string, number> = {};
+  const activeWorktreesByHost: Record<string, number> = {};
+  const hosts: HostTaskSummary[] = [];
+  hostMap.forEach((entry, hostId) => {
+    const trees = Array.from(hostWorktrees.get(hostId) ?? []);
+    const projects = Array.from(hostProjects.get(hostId) ?? []);
+    entry.activeWorktreeIds = trees;
+    entry.projectNames = projects;
+    activeByHost[hostId] = entry.activeCount;
+    activeWorktreesByHost[hostId] = trees.length;
+    hosts.push(entry);
+  });
+
+  const confirmedByCurrentConnection = onlineHosts.length > 0 &&
+    onlineHosts.every(host => host.received && !host.error);
+
+  return {
+    onlineHostCount: onlineHosts.length,
+    runningCount,
+    workingCount,
+    monitoringCount,
+    needsYouCount,
+    unreadCount,
+    activeByHost,
+    activeWorktreesByHost,
+    confirmedProjects: Array.from(allProjects),
+    hosts,
+    lastSyncedAt: latestSyncedAt,
+    confirmedByCurrentConnection
+  };
+}
+
+export interface OnlineHostSummaryInput {
+  hostId: string;
+  name: string;
+  received: boolean;
+  error: boolean;
+  lastSyncedAt: number;
 }
 
 class OnlineHost {
+  readonly hostId: string;
   name: string;
   readonly identity: string;
   received = false;
+  lastSyncedAt = 0;
   readonly rpc: RuntimeRpc;
   readonly epoch: number;
   snapshotId: string | null = null;
@@ -112,8 +309,10 @@ class OnlineHost {
   catchup = false;
   caughtUp = false;
   queued: AgentNotificationEvent[] = [];
+  readonly seenDeliveries = new Set<string>();
 
   constructor(host: HostSnapshot, rpc: RuntimeRpc) {
+    this.hostId = host.profile.hostId;
     this.name = host.profile.name;
     this.identity = pairingScope(host.profile);
     this.rpc = rpc;
@@ -272,7 +471,7 @@ export class AgentFeed {
       this.published = {
         rows: snapshot.rows, activeRows: snapshot.activeRows, worktreeRows: snapshot.worktreeRows,
         notices: snapshot.notices.filter(notice => notice.key !== key), errors: snapshot.errors,
-        truncated: snapshot.truncated
+        truncated: snapshot.truncated, settled: snapshot.settled, summary: snapshot.summary
       };
       this.publish(this.published);
     }
@@ -396,12 +595,16 @@ export class AgentFeed {
         host.worktreeRows = agentActivityRows(id, host.name, reply, true);
         this.reconnecting.delete(id);
         host.received = true;
+        host.lastSyncedAt = Date.now();
         const active = new Set(activeConversationRows(incoming).map(row => row.key));
         snapshots.write(id, snapshotKind('activity', host.identity), { activity: incoming.map((row): SessionSummary =>
           ({ sessionId: sessionIdForPane(row.paneKey) || undefined, title: row.title, tree: row.tree,
             time: row.time, active: active.has(row.key) })) });
         host.snapshotId = reply.snapshotId ?? null;
         host.truncated = reply.truncated === true;
+      } else {
+        host.received = true;
+        host.lastSyncedAt = Date.now();
       }
       host.error = false;
     } catch (error) {
@@ -492,6 +695,15 @@ export class AgentFeed {
         (cursor?.epoch === epoch && sequence <= cursor.sequence)) {
         continue;
       }
+      const deliveryKey = notificationKey(id, epoch, sequence);
+      if (host.seenDeliveries.has(deliveryKey)) {
+        continue;
+      }
+      host.seenDeliveries.add(deliveryKey);
+      if (host.seenDeliveries.size > 512) {
+        const oldest = host.seenDeliveries.values().next().value;
+        if (oldest !== undefined) host.seenDeliveries.delete(oldest);
+      }
       host.noticeEpoch = epoch;
       cursor = { epoch, sequence };
       this.cursors.set(id, cursor);
@@ -538,16 +750,26 @@ export class AgentFeed {
     const nextNotices = this.notices.filter(notice => this.online.has(notice.hostId));
     const errors = hosts.filter(host => host.error).length;
     const truncated = hosts.some(host => host.truncated);
+    const settled = hosts.every(host => host.received || host.error || host.unavailable || !host.loading);
+    const nextSummary = buildTaskStatusSummary(nextRows, hosts.map((host): OnlineHostSummaryInput => ({
+      hostId: host.hostId,
+      name: host.name,
+      received: host.received,
+      error: host.error,
+      lastSyncedAt: host.lastSyncedAt
+    })));
     const prior = this.published;
     const rows = prior && sameRows(prior.rows, nextRows) ? prior.rows : nextRows;
     const activeRows = prior && sameRows(prior.activeRows, nextActiveRows) ? prior.activeRows : nextActiveRows;
     const worktreeRows = prior && sameRows(prior.worktreeRows, nextWorktreeRows) ? prior.worktreeRows : nextWorktreeRows;
     const notices = prior && sameNotices(prior.notices, nextNotices) ? prior.notices : nextNotices;
+    const summary = prior && sameTaskSummary(prior.summary, nextSummary) ? prior.summary : nextSummary;
     if (prior && rows === prior.rows && activeRows === prior.activeRows && worktreeRows === prior.worktreeRows &&
-      notices === prior.notices && errors === prior.errors && truncated === prior.truncated) {
+      notices === prior.notices && errors === prior.errors && truncated === prior.truncated &&
+      settled === prior.settled && summary === prior.summary) {
       return;
     }
-    const snapshot: FeedSnapshot = { rows, activeRows, worktreeRows, notices, errors, truncated };
+    const snapshot: FeedSnapshot = { rows, activeRows, worktreeRows, notices, errors, truncated, settled, summary };
     this.published = snapshot;
     this.publish(snapshot);
   }

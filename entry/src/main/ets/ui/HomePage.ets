@@ -195,7 +195,7 @@ export struct HomePage {
   readChanges?: ReadChanges;
   private stopReads?: () => void;
   @Prop @Watch('visibilityChanged') inactive: boolean = false;
-  @Prop @Watch('refreshBots') shown: number = 0;
+  @Prop @Watch('shownChanged') shown: number = 0;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
   @Prop @Watch('rebuildStrip') agentRows: AgentActivityRow[] = [];
@@ -312,6 +312,18 @@ export struct HomePage {
       this.botCatalog.sync(this.hosts, true, true, !!this.onGroupOpen, true, change.hostId);
     } else if (!change.chatBotIds || change.chatBotIds.length) {
       this.botCatalog.refreshLive(change.hostId, change.chatBotIds);
+    }
+  }
+
+  private shownChanged(): void {
+    if (this.inactive) {
+      this.refreshPending = true;
+      return;
+    }
+    if (this.refreshPending || !this.catalogReady || this.botHosts.some(host => host.stale)) {
+      this.refreshBots();
+    } else {
+      this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
     }
   }
 
