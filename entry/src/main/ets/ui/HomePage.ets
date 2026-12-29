@@ -22,6 +22,9 @@ import {
   hostSummarySubtitle
 } from './models/Batch1Polish';
 import { homeBotStrip, StripItem } from './models/HomeBotStrip';
+import {
+  hasPendingHostConnection, resolveHostActiveCount, resolveTotalActiveCount, showActivitySkeleton
+} from './models/HomeFeedSkeleton';
 import { localized } from './models/Localized';
 import { connectionLabel, faultMessage, friendlyError, transportLabel } from './models/Presentation';
 import { PairingSheet } from './PairingSheet';
@@ -200,6 +203,9 @@ export struct HomePage {
   @Prop bottomInset: number = 0;
   @Prop @Watch('rebuildStrip') agentRows: AgentActivityRow[] = [];
   @Prop activeRows: AgentActivityRow[] = [];
+  @Prop hostActiveCounts: Record<string, number> = {};
+  @Prop activeTotalCount: number = 0;
+  @Prop feedSettled: boolean = false;
   @Link pairing: boolean;
   onAdd: () => void = () => {};
   onPairAgain: (id: string) => void = () => {};
@@ -546,8 +552,32 @@ export struct HomePage {
     if (row.paneKey && row.status !== 'unverifiable') this.onAgentOpen(row);
   }
 
+  private anyHostLoading(): boolean {
+    return hasPendingHostConnection(this.hosts.map(host => host.state));
+  }
+
   private activeCountForHost(hostId: string): number {
-    return this.activeRows.filter((row: AgentActivityRow) => row.hostId === hostId).length;
+    return resolveHostActiveCount(hostId, this.hostActiveCounts, this.agentRows);
+  }
+
+  @Builder
+  private activitySkeletonRow(index: number) {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Blank().width(10).height(10).borderRadius(5).backgroundColor($r('app.color.orca_skeleton'))
+      }.width(18).height(21).flexShrink(0)
+      Column({ space: 8 }) {
+        Blank().width(index % 2 === 0 ? '68%' : '56%').height(13).borderRadius(6.5)
+          .backgroundColor($r('app.color.orca_skeleton'))
+        Blank().width(index % 2 === 0 ? '42%' : '34%').height(10).borderRadius(5)
+          .backgroundColor($r('app.color.orca_skeleton'))
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 74 })
+    .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityLevel('no-hide-descendants')
   }
 
   @Builder
@@ -664,7 +694,7 @@ export struct HomePage {
                   if (this.activeRows.length) {
                     SectionHeader({
                       title: localized($r('app.string.home_active')),
-                      count: this.activeRows.length,
+                      count: resolveTotalActiveCount(this.activeTotalCount, this.activeRows, this.agentRows),
                       actionLabel: localized($r('app.string.home_view_all_activity')),
                       onAction: this.onAllActivity
                     })
@@ -675,6 +705,21 @@ export struct HomePage {
                         }
                         ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, paused: this.inactive, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
                       }, (key: string) => key)
+                    }
+                  } else if (showActivitySkeleton(this.hosts.length, this.feedSettled, this.activeRows.length,
+                    this.agentRows.length, this.anyHostLoading())) {
+                    SectionHeader({
+                      title: localized($r('app.string.home_active')),
+                      actionLabel: localized($r('app.string.home_view_all_activity')),
+                      onAction: this.onAllActivity
+                    })
+                    GroupedCard() {
+                      ForEach([0, 1, 2], (index: number) => {
+                        if (index > 0) {
+                          GroupedDivider({ insetStart: 44 })
+                        }
+                        this.activitySkeletonRow(index)
+                      }, (index: number) => 'activity-skeleton-' + index.toString())
                     }
                   }
                   SectionHeader({ title: localized($r('app.string.home_computers')) })

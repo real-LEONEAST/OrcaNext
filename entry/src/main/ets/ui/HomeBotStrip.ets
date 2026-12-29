@@ -261,10 +261,10 @@ export struct HomeBotStrip {
   @Builder
   private skeleton() {
     Column({ space: 8 }) {
-      Row().width(54).height(54).borderRadius(27).backgroundColor('#787880')
-      Row().width(40).height(10).borderRadius(5).backgroundColor('#787880')
+      Row().width(54).height(54).borderRadius(27).backgroundColor($r('app.color.orca_skeleton'))
+      Row().width(40).height(10).borderRadius(5).backgroundColor($r('app.color.orca_skeleton'))
     }.width(this.cellWidth()).padding({ top: 5 })
-      .opacity(this.showSkeleton ? (this.theme === 'dark' ? 0.36 : 0.16) : 0)
+      .opacity(this.showSkeleton ? 1 : 0)
       .accessibilityLevel('no-hide-descendants')
   }
 

@@ -4142,6 +4142,7 @@ struct Index {
       wide: !this.compact(), bottomInset: this.bottomInset(),
       pairing: this.$pairing,
       agentRows: this.agentRows, activeRows: this.activeAgentRows,
+      hostActiveCounts: this.hostActiveCounts, activeTotalCount: this.activeTotalCount, feedSettled: this.feedSettled,
       onBotOpen: (row: HomeBotRow) => this.openHomeBot(row),
       onGroupOpen: (hostId: string, groupId: string) => this.openHomeGroup(hostId, groupId),
       onAllBots: () => this.changeSection('bot'),
