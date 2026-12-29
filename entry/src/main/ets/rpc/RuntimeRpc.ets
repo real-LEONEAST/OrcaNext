@@ -953,6 +953,7 @@ export class RuntimeRpc {
   private readonly botDefaults = new Map<string, DesktopBot>();
   private readonly selectedAgents = new Map<string, string>();
   private botDefaultsEpoch = -1;
+  private botDefaultsGeneration = 0;
   private selectedEpoch = -1;
   private readonly worktreeReads = new CatalogReads<WorktreeList>();
 
@@ -974,10 +975,16 @@ export class RuntimeRpc {
   }
 
   invalidateCatalog(category?: CatalogCategory, scope?: string): void {
+    if (!category || category === 'bots') {
+      this.botDefaultsGeneration++;
+    }
     this.catalog.invalidate(this.catalogHostId, category, scope, true);
   }
 
   markCatalogStale(category?: CatalogCategory, scope?: string): void {
+    if (!category || category === 'bots') {
+      this.botDefaultsGeneration++;
+    }
     this.catalog.markStale(this.catalogHostId, category, scope);
   }
 
@@ -1161,8 +1168,9 @@ export class RuntimeRpc {
   }
 
   private async fetchBots(epoch: number): Promise<DesktopBotList> {
+    const generation = this.botDefaultsGeneration;
     const listing = await this.session.call('bots.list', undefined, this.readTimeout, false) as DesktopBotList;
-    if (epoch === this.session.connectionEpoch && Array.isArray(listing?.bots)) {
+    if (epoch === this.session.connectionEpoch && generation === this.botDefaultsGeneration && Array.isArray(listing?.bots)) {
       this.botDefaults.clear();
       listing.bots.forEach(bot => this.rememberBot(bot, epoch));
     }
