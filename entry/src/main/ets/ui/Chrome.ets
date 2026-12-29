@@ -4,12 +4,14 @@ import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
 import {
+  CONNECTION_BANNER_DELAY_MS,
   ConnectionDisplayPhase,
   connectionBannerColorName,
   connectionBannerIconName,
   connectionBannerShowsAction,
   connectionLabel,
-  sanitizeSingleLine
+  sanitizeSingleLine,
+  shouldDelayConnectionBanner
 } from './models/Presentation';
 import { hostSemanticStatus } from './models/Batch1Polish';
 import { localized } from './models/Localized';
@@ -356,12 +358,12 @@ export struct ConnectionBanner {
   }
 
   private syncReveal(): void {
-    if (this.phase === 'connecting' || this.phase === 'reconnecting') {
+    if (shouldDelayConnectionBanner(this.phase)) {
       // Keep one delay across a continuous connection attempt.
       if (this.recovering) return;
       this.recovering = true;
       this.revealed = false;
-      this.reveal.start(700, () => {
+      this.reveal.start(CONNECTION_BANNER_DELAY_MS, () => {
         this.revealed = true;
       });
     } else {

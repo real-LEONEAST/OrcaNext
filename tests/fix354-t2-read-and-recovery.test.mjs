@@ -6,6 +6,7 @@ import { CHAT_ATTACHMENT_MAX_BYTES } from '../entry/src/main/ets/rpc/RuntimeRpc.
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { DelayedReveal, PageRead } from '../entry/src/main/ets/ui/models/PageRead.ets';
+import { CONNECTION_BANNER_DELAY_MS, shouldDelayConnectionBanner } from '../entry/src/main/ets/ui/models/Presentation.ets';
 
 const read = path => readFileSync(new URL('../entry/src/main/' + path, import.meta.url), 'utf8');
 const source = name => read('ets/ui/' + name + '.ets');
@@ -88,7 +89,9 @@ test('empty session keeps centered loading until a snapshot or an actionable err
 
 function mount(phase) {
   assert.match(banner, /@Prop @Watch\('syncReveal'\) phase:/);
-  const page = Object.assign(handlers(banner, ['aboutToAppear', 'syncReveal', 'aboutToDisappear', 'build']), {
+  const page = Object.assign(handlers(banner, ['aboutToAppear', 'syncReveal', 'aboutToDisappear', 'build'], {
+    CONNECTION_BANNER_DELAY_MS, shouldDelayConnectionBanner
+  }), {
     phase, reveal: new DelayedReveal(), bannerRow() { this.rendered = true; }
   });
   page.aboutToAppear();

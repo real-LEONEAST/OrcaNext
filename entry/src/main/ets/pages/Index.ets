@@ -2494,6 +2494,7 @@ struct Index {
   @State private filters: WorkspaceFilters = new WorkspaceFilters();
   @State private botId: string = '';
   @State @Watch('rememberTab') private section: PrimarySection = 'feed';
+  @State private usageFromActivity: boolean = false;
   @State private mountedTabs: PrimarySection[] = ['feed'];
   @State private agentFilterHost: string = '';
   @State private agentSortMode: string = 'recent';
@@ -3313,6 +3314,7 @@ struct Index {
   private syncRoute(): void {
     const previous = this.topRoute;
     this.topRoute = this.paths.getAllPathName().pop() ?? '';
+    if (this.topRoute) this.usageFromActivity = false;
     // Native gestures can pop a preview without calling popPage().
     if (previous === 'launch-preview' && this.topRoute !== previous && this.pendingLaunch) {
       this.navigationRequest++;
@@ -3486,7 +3488,9 @@ struct Index {
   }
 
   private syncPolling(): void {
-    const active = this.isForeground && this.pageVisible && this.privacyAgreed && !this.locked && !this.client?.delayingRefresh;
+    const visible = this.isForeground && this.pageVisible && this.privacyAgreed && !this.locked;
+    if (!visible) this.usageFromActivity = false;
+    const active = visible && !this.client?.delayingRefresh;
     this.eventRouter?.setVisible(active);
     if (active) {
       this.agentFeed?.resumePolling();
@@ -4164,6 +4168,8 @@ struct Index {
     }
     this.launch?.cancel();
     this.navigationRequest++;
+    // Capture only the visible origin before clearing a compact Activity destination.
+    const fromActivity = this.topRoute === 'agent-activity' || (!this.topRoute && this.section === 'activity');
     if (this.paths.getAllPathName().length) {
       this.paths.clear(false);
     } else if (this.section === section) {
@@ -4172,6 +4178,7 @@ struct Index {
     if (!this.compact() && section === 'workspace') {
       this.paths.pushPath({ name: 'workspace' }, false);
     }
+    this.usageFromActivity = section === 'usage' && fromActivity;
     this.section = section;
     this.syncRoute();
   }
@@ -4635,6 +4642,8 @@ struct Index {
   @Builder
   accountUsage() {
     AccountUsagePage({ service: this.client, hostId: this.hostId, bottomInset: this.bottomInset(),
+      fromActivity: this.usageFromActivity,
+      active: this.tabInteractive('usage') && this.isForeground && this.pageVisible && !this.locked && this.privacyAgreed,
       gestureBottom: this.metrics.gestureBottom ?? 0, keyboardVisible: this.metrics.keyboardVisible,
       onSwitchHost: (host: HostProfile) => this.selectHost(host) })
   }

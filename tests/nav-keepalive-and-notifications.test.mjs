@@ -81,6 +81,50 @@ test('compact and split roots lazily append stable keys, keep list and full pane
   assert.match(root, /paused: !this\.tabInteractive\('agents'\)/);
 });
 
+test('usage observes only the visible root and marks direct Activity entries once', () => {
+  const root = index.split('struct Index {')[1];
+  const builder = root.match(/^  accountUsage\(\) \{[^]*?^  }/m)[0];
+  const render = Function('AccountUsagePage', ts.transpile('class View {\n' + builder + '\n}',
+    { target: ts.ScriptTarget.ES2022 }) + '\nreturn View.prototype.accountUsage;');
+  for (const compact of [true, false]) {
+    let props;
+    const page = Object.assign(handlers(root, ['changeSection', 'rootTab', 'tabInteractive', 'syncPolling']), {
+      section: 'activity', topRoute: '', navigationRequest: 0, compact: () => compact,
+      paths: { getAllPathName: () => page.topRoute ? [page.topRoute] : [], clear() { page.topRoute = ''; } },
+      syncRoute() {}, metrics: {}, bottomInset: () => 0, pageVisible: true, isForeground: true,
+      privacyAgreed: true, locked: false, accountUsage: render(value => { props = value; })
+    });
+    const check = (active, fromActivity) => {
+      page.accountUsage();
+      assert.deepEqual([props.active, props.fromActivity], [active, fromActivity]);
+    };
+    page.changeSection('usage');
+    check(true, true);
+    page.isForeground = false;
+    page.syncPolling();
+    check(false, false);
+    page.isForeground = true;
+    check(true, false);
+    page.changeSection('feed');
+    check(false, false);
+    page.topRoute = 'agent-activity';
+    page.changeSection('usage');
+    check(true, true);
+    page.changeSection('activity');
+    page.topRoute = 'settings';
+    page.changeSection('usage');
+    check(true, false);
+    page.topRoute = 'settings';
+    check(false, false);
+    page.topRoute = '';
+    for (const field of ['pageVisible', 'privacyAgreed', 'locked']) {
+      page[field] = !page[field];
+      check(false, false);
+      page[field] = !page[field];
+    }
+  }
+});
+
 test('session groups reuse the sorted projection until inputs change', () => {
   let calls = 0;
   const page = Object.assign(handlers(index, ['sessionGroups']), {
