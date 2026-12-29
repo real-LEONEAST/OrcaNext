@@ -1368,7 +1368,7 @@ struct BotDetail {
       const rpc = this.service!.rpcFor(route.hostId);
       // Publish the badge independently of status and chat-tree latency. Share the same read for agent restoration.
       const pendingTabs = this.loadBotTabs();
-      const status = rpc.readHostCapabilities ? await rpc.readHostCapabilities() : await rpc.status();
+      const status = await rpc.readHostCapabilities();
       if (!current()) {
         return;
       }

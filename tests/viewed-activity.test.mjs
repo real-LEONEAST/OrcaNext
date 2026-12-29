@@ -315,7 +315,7 @@ test('the top route alone can confirm. Cold restore, lock, modal focus, group an
 test('same-epoch drawer and items-directory reads discard late older trees and never issue a reveal', async () => {
   for (const [text, name] of [[botDetail, 'loadBotChats'], [index, 'loadMeta']]) {
     const reads = [];
-    const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE] }), readBotChatTree: () => {
+    const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE] }), readHostCapabilities: async () => ({ capabilities: [BOTS_MOBILE] }), readBotChatTree: () => {
       const pending = Promise.withResolvers();
       reads.push(pending);
       return pending.promise;
@@ -578,7 +578,7 @@ test('items join live questions with the owned tree independently from slow tabs
 test('a restored Bot on a new connection waits through partial failure and closes on authoritative removal', async () => {
   const route = { hostId: 'a', bot, chat, restoreEpoch: 1 };
   let closed = 0, entries;
-  const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE] }), readBotChatTree: async () => {
+  const rpc = { status: async () => ({ capabilities: [BOTS_MOBILE] }), readHostCapabilities: async () => ({ capabilities: [BOTS_MOBILE] }), readBotChatTree: async () => {
     if (!entries) throw Error('timeout');
     return { chats: entries };
   } };

@@ -45,6 +45,9 @@ function makeScope(hostId = 'h1', key = 'k1', epoch = 1) {
 }
 
 function createDetail(rpc, scope, bot, initialChat, verify = true, overrides = {}) {
+  if (rpc && !rpc.readHostCapabilities && rpc.status) {
+    rpc.readHostCapabilities = () => rpc.status();
+  }
   const events = [];
   const route = {
     hostId: scope.hostId,

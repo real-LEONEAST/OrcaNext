@@ -138,7 +138,7 @@ test('D3 the stack reuses only the same pairing, Bot, stable and live chat', () 
 test('D3 a replacement in the same connection revokes the old target before pending tabs resolve',async()=>{
   const pending=Promise.withResolvers();
   const route={hostId:'h',bot,chat:old,selectTab:true,selectionEpoch:1};
-  const rpc={status:async()=>({capabilities:[BOTS_MOBILE]}),readBotChatTree:async()=>({
+  const rpc={status:async()=>({capabilities:[BOTS_MOBILE]}),readHostCapabilities:async()=>({capabilities:[BOTS_MOBILE]}),readBotChatTree:async()=>({
     chats:[{chatId:'stable',liveSessionId:'two'}]})};
   const actions=[];
   const page=handlers(index,'loadBotChats acceptTarget',{
@@ -264,8 +264,8 @@ test('D7 items and live asks resolve independently, including real status readin
     onBadge:(...args)=>root.updateDetailCount(route,...args)},
     {readBotConversations,BOTS_MOBILE,CHAT_STATUS_FEED,botChatAsks,botItemsLabel:String,
       setTimeout:fn=>{timeout=fn;return 42;},clearTimeout:()=>{timeout=undefined;}});
-  const child=handlers(items,'online allConfirmed visibleAsks openAsk refresh currentRead',{
-    service,active:true,visible:true,embedded:true,hostId:'h',bot,epoch:1,state:host.state,token:0,
+  const child=handlers(items,'online allConfirmed visibleAsks openAsk refresh verifyCapabilities currentRead',{
+    service,active:true,visible:true,embedded:true,hostId:'h',bot,epoch:1,state:host.state,token:0,caps:[],capsEpoch:0,
     scope:'test',items:[],uid:'',seen:0,selected:[],askSession:()=>({accept:noop}),loadPartialAsks:noop,
     onAsk:chat=>clicks.push(chat.liveSessionId),onCount:count=>{meta.itemCount=count;}
   },{BOTS_ITEMS,beginAskRead:noop,itemEventNumber,groupBotItems,snapshotKind:()=> 'test',snapshots:{write:noop}});
