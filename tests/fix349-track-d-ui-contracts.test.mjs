@@ -218,6 +218,49 @@ test('AccountUsageSheet preserves data on the same target and starts summary and
   assert.equal(page.problem, '');
 });
 
+test('BotItemsPage item read receipts preserve other-event empty strings and missing fields separately', () => {
+  const source = read('ui/BotItemsPage.ets');
+  assert.match(source, /interface DisplayedItemRead \{[^]*?othersLastEventId\?: string;\s+lastEventId\?: string;/);
+  assert.match(source, /othersLastEventId: item\.othersLastEventId,\s+lastEventId: item\.lastEventId/);
+  assert.doesNotMatch(source, /othersLastEventId \?\? ''/);
+  assert.doesNotMatch(source, /othersLastEventId \|\| undefined/);
+  assert.match(source, /shown\.othersLastEventId, shown\.lastEventId\)\)/);
+
+  const body = methods(source, ['confirmVisibleItemRead']);
+  const page = component(body, {
+    ConnectionState: { Connected: 'connected' },
+    pairingScope: profile => profile.publicKeyB64,
+    localized: x => String(x),
+    $r: x => x
+  });
+  let captured;
+  Object.assign(page, {
+    visible: true, active: true, online: () => true, previewOpen: false, afterLayout: undefined, following: true,
+    hostId: 'h', epoch: 1, identity: 'pair', uid: 'u', localReadVersion: 0,
+    bot: { id: 'b' },
+    page: { item: { uid: 'u', owner: { botId: 'b' } } },
+    service: {
+      getHostSnapshot: () => ({ state: 'connected', connectionEpoch: 1, profile: { publicKeyB64: 'pair' } }),
+      itemReads: { recordViewed: (...args) => { captured = args; return true; } }
+    }
+  });
+
+  page.displayedItemRead = {
+    identity: 'pair', hostId: 'h', botId: 'b', epoch: 1, uid: 'u', othersLastEventId: '', lastEventId: 'e9'
+  };
+  page.confirmVisibleItemRead();
+  assert.equal(captured[4], '');
+  assert.equal(captured[5], 'e9');
+  assert.equal(page.localReadVersion, 1);
+
+  page.displayedItemRead = {
+    identity: 'pair', hostId: 'h', botId: 'b', epoch: 1, uid: 'u', othersLastEventId: undefined, lastEventId: 'e9'
+  };
+  page.confirmVisibleItemRead();
+  assert.equal(captured[4], undefined);
+  assert.equal(captured[5], 'e9');
+});
+
 test('privacy consent reserves the effective bottom safe area and keeps large text tappable', () => {
   const consent = read('ui/PrivacyConsentPage.ets');
   assert.match(consent, /@Prop bottomSafeArea: number = 0;/);

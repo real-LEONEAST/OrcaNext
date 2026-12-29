@@ -55,8 +55,8 @@ interface DisplayedItemRead {
   botId: string;
   epoch: number;
   uid: string;
-  othersLastEventId: string;
-  lastEventId: string;
+  othersLastEventId?: string;
+  lastEventId?: string;
 }
 
 @Component
@@ -544,8 +544,8 @@ export struct BotItemsPage {
         botId: this.bot.id,
         epoch: this.epoch,
         uid: item.uid,
-        othersLastEventId: item.othersLastEventId ?? '',
-        lastEventId: item.lastEventId ?? ''
+        othersLastEventId: item.othersLastEventId,
+        lastEventId: item.lastEventId
       };
       this.confirmVisibleItemRead();
     } else {
@@ -569,7 +569,7 @@ export struct BotItemsPage {
       return;
     }
     if (this.service?.itemReads?.recordViewed(shown.identity, shown.hostId, shown.botId, shown.uid,
-      shown.othersLastEventId || undefined, shown.lastEventId || undefined)) {
+      shown.othersLastEventId, shown.lastEventId)) {
       this.localReadVersion++;
     }
   }
