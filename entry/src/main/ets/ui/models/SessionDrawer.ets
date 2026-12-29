@@ -16,8 +16,10 @@ export function drawerSubtitle(tree: Worktree, repo?: Repo): string {
 
 export function drawerFiles(tree: Worktree): boolean {
   const id = tree.id?.trim();
-  return !!id && !tree.isArchived && !/^(?:id:|runtime:|global-floating-terminal$)/.test(id) &&
-    (id.startsWith('folder:') ? id.length > 7 : !!tree.repoId?.trim());
+  return !!id && id === tree.id && !tree.isArchived && !tree.removing &&
+    localHost(tree.hostId) && localHost(tree.executionHostId) &&
+    !/^(?:id:|runtime:|global-floating-terminal$)/.test(id) &&
+    (id.startsWith('folder:') ? !!id.slice(7).trim() : !!tree.repoId?.trim());
 }
 
 export function drawerGit(tree: Worktree, repo?: Repo): boolean {
@@ -47,7 +49,8 @@ export function drawerWorkspaces(catalog: SharedCatalog, host: string, identity:
   const repos = catalog.peek<RepoList>('workspaces', identity, host, epoch, 'repos');
   const excluded = new Set<string>();
   for (const repo of repos?.repos ?? []) {
-    if (repo.hiddenAt || !localHost(repo.hostId) || !localHost(repo.executionHostId) || repo.connectionId) {
+    if (typeof repo.hiddenAt === 'number' || (repo.hostId !== host && !localHost(repo.hostId)) ||
+      !localHost(repo.executionHostId) || repo.connectionId) {
       excluded.add(repo.id);
     }
   }
@@ -61,7 +64,7 @@ export function drawerWorkspaces(catalog: SharedCatalog, host: string, identity:
   const pending = new Map<string, AgentActivityRow>();
   for (const row of rows) {
     const id = row.worktreeId;
-    if (row.hostId !== host || row.previewPairing || row.tree.id !== id || !row.paneKey || row.tree.isArchived) continue;
+    if (row.hostId !== host || row.previewPairing || row.tree.id !== id || !row.paneKey || !drawerFiles(row.tree)) continue;
     if ((!listing || listing.truncated) && !trees.has(id)) trees.set(id, row.tree);
     if (trees.get(id)?.repoId !== row.tree.repoId) continue;
     activity.set(id, Math.max(activity.get(id) ?? 0, validTime(row.time)));
@@ -70,8 +73,7 @@ export function drawerWorkspaces(catalog: SharedCatalog, host: string, identity:
   }
   const choices: DrawerWorkspace[] = [];
   trees.forEach((tree, id) => {
-    if (!id || id !== id.trim() || id === current || duplicate.has(id) || excluded.has(tree.repoId) ||
-      tree.removing || !localHost(tree.hostId) || !localHost(tree.executionHostId) ||
+    if (id === current || duplicate.has(id) || excluded.has(tree.repoId) ||
       !drawerFiles(tree) || !drawerTitle(tree, '') || !visible(tree)) return;
     const time = Math.max(validTime(tree.lastActivityAt) || validTime(tree.lastOutputAt), activity.get(id) ?? 0);
     choices.push({ tree, pending: pending.get(id), time });

@@ -145,7 +145,7 @@ export struct SessionDetailPage {
   @State private agentOpen: boolean = false;
   @State @Watch('refreshDrawerRows') private publishedTabs: SessionTab[] = [];
   @State private drawerRows: DrawerTabRow[] = [];
-  private readonly drawerReads = new Map<string, number>();
+  private drawerReads = new Map<string, number>();
   private selectionVersion = 0;
   @State private missingTarget: boolean = false;
   @State private activeDraft: ChatDraft = new ChatDraft();
@@ -295,6 +295,13 @@ export struct SessionDetailPage {
   private ensureTabs(): void {
     const host = this.service!.getHostSnapshot(this.hostId);
     const identity = pairingScope(host?.profile);
+    if (this.identity !== identity || this.connectionEpoch !== host?.connectionEpoch) {
+      this.drawerReads = new Map<string, number>();
+      this.checksScope = '';
+      this.checksAvailable = false;
+      this.drawerRepo = undefined;
+      this.otherWorkspaces = [];
+    }
     if (this.identity && this.identity !== identity) {
       this.tabsReady = false;
       this.tabsClosed();
@@ -1098,24 +1105,34 @@ export struct SessionDetailPage {
     this.otherWorkspaces = this.workspaceChoices(epoch);
     this.drawerRepo = this.service!.catalog.peek<RepoList>('workspaces', this.identity, host, epoch, 'repos')
       ?.repos.find(repo => repo.id === tree.repoId);
-    if (!drawerGit(tree, this.drawerRepo) || tree.branch?.trim() === 'HEAD') return;
+    if (!drawerGit(tree, this.drawerRepo) || tree.branch?.trim() === 'HEAD') {
+      this.checksScope = '';
+      this.checksAvailable = false;
+      return;
+    }
     // The existing PR page supports GitHub only. Probe once per connected project, retry transient failures.
     const scope = JSON.stringify([host, this.identity, epoch, tree.repoId]);
     if (this.checksScope === scope) return;
     this.checksScope = scope;
     this.checksAvailable = false;
-    const rpc = this.service!.rpcFor(host);
-    rpc.workspace.githubRepo('id:' + tree.repoId).then(slug => {
+    this.probeChecks(host, epoch, tree.repoId, scope);
+  }
+
+  private async probeChecks(host: string, epoch: number, repoId: string, scope: string): Promise<void> {
+    try {
+      const rpc = this.service!.rpcFor(host);
+      const slug = await rpc.workspace.githubRepo('id:' + repoId);
       if (this.checksScope === scope && this.connectedTo(host, epoch) && this.service!.rpcFor(host) === rpc) {
         this.checksAvailable = !!slug?.owner?.trim() && !!slug.repo?.trim();
       }
-    }).catch(() => {
+    } catch {
       if (this.checksScope === scope) this.checksScope = '';
-    });
+    }
   }
 
   private drawerActive(): boolean {
-    return this.tabsOpen && this.present && this.isCurrentRoute() && !this.detailSheetOpen && !this.launchOpen &&
+    return this.tabsOpen && this.present && this.state === ConnectionState.Connected &&
+      this.isCurrentRoute() && !this.detailSheetOpen && !this.launchOpen &&
       this.connectedTo(this.hostId, this.connectionEpoch);
   }
 
@@ -1172,8 +1189,7 @@ export struct SessionDetailPage {
   }
 
   private chooseTab(tab: SessionTab, mode: string): void {
-    if (!this.drawerActive() || !this.tabsReady || mode === 'unsupported' ||
-      this.state !== ConnectionState.Connected) return;
+    if (!this.drawerActive() || !this.tabsReady || mode === 'unsupported') return;
     const current = publishedTab(this.publishedTabs, tab);
     if (!current || current.browserPageId !== tab.browserPageId ||
       this.publishedTabs.filter(item => item.id === tab.id).length !== 1 ||
@@ -1265,9 +1281,9 @@ export struct SessionDetailPage {
       this.pane = new ViewedPane(this.hostId, this.connectionEpoch, this.worktree!.id, current.target,
         current.kind === 'terminal' ? key : '');
       const epoch = this.connectionEpoch;
-      const identity = this.identity;
+      const reads = this.drawerReads;
       this.pane.onReadConfirmed = (through: number) => {
-        if (!this.visible || this.identity !== identity || epoch !== this.connectionEpoch ||
+        if (!this.visible || this.drawerReads !== reads || epoch !== this.connectionEpoch ||
           (current.kind === 'terminal' && tab.sessionId)) return;
         const readKey = drawerReadKey(tab);
         this.drawerReads.set(readKey, Math.max(through, this.drawerReads.get(readKey) ?? 0));

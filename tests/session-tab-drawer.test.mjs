@@ -5,14 +5,15 @@ import ts from 'typescript';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { ViewedActivity, ViewedPane } from '../entry/src/main/ets/app/ViewedActivity.ets';
 import { viewedTabPane } from '../entry/src/main/ets/ui/models/ChatActions.ets';
-import { detailKey, Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { detailKey, Drafts, replaceTopDetail } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { publishedSession } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
 import { publishedTabCount } from '../entry/src/main/ets/ui/models/OfficialParity.ets';
-import { tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
+import { tabBadgeText, drawerScrollBottomPadding, drawerFabBottomPadding } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 import * as management from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 import * as drawer from '../entry/src/main/ets/ui/models/SessionDrawer.ets';
 import { SharedCatalog } from '../entry/src/main/ets/app/SharedCatalog.ets';
 import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
+import { agentActivityRows } from '../entry/src/main/ets/rpc/AgentActivity.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 
 const read = path => readFileSync(new URL('../entry/src/main/ets/' + path + '.ets', import.meta.url), 'utf8').replaceAll('\r', '');
@@ -29,7 +30,7 @@ function pageFor(tabs = [chat, next, web]) {
     'openNewTab', 'creationBusy', 'canLaunch', 'tabsClosed', 'cancelBrowserFocus', 'applyTabs', 'applyTabSnapshot',
     'missingSession', 'runSessionMenuAction', 'beginTabAction', 'tabScope', 'tabActionReason', 'canSubmitTabAction',
     'submitTabAction', 'updatePresence', 'createdSession', 'prepareDrawer', 'drawerActive', 'openDrawerTool', 'openTools',
-    'refreshDrawerRows', 'viewVisibility', 'visibleTail', 'targetReady', 'chooseWorkspace'];
+    'refreshDrawerRows', 'viewVisibility', 'visibleTail', 'targetReady', 'chooseWorkspace', 'probeChecks'];
   const methods = names.map(name => session.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
   const js = ts.transpileModule('class Page {\n' + methods.join('\n') + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
@@ -271,6 +272,11 @@ test('other workspaces read only local, fresh, unambiguous cache rows and rechec
   assert.equal(ui.switchWorkspace(route, 1, rows[1]), true);
   assert.deepEqual(actions, ['wanted', ['h', 'first']]);
   now += 30000;
+  const remote = agentActivityRows('h', 'PC', { worktrees: [
+    { worktreeId: 'remote', repoId: 'r', displayName: 'remote', executionHostId: 'runtime:other',
+      agents: [{ paneKey: 'remote-leaf', state: 'waiting' }] }
+  ] }, true);
+  host.worktreeRows = [pending, ...remote];
   assert.deepEqual(choices().map(r => r.tree.id), ['ask']);
   host.identity = 'old';
   assert.deepEqual(choices(), []);
@@ -339,4 +345,50 @@ test('only the visible tail and accepted read remove the exact dot, preserving n
   assert.deepEqual(page.drawerRows.map(r => r.unread), [true, false]);
   page.applyTabs(frame([a, { ...b, unreadAt: 103 }], 2));
   assert.ok(page.drawerRows.every(r => r.unread));
+});
+
+test('retired read and repository responses cannot change a new connection, failure keeps tools independent', async () => {
+  const a = { ...chat, unread: true, unreadAt: 24 };
+  const page = pageFor([a]);
+  const prior = page.pane;
+  page.worktree.repoId = 'repo';
+  let resolve;
+  const rpc = { workspace: { githubRepo: () => new Promise(done => resolve = done) } };
+  page.service.rpcFor = () => rpc;
+  page.tabsAction().action();
+  const oldProbe = resolve;
+  page.dismiss();
+  page.connectionEpoch++;
+  page.drawerReads = new Map();
+  page.tabsAction().action();
+  const nextProbe = resolve;
+  nextProbe(null);
+  oldProbe({ owner: 'old', repo: 'repo' });
+  prior.onReadConfirmed(24);
+  await new Promise(done => setImmediate(done));
+  assert.equal(page.checksAvailable, false);
+  assert.equal(page.drawerRows[0].unread, true);
+  page.problem = 'offline';
+  page.tabsReady = false;
+  assert.equal(page.tabsAction().badgeText, '0');
+  page.chooseTab(chat, 'chat');
+  assert.ok(page.tabsOpen);
+  page.connectedTo = () => false;
+  page.openDrawerTool('git');
+  assert.ok(!page.detailSheetOpen && page.tabsOpen);
+  page.connectedTo = () => true;
+  page.openDrawerTool('files');
+  assert.ok(page.detailSheetOpen && !page.tabsOpen);
+});
+
+test('narrow and wide return policies retain the original navigation owner and gesture inset', () => {
+  for (const compact of [true, false]) {
+    assert.equal(replaceTopDetail(compact, 'session', false, false), !compact);
+  }
+  for (const inset of [0, 16, 38]) {
+    assert.ok(drawerScrollBottomPadding(true, inset) > drawerFabBottomPadding(inset) + 46);
+    assert.equal(drawerScrollBottomPadding(false, inset), 16 + inset);
+  }
+  assert.match(session, /hitTestBehavior\(this.tabsOpen \? HitTestMode.None[^]*?no-hide-descendants/);
+  assert.match(session, /drawerTool\('git'[^]*?drawerTool\('files'[^]*?drawerTool\('pr'[^]*?ForEach\(this.drawerRows[^]*?ForEach\(this.otherWorkspaces/);
 });

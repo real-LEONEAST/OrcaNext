@@ -31,6 +31,9 @@ interface HostAgentRow {
 
 interface HostActivityWorktree extends SidebarFacts {
   repoId: string;
+  executionHostId?: string;
+  lastActivityAt?: number;
+  lastOutputAt?: number;
   displayName: string;
   path: string;
   branch?: string;
@@ -196,6 +199,9 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
       id: workspace.worktreeId, repoId: workspace.repoId, displayName: workspace.displayName,
       path: workspace.path, branch: workspace.branch, isMainWorktree: workspace.isMainWorktree, isUnread: workspace.unread
     };
+    if (workspace.executionHostId) tree.executionHostId = workspace.executionHostId;
+    if (workspace.lastActivityAt) tree.lastActivityAt = workspace.lastActivityAt;
+    if (workspace.lastOutputAt) tree.lastOutputAt = workspace.lastOutputAt;
     for (const agent of workspace.agents ?? []) {
       const state = agent.activity?.status ?? agent.state;
       if (!agent.paneKey || agent.activity?.listed === false || (!includeIdle && (agent.interrupted ||
