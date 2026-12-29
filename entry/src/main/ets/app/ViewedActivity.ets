@@ -76,6 +76,7 @@ export class ViewedPane {
   cleanVersion = 0;
   attempted = 0;
   confirmedThrough = 0;
+  onReadConfirmed?: (through: number) => void;
   readFailedInExposure = false;
   readFailures = new Map<string, number>();
   seen = false;
@@ -212,6 +213,7 @@ export class ViewedActivity {
           view.confirmedThrough = Math.max(view.confirmedThrough, cutoff.through);
           view.readFailures.delete(key);
           view.readFailedInExposure = false;
+          view.onReadConfirmed?.(view.confirmedThrough);
         }, () => {
           const count = (view.readFailures.get(key) ?? 0) + 1;
           view.readFailures.set(key, count);

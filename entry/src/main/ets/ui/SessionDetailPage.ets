@@ -21,7 +21,13 @@ import { BrowserPane } from './BrowserPane';
 import { Notice, actionFocus } from './Chrome';
 import { DetailHeader, HeaderQuickAction } from './DetailHeader';
 import { IconButton, UiIcon } from './IconControls';
-import { drawerFiles, drawerGit, drawerSubtitle, drawerTitle, DrawerWorkspace } from './models/SessionDrawer';
+import {
+  drawerFiles, drawerGit, drawerReadKey, drawerSubtitle, DrawerTabRow, drawerTabRows, drawerTabState, drawerTitle,
+  DrawerWorkspace
+} from './models/SessionDrawer';
+import { HarnessIcon, resolveHarnessKind } from './primitives/HarnessIcon';
+import { SemanticStatusDot, UnreadDotBadge } from './primitives/StatusIndicator';
+import { agentSemanticStatus } from './models/Batch1Polish';
 import { BotDrawerTabsFab } from './BotDrawerTabsSection';
 import { NewTabSheet } from './NewTabSheet';
 import { drawerScrollBottomPadding, safeGestureInset, tabBadgeText } from './models/DrawerTabs';
@@ -69,13 +75,12 @@ function typeLabel(tab: SessionTab): string {
 }
 
 function tabState(tab: SessionTab): string {
-  const status = tab.chatStatus ?? tab.agentStatus;
-  if (status?.interrupted) {
-    return localized($r('app.string.session_state_interrupted'));
-  }
-  switch (status?.state ?? tab.status) {
+  switch (drawerTabState(tab)) {
+    case 'interrupted': return localized($r('app.string.session_state_interrupted'));
+    case 'permission': return localized($r('app.string.agent_status_permission'));
+    case 'monitoring': return localized($r('app.string.agent_status_monitoring'));
     case 'working': return localized($r('app.string.session_state_working'));
-    case 'waiting':
+    case 'waiting': return localized($r('app.string.agent_status_waiting'));
     case 'blocked': return localized($r('app.string.session_state_blocked'));
     case 'done': return localized($r('app.string.session_state_done'));
     case 'ready': return localized($r('app.string.session_state_ready'));
@@ -138,7 +143,9 @@ export struct SessionDetailPage {
   @State @Watch('publishView') private launchOpen: boolean = false;
   @State private launchDraft: AgentLaunchDraft = new AgentLaunchDraft();
   @State private agentOpen: boolean = false;
-  @State private publishedTabs: SessionTab[] = [];
+  @State @Watch('refreshDrawerRows') private publishedTabs: SessionTab[] = [];
+  @State private drawerRows: DrawerTabRow[] = [];
+  private readonly drawerReads = new Map<string, number>();
   private selectionVersion = 0;
   @State private missingTarget: boolean = false;
   @State private activeDraft: ChatDraft = new ChatDraft();
@@ -1071,7 +1078,16 @@ export struct SessionDetailPage {
   private drawerChanged(): void {
     this.publishView();
     this.bindDrawer?.(this.tabsOpen ? () => this.setTabsOpen(false) : undefined);
-    if (this.tabsOpen) this.prepareDrawer();
+    if (this.tabsOpen) {
+      this.refreshDrawerRows();
+      this.prepareDrawer();
+    } else {
+      this.drawerRows = [];
+    }
+  }
+
+  private refreshDrawerRows(): void {
+    if (this.tabsOpen) this.drawerRows = drawerTabRows(this.publishedTabs, this.drawerReads, this.drawerRows);
   }
 
   private prepareDrawer(): void {
@@ -1156,10 +1172,13 @@ export struct SessionDetailPage {
   }
 
   private chooseTab(tab: SessionTab, mode: string): void {
-    if (!this.tabsOpen || !this.tabsReady || !this.present || !this.isCurrentRoute() ||
+    if (!this.drawerActive() || !this.tabsReady || mode === 'unsupported' ||
       this.state !== ConnectionState.Connected) return;
     const current = publishedTab(this.publishedTabs, tab);
-    if (!current || current.browserPageId !== tab.browserPageId) return;
+    if (!current || current.browserPageId !== tab.browserPageId ||
+      this.publishedTabs.filter(item => item.id === tab.id).length !== 1 ||
+      (mode === 'chat' && (!current.sessionId ||
+        this.publishedTabs.filter(item => item.sessionId === current.sessionId).length !== 1))) return;
     this.selectionVersion++;
     this.cancelBrowserFocus();
     this.seekingPane = '';
@@ -1245,6 +1264,15 @@ export struct SessionDetailPage {
       this.paneView = current;
       this.pane = new ViewedPane(this.hostId, this.connectionEpoch, this.worktree!.id, current.target,
         current.kind === 'terminal' ? key : '');
+      const epoch = this.connectionEpoch;
+      const identity = this.identity;
+      this.pane.onReadConfirmed = (through: number) => {
+        if (!this.visible || this.identity !== identity || epoch !== this.connectionEpoch ||
+          (current.kind === 'terminal' && tab.sessionId)) return;
+        const readKey = drawerReadKey(tab);
+        this.drawerReads.set(readKey, Math.max(through, this.drawerReads.get(readKey) ?? 0));
+        this.refreshDrawerRows();
+      };
     }
     this.pane.tab = tab;
     this.pane.visible = current === this.visibleView;
@@ -1272,32 +1300,62 @@ export struct SessionDetailPage {
   }
 
   @Builder
-  tabRow(tab: SessionTab, mode: string) {
+  tabMark(tab: SessionTab, mode: string, state: string) {
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      Row() {
+        if (mode === 'browser') {
+          UiIcon({ glyph: $r('app.media.ui_globe'), iconSize: 20 })
+        } else if ((mode === 'chat' || tab.type === 'terminal') && resolveHarnessKind(tabAgent(tab)) !== 'generic') {
+          HarnessIcon({ harness: tabAgent(tab), iconSize: 21 })
+        } else if (mode === 'chat' || mode === 'terminal') {
+          UiIcon({ glyph: mode === 'chat' ? $r('app.media.ui_message_square') : $r('app.media.ui_terminal'), iconSize: 20 })
+        } else if (tab.type === 'markdown') {
+          UiIcon({ glyph: $r('app.media.ui_file_text'), iconSize: 20 })
+        } else {
+          SymbolGlyph($r('sys.symbol.doc')).fontSize(20).fontColor([$r('app.color.orca_ink')])
+        }
+      }.width(26).height(26).justifyContent(FlexAlign.Center)
+      if (agentSemanticStatus(state) !== 'idle') {
+        Row() {
+          SemanticStatusDot({ status: agentSemanticStatus(state), dotSize: 8 })
+        }.padding(1.5).borderRadius(6).backgroundColor($r('app.color.orca_background')).translate({ x: 2, y: 2 })
+      }
+    }.width(26).height(26).accessibilityLevel('no-hide-descendants')
+  }
+
+  @Builder
+  tabRow(tab: SessionTab, mode: string, state: string, unread: boolean) {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: 12 }) {
-        SymbolGlyph(mode === 'chat' ? $r('sys.symbol.message') : mode === 'terminal' ?
-          $r('sys.symbol.code_square') : $r('sys.symbol.doc'))
-          .fontSize(21).fontColor([$r('app.color.orca_muted')])
+      Row({ space: 9 }) {
+        this.tabMark(tab, mode, state)
         Column({ space: 3 }) {
           Text(tabTitle(tab) + (mode === 'terminal' && tab.sessionId ? ' · ' + localized($r('app.string.session_tab_terminal')) : ''))
             .fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
+            .fontWeight(unread ? FontWeight.Bold : FontWeight.Medium)
             .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          Text([tabAgent(tab), tabState(tab), tab.isActive &&
-            tabState(tab) !== localized($r('app.string.session_state_active_desktop')) ?
-            localized($r('app.string.session_state_active_desktop')) : ''].filter(part => part).join(' · '))
-            .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          if (mode === 'unsupported' || state || tab.isActive) {
+            Text(mode === 'unsupported' ? localized($r('app.string.session_tab_unsupported')) : tabState(tab))
+              .fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (unread) {
+          UnreadDotBadge({ count: 1, dotSize: 7, tone: 'accent' })
+        }
         if (tab.id === this.selectedId && mode === this.mode) {
           SymbolGlyph($r('sys.symbol.checkmark')).fontSize(20).fontColor([$r('app.color.orca_accent')])
         }
       }.width('100%')
-    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 9, right: 12, top: 8, bottom: 8 })
       .borderRadius(RADIUS.control)
+      .enabled(mode !== 'unsupported')
       .backgroundColor(tab.id === this.selectedId && mode === this.mode ?
         $r('app.color.orca_soft_accent') : Color.Transparent)
-      .accessibilityText(tabTitle(tab) + (mode === 'terminal' ? ' · ' + localized($r('app.string.session_tab_terminal')) : '') +
-        ' · ' + tabState(tab) + (tab.id === this.selectedId && mode === this.mode ?
+      .accessibilityText(tabTitle(tab) + ' · ' + (mode === 'terminal' ? localized($r('app.string.session_tab_terminal')) :
+        typeLabel(tab)) + (tabAgent(tab) ? ' · ' + tabAgent(tab) : '') +
+        (unread ? ' · ' + localized($r('app.string.read_state_unread')) : '') +
+        ' · ' + (mode === 'unsupported' ? localized($r('app.string.session_tab_unsupported')) : tabState(tab)) +
+        (tab.id === this.selectedId && mode === this.mode ?
           ' · ' + localized($r('app.string.session_current_tab')) : ''))
       .onClick(() => this.chooseTab(tab, mode))
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
@@ -1415,24 +1473,32 @@ export struct SessionDetailPage {
                 }
               }
             }
-            if (!this.tabsReady || !this.tabs.length) {
+            if (!this.tabsReady || !this.drawerRows.length) {
               ListItem() {
                 Text(this.tabsReady ? $r('app.string.session_empty') : this.problem ||
                   (this.missingTarget ? $r('app.string.session_target_closed') : $r('app.string.session_wait_tabs_publish')))
                   .fontSize(14).fontColor($r('app.color.orca_muted')).padding(12)
               }
             } else {
-              ForEach(this.tabs, (tab: SessionTab) => {
+              ForEach(this.drawerRows, (row: DrawerTabRow) => {
                 ListItem() {
                   Column() {
-                    this.tabRow(tab, tab.type === 'browser' ? 'browser' : tab.sessionId ? 'chat' :
-                      tab.terminal ? 'terminal' : 'unsupported')
-                    if (tab.sessionId && tab.terminal) {
-                      this.tabRow(tab, 'terminal')
+                    if (row.headingCount > 0) {
+                      Text(localized(row.group === 0 ? $r('app.string.bot_items_group_needs_you') :
+                        row.group === 1 ? $r('app.string.session_drawer_working') : $r('app.string.session_drawer_other')) +
+                        ' · ' + row.headingCount.toString())
+                        .fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_secondary'))
+                        .padding({ left: 12, top: 12, bottom: 5 }).width('100%')
+                    }
+                    this.tabRow(row.tab, row.mode, row.state, row.unread)
+                    if (row.tab.sessionId && row.tab.terminal) {
+                      this.tabRow(row.tab, 'terminal', row.state, false)
                     }
                   }
                 }
-              }, (tab: SessionTab) => JSON.stringify(tab))
+              }, (row: DrawerTabRow) => JSON.stringify([drawerReadKey(row.tab), row.tab.browserPageId,
+                row.tab.title, row.tab.customTitle, row.tab.isActive, tabAgent(row.tab), row.state,
+                row.group, row.headingCount, row.unread]))
             }
             if (this.otherWorkspaces.length) {
               ListItem() {

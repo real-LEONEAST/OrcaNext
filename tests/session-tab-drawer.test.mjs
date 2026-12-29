@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
-import { ViewedPane } from '../entry/src/main/ets/app/ViewedActivity.ets';
+import { ViewedActivity, ViewedPane } from '../entry/src/main/ets/app/ViewedActivity.ets';
 import { viewedTabPane } from '../entry/src/main/ets/ui/models/ChatActions.ets';
 import { detailKey, Drafts } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { publishedSession } from '../entry/src/main/ets/ui/models/LaunchPlace.ets';
@@ -28,7 +28,8 @@ function pageFor(tabs = [chat, next, web]) {
   const names = ['setTabsOpen', 'drawerChanged', 'tabsAction', 'chooseTab', 'select', 'selectMode', 'publishView',
     'openNewTab', 'creationBusy', 'canLaunch', 'tabsClosed', 'cancelBrowserFocus', 'applyTabs', 'applyTabSnapshot',
     'missingSession', 'runSessionMenuAction', 'beginTabAction', 'tabScope', 'tabActionReason', 'canSubmitTabAction',
-    'submitTabAction', 'updatePresence', 'createdSession', 'prepareDrawer', 'drawerActive', 'openDrawerTool', 'openTools'];
+    'submitTabAction', 'updatePresence', 'createdSession', 'prepareDrawer', 'drawerActive', 'openDrawerTool', 'openTools',
+    'refreshDrawerRows', 'viewVisibility', 'visibleTail', 'targetReady', 'chooseWorkspace'];
   const methods = names.map(name => session.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
   const js = ts.transpileModule('class Page {\n' + methods.join('\n') + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
@@ -42,6 +43,7 @@ function pageFor(tabs = [chat, next, web]) {
     isCurrentRoute: () => true, connectedTo: () => true, worktree: { id: 'tree' }, exactSession: 'A',
     service: { catalog: { peek() {} } },
     workspaceChoices: () => [],
+    drawerReads: new Map(), drawerRows: [],
     views: [], tabs: [], drafts: new Drafts(), selection: {}, selectionVersion: 0, unavailableWrites: [],
     onSelection() {}, onRestoreMissing() {}, launchDraft: {}, stopTabs() {}, browserFocusRequest: 0,
     bindDrawer(dismiss) { this.dismiss = dismiss; }, coverage: [], onView(view) { this.coverage.push(view?.covered); },
@@ -50,7 +52,7 @@ function pageFor(tabs = [chat, next, web]) {
       animateTo: (ms, change) => { page.animations.push(ms); change(); }
     })
   });
-  for (const key of ['tabsOpen', 'launchOpen', 'detailSheetOpen']) {
+  for (const key of ['tabsOpen', 'launchOpen', 'detailSheetOpen', 'publishedTabs']) {
     const watch = session.match(new RegExp("@Watch\\('(\\w+)'\\) private " + key + ':'))[1];
     let value = false;
     Object.defineProperty(page, key, { get: () => value, set(v) {
@@ -276,4 +278,65 @@ test('other workspaces read only local, fresh, unambiguous cache rows and rechec
   host.error = true;
   assert.deepEqual(choices(), []);
   assert.equal(catalog.stats().fetches, 0);
+});
+
+test('group labels count logical tabs, ordering survives updates and unconfirmed terminal state stays quiet', () => {
+  const terminal = (id, state, extra) => ({ type: 'terminal', id, parentTabId: 'split', leafId: id,
+    terminal: id, agentStatus: { state, ...extra } });
+  const tabs = [web, { ...chat, chatStatus: { state: 'working', workingMode: 'monitoring' } },
+    terminal('left', 'idle'), terminal('right', 'permission'), { ...next, chatStatus: { state: 'waiting' } },
+    { type: 'markdown', id: 'md' }, { type: 'file', id: 'file' }, { ...web, id: 'duplicate' },
+    { ...next, id: 'closed', closed: true }];
+  const page = pageFor(tabs);
+  assert.equal(page.tabsAction().badgeText, '6');
+  page.tabsAction().action();
+  const ids = () => page.drawerRows.map(r => r.tab.id);
+  assert.deepEqual(ids(), ['left', 'right', 'b', 'a', 'web', 'md', 'file']);
+  assert.deepEqual(page.drawerRows.filter(r => r.headingCount).map(r => [r.group, r.headingCount]),
+    [[0, 2], [1, 1], [2, 3]]);
+  assert.equal(page.drawerRows[3].state, 'monitoring');
+  page.applyTabs(frame(tabs.slice().reverse(), 2));
+  assert.deepEqual(ids(), ['left', 'right', 'b', 'a', 'web', 'md', 'file']);
+  page.applyTabs(frame([terminal('left', 'blocked', { restoredUnconfirmed: true }),
+    { ...chat, chatStatus: { state: 'working', interrupted: true } }, web], 3));
+  assert.ok(page.drawerRows.every(row => row.group === 2 && !row.headingCount));
+  assert.equal(page.drawerRows[0].state, '');
+  assert.equal(drawer.drawerTabRows([chat], new Map())[0].headingCount, 0);
+  assert.deepEqual(drawer.drawerTabRows([], new Map()), []);
+});
+
+test('only the visible tail and accepted read remove the exact dot, preserving newer and sibling activity', async () => {
+  const a = { ...chat, unread: true, unreadAt: 100 };
+  const b = { ...next, unread: true, unreadAt: 102 };
+  const page = pageFor([a, b]);
+  const controller = new ViewedActivity();
+  const reads = [];
+  let confirm;
+  page.onView = pane => pane ? controller.sync(pane, 1, true, [], undefined, {
+    read(target) { reads.push(target); return new Promise(resolve => confirm = resolve); },
+    failed() {}, seen: async () => true
+  }) : controller.leave();
+  const open = () => page.tabsAction().action();
+  open();
+  page.chooseTab(b, 'chat');
+  const view = page.views[0];
+  page.viewVisibility(view, true);
+  open();
+  page.visibleTail(view, { sessionId: 'B', connectionEpoch: 1, contentVersion: 1, atTail: true });
+  assert.equal(reads.length, 0);
+  page.dismiss();
+  assert.equal(reads[0].through, 102);
+  open();
+  assert.ok(page.drawerRows.every(r => r.unread));
+  confirm(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(page.drawerRows.every(r => r.unread));
+  page.dismiss();
+  open();
+  assert.equal(reads.length, 2);
+  confirm(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(page.drawerRows.map(r => r.unread), [true, false]);
+  page.applyTabs(frame([a, { ...b, unreadAt: 103 }], 2));
+  assert.ok(page.drawerRows.every(r => r.unread));
 });

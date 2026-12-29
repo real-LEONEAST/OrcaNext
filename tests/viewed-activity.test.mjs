@@ -196,10 +196,11 @@ test('the actual session handlers fence A-B-A callbacks, overlays, synthetic pre
   const f = fixture();
   const other = { ...tab, id: 'b', sessionId: 'b' };
   const page = component(session, ['select', 'selectMode', 'publishView', 'viewVisibility', 'visibleTail', 'targetReady'], {
+    drawerReads: new Map(), refreshDrawerRows() {},
     views: [], selection: {}, tabs: [tab, other], drafts: { chat() {} }, hostId: 'a', worktree: { id: 'tree' },
     state: connected, tabsReady: true, connectionEpoch: 1, publishedChats: true, visible: true, onSelection() {},
     onView: view => view ? f.sync(view) : f.controller.leave()
-  });
+  }, { drawerReadKey: tab => tab.id });
   const enter = selected => {
     page.select(selected, 'chat');
     const view = page.views[0];

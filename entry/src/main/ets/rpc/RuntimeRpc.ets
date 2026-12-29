@@ -300,6 +300,8 @@ function retainActivityUnread(rows: Array<BotConversation | RuntimeBotChatTreeRo
 
 interface TabAgentStatus {
   state: string;
+  restoredUnconfirmed?: boolean;
+  workingMode?: string;
   agentType?: string;
   interrupted?: boolean;
 }
