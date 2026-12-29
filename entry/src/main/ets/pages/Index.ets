@@ -66,10 +66,12 @@ import {
   botChatTab,
   botDrawerTabCount,
   botTabsNeedingYou,
+  drawerScrollBottomPadding,
   drawerTabTitle,
   mergeDrawerWebTabs,
   normalizeNewTabUrl,
   partitionBotDrawerChats,
+  safeGestureInset,
   sameBotTabOwner,
   sessionBrowserTabs,
   tabBadgeText
@@ -1759,6 +1761,11 @@ struct BotDetail {
 
   private setChatsOpen(open: boolean, revealHistory: boolean = false): void {
     if (open) {
+      try {
+        this.getUIContext().getFocusController().clearFocus();
+      } catch {
+        // Ignore when the UI context is unavailable during teardown or unit tests.
+      }
       const partition = this.switcherPartition();
       const viewingHistory = !this.viewingPage && partition.history.some(item => item.id === this.chat.id);
       const unreadHistory = revealHistory && !partition.active.some(item => item.id !== this.chat.id &&
@@ -1845,7 +1852,7 @@ struct BotDetail {
 
   @Builder
   chatSwitcherDrawer() {
-    Stack({ alignContent: Alignment.End }) {
+    Stack({ alignContent: Alignment.BottomEnd }) {
       Column()
         .width('100%').height('100%')
         .backgroundColor(this.theme === 'dark' ? 'rgba(0, 0, 0, 0.52)' : 'rgba(0, 0, 0, 0.24)')
@@ -2013,11 +2020,13 @@ struct BotDetail {
                 }.width('100%')
               }.width('100%').alignItems(HorizontalAlign.Start)
             }
-            }.width('100%').padding({ left: 10, right: 10, bottom: 84 }).alignItems(HorizontalAlign.Start)
+            }.width('100%').padding({ left: 10, right: 10, bottom: drawerScrollBottomPadding(true, this.gestureInset) })
+              .alignItems(HorizontalAlign.Start)
           }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
           BotDrawerTabsFab({
             visible: true, connected: this.state === ConnectionState.Connected,
             creating: this.webCreating || this.newTabBusy,
+            bottomInset: this.gestureInset,
             onNewTab: () => this.openNewTab()
           })
         }.width('100%').layoutWeight(1)
@@ -2028,6 +2037,11 @@ struct BotDetail {
       .border({ width: { left: 0.5 }, color: this.theme === 'dark' ? 'rgba(255, 255, 255, 0.14)' : 'rgba(10, 10, 10, 0.08)' })
       .transition(this.reducedEffects ? TransitionEffect.IDENTITY :
         TransitionEffect.move(TransitionEdge.END).animation(motionAnimateParam(PANEL_MS, false, Curve.EaseOut)))
+      if (safeGestureInset(this.gestureInset) > 0) {
+        // Keep scrolled drawer rows visible behind the gesture indicator without allowing taps underneath.
+        Row().width('100%').height(safeGestureInset(this.gestureInset)).backgroundColor(Color.Transparent)
+          .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
+      }
     }.width('100%').height('100%')
   }
 
@@ -2102,7 +2116,7 @@ struct BotDetail {
         } else {
           ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
             ChatPane({ service: this.service, hostId: this.route!.hostId,
-              gestureInset: this.chatsOpen ? 0 : this.gestureInset, sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
+              gestureInset: this.gestureInset, sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
               botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
               worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
               disclosures: this.disclosures, active: this.present,
@@ -2127,11 +2141,11 @@ struct BotDetail {
           }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
         }
       }.width('100%').height('100%')
+        .padding({ bottom: this.viewingPage || !this.chat.id ? this.gestureInset : 0 })
       if (this.chatsOpen) {
         this.chatSwitcherDrawer()
       }
     }.width('100%').height('100%')
-    .padding({ bottom: this.viewingPage || !this.chat.id || this.chatsOpen ? this.gestureInset : 0 })
     .bindSheet($$this.newTabOpen, this.newTabSheet(this.route!), {
       title: { title: localized($r('app.string.ws_new_tab')) }, height: SheetSize.MEDIUM, showClose: true,
       blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark'),

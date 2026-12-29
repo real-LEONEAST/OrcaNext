@@ -72,6 +72,22 @@ export function tabBadgeText(count: number): string {
   return count > 99 ? '99+' : count.toString();
 }
 
+export function safeGestureInset(gestureInset: number): number {
+  return Number.isFinite(gestureInset) && gestureInset > 0 ? gestureInset : 0;
+}
+
+export function sheetGestureInset(gestureInset: number, bottomDocked: boolean): number {
+  return bottomDocked ? safeGestureInset(gestureInset) : 0;
+}
+
+export function drawerFabBottomPadding(gestureInset: number): number {
+  return 12 + safeGestureInset(gestureInset);
+}
+
+export function drawerScrollBottomPadding(hasFab: boolean, gestureInset: number): number {
+  return (hasFab ? 84 : 16) + safeGestureInset(gestureInset);
+}
+
 // A terminal split has several selectable leaves but only one header tab.
 // Browser listings use page IDs, while session snapshots also carry tab IDs.
 export function visibleTabCount(tabs: SessionTab[], webTabs: DrawerWebTab[] = []): number {

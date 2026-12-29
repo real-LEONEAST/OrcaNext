@@ -69,7 +69,7 @@ test('elapsed title and details use the same compact transparent layout at the t
   assert.match(title, feedback);
   assert.match(title, /focusBox\(actionFocus\(\)\)/);
   assert.match(elapsed, /chat_turn_details[^]*?\.onClick\(\(\) => this\.turnDetailsOpen = !this\.turnDetailsOpen\)/);
-  assert.match(elapsed, /WorkingSpinnerRing\(\{ ringSize: 14 \}\)[^]*?fontSize\(META\.fontSize\)[^]*?TABULAR_NUMS_FEATURE[^]*?\.maxLines\(1\)/);
+  assert.match(elapsed, /WorkingSpinnerRing\(\{ ringSize: 14, paused: !this\.active \}\)[^]*?fontSize\(META\.fontSize\)[^]*?TABULAR_NUMS_FEATURE[^]*?\.maxLines\(1\)/);
   assert.match(elapsed, /\.layoutWeight\(1\)\s+DisclosureArrow\(\{ expanded: this\.turnDetailsOpen \}\)\s+\}\.width\('100%'\)/);
   const detail = section(elapsed, 'if (this.turnDetailsOpen)', 'maxWidth: 780');
   assert.match(detail, /\}\s*\.width\('100%'\)/);

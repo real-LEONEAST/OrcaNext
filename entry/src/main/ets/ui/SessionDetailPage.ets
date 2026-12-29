@@ -22,7 +22,7 @@ import { Notice, actionFocus } from './Chrome';
 import { DetailHeader, HeaderQuickAction } from './DetailHeader';
 import { BotDrawerTabsFab } from './BotDrawerTabsSection';
 import { NewTabSheet } from './NewTabSheet';
-import { tabBadgeText } from './models/DrawerTabs';
+import { drawerScrollBottomPadding, sheetGestureInset, tabBadgeText } from './models/DrawerTabs';
 import { ChatDraft, detailKey, DisclosureState, Drafts, SessionSelection } from './models/DetailState';
 import { sessionTabForPane, viewedTabPane } from './models/ChatActions';
 import { historyWorkspacePath } from './models/AgentHistoryRows';
@@ -122,6 +122,7 @@ export struct SessionDetailPage {
   @State private hostName: string = '';
   @State private transport?: TransportType = undefined;
   @State @Watch('publishView') private tabsOpen: boolean = false;
+  @State private tabSheetBottom: boolean = true;
   @State @Watch('publishView') private launchOpen: boolean = false;
   @State private launchDraft: AgentLaunchDraft = new AgentLaunchDraft();
   @State private agentOpen: boolean = false;
@@ -1047,6 +1048,10 @@ export struct SessionDetailPage {
     }
   }
 
+  private tabSheetGestureInset(): number {
+    return sheetGestureInset(this.gestureInset, this.tabSheetBottom);
+  }
+
   private tabsClosed(): void {
     this.tabsOpen = false;
     this.launchOpen = false;
@@ -1228,7 +1233,7 @@ export struct SessionDetailPage {
         onClose: () => this.tabsClosed()
       })
     } else {
-      Column({ space: 8 }) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
         List() {
           ForEach(this.tabs, (tab: SessionTab) => {
             ListItem() {
@@ -1241,10 +1246,18 @@ export struct SessionDetailPage {
               }
             }
           }, (tab: SessionTab) => JSON.stringify(tab))
-        }.width('100%').layoutWeight(1).padding({ left: 12, right: 12, top: 8 }).scrollBar(BarState.Off)
+        }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8 })
+          .contentEndOffset(drawerScrollBottomPadding(this.worktree?.isArchived !== true, this.tabSheetGestureInset()))
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+          .scrollBar(BarState.Off)
         BotDrawerTabsFab({ visible: this.worktree?.isArchived !== true, connected: this.canLaunch(),
-          creating: this.creationBusy(), onNewTab: () => this.openNewTab() })
-      }.width('100%').height('100%')
+          creating: this.creationBusy(), bottomInset: this.tabSheetGestureInset(), onNewTab: () => this.openNewTab() })
+        if (this.tabSheetGestureInset() > 0) {
+          // Keep scrolled tabs visible behind the gesture indicator without letting taps hit rows underneath.
+          Row().width('100%').height(this.tabSheetGestureInset()).backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
+        }
+      }.width('100%').height('100%').expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
   }
 
@@ -1574,6 +1587,9 @@ export struct SessionDetailPage {
         title: { title: this.agentOpen ? localized($r('app.string.session_new_agent')) :
           this.launchOpen ? localized($r('app.string.ws_new_tab')) : localized($r('app.string.session_tabs')) },
         height: SheetSize.MEDIUM, showClose: true, backgroundColor: $r('app.color.orca_background'),
+        onTypeDidChange: (type: SheetType) => {
+          this.tabSheetBottom = type === SheetType.BOTTOM;
+        },
         onWillDismiss: (action: DismissSheetAction) => {
           if (!this.launchDraft.busy) {
             action.dismiss();
