@@ -3,7 +3,7 @@ import type { SharedNeedsYou } from './BotItemCounts';
 import { bindBotDirectory } from './BotConversations';
 import { agentNeedsYou, AgentActivityRow } from '../rpc/AgentActivity';
 import { BotGroup } from '../rpc/BotGroupsRpc';
-import { BOTS_MOBILE, BotLiveState, summarizeBotLive } from '../rpc/BotRpc';
+import { BOTS_MOBILE, BotLiveState, collectBotLiveEvidence, summarizeBotLive } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotSidebarFolder, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { botCreateTarget, BotCreateTarget } from '../ui/models/BotCreateTargets';
@@ -27,6 +27,8 @@ export interface HomeBotRow extends SyncState {
   needsYouCount: number;
   workingCount: number;
   workerCount?: number;
+  workerPaneKeys?: string[];
+  idlePaneTimes?: Record<string, number>;
   unread?: boolean;
   liveState?: BotLiveState;
   preview?: string;
@@ -45,10 +47,37 @@ export interface HomeBotHost extends SyncState {
 interface BotLiveCache {
   workingCount: number;
   workerCount: number;
+  workerPaneKeys: string[];
+  idlePaneTimes: Record<string, number>;
   unread: boolean;
   liveState: BotLiveState;
   preview: string;
   lastActiveAt: number;
+}
+
+function sameStringList(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameNumberMap(left: Record<string, number>, right: Record<string, number>): boolean {
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) {
+    return false;
+  }
+  for (const key of keys) {
+    if (left[key] !== right[key]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class BotCatalog {
@@ -342,9 +371,12 @@ export class HomeBots {
           return;
         }
         const summary = summarizeBotLive(tree.chats ?? [], 0);
+        const evidence = collectBotLiveEvidence(tree.chats ?? []);
         const next: BotLiveCache = {
           workingCount: summary.workingCount,
           workerCount: summary.workerCount,
+          workerPaneKeys: evidence.workerPaneKeys,
+          idlePaneTimes: evidence.idlePaneTimes,
           unread: summary.unread,
           liveState: summary.state,
           preview: summary.preview,
@@ -352,6 +384,8 @@ export class HomeBots {
         };
         const prior = catalog.live.get(botId);
         if (!prior || prior.workingCount !== next.workingCount || prior.workerCount !== next.workerCount ||
+          !sameStringList(prior.workerPaneKeys, next.workerPaneKeys) ||
+          !sameNumberMap(prior.idlePaneTimes, next.idlePaneTimes) ||
           prior.unread !== next.unread || prior.liveState !== next.liveState ||
           prior.preview !== next.preview || prior.lastActiveAt !== next.lastActiveAt) {
           catalog.live.set(botId, next);
@@ -414,6 +448,8 @@ export class HomeBots {
             needsYouCount,
             workingCount: live?.workingCount ?? 0,
             workerCount: live?.workerCount ?? 0,
+            workerPaneKeys: live?.workerPaneKeys,
+            idlePaneTimes: live?.idlePaneTimes,
             unread: live?.unread ?? false,
             liveState: live?.liveState,
             preview: live?.preview,

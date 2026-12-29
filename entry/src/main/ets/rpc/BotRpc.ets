@@ -1,3 +1,4 @@
+import { chatPaneKey } from './AgentActivity';
 import { t } from '../ui/models/Localizer';
 import type { DesktopBot } from './RuntimeRpc';
 
@@ -636,6 +637,56 @@ export function countRunningWorkers(running?: BotRunWorker[], runningTotal?: num
     return active + overflow;
   }
   return total;
+}
+
+export interface BotLiveEvidence {
+  workerPaneKeys: string[];
+  idlePaneTimes: Record<string, number>;
+}
+
+function recordIdlePane(idlePaneTimes: Record<string, number>, paneKey: string, at: number): void {
+  if (!paneKey || !Number.isFinite(at) || at <= 0) {
+    return;
+  }
+  const previous = idlePaneTimes[paneKey] ?? 0;
+  if (at > previous) {
+    idlePaneTimes[paneKey] = at;
+  }
+}
+
+export function collectBotLiveEvidence(chats: BotChatTreeRow[]): BotLiveEvidence {
+  const workerPanes = new Set<string>();
+  const idlePaneTimes: Record<string, number> = {};
+  for (const chat of chats) {
+    if (chat.closed || chat.run) {
+      continue;
+    }
+    if (Array.isArray(chat.running)) {
+      for (const worker of chat.running) {
+        const key = typeof worker?.paneKey === 'string' ? worker.paneKey.trim() : '';
+        if (key) {
+          workerPanes.add(key);
+        }
+      }
+    }
+    if (chat.live === 'idle') {
+      const lastAt = typeof chat.lastActiveAt === 'number' && Number.isFinite(chat.lastActiveAt) ? chat.lastActiveAt : 0;
+      const doneAt = typeof chat.turnDone?.at === 'number' && Number.isFinite(chat.turnDone.at) ? chat.turnDone.at : 0;
+      const at = Math.max(lastAt, doneAt);
+      if (at > 0) {
+        if (typeof chat.liveSessionId === 'string' && chat.liveSessionId.trim()) {
+          recordIdlePane(idlePaneTimes, chatPaneKey(chat.liveSessionId.trim()), at);
+        }
+        if (typeof chat.chatId === 'string' && chat.chatId.trim()) {
+          recordIdlePane(idlePaneTimes, chatPaneKey(chat.chatId.trim()), at);
+        }
+        if (typeof chat.turnDone?.paneKey === 'string' && chat.turnDone.paneKey.trim()) {
+          recordIdlePane(idlePaneTimes, chat.turnDone.paneKey.trim(), at);
+        }
+      }
+    }
+  }
+  return { workerPaneKeys: Array.from(workerPanes).sort(), idlePaneTimes };
 }
 
 export function summarizeBotLive(chats: BotChatTreeRow[], needsYouCount: number = 0): BotLiveSummary {

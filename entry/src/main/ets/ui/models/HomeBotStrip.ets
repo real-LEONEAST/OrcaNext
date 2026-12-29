@@ -54,19 +54,32 @@ class Activity {
   readonly unread = new Set<string>();
   time = 0;
 
-  add(agent: AgentActivityRow): void {
+  add(agent: AgentActivityRow, row?: HomeBotRow): void {
     this.needsYou = this.needsYou || agentNeedsYou(agent.status);
-    const isChildWorker = typeof agent.parentPaneKey === 'string' && agent.parentPaneKey.trim().length > 0;
+    const hasParent = typeof agent.parentPaneKey === 'string' && agent.parentPaneKey.trim().length > 0;
+    const knownWorker = !!row?.workerPaneKeys?.length && !!agent.paneKey &&
+      row.workerPaneKeys.includes(agent.paneKey);
+    const isChildWorker = hasParent || knownWorker;
     if (isChildWorker) {
       if (agentRunning(agent.status)) {
         this.workerRunningCount += 1;
       }
     } else if (agent.status === 'working') {
-      this.ownWorking = true;
+      const idleAt = agent.paneKey ? row?.idlePaneTimes?.[agent.paneKey] : undefined;
+      const agentAt = Math.max(
+        Number.isFinite(agent.time) && agent.time > 0 ? agent.time : 0,
+        typeof agent.stateStartedAt === 'number' && Number.isFinite(agent.stateStartedAt) && agent.stateStartedAt > 0 ?
+          agent.stateStartedAt : 0
+      );
+      const supersededByIdle = typeof idleAt === 'number' && Number.isFinite(idleAt) && idleAt > 0 && agentAt <= idleAt;
+      if (!supersededByIdle) {
+        this.ownWorking = true;
+      }
     } else if (agent.status === 'monitoring') {
       this.monitoring = true;
     }
-    if (!isChildWorker && agent.unread && agent.paneKey) {
+    const agentUnread = row?.liveState !== undefined ? (agent.paneUnread !== false && agent.unread) : agent.unread;
+    if (!isChildWorker && agentUnread && agent.paneKey) {
       this.unread.add(agent.paneKey);
     }
     if (Number.isFinite(agent.time)) {
@@ -193,14 +206,14 @@ function disambiguate(items: StripItem[]): void {
 
 export function homeBotStrip(rows: HomeBotRow[], hosts: HomeBotHost[], agents: AgentActivityRow[],
   pins: HomePinState, offlineHosts: Set<string> = new Set<string>()): StripItem[] {
-  const folders = new Map<string, Activity>();
+  const folderAgents = new Map<string, AgentActivityRow[]>();
   const panes = new Map<string, AgentActivityRow>();
   for (const agent of agents) {
     if (typeof agent.worktreeId === 'string' && agent.worktreeId.startsWith('folder:')) {
       const key = scoped(agent.hostId, agent.worktreeId);
-      const activity = folders.get(key) ?? new Activity();
-      activity.add(agent);
-      folders.set(key, activity);
+      const list = folderAgents.get(key) ?? [];
+      list.push(agent);
+      folderAgents.set(key, list);
     }
     if (agent.paneKey) {
       panes.set(scoped(agent.hostId, agent.paneKey), agent);
@@ -210,7 +223,13 @@ export function homeBotStrip(rows: HomeBotRow[], hosts: HomeBotHost[], agents: A
   for (const row of rows) {
     const key = homePinKey(row.hostId, 'bot', row.bot.id);
     const folder = botFolderWorktreeTarget(row.bot.folderWorkspaceId).slice(3);
-    const activity = folder ? folders.get(scoped(row.hostId, folder)) ?? new Activity() : new Activity();
+    const activity = new Activity();
+    if (folder) {
+      const list = folderAgents.get(scoped(row.hostId, folder)) ?? [];
+      for (const agent of list) {
+        activity.add(agent, row);
+      }
+    }
     const offline = offlineHosts.has(row.hostId);
     const workers = Math.max(row.workerCount ?? 0, activity.workerRunningCount);
     items.set(key, { key, hostId: row.hostId, id: row.bot.id, name: row.bot.name, source: row.hostName, row,
