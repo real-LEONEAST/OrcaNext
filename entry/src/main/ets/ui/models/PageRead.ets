@@ -3,6 +3,50 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 export type ReadPhase = 'idle' | 'loading' | 'slow' | 'ready' | 'failed';
 type ReadOperation = 'worktree.list' | 'repo.list' | 'bots.list' | 'bots.chats';
 
+export const LOADING_DELAY_MS = 300;
+export const LOADING_FADE_MS = 150;
+
+export class DelayedReveal {
+  private timer: number = -1;
+  private generation: number = 0;
+  private shown: boolean = false;
+  private active: boolean = false;
+
+  get isVisible(): boolean {
+    return this.shown;
+  }
+
+  start(delayMs: number, onReveal: () => void): void {
+    this.cancel();
+    this.active = true;
+    const generation = this.generation;
+    const wait = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
+    if (wait === 0) {
+      this.shown = true;
+      onReveal();
+      return;
+    }
+    this.shown = false;
+    this.timer = setTimeout(() => {
+      this.timer = -1;
+      if (this.active && this.generation === generation) {
+        this.shown = true;
+        onReveal();
+      }
+    }, wait);
+  }
+
+  cancel(): void {
+    this.generation++;
+    this.active = false;
+    this.shown = false;
+    if (this.timer !== -1) {
+      clearTimeout(this.timer);
+      this.timer = -1;
+    }
+  }
+}
+
 export class ReadState {
   phase: ReadPhase = 'idle';
   problem: string = '';
