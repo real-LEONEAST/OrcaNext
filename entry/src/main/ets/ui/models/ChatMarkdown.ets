@@ -2,7 +2,7 @@ import { t } from './Localizer';
 import type { ChatContentFields, ChatItemBody } from '../../rpc/RuntimeRpc';
 import { visibleBotMentions } from './ChatMentions';
 import { ChatMediaRef as RpcChatMediaRef, visualDirective } from '../../rpc/ChatMedia';
-import { allowedChatImageSource, immutableChatAttachment } from './ChatImageReads';
+import { allowedChatImageSource, chatBlockType, immutableChatAttachment } from './ChatImageReads';
 
 // Access scope is assigned when projecting host blocks, never read from the wire.
 export interface ChatMediaRef extends RpcChatMediaRef {
@@ -569,10 +569,10 @@ function textSections(source: string, allowVisuals: boolean): ChatSection[] {
 }
 
 function sectionsFor(kind: string, fields: ChatContentFields, role: string, imageOperation: boolean = false): ChatSection[] {
-  const type = kind.toLowerCase().replace(/_/g, '-');
   const text = typeof fields.text === 'string' ? fields.text : '';
   const name = [fields.name, fields.title, fields.filename].find(value => typeof value === 'string' && value) ?? '';
   const location = [fields.path, fields.url].find(value => typeof value === 'string' && value) ?? '';
+  const type = chatBlockType(kind, role, location).toLowerCase().replace(/_/g, '-');
   if (type === 'reasoning' || type === 'thinking' || (type === 'text' && role === 'reasoning')) {
     const detail = text.trim() ? text : detailText(fields.detail ?? fields.summary);
     return detail.trim() ?

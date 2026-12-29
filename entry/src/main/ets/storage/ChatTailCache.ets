@@ -1,3 +1,4 @@
+import { chatBlockType } from '../ui/models/ChatImageReads';
 import { ReadingPosition, validPosition } from '../ui/models/ReadingAnchor';
 import { utf8 } from '../protocol/Bytes';
 import { AgentMail, agentMail, chatMessageText, inputSource, mailCategory, mailHarness, mailItems } from '../rpc/AgentMail';
@@ -256,9 +257,10 @@ function previewOrderedBlocks(item: ChatItem): ChatTextBlock[] {
         entry.presentation = presentation;
       }
       blocks.push(entry);
-    } else if (/^(?:attachment|file(?:[-_]ref)?|image(?:[-_]ref)?)$/.test(block.type)) {
+    } else if (/^(?:attachment|file(?:[-_]ref)?|image(?:[-_]ref|Ref)?)$/.test(block.type)) {
+      const type = chatBlockType(block.type, role, block.path || block.url || '');
       const label = [block.name, block.filename, block.alt].find(value => typeof value === 'string' && value);
-      const entry: ChatTextBlock = { type: block.type, name: label ? previewText(label).slice(0, 180) : undefined };
+      const entry: ChatTextBlock = { type, name: label ? previewText(label).slice(0, 180) : undefined };
       if (presentation) {
         entry.presentation = presentation;
       }

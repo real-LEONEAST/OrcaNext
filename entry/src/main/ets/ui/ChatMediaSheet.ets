@@ -586,6 +586,8 @@ export struct BotItemPicture {
 export struct ChatImageThumbnail {
   @Prop showName: boolean = true;
   @Prop userPhoto: boolean = false;
+  @Prop card: boolean = false;
+  @Prop behind: boolean = false;
   @State private ratio: number = 4 / 3;
   @Require @Prop @Watch('onMediaChanged') media: ChatMediaRef;
   imageReads?: ChatImageReads<image.PixelMap> = undefined;
@@ -705,7 +707,7 @@ export struct ChatImageThumbnail {
     if (this.loading) {
       return localized($r('app.string.tool_loading'));
     }
-    return this.failed ? localized($r('app.string.agent22_media_read_error')) : '';
+    return this.failed && this.media.source ? localized($r('app.string.agent22_media_read_error')) : '';
   }
 
   private openImage(): void {
@@ -717,8 +719,9 @@ export struct ChatImageThumbnail {
   @Builder
   pictureFrame() {
     Image(this.picture!)
-      .width('100%').aspectRatio(this.userPhoto ? this.ratio : 4 / 3).objectFit(ImageFit.Contain)
-      .constraintSize({ maxWidth: this.userPhoto ? Math.min(200, 240 * this.ratio) : 200 })
+      .width('100%').aspectRatio(this.card ? 1.2 : this.userPhoto ? this.ratio : 4 / 3)
+      .objectFit(this.card ? ImageFit.Cover : ImageFit.Contain).draggable(false)
+      .constraintSize({ maxWidth: this.userPhoto && !this.card ? Math.min(200, 240 * this.ratio) : 200 })
       .backgroundColor(this.userPhoto ? Color.Transparent : $r('app.color.orca_panel'))
       .border({ width: this.userPhoto ? 0 : 0.5, color: $r('app.color.orca_border_subtle') })
       .borderRadius(RADIUS.control).clip(true)
@@ -728,18 +731,28 @@ export struct ChatImageThumbnail {
 
   @Builder
   placeholderFrame() {
-    Column({ space: 6 }) {
-      Text(this.statusText()).fontSize(CHAT_META.fontSize).lineHeight(lineHeightFp(CHAT_META))
-        .fontColor($r('app.color.orca_muted')).textAlign(TextAlign.Center).padding({ left: 8, right: 8 })
-      if (this.online && this.failed) {
-        Button(localized($r('app.string.action_retry')), { type: ButtonType.Normal }).height(32)
-          .borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
-          .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
-          .onClick(() => this.load())
+    Column({ space: 5 }) {
+      if (!this.behind) {
+        if (this.loading) {
+          LoadingProgress().width(22).height(22).color($r('app.color.orca_secondary'))
+        } else {
+          SymbolGlyph($r('sys.symbol.picture')).fontSize(22).fontColor([$r('app.color.orca_secondary')])
+        }
+        if (this.online && this.failed && this.media.source) {
+          Button(localized($r('app.string.action_retry')), { type: ButtonType.Normal }).height(32)
+            .borderRadius(RADIUS.tile).backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+            .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+            .onClick(() => this.load())
+        } else {
+          Text(this.statusText() || localized($r('app.string.agent22_media_image')))
+            .fontSize(13).minFontSize(10).maxFontSize(13).maxLines(2).textAlign(TextAlign.Center)
+            .fontColor($r('app.color.orca_secondary')).padding({ left: 6, right: 6 })
+        }
       }
-    }.width('100%').aspectRatio(4 / 3).justifyContent(FlexAlign.Center)
-      .backgroundColor(this.userPhoto ? Color.Transparent : $r('app.color.orca_panel'))
-      .border({ width: this.userPhoto ? 0 : 0.5, color: $r('app.color.orca_border_subtle') })
+    }.width('100%').aspectRatio(this.card ? 1.2 : 4 / 3).constraintSize({ minHeight: 76 })
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.behind ? $r('app.color.orca_panel') : $r('app.color.orca_raised'))
+      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
       .borderRadius(RADIUS.control).clip(true)
       .accessibilityText(this.displayName() + '，' + this.statusText())
   }

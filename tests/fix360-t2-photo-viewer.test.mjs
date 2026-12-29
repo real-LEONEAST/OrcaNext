@@ -64,13 +64,12 @@ for (const n of [1, 2, 4]) {
   });
 }
 
-test('only user photos get the unframed aspect ratio, and every exposed layer uses the same tap handler', () => {
-  const photos = message.slice(message.indexOf('  userPhoto('), message.indexOf('  private imageMedia('));
-  assert.match(photos, /userPhoto: true[^]*?this\.openPhoto\(index, media\)/);
-  assert.equal(message.match(/userPhoto: true/g).length, 1);
-  assert.doesNotMatch(photos, /HitTestMode\.Block|no-hide-descendants/);
-  assert.match(photos, /ForEach\(layout\.stack,[^]*?this\.userPhoto\(index\)/);
-  assert.match(sheet, /aspectRatio\(this\.userPhoto \? this\.ratio : 4 \/ 3\)/);
+test('only user photos use the deck, which opens the selected occurrence and preserves single-image proportions', () => {
+  const deck = ui('PhotoDeck');
+  assert.match(message, /PhotoDeck\(\{ photos: this\.layoutPhotos\(\)\.photos\.map[^]*?this\.openPhoto\(this\.layoutPhotos\(\)\.photos\[position\], media\)/);
+  assert.match(deck, /userPhoto: true[^]*?this\.select\(index\)/);
+  assert.doesNotMatch(message, /userPhoto: true/);
+  assert.match(sheet, /aspectRatio\(this\.card \? 1\.2 : this\.userPhoto \? this\.ratio : 4 \/ 3\)/);
   assert.match(sheet, /Math\.min\(200, 240 \* this\.ratio\)/);
   assert.match(sheet, /PanGesture\(\{ fingers: 1, direction: PanDirection\.Horizontal,[^]*?\.tag\('photoPage'\)[^]*?finishSwipe\(event\)/);
   assert.match(sheet, /this\.photoIndex \+ 1[^]*?' \/ '[^]*?this\.gallery\.images\.length/);
@@ -336,4 +335,50 @@ test('invalidated preview decodes are discarded before cache insertion or displa
   assert.equal(view.loading, false);
   assert.equal(pixels[0].released, 1);
   close();
+});
+
+test('a missing or unreadable sent derivative falls back once to the verified host and leaves failures retryable', async () => {
+  for (const mode of ['miss', 'disk', 'corrupt', 'refused']) {
+    let refused = mode === 'refused';
+    const { parent, thumb, service, calls, close } = fixture(gallery(1), { sent: mode === 'corrupt',
+      read: () => { if (refused) throw new Error('permission_denied'); return remote; } });
+    if (mode === 'disk') service.sentImages.read = async () => { throw new Error('unavailable'); };
+    if (mode === 'corrupt') {
+      const decode = parent.decodeChatThumbnailSource.bind(parent);
+      parent.decodeChatThumbnailSource = (data, active) => data === local ? Promise.reject(new Error('bad jpeg')) :
+        decode(data, active);
+    }
+    thumb.load();
+    await settle();
+    assert.deepEqual(calls, [['tree', path(0)]]);
+    if (refused) {
+      assert.equal(thumb.picture, undefined);
+      assert.equal(thumb.failed, true);
+      assert.equal(thumb.loading, false);
+      refused = false;
+      thumb.load();
+      await settle();
+      assert.equal(calls.length, 2);
+    }
+    assert.equal(thumb.picture.uri, remote);
+    close();
+  }
+});
+
+test('a sent preview miss followed by cancellation, session switch or re-pair cannot deliver late pixels', async () => {
+  for (const change of ['cancel', 'session', 'pair']) {
+    const gate = Promise.withResolvers();
+    const { thumb, calls, parent, host, pixels, close } = fixture(gallery(1), { sent: false, read: () => gate.promise });
+    thumb.load();
+    await settle();
+    assert.equal(calls.length, 1);
+    if (change === 'cancel') thumb.aboutToDisappear();
+    if (change === 'session') parent.sessionId = 'another';
+    if (change === 'pair') host.profile.cacheIncarnation = 'another';
+    gate.resolve(remote);
+    await settle();
+    assert.equal(thumb.picture, undefined);
+    assert.equal(pixels.length, 0);
+    close();
+  }
 });

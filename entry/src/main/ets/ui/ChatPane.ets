@@ -70,7 +70,7 @@ import { META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { AttachmentIssue, attachmentNotice, ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
-import { CHAT_NETWORK_PAGE_SIZE } from '../storage/CachePolicy';
+import { ANCHOR_PAGE_LIMIT, CHAT_NETWORK_PAGE_SIZE } from '../storage/CachePolicy';
 import { ChatCacheLocation } from '../storage/ChatTailCache';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { ChatMediaRef, chatSections } from './models/ChatMarkdown';
@@ -275,6 +275,10 @@ export struct ChatPane {
   private readonly scroller = new ListScroller();
   private readonly reader = new ReadingAnchor();
   private firstVisible = 0;
+  private lastVisible = -1;
+  private photoHistoryTimer = -1;
+  private photoHistoryPages = 0;
+  private photoCursor = -1;
   @State private unreadBelow: boolean = false;
   private readonly dockScroller = new Scroller();
   @State private dockHeight: number = COMPOSER_MIN_HEIGHT + SPACING.sm;
@@ -370,6 +374,8 @@ export struct ChatPane {
     this.service!.drafts.storage?.flush();
     this.service!.chatTails.flush().catch(() => {});
     this.visible = false;
+    clearTimeout(this.photoHistoryTimer);
+    this.photoHistoryTimer = -1;
     this.draft.mounted = Math.max(0, this.draft.mounted - 1);
     this.draft.releasePreview();
     this.service!.chatTails.unpin(this.hostId, this.sessionId);
@@ -547,14 +553,15 @@ export struct ChatPane {
     const rpc = this.imageRpc(identity);
     if (!rpc) return '';
     const current = (): boolean => active() && this.imageRpc(identity) === rpc;
+    const remote = (): Promise<string> =>
+      readScopedChatImage(rpc, identity.worktreeId, identity.source, current, identity.allowOutsideWorktree);
     if (immutableChatAttachment(identity.source)) {
       const local = await this.service!.sentImages.read(identity.hostId, this.previewIdentity, identity.sessionId,
-        identity.source, current);
+        identity.source, current).catch(() => '');
       if (!current()) return '';
-      if (local) return { preview: local };
+      if (local) return { preview: local, fallback: remote };
     }
-    return readScopedChatImage(rpc, identity.worktreeId, identity.source,
-      () => active() && this.imageRpc(identity) === rpc, identity.allowOutsideWorktree);
+    return remote();
   }
 
   private async decodeChatThumbnailSource(data: string,
@@ -628,6 +635,8 @@ export struct ChatPane {
       }
     };
     this.chatCurrent = current;
+    this.photoHistoryPages = 0;
+    this.photoCursor = -1;
     this.loading = !this.timeline.journalEpoch;
     this.loadingOlder = false;
     this.canWrite = false;
@@ -789,6 +798,8 @@ export struct ChatPane {
     }
     if (event?.page) {
       this.windowVersion++;
+      // A snapshot supersedes an in-flight older page, even when it keeps the same cursor.
+      if (this.loadingOlder) this.photoCursor = -1;
       this.rememberPromptEpoch(event.page.epoch);
       this.loadingOlder = false;
       this.replaceWorkState(event.page);
@@ -1119,6 +1130,7 @@ export struct ChatPane {
     }
     this.streamingKey = streamingAssistantKey(display, this.working);
     this.hasOlder = this.timeline.olderCursor !== undefined;
+    if (this.lastVisible >= 0 && this.timeline.hasPreviews) this.schedulePhotoHistory();
     this.canWrite = !this.readOnly && this.timeline.fence > 0;
     if (this.visible && this.online && this.previewIdentity && this.activeEpoch === this.connectionEpoch) {
       const diagnostics = this.service!.diagnosticsFor(this.hostId);
@@ -2616,7 +2628,32 @@ export struct ChatPane {
     });
   }
 
-  private async older(restoring: boolean = false): Promise<void> {
+  // Sanitized history deliberately has no attachment paths. Only ask for previous
+  // pages while a visible photo still belongs to the unverified local prefix.
+  private schedulePhotoHistory(): void {
+    if (this.photoHistoryTimer !== -1 || !this.timeline.hasPreviews || !this.active || !this.online) return;
+    this.photoHistoryTimer = setTimeout(() => {
+      this.photoHistoryTimer = -1;
+      this.recoverPhotos();
+    }, 120);
+  }
+
+  private recoverPhotos(): void {
+    const cursor = this.timeline.olderCursor;
+    if (!cursor || !this.visible || !this.active || !this.online || !this.chatCurrent?.() ||
+      this.loadingOlder || this.problem || this.historyProblem || this.photoHistoryPages >= ANCHOR_PAGE_LIMIT ||
+      cursor.sequence === this.photoCursor) return;
+    const header = this.historyHeader();
+    if (this.lastVisible < header) return;
+    const rows = this.lastDisplayRows.slice(Math.max(0, this.firstVisible - header), this.lastVisible + 1 - header);
+    if (!rows.some(row => row.role === 'user' && !!row.itemId && this.timeline.isPreview(row.itemId) &&
+      row.sections.some(section => section.image && !section.media?.source))) return;
+    this.photoCursor = cursor.sequence;
+    this.photoHistoryPages++;
+    this.older(false, true);
+  }
+
+  private async older(restoring: boolean = false, photos: boolean = false): Promise<void> {
     const cursor = this.timeline.olderCursor;
     const current = this.chatCurrent;
     if (!cursor || this.loadingOlder || !this.online || (current && !current())) {
@@ -2626,11 +2663,13 @@ export struct ChatPane {
     const version = this.windowVersion;
     this.historyProblem = '';
     this.loadingOlder = true;
-    this.tail.pause();
-    this.follow = false;
-    if (!restoring && this.reader) this.rememberReading();
-    this.verifiedCompletedAt = undefined;
-    this.reportTail(false);
+    if (!photos) {
+      this.tail.pause();
+      this.follow = false;
+      if (!restoring && this.reader) this.rememberReading();
+      this.verifiedCompletedAt = undefined;
+      this.reportTail(false);
+    }
     try {
       const result = await this.service!.rpcFor(this.hostId).readChat(
         { sessionId: this.sessionId, direction: 'before', cursor, limit: CHAT_NETWORK_PAGE_SIZE });
@@ -2780,6 +2819,7 @@ export struct ChatPane {
   }
 
   private readingVisibility(): void {
+    if (this.lastVisible >= 0) this.schedulePhotoHistory();
     if (!this.active) {
       if (this.media?.kind === 'image') this.mediaOpen = false;
       if (this.reader.dragging || this.follow) this.rememberReading();
@@ -4024,7 +4064,11 @@ export struct ChatPane {
       this.scheduleBottom();
       this.alignReading();
     })
-    .onScrollIndex((first: number) => this.firstVisible = first)
+    .onScrollIndex((first: number, last: number) => {
+      this.firstVisible = first;
+      this.lastVisible = last;
+      this.schedulePhotoHistory();
+    })
     .alignListItem(ListItemAlign.Center).scrollBar(BarState.Off).maintainVisibleContentPosition(true)
     .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
       if (offset !== 0 && isUserScroll(source)) {

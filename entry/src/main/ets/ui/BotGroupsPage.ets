@@ -1,3 +1,6 @@
+import { image } from '@kit.ImageKit';
+import { decodeChatThumbnail } from './ChatMediaSheet';
+import { ChatImageReads, ChatImageIdentity, ChatImageDecoded, LocalChatPreview } from './models/ChatImageReads';
 import { common } from '@kit.AbilityKit';
 import { KeyCode } from '@kit.InputKit';
 import { BotAvatar } from './BotAvatar';
@@ -142,6 +145,8 @@ export struct BotGroupsPage {
   private instanceGeneration = 0;
   private imagePath = '';
   private previews?: GroupImagePreviews;
+  private cardReads?: ChatImageReads<image.PixelMap>;
+  @State private cardEpoch: number = 0;
   private imageMessage?: GroupMessage;
   private imageScope = '';
   private imageIndex = 0;
@@ -1181,7 +1186,7 @@ export struct BotGroupsPage {
       height: this.sheet === 'attachments' ? 190 : SheetSize.LARGE,
       onWillDismiss: (action: DismissSheetAction) => {
         if (!this.busy && batch === this.sheetBatch) {
-          if (this.sheet === 'image') this.clearPreviews();
+          if (this.sheet === 'image') this.clearViewer();
           action.dismiss();
         }
       },
@@ -1194,7 +1199,7 @@ export struct BotGroupsPage {
         if (!this.alive || batch !== this.sheetBatch) {
           return;
         }
-        if (this.sheet === 'image') this.clearPreviews();
+        if (this.sheet === 'image') this.clearViewer();
         if (this.sheet === 'contacts') {
           this.focusDraft();
         }
@@ -1202,7 +1207,59 @@ export struct BotGroupsPage {
     };
   }
 
+  private groupReads(): ChatImageReads<image.PixelMap> {
+    if (!this.cardReads) {
+      this.cardReads = new ChatImageReads<image.PixelMap>({
+        current: (id: ChatImageIdentity): boolean => !!this.cardMessage(id),
+        read: (id: ChatImageIdentity, active: () => boolean) => this.readCard(id, active),
+        decode: async (data: string, active: () => boolean): Promise<ChatImageDecoded<image.PixelMap> | undefined> => {
+          const decoded = await decodeChatThumbnail(data, active);
+          if (!decoded) return undefined;
+          return { pixel: decoded.picture, bytes: decoded.bytes, width: decoded.width, height: decoded.height };
+        },
+        release: (pixel: image.PixelMap): void => { pixel.release().catch(() => {}); },
+        maxBytes: 8 * 1024 * 1024
+      });
+    }
+    return this.cardReads;
+  }
+
+  private cardMessage(id: ChatImageIdentity): GroupMessage | undefined {
+    if (!this.pairing || !this.canPreview() || id.hostId !== this.hostId || id.connectionEpoch !== this.cardEpoch ||
+      id.worktreeId !== this.roomScope()) return undefined;
+    return this.messages.find(row => JSON.stringify([row.id, row.author.kind, row.author.id]) === id.sessionId &&
+      row.groupId === this.group?.id &&
+      row.threadId === (this.thread || undefined) && row.images?.some(item => item.path === id.source));
+  }
+
+  private async readCard(id: ChatImageIdentity, active: () => boolean): Promise<string | LocalChatPreview> {
+    const row = this.cardMessage(id);
+    const item = row?.images?.find(file => file.path === id.source);
+    if (!row || !item || !active()) return '';
+    if (!this.previews) this.previews = new GroupImagePreviews();
+    const cache = this.previews;
+    const key = cache.key(id.worktreeId, row.id, row.author.kind, item.path);
+    if (!key) return '';
+    const rpc = this.rpc();
+    const remote = async (): Promise<string> => {
+      if (!active() || this.rpc() !== rpc) return '';
+      const source = await rpc.readImage(item);
+      if (!active() || this.rpc() !== rpc || this.cardMessage(id)?.author.kind !== row.author.kind) return '';
+      if (this.previews === cache) cache.put(key, { source, pending: false, thumbnail: false });
+      return source;
+    };
+    const hit = cache.get(key);
+    if (hit?.thumbnail) return { preview: hit.source, fallback: remote };
+    return hit?.source ?? await remote();
+  }
+
   private clearPreviews(): void {
+    this.cardEpoch++;
+    this.cardReads?.clear();
+    this.clearViewer();
+  }
+
+  private clearViewer(): void {
     this.previews = undefined;
     for (const item of this.attachments) {
       if (item.thumbnail) item.thumbnail = undefined;
@@ -1579,7 +1636,7 @@ export struct BotGroupsPage {
     if (this.editorOpen) {
       this.cancelEdit();
     } else if (this.sheetOpen) {
-      if (this.sheet === 'image') this.clearPreviews();
+      if (this.sheet === 'image') this.clearViewer();
       this.sheetOpen = false;
     } else if (this.group && (this.routeInvalidated || (this.entryMode !== 'room' && this.entryMode !== 'create'))) {
       this.pick();
@@ -2173,7 +2230,8 @@ export struct BotGroupsPage {
         threadTitle: this.thread ? this.currentTopic() : '',
         bots: this.bots, messages: this.messages, ready: this.roomReady, hasEarlier: this.hasEarlier,
         canRead: this.online && this.roomReady && !this.loading && !this.busy, earlier: () => this.load(true),
-        previewEnabled: this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'),
+        cardScope: this.roomScope(), cardEpoch: this.cardEpoch, cardReads: this.groupReads(),
+        previewEnabled: this.active && this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'),
         preview: (image: GroupImageSelection) => this.openImages(image) }).layoutWeight(1).width('100%')
     }
     this.composer()

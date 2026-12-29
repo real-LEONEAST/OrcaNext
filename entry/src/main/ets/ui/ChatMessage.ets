@@ -5,6 +5,7 @@ import type { OrcaClientService } from '../app/OrcaClientService';
 import { DiffText, MarkdownText, copyChatText } from './ChatMarkdown';
 import { desktopTitleDevice } from './theme/WindowLayout';
 import { ChatImageReads } from './models/ChatImageReads';
+import { PhotoDeck } from './PhotoDeck';
 import { ChatImageThumbnail } from './ChatMediaSheet';
 import { UiIcon } from './IconControls';
 import { CompactStatusRow, CompactStatusTone } from './primitives/CompactStatusRow';
@@ -573,15 +574,8 @@ export struct ChatMessage {
   onItemsChanged: () => void = () => {};
   onSourceChat: (chatId: string) => void = () => {};
 
-  @State private expandedPhotos: string = '';
-
   private layoutPhotos(): PhotoLayout {
     return photoLayout(this.row.value.sections, this.row.value.role === 'user' && !this.row.value.automation);
-  }
-
-  private photoKey(): string {
-    return JSON.stringify([this.conversation, this.row.key, this.layoutPhotos().photos.map(index =>
-      this.row.value.sections[index].media)]);
   }
 
   private openPhoto(index: number, tapped: ChatMediaRef): void {
@@ -594,50 +588,12 @@ export struct ChatMessage {
   }
 
   @Builder
-  userPhoto(index: number) {
-    if (this.row.value.sections[index].media?.source) {
-      ChatImageThumbnail({ media: this.imageMedia(index), imageReads: this.imageReads,
-        hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
-        connectionEpoch: this.connectionEpoch, online: this.online, showName: false, userPhoto: true,
-        canOpenMedia: this.canOpenMedia, onMedia: (media: ChatMediaRef) => this.openPhoto(index, media) })
-    } else {
-      Row({ space: SPACING.xs }) {
-        SymbolGlyph($r('sys.symbol.picture')).fontSize(18).fontColor([$r('app.color.orca_secondary')])
-        Text($r('app.string.agent22_media_image')).fontColor($r('app.color.orca_secondary')).fontSize(13)
-      }.padding(SPACING.sm)
-    }
-  }
-
-  @Builder
-  userPhotos(layout: PhotoLayout) {
-    if (layout.photos.length === 1) {
-      this.userPhoto(layout.photos[0])
-    } else if (this.expandedPhotos === this.photoKey()) {
-      Column({ space: SPACING.sm }) {
-        ForEach(layout.photos, (index: number) => {
-          this.userPhoto(index)
-        }, (index: number) => JSON.stringify([this.photoKey(), index]))
-        Button($r('app.string.photo_collapse'), { type: ButtonType.Capsule })
-          .fontSize(13).fontColor($r('app.color.orca_secondary')).backgroundColor($r('app.color.orca_raised'))
-          .onClick(() => this.expandedPhotos = '')
-      }.alignItems(HorizontalAlign.End)
-    } else {
-      Row({ space: SPACING.sm }) {
-        Stack({ alignContent: Alignment.TopStart }) {
-          ForEach(layout.stack, (index: number) => {
-            Column() {
-              this.userPhoto(index)
-            }.width('100%')
-              .rotate({ angle: layout.photos.indexOf(index) * 3 })
-              .offset({ x: layout.photos.indexOf(index) * 9, y: layout.photos.indexOf(index) * 5 })
-          }, (index: number) => JSON.stringify([this.photoKey(), index]))
-        }.constraintSize({ maxWidth: 188 }).layoutWeight(1).margin({ right: 20, bottom: 14 })
-        Button(localizedArgs($r('app.string.photo_expand'), layout.photos.length), { type: ButtonType.Capsule })
-          .fontSize(13).fontColor($r('app.color.orca_secondary')).backgroundColor($r('app.color.orca_raised'))
-          .height(36).padding({ left: 12, right: 12 }).focusBox(actionFocus())
-          .onClick(() => this.expandedPhotos = this.photoKey())
-      }.alignItems(VerticalAlign.Center).constraintSize({ maxWidth: 306 }).justifyContent(FlexAlign.End)
-    }
+  userPhotos() {
+    PhotoDeck({ photos: this.layoutPhotos().photos.map((index: number) => this.imageMedia(index)),
+      owner: JSON.stringify([this.conversation, this.row.key]), imageReads: this.imageReads,
+      hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
+      connectionEpoch: this.connectionEpoch, online: this.online, canOpenMedia: this.canOpenMedia,
+      open: (position: number, media: ChatMediaRef) => this.openPhoto(this.layoutPhotos().photos[position], media) })
   }
 
   private imageMedia(index: number): ChatMediaRef {
@@ -748,7 +704,7 @@ export struct ChatMessage {
       if (this.row.value.role === 'user') {
         Column() {
           if (this.layoutPhotos().photos.length) {
-            this.userPhotos(this.layoutPhotos())
+            this.userPhotos()
           }
           if (this.layoutPhotos().content.length) {
             Column({ space: DISCLOSURE_GAP }) {

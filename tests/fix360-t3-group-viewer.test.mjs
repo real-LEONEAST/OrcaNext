@@ -8,6 +8,7 @@ import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { InitialGroup } from '../entry/src/main/ets/ui/models/HomeBotList.ets';
 import * as presentation from '../entry/src/main/ets/ui/models/BotGroupPresentation.ets';
 import * as room from '../entry/src/main/ets/ui/models/BotGroupRoom.ets';
+import { ChatImageReads } from '../entry/src/main/ets/ui/models/ChatImageReads.ets';
 import * as zoom from '../entry/src/main/ets/ui/models/ImageZoom.ets';
 
 const ui = name => readFileSync(new URL('../entry/src/main/ets/ui/' + name + '.ets', import.meta.url), 'utf8');
@@ -16,7 +17,8 @@ const noop = () => {};
 const thumb = 'data:image/jpeg;base64,QUJD';
 const picture = i => ({ name: i + '.jpg', bytes: 10,
   path: '/agent-session-attachments/11111111-1111-4111-8111-111111111111/' + i + '.jpg' });
-const deps = { ...room, ...presentation, ...zoom, InitialGroup, ConnectionState, RpcError, matchesGroupPost,
+const deps = { ChatImageReads, decodeChatThumbnail: async data => ({
+  picture: { data, release: async () => {} }, bytes: 64, width: 4, height: 4 }), ...room, ...presentation, ...zoom, InitialGroup, ConnectionState, RpcError, matchesGroupPost,
   GestureControl: { GestureType: { PAN_GESTURE: 'pan' } }, GestureJudgeResult: { CONTINUE: 1, REJECT: 0 },
   SheetSize: { LARGE: 1 }, localized: String, $r: String, friendlyError: (_, message) => message,
   uploadPickedChatAttachment: (rpc, ...args) => rpc.upload(...args) };
@@ -53,7 +55,7 @@ function fixture(count = 2) {
   const view = Object.assign(new Page(), {
     service: { getHostSnapshot: () => live, rpcFor: () => rpc }, pairing: room.groupPairing(live),
     active: true, alive: true, online: true, roomReady: true, hostId: 'h', boundHost: 'h', epoch: 1,
-    connection: 1, request: 0, roomGeneration: 1, sheetBatch: 0, preview: 0, group, thread: '',
+    cardEpoch: 0, connection: 1, request: 0, roomGeneration: 1, sheetBatch: 0, preview: 0, group, thread: '',
     messages: [message], capabilities: ['agent-session.attachments.phone.v1', 'bots.group-attachments.v1'],
     viewportW: 200, viewportH: 200, draft: '', attachments: [], deferred: [], bots: [],
     drafts: new Map(), revisions: new Map(), workFeed: new room.GroupWorkFeed(),
@@ -328,4 +330,35 @@ test('invalid receipts and failed retries never reuse a previous derivative', as
     }), { code: 'protocol' });
   assert.equal(items[0].transfer.phase, 'failed');
   assert.equal(items[0].thumbnail, undefined);
+});
+
+test('group cards share confirmed previews with the viewer and reject changed author or room during a read', async () => {
+  const { view, message, open, calls, groups } = fixture();
+  const reads = view.groupReads();
+  const id = { hostId: 'h', sessionId: JSON.stringify([message.id, message.author.kind, message.author.id]),
+    worktreeId: view.roomScope(), connectionEpoch: 0, source: picture(0).path };
+  const pixels = [];
+  const subscribe = () => reads.request({ ...id }, true, true, {
+    onLoaded: p => pixels.push(p.data), onFailed: () => pixels.push('failed') });
+  const ticket = subscribe();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pixels.length, 1);
+  assert.match(pixels[0], /^data:image/);
+  await open();
+  assert.equal(view.imageSource, pixels[0]);
+  assert.equal(calls.length, 1);
+  ticket.cancel();
+  message.author.kind = 'bot';
+  subscribe();
+  assert.equal(pixels.at(-1), 'failed');
+  message.author.kind = 'owner';
+  const gate = Promise.withResolvers();
+  groups.readImage = () => gate.promise;
+  id.source = picture(1).path;
+  subscribe();
+  view.pick(view.group, 'new-thread');
+  gate.resolve('data:image/png;base64,AAEC');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pixels.length, 2);
+  assert.equal(view.previews, undefined);
 });

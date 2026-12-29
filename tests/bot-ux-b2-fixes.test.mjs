@@ -22,7 +22,6 @@ import {
   tabBadgeText
 } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 import { homeBotStrip, stripCellWidth } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
-import { SPINNER_CYCLE_MS } from '../entry/src/main/ets/ui/theme/Motion.ets';
 import { safeWindow } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -211,76 +210,12 @@ test('readBotConversations distinguishes Bot replying from worker-only runs and 
   assert.match(switcherRow, /sys\.symbol\.checkmark/);
 });
 
-test('WorkingSpinnerRing stops on background/hidden, flushes 0 before restart from 360, avoids duplicate stacking and keeps reduced motion', () => {
+test('the foreground and retained tab states reach the native working ring independently of polling', () => {
   const source = read('entry/src/main/ets/ui/primitives/StatusIndicator.ets');
-  const body = source.split('export struct WorkingSpinnerRing {')[1];
-  const methods = body.slice(body.indexOf('  aboutToAppear()'), body.indexOf('  build() {'));
-  const js = ts.transpileModule('class Ring { ' + methods + ' }', {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 }
-  }).outputText;
-  const calls = [];
-  const animateTo = (options, action) => {
-    calls.push({ ...options });
-    action();
-  };
-  const Ring = Function('shouldAnimateMotion', 'SPINNER_CYCLE_MS', 'Curve', js + ';return Ring;')(
-    (reduced, paused) => !reduced && !paused, SPINNER_CYCLE_MS, { Linear: 'linear' });
-  const ring = Object.assign(new Ring(), {
-    mounted: false, running: false, areaVisible: true, foreground: true, startFailures: 0,
-    angle: 0, paused: false, forceStatic: false, reducedEffects: false, ringSize: 64, strokeWidth: 2.5,
-    getUIContext: () => ({ animateTo })
-  });
-
-  ring.aboutToAppear();
-  ring.syncAnimation();
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].duration, 1000);
-  assert.equal(calls[0].iterations, -1);
-  assert.equal(ring.angle, 360);
-
-  // Duplicate syncAnimation while already running must not stack animations
-  ring.syncAnimation();
-  assert.equal(calls.length, 1);
-
-  // Immediate onVisibleAreaChange(true) while angle is 360 must reset to 0 first so ArkUI cannot elide 360->360
-  ring.visibilityChanged(true);
-  assert.equal(calls.length, 3);
-  assert.equal(calls[1].duration, 0);
-  assert.equal(calls[2].duration, 1000);
-  assert.equal(calls[2].iterations, -1);
-
-  // App backgrounding stops animation and resets angle
-  ring.foreground = false;
-  ring.syncAnimation();
-  assert.equal(ring.running, false);
-  assert.equal(ring.angle, 0);
-  assert.equal(calls.at(-1).duration, 0);
-
-  // Hidden while returning to foreground stays stopped until visible again
-  ring.visibilityChanged(false);
-  ring.foreground = true;
-  ring.syncAnimation();
-  assert.equal(ring.running, false);
-
-  const beforeVisible = calls.length;
-  ring.visibilityChanged(true);
-  assert.equal(ring.running, true);
-  assert.equal(calls.length, beforeVisible + 1, 'clean 0-degree state starts with one infinite animation');
-  assert.equal(calls.at(-1).iterations, -1);
-
-  // Reduced motion always stays static
-  ring.reducedEffects = true;
-  ring.syncAnimation();
-  assert.equal(ring.running, false);
-  assert.equal(ring.angle, 0);
-
-  ring.aboutToDisappear();
-  assert.equal(ring.mounted, false);
-  assert.equal(ring.running, false);
-  assert.equal(ring.angle, 0);
-
-  // Wiring checks: EntryAbility AppStorage foreground sync, conditional offscreen layer, ~1s/rev cycle
-  assert.equal(SPINNER_CYCLE_MS, 1000);
+  assert.match(source, /@StorageProp\('orcaIsForeground'\) @Watch\('resumeStateChanged'\)/);
+  assert.match(source, /@Prop @Watch\('resumeStateChanged'\) paused/);
+  assert.match(source, /shouldAnimateMotion\(this.reducedEffects \|\| this.forceStatic,\s*this.paused \|\| !this.foreground \|\| !this.areaVisible\)/);
+  assert.match(source, /ProgressType.Ring[^]*?ProgressStatus.LOADING/);
   const ability = read('entry/src/main/ets/entryability/EntryAbility.ets');
   assert.match(ability, /AppStorage\.setOrCreate\('orcaIsForeground', true\)/);
   assert.match(ability, /AppStorage\.setOrCreate\('orcaIsForeground', false\)/);

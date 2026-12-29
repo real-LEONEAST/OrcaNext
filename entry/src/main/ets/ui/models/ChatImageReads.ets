@@ -26,6 +26,7 @@ export interface ChatImageDecoded<P> {
 
 export interface LocalChatPreview {
   preview: string;
+  fallback?: () => Promise<string>;
 }
 
 export interface ChatImageSubscriber<P> {
@@ -188,6 +189,13 @@ export function allowedChatImageData(data: string): boolean {
     return false;
   }
   return imageDataSource(data) !== '';
+}
+
+// Preserve the type of a legacy upload even in a sanitized history row without its path.
+export function chatBlockType(kind: string, role: string, location: string): string {
+  if (kind === 'imageRef' || (kind === 'attachment' && role === 'user' &&
+    immutableChatAttachment(location) && allowedChatImageSource(location))) return 'image-ref';
+  return kind;
 }
 
 export function immutableChatAttachment(source: string): boolean {
@@ -384,12 +392,14 @@ export class ChatImageReads<P> {
       if (!active()) {
         return;
       }
+      let original = typeof source === 'string' ? source : undefined;
       const data = typeof source === 'string' ? source : source.preview;
-      if (!allowedChatImageData(data)) {
-        this.fail(load);
-        return;
+      let decoded = allowedChatImageData(data) ? await this.adapter.decode(data, active).catch(() => undefined) : undefined;
+      // A syntactically valid JPEG derivative can still fail native decoding.
+      if (!decoded && typeof source !== 'string' && source.fallback && active()) {
+        original = await source.fallback();
+        if (active() && allowedChatImageData(original)) decoded = await this.adapter.decode(original, active);
       }
-      const decoded = await this.adapter.decode(data, active);
       if (!active()) {
         if (decoded) {
           this.releasePixel(decoded.pixel);
@@ -401,7 +411,7 @@ export class ChatImageReads<P> {
         return;
       }
       // Pass through the just-read original only for this delivery. Never cache full-resolution bytes.
-      this.deliver(load, decoded, typeof source === 'string' ? source : undefined);
+      this.deliver(load, decoded, original);
     } catch (_) {
       if (active()) {
         this.fail(load);

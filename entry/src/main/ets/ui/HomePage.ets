@@ -550,9 +550,10 @@ export struct HomePage {
       }
       if (this.matchingAgents().length) {
         GroupedCard() {
-          ForEach(this.matchingAgents(), (row: AgentActivityRow) => {
-            ActiveConversationRow({ row, paused: this.inactive, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
-          }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.time, row.status, row.unread]))
+          ForEach(this.matchingAgents().map(row => row.key), (key: string) => {
+            ActiveConversationRow({ row: this.agentRows.find(row => row.key === key)!, paused: this.inactive,
+              onOpen: (target: AgentActivityRow) => this.openAgent(target) })
+          }, (key: string) => key)
         }
       }
       if (this.matchingHosts().length) {
@@ -721,8 +722,8 @@ export struct HomePage {
                       onAction: this.onAllActivity
                     })
                     GroupedCard() {
-                      ForEach(this.activeRows.map(row => row.key), (key: string, index: number) => {
-                        if (index > 0) {
+                      ForEach(this.activeRows.map(row => row.key), (key: string) => {
+                        if (this.activeRows[0]?.key !== key) {
                           GroupedDivider({ insetStart: 44 })
                         }
                         ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, paused: this.inactive, onOpen: (target: AgentActivityRow) => this.openAgent(target) })

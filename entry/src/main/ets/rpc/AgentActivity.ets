@@ -203,7 +203,8 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
     if (workspace.lastActivityAt) tree.lastActivityAt = workspace.lastActivityAt;
     if (workspace.lastOutputAt) tree.lastOutputAt = workspace.lastOutputAt;
     for (const agent of workspace.agents ?? []) {
-      const state = agent.activity?.status ?? agent.state;
+      const verdict = typeof agent.activity?.status === 'string' ? agent.activity.status.trim() : '';
+      const state = verdict || agent.state;
       if (!agent.paneKey || agent.activity?.listed === false || (!includeIdle && (agent.interrupted ||
         !(agentNeedsYou(state) || agentRunning(state) || state === 'done')))) {
         continue;
@@ -213,7 +214,7 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
         status = 'interrupted';
       } else if (agent.restoredUnconfirmed && (agentNeedsYou(state) || agentRunning(state))) {
         status = 'unverifiable';
-      } else if (!agent.activity?.status && state === 'working' && agent.workingMode === 'monitoring') {
+      } else if (!verdict && state === 'working' && agent.workingMode === 'monitoring') {
         status = 'monitoring';
       }
       const observedAt = agent.updatedAt ?? agent.stateStartedAt ?? 0;
@@ -229,7 +230,7 @@ export function agentActivityRows(hostId: string, hostName: string, reply: Agent
         time: agent.activity?.sortAt ?? agent.stateStartedAt ?? agent.updatedAt ?? 0,
         stateStartedAt: typeof agent.stateStartedAt === 'number' && Number.isFinite(agent.stateStartedAt) &&
           agent.stateStartedAt > 0 ? agent.stateStartedAt : undefined,
-        statusExpiresAt: !agent.activity?.status && !agent.structuredHostOwned && observedAt > 0 ?
+        statusExpiresAt: !verdict && !agent.structuredHostOwned && observedAt > 0 ?
           observedAt + LEGACY_STATUS_MAX_AGE : undefined
       });
     }

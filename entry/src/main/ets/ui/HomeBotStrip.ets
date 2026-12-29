@@ -12,10 +12,14 @@ import { RADIUS } from './theme/Theme';
 struct StripButton {
   @ObjectLink item: DataRow<StripItem>;
   @Prop cellWidth: number = 0;
-  @Prop paused: boolean = false;
+  @Prop @Watch('resumeStrip') paused: boolean = false;
   service?: OrcaClientService;
   onOpen: (key: string) => void = () => {};
   @State private visible: boolean = false;
+
+  private resumeStrip(): void {
+    if (!this.paused && !this.visible) this.visible = true;
+  }
 
   private avatarScale(): number {
     return Math.min(1, Math.max(0, this.cellWidth - 4) / 64);

@@ -432,11 +432,11 @@ test('images of every role route before the generic button and list keys reload 
 test('thumbnail view bounds size, keeps safe names, releases on leave and opens the full-size media on tap', () => {
   const view = mediaSheet.slice(mediaSheet.indexOf('export struct ChatImageThumbnail'));
   assert.match(view, /constraintSize\(\{ maxWidth: 200 \}\)/);
-  assert.match(view, /\.aspectRatio\(4 \/ 3\)/);
-  assert.match(view, /\.objectFit\(ImageFit\.Contain\)/);
+  assert.match(view, /\.aspectRatio\(this\.card \? 1\.2 : 4 \/ 3\)/);
+  assert.match(view, /\.objectFit\(this\.card \? ImageFit\.Cover : ImageFit\.Contain\)/);
   assert.equal(view.match(/\.borderRadius\(RADIUS\.control\)\.clip\(true\)/g)?.length, 2);
-  assert.equal(view.match(/\.backgroundColor\(this\.userPhoto \? Color\.Transparent : \$r\('app\.color\.orca_panel'\)\)/g)?.length, 2);
-  assert.equal(view.match(/\.border\(\{ width: this\.userPhoto \? 0 : 0\.5, color: \$r\('app\.color\.orca_border_subtle'\) \}\)/g)?.length, 2);
+  assert.equal(view.match(/\.backgroundColor\(this\.userPhoto \? Color\.Transparent : \$r\('app\.color\.orca_panel'\)\)/g)?.length, 1);
+  assert.equal(view.match(/\.border\(\{ width: this\.userPhoto \? 0 : 0\.5, color: \$r\('app\.color\.orca_border_subtle'\) \}\)/g)?.length, 1);
   assert.match(view, /\.clip\(true\)/);
   assert.match(view, /\.maxLines\(2\)/);
   assert.match(view, /safeImageFileName\(this\.media\.title, this\.media\.source\)/);
@@ -453,7 +453,7 @@ test('thumbnail view bounds size, keeps safe names, releases on leave and opens 
   assert.match(view, /agent22_media_read_error/);
   assert.match(view, /tool_loading/);
   assert.match(view, /session_disconnected/);
-  assert.match(view, /if \(this\.online && this\.failed\) \{\s*Button\(localized\(\$r\('app\.string\.action_retry'\)\)[\s\S]*?onClick\(\(\) => this\.load\(\)\)/);
+  assert.match(view, /if \(this\.online && this\.failed && this\.media\.source\) \{\s*Button\(localized\(\$r\('app\.string\.action_retry'\)\)[\s\S]*?onClick\(\(\) => this\.load\(\)\)/);
 });
 
 test('shared decode keeps the 512 px thumbnail bound while the viewer keeps its 2048 px limit', () => {
