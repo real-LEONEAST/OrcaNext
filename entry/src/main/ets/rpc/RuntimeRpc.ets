@@ -994,9 +994,29 @@ export class RuntimeRpc {
     this.random = random;
   }
 
-  async status(probe: boolean = false, force: boolean = false): Promise<RuntimeStatus> {
+  async status(probe: boolean = false): Promise<RuntimeStatus> {
     const params: StatusParams = { probe: probe ? true : undefined };
     if (probe) return await this.session.call('status.get', params, 8000) as RuntimeStatus;
+    const epoch = this.session.connectionEpoch;
+    if (this.readingStatus && this.readingEpoch === epoch) return this.readingStatus;
+    const read = (this.session.call('status.get', params, 15000, false) as Promise<RuntimeStatus>).then(result => {
+      if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
+        epoch === this.session.connectionEpoch && this.catalog.isCategoryEnabled('hostCapabilities')) {
+        this.catalog.seed<RuntimeStatus>('hostCapabilities', this.catalogIdentity, this.catalogHostId, epoch,
+          'status', result, cloneRuntimeStatus);
+      }
+      return result;
+    });
+    this.readingEpoch = epoch;
+    this.readingStatus = read;
+    try {
+      return await read;
+    } finally {
+      if (this.readingStatus === read) this.readingStatus = undefined;
+    }
+  }
+
+  async readHostCapabilities(force: boolean = false): Promise<RuntimeStatus> {
     const epoch = this.session.connectionEpoch;
     if (typeof epoch === 'number' && Number.isFinite(epoch) && epoch > 0 &&
       this.catalog.isCategoryEnabled('hostCapabilities')) {
@@ -1008,18 +1028,9 @@ export class RuntimeRpc {
         scope: 'status',
         force,
         currentEpoch: () => this.session.connectionEpoch
-      }, async () => await this.session.call('status.get', params, 15000, false) as RuntimeStatus, cloneRuntimeStatus);
+      }, () => this.status(false), cloneRuntimeStatus);
     }
-    // Fallback when hostCapabilities sharing is disabled or session has no positive epoch.
-    if (this.readingStatus && this.readingEpoch === epoch) return this.readingStatus;
-    const read = this.session.call('status.get', params, 15000, false) as Promise<RuntimeStatus>;
-    this.readingEpoch = epoch;
-    this.readingStatus = read;
-    try {
-      return await read;
-    } finally {
-      if (this.readingStatus === read) this.readingStatus = undefined;
-    }
+    return await this.status(false);
   }
 
   async listRepos(): Promise<RepoList> {

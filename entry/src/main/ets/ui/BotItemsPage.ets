@@ -904,12 +904,16 @@ export struct BotItemsPage {
   }
 
   private groupedItems(): BotItemGroups {
-    const buckets = this.itemBuckets();
-    return {
-      needsYou: buckets.needsYou,
-      active: buckets.working.concat(buckets.waiting, buckets.planned),
-      closed: buckets.closed
-    };
+    if (this.needsOnly) return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
+    if (this.filterMode === 'needs') return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
+    if (this.filterMode === 'unread') {
+      const store = this.service?.itemReads;
+      return groupBotItems(this.items.filter(item => store && this.identity && this.bot?.id
+        ? store.isUnread(this.identity, this.hostId, this.bot.id, item.uid, item, this.seen)
+        : itemEventNumber(item.othersLastEventId ?? item.lastEventId) > this.seen));
+    }
+    if (this.filterMode === 'closed') return { needsYou: [], active: [], closed: groupBotItems(this.items).closed };
+    return groupBotItems(this.items);
   }
 
   private activeItems(group: string): BotItem[] {

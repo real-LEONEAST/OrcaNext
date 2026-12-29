@@ -111,8 +111,8 @@ test('SharedCatalog per-category fallback switch falls back cleanly without affe
   // Both enabled: coalesced & cached
   await Promise.all([rpc.listBots(), rpc.listBots()]);
   await rpc.listBots();
-  await Promise.all([rpc.status(), rpc.status()]);
-  await rpc.status();
+  await Promise.all([rpc.readHostCapabilities(), rpc.readHostCapabilities()]);
+  await rpc.readHostCapabilities();
   assert.equal(calls.filter(c => c.method === 'bots.list').length, 1);
   assert.equal(calls.filter(c => c.method === 'status.get').length, 1);
 
@@ -121,9 +121,14 @@ test('SharedCatalog per-category fallback switch falls back cleanly without affe
   assert.equal(catalog.isCategoryEnabled('bots'), false);
   assert.equal(catalog.isCategoryEnabled('hostCapabilities'), true);
   await Promise.all([rpc.listBots(), rpc.listBots()]);
-  await rpc.status();
+  await rpc.readHostCapabilities();
   assert.equal(calls.filter(c => c.method === 'bots.list').length, 3);
   assert.equal(calls.filter(c => c.method === 'status.get').length, 1);
+
+  // Direct rpc.status() still performs a fresh check sequentially (preserving attachment runtime verification)
+  // while joining concurrent in-flight status() calls in the same epoch.
+  await Promise.all([rpc.status(), rpc.status()]);
+  assert.equal(calls.filter(c => c.method === 'status.get').length, 2);
 
   // Re-enable 'bots': coalescing resumes cleanly
   catalog.setCategoryEnabled('bots', true);

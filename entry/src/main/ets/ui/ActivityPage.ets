@@ -138,7 +138,7 @@ struct ActivityRowItem {
   onOpen: (row: AgentActivityRow) => void = () => {};
 
   @Builder
-  rowBody(row: AgentActivityRow) {
+  activityRow(row: AgentActivityRow) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
@@ -185,6 +185,6 @@ struct ActivityRowItem {
   }
 
   build() {
-    this.rowBody(this.row)
+    this.activityRow(this.row)
   }
 }

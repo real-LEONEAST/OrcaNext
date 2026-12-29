@@ -696,6 +696,9 @@ export class AgentFeed {
         continue;
       }
       const deliveryKey = notificationKey(id, epoch, sequence);
+      if (!host.seenDeliveries) {
+        host.seenDeliveries = new Set<string>();
+      }
       if (host.seenDeliveries.has(deliveryKey)) {
         continue;
       }
