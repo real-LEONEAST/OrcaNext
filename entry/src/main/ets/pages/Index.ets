@@ -190,6 +190,7 @@ class SessionRoute {
   hostId: string;
   identity = '';
   refreshTabs?: (shown: boolean) => void;
+  dismissTabs?: () => void;
   view?: ViewedPane;
   restored = false;
   shown = false;
@@ -2521,6 +2522,7 @@ struct Index {
     (counts: SharedNeedsYou, _staleHosts: string[]) => this.homeBotCatalog?.setSharedNeedsYou(counts),
     (change: BotSyncChange) => this.routeBotChange(change));
   private sessionRoute?: SessionRoute;
+  @State private sessionDrawerOpen: boolean = false;
   private countRoute?: BotRoute | BotItemsRoute;
   private readonly paths = new NavPathStack();
   private drafts = new Drafts();
@@ -2926,6 +2928,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.sessionRoute?.dismissTabs) {
+      this.sessionRoute.dismissTabs();
+      return true;
+    }
     const preview = !!this.launchPreview;
     this.navigationRequest++;
     this.launch?.cancel();
@@ -5054,6 +5060,8 @@ struct Index {
       Column() {
         this.primaryNavItems()
       }.width('100%').padding(8)
+        .hitTestBehavior(this.sessionDrawerOpen ? HitTestMode.Block : HitTestMode.Default)
+        .onClick(this.sessionDrawerOpen ? () => this.sessionRoute?.dismissTabs?.() : undefined)
     }
   }
 
@@ -5099,6 +5107,10 @@ struct Index {
     .onBackPressed(() => {
       if (name === 'bot-groups' && param instanceof HostToolsRoute) {
         return param.groupBack?.() ?? false;
+      }
+      if (name === 'session' && param instanceof SessionRoute && param.dismissTabs) {
+        param.dismissTabs();
+        return true;
       }
       if (name !== 'bot-items' || !(param instanceof BotItemsRoute) || !param.detailBack) return false;
       param.detailBack();
@@ -5155,6 +5167,10 @@ struct Index {
           gestureInset: this.metrics.gestureBottom ?? 0,
           isCurrentRoute: () => this.detailActive(param as SessionRoute),
           bindVisibility: (handler?: (shown: boolean) => void) => { (param as SessionRoute).refreshTabs = handler; },
+          bindDrawer: (dismiss?: () => void) => {
+            (param as SessionRoute).dismissTabs = dismiss;
+            if (this.sessionRoute === param) this.sessionDrawerOpen = !!dismiss;
+          },
           restoredTabs: (param as SessionRoute).restoredTabs,
           restoredSessionId: (param as SessionRoute).restoredTabs ? (param as SessionRoute).publishedSessionId : '',
           onSelection: (id: string) => this.sessionSelected(param as SessionRoute, id),
@@ -5350,7 +5366,7 @@ struct Index {
 
   @Builder
   pageBody() {
-    Stack({ alignContent: Alignment.Top }) {
+    Stack({ alignContent: Alignment.TopStart }) {
       Row() {
         if (this.showRail()) {
           this.navigationRail()
@@ -5367,6 +5383,15 @@ struct Index {
           this.contentPanes()
         }.layoutWeight(1).height('100%')
       }.width('100%').height('100%')
+      if (this.sessionDrawerOpen && !this.compact()) {
+        // The rail, list and divider live outside the destination's hit-test area.
+        Column().height('100%')
+          .width((this.showRail() ? RAIL_WIDTH : 0) +
+            (wideLayout(this.section, this.topRoute) === 'list' ? this.listWidth() + LIST_DIVIDER_WIDTH : 0))
+          .backgroundColor(this.theme === 'dark' ? 'rgba(0, 0, 0, 0.52)' : 'rgba(0, 0, 0, 0.24)')
+          .hitTestBehavior(HitTestMode.Block)
+          .onClick(() => this.sessionRoute?.dismissTabs?.())
+      }
       if (this.needsFullTitle()) {
         // The first button starts 1 vp below this strip, including on short windows.
         this.desktopTitle()
@@ -5435,7 +5460,7 @@ struct Index {
           backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
           onWillDismiss: (action: DismissSheetAction) => this.dismissMore(action)
         })
-      if (this.canShowFeedback() && (this.agentProblem || this.agentNotices.length)) {
+      if (!this.sessionDrawerOpen && this.canShowFeedback() && (this.agentProblem || this.agentNotices.length)) {
         Column() {
           this.agentFeedback()
         }.width('100%').constraintSize({ maxWidth: Math.min(460, Math.max(0, this.metrics.width - 24)) })

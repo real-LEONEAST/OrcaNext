@@ -77,10 +77,6 @@ export function safeGestureInset(gestureInset: number): number {
   return Number.isFinite(gestureInset) && gestureInset > 0 ? gestureInset : 0;
 }
 
-export function sheetGestureInset(gestureInset: number, bottomDocked: boolean): number {
-  return bottomDocked ? safeGestureInset(gestureInset) : 0;
-}
-
 export function drawerFabBottomPadding(gestureInset: number): number {
   return 12 + safeGestureInset(gestureInset);
 }

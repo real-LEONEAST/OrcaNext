@@ -19,7 +19,6 @@ import {
   mergeDrawerWebTabs,
   partitionBotDrawerChats,
   safeGestureInset,
-  sheetGestureInset,
   tabBadgeText
 } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 import { homeBotStrip, stripCellWidth } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
@@ -345,13 +344,11 @@ test('partitionBotDrawerChats keeps closed and unopened history out of active mu
 });
 
 test('Bot and Session multi-tab drawers immerse scroll content behind gesture bar, block hit-through and avoid double inset', () => {
-  // Pure layout math: portrait gesture bar, keyboard open, no inset, wide/centered sheet
+  // Pure layout math: portrait gesture bar, keyboard open and no inset
   assert.equal(safeGestureInset(26), 26);
   assert.equal(safeGestureInset(0), 0);
   assert.equal(safeGestureInset(-4), 0);
   assert.equal(safeGestureInset(Number.NaN), 0);
-  assert.equal(sheetGestureInset(26, true), 26);
-  assert.equal(sheetGestureInset(26, false), 0);
   assert.equal(drawerFabBottomPadding(0), 12);
   assert.equal(drawerFabBottomPadding(26), 38);
   assert.equal(drawerScrollBottomPadding(true, 0), 84);
@@ -377,15 +374,18 @@ test('Bot and Session multi-tab drawers immerse scroll content behind gesture ba
   assert.match(botDetail, /height\(safeGestureInset\(this\.gestureInset\)\)\.backgroundColor\(Color\.Transparent\)\s*\.hitTestBehavior\(HitTestMode\.Block\)\.accessibilityLevel\('no'\)/);
   assert.match(botDetail, /clearFocus\(\)/);
 
-  // SessionDetailPage tabSheet wiring: immersive Stack + contentEndOffset + expandSafeArea + HitTestMode.Block + onTypeDidChange
+  // The destination already extends behind the gesture bar, including in a split window.
   const session = read('entry/src/main/ets/ui/SessionDetailPage.ets');
-  const tabSheet = session.slice(session.indexOf('  tabSheet() {'), session.indexOf('  @Builder\n  manageTabSheet()'));
-  assert.match(tabSheet, /Stack\(\{ alignContent: Alignment\.BottomEnd \}\)/);
-  assert.match(tabSheet, /\.contentEndOffset\(drawerScrollBottomPadding\(this\.worktree\?\.isArchived !== true, this\.tabSheetGestureInset\(\)\)\)/);
-  assert.match(tabSheet, /\.expandSafeArea\(\[SafeAreaType\.SYSTEM\], \[SafeAreaEdge\.BOTTOM\]\)/);
-  assert.match(tabSheet, /bottomInset: this\.tabSheetGestureInset\(\)/);
-  assert.match(tabSheet, /height\(this\.tabSheetGestureInset\(\)\)\.backgroundColor\(Color\.Transparent\)\s*\.hitTestBehavior\(HitTestMode\.Block\)\.accessibilityLevel\('no'\)/);
-  assert.match(session, /onTypeDidChange: \(type: SheetType\) => \{\s*this\.tabSheetBottom = type === SheetType\.BOTTOM;\s*\}/);
+  const drawer = session.slice(session.indexOf('  tabDrawer() {'), session.indexOf('  @Builder\n  manageTabSheet()'));
+  for (const panel of [drawer, botDetail]) {
+    assert.match(panel, /Stack\(\{ alignContent: Alignment\.BottomEnd \}\)/);
+    assert.match(panel, /\.width\('82%'\)\.constraintSize\(\{ maxWidth: 320 \}\)\.height\('100%'\)/);
+    assert.match(panel, /TransitionEffect\.move\(TransitionEdge\.END\)\.animation\(motionAnimateParam\(PANEL_MS/);
+    assert.match(panel, /bottomInset: this\.gestureInset/);
+    assert.match(panel, /height\(safeGestureInset\(this\.gestureInset\)\)\.backgroundColor\(Color\.Transparent\)\s*\.hitTestBehavior\(HitTestMode\.Block\)\.accessibilityLevel\('no'\)/);
+  }
+  assert.match(drawer, /\.contentEndOffset\(drawerScrollBottomPadding\(this\.worktree\?\.isArchived !== true, this\.gestureInset\)\)/);
+  assert.doesNotMatch(drawer, /expandSafeArea|bindSheet/);
 
   // BotDrawerTabsFab lets taps beside the pill pass through while padding cleanly above gesture bar
   const fab = read('entry/src/main/ets/ui/BotDrawerTabsSection.ets');
