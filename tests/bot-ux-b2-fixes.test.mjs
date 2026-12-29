@@ -366,7 +366,7 @@ test('Bot and Session multi-tab drawers immerse scroll content behind gesture ba
   assert.doesNotMatch(botDetail, /this\.chatsOpen \? 0 : this\.gestureInset/);
   assert.doesNotMatch(botDetail, /this\.viewingPage \|\| !this\.chat\.id \|\| this\.chatsOpen/);
   assert.match(botDetail, /gestureInset: this\.gestureInset,/);
-  assert.match(botDetail, /\.padding\(\{ bottom: this\.viewingPage \|\| !this\.chat\.id \? this\.gestureInset : 0 \}\)/);
+  assert.match(botDetail, /\.padding\(\{ bottom: this\.viewingPage \|\| this\.viewingTerminal \|\| !this\.chat\.id \? this\.gestureInset : 0 \}\)/);
   assert.match(botDetail, /drawerScrollBottomPadding\(true, this\.gestureInset\)/);
   assert.match(botDetail, /bottomInset: this\.gestureInset/);
   assert.match(botDetail, /height\(safeGestureInset\(this\.gestureInset\)\)\.backgroundColor\(Color\.Transparent\)\s*\.hitTestBehavior\(HitTestMode\.Block\)\.accessibilityLevel\('no'\)/);

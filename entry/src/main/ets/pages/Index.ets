@@ -44,6 +44,7 @@ import { BotGroupsPage } from '../ui/BotGroupsPage';
 import { BotDrawerTabsFab, BotDrawerTabsSection } from '../ui/BotDrawerTabsSection';
 import { NewTabSheet } from '../ui/NewTabSheet';
 import { BrowserPane } from '../ui/BrowserPane';
+import { TerminalPane } from '../ui/TerminalPane';
 import { AutomationsPage } from '../ui/AutomationsPage';
 import { AgentFeedSection, AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane, ChatVisibleTailInfo } from '../ui/ChatPane';
@@ -58,9 +59,12 @@ import { BotTabResult } from '../ui/models/BotSideChatAgents';
 import { BotUpkeepScope, upkeepError } from '../ui/models/BotUpkeep';
 import {
   BotDrawerChatPartition,
+  BotDrawerInventory,
+  BotDrawerOtherTab,
   BotTabOwner,
   DrawerSessionTabSource,
   DrawerWebTab,
+  buildBotDrawerInventory,
   closeFallbackTarget,
   compactAddress,
   botChatTab,
@@ -68,6 +72,7 @@ import {
   botTabsNeedingYou,
   drawerScrollBottomPadding,
   drawerTabTitle,
+  isCurrentBotChat,
   mergeDrawerWebTabs,
   normalizeNewTabUrl,
   partitionBotDrawerChats,
@@ -940,8 +945,11 @@ struct BotDetail {
   @State private webCreating: boolean = false;
   @State private webNotice: string = '';
   @State private closingPage: string = '';
+  @State private closedWebPages: string[] = [];
   @State @Watch('publishView') private viewingPage: string = '';
   @State private viewingTab?: DrawerWebTab = undefined;
+  @State @Watch('publishView') private viewingTerminal: string = '';
+  @State private viewingTerminalTitle: string = '';
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @StorageProp(TAB_ORDER_STORAGE_KEY) private tabOrderRaw: string = serializeTabOrder(DEFAULT_REORDERABLE_TABS);
@@ -1026,6 +1034,9 @@ struct BotDetail {
         this.webLoading = false;
         this.webCreating = false;
         this.closingPage = '';
+        this.closedWebPages = [];
+        this.viewingTerminal = '';
+        this.viewingTerminalTitle = '';
       }
       this.epoch = snapshot?.connectionEpoch ?? 0;
       this.state = snapshot?.state ?? ConnectionState.Idle;
@@ -1058,7 +1069,8 @@ struct BotDetail {
   private publishView(): void {
     const route = this.route!;
     const live = this.chat.liveSessionId;
-    if (this.verifiedEpoch !== this.epoch || !this.present || !this.visible || !this.homeReady || this.viewingPage || !live || this.readOnly() ||
+    if (this.verifiedEpoch !== this.epoch || !this.present || !this.visible || !this.homeReady ||
+      this.viewingPage || this.viewingTerminal || !live || this.readOnly() ||
       this.state !== ConnectionState.Connected) {
       this.pane = undefined;
       this.onView();
@@ -1204,6 +1216,22 @@ struct BotDetail {
     }
     this.route!.tabs = snapshot;
     this.botTabs = snapshot;
+    if (!snapshot) {
+      this.closedWebPages = [];
+    } else if (this.closedWebPages.length) {
+      const stillInSnapshot = new Set<string>(snapshot.tabs
+        .filter(tab => !tab.closed && tab.type === 'browser' && typeof tab.browserPageId === 'string' && !!tab.browserPageId)
+        .map(tab => tab.browserPageId!));
+      const nextClosed = this.closedWebPages.filter(pageId => stillInSnapshot.has(pageId));
+      if (nextClosed.length !== this.closedWebPages.length) {
+        this.closedWebPages = nextClosed;
+      }
+    }
+    if (this.viewingTerminal && snapshot && !snapshot.tabs.some(tab => !tab.closed && tab.type === 'terminal' &&
+      tab.terminal === this.viewingTerminal)) {
+      this.viewingTerminal = '';
+      this.viewingTerminalTitle = '';
+    }
     if (snapshot && !snapshot.tabs.length) {
       this.webTabs = [];
       this.syncViewingTab();
@@ -1225,6 +1253,9 @@ struct BotDetail {
     if (!sameBotTabOwner(route.tabOwner, owner)) {
       this.stopTabStream();
       this.webTabs = [];
+      this.closedWebPages = [];
+      this.viewingTerminal = '';
+      this.viewingTerminalTitle = '';
       this.webTabsEpoch = -1;
       route.tabOwner = owner;
       route.tabs = undefined;
@@ -1497,6 +1528,13 @@ struct BotDetail {
           active: tab.active,
           index: tab.index
         })));
+        if (this.closedWebPages?.length && this.webTabs.length) {
+          const openIds = new Set<string>(this.webTabs.map(tab => tab.browserPageId));
+          const remaining = this.closedWebPages.filter(pageId => !openIds.has(pageId));
+          if (remaining.length !== this.closedWebPages.length) {
+            this.closedWebPages = remaining;
+          }
+        }
         this.webNotice = '';
         this.syncViewingTab();
         return;
@@ -1523,12 +1561,16 @@ struct BotDetail {
   private showChat(): void {
     this.viewingPage = '';
     this.viewingTab = undefined;
+    this.viewingTerminal = '';
+    this.viewingTerminalTitle = '';
   }
 
   private showWebTab(tab: DrawerWebTab): void {
     if (!tab.browserPageId) {
       return;
     }
+    this.viewingTerminal = '';
+    this.viewingTerminalTitle = '';
     this.viewingPage = tab.browserPageId;
     this.setChatsOpen(false);
     this.viewingTab = tab;
@@ -1538,6 +1580,21 @@ struct BotDetail {
     const hostId = this.route!.hostId;
     if (worktreeId && this.state === ConnectionState.Connected) {
       this.service!.rpcFor(hostId).browser.activateTab(worktreeId, tab.browserPageId, epoch).catch(() => {});
+    }
+  }
+
+  private showTerminalTab(tab: BotDrawerOtherTab): void {
+    if (!tab.supported || !tab.terminal) {
+      return;
+    }
+    this.viewingPage = '';
+    this.viewingTab = undefined;
+    this.viewingTerminal = tab.terminal;
+    this.viewingTerminalTitle = tab.title || localized($r('app.string.session_tab_terminal'));
+    this.setChatsOpen(false);
+    const worktree = botFolderWorktreeTarget(this.route!.bot.folderWorkspaceId);
+    if (worktree && this.state === ConnectionState.Connected) {
+      this.service!.rpcFor(this.route!.hostId).activateSessionTab(worktree, tab.tabId).catch(() => {});
     }
   }
 
@@ -1570,6 +1627,10 @@ struct BotDetail {
         await this.loadWebTabs(true);
         return;
       }
+      const closedPages = Array.isArray(this.closedWebPages) ? this.closedWebPages : [];
+      if (!closedPages.includes(tab.browserPageId)) {
+        this.closedWebPages = closedPages.concat([tab.browserPageId]);
+      }
       this.webTabs = this.webTabs.filter((row: DrawerWebTab) => row.browserPageId !== tab.browserPageId);
       if (this.viewingPage === tab.browserPageId) {
         if (next) {
@@ -1583,6 +1644,7 @@ struct BotDetail {
         }
       }
       await this.loadWebTabs(true);
+      this.loadBotTabs?.()?.catch(() => {});
     } catch (error) {
       if (this.visible) {
         if (browserMethodUnavailable(error as Error)) {
@@ -1632,6 +1694,7 @@ struct BotDetail {
     }
     if (result.chat) {
       this.newTabOpen = false;
+      this.showChat();
       this.onSwitchChat(result.chat);
     } else if (previousOwner && !sameBotTabOwner(previousOwner, this.tabOwner())) {
       this.loadBotTabs();
@@ -1692,6 +1755,9 @@ struct BotDetail {
         return;
       }
       const page = result.browserPageId;
+      if (this.closedWebPages?.includes(page)) {
+        this.closedWebPages = this.closedWebPages.filter(id => id !== page);
+      }
       const existing = this.webTabs.find((row: DrawerWebTab) => row.browserPageId === page);
       if (!existing) {
         this.webTabs = mergeDrawerWebTabs(this.webTabs.concat([{
@@ -1702,6 +1768,8 @@ struct BotDetail {
           index: this.webTabs.length
         }]));
       }
+      this.viewingTerminal = '';
+      this.viewingTerminalTitle = '';
       this.viewingPage = page;
       this.viewingTab = this.webTabs.find((row: DrawerWebTab) => row.browserPageId === page);
       this.newTabOpen = false;
@@ -1744,8 +1812,9 @@ struct BotDetail {
 
   private tabsAction(): HeaderQuickAction {
     const folder = this.route!.bot.folderWorkspaceId ?? '';
-    const count = botDrawerTabCount(folder, this.botTabs, this.webTabs, this.chat);
-    const needsYou = botTabsNeedingYou(folder, this.botTabs);
+    const closedPages = Array.isArray(this.closedWebPages) ? this.closedWebPages : [];
+    const count = botDrawerTabCount(folder, this.botTabs, this.webTabs, this.chat, this.botChats, closedPages);
+    const needsYou = botTabsNeedingYou(folder, this.botTabs, this.botChats, closedPages, this.webTabs);
     let label = count === 1 ? localizedArgs($r('app.string.bot_tab_count_one'), count) :
       localizedArgs($r('app.string.bot_tab_count'), count);
     if (needsYou > 0) {
@@ -1759,6 +1828,20 @@ struct BotDetail {
     };
   }
 
+  private matchesCurrentChat(item: BotConversation): boolean {
+    return isCurrentBotChat(this.route!.bot, this.chat, item, this.botChats);
+  }
+
+  private isCurrentChat(item: BotConversation): boolean {
+    return !this.viewingPage && !this.viewingTerminal && this.matchesCurrentChat(item);
+  }
+
+  private drawerInventory(): BotDrawerInventory {
+    const closedPages = Array.isArray(this.closedWebPages) ? this.closedWebPages : [];
+    return buildBotDrawerInventory(this.route!.bot.folderWorkspaceId ?? '', this.botTabs, this.webTabs,
+      this.botChats, this.chat, closedPages);
+  }
+
   private setChatsOpen(open: boolean, revealHistory: boolean = false): void {
     if (open) {
       try {
@@ -1766,10 +1849,11 @@ struct BotDetail {
       } catch {
         // Ignore when the UI context is unavailable during teardown or unit tests.
       }
-      const partition = this.switcherPartition();
-      const viewingHistory = !this.viewingPage && partition.history.some(item => item.id === this.chat.id);
-      const unreadHistory = revealHistory && !partition.active.some(item => item.id !== this.chat.id &&
-        item.activityUnread === true) && partition.history.some(item => item.activityUnread === true);
+      const inventory = this.drawerInventory();
+      const viewingHistory = !this.viewingPage && !this.viewingTerminal &&
+        inventory.historyChats.some(item => this.matchesCurrentChat(item));
+      const unreadHistory = revealHistory && !inventory.activeChats.some(item => !this.matchesCurrentChat(item) &&
+        item.activityUnread === true) && inventory.historyChats.some(item => item.activityUnread === true);
       this.historyExpanded = viewingHistory || unreadHistory;
       this.onItemsChanged();
       this.loadBotChats(true);
@@ -1792,15 +1876,89 @@ struct BotDetail {
   }
 
   private switcherPartition(): BotDrawerChatPartition {
-    return partitionBotDrawerChats(this.route!.bot.folderWorkspaceId ?? '', this.botTabs, this.botChats, this.chat);
+    const inventory = this.drawerInventory();
+    return { active: inventory.activeChats, history: inventory.historyChats };
   }
 
   private switcherRows(): BotConversation[] {
-    return this.switcherPartition().active;
+    return this.drawerInventory().activeChats;
   }
 
   private switcherHistoryRows(): BotConversation[] {
-    return this.switcherPartition().history;
+    return this.drawerInventory().historyChats;
+  }
+
+  private switcherWebTabs(): DrawerWebTab[] {
+    return this.drawerInventory().webTabs;
+  }
+
+  private switcherOtherTabs(): BotDrawerOtherTab[] {
+    return this.drawerInventory().otherTabs;
+  }
+
+  private hasActiveDrawerTabs(): boolean {
+    return this.drawerInventory().hasActiveEntries;
+  }
+
+  private otherTabTitle(tab: BotDrawerOtherTab): string {
+    if (tab.title) {
+      return tab.title;
+    }
+    switch (tab.type) {
+      case 'terminal': return localized($r('app.string.session_tab_terminal'));
+      case 'file':
+      case 'markdown': return localized($r('app.string.session_tab_file'));
+      case 'agent-session': return 'Agent';
+      default: return localized($r('app.string.session_tab_label'));
+    }
+  }
+
+  private otherTabSubtitle(tab: BotDrawerOtherTab): string {
+    if (tab.supported) {
+      return tab.paneCount > 1 ? localized($r('app.string.session_tab_terminal')) + ' · ' + tab.paneCount.toString() : '';
+    }
+    return tab.reason === 'pending-terminal' ?
+      localized($r('app.string.session_state_pending_terminal')) :
+      localized($r('app.string.session_tab_unsupported'));
+  }
+
+  @Builder
+  private otherTabRow(tab: BotDrawerOtherTab) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(tab.type === 'terminal' ? $r('sys.symbol.code_square') : $r('sys.symbol.doc'))
+            .fontSize(17)
+            .fontColor([tab.supported && this.viewingTerminal === tab.terminal ?
+              $r('app.color.orca_ink') : $r('app.color.orca_secondary')])
+        }.width(24).height(24)
+        Column({ space: 2 }) {
+          Text(this.otherTabTitle(tab))
+            .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
+            .fontWeight(tab.supported && this.viewingTerminal === tab.terminal ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(tab.supported ? $r('app.color.orca_ink') : $r('app.color.orca_secondary'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          if (this.otherTabSubtitle(tab)) {
+            Text(this.otherTabSubtitle(tab))
+              .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+              .fontColor($r('app.color.orca_muted'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (tab.supported && this.viewingTerminal === tab.terminal) {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
+        }
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 10, right: 12, top: 4, bottom: 4 })
+      .borderRadius(RADIUS.control).clip(true)
+      .backgroundColor(tab.supported && this.viewingTerminal === tab.terminal ?
+        $r('app.color.orca_raised') : Color.Transparent)
+      .enabled(tab.supported)
+      .opacity(tab.supported ? 1 : 0.72)
+      .accessibilityText(this.otherTabTitle(tab) + (this.otherTabSubtitle(tab) ? ' · ' + this.otherTabSubtitle(tab) : ''))
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(tab.supported ? 1 : 0.72) } })
+      .onClick(() => this.showTerminalTab(tab))
   }
 
   @LocalBuilder
@@ -1814,33 +1972,33 @@ struct BotDetail {
             UiIcon({
               glyph: botChatGlyph(item),
               iconSize: 16,
-              tint: item.id === this.chat.id && !this.viewingPage ? $r('app.color.orca_ink') : $r('app.color.orca_secondary')
+              tint: this.isCurrentChat(item) ? $r('app.color.orca_ink') : $r('app.color.orca_secondary')
             })
           }.width(24).height(24)
         }
         Text(conversationTitle(item))
           .fontSize(ROW_TITLE.fontSize).lineHeight(lineHeightFp(ROW_TITLE))
-          .fontWeight(item.id === this.chat.id && !this.viewingPage ? FontWeight.Medium : FontWeight.Regular)
+          .fontWeight(this.isCurrentChat(item) ? FontWeight.Medium : FontWeight.Regular)
           .fontColor($r('app.color.orca_ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         chatBadges(item, item.origin === 'automation' ? item.lastActiveAt : undefined)
         if (item.closed) {
           Text(localized($r('app.string.bot_closed'))).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
-        if (item.id === this.chat.id && !this.viewingPage) {
+        if (this.isCurrentChat(item)) {
           SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
         }
       }.width('100%').alignItems(VerticalAlign.Center)
     }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 10, right: 12 })
       .borderRadius(RADIUS.control).clip(true)
-      .backgroundColor(item.id === this.chat.id && !this.viewingPage ?
+      .backgroundColor(this.isCurrentChat(item) ?
         $r('app.color.orca_raised') : Color.Transparent)
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .onClick(() => {
-        if (item.id !== this.chat.id || item.liveSessionId !== this.chat.liveSessionId) {
+        if (!this.matchesCurrentChat(item)) {
           this.onSwitchChat(item);
-        } else if (this.viewingPage) {
+        } else if (this.viewingPage || this.viewingTerminal) {
           this.showChat();
           this.route!.selectTab = true;
           this.cancelTabRead();
@@ -1914,7 +2072,7 @@ struct BotDetail {
                 if (this.switcherRows().length) {
                   BotChatRows({ hostId: this.route!.hostId, bot: this.route!.bot, chats: this.switcherRows(),
                     inset: 10, chatContent: this.switcherChatRow })
-                } else if (!this.chatsLoading && !this.webTabs.length) {
+                } else if (!this.chatsLoading && !this.webLoading && !this.hasActiveDrawerTabs()) {
                   Text($r('app.string.bot_drawer_no_active_tabs'))
                     .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
                     .fontColor($r('app.color.orca_muted')).padding({ left: 10, right: 10, top: 6, bottom: 6 })
@@ -1922,9 +2080,9 @@ struct BotDetail {
               }.width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start)
 
-            if (this.webTabs.length || this.webNotice || this.webLoading) {
+            if (this.switcherWebTabs().length || this.webNotice || this.webLoading) {
               BotDrawerTabsSection({
-                tabs: this.webTabs,
+                tabs: this.switcherWebTabs(),
                 activePageId: this.viewingPage,
                 canClose: this.webTabsSupported && this.webCloseSupported &&
                   this.state === ConnectionState.Connected,
@@ -1934,6 +2092,15 @@ struct BotDetail {
                 onOpenTab: (tab: DrawerWebTab) => this.showWebTab(tab),
                 onCloseTab: (tab: DrawerWebTab) => this.closeWebTab(tab)
               })
+            }
+
+            if (this.switcherOtherTabs().length) {
+              Column({ space: 2 }) {
+                ForEach(this.switcherOtherTabs(), (tab: BotDrawerOtherTab) => {
+                  this.otherTabRow(tab)
+                }, (tab: BotDrawerOtherTab) => JSON.stringify([tab.id, tab.type, tab.title, tab.terminal ?? '',
+                  tab.paneCount, tab.supported, tab.reason, this.viewingTerminal === tab.terminal]))
+              }.width('100%')
             }
 
             if (this.switcherHistoryRows().length) {
@@ -2055,12 +2222,12 @@ struct BotDetail {
         DetailHeader({ title: conversationTitle(this.chat), state: this.state, status: this.route!.bot.name + (this.route!.bot.paused ? ' · ' + localized($r('app.string.queue_paused')) : ''),
           transport: this.transport, showBack: this.showBack,
           onBack: () => {
-            if (this.viewingPage) {
+            if (this.viewingPage || this.viewingTerminal) {
               this.showChat();
             } else {
               this.onBack();
             }
-          }, readOnly: !this.viewingPage && this.readOnly(),
+          }, readOnly: !this.viewingPage && !this.viewingTerminal && this.readOnly(),
           surface: 'orca_chat_canvas',
           avatarBot: this.route!.bot, avatarHostId: this.route!.hostId, avatarService: this.service,
           quickActions: this.headerQuickActions(), tabAction: this.tabsAction() })
@@ -2077,7 +2244,7 @@ struct BotDetail {
           Notice({ title: localized($r('app.string.bot_chats_read_failed')), action: localized($r('app.string.action_retry')),
             onAction: () => this.loadBotChats(true) })
         }
-        if (!this.viewingPage && this.homeReady && this.chat.home && this.verifiedEpoch === this.epoch &&
+        if (!this.viewingPage && !this.viewingTerminal && this.homeReady && this.chat.home && this.verifiedEpoch === this.epoch &&
           otherUnreadChats(this.route!.hostId, this.route!.bot, this.chat, this.botChats, this.activeTasks)) {
           Notice({ title: localized($r('app.string.read_state_other_unread')),
             action: localized($r('app.string.read_state_unread_chats')), onAction: () => this.setChatsOpen(true, true) })
@@ -2109,6 +2276,25 @@ struct BotDetail {
               historyState: this.capabilities.includes(BROWSER_HISTORY),
               canStop: this.capabilities.includes(BROWSER_STOP) }).layoutWeight(1)
           }, (page: string) => this.route!.hostId + ':' + this.browserWorktreeId() + ':' + page)
+        } else if (this.viewingTerminal) {
+          Row({ space: 8 }) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(15).fontColor([$r('app.color.orca_ink')])
+                Text(localized($r('app.string.session_back_chat'))).fontSize(13).fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.orca_ink'))
+              }.alignItems(VerticalAlign.Center)
+            }.constraintSize({ minHeight: 36 }).padding({ left: 6, right: 10 }).borderRadius(18)
+              .backgroundColor($r('app.color.orca_raised')).focusBox(actionFocus())
+              .onClick(() => this.showChat())
+            Text(this.viewingTerminalTitle || localized($r('app.string.session_tab_terminal')))
+              .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 4 }).alignItems(VerticalAlign.Center)
+          ForEach([this.viewingTerminal], (terminal: string) => {
+            TerminalPane({ service: this.service, hostId: this.route!.hostId, terminal, drafts: this.drafts,
+              online: this.present && this.state === ConnectionState.Connected, connectionEpoch: this.epoch }).layoutWeight(1)
+          }, (terminal: string) => this.route!.hostId + ':' + terminal)
         } else if (!this.chat.id) {
           if (!this.homeProblem && this.state === ConnectionState.Connected) {
             Notice({ title: localized($r('app.string.loading_chat')) })
@@ -2141,7 +2327,7 @@ struct BotDetail {
           }, (sessionId: string) => detailKey(this.route!.hostId, sessionId))
         }
       }.width('100%').height('100%')
-        .padding({ bottom: this.viewingPage || !this.chat.id ? this.gestureInset : 0 })
+        .padding({ bottom: this.viewingPage || this.viewingTerminal || !this.chat.id ? this.gestureInset : 0 })
       if (this.chatsOpen) {
         this.chatSwitcherDrawer()
       }

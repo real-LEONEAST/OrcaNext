@@ -30,7 +30,7 @@ test('chat, session, filter and More rows round the interactive surface', () => 
 
 test('drawer and rail keep selection and highlight on the same rounded button', () => {
   const chat = checkButton(index, 'this.onSwitchChat(item)');
-  assert.match(chat, /\.backgroundColor\(item\.id === this\.chat\.id && !this\.viewingPage \?.*orca_raised.*: Color\.Transparent/);
+  assert.match(chat, /\.backgroundColor\(this\.isCurrentChat\(item\) \?.*orca_raised.*: Color\.Transparent/);
   const rail = checkButton(index, 'this.handleBottomTabTap(tabKey)');
   assert.match(rail, /\.backgroundColor\(this\.isBottomTabActive\(tabKey\) \?.*orca_rail_selection.*: Color\.Transparent/);
   assert.doesNotMatch(rail, /\.layoutWeight\(/);

@@ -11,7 +11,7 @@ import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { RuntimeRpc } from '../entry/src/main/ets/rpc/RuntimeRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import {
-  botChatTab, botDrawerTabCount, botTabsNeedingYou, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText
+  botChatTab, botDrawerTabCount, botTabsNeedingYou, isCurrentBotChat, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText
 } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 
 export const tabBadgeResources = [
@@ -134,7 +134,7 @@ const source = [
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const bindings = { verifiedBotChat,
   ConnectionState, BOTS_ITEMS, BOTS_MOBILE, readBotDirectory, readBotTabsResult, isPublishedTabSnapshot, botFolderWorktreeTarget,
-  botDrawerTabCount, botChatTab, botTabsNeedingYou, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText,
+  botDrawerTabCount, botChatTab, botTabsNeedingYou, isCurrentBotChat, mergeDrawerWebTabs, sameBotTabOwner, sessionBrowserTabs, tabBadgeText,
   $r: key => key.slice('app.string.'.length),
   localizedArgs: (key, count) => (tabBadgeResources.find(entry => entry.key === key)?.en ?? '%d tabs')
     .replace('%d', String(count))

@@ -1,7 +1,8 @@
 import { url } from '@kit.ArkTS';
+import { verifiedBotChat } from '../../app/ViewedActivity';
 import { agentNeedsYou } from '../../rpc/AgentActivity';
 import { BotConversation, botFolderWorktreeTarget } from '../../rpc/BotRpc';
-import type { SessionTab, SessionTabs } from '../../rpc/RuntimeRpc';
+import type { DesktopBot, SessionTab, SessionTabs } from '../../rpc/RuntimeRpc';
 import { isPublishedTabSnapshot } from './SessionManagement';
 
 export interface DrawerWebTab {
@@ -137,6 +138,54 @@ function publishedBotTabs(workspaceId: string, snapshot?: SessionTabs): SessionT
     (!tab.worktreeId || botFolderWorktreeTarget(tab.worktreeId) === folder));
 }
 
+function closedBotChatIds(chats: BotConversation[]): Set<string> {
+  const openIds = new Set<string>();
+  const closedIds = new Set<string>();
+  for (const chat of chats) {
+    if (!chat || chat.closed) {
+      continue;
+    }
+    if (chat.id) openIds.add(chat.id);
+    if (chat.liveSessionId) openIds.add(chat.liveSessionId);
+    if (chat.sessionId) openIds.add(chat.sessionId);
+  }
+  for (const chat of chats) {
+    if (!chat?.closed) {
+      continue;
+    }
+    if (chat.id && !openIds.has(chat.id)) closedIds.add(chat.id);
+    if (chat.liveSessionId && !openIds.has(chat.liveSessionId)) closedIds.add(chat.liveSessionId);
+    if (chat.sessionId && !openIds.has(chat.sessionId)) closedIds.add(chat.sessionId);
+  }
+  return closedIds;
+}
+
+function effectivePublishedBotTabs(workspaceId: string, snapshot?: SessionTabs,
+  chats: BotConversation[] = [], closedWebPages: string[] = [],
+  webTabs: DrawerWebTab[] = []): SessionTab[] | undefined {
+  const tabs = publishedBotTabs(workspaceId, snapshot);
+  if (!tabs) {
+    return undefined;
+  }
+  const closedChats = closedBotChatIds(chats);
+  const liveWebIds = new Set(mergeDrawerWebTabs(webTabs).map(tab => tab.browserPageId));
+  const closedWeb = new Set<string>();
+  for (const pageId of closedWebPages) {
+    if (typeof pageId === 'string' && pageId && !liveWebIds.has(pageId)) {
+      closedWeb.add(pageId);
+    }
+  }
+  return tabs.filter(tab => {
+    if (tab.type === 'agent-session' && tab.sessionId && closedChats.has(tab.sessionId)) {
+      return false;
+    }
+    if (tab.type === 'browser' && tab.browserPageId && closedWeb.has(tab.browserPageId)) {
+      return false;
+    }
+    return true;
+  });
+}
+
 export function botChatTab(workspaceId: string, snapshot: SessionTabs | undefined,
   chat: BotConversation): SessionTab | undefined {
   if (chat.closed || (chat.worktreeId && botFolderWorktreeTarget(chat.worktreeId) !== botFolderWorktreeTarget(workspaceId))) {
@@ -151,8 +200,9 @@ interface TerminalStatus {
   state: string;
 }
 
-export function botTabsNeedingYou(workspaceId: string, snapshot?: SessionTabs): number {
-  const tabs = publishedBotTabs(workspaceId, snapshot) ?? [];
+export function botTabsNeedingYou(workspaceId: string, snapshot?: SessionTabs,
+  chats: BotConversation[] = [], closedWebPages: string[] = [], webTabs: DrawerWebTab[] = []): number {
+  const tabs = effectivePublishedBotTabs(workspaceId, snapshot, chats, closedWebPages, webTabs) ?? [];
   return visibleTabCount(tabs.filter(tab => {
     if ((snapshot?.activeTabId ? tab.id === snapshot.activeTabId : tab.isActive) ||
       (tab.type !== 'terminal' && tab.type !== 'agent-session')) {
@@ -170,6 +220,58 @@ export function botTabsNeedingYou(workspaceId: string, snapshot?: SessionTabs): 
 export interface BotDrawerChatPartition {
   active: BotConversation[];
   history: BotConversation[];
+}
+
+export interface BotDrawerOtherTab {
+  id: string;
+  tabId: string;
+  type: string;
+  title: string;
+  terminal?: string;
+  paneCount: number;
+  active: boolean;
+  supported: boolean;
+  reason: 'pending-terminal' | 'unsupported' | '';
+}
+
+export interface BotDrawerInventory {
+  activeChats: BotConversation[];
+  historyChats: BotConversation[];
+  webTabs: DrawerWebTab[];
+  otherTabs: BotDrawerOtherTab[];
+  count: number;
+  hasActiveEntries: boolean;
+}
+
+export function isCurrentBotChat(bot: DesktopBot, current: BotConversation | undefined,
+  candidate: BotConversation | undefined, directory: BotConversation[] = []): boolean {
+  if (!current?.id || !candidate?.id) {
+    return false;
+  }
+  const folder = botFolderWorktreeTarget(bot.folderWorkspaceId);
+  if (folder) {
+    if (current.worktreeId && botFolderWorktreeTarget(current.worktreeId) !== folder) {
+      return false;
+    }
+    if (candidate.worktreeId && botFolderWorktreeTarget(candidate.worktreeId) !== folder) {
+      return false;
+    }
+  }
+  if (candidate.id === current.id) {
+    if (candidate.closed || current.closed) {
+      return !!candidate.closed === !!current.closed;
+    }
+    return !candidate.liveSessionId || !current.liveSessionId || candidate.liveSessionId === current.liveSessionId;
+  }
+  if (candidate.closed || current.closed) {
+    return false;
+  }
+  const verified = directory.length ? verifiedBotChat(bot, current, directory) : undefined;
+  if (verified) {
+    return candidate.id === verified.id && candidate.liveSessionId === verified.liveSessionId;
+  }
+  return !!current.liveSessionId && !!candidate.liveSessionId &&
+    current.liveSessionId === candidate.liveSessionId && current.id === current.liveSessionId;
 }
 
 export function partitionBotDrawerChats(workspaceId: string, snapshot: SessionTabs | undefined,
@@ -231,17 +333,126 @@ export function partitionBotDrawerChats(workspaceId: string, snapshot: SessionTa
   return { active, history };
 }
 
-export function botDrawerTabCount(workspaceId: string, snapshot: SessionTabs | undefined,
-  webTabs: DrawerWebTab[], current?: BotConversation): number {
-  const tabs = publishedBotTabs(workspaceId, snapshot);
-  if (tabs) {
-    return visibleTabCount(tabs, webTabs);
+export function buildBotDrawerInventory(workspaceId: string, snapshot: SessionTabs | undefined,
+  webTabs: DrawerWebTab[], chats: BotConversation[] = [], current?: BotConversation,
+  closedWebPages: string[] = []): BotDrawerInventory {
+  const mergedWeb = mergeDrawerWebTabs(webTabs);
+  const tabs = effectivePublishedBotTabs(workspaceId, snapshot, chats, closedWebPages, mergedWeb);
+  if (!tabs) {
+    const partition = partitionBotDrawerChats(workspaceId, undefined, chats, current);
+    const folder = botFolderWorktreeTarget(workspaceId);
+    const open = !!current?.id && !current.closed &&
+      (!current.worktreeId || !folder || botFolderWorktreeTarget(current.worktreeId) === folder);
+    const count = drawerTabCount(open, mergedWeb.length);
+    return {
+      activeChats: partition.active,
+      historyChats: partition.history,
+      webTabs: mergedWeb,
+      otherTabs: [],
+      count,
+      hasActiveEntries: count > 0
+    };
   }
-  // Older hosts: only the currently open chat is evidence, never the history list.
-  const folder = botFolderWorktreeTarget(workspaceId);
-  const open = !!current?.id && !current.closed &&
-    (!current.worktreeId || botFolderWorktreeTarget(current.worktreeId) === folder);
-  return drawerTabCount(open, mergeDrawerWebTabs(webTabs).length);
+  const effectiveSnapshot: SessionTabs = {
+    worktree: snapshot!.worktree,
+    publicationEpoch: snapshot!.publicationEpoch,
+    snapshotVersion: snapshot!.snapshotVersion,
+    activeTabId: snapshot!.activeTabId,
+    activeTabType: snapshot!.activeTabType,
+    tabs,
+    agentSessionsUnverifiable: snapshot!.agentSessionsUnverifiable,
+    clientHostedPagesUnreconciled: snapshot!.clientHostedPagesUnreconciled
+  };
+  const partition = partitionBotDrawerChats(workspaceId, effectiveSnapshot, chats, current);
+  const claimedChatTabIds = new Set<string>();
+  for (const chat of partition.active) {
+    const matched = botChatTab(workspaceId, effectiveSnapshot, chat);
+    if (matched) {
+      claimedChatTabIds.add(matched.id);
+    }
+  }
+  const effectiveWeb: DrawerWebTab[] = mergedWeb.slice();
+  const seenPages = new Set<string>(effectiveWeb.map(tab => tab.browserPageId));
+  const otherTabs: BotDrawerOtherTab[] = [];
+  const seenOtherIds = new Set<string>();
+  const terminalGroups = new Map<string, BotDrawerOtherTab>();
+  for (const tab of tabs) {
+    if (tab.type === 'browser' && tab.browserPageId) {
+      if (!seenPages.has(tab.browserPageId)) {
+        seenPages.add(tab.browserPageId);
+        effectiveWeb.push({
+          browserPageId: tab.browserPageId,
+          title: typeof tab.title === 'string' ? tab.title : '',
+          url: typeof tab.url === 'string' ? tab.url : '',
+          active: tab.isActive === true,
+          index: effectiveWeb.length
+        });
+      }
+      continue;
+    }
+    if (tab.type === 'agent-session' && claimedChatTabIds.has(tab.id)) {
+      continue;
+    }
+    if (tab.type === 'terminal') {
+      const groupId = tab.parentTabId ?? tab.id;
+      const handle = typeof tab.terminal === 'string' && tab.terminal.trim() ? tab.terminal.trim() : undefined;
+      const existing = terminalGroups.get(groupId);
+      if (existing) {
+        existing.paneCount += 1;
+        existing.active = existing.active || tab.isActive === true;
+        if (!existing.terminal && handle) {
+          existing.terminal = handle;
+          existing.supported = true;
+          existing.reason = '';
+          existing.tabId = tab.id;
+        }
+        continue;
+      }
+      const entry: BotDrawerOtherTab = {
+        id: groupId,
+        tabId: tab.id,
+        type: 'terminal',
+        title: (tab.customTitle || tab.title || '').trim(),
+        terminal: handle,
+        paneCount: 1,
+        active: tab.isActive === true,
+        supported: !!handle,
+        reason: handle ? '' : 'pending-terminal'
+      };
+      terminalGroups.set(groupId, entry);
+      otherTabs.push(entry);
+      continue;
+    }
+    if (seenOtherIds.has(tab.id)) {
+      continue;
+    }
+    seenOtherIds.add(tab.id);
+    otherTabs.push({
+      id: tab.id,
+      tabId: tab.id,
+      type: tab.type,
+      title: (tab.customTitle || tab.title || '').trim(),
+      paneCount: 1,
+      active: tab.isActive === true,
+      supported: false,
+      reason: 'unsupported'
+    });
+  }
+  const count = partition.active.length + effectiveWeb.length + otherTabs.length;
+  return {
+    activeChats: partition.active,
+    historyChats: partition.history,
+    webTabs: effectiveWeb,
+    otherTabs,
+    count,
+    hasActiveEntries: count > 0
+  };
+}
+
+export function botDrawerTabCount(workspaceId: string, snapshot: SessionTabs | undefined,
+  webTabs: DrawerWebTab[], current?: BotConversation, chats: BotConversation[] = [],
+  closedWebPages: string[] = []): number {
+  return buildBotDrawerInventory(workspaceId, snapshot, webTabs, chats, current, closedWebPages).count;
 }
 
 function safeHttpHref(raw: string): string {
