@@ -89,6 +89,7 @@ import {
   sessionFilterActiveCount
 } from '../ui/models/Batch1Polish';
 import { worktreeTitle } from '../ui/models/RecentWorktrees';
+import { DrawerWorkspace, drawerWorkspaces } from '../ui/models/SessionDrawer';
 import {
   activeSection, BotListPosition, ChatDraft, detailKey, DisclosureState, Drafts, PrimarySection, replaceTopDetail,
   SessionSelection
@@ -3793,6 +3794,30 @@ struct Index {
     }
   }
 
+  private sessionWorkspaces(route: SessionRoute, epoch: number): DrawerWorkspace[] {
+    if (!this.interactive() || !this.detailActive(route) || route.obscured) return [];
+    const host = this.client!.getHostSnapshot(route.hostId);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== epoch) return [];
+    const rpc = this.client!.rpcFor(route.hostId);
+    const rows = this.agentFeed?.cachedWorkspaceRows(route.hostId, epoch, route.identity) ?? [];
+    return drawerWorkspaces(this.client!.catalog, route.hostId, route.identity, epoch, route.tree.id, rows,
+      (tree: Worktree) => rpc.visibility.visible(epoch, tree));
+  }
+
+  private switchWorkspace(route: SessionRoute, epoch: number, choice: DrawerWorkspace): boolean {
+    if (!route.dismissTabs) return false;
+    const target = this.sessionWorkspaces(route, epoch).find(item => item.tree.id === choice.tree.id &&
+      item.tree.repoId === choice.tree.repoId && item.pending?.paneKey === choice.pending?.paneKey);
+    if (!target) return false;
+    // Navigate while covered. syncRoute releases the previous drawer once its pane is inactive.
+    if (target.pending) {
+      this.openAgent(target.pending, target.tree, target.pending.time);
+    } else {
+      this.openTree(target.tree, 'workspace-only', '', '', route.hostId);
+    }
+    return true;
+  }
+
   private openTree(tree: Worktree, intent: WorkspaceIntent = 'workspace-only', createdSessionId: string = '',
     createdAgent: string = '', hostId: string = this.hostId): void {
     const launchOnOpen = intent === 'open-existing-agent';
@@ -5164,6 +5189,9 @@ struct Index {
         }
       } else if (name === 'session') {
         SessionDetailPage({ service: this.client, hostId: (param as SessionRoute).hostId,
+          workspaceChoices: (epoch: number) => this.sessionWorkspaces(param as SessionRoute, epoch),
+          onWorkspace: (epoch: number, choice: DrawerWorkspace) =>
+            this.switchWorkspace(param as SessionRoute, epoch, choice),
           gestureInset: this.metrics.gestureBottom ?? 0,
           isCurrentRoute: () => this.detailActive(param as SessionRoute),
           bindVisibility: (handler?: (shown: boolean) => void) => { (param as SessionRoute).refreshTabs = handler; },

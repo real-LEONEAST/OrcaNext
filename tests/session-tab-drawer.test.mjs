@@ -11,6 +11,8 @@ import { publishedTabCount } from '../entry/src/main/ets/ui/models/OfficialParit
 import { tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 import * as management from '../entry/src/main/ets/ui/models/SessionManagement.ets';
 import * as drawer from '../entry/src/main/ets/ui/models/SessionDrawer.ets';
+import { SharedCatalog } from '../entry/src/main/ets/app/SharedCatalog.ets';
+import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 
 const read = path => readFileSync(new URL('../entry/src/main/ets/' + path + '.ets', import.meta.url), 'utf8').replaceAll('\r', '');
@@ -39,6 +41,7 @@ function pageFor(tabs = [chat, next, web]) {
     state: ConnectionState.Connected, present: true, visible: true, hostId: 'h', identity: 'pair', connectionEpoch: 1, version: -1,
     isCurrentRoute: () => true, connectedTo: () => true, worktree: { id: 'tree' }, exactSession: 'A',
     service: { catalog: { peek() {} } },
+    workspaceChoices: () => [],
     views: [], tabs: [], drafts: new Drafts(), selection: {}, selectionVersion: 0, unavailableWrites: [],
     onSelection() {}, onRestoreMissing() {}, launchDraft: {}, stopTabs() {}, browserFocusRequest: 0,
     bindDrawer(dismiss) { this.dismiss = dismiss; }, coverage: [], onView(view) { this.coverage.push(view?.covered); },
@@ -218,4 +221,59 @@ test('a single chat can open existing tools without exposing its tail, GitHub ch
     assert.equal(drawer.drawerFiles(tree), false);
     assert.equal(drawer.drawerGit(tree), false);
   }
+});
+
+test('other workspaces read only local, fresh, unambiguous cache rows and recheck targets on tap', () => {
+  const methods = ['sessionWorkspaces', 'switchWorkspace'].map(name =>
+    index.match(new RegExp('^  private ' + name + '\\([^]*?^  }', 'm'))[0]);
+  const js = ts.transpileModule('class Host {\n' + methods.join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const ui = Function('drawerWorkspaces', 'ConnectionState', js + 'return new Host();')(drawer.drawerWorkspaces, ConnectionState);
+  let now = 1;
+  const catalog = new SharedCatalog(() => now);
+  const tree = (id, extra) => ({ id, displayName: id, repoId: 'project', lastActivityAt: 999, ...extra });
+  const route = { hostId: 'h', identity: 'pair', tree: tree('tree'), dismissTabs() {} };
+  const pending = { hostId: 'h', paneKey: 'wanted', tree: tree('ask'), worktreeId: 'ask', status: 'permission', time: 2 };
+  const host = { received: true, identity: 'pair', epoch: 1, lastSyncedAt: Date.now(), worktreeRows: [] };
+  const feed = { online: new Map([['h', host]]), reconnecting: new Map(), cachedWorkspaceRows: AgentFeed.prototype.cachedWorkspaceRows };
+  const actions = [];
+  Object.assign(ui, {
+    interactive: () => true, detailActive: () => true, agentFeed: feed,
+    client: { catalog, rpcFor: () => ({ visibility: { visible: (_, t) => t.id !== 'hidden' } }),
+      getHostSnapshot: () => ({ state: ConnectionState.Connected, connectionEpoch: 1 }) },
+    openAgent(row) { actions.push(row.paneKey); route.dismissTabs = undefined; },
+    openTree(t, intent, session, agent, hostId) { actions.push([hostId, t.id]); route.dismissTabs = undefined; }
+  });
+  const choices = () => ui.sessionWorkspaces(route, 1);
+  assert.deepEqual(choices(), []);
+  const list = [tree('tree'), tree('hidden'), tree('runtime:temp'), tree('foreign', { hostId: 'runtime:remote' }),
+    tree('ssh', { executionHostId: 'ssh:x' }), tree('gone', { isArchived: true }), tree('dup'), tree('dup'),
+    tree('first', { lastOutputAt: 82, lastActivityAt: 0 }), tree('old', { lastActivityAt: 5 }),
+    tree('ask', { lastActivityAt: 1 }), tree('second', { lastActivityAt: 43 })];
+  const scope = JSON.stringify(['worktrees', '', null]);
+  catalog.seed('workspaces', 'old', 'h', 1, scope, { worktrees: list });
+  catalog.seed('workspaces', 'pair', 'h', 2, scope, { worktrees: list });
+  assert.deepEqual(choices(), []);
+  catalog.seed('workspaces', 'pair', 'h', 1, scope, { worktrees: list });
+  host.worktreeRows = [pending, { ...pending, worktreeId: 'old', tree: tree('old'), hostId: 'other' }];
+  const rows = choices();
+  assert.deepEqual(rows.map(r => r.tree.id), ['ask', 'first', 'second']);
+  host.worktreeRows = [{ ...pending, paneKey: 'changed' }];
+  assert.equal(ui.switchWorkspace(route, 1, rows[0]), false);
+  host.worktreeRows = [pending];
+  assert.equal(ui.switchWorkspace(route, 2, rows[0]), false);
+  assert.equal(ui.switchWorkspace(route, 1, rows[0]), true);
+  assert.equal(ui.switchWorkspace(route, 1, rows[1]), false);
+  route.dismissTabs = () => {};
+  assert.equal(ui.switchWorkspace(route, 1, rows[1]), true);
+  assert.deepEqual(actions, ['wanted', ['h', 'first']]);
+  now += 30000;
+  assert.deepEqual(choices().map(r => r.tree.id), ['ask']);
+  host.identity = 'old';
+  assert.deepEqual(choices(), []);
+  host.identity = 'pair';
+  host.error = true;
+  assert.deepEqual(choices(), []);
+  assert.equal(catalog.stats().fetches, 0);
 });

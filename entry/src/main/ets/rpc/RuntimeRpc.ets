@@ -111,6 +111,10 @@ export interface WorktreePullRequest { number: number }
 
 export interface Worktree {
   id: string;
+  hostId?: string;
+  executionHostId?: string;
+  removing?: boolean;
+  lastOutputAt?: number;
   repoId: string;
   name?: string;
   displayName: string;
@@ -850,6 +854,7 @@ function cloneBotChatTree(tree: RuntimeBotChatTree): RuntimeBotChatTree {
 
 function cloneWorktree(tree: Worktree): Worktree {
   return {
+    hostId: tree.hostId, executionHostId: tree.executionHostId, removing: tree.removing, lastOutputAt: tree.lastOutputAt,
     id: tree.id, repoId: tree.repoId, name: tree.name, displayName: tree.displayName, path: tree.path,
     branch: tree.branch, isMainWorktree: tree.isMainWorktree, isArchived: tree.isArchived,
     isUnread: tree.isUnread, isPinned: tree.isPinned, linkedPR: tree.linkedPR,

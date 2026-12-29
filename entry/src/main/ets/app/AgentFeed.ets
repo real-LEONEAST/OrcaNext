@@ -9,6 +9,7 @@ import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { HostSnapshot, OrcaClientService } from './OrcaClientService';
 import type { ReadChanges } from './ViewedActivity';
+import { catalogFreshMs } from './SharedCatalog';
 import { AgentAlert, requiresOwnerAction } from './AgentNotifyHint';
 
 interface PromptCause {
@@ -395,6 +396,13 @@ export class AgentFeed {
         this.catchUp(id, host);
       }
     });
+  }
+
+  cachedWorkspaceRows(hostId: string, epoch: number, identity: string): AgentActivityRow[] {
+    const host = this.online.get(hostId);
+    if (!host?.received || host.identity !== identity || host.epoch !== epoch || host.error ||
+      this.reconnecting.has(hostId) || Date.now() - host.lastSyncedAt >= catalogFreshMs('workspaces')) return [];
+    return currentAgentRows(host.worktreeRows, Date.now(), false);
   }
 
   confirmedRows(hostId: string, epoch: number): AgentActivityRow[] | undefined {

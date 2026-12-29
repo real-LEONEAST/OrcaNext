@@ -7,7 +7,7 @@ import { AgentHistorySheet } from './AgentHistorySheet';
 import { AGENT_HISTORY, REVEAL_AGENT_SESSION } from '../rpc/AgentHistory';
 import { PHONE_DELETE, PHONE_RESTART_RESUME, chatDeleteRefusal } from '../rpc/AgentSessionExtras';
 import { sessionIdForPane } from '../rpc/AgentActivity';
-import { BOTS_ITEMS } from '../rpc/BotRpc';
+import { BOTS_ITEMS, formatRelativeTime } from '../rpc/BotRpc';
 import {
   BROWSER_FLOATING_WORKSPACE, BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP
 } from '../rpc/BrowserProtocol';
@@ -21,7 +21,7 @@ import { BrowserPane } from './BrowserPane';
 import { Notice, actionFocus } from './Chrome';
 import { DetailHeader, HeaderQuickAction } from './DetailHeader';
 import { IconButton, UiIcon } from './IconControls';
-import { drawerFiles, drawerGit, drawerSubtitle, drawerTitle } from './models/SessionDrawer';
+import { drawerFiles, drawerGit, drawerSubtitle, drawerTitle, DrawerWorkspace } from './models/SessionDrawer';
 import { BotDrawerTabsFab } from './BotDrawerTabsSection';
 import { NewTabSheet } from './NewTabSheet';
 import { drawerScrollBottomPadding, safeGestureInset, tabBadgeText } from './models/DrawerTabs';
@@ -113,6 +113,9 @@ export struct SessionDetailPage {
   isCurrentRoute: () => boolean = () => false;
   bindVisibility?: (handler?: (shown: boolean) => void) => void;
   bindDrawer?: (dismiss?: () => void) => void;
+  workspaceChoices: (epoch: number) => DrawerWorkspace[] = () => [];
+  onWorkspace: (epoch: number, choice: DrawerWorkspace) => boolean = () => false;
+  @State private otherWorkspaces: DrawerWorkspace[] = [];
   @State private present: boolean = false;
   onSelection: (id: string) => void = () => {};
   onRestoreMissing: () => void = () => {};
@@ -1076,6 +1079,7 @@ export struct SessionDetailPage {
     const epoch = this.connectionEpoch;
     const host = this.hostId;
     if (!this.connectedTo(host, epoch)) return;
+    this.otherWorkspaces = this.workspaceChoices(epoch);
     this.drawerRepo = this.service!.catalog.peek<RepoList>('workspaces', this.identity, host, epoch, 'repos')
       ?.repos.find(repo => repo.id === tree.repoId);
     if (!drawerGit(tree, this.drawerRepo) || tree.branch?.trim() === 'HEAD') return;
@@ -1097,6 +1101,13 @@ export struct SessionDetailPage {
   private drawerActive(): boolean {
     return this.tabsOpen && this.present && this.isCurrentRoute() && !this.detailSheetOpen && !this.launchOpen &&
       this.connectedTo(this.hostId, this.connectionEpoch);
+  }
+
+  private chooseWorkspace(choice: DrawerWorkspace): void {
+    if (!this.drawerActive()) return;
+    if (!this.onWorkspace(this.connectionEpoch, choice)) {
+      this.otherWorkspaces = this.workspaceChoices(this.connectionEpoch);
+    }
   }
 
   private openDrawerTool(mode: string): void {
@@ -1337,6 +1348,33 @@ export struct SessionDetailPage {
   }
 
   @Builder
+  workspaceRow(choice: DrawerWorkspace) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        UiIcon({ glyph: $r('app.media.repo_folder'), iconSize: 20, tint: $r('app.color.orca_secondary') })
+        Column({ space: 2 }) {
+          Text(worktreeTitle(choice.tree)).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.orca_ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (choice.pending) {
+            Text(localized($r('app.string.bot_items_group_needs_you')) + ' · ' + choice.pending.title)
+              .fontColor($r('app.color.orca_status_question')).fontSize(12)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          } else if (choice.time > 0) {
+            Text(formatRelativeTime(choice.time)).fontColor($r('app.color.orca_muted')).fontSize(12).maxLines(1)
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 12, right: 12, top: 7, bottom: 7 })
+      .backgroundColor(Color.Transparent).borderRadius(RADIUS.control)
+      .accessibilityText(worktreeTitle(choice.tree) + (choice.pending ?
+        ' · ' + localized($r('app.string.bot_items_group_needs_you')) + ' · ' + choice.pending.title : ''))
+      .onClick(() => this.chooseWorkspace(choice))
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+  }
+
+  @Builder
   tabDrawer() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column().width('100%').height('100%')
@@ -1395,6 +1433,21 @@ export struct SessionDetailPage {
                   }
                 }
               }, (tab: SessionTab) => JSON.stringify(tab))
+            }
+            if (this.otherWorkspaces.length) {
+              ListItem() {
+                Column() {
+                  Divider().color($r('app.color.orca_outline')).margin({ top: 8, bottom: 12 })
+                  Text($r('app.string.bot_drawer_other_workspaces')).fontSize(13).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.orca_secondary')).padding({ left: 12, bottom: 4 })
+                }.width('100%').alignItems(HorizontalAlign.Start)
+              }
+              ForEach(this.otherWorkspaces, (choice: DrawerWorkspace) => {
+                ListItem() {
+                  this.workspaceRow(choice)
+                }
+              }, (choice: DrawerWorkspace) => JSON.stringify([choice.tree.id, choice.tree.displayName,
+                choice.pending?.paneKey, choice.pending?.title, choice.time]))
             }
           }.width('100%').height('100%').padding({ left: 12, right: 12, top: 8 })
             .contentEndOffset(drawerScrollBottomPadding(this.worktree?.isArchived !== true, this.gestureInset))
