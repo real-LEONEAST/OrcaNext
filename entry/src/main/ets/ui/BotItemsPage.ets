@@ -588,6 +588,7 @@ export struct BotItemsPage {
       if (!data) {
         if (resolvingNumber) return false;
         this.mediaEpoch = 0;
+        this.stale = true;
         this.displayedItemRead = undefined;
         this.detailKind = 'invalid';
         this.detailPreview = undefined;
@@ -658,6 +659,7 @@ export struct BotItemsPage {
     if (uid !== this.uid) {
       if (!this.uid) this.listOffset = this.itemScroll.currentOffset().yOffset;
       this.uid = uid;
+      this.stale = true;
       this.descriptionExpanded = false;
       this.descriptionLong = true;
       this.resetDetail();
