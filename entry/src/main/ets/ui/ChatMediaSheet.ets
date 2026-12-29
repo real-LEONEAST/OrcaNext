@@ -11,8 +11,10 @@ import { attachmentProblem } from './AttachmentSave';
 import { BotItemAttachments } from './BotItemAttachments';
 import { Notice, actionFocus } from './Chrome';
 import { attachmentRpc, attachmentStatus } from './models/AttachmentDelivery';
-import { ChatImageReads, ChatImageTicket, immutableChatAttachment, readScopedChatImage, safeImageFileName } from './models/ChatImageReads';
+import { ChatImageIdentity, ChatImageReads, ChatImageTicket, immutableChatAttachment, readScopedChatImage,
+  safeImageFileName } from './models/ChatImageReads';
 import type { ChatMediaRef } from './models/ChatMarkdown';
+import type { PhotoGallery } from './models/PhotoLayout';
 import { clampPanOffset, doubleTapZoom, ImageZoom, MIN_SCALE, pinchZoom } from './models/ImageZoom';
 import { DISCLOSURE_MS, motionAnimateParam, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
@@ -64,8 +66,13 @@ export struct ChatMediaSheet {
   @Prop @Watch('onMediaChanged') media?: ChatMediaRef = undefined;
   sessionId: string = '';
   worktreeId: string = '';
-  @Prop online: boolean = false;
-  @Prop connectionEpoch: number = 0;
+  @Prop @Watch('onConnectionChanged') online: boolean = false;
+  @Prop @Watch('onConnectionChanged') connectionEpoch: number = 0;
+  imageReads?: ChatImageReads<image.PixelMap>;
+  imageHost: string = '';
+  gallery?: PhotoGallery;
+  @State private photoIndex: number = 0;
+  private swipeFrom = -1;
   imageLimit: number = 2048;
   imageCurrent: () => boolean = () => true;
   private service?: OrcaClientService;
@@ -77,7 +84,12 @@ export struct ChatMediaSheet {
   @State private loading: boolean = false;
   @State private problem: string = '';
   @State private page: string = '';
+  // Only picture is owned by the sheet. The preview belongs to the read queue.
   @State private picture?: image.PixelMap = undefined;
+  @State private preview?: image.PixelMap = undefined;
+  private previewTicket?: ChatImageTicket;
+  private previewCurrent?: () => boolean;
+  private neighbours: ChatImageTicket[] = [];
   @State private zoom: ImageZoom = { scale: 1, offsetX: 0, offsetY: 0 };
   private viewportW: number = 0;
   private viewportH: number = 0;
@@ -94,6 +106,7 @@ export struct ChatMediaSheet {
 
   aboutToAppear(): void {
     this.visible = true;
+    this.photoIndex = this.gallery?.index ?? 0;
     this.load();
   }
 
@@ -106,14 +119,47 @@ export struct ChatMediaSheet {
   }
 
   private resetImage(): void {
+    this.swipeFrom = -1;
     this.panStart = undefined;
     this.pinchStart = undefined;
+    this.imageW = 0;
+    this.imageH = 0;
     this.zoom = { scale: 1, offsetX: 0, offsetY: 0 };
-    this.picture?.release().catch(() => {});
+    this.preview = undefined;
+    this.previewCurrent = undefined;
+    this.previewTicket?.cancel();
+    this.previewTicket = undefined;
+    this.neighbours.forEach(ticket => ticket.cancel());
+    this.neighbours = [];
+    const owned = this.picture;
     this.picture = undefined;
+    owned?.release().catch(() => {});
+  }
+
+  private invalidateImage(): void {
+    this.request++;
+    this.loading = false;
+    this.resetImage();
+    this.problem = localized($r('app.string.agent22_media_connection_changed'));
+  }
+
+  private onConnectionChanged(): void {
+    if (!this.visible || this.media?.kind !== 'image') return;
+    this.invalidateImage();
+    if (this.online && this.imageCurrent()) this.load();
+  }
+
+  private currentMedia(): ChatMediaRef | undefined {
+    return this.gallery ? this.gallery.images[this.photoIndex] : this.media;
   }
 
   private onMediaChanged(): void {
+    if (this.gallery) {
+      const initial = this.gallery.images[this.gallery.index];
+      if (this.media?.kind !== 'image' || this.media.source !== initial.source ||
+        this.media.allowOutsideWorktree !== initial.allowOutsideWorktree) this.invalidateImage();
+      return;
+    }
     if (!this.visible || (this.loadedMedia?.kind === this.media?.kind &&
       this.loadedMedia?.source === this.media?.source &&
       this.loadedMedia?.allowOutsideWorktree === this.media?.allowOutsideWorktree)) {
@@ -129,7 +175,7 @@ export struct ChatMediaSheet {
 
   private async load(): Promise<void> {
     const rpc = this.rpc;
-    const media = this.media;
+    const media = this.currentMedia();
     if (this.loading) {
       return;
     }
@@ -142,10 +188,24 @@ export struct ChatMediaSheet {
     }
     const request = ++this.request;
     const epoch = this.connectionEpoch;
+    const session = this.sessionId;
+    const host = this.imageHost;
+    const tree = this.worktreeId;
+    const index = this.photoIndex;
+    const kind = media.kind;
+    const source = media.source;
+    const permission = media.allowOutsideWorktree;
     const active = (): boolean => this.visible && request === this.request && this.online &&
-      this.connectionEpoch === epoch && (media.kind !== 'image' || this.imageCurrent());
+      this.connectionEpoch === epoch && this.rpc === rpc && this.sessionId === session && this.worktreeId === tree &&
+      this.imageHost === host && this.photoIndex === index && this.currentMedia()?.kind === kind &&
+      this.currentMedia()?.source === source && this.currentMedia()?.allowOutsideWorktree === permission &&
+      (kind !== 'image' || this.imageCurrent());
     this.loading = true;
     this.problem = '';
+    if (media.kind === 'image' && this.imageReads) {
+      this.subscribePreview(this.imageReads, media, request, active);
+      return;
+    }
     try {
       if (media.kind === 'file') {
         // The chat pane captures rpcFor(hostId) on tap. Recover that exact host, never the selected host.
@@ -202,6 +262,79 @@ export struct ChatMediaSheet {
     }
   }
 
+  private imageIdentity(media: ChatMediaRef): ChatImageIdentity {
+    return { hostId: this.imageHost, sessionId: this.sessionId, worktreeId: this.worktreeId,
+      connectionEpoch: this.connectionEpoch, source: media.source, allowOutsideWorktree: media.allowOutsideWorktree };
+  }
+
+  private subscribePreview(reads: ChatImageReads<image.PixelMap>, media: ChatMediaRef, request: number,
+    active: () => boolean): void {
+    this.previewCurrent = active;
+    const ticket = reads.request(this.imageIdentity(media), this.online, this.visible, {
+      current: active,
+      reuseVisible: true,
+      onInvalidated: () => {
+        if (request === this.request) this.invalidateImage();
+      },
+      onLoaded: (pixel: image.PixelMap, width: number, height: number, original?: string) => {
+        if (!active()) return;
+        this.loading = false;
+        this.imageW = width;
+        this.imageH = height;
+        this.preview = pixel;
+        // Only a fresh remote/inline read supplies original bytes. Hits stay local until zoom or HD.
+        if (original) this.loadFullImage(original);
+      },
+      onFailed: () => {
+        if (request !== this.request) return;
+        this.loading = false;
+        this.problem = localized(active() ? $r('app.string.agent22_media_read_error') :
+          $r('app.string.agent22_media_connection_changed'));
+      }
+    });
+    if (!active()) {
+      ticket.cancel();
+      if (request === this.request) this.invalidateImage();
+      return;
+    }
+    this.previewTicket = ticket;
+    for (const index of [this.photoIndex - 1, this.photoIndex + 1]) {
+      const next = this.gallery?.images[index];
+      if (!next) continue;
+      const identity = this.imageIdentity(next);
+      const warm = reads.preheat(identity, () => active() && this.gallery?.images[index]?.source === identity.source &&
+        this.gallery?.images[index]?.allowOutsideWorktree === identity.allowOutsideWorktree,
+        CHAT_THUMBNAIL_LIMIT * CHAT_THUMBNAIL_LIMIT * 4);
+      if (warm) this.neighbours.push(warm);
+    }
+  }
+
+  private async loadFullImage(original?: string): Promise<void> {
+    const media = this.loadedMedia;
+    const active = this.previewCurrent;
+    const rpc = this.rpc;
+    if (this.loading || this.picture || !this.preview || !rpc || !active || media?.kind !== 'image') return;
+    if (!active()) {
+      this.invalidateImage();
+      return;
+    }
+    const request = this.request;
+    this.loading = true;
+    this.problem = '';
+    try {
+      const data = original ?? await readScopedChatImage(rpc, this.worktreeId, media.source, active, media.allowOutsideWorktree);
+      if (active() && data) await this.decode(data, active);
+      else if (active()) this.problem = localized($r('app.string.agent22_media_empty_image'));
+    } catch {
+      if (active()) this.problem = localized($r('app.string.agent22_media_read_error'));
+    } finally {
+      if (request === this.request) {
+        this.loading = false;
+        if (!active()) this.invalidateImage();
+      }
+    }
+  }
+
   private async decode(data: string, active: () => boolean): Promise<void> {
     const decoded = await decodeChatImage(data, this.imageLimit, active);
     if (decoded) {
@@ -209,6 +342,7 @@ export struct ChatMediaSheet {
         this.imageW = decoded.width;
         this.imageH = decoded.height;
         this.picture = decoded.picture;
+        if (this.zoom.scale > 1) this.setZoom(this.zoom.scale, this.zoom.offsetX, this.zoom.offsetY);
       } else {
         await decoded.picture.release();
       }
@@ -229,6 +363,7 @@ export struct ChatMediaSheet {
   }
 
   private doubleTap(event: GestureEvent): void {
+    this.swipeFrom = -1;
     const finger = event.fingerList.find((value: FingerInfo) => !!value);
     const next = doubleTapZoom(this.zoom.scale, finger?.localX ?? this.viewportW / 2,
       finger?.localY ?? this.viewportH / 2, this.viewportW, this.viewportH, this.imageW, this.imageH);
@@ -236,9 +371,11 @@ export struct ChatMediaSheet {
     this.getUIContext().animateTo(motionAnimateParam(DISCLOSURE_MS, reduced), () => {
       this.zoom = next;
     });
+    if (next.scale > MIN_SCALE) this.loadFullImage();
   }
 
   private beginPinch(event: GestureEvent): void {
+    this.swipeFrom = -1;
     this.panStart = undefined;
     this.pinchStart = this.zoom;
     this.pinchX = event.pinchCenterX - this.viewportW / 2;
@@ -252,10 +389,38 @@ export struct ChatMediaSheet {
     const next = pinchZoom(start.scale, start.offsetX, start.offsetY, event.scale, this.pinchX, this.pinchY,
       event.pinchCenterX - this.viewportW / 2, event.pinchCenterY - this.viewportH / 2);
     this.setZoom(next.scale, next.offsetX, next.offsetY);
+    if (next.scale > MIN_SCALE && !this.problem) this.loadFullImage();
   }
 
-  private judgeGesture(info: GestureInfo): GestureJudgeResult {
-    // Reject before recognition so a one-finger swipe at fit still belongs to bindSheet.
+  private canSwipe(): boolean {
+    return !!this.gallery && this.gallery.images.length > 1 && this.zoom.scale === MIN_SCALE && !this.pinchStart;
+  }
+
+  private finishSwipe(event: GestureEvent): void {
+    const from = this.swipeFrom;
+    this.swipeFrom = -1;
+    if (!this.canSwipe() || !this.gallery || from !== this.photoIndex || Math.abs(event.offsetX) < 32 ||
+      Math.abs(event.offsetX) <= Math.abs(event.offsetY)) return;
+    const index = from + (event.offsetX < 0 ? 1 : -1);
+    if (!this.gallery.images[index] || !this.visible || !this.online || !this.imageCurrent()) return;
+    // Subscribe the new foreground before returning the previous prefetch tickets.
+    const previous = this.neighbours;
+    this.neighbours = [];
+    this.request++;
+    this.loading = false;
+    this.photoIndex = index;
+    this.load();
+    previous.forEach(ticket => ticket.cancel());
+  }
+
+  private judgeGesture(info: GestureInfo, event: BaseGestureEvent): GestureJudgeResult {
+    // Only the horizontal recognizer can win at fit. Vertical motion belongs to bindSheet.
+    if (info.tag === 'photoPage') {
+      const pan = event as PanGestureEvent;
+      return this.canSwipe() && Math.abs(pan.offsetX) > Math.abs(pan.offsetY) ?
+        GestureJudgeResult.CONTINUE : GestureJudgeResult.REJECT;
+    }
+    if (this.gallery && !this.preview && !this.picture) return GestureJudgeResult.REJECT;
     if (info.type === GestureControl.GestureType.PAN_GESTURE && (this.zoom.scale <= MIN_SCALE || this.pinchStart)) {
       return GestureJudgeResult.REJECT;
     }
@@ -278,7 +443,7 @@ export struct ChatMediaSheet {
   }
 
   private mediaTitle(): string {
-    const media = this.media;
+    const media = this.currentMedia();
     if (!media) {
       return localized($r('app.string.agent22_media_title'));
     }
@@ -301,6 +466,17 @@ export struct ChatMediaSheet {
           Text(this.mediaTitle()).fontSize(16).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.orca_ink')).layoutWeight(1).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.gallery && this.gallery.images.length > 1) {
+            Text((this.photoIndex + 1).toString() + ' / ' + this.gallery.images.length.toString())
+              .fontSize(14).fontColor($r('app.color.orca_secondary'))
+          }
+          if (this.preview && !this.picture) {
+            Button(this.loading ? localized($r('app.string.loading')) :
+              (this.problem ? localized($r('app.string.action_retry')) + ' HD' : 'HD'), { type: ButtonType.Normal })
+              .height(36).borderRadius(RADIUS.tile).fontSize(14)
+              .backgroundColor($r('app.color.orca_raised')).fontColor($r('app.color.orca_accent'))
+              .enabled(!this.loading && this.online).onClick(() => this.loadFullImage())
+          }
         }.width('100%').padding({ top: 8, bottom: 8 })
       }
       if (this.media?.kind === 'file' && this.attachment && this.mediaEpoch === this.connectionEpoch) {
@@ -328,12 +504,16 @@ export struct ChatMediaSheet {
         Image(this.picture).objectFit(ImageFit.Contain).width('100%').height('100%').layoutWeight(1)
           .constraintSize({ maxWidth: '100%', maxHeight: '100%' })
           .accessibilityText(this.mediaTitle())
-      } else if (this.picture) {
+      } else if (this.picture || this.preview || this.gallery) {
         Stack() {
-          Image(this.picture).objectFit(ImageFit.Contain).width('100%').height('100%')
-            .draggable(false).hitTestBehavior(HitTestMode.None).accessibilityText(this.mediaTitle())
-            .scale({ x: this.zoom.scale, y: this.zoom.scale })
-            .translate({ x: this.zoom.offsetX, y: this.zoom.offsetY })
+          if (this.picture || this.preview) {
+            Image(this.picture ?? this.preview!).objectFit(ImageFit.Contain).width('100%').height('100%')
+              .draggable(false).hitTestBehavior(HitTestMode.None).accessibilityText(this.mediaTitle())
+              .scale({ x: this.zoom.scale, y: this.zoom.scale })
+              .translate({ x: this.zoom.offsetX, y: this.zoom.offsetY })
+          } else {
+            this.mediaStatus()
+          }
         }.width('100%').layoutWeight(1).clip(true)
         .onSizeChange((_, size) => this.resizeViewport(size))
         .priorityGesture(GestureGroup(GestureMode.Parallel,
@@ -343,6 +523,10 @@ export struct ChatMediaSheet {
             .onActionUpdate((event: GestureEvent) => this.updatePinch(event))
             .onActionEnd(() => this.pinchStart = undefined)
             .onActionCancel(() => this.pinchStart = undefined),
+          PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 16 }).tag('photoPage')
+            .onActionStart(() => this.swipeFrom = this.canSwipe() ? this.photoIndex : -1)
+            .onActionEnd((event: GestureEvent) => this.finishSwipe(event))
+            .onActionCancel(() => this.swipeFrom = -1),
           PanGesture({ fingers: 1, direction: PanDirection.All, distance: 5 })
             .onActionStart((event: GestureEvent) => {
               this.panStart = this.zoom;
@@ -352,14 +536,19 @@ export struct ChatMediaSheet {
             .onActionEnd(() => this.panStart = undefined)
             .onActionCancel(() => this.panStart = undefined)
         ))
-        .onGestureJudgeBegin((info: GestureInfo) => this.judgeGesture(info))
+        .onGestureJudgeBegin((info: GestureInfo, event: BaseGestureEvent) => this.judgeGesture(info, event))
       } else {
-        Notice({ title: this.loading ? localized($r('app.string.tool_loading')) : this.problem ||
-          (this.attachment && this.online ? localized($r('app.string.agent22_media_connection_changed')) :
-          localized($r('app.string.session_disconnected'))),
-          action: this.online && !this.loading ? localized($r('app.string.action_retry')) : '', onAction: () => this.load() })
+        this.mediaStatus()
       }
     }.width('100%').height('100%').padding({ left: 12, right: 12, bottom: 12 })
+  }
+
+  @Builder
+  mediaStatus() {
+    Notice({ title: this.loading ? localized($r('app.string.tool_loading')) : this.problem ||
+      (this.attachment && this.online ? localized($r('app.string.agent22_media_connection_changed')) :
+      localized($r('app.string.session_disconnected'))),
+      action: this.online && !this.loading ? localized($r('app.string.action_retry')) : '', onAction: () => this.load() })
   }
 }
 
@@ -396,6 +585,8 @@ export struct BotItemPicture {
 @Component
 export struct ChatImageThumbnail {
   @Prop showName: boolean = true;
+  @Prop userPhoto: boolean = false;
+  @State private ratio: number = 4 / 3;
   @Require @Prop @Watch('onMediaChanged') media: ChatMediaRef;
   imageReads?: ChatImageReads<image.PixelMap> = undefined;
   @Prop @Watch('onConnectionChanged') hostId: string = '';
@@ -429,9 +620,9 @@ export struct ChatImageThumbnail {
   private unload(): void {
     this.requestId++;
     clearTimeout(this.loadingTimer);
+    this.picture = undefined;
     this.ticket?.cancel();
     this.ticket = undefined;
-    this.picture = undefined;
     this.loading = false;
     this.failed = false;
   }
@@ -460,20 +651,30 @@ export struct ChatImageThumbnail {
     } else {
       this.loading = true;
     }
-    const ticket = reads.request({
+    const identity: ChatImageIdentity = {
       hostId: this.hostId,
       connectionEpoch: this.connectionEpoch,
       sessionId: this.sessionId,
       worktreeId: this.worktreeId,
       source: media.source,
       allowOutsideWorktree: media.allowOutsideWorktree
-    }, true, true, {
-      onLoaded: (pixel: image.PixelMap) => {
+    };
+    const ticket = reads.request(identity, true, true, {
+      current: () => request === this.requestId && this.visibleFlag && this.online &&
+        this.hostId === identity.hostId && this.connectionEpoch === identity.connectionEpoch &&
+        this.sessionId === identity.sessionId && this.worktreeId === identity.worktreeId &&
+        this.media.kind === 'image' && this.media.source === identity.source &&
+        this.media.allowOutsideWorktree === identity.allowOutsideWorktree,
+      onInvalidated: () => {
+        if (request === this.requestId) this.unload();
+      },
+      onLoaded: (pixel: image.PixelMap, width: number, height: number) => {
         if (request !== this.requestId) {
           return;
         }
         this.loading = false;
         this.failed = false;
+        this.ratio = width > 0 && height > 0 ? width / height : 4 / 3;
         this.picture = pixel;
       },
       onFailed: () => {
@@ -515,10 +716,11 @@ export struct ChatImageThumbnail {
 
   @Builder
   pictureFrame() {
-    Image(this.picture)
-      .width('100%').aspectRatio(4 / 3).objectFit(ImageFit.Contain)
-      .backgroundColor($r('app.color.orca_panel'))
-      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+    Image(this.picture!)
+      .width('100%').aspectRatio(this.userPhoto ? this.ratio : 4 / 3).objectFit(ImageFit.Contain)
+      .constraintSize({ maxWidth: this.userPhoto ? Math.min(200, 240 * this.ratio) : 200 })
+      .backgroundColor(this.userPhoto ? Color.Transparent : $r('app.color.orca_panel'))
+      .border({ width: this.userPhoto ? 0 : 0.5, color: $r('app.color.orca_border_subtle') })
       .borderRadius(RADIUS.control).clip(true)
       .accessibilityText(localized($r('app.string.agent22_media_open_image')) + '，' + this.displayName())
       .onClick(() => this.openImage())
@@ -536,8 +738,8 @@ export struct ChatImageThumbnail {
           .onClick(() => this.load())
       }
     }.width('100%').aspectRatio(4 / 3).justifyContent(FlexAlign.Center)
-      .backgroundColor($r('app.color.orca_panel'))
-      .border({ width: 0.5, color: $r('app.color.orca_border_subtle') })
+      .backgroundColor(this.userPhoto ? Color.Transparent : $r('app.color.orca_panel'))
+      .border({ width: this.userPhoto ? 0 : 0.5, color: $r('app.color.orca_border_subtle') })
       .borderRadius(RADIUS.control).clip(true)
       .accessibilityText(this.displayName() + '，' + this.statusText())
   }

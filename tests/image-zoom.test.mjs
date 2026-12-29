@@ -168,12 +168,12 @@ test('the fixed, clipped viewport owns gestures and the title, close button and 
   const build = sheet.split('  build() {')[1];
   const viewport = build.slice(build.indexOf('Stack()'), build.indexOf('Notice('));
   assert.match(build, /Text\(this\.mediaTitle\(\)\)[\s\S]*?CHAT_THUMBNAIL_LIMIT[\s\S]*?Stack\(\)/);
-  assert.match(viewport, /Stack\(\) \{\s*Image\(this\.picture\)[\s\S]*?\.scale\([\s\S]*?\.translate\([\s\S]*?\}\.width\('100%'\)\.layoutWeight\(1\)\.clip\(true\)/);
+  assert.match(viewport, /Stack\(\) \{\s*if \(this\.picture \|\| this\.preview\) \{\s*Image\(this\.picture \?\? this\.preview!\)[\s\S]*?\.scale\([\s\S]*?\.translate\([\s\S]*?\}\.width\('100%'\)\.layoutWeight\(1\)\.clip\(true\)/);
   assert.match(viewport, /\.onSizeChange\([\s\S]*?\.priorityGesture\(GestureGroup\(GestureMode\.Parallel/);
   assert.match(viewport, /TapGesture\(\{ count: 2 \}\)/);
   assert.match(viewport, /PinchGesture\(\{ fingers: 2[\s\S]*?this\.beginPinch\(event\)[\s\S]*?this\.updatePinch\(event\)/);
   assert.match(viewport, /PanGesture\(\{ fingers: 1[\s\S]*?this\.panStart = this\.zoom;[\s\S]*?this\.updatePan\(event\)/);
-  assert.match(viewport, /\.onGestureJudgeBegin\(.*this\.judgeGesture\(info\)/);
+  assert.match(viewport, /\.onGestureJudgeBegin\(.*this\.judgeGesture\(info, event\)/);
   assert.doesNotMatch(viewport, /onClick|dismiss|showClose|mediaTitle\(\)\)\.fontSize/);
   assert.match(sheet, /@Watch\('onMediaChanged'\) media\?/);
   assert.match(sheet, /aboutToDisappear\(\)[\s\S]*?this\.resetImage\(\)/);

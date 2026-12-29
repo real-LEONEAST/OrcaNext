@@ -1,4 +1,4 @@
-import { photoLayout, PhotoLayout } from './models/PhotoLayout';
+import { photoGallery, PhotoGallery, photoLayout, PhotoLayout } from './models/PhotoLayout';
 import { image } from '@kit.ImageKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import type { OrcaClientService } from '../app/OrcaClientService';
@@ -553,7 +553,7 @@ export struct ChatMessage {
   onRewind: (id: string) => void = () => {};
   onDiff: (path: string) => void = () => {};
   @Prop canOpenMedia: boolean = false;
-  onMedia: (media: ChatMediaRef) => void = () => {};
+  onMedia: (media: ChatMediaRef, gallery?: PhotoGallery) => void = () => {};
   @Prop streaming: boolean = false;
   @Prop canQuote: boolean = false;
   onQuote: (text: string) => void = () => {};
@@ -581,7 +581,16 @@ export struct ChatMessage {
 
   private photoKey(): string {
     return JSON.stringify([this.conversation, this.row.key, this.layoutPhotos().photos.map(index =>
-      this.row.value.sections[index].media?.source ?? '')]);
+      this.row.value.sections[index].media)]);
+  }
+
+  private openPhoto(index: number, tapped: ChatMediaRef): void {
+    const gallery = photoGallery(this.row.value.sections, index);
+    if (!gallery || !this.canOpenMedia || !this.online) return;
+    const photo = gallery.images[gallery.index];
+    if (photo.source === tapped.source && photo.allowOutsideWorktree === (tapped.allowOutsideWorktree === true)) {
+      this.onMedia(photo, gallery);
+    }
   }
 
   @Builder
@@ -589,8 +598,8 @@ export struct ChatMessage {
     if (this.row.value.sections[index].media?.source) {
       ChatImageThumbnail({ media: this.imageMedia(index), imageReads: this.imageReads,
         hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.worktreeId,
-        connectionEpoch: this.connectionEpoch, online: this.online, showName: false,
-        canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
+        connectionEpoch: this.connectionEpoch, online: this.online, showName: false, userPhoto: true,
+        canOpenMedia: this.canOpenMedia, onMedia: (media: ChatMediaRef) => this.openPhoto(index, media) })
     } else {
       Row({ space: SPACING.xs }) {
         SymbolGlyph($r('sys.symbol.picture')).fontSize(18).fontColor([$r('app.color.orca_secondary')])
@@ -621,8 +630,6 @@ export struct ChatMessage {
             }.width('100%')
               .rotate({ angle: layout.photos.indexOf(index) * 3 })
               .offset({ x: layout.photos.indexOf(index) * 9, y: layout.photos.indexOf(index) * 5 })
-              .hitTestBehavior(index === layout.photos[0] ? HitTestMode.Default : HitTestMode.Block)
-              .accessibilityLevel(index === layout.photos[0] ? 'auto' : 'no-hide-descendants')
           }, (index: number) => JSON.stringify([this.photoKey(), index]))
         }.constraintSize({ maxWidth: 188 }).layoutWeight(1).margin({ right: 20, bottom: 14 })
         Button(localizedArgs($r('app.string.photo_expand'), layout.photos.length), { type: ButtonType.Capsule })

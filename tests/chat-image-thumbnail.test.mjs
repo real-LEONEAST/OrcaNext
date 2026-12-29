@@ -435,8 +435,8 @@ test('thumbnail view bounds size, keeps safe names, releases on leave and opens 
   assert.match(view, /\.aspectRatio\(4 \/ 3\)/);
   assert.match(view, /\.objectFit\(ImageFit\.Contain\)/);
   assert.equal(view.match(/\.borderRadius\(RADIUS\.control\)\.clip\(true\)/g)?.length, 2);
-  assert.match(view, /\.backgroundColor\(\$r\('app\.color\.orca_panel'\)\)/);
-  assert.match(view, /\.border\(\{ width: 0\.5, color: \$r\('app\.color\.orca_border_subtle'\) \}\)/);
+  assert.equal(view.match(/\.backgroundColor\(this\.userPhoto \? Color\.Transparent : \$r\('app\.color\.orca_panel'\)\)/g)?.length, 2);
+  assert.equal(view.match(/\.border\(\{ width: this\.userPhoto \? 0 : 0\.5, color: \$r\('app\.color\.orca_border_subtle'\) \}\)/g)?.length, 2);
   assert.match(view, /\.clip\(true\)/);
   assert.match(view, /\.maxLines\(2\)/);
   assert.match(view, /safeImageFileName\(this\.media\.title, this\.media\.source\)/);
@@ -470,7 +470,7 @@ test('shared decode keeps the 512 px thumbnail bound while the viewer keeps its 
   assert.match(pane, /aboutToDisappear\(\): void \{[\s\S]*?this\.imageReads\?\.clear\(\);/);
   assert.match(pane, /this\.activeEpoch = this\.connectionEpoch;\s*this\.imageReads\?\.clear\(\);\s*this\.load\(\);/);
   assert.match(pane, /this\.activeEpoch = 0;\s*this\.imageReads\?\.clear\(\);/);
-  assert.match(pane, /private openMedia\(media: ChatMediaRef\): void \{[\s\S]*?this\.mediaRpc = rpc;[\s\S]*?this\.mediaOpen = true;/);
+  assert.match(pane, /private openMedia\(media: ChatMediaRef, gallery\?: PhotoGallery\): void \{[\s\S]*?this\.mediaRpc = rpc;[\s\S]*?this\.mediaOpen = true;/);
   assert.match(pane, /ChatMediaSheet\(\{ rpc: this\.mediaRpc, media: this\.media, sessionId: this\.sessionId,\s*worktreeId: this\.imageWorktreeId\(\), imageCurrent: this\.mediaImageCurrent/);
 });
 

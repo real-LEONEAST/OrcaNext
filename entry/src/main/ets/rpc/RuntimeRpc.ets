@@ -2369,7 +2369,7 @@ export class RuntimeRpc {
 
   async readChatOptions(sessionId: string): Promise<ChatOptions> {
     const params: ChatParams = { sessionId };
-    return await this.session.call('agentSession.options', params) as ChatOptions;
+    return await this.session.call('agentSession.options', params, 12000, false) as ChatOptions;
   }
 
   async readCurrentRequests(marker: CurrentRequestsMarker, active: () => boolean): Promise<CurrentRequests | undefined> {
