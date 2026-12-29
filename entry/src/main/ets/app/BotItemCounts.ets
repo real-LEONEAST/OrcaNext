@@ -275,6 +275,7 @@ export class BotItemCounts {
 
   private detach(watch: CountWatch): void {
     this.watches.delete(watch.hostId);
+    watch.rpc.invalidateCatalog?.('bots', watch.hostId + '|' + watch.identity);
     watch.streamVersion++;
     clearTimeout(watch.timer);
     clearTimeout(watch.deferTimer);
@@ -314,7 +315,7 @@ export class BotItemCounts {
     watch.reading = true;
     const revision = watch.revision;
     try {
-      const listing = await watch.rpc.listBots(force, watch.identity);
+      const listing = await watch.rpc.listBots(force, watch.hostId + '|' + watch.identity);
       if (this.current(watch) && watch.revision === revision && listing.needsYou) {
         this.accept(watch, { counts: listing.needsYou, at: listing.needsYouAt, staleInMs: listing.needsYouStaleInMs });
       }

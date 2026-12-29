@@ -293,7 +293,7 @@ export class HomeBots {
         return snapshot?.state === ConnectionState.Connected && snapshot.connectionEpoch === epoch &&
           snapshot.fault?.action !== 'pair' && pairingScope(snapshot.profile) === identity && client.rpcFor(id) === rpc;
       });
-      const listing = await rpc.listBots(force, catalog.identity);
+      const listing = await rpc.listBots(force, id + '|' + catalog.identity);
       if (!Array.isArray(listing?.bots) || (listing.bots.length && !listing.bots.some(bot =>
         typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name.trim()))) {
         throw new RpcError('protocol', 'Invalid Bot listing');

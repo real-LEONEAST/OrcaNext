@@ -214,6 +214,23 @@ export interface BotChatAsk {
   chat: BotConversation;
   title: string;
   question: string;
+  isWorker?: boolean;
+  workerKey?: string;
+  workerPaneKey?: string;
+  workerDispatchId?: string;
+}
+
+export function resolveBotAskTarget(ask: BotChatAsk, chats: BotConversation[]): BotConversation {
+  if (ask.isWorker && ask.workerPaneKey) {
+    const workerSession = sessionIdForPane(ask.workerPaneKey);
+    if (workerSession) {
+      const direct = chats.find(row => !row.closed && (row.liveSessionId === workerSession || row.id === workerSession));
+      if (direct) {
+        return direct;
+      }
+    }
+  }
+  return ask.chat;
 }
 
 // Use only sessions owned by this bot's current directory. Status is host-wide.
@@ -221,6 +238,17 @@ export function botChatAsks(chats: BotConversation[], statuses?: Map<string, Cha
   const rows: BotChatAsk[] = [];
   const seen = new Set<string>();
   const workerIds = new Set<string>();
+  const workerSessionIds = new Set<string>();
+  // Pre-collect worker sessions owned by a parent chat so a standalone row for the same session never duplicates an ask.
+  for (const chat of chats) {
+    if (chat.closed) continue;
+    for (const worker of chat.waitingWorkers ?? []) {
+      const workerSession = worker.paneKey ? sessionIdForPane(worker.paneKey) : '';
+      if (workerSession) {
+        workerSessionIds.add(workerSession);
+      }
+    }
+  }
   for (const chat of chats) {
     const id = chat.liveSessionId || chat.sessionId || chat.id;
     if (chat.closed || !id || !chat.id || seen.has(id)) continue;
@@ -230,15 +258,28 @@ export function botChatAsks(chats: BotConversation[], statuses?: Map<string, Cha
     const question = status?.awaitsQuestion;
     const pending = question?.itemId && question.itemId !== status?.asyncQuestionsSkippedThrough ? question : undefined;
     const blocking = status?.awaitsBlockingQuestion;
-    if ((chat.ownNeedsYou ?? chat.needsYou) || pending || blocking) {
+    if (!workerSessionIds.has(id) && ((chat.ownNeedsYou ?? chat.needsYou) || pending || blocking)) {
       const text = blocking?.text ?? pending?.text;
-      rows.push({ key: 'chat:' + id, chat, title: chat.title ?? '', question: typeof text === 'string' ? text : '' });
+      rows.push({ key: 'chat:' + id, chat, title: chat.title ?? '', question: typeof text === 'string' ? text : '',
+        isWorker: false });
     }
     for (const worker of chat.waitingWorkers ?? []) {
       const key = worker.key || worker.dispatchId || worker.paneKey;
-      if (key && !workerIds.has(worker.dispatchId || key) && !rows.some(row => row.key === 'worker:' + key)) {
-        workerIds.add(worker.dispatchId || key);
-        rows.push({ key: 'worker:' + key, chat, title: worker.title || chat.title || '', question: '' });
+      const dedupeKey = worker.dispatchId || worker.paneKey || key;
+      if (key && dedupeKey && !workerIds.has(dedupeKey) && !rows.some(row => row.key === 'worker:' + key)) {
+        workerIds.add(dedupeKey);
+        const workerSession = worker.paneKey ? sessionIdForPane(worker.paneKey) : '';
+        const workerStatus = workerSession ? statuses?.get(workerSession) : undefined;
+        const wBlocking = workerStatus?.awaitsBlockingQuestion;
+        const wPending = workerStatus?.awaitsQuestion?.itemId &&
+          workerStatus.awaitsQuestion.itemId !== workerStatus.asyncQuestionsSkippedThrough ?
+          workerStatus.awaitsQuestion : undefined;
+        const wText = wBlocking?.text ?? wPending?.text;
+        rows.push({
+          key: 'worker:' + key, chat, title: worker.title || chat.title || '',
+          question: typeof wText === 'string' ? wText : '',
+          isWorker: true, workerKey: worker.key, workerPaneKey: worker.paneKey, workerDispatchId: worker.dispatchId
+        });
       }
     }
   }

@@ -912,6 +912,15 @@ function isConfirmedTabFrame(event?: SessionTabsEvent): boolean {
   return typeof epoch === 'string' && epoch.length > 0 && epoch !== 'none' && !epoch.startsWith('none:');
 }
 
+export type ChatStatusFailureKind = 'none' | 'timeout' | 'malformed' | 'disconnected';
+
+function isValidChatStatusSnapshot(event?: ChatStatusEvent): boolean {
+  if (!event || event.type !== 'snapshot' || !Array.isArray(event.sessions)) {
+    return false;
+  }
+  return event.sessions.every(entry => !!entry && typeof entry.sessionId === 'string' && entry.sessionId.trim().length > 0);
+}
+
 export class RuntimeRpc {
   private clientEvents?: ClientEvents;
   private readonly tabStreams = new Map<string, SharedTabStream>();
@@ -927,6 +936,7 @@ export class RuntimeRpc {
   private chatStatusStream?: SessionSubscription;
   private chatStatusReady = false;
   private chatStatusFailed = false;
+  private chatStatusFailureKind: ChatStatusFailureKind = 'none';
   private chatStatuses = new Map<string, ChatStatus>();
   private chatStatusListeners = new Set<(event?: ChatStatusEvent) => void>();
   readonly workspace: WorkspaceRpc;
@@ -1161,7 +1171,7 @@ export class RuntimeRpc {
         identity: this.catalogIdentity,
         hostId: this.catalogHostId,
         epoch,
-        scope: scope || this.catalogIdentity,
+        scope: scope || (this.catalogHostId + '|' + this.catalogIdentity),
         force,
         currentEpoch: () => this.session.connectionEpoch
       }, () => this.fetchBots(epoch), cloneBotList);
@@ -2191,6 +2201,10 @@ export class RuntimeRpc {
     return imageData(mimeType, parts.join(''));
   }
 
+  get lastChatStatusFailure(): ChatStatusFailureKind {
+    return this.chatStatusFailureKind;
+  }
+
   observeChatStatus(sessionId: string, listener: (status: ChatStatus | undefined, confirmed: boolean) => void): () => void {
     return this.observeChatStatuses((statuses, ready, failed, _generation, event) => {
       // Only a complete snapshot or an explicit removal can establish that a question is gone.
@@ -2199,21 +2213,27 @@ export class RuntimeRpc {
     });
   }
 
-  // Only the generation whose first snapshot timed out is eligible for replacement.
+  // Replace a timed-out or malformed generation without keeping the broken stream alive.
   retryChatStatuses(generation: number): void {
-    if (!this.chatStatusStream || this.chatStatusReady || this.chatStatusEpoch !== this.session.connectionEpoch ||
-      generation !== this.statusGeneration) return;
-    this.closeChatStatusStream(false);
+    if (this.chatStatusEpoch !== this.session.connectionEpoch) return;
+    if (this.chatStatusReady && !this.chatStatusFailed) return;
+    if (this.chatStatusStream && generation !== this.statusGeneration) return;
+    const kind: ChatStatusFailureKind = this.chatStatusFailed ? this.chatStatusFailureKind : 'timeout';
+    this.closeChatStatusStream(false, this.chatStatuses.size > 0, kind);
     this.ensureChatStatusStream();
   }
 
-  private closeChatStatusStream(failed: boolean): void {
+  private closeChatStatusStream(failed: boolean, preserveReadable: boolean = false,
+    failureKind: ChatStatusFailureKind = 'none'): void {
     const stream = this.chatStatusStream;
     this.statusGeneration++;
     this.chatStatusStream = undefined;
     this.chatStatusReady = false;
     this.chatStatusFailed = failed;
-    this.chatStatuses.clear();
+    this.chatStatusFailureKind = failed ? failureKind : 'none';
+    if (!preserveReadable) {
+      this.chatStatuses.clear();
+    }
     stream?.unsubscribe().catch(() => {});
   }
 
@@ -2232,25 +2252,40 @@ export class RuntimeRpc {
     const epoch = this.session.connectionEpoch;
     this.chatStatusEpoch = epoch;
     this.chatStatusFailed = false;
+    this.chatStatusFailureKind = 'none';
     const stream = this.session.subscribe('agentSession.subscribeStatus', undefined, '', () => undefined,
       (value?: Object, error?: Error) => {
         if (generation !== this.statusGeneration || epoch !== this.session.connectionEpoch) return;
         const event = value as ChatStatusEvent | undefined;
         if (error || event?.type === 'end') {
-          this.closeChatStatusStream(true);
-        } else if (event?.type === 'snapshot') {
-          this.chatStatusReady = Array.isArray(event.sessions);
-          this.chatStatusFailed = !this.chatStatusReady;
-          this.chatStatuses.clear();
-          if (Array.isArray(event.sessions)) event.sessions.forEach(status => this.chatStatuses.set(status.sessionId, status));
-        } else if (event?.type === 'status' && event.session) {
+          this.closeChatStatusStream(true, this.chatStatuses.size > 0, 'disconnected');
+          this.publishChatStatuses(error ? undefined : event);
+          return;
+        }
+        if (event?.type === 'snapshot') {
+          if (isValidChatStatusSnapshot(event)) {
+            this.chatStatusReady = true;
+            this.chatStatusFailed = false;
+            this.chatStatusFailureKind = 'none';
+            this.chatStatuses.clear();
+            event.sessions!.forEach(status => this.chatStatuses.set(status.sessionId, status));
+            this.publishChatStatuses(event);
+          } else {
+            // Malformed/truncated snapshot (e.g. missing sessions): retire the bad stream immediately
+            // so future refreshes open a fresh stream, while preserving previously readable state.
+            this.closeChatStatusStream(true, this.chatStatuses.size > 0, 'malformed');
+            this.publishChatStatuses(undefined);
+          }
+          return;
+        }
+        if (event?.type === 'status' && event.session) {
           this.chatStatuses.set(event.session.sessionId, event.session);
         } else if (event?.type === 'removed') {
           event.sessionIds?.forEach(id => this.chatStatuses.delete(id));
         }
-        this.publishChatStatuses(error ? undefined : event);
+        this.publishChatStatuses(event);
       });
-    // A synchronous end can invalidate a stream even before subscribe returns its handle.
+    // A synchronous end or malformed snapshot can invalidate a stream before subscribe returns.
     if (generation !== this.statusGeneration) {
       stream.unsubscribe().catch(() => {});
       return;
@@ -2261,7 +2296,8 @@ export class RuntimeRpc {
 
   private ensureChatStatusStream(): void {
     if (this.chatStatusEpoch !== this.session.connectionEpoch) {
-      if (this.chatStatusStream) this.closeChatStatusStream(false);
+      if (this.chatStatusStream) this.closeChatStatusStream(false, false, 'none');
+      else this.chatStatuses.clear();
       // Observers from a previous connection cannot consume or keep the new stream alive.
       this.chatStatusListeners.clear();
     }
@@ -2269,7 +2305,7 @@ export class RuntimeRpc {
     try {
       this.startChatStatusStream();
     } catch (error) {
-      this.closeChatStatusStream(true);
+      this.closeChatStatusStream(true, this.chatStatuses.size > 0, 'disconnected');
       this.publishChatStatuses();
       throw error as Error;
     }

@@ -30,6 +30,10 @@ import { BotDecisionSet, needsDecisionHistory, readDecisionPage, retainEarlierEv
 import {
   ACTIVITY_BATCH, activityFileKey, ItemActivity, ItemActivityRow, itemStatusText, projectItemActivity
 } from './models/BotItemActivity';
+import {
+  BotItemBuckets, BotItemGroupKey, formatShowMoreLabel, partitionBotItems,
+  shouldShowItemsSyncBanner, sliceGroupOverflow
+} from './models/BotItemDisplay';
 import { DetailHeader } from './DetailHeader';
 import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
@@ -60,7 +64,7 @@ export struct BotItemsPage {
   @Prop chatError: boolean = false;
   @Prop chatLoading: boolean = false;
   @Prop chatConfirmed: boolean = false;
-  onAsk?: (chat: BotConversation) => void;
+  onAsk?: (chat: BotConversation, ask?: BotChatAsk) => void;
   onCount?: (count: number) => void;
   onItemsChanged?: () => void;
   @Prop @Watch('needsFilterChanged') needsOnly: boolean = false;
@@ -106,6 +110,7 @@ export struct BotItemsPage {
   @State @Watch('detailChanged') private uid: string = '';
   @State private busy: boolean = false;
   @State private loading: boolean = false;
+  @State private revalidating: boolean = false;
   @State private problem: string = '';
   @State private comment: string = '';
   @State private pending?: BotItemComment = undefined;
@@ -116,6 +121,7 @@ export struct BotItemsPage {
   @State private waitingOpen: boolean = true;
   @State private plannedOpen: boolean = false;
   @State private closedOpen: boolean = false;
+  @State private expandedOverflow: string[] = [];
   @State private selectMode: boolean = false;
   @State private listAsks: BotAskState[] = [];
   @State private detailAnswers?: BotAskState = undefined;
@@ -153,10 +159,12 @@ export struct BotItemsPage {
         this.token++;
         this.epoch = 0;
         this.loading = false;
+        this.revalidating = false;
         this.scope = scope;
         this.confirmed = false;
         this.stale = true;
         this.items = [];
+        this.expandedOverflow = [];
         this.listOffset = 0;
         this.page = undefined;
         this.listAsks = [];
@@ -177,6 +185,7 @@ export struct BotItemsPage {
         this.mediaEpoch = 0;
         this.token++;
         this.loading = false;
+        this.revalidating = false;
         this.epoch = host?.connectionEpoch ?? 0;
         this.requestRefresh();
       } else if (this.state !== ConnectionState.Connected) {
@@ -186,6 +195,7 @@ export struct BotItemsPage {
         this.mediaEpoch = 0;
         this.token++;
         this.loading = false;
+        this.revalidating = false;
       }
     });
   }
@@ -249,9 +259,10 @@ export struct BotItemsPage {
     if (!this.active && !this.busy) {
       this.token++;
       this.loading = false;
+      this.revalidating = false;
       this.stale = true;
     }
-    if (this.active && this.online() && !this.loading && !this.busy && this.epoch) {
+    if (this.active && this.online() && !this.loading && !this.revalidating && !this.busy && this.epoch) {
       this.refresh();
     }
   }
@@ -270,7 +281,12 @@ export struct BotItemsPage {
     }
     if (!older) this.refreshQueued = false;
     const token = ++this.token;
-    this.loading = true;
+    const silent = !older && this.items.length > 0 && !this.uid;
+    if (silent) {
+      this.revalidating = true;
+    } else {
+      this.loading = true;
+    }
     if (!older) this.stale = true;
     this.problem = '';
     try {
@@ -388,6 +404,7 @@ export struct BotItemsPage {
     } finally {
       if (token === this.token) {
         this.loading = false;
+        this.revalidating = false;
         if (this.refreshQueued) this.requestRefresh();
       }
     }
@@ -526,9 +543,10 @@ export struct BotItemsPage {
   }
 
   private async select(uid: string, older: boolean = false): Promise<void> {
-    if (!this.online() || this.busy || this.pending || this.loading) {
+    if (!this.online() || this.busy || this.pending || (this.loading && !this.items.length)) {
       return;
     }
+    this.revalidating = false;
     if (uid !== this.uid) {
       if (!this.uid) this.listOffset = this.itemScroll.currentOffset().yOffset;
       this.uid = uid;
@@ -819,6 +837,7 @@ export struct BotItemsPage {
       this.filterMode = 'all';
       this.needsYouOpen = true;
     }
+    this.expandedOverflow = [];
     this.selected = [];
     this.selectMode = false;
   }
@@ -826,14 +845,19 @@ export struct BotItemsPage {
   private changeFilter(mode: string): void {
     this.onNeedsOnly(mode === 'needs');
     this.filterMode = mode;
+    this.expandedOverflow = [];
     this.selected = [];
     this.selectMode = false;
     if (mode === 'needs') this.needsYouOpen = true;
     if (mode === 'closed') this.closedOpen = true;
   }
 
+  private activeFilterMode(): string {
+    return this.needsOnly ? 'needs' : this.filterMode;
+  }
+
   private allConfirmed(): boolean {
-    return this.online() && this.confirmed && !this.loading && !this.problem && !this.stale &&
+    return this.online() && this.confirmed && !this.loading && !this.revalidating && !this.problem && !this.stale &&
       (!this.embedded || (this.chatConfirmed && !this.chatLoading && !this.chatError));
   }
 
@@ -841,7 +865,7 @@ export struct BotItemsPage {
     if (!this.visible || !this.active || !this.online() || !this.chatConfirmed || this.chatLoading || this.chatError) return;
     const current = this.visibleAsks().find(row => row.key === ask.key && row.chat.id === ask.chat.id &&
       row.chat.liveSessionId === ask.chat.liveSessionId && row.question === ask.question);
-    if (current) this.onAsk?.(current.chat);
+    if (current) this.onAsk?.(current.chat, current);
   }
 
   private visibleAsks(): BotChatAsk[] {
@@ -849,22 +873,42 @@ export struct BotItemsPage {
     return !this.needsOnly && this.filterMode === 'unread' ? this.chatAsks.filter(row => row.chat.unread) : this.chatAsks;
   }
 
+  private itemUnread(item: BotItem): boolean {
+    return isBotItemUnread(item, this.seen);
+  }
+
+  private itemBuckets(): BotItemBuckets {
+    return partitionBotItems(this.items, this.activeFilterMode(), (item: BotItem) => this.itemUnread(item));
+  }
+
   private groupedItems(): BotItemGroups {
-    if (this.needsOnly || this.filterMode === 'needs') {
-      return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
-    }
-    if (this.filterMode === 'unread') return groupBotItems(this.items, this.seen);
-    const visible = this.filterMode === 'closed' ? this.items.filter(item => item.status === 'done' || item.status === 'canceled') : this.items;
-    return groupBotItems(visible);
+    const buckets = this.itemBuckets();
+    return {
+      needsYou: buckets.needsYou,
+      active: buckets.working.concat(buckets.waiting, buckets.planned),
+      closed: buckets.closed
+    };
   }
 
   private activeItems(group: string): BotItem[] {
-    return this.groupedItems().active.filter(item => group === 'working' ?
-      item.status !== 'planned' && item.status !== 'waiting' : item.status === group);
+    const buckets = this.itemBuckets();
+    if (group === 'working') return buckets.working;
+    if (group === 'waiting') return buckets.waiting;
+    return buckets.planned;
+  }
+
+  private expandGroupOverflow(group: BotItemGroupKey): void {
+    if (!this.expandedOverflow.includes(group)) {
+      this.expandedOverflow = this.expandedOverflow.concat(group);
+    }
   }
 
   private closedSummary(): ClosedItemsSummary {
-    return closedItemsSummary(this.items, 'e' + this.seen.toString());
+    const closed = this.itemBuckets().closed;
+    return {
+      closed: closed.length,
+      added: closed.filter(item => this.itemUnread(item)).length
+    };
   }
 
   private filterMenu(): MenuElement[] {
@@ -893,7 +937,8 @@ export struct BotItemsPage {
   }
 
   private canReply(): boolean {
-    return !this.stale && this.online() && this.caps.includes(BOTS_ITEMS) && !this.busy && !this.loading && !this.pending;
+    return !this.stale && !this.revalidating && this.online() && this.caps.includes(BOTS_ITEMS) &&
+      !this.busy && !this.loading && !this.pending;
   }
 
   private currentCard(card: BotAskCard, detail: boolean): boolean {
@@ -936,19 +981,55 @@ export struct BotItemsPage {
     return formatRelativeTime(botItemTimestamp(item));
   }
 
+  private groupGlyph(group: BotItemGroupKey): Resource {
+    switch (group) {
+      case 'needsYou': return $r('app.media.ui_help_circle');
+      case 'working': return $r('app.media.ui_progress_ring');
+      case 'waiting': return $r('app.media.ui_pause');
+      case 'closed': return $r('app.media.ui_check_circle');
+      default: return $r('app.media.ui_circle');
+    }
+  }
+
+  private groupTint(group: BotItemGroupKey): Resource {
+    switch (group) {
+      case 'needsYou': return $r('app.color.orca_status_question');
+      case 'working': return $r('app.color.orca_status_working');
+      case 'waiting': return $r('app.color.orca_status_question');
+      case 'closed': return $r('app.color.orca_status_done');
+      default: return $r('app.color.orca_muted');
+    }
+  }
+
   @Builder
-  activeGroup(group: string, label: string, expanded: boolean, toggle: () => void, first: boolean) {
+  showMoreButton(group: BotItemGroupKey, hiddenCount: number) {
+    Button(formatShowMoreLabel(hiddenCount), { type: ButtonType.Normal })
+      .width('100%').constraintSize({ minHeight: 42 }).borderRadius(RADIUS.control)
+      .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
+      .fontSize(FOOTNOTE.fontSize).fontWeight(FontWeight.Medium)
+      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .onClick(() => this.expandGroupOverflow(group))
+  }
+
+  @Builder
+  activeGroup(group: BotItemGroupKey, label: string, expanded: boolean, toggle: () => void, first: boolean) {
     if (this.activeItems(group).length) {
       this.groupHeader(label, this.activeItems(group).length, expanded, toggle,
-        first && !this.selectMode && !this.groupedItems().needsYou.length && !this.visibleAsks().length)
+        first && !this.selectMode && !this.groupedItems().needsYou.length && !this.visibleAsks().length,
+        '', group)
       if (expanded) {
         GroupedCard() {
-          ForEach(this.activeItems(group), (item: BotItem, index: number) => {
-            if (index > 0) {
-              Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
-            }
-            this.compactItemRow(item)
-          }, (item: BotItem) => 'ac:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+          ForEach(sliceGroupOverflow(this.activeItems(group), this.expandedOverflow.includes(group)).visible,
+            (item: BotItem, index: number) => {
+              if (index > 0) {
+                Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
+              }
+              this.compactItemRow(item)
+            }, (item: BotItem) => 'ac:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+          if (sliceGroupOverflow(this.activeItems(group), this.expandedOverflow.includes(group)).hiddenCount > 0) {
+            Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 14, right: 14 })
+            this.showMoreButton(group, sliceGroupOverflow(this.activeItems(group), this.expandedOverflow.includes(group)).hiddenCount)
+          }
         }
       }
     }
@@ -956,10 +1037,13 @@ export struct BotItemsPage {
 
   @Builder
   groupHeader(title: string, count: number, expanded: boolean, onToggle: () => void, showOverflow: boolean = false,
-    countLabel: string = '') {
+    countLabel: string = '', group?: BotItemGroupKey) {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
+          if (group) {
+            UiIcon({ glyph: this.groupGlyph(group), iconSize: 15, tint: this.groupTint(group) })
+          }
           Text(title)
             .fontSize(SECTION_PROMINENT.fontSize)
             .lineHeight(lineHeightFp(SECTION_PROMINENT))
@@ -1696,7 +1780,7 @@ export struct BotItemsPage {
       if (!this.online()) {
         Notice({ title: localized($r('app.string.bot_wait_connection')) })
       }
-      if (this.chatLoading && !this.uid && this.online()) {
+      if (this.chatLoading && !this.uid && this.online() && !this.items.length && !this.chatAsks.length) {
         Notice({ title: localized($r('app.string.bot_loading_chats')) })
       } else if (this.chatError && !this.uid && this.online()) {
         Notice({ title: localized($r('app.string.bot_chats_read_failed')), action: localized($r('app.string.action_refresh')),
@@ -1707,10 +1791,10 @@ export struct BotItemsPage {
       }
       Scroll(this.itemScroll) {
         Column({ space: this.uid ? 8 : 12 }) {
-          if (this.items.length && (this.stale || this.loading) && (!this.uid || !this.page || !this.loading)) {
-            Text(this.loading ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
-              .fontSize(12).fontColor($r('app.color.orca_muted'))
-          } else if (this.loading && (!this.uid || !this.page)) {
+          if (shouldShowItemsSyncBanner(this.items.length, this.loading, this.online(), this.problem) === 'loading' &&
+            (!this.uid || !this.page)) {
+            Text($r('app.string.bot_reading_items')).fontColor($r('app.color.orca_muted'))
+          } else if (this.uid && this.loading && !this.page) {
             Text($r('app.string.bot_reading_items')).fontColor($r('app.color.orca_muted'))
           }
           if (this.uid) {
@@ -1752,16 +1836,20 @@ export struct BotItemsPage {
             if (this.groupedItems().needsYou.length || this.visibleAsks().length) {
               this.groupHeader(localized($r('app.string.bot_items_group_needs_you')),
                 this.groupedItems().needsYou.length + this.visibleAsks().length, this.needsYouOpen,
-                () => this.needsYouOpen = !this.needsYouOpen, !this.selectMode)
+                () => this.needsYouOpen = !this.needsYouOpen, !this.selectMode, '', 'needsYou')
               if (this.needsYouOpen) {
                 ForEach(this.visibleAsks(), (ask: BotChatAsk) => {
                   Notice({ title: ask.title || localized($r('app.string.bot_tab_chat')), detail: ask.question,
                     action: this.chatConfirmed && !this.chatLoading && !this.chatError ? localized($r('app.string.bot_tab_chat')) : '',
                     onAction: () => this.openAsk(ask) })
                 }, (ask: BotChatAsk) => JSON.stringify([ask.key, ask.chat.id, ask.chat.liveSessionId, ask.title, ask.question, this.chatConfirmed]))
-                ForEach(this.groupedItems().needsYou, (item: BotItem) => {
-                  this.needsYouCard(item)
-                }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+                ForEach(sliceGroupOverflow(this.groupedItems().needsYou, this.expandedOverflow.includes('needsYou')).visible,
+                  (item: BotItem) => {
+                    this.needsYouCard(item)
+                  }, (item: BotItem) => 'ny:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+                if (sliceGroupOverflow(this.groupedItems().needsYou, this.expandedOverflow.includes('needsYou')).hiddenCount > 0) {
+                  this.showMoreButton('needsYou', sliceGroupOverflow(this.groupedItems().needsYou, this.expandedOverflow.includes('needsYou')).hiddenCount)
+                }
               }
             }
             this.activeGroup('working', localized($r('app.string.bot_items_group_active')), this.activeOpen,
@@ -1776,15 +1864,20 @@ export struct BotItemsPage {
                 this.groupedItems().closed.length, this.closedOpen,
                 () => this.closedOpen = !this.closedOpen,
                 !this.selectMode && !this.groupedItems().needsYou.length && !this.visibleAsks().length && !this.groupedItems().active.length,
-                this.closedSummary().closed.toString() + ' · 新增 ' + this.closedSummary().added.toString() + ' 项')
+                this.closedSummary().closed.toString() + ' · 新增 ' + this.closedSummary().added.toString() + ' 项', 'closed')
               if (this.closedOpen) {
                 GroupedCard() {
-                  ForEach(this.groupedItems().closed, (item: BotItem, index: number) => {
-                    if (index > 0) {
-                      Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
-                    }
-                    this.compactItemRow(item)
-                  }, (item: BotItem) => 'cl:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+                  ForEach(sliceGroupOverflow(this.groupedItems().closed, this.expandedOverflow.includes('closed')).visible,
+                    (item: BotItem, index: number) => {
+                      if (index > 0) {
+                        Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 38, right: 14 })
+                      }
+                      this.compactItemRow(item)
+                    }, (item: BotItem) => 'cl:' + JSON.stringify([item.uid, item.lastEventId, item.othersLastEventId, this.seen]))
+                  if (sliceGroupOverflow(this.groupedItems().closed, this.expandedOverflow.includes('closed')).hiddenCount > 0) {
+                    Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle')).margin({ left: 14, right: 14 })
+                    this.showMoreButton('closed', sliceGroupOverflow(this.groupedItems().closed, this.expandedOverflow.includes('closed')).hiddenCount)
+                  }
                 }
               }
             }

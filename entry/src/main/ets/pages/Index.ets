@@ -10,7 +10,7 @@ import {
 import { AgentNotify } from '../app/AgentNotify';
 import { AgentAlert, AgentNotifyTarget, decodeAgentNotifyTarget } from '../app/AgentNotifyHint';
 import {
-  BotChatAsk, botChatAsks, cachedBotHome, findBotConversation, pendingBotHome, readBotConversations, readBotDirectory, readBotTabsResult, resolveBotHome
+  BotChatAsk, botChatAsks, cachedBotHome, findBotConversation, pendingBotHome, readBotConversations, readBotDirectory, readBotTabsResult, resolveBotAskTarget, resolveBotHome
 } from '../app/BotConversations';
 import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
@@ -784,10 +784,11 @@ struct BotDetailPage {
           chatError: this.metaFailed,
           chatLoading: this.chatsLoading,
           chatConfirmed: this.chatConfirmed,
-          onAsk: (chat: BotConversation) => {
-            if (this.active && this.visible && this.chatConfirmed && verifiedBotChat(this.bot, chat, this.botChats) &&
-              this.asks.some(ask => ask.chat.id === chat.id && ask.chat.liveSessionId === chat.liveSessionId) &&
-              this.service!.getHostSnapshot(this.route!.hostId)?.connectionEpoch === this.epoch) this.onChat(chat);
+          onAsk: (chat: BotConversation, ask?: BotChatAsk) => {
+            const target = ask ? resolveBotAskTarget(ask, this.botChats) : chat;
+            if (this.active && this.visible && this.chatConfirmed && verifiedBotChat(this.bot, target, this.botChats) &&
+              this.asks.some(entry => entry.chat.id === chat.id && entry.chat.liveSessionId === chat.liveSessionId) &&
+              this.service!.getHostSnapshot(this.route!.hostId)?.connectionEpoch === this.epoch) this.onChat(target);
           },
           onCount: (count: number) => {
             this.itemCount = count;
