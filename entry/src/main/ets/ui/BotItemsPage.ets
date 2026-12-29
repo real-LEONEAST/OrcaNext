@@ -144,6 +144,9 @@ export struct BotItemsPage {
   private visible = false;
   private pendingInitialItem = false;
   @State private stale: boolean = true;
+  private listStale: boolean = true;
+  private capsEpoch = 0;
+  private forceStatus = false;
   @State private localReadVersion: number = 0;
   private identity = '';
   private scope = '';
@@ -177,6 +180,8 @@ export struct BotItemsPage {
         this.scope = scope;
         this.confirmed = false;
         this.stale = true;
+        this.listStale = true;
+        this.capsEpoch = 0;
         this.items = [];
         this.expandedOverflow = [];
         this.listOffset = 0;
@@ -202,6 +207,8 @@ export struct BotItemsPage {
       }
       if (this.state === ConnectionState.Connected && host?.fault?.action !== 'pair' && this.epoch !== host?.connectionEpoch) {
         this.stale = true;
+        this.listStale = true;
+        this.capsEpoch = 0;
         this.previewOpen = false;
         this.mediaEpoch = 0;
         this.displayedItemRead = undefined;
@@ -213,6 +220,8 @@ export struct BotItemsPage {
       } else if (this.state !== ConnectionState.Connected) {
         this.previewOpen = false;
         this.stale = true;
+        this.listStale = true;
+        this.capsEpoch = 0;
         this.epoch = 0;
         this.mediaEpoch = 0;
         this.displayedItemRead = undefined;
@@ -274,8 +283,32 @@ export struct BotItemsPage {
   }
 
   private manualRefresh(): void {
+    this.forceStatus = true;
     this.onItemsChanged?.();
     this.requestRefresh();
+  }
+
+  private async verifyCapabilities(token: number, hostId: string, botId: string, rpc: RuntimeRpc,
+    force: boolean = false): Promise<boolean> {
+    if (!force && this.capsEpoch === this.epoch && this.caps.includes(BOTS_ITEMS) &&
+      this.mediaHost === hostId && this.mediaRpc === rpc) {
+      return true;
+    }
+    const status = await rpc.status();
+    if (!this.currentRead(token, hostId, botId, rpc)) {
+      return false;
+    }
+    this.caps = status.capabilities ?? [];
+    this.capsEpoch = this.epoch;
+    this.mediaHost = hostId;
+    this.mediaRpc = rpc;
+    this.runtimeId = status.runtimeId;
+    if (!this.caps.includes(BOTS_ITEMS)) {
+      this.mediaEpoch = 0;
+      this.problem = localized($r('app.string.bot_items_unavailable'));
+      return false;
+    }
+    return true;
   }
 
   private requestRefresh(): void {
@@ -312,32 +345,31 @@ export struct BotItemsPage {
     } else {
       this.loading = true;
     }
-    if (!older) this.stale = true;
+    if (!older) {
+      this.stale = true;
+      this.listStale = true;
+    }
+    const forceCaps = !older && this.forceStatus;
+    if (!older) this.forceStatus = false;
     this.problem = '';
     try {
       const hostId = this.hostId;
       const botId = this.bot!.id;
       const rpc = this.service!.rpcFor(hostId);
       const current = (): boolean => this.currentRead(token, hostId, botId, rpc);
-      const status = await rpc.status();
-      if (!current()) {
+      if (!await this.verifyCapabilities(token, hostId, botId, rpc, forceCaps)) {
         return;
       }
-      this.caps = status.capabilities ?? [];
-      if (!this.caps.includes(BOTS_ITEMS)) {
-        this.mediaEpoch = 0;
-        this.problem = localized($r('app.string.bot_items_unavailable'));
-        return;
-      }
-      this.mediaHost = hostId;
-      this.mediaRpc = rpc;
-      this.runtimeId = status.runtimeId;
       // A chat link can point to an old closed item outside every loaded list page.
+      let detailFailed = false;
       if (this.uid && !older) {
         try {
-          await this.readItem(this.uid, token);
+          if (!await this.readItem(this.uid, token)) {
+            detailFailed = true;
+          }
         } catch (error) {
           if (!current()) return;
+          detailFailed = true;
           this.mediaEpoch = 0;
           this.problem = friendlyError(error as Error, localized($r('app.string.bot_item_open_failed')));
         }
@@ -372,7 +404,10 @@ export struct BotItemsPage {
       if (JSON.stringify(this.items) !== JSON.stringify(next)) this.items = next;
       this.confirmed = true;
       this.onCount?.(groupBotItems(next).needsYou.length);
-      this.stale = false;
+      this.listStale = false;
+      if (!this.uid || (!detailFailed && !!this.currentDetail(this.uid))) {
+        this.stale = false;
+      }
       snapshots.write(hostId, this.scope, { items: this.items });
       if (!this.uid) this.mediaEpoch = this.epoch;
       this.closedCursor = list.nextClosedCursor ?? '';
@@ -409,7 +444,8 @@ export struct BotItemsPage {
           }
           this.uid = match.uid;
           this.page = undefined;
-          await this.readItem(match.uid, token);
+          const opened = await this.readItem(match.uid, token);
+          if (current()) this.stale = !opened || !this.currentDetail(match.uid);
           return;
         }
         if (!this.closedCursor) {
@@ -535,10 +571,11 @@ export struct BotItemsPage {
     }
   }
 
-  private async readItem(uid: string, token: number, before?: string): Promise<void> {
+  private async readItem(uid: string, token: number, before?: string): Promise<boolean> {
     const session = this.askSession();
     const epoch = this.epoch;
     let id = uid;
+    let published = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       // Pagination prepends history to the existing snapshot. It must never
       // promote that old item's clock above a newer edit, receipt or chat read.
@@ -547,22 +584,24 @@ export struct BotItemsPage {
       const data = await this.fetchItem(id, token, previous);
       const resolvingNumber = !this.uid && this.pendingInitialItem && id === String(this.initialItemNumber);
       if (token !== this.token || !this.visible || epoch !== this.epoch || session.hostId !== this.hostId ||
-        session.botId !== this.bot?.id || (id !== this.uid && !resolvingNumber)) return;
+        session.botId !== this.bot?.id || (id !== this.uid && !resolvingNumber)) return false;
       if (!data) {
-        if (resolvingNumber) return;
+        if (resolvingNumber) return false;
         this.mediaEpoch = 0;
         this.displayedItemRead = undefined;
         this.detailKind = 'invalid';
         this.detailPreview = undefined;
         this.problem = localized($r('app.string.bot_item_moved'));
-        return;
+        return false;
       }
       const result = session.resolve(stamp, data.item, data.events);
       const display = previous ? data : retainEarlierEvents(data, this.page);
       this.publishItem(display, stamp, result, session, !!previous);
+      published = true;
       if (result.kind !== 'stale' && result.kind !== 'pending') break;
       id = data.item.uid;
     }
+    return published;
   }
 
   private showEarlier(uid: string): void {
@@ -632,13 +671,26 @@ export struct BotItemsPage {
     }
     this.problem = '';
     if (!uid) {
+      this.stale = true;
+      this.listStale = true;
       this.positionAfterLayout('list');
       this.refresh();
     } else {
       const token = ++this.token;
+      const hostId = this.hostId;
+      const botId = this.bot!.id;
       this.loading = true;
       try {
-        await this.readItem(uid, token, older ? this.page?.earlierCursor : undefined);
+        const rpc = this.service!.rpcFor(hostId);
+        if (!older && !await this.verifyCapabilities(token, hostId, botId, rpc)) {
+          return;
+        }
+        const ok = await this.readItem(uid, token, older ? this.page?.earlierCursor : undefined);
+        // Independently confirm the opened detail even if an in-flight list refresh was superseded.
+        if (!older && ok && this.currentRead(token, hostId, botId, rpc) && this.currentDetail(uid) &&
+          this.capsEpoch === this.epoch && this.caps.includes(BOTS_ITEMS) && !this.problem) {
+          this.stale = false;
+        }
       } catch (error) {
         if (token === this.token) {
           this.problem = friendlyError(error as Error, localized($r('app.string.bot_item_open_failed')));
@@ -761,6 +813,7 @@ export struct BotItemsPage {
   }
 
   private markRead(): void {
+    if (this.listStale === true || this.confirmed === false) return;
     const through = this.items.reduce((value, item) => Math.max(value, itemEventNumber(item.lastEventId)), this.seen);
     this.write(async () => {
       await this.service!.rpcFor(this.hostId).markBotItemsOpened(this.bot!.id, 'e' + through.toString());
@@ -844,9 +897,9 @@ export struct BotItemsPage {
       },
       {
         value: localized($r('app.string.bot_mark_read')),
-        enabled: !this.stale && this.online() && !this.busy && !this.loading,
+        enabled: !this.listStale && this.confirmed && this.online() && !this.busy && !this.loading,
         action: () => {
-          if (this.online() && !this.busy && !this.loading) {
+          if (!this.listStale && this.confirmed && this.online() && !this.busy && !this.loading) {
             this.markRead();
           }
         }
@@ -1350,7 +1403,7 @@ export struct BotItemsPage {
               this.onAutomations(this.bot);
             }
           })
-        if (this.canCreateAutomation && this.online() && !this.stale) {
+        if (this.canCreateAutomation && this.online() && !this.listStale) {
           GroupedDivider({ insetStart: 14 })
           Button({ type: ButtonType.Normal }) {
             Row({ space: 10 }) {
@@ -1976,7 +2029,7 @@ export struct BotItemsPage {
               Button($r('app.string.bot_more_closed'), { type: ButtonType.Normal })
                 .constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_raised'))
                 .fontColor($r('app.color.orca_ink')).focusBox(actionFocus())
-                .enabled(!this.stale && !this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
+                .enabled(!this.listStale && !this.loading && !this.busy && this.online()).onClick(() => this.refresh(true))
             }
             this.itemAutomationsSection()
           }
