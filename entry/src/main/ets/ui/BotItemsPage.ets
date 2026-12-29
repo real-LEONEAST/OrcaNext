@@ -48,6 +48,16 @@ import {
   SECTION_PROMINENT, TABULAR_NUMS_FEATURE, lineHeightFp
 } from './theme/Typography';
 
+interface DisplayedItemRead {
+  identity: string;
+  hostId: string;
+  botId: string;
+  epoch: number;
+  uid: string;
+  othersLastEventId: string;
+  lastEventId: string;
+}
+
 @Component
 export struct BotItemsPage {
   @Require service?: OrcaClientService = undefined;
@@ -138,6 +148,7 @@ export struct BotItemsPage {
   private identity = '';
   private scope = '';
   private confirmed = false;
+  private displayedItemRead?: DisplayedItemRead = undefined;
 
   private previewItems(scope: string): void {
     snapshots.read(this.hostId, scope).then(page => {
@@ -193,6 +204,7 @@ export struct BotItemsPage {
         this.stale = true;
         this.previewOpen = false;
         this.mediaEpoch = 0;
+        this.displayedItemRead = undefined;
         this.token++;
         this.loading = false;
         this.revalidating = false;
@@ -203,6 +215,7 @@ export struct BotItemsPage {
         this.stale = true;
         this.epoch = 0;
         this.mediaEpoch = 0;
+        this.displayedItemRead = undefined;
         this.token++;
         this.loading = false;
         this.revalidating = false;
@@ -212,6 +225,7 @@ export struct BotItemsPage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.displayedItemRead = undefined;
     this.cancelPosition();
     this.refreshQueued = false;
     this.token++;
@@ -249,6 +263,7 @@ export struct BotItemsPage {
     this.previewOpen = false;
     this.filesOpen = false;
     this.following = true;
+    this.displayedItemRead = undefined;
     this.cancelPosition();
     this.historyOpen = [];
     this.rawOpen = false;
@@ -474,20 +489,49 @@ export struct BotItemsPage {
       this.positionAfterLayout('latest');
     } else if (older && activity.rows.length > this.activity.rows.length) {
       this.positionAfterLayout('earlier');
-    } else if (!older && this.following && previous?.lastEventId !== item.lastEventId && !this.afterLayout) {
+    } else if (!older && this.following && previous?.lastEventId !== item.lastEventId) {
       this.positionAfterLayout('latest');
     }
     this.activity = activity;
     this.mediaEpoch = this.epoch;
     this.page = data;
     if (item.status === 'done' || item.status === 'canceled') this.closedOpen = true;
-    // Record per-item local read ONLY when this exact item detail is visibly rendered on screen.
-    // Never advance the shared Bot seenEventId cursor for a single item view.
-    if (this.visible && this.active && this.uid === item.uid && this.identity && this.bot?.id) {
-      if (this.service?.itemReads?.recordViewed(this.identity, this.hostId, this.bot.id, item.uid,
-        item.othersLastEventId, item.lastEventId)) {
-        this.localReadVersion++;
-      }
+    // Defer per-item local read until didLayout completes, the tail is visible, no overlay covers it,
+    // and the exact (identity, host, bot, epoch, uid) matches. Never advance the shared Bot seenEventId cursor.
+    if (this.visible && this.uid === item.uid && this.identity && this.bot?.id && this.epoch > 0) {
+      this.displayedItemRead = {
+        identity: this.identity,
+        hostId: this.hostId,
+        botId: this.bot.id,
+        epoch: this.epoch,
+        uid: item.uid,
+        othersLastEventId: item.othersLastEventId ?? '',
+        lastEventId: item.lastEventId ?? ''
+      };
+      this.confirmVisibleItemRead();
+    } else {
+      this.displayedItemRead = undefined;
+    }
+  }
+
+  private confirmVisibleItemRead(): void {
+    const shown = this.displayedItemRead;
+    if (!shown || !this.visible || !this.active || !this.online() || this.previewOpen ||
+      !!this.afterLayout || !this.following) {
+      return;
+    }
+    const host = this.service?.getHostSnapshot(this.hostId);
+    if (!host || host.state !== ConnectionState.Connected || host.connectionEpoch !== this.epoch ||
+      host.fault?.action === 'pair' || pairingScope(host.profile) !== this.identity ||
+      this.hostId !== shown.hostId || this.bot?.id !== shown.botId ||
+      this.identity !== shown.identity || this.epoch !== shown.epoch ||
+      this.uid !== shown.uid || this.page?.item.uid !== shown.uid ||
+      this.page?.item.owner.botId !== shown.botId) {
+      return;
+    }
+    if (this.service?.itemReads?.recordViewed(shown.identity, shown.hostId, shown.botId, shown.uid,
+      shown.othersLastEventId || undefined, shown.lastEventId || undefined)) {
+      this.localReadVersion++;
     }
   }
 
@@ -507,6 +551,7 @@ export struct BotItemsPage {
       if (!data) {
         if (resolvingNumber) return;
         this.mediaEpoch = 0;
+        this.displayedItemRead = undefined;
         this.detailKind = 'invalid';
         this.detailPreview = undefined;
         this.problem = localized($r('app.string.bot_item_moved'));
@@ -530,6 +575,9 @@ export struct BotItemsPage {
     if (!this.uid || this.page?.item.uid !== this.uid) return;
     const gap = this.contentHeight - this.viewportHeight - this.itemScroll.currentOffset().yOffset;
     this.following = gap <= 48;
+    if (this.following) {
+      this.confirmVisibleItemRead();
+    }
   }
 
   private cancelPosition(): void {
@@ -554,6 +602,9 @@ export struct BotItemsPage {
         this.itemScroll.scrollBy(0, this.contentHeight - height);
       } else if (this.following) {
         this.itemScroll.scrollTo({ xOffset: 0, yOffset: Math.max(0, this.contentHeight - this.viewportHeight) });
+      }
+      if (target === 'latest') {
+        this.confirmVisibleItemRead();
       }
     };
     this.afterLayout = place;
@@ -907,10 +958,7 @@ export struct BotItemsPage {
     if (this.needsOnly) return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
     if (this.filterMode === 'needs') return { needsYou: groupBotItems(this.items).needsYou, active: [], closed: [] };
     if (this.filterMode === 'unread') {
-      const store = this.service?.itemReads;
-      return groupBotItems(this.items.filter(item => store && this.identity && this.bot?.id
-        ? store.isUnread(this.identity, this.hostId, this.bot.id, item.uid, item, this.seen)
-        : itemEventNumber(item.othersLastEventId ?? item.lastEventId) > this.seen));
+      return groupBotItems(this.items.filter(item => this.itemUnread(item)));
     }
     if (this.filterMode === 'closed') return { needsYou: [], active: [], closed: groupBotItems(this.items).closed };
     return groupBotItems(this.items);
@@ -1950,6 +1998,8 @@ export struct BotItemsPage {
           this.previewRequest++;
           this.previewMedia = undefined;
           this.previewText = '';
+          this.previewOpen = false;
+          this.confirmVisibleItemRead();
         }
       })
   }
