@@ -1,15 +1,18 @@
 import { OrcaClientService } from '../app/OrcaClientService';
 import { formatRelativeTime } from '../rpc/BotRpc';
 import { UsageSummary, usageSummaryLabels } from '../rpc/UsageStatsRpc';
+import type { UsageSubscription } from '../rpc/RuntimeRpc';
 import { RateLimits, UsageMeter, UsageProvider, UsageReading, usageMeters, usageProviders } from '../rpc/ChatCommands';
-import { ConnectionState, SessionSubscription } from '../session/HostSession';
+import { ConnectionState } from '../session/HostSession';
+import { ConnectionDiagnostics, diagnosticsRecording, UsageTiming } from '../session/ConnectionDiagnostics';
+import { pairingScope } from '../storage/EncryptedSnapshotCache';
 import { HostProfile } from '../storage/HostStores';
 import { DisclosureArrow, HostSwitcher, Notice, actionFocus } from './Chrome';
 import { IconButton } from './IconControls';
 import { usageMeterTone, withGestureBottom } from './models/Batch1Polish';
 import { localized, localizedArgs } from './models/Localized';
 import { t } from './models/Localizer';
-import { connectionLabel, friendlyError, visibleConnectionError } from './models/Presentation';
+import { connectionLabel, friendlyError, hostConnectionDisplay, visibleConnectionError } from './models/Presentation';
 import {
   DEFAULT_USAGE_DISPLAY_MODE,
   UsageDisplayMode,
@@ -235,14 +238,17 @@ struct UsageProviderCard {
 @Component
 export struct AccountUsageSheet {
   @Require service?: OrcaClientService = undefined;
-  @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop @Watch('bindTarget') hostId: string = '';
+  @Prop @Watch('syncActivity') active: boolean = true;
+  @StorageProp('orcaIsForeground') @Watch('syncActivity') foreground: boolean = true;
+  @LocalStorageProp('orcaLocked') @Watch('syncActivity') locked: boolean = false;
   @Prop bottomInset: number = 0;
   @Prop gestureBottom: number = 0;
   @Prop keyboardVisible: boolean = false;
   @Prop showHeader: boolean = true;
   @Prop @Watch('externalRefresh') refreshToken: number = 0;
   onLoadingChange: (loading: boolean) => void = () => {};
-  sessionId: string = '';
+  @Prop @Watch('bindTarget') sessionId: string = '';
   @StorageProp(USAGE_DISPLAY_STORAGE_KEY) private usageDisplayRaw: string = DEFAULT_USAGE_DISPLAY_MODE;
   @State private loading: boolean = false;
   @State private problem: string = '';
@@ -250,22 +256,45 @@ export struct AccountUsageSheet {
   @State private providers: UsageProvider[] = [];
   @State private accountLabel: string = '';
   @State private summary?: UsageSummary = undefined;
+  private mounted = false;
+  private areaVisible = false;
   private visible = false;
   private request = 0;
   private streamRevision = 0;
   private streamUpdates = 0;
   private targetIdentity = '';
-  private stream?: SessionSubscription;
+  private stream?: UsageSubscription;
+  private usageTiming?: UsageTiming;
 
   aboutToAppear(): void {
-    this.visible = true;
-    this.targetChanged();
+    this.mounted = true;
+    this.syncActivity();
   }
 
   aboutToDisappear(): void {
-    this.visible = false;
-    this.request++;
-    this.stopStream();
+    this.mounted = false;
+    this.syncActivity();
+  }
+
+  private syncActivity(): void {
+    const visible = this.mounted && this.active && this.areaVisible && this.foreground && !this.locked;
+    if (this.visible === visible) return;
+    this.visible = visible;
+    if (visible) {
+      this.bindTarget();
+    } else {
+      this.request++;
+      this.stopStream();
+      this.loading = false;
+      this.onLoadingChange(false);
+    }
+  }
+
+  private bindTarget(): void {
+    if (!this.visible) return;
+    const host = this.service!.getHostSnapshot(this.hostId);
+    const log = host && !this.sessionId && diagnosticsRecording() ? this.service!.diagnosticsFor(this.hostId) : undefined;
+    this.targetChanged(pairingScope(host?.profile), log);
   }
 
   private externalRefresh(): void {
@@ -276,15 +305,17 @@ export struct AccountUsageSheet {
 
   private stopStream(): void {
     this.streamRevision++;
+    this.usageTiming?.mark('首帧前离开');
+    this.usageTiming = undefined;
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
   }
 
-  private targetChanged(): void {
+  private targetChanged(pairing: string = '', log?: ConnectionDiagnostics): void {
     if (!this.visible) {
       return;
     }
-    const identity = this.hostId + '\n' + this.sessionId;
+    const identity = this.hostId + '\n' + this.sessionId + (pairing ? '\n' + pairing : '');
     const rebindSameTarget = identity === this.targetIdentity && this.targetIdentity !== '';
     this.targetIdentity = identity;
     this.stopStream();
@@ -297,9 +328,12 @@ export struct AccountUsageSheet {
     }
     if (!this.sessionId) {
       const revision = this.streamRevision;
+      this.usageTiming = log?.beginUsage();
       try {
         this.stream = this.service!.rpcFor(this.hostId).subscribeUsage(snapshot => {
           if (this.visible && this.streamRevision === revision) {
+            this.usageTiming?.mark('用量首帧');
+            this.usageTiming = undefined;
             this.streamUpdates++;
             this.providers = usageProviders(snapshot);
             this.problem = '';
@@ -320,9 +354,10 @@ export struct AccountUsageSheet {
   private async loadSummary(request: number, host: string): Promise<void> {
     try {
       const rpc = this.service!.rpcFor(host);
-      const status = await rpc.status().catch(() => undefined);
-      const summary = await rpc.readUsageSummary(status?.capabilities).catch(() => undefined);
-      if (this.currentRequest(request, host)) {
+      const status = await (rpc.readHostCapabilities?.() ?? rpc.status());
+      if (!this.currentRequest(request, host)) return;
+      const summary = await rpc.readUsageSummary(status.capabilities);
+      if (summary && this.currentRequest(request, host)) {
         this.summary = summary;
       }
     } catch {
@@ -349,6 +384,13 @@ export struct AccountUsageSheet {
           }
         }
       } else {
+        if (!refresh) {
+          const first = this.stream ? await this.stream.firstSnapshot : 'failed';
+          if (first === 'snapshot' || first === 'closed' || !this.currentRequest(request, host) ||
+            streamUpdates !== this.streamUpdates) return;
+          this.usageTiming?.mark(first === 'timeout' ? '首帧超时，回退读取' :
+            first === 'unsupported' ? '不支持订阅，回退读取' : '订阅失败，回退读取');
+        }
         const data = await rpc.hostUsage(refresh);
         if (this.currentRequest(request, host) && streamUpdates === this.streamUpdates) {
           this.providers = usageProviders(data);
@@ -362,6 +404,7 @@ export struct AccountUsageSheet {
   }
 
   private async load(refresh: boolean): Promise<void> {
+    if (!this.visible) return;
     const request = ++this.request;
     const streamUpdates = this.streamUpdates;
     const host = this.hostId;
@@ -370,10 +413,11 @@ export struct AccountUsageSheet {
     this.onLoadingChange(true);
     this.problem = '';
     try {
-      await Promise.all([
-        this.loadSummary(request, host),
-        this.loadUsage(request, host, sessionId, refresh, streamUpdates)
-      ]);
+      const summary = this.loadSummary(request, host);
+      const usage = this.loadUsage(request, host, sessionId, refresh, streamUpdates);
+      // The optional summary may still arrive later. Show the refresh action as soon as the first meters settle.
+      if (!refresh && this.stream) await usage;
+      else await Promise.all([summary, usage]);
     } finally {
       if (this.currentRequest(request, host)) {
         this.loading = false;
@@ -496,6 +540,10 @@ export struct AccountUsageSheet {
         .alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.orca_grouped'))
     .scrollBar(BarState.Off)
+    .onVisibleAreaChange([0], (visible: boolean) => {
+      this.areaVisible = visible;
+      this.syncActivity();
+    })
   }
 }
 
@@ -503,6 +551,10 @@ export struct AccountUsageSheet {
 export struct AccountUsagePage {
   @Require service?: OrcaClientService = undefined;
   @Prop @Watch('syncHost') hostId: string = '';
+  @Prop @Watch('syncActivity') active: boolean = true;
+  @Prop fromActivity: boolean = false;
+  @StorageProp('orcaIsForeground') @Watch('syncActivity') foreground: boolean = true;
+  @LocalStorageProp('orcaLocked') @Watch('syncActivity') locked: boolean = false;
   @Prop bottomInset: number = 0;
   @Prop gestureBottom: number = 0;
   @Prop keyboardVisible: boolean = false;
@@ -511,17 +563,44 @@ export struct AccountUsagePage {
   @State private problem: string = '';
   @State private refreshing: boolean = false;
   @State private refreshToken: number = 0;
+  @State private watching: boolean = false;
+  private mounted = false;
+  private areaVisible = false;
   private stopObserving?: () => void;
 
   aboutToAppear(): void {
-    this.stopObserving = this.service!.observeHosts(() => this.syncHost());
+    this.mounted = true;
+    // Seed the first render without publishing an idle notice while ArkUI measures the visible area.
+    if (this.active && this.foreground && !this.locked) this.syncHost();
+    this.syncActivity();
   }
 
   aboutToDisappear(): void {
-    this.stopObserving?.();
+    this.mounted = false;
+    this.syncActivity();
+  }
+
+  private syncActivity(): void {
+    const active = this.mounted && this.areaVisible && this.active && this.foreground && !this.locked;
+    if (active === this.watching) return;
+    this.watching = active;
+    if (!active) {
+      this.stopObserving?.();
+      this.stopObserving = undefined;
+      this.refreshing = false;
+      return;
+    }
+    // Capture the selected host before creating the connected-only sheet or issuing a usage RPC.
+    if (diagnosticsRecording() && this.hostId) {
+      const host = this.service!.getHostSnapshot(this.hostId);
+      if (host) this.service!.diagnosticsFor(this.hostId).usageEntered(hostConnectionDisplay(host).phase,
+        this.fromActivity, host.connectionTransport);
+    }
+    this.stopObserving = this.service!.observeHosts(() => this.syncHost());
   }
 
   private syncHost(): void {
+    if (!this.mounted) return;
     const host = this.service!.getHostSnapshot(this.hostId);
     this.state = host?.state ?? ConnectionState.Idle;
     this.problem = host ? visibleConnectionError(host, localized($r('app.string.bot_connect_failed'))) : '';
@@ -563,6 +642,7 @@ export struct AccountUsagePage {
           AccountUsageSheet({
             service: this.service,
             hostId: this.hostId,
+            active: this.watching,
             bottomInset: this.bottomInset,
             gestureBottom: this.gestureBottom,
             keyboardVisible: this.keyboardVisible,
@@ -579,5 +659,9 @@ export struct AccountUsagePage {
           onAction: () => { this.service!.connect(this.hostId).catch(() => {}); } })
       }
     }.width('100%').height('100%').alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.orca_grouped'))
+    .onVisibleAreaChange([0], (visible: boolean) => {
+      this.areaVisible = visible;
+      this.syncActivity();
+    })
   }
 }

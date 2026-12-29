@@ -193,6 +193,13 @@ export function sanitizeSingleLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+// Visual grace only. Connection state, authorization and write fences take effect immediately.
+export const CONNECTION_BANNER_DELAY_MS = 700;
+
+export function shouldDelayConnectionBanner(phase: ConnectionDisplayPhase): boolean {
+  return phase === 'connecting' || phase === 'reconnecting';
+}
+
 export function connectionBannerShowsAction(phase: ConnectionDisplayPhase): boolean {
   return phase === 'offline' || phase === 'failed' || phase === 'manual_disconnected' ||
     phase === 'pair_required' || phase === 'unlock_required';
