@@ -4,7 +4,7 @@ import { BotAvatar } from './BotAvatar';
 import { actionFocus } from './Chrome';
 import { StripFace, StripItem, stripCellWidth, stripFadeStops, stripPlaceholders } from './models/HomeBotStrip';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
-import { localized } from './models/Localized';
+import { localized, localizedArgs } from './models/Localized';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { RADIUS } from './theme/Theme';
 
@@ -31,14 +31,24 @@ struct StripButton {
     }
   }
 
+  private showUnreadDot(): boolean {
+    const item = this.item.value;
+    return item.status === 'unread' || (item.status === 'working' && item.hasUnread === true);
+  }
+
   private label(): string {
     const item = this.item.value;
     const status = this.statusLabel();
-    return item.name + (item.source ? ' · ' + item.source : '') + (status ? ' · ' + status : '');
+    const extraUnread = item.status === 'working' && item.hasUnread === true ?
+      ' · ' + localized($r('app.string.unread')) : '';
+    const workers = (item.workerCount ?? 0) > 0 ?
+      ' · ' + localizedArgs($r('app.string.bot_workers_running'), item.workerCount!) : '';
+    return item.name + (item.source ? ' · ' + item.source : '') + (status ? ' · ' + status : '') +
+      extraUnread + workers;
   }
 
   private highlighted(): boolean {
-    return this.item.value.status === 'needs-you' || this.item.value.status === 'unread';
+    return this.item.value.status === 'needs-you' || this.showUnreadDot();
   }
 
   private dimmed(): boolean {
@@ -77,7 +87,7 @@ struct StripButton {
 
   @Builder
   private badge() {
-    if (this.item.value.status === 'unread') {
+    if (this.showUnreadDot()) {
       Row().width(16).height(16)
         .backgroundColor($r('app.color.orca_status_done'))
         .border({ width: 2.5, color: $r('app.color.orca_grouped') })

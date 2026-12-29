@@ -20,10 +20,13 @@ export function groupBotChats(chats: BotConversation[]): BotChatGroup[] {
         last.latest = chat;
       }
       last.working = last.working || chat.working;
+      last.replying = last.replying || chat.replying;
+      last.runningWorkers = (last.runningWorkers ?? 0) + (chat.runningWorkers ?? 0);
       last.needsYou = last.needsYou || chat.needsYou;
       last.unread = last.unread || chat.unread;
     } else {
       groups.push({ automationId: id, chats: [chat], latest: chat, working: chat.working,
+        replying: chat.replying, runningWorkers: chat.runningWorkers ?? 0,
         needsYou: chat.needsYou, unread: chat.unread });
     }
   }

@@ -1807,7 +1807,7 @@ struct BotDetail {
           Text(localized($r('app.string.bot_closed'))).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
         if (item.id === this.chat.id && !this.viewingPage) {
-          SemanticStatusDot({ status: 'done', dotSize: 7 })
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.orca_accent')])
         }
       }.width('100%').alignItems(VerticalAlign.Center)
     }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 10, right: 12 })
@@ -3765,7 +3765,7 @@ struct Index {
 
   @Builder
   feed() {
-    HomePage({ service: this.client, shown: this.shown, inactive: !this.tabInteractive('feed') || !this.isForeground || !this.pageVisible,
+    HomePage({ service: this.client, readChanges: this.readChanges, shown: this.shown, inactive: !this.tabInteractive('feed') || !this.isForeground || !this.pageVisible,
       onRefresh: () => this.refreshHome(),
       sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,
       wide: !this.compact(), bottomInset: this.bottomInset(),

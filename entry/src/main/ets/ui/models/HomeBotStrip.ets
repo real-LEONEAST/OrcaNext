@@ -25,6 +25,8 @@ export interface StripItem {
   row?: HomeBotRow;
   faces: StripFace[];
   status: StripStatus;
+  hasUnread?: boolean;
+  workerCount?: number;
   unreadPanes?: number;
   time: number;
 }
@@ -46,14 +48,25 @@ export function groupFaces(members: DesktopBot[]): StripFace[] {
 
 class Activity {
   needsYou = false;
-  working = false;
+  ownWorking = false;
+  monitoring = false;
+  workerRunningCount = 0;
   readonly unread = new Set<string>();
   time = 0;
 
   add(agent: AgentActivityRow): void {
     this.needsYou = this.needsYou || agentNeedsYou(agent.status);
-    this.working = this.working || agentRunning(agent.status);
-    if (agent.unread && agent.paneKey) {
+    const isChildWorker = typeof agent.parentPaneKey === 'string' && agent.parentPaneKey.trim().length > 0;
+    if (isChildWorker) {
+      if (agentRunning(agent.status)) {
+        this.workerRunningCount += 1;
+      }
+    } else if (agent.status === 'working') {
+      this.ownWorking = true;
+    } else if (agent.status === 'monitoring') {
+      this.monitoring = true;
+    }
+    if (!isChildWorker && agent.unread && agent.paneKey) {
       this.unread.add(agent.paneKey);
     }
     if (Number.isFinite(agent.time)) {
@@ -61,11 +74,30 @@ class Activity {
     }
   }
 
+  hasUnread(offline: boolean, row?: HomeBotRow): boolean {
+    if (!row || offline || row.bot.paused) {
+      return false;
+    }
+    return this.unread.size > 0 || row.unread === true;
+  }
+
+  private replying(row?: HomeBotRow): boolean {
+    if (row) {
+      if (row.liveState === 'replying' || (row.workingCount ?? 0) > 0 || this.ownWorking) {
+        return true;
+      }
+      // Older hosts without a chatTree summary rely on worktree.ps monitoring status.
+      // When chatTree explicitly reports idle, monitoring reflects background workers, not the Bot replying.
+      return row.liveState === undefined && this.monitoring;
+    }
+    return this.ownWorking || this.monitoring;
+  }
+
   status(offline: boolean, row?: HomeBotRow): StripStatus {
     if (this.needsYou || row?.needsYou || (row?.needsYouCount ?? 0) > 0 || row?.liveState === 'needs-you') {
       return 'needs-you';
     }
-    if (this.working || (row?.workingCount ?? 0) > 0 || row?.liveState === 'replying') {
+    if (this.replying(row)) {
       return 'working';
     }
     if (row?.bot.paused) {
@@ -75,7 +107,7 @@ class Activity {
       return 'offline';
     }
     // A group pane's unread flag belongs to the member session, not the room.
-    return row && this.unread.size > 0 ? 'unread' : 'idle';
+    return this.hasUnread(offline, row) ? 'unread' : 'idle';
   }
 }
 
@@ -179,8 +211,11 @@ export function homeBotStrip(rows: HomeBotRow[], hosts: HomeBotHost[], agents: A
     const key = homePinKey(row.hostId, 'bot', row.bot.id);
     const folder = botFolderWorktreeTarget(row.bot.folderWorkspaceId).slice(3);
     const activity = folder ? folders.get(scoped(row.hostId, folder)) ?? new Activity() : new Activity();
+    const offline = offlineHosts.has(row.hostId);
+    const workers = Math.max(row.workerCount ?? 0, activity.workerRunningCount);
     items.set(key, { key, hostId: row.hostId, id: row.bot.id, name: row.bot.name, source: row.hostName, row,
-      faces: [], status: activity.status(offlineHosts.has(row.hostId), row), unreadPanes: activity.unread.size,
+      faces: [], status: activity.status(offline, row), hasUnread: activity.hasUnread(offline, row),
+      workerCount: workers, unreadPanes: activity.unread.size,
       time: Math.max(activity.time, row.lastActiveAt ?? 0) });
   }
   for (const host of hosts) {

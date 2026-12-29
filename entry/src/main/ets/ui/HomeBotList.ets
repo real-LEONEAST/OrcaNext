@@ -158,7 +158,7 @@ export struct HomeBotList {
     const row = item.row;
     const bot = row?.bot;
     return JSON.stringify([item.key, item.portrait?.version, first, item.nested, item.folded, item.hostName, item.name, item.needsYouCount,
-      row?.workingCount, row?.liveState, row?.preview, row?.lastActiveAt, bot?.paused, bot?.agent, bot?.folderWorkspaceId,
+      row?.needsYou, row?.workingCount, row?.workerCount, row?.unread, row?.liveState, row?.preview, row?.lastActiveAt, bot?.paused, bot?.agent, bot?.folderWorkspaceId,
       bot?.avatar, bot?.avatarColor, bot?.avatarOutfit, item.matchingChats]);
   }
 

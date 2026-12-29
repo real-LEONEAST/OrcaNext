@@ -1,7 +1,7 @@
 import { ChatStatus } from '../rpc/AgentSessionExtras';
 import { snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { AgentTarget, sessionIdForPane } from '../rpc/AgentActivity';
-import { BOTS_MOBILE, botFolderWorktreeTarget, botMethodUnavailable } from '../rpc/BotRpc';
+import { BOTS_MOBILE, botFolderWorktreeTarget, botMethodUnavailable, countRunningWorkers } from '../rpc/BotRpc';
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeBotChatTreeRow, RuntimeRpc, SessionTab, SessionTabs } from '../rpc/RuntimeRpc';
 import { ChatTailCache } from '../storage/ChatTailCache';
@@ -142,17 +142,20 @@ async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean): Pro
   // run-only conversation via foldableRunOf.
   return tree.chats.filter(row => !row.run).map((row: RuntimeBotChatTreeRow): BotConversation => {
     const workers = row.running ?? [];
+    const runningWorkers = row.closed ? 0 : countRunningWorkers(row.running, row.runningTotal);
+    const replying = !row.closed && row.live === 'replying';
     return {
       id: row.chatId, title: row.title, home: row.origin === 'home', closed: row.closed,
       liveSessionId: row.liveSessionId ?? row.chatId, agent: '', worktreeId: bot.folderWorkspaceId,
       origin: row.origin, originLabel: row.originLabel, foldableRunOf: row.foldableRunOf,
       lastActiveAt: row.lastActiveAt, unread: !!row.unread || !!row.unseen,
       activityUnread: row.activityUnread ?? row.unread, unseen: row.unseen, turnDone: row.turnDone,
-      ownNeedsYou: row.live === 'needs-you',
-      waitingWorkers: workers.filter(worker => worker.state === 'needs-you'),
-      needsYou: row.live === 'needs-you' || workers.some(worker => worker.state === 'needs-you'),
-      working: row.live === 'replying' || (row.runningTotal ?? 0) > workers.length ||
-        workers.some(worker => worker.state === 'running')
+      ownNeedsYou: !row.closed && row.live === 'needs-you',
+      waitingWorkers: row.closed ? [] : workers.filter(worker => worker.state === 'needs-you'),
+      needsYou: !row.closed && (row.live === 'needs-you' || workers.some(worker => worker.state === 'needs-you')),
+      replying,
+      runningWorkers,
+      working: replying || runningWorkers > 0
     };
   });
 }

@@ -681,15 +681,41 @@ export struct BotConversationsPage {
     }
   }
 
+  private botHasNeedsYou(bot: DesktopBot, row?: HomeBotRow): boolean {
+    const needsCount = row?.needsYouCount ?? this.needsYou[bot.id] ?? 0;
+    if (needsCount > 0 || row?.needsYou) {
+      return true;
+    }
+    return this.botSummaries[bot.id]?.state === 'needs-you';
+  }
+
+  private botWorkerCount(bot: DesktopBot, row?: HomeBotRow): number {
+    return row?.workerCount ?? this.botSummaries[bot.id]?.workerCount ?? 0;
+  }
+
+  private botUnread(bot: DesktopBot, row?: HomeBotRow): boolean {
+    if (bot.paused || row?.stale) {
+      return false;
+    }
+    return (row?.unread ?? this.botSummaries[bot.id]?.unread) === true;
+  }
+
   private botSubtitle(bot: DesktopBot, row?: HomeBotRow): string {
     const needsCount = row?.needsYouCount ?? this.needsYou[bot.id] ?? 0;
     const prefix = row ? row.hostName + ' · ' : '';
     if (needsCount > 0) {
       return prefix + localizedArgs($r('app.string.bot_items_count'), needsCount);
     }
+    if (this.botHasNeedsYou(bot, row)) {
+      return prefix + localized($r('app.string.bot_items_group_needs_you'));
+    }
     const summary = row ?? this.botSummaries[bot.id];
     if (summary && summary.workingCount > 0) {
       return prefix + localizedArgs($r('app.string.bot_working_count'), summary.workingCount);
+    }
+    const workers = this.botWorkerCount(bot, row);
+    if (workers > 0) {
+      return prefix + localizedArgs($r('app.string.bot_workers_running'), workers);
     }
     if (bot.paused) {
       return prefix + localized($r('app.string.queue_paused'));
@@ -698,9 +724,8 @@ export struct BotConversationsPage {
   }
 
   private botTime(bot: DesktopBot, row?: HomeBotRow): string {
-    const needsCount = row?.needsYouCount ?? this.needsYou[bot.id] ?? 0;
     const summary = row ?? this.botSummaries[bot.id];
-    if (needsCount > 0 || (summary && summary.workingCount > 0)) {
+    if (this.botHasNeedsYou(bot, row) || (summary && summary.workingCount > 0) || this.botWorkerCount(bot, row) > 0) {
       return '';
     }
     return formatRelativeTime(summary?.lastActiveAt);
@@ -873,11 +898,17 @@ export struct BotConversationsPage {
             BotAvatar({ bot, hostId: row?.hostId ?? this.hostId, avatarSize: 40, service: this.service })
             if ((row?.workingCount ?? this.botSummaries[bot.id]?.workingCount ?? 0) > 0) {
               Stack({ alignContent: Alignment.Center }) {
-                WorkingSpinnerRing({ ringSize: 12 })
+                WorkingSpinnerRing({ ringSize: 12, paused: !this.active })
               }
               .width(16).height(16).borderRadius(8)
               .backgroundColor($r('app.color.orca_panel'))
               .offset({ x: 3, y: 3 })
+            } else if (this.botUnread(bot, row)) {
+              Row()
+                .width(12).height(12).borderRadius(6)
+                .backgroundColor($r('app.color.orca_status_done'))
+                .border({ width: 2, color: $r('app.color.orca_panel') })
+                .offset({ x: 2, y: 2 })
             }
           }.width(40).height(40).flexShrink(0)
 
@@ -893,7 +924,7 @@ export struct BotConversationsPage {
                 Text(this.botSubtitle(bot, row))
                   .fontSize(ROW_SUBTITLE.fontSize)
                   .lineHeight(lineHeightFp(ROW_SUBTITLE))
-                  .fontColor((row?.needsYouCount ?? this.needsYou[bot.id] ?? 0) > 0 ?
+                  .fontColor(this.botHasNeedsYou(bot, row) ?
                     $r('app.color.orca_status_question') : $r('app.color.orca_secondary'))
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                 if (this.botTime(bot, row)) {
@@ -910,6 +941,9 @@ export struct BotConversationsPage {
 
           if ((row?.needsYouCount ?? this.needsYou[bot.id] ?? 0) > 0) {
             UnreadDotBadge({ count: row?.needsYouCount ?? this.needsYou[bot.id] ?? 0, showCount: true, tone: 'danger' })
+          } else if (this.botHasNeedsYou(bot, row)) {
+            UnreadDotBadge({ count: 1, showCount: false, tone: 'question',
+              label: localized($r('app.string.bot_items_group_needs_you')) })
           }
         }.width('100%').alignItems(VerticalAlign.Center)
       }

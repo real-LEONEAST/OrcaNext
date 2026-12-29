@@ -26,6 +26,8 @@ export interface HomeBotRow extends SyncState {
   needsYou: boolean;
   needsYouCount: number;
   workingCount: number;
+  workerCount?: number;
+  unread?: boolean;
   liveState?: BotLiveState;
   preview?: string;
   lastActiveAt?: number;
@@ -42,6 +44,8 @@ export interface HomeBotHost extends SyncState {
 
 interface BotLiveCache {
   workingCount: number;
+  workerCount: number;
+  unread: boolean;
   liveState: BotLiveState;
   preview: string;
   lastActiveAt: number;
@@ -340,12 +344,15 @@ export class HomeBots {
         const summary = summarizeBotLive(tree.chats ?? [], 0);
         const next: BotLiveCache = {
           workingCount: summary.workingCount,
+          workerCount: summary.workerCount,
+          unread: summary.unread,
           liveState: summary.state,
           preview: summary.preview,
           lastActiveAt: summary.lastActiveAt
         };
         const prior = catalog.live.get(botId);
-        if (!prior || prior.workingCount !== next.workingCount || prior.liveState !== next.liveState ||
+        if (!prior || prior.workingCount !== next.workingCount || prior.workerCount !== next.workerCount ||
+          prior.unread !== next.unread || prior.liveState !== next.liveState ||
           prior.preview !== next.preview || prior.lastActiveAt !== next.lastActiveAt) {
           catalog.live.set(botId, next);
           changed = true;
@@ -400,12 +407,14 @@ export class HomeBots {
           // host count. Offline previews still never contribute to badges.
           const count = !catalog.online || (stale && !this.sharedNeedsYou) ? 0 : counts?.[bot.id] ?? 0;
           const needsYouCount = Number.isFinite(count) ? Math.max(0, count) : 0;
-          const live = stale ? undefined : catalog.live.get(bot.id);
+          const live = !catalog.online || stale ? undefined : catalog.live.get(bot.id);
           rows.set(key, {
             key, hostId, pairing: catalog.identity, hostName: catalog.name, bot, stale, syncing, lastSyncedAt,
             needsYou: needsYouCount > 0 || live?.liveState === 'needs-you',
             needsYouCount,
             workingCount: live?.workingCount ?? 0,
+            workerCount: live?.workerCount ?? 0,
+            unread: live?.unread ?? false,
             liveState: live?.liveState,
             preview: live?.preview,
             lastActiveAt: live?.lastActiveAt

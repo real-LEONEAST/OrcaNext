@@ -30,9 +30,23 @@ function unseenChat(flags: BotChatFlags): boolean {
   return chatMembers(flags).some(chat => chat.unseen === true);
 }
 
+function isBotReplying(flags: BotChatFlags): boolean {
+  if (flags.replying !== undefined) {
+    return flags.replying === true;
+  }
+  return flags.working === true && !(flags.runningWorkers && flags.runningWorkers > 0);
+}
+
+function activeWorkerCount(flags: BotChatFlags): number {
+  return typeof flags.runningWorkers === 'number' && Number.isFinite(flags.runningWorkers) ?
+    Math.max(0, Math.floor(flags.runningWorkers)) : 0;
+}
+
 export function chatStatusLabel(flags: BotChatFlags): string {
+  const workers = activeWorkerCount(flags);
   return (flags.needsYou ? ' · ' + localized($r('app.string.bot_items_group_needs_you')) : '') +
-    (flags.working ? ' · ' + localized($r('app.string.agent_status_working')) : '') +
+    (isBotReplying(flags) ? ' · ' + localized($r('app.string.agent_status_working')) : '') +
+    (workers > 0 ? ' · ' + localized($r('app.string.bot_workers_running')).replace('%d', workers.toString()) : '') +
     (activityUnread(flags) ? ' · ' + localized($r('app.string.read_state_unread')) : '') +
     (unseenChat(flags) ? ' · ' + localized($r('app.string.read_state_unseen')) : '');
 }
@@ -47,8 +61,11 @@ export function chatBadges(flags: BotChatFlags, runAt?: number) {
     Text($r('app.string.bot_items_group_needs_you')).fontSize(META.fontSize)
       .fontColor($r('app.color.orca_status_question')).maxLines(1)
   }
-  if (flags.working) {
+  if (isBotReplying(flags)) {
     WorkingSpinnerRing({ ringSize: 12, label: localized($r('app.string.agent_status_working')) })
+  } else if (activeWorkerCount(flags) > 0) {
+    Text(localizedArgs($r('app.string.bot_workers_running'), activeWorkerCount(flags))).fontSize(META.fontSize)
+      .fontColor($r('app.color.orca_secondary')).maxLines(1)
   }
   if (unseenChat(flags)) {
     Text($r('app.string.read_state_unseen')).fontSize(META.fontSize).fontColor($r('app.color.orca_brand_accent'))

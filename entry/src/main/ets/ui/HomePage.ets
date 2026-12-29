@@ -1,6 +1,7 @@
 import { BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
 import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
+import { affectsBot, ReadChange, ReadChanges } from '../app/ViewedActivity';
 import { AgentActivityRow } from '../rpc/AgentActivity';
 import { ConnectionState } from '../session/HostSession';
 import { HomePinState } from '../storage/HomeBotPins';
@@ -191,6 +192,8 @@ export struct HostRow {
 @Component
 export struct HomePage {
   @Require service?: OrcaClientService = undefined;
+  readChanges?: ReadChanges;
+  private stopReads?: () => void;
   @Prop @Watch('visibilityChanged') inactive: boolean = false;
   @Prop @Watch('refreshBots') shown: number = 0;
   @Prop wide: boolean = false;
@@ -267,13 +270,29 @@ export struct HomePage {
       if (this.inactive) this.refreshPending = true;
       else this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
     });
+    this.stopReads = this.readChanges?.observe(change => this.refreshRead(change));
   }
 
   aboutToDisappear(): void {
     this.stopPins?.();
+    this.stopReads?.();
     this.stopObserving?.();
     this.botCatalog?.stop();
     this.botCatalog = undefined;
+  }
+
+  private refreshRead(change: ReadChange): void {
+    if (!this.botCatalog) return;
+    if (this.inactive) {
+      this.refreshPending = true;
+      return;
+    }
+    const host = this.hosts.find(row => row.profile.hostId === change.hostId);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
+    const ids = this.catalogRows.filter(row => affectsBot(change, row.hostId, row.bot)).map(row => row.bot.id);
+    if (ids.length) {
+      this.botCatalog.refreshLive(change.hostId, ids);
+    }
   }
 
   private syncCounts(): void {

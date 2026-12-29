@@ -1846,6 +1846,7 @@
     { "name": "photo_expand", "value": "展开 %d" },
     { "name": "photo_collapse", "value": "收起" },
     { "name": "chat_cleanup_done", "value": "该会话的本机数据已清理。" },
-    { "name": "chat_cleanup_pending", "value": "电脑上的会话已删除。本机清理未完成，请重试。重试只会处理该会话的残留数据。" }
+    { "name": "chat_cleanup_pending", "value": "电脑上的会话已删除。本机清理未完成，请重试。重试只会处理该会话的残留数据。" },
+    { "name": "bot_workers_running", "value": "%d 个 Worker 运行中" }
   ]
 }
