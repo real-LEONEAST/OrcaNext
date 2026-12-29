@@ -29,6 +29,36 @@ export function pendingBotHome(bot: DesktopBot): BotConversation {
   return { id: '', title: null, home: true, agent: bot.agent ?? '', worktreeId: bot.folderWorkspaceId };
 }
 
+// Start the scoped disk read before entering detail. Enter synchronously so
+// the existing verifyHome path can run concurrently, without opening twice.
+// Both the warm target and the late preview are display-only.
+export function beginBotHome(cache: ChatTailCache, hostId: string, bot: DesktopBot, identity: string,
+  current: () => boolean, enter: (chat: BotConversation, verifyHome: boolean,
+    preview?: Promise<BotConversation | undefined>) => void): void {
+  if (!hostId || !identity || !bot.id || !current()) return;
+  const cached = cachedBotHome(cache, hostId, bot, undefined, identity);
+  const botId = bot.id;
+  const reading = cached ? undefined : cache.hydrateHome(hostId, identity, botId);
+  const preview = reading?.then((page): BotConversation | undefined => {
+    if (!page || !current() || bot.id !== botId || page.pairing !== identity || page.hostId !== hostId ||
+      page.homeBotId !== botId) return undefined;
+    const chat = cachedBotHome(cache, hostId, bot, undefined, identity);
+    return chat?.liveSessionId === page.sessionId ? chat : undefined;
+  }).catch(() => undefined);
+  enter(cached ?? pendingBotHome(bot), true, preview);
+}
+
+// Legacy RPC adapters only expose status(). This path consumes capabilities
+// alone. Live runtime identity and attachment verification still use status().
+export async function botCapabilities(rpc: RuntimeRpc): Promise<string[] | undefined> {
+  try {
+    const status = await (rpc.readHostCapabilities ? rpc.readHostCapabilities() : rpc.status());
+    return status?.capabilities ?? [];
+  } catch {
+    return undefined;
+  }
+}
+
 // Callers that navigate, launch or mark read must await a live directory. A preview
 // deliberately has no tabs or capabilities and is never returned on that path.
 class DirectoryScope {
@@ -306,8 +336,7 @@ export async function findBotConversation(rpc: RuntimeRpc, hostId: string, targe
   if (!candidates.length) {
     return undefined;
   }
-  const status = await rpc.status().catch(() => undefined);
-  const mobile = status?.capabilities?.includes(BOTS_MOBILE) === true;
+  const mobile = (await botCapabilities(rpc))?.includes(BOTS_MOBILE) === true;
   let match: BotConversationMatch | undefined;
   for (const bot of candidates) {
     if (!current()) {
@@ -386,9 +415,9 @@ export async function resolveBotHome(rpc: RuntimeRpc, bot: DesktopBot,
     }
     return chat ? { kind: 'ready', chat } : { kind: 'missing' };
   };
-  const status = await rpc.status().catch(() => undefined);
+  const capabilities = await botCapabilities(rpc);
   if (!valid()) return supersededHome();
-  if (status?.capabilities?.includes(BOTS_MOBILE)) {
+  if (capabilities?.includes(BOTS_MOBILE)) {
     try {
       return publish(await openBotHomeConversation(rpc, bot));
     } catch (error) {
@@ -400,7 +429,7 @@ export async function resolveBotHome(rpc: RuntimeRpc, bot: DesktopBot,
   if (!valid()) return supersededHome();
   try {
     // Old hosts only expose bots.chats and may not support session.tabs.list.
-    const chats = await readChats(rpc, bot, false);
+    const chats = await readChats(rpc, bot, false, true);
     return publish(chats.find(chat => chat.home && !chat.closed) ?? chats.find(chat => chat.home));
   } catch (error) {
     if (!missingBotMethod(error as Error)) {

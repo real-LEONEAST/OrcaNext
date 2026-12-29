@@ -41,8 +41,27 @@ export interface CatalogStats {
 interface PendingCatalogRead {
   epoch: number;
   generation: number;
-  forced: boolean;
   promise: Promise<Object>;
+}
+
+// Per-controller counters only. Never include keys, titles, host ids or RPC payloads.
+export interface PreviewStats {
+  warmHits: number;
+  snapshotHits: number;
+  misses: number;
+  discarded: number;
+}
+
+export class PreviewCounters {
+  warmHits = 0;
+  snapshotHits = 0;
+  misses = 0;
+  discarded = 0;
+
+  stats(): PreviewStats {
+    return { warmHits: this.warmHits, snapshotHits: this.snapshotHits,
+      misses: this.misses, discarded: this.discarded };
+  }
 }
 
 class CatalogEntry {
@@ -135,13 +154,7 @@ export class SharedCatalog {
     return clone ? clone(value) : value;
   }
 
-  read<T extends Object>(request: CatalogReadRequest, fetch: () => Promise<T>, clone?: (item: T) => T): Promise<T> {
-    if (!this.isCategoryEnabled(request.category) || !this.validEpoch(request.epoch)) {
-      this.fetches++;
-      return fetch().then(value => this.cloneResult(value, clone));
-    }
-    const now = this.now();
-    this.sweepIdle(now);
+  private entryFor(request: CatalogReadRequest, now: number): CatalogEntry {
     const key = catalogEntryKey(request.category, request.identity, request.hostId, request.scope);
     let entry = this.entries.get(key);
     if (!entry) {
@@ -158,6 +171,33 @@ export class SharedCatalog {
       entry.inFlight = undefined;
     }
     entry.lastAccessAt = now;
+    return entry;
+  }
+
+  // Direct workspace reads also seed this catalog. Share the same invalidation
+  // boundary so a superseded direct response cannot repopulate a stale entry.
+  guard(request: CatalogReadRequest): () => boolean {
+    const entry = this.entryFor(request, this.now());
+    const generation = entry.generation;
+    return () => this.entries.get(entry.key) === entry && entry.generation === generation;
+  }
+
+  read<T extends Object>(request: CatalogReadRequest, fetch: () => Promise<T>, clone?: (item: T) => T): Promise<T> {
+    if (!this.isCategoryEnabled(request.category) || !this.validEpoch(request.epoch)) {
+      this.fetches++;
+      return fetch().then(value => this.cloneResult(value, clone));
+    }
+    const now = this.now();
+    this.sweepIdle(now);
+    const entry = this.entryFor(request, now);
+    const key = entry.key;
+    // Force skips a completed value and joins an equivalent RPC on the wire.
+    // Mutations and stream gaps invalidate the generation and detach that RPC.
+    const active = entry.inFlight;
+    if (active && active.epoch === request.epoch && active.generation === entry.generation) {
+      this.coalesced++;
+      return active.promise.then(value => this.cloneResult(value as T, clone));
+    }
     const ttl = request.freshMs !== undefined ? request.freshMs : catalogFreshMs(request.category);
     const force = request.force === true;
     const fresh = entry.hasValue && !entry.stale && ttl > 0 &&
@@ -166,16 +206,6 @@ export class SharedCatalog {
       this.hits++;
       return Promise.resolve(this.cloneResult(entry.value as T, clone));
     }
-    const active = entry.inFlight;
-    if (active && active.epoch === request.epoch && active.generation === entry.generation &&
-      (!force || active.forced)) {
-      this.coalesced++;
-      return active.promise.then(value => this.cloneResult(value as T, clone));
-    }
-    if (force && active && active.epoch === request.epoch && !active.forced) {
-      // A manual refresh supersedes an earlier non-forced read while coalescing concurrent forced reads.
-      entry.generation++;
-    }
     const startedEpoch = request.epoch;
     const startedGeneration = entry.generation;
     const target = entry;
@@ -183,7 +213,8 @@ export class SharedCatalog {
     const promise: Promise<Object> = fetch().then((value: T): Object => {
       const liveEpoch = request.currentEpoch ? request.currentEpoch() : startedEpoch;
       const liveIdentity = request.currentIdentity ? request.currentIdentity() : request.identity;
-      if (liveEpoch !== startedEpoch || liveIdentity !== request.identity || this.entries.get(key) !== target) {
+      if (liveEpoch !== startedEpoch || target.epoch !== startedEpoch || liveIdentity !== request.identity ||
+        this.entries.get(key) !== target) {
         this.rejectedEpoch++;
         throw new RpcError('disconnected', 'Shared catalog read was superseded');
       }
@@ -204,7 +235,7 @@ export class SharedCatalog {
         target.inFlight = undefined;
       }
     });
-    target.inFlight = { epoch: startedEpoch, generation: startedGeneration, forced: force, promise };
+    target.inFlight = { epoch: startedEpoch, generation: startedGeneration, promise };
     return promise.then(value => this.cloneResult(value as T, clone));
   }
 

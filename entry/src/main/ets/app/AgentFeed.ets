@@ -1,15 +1,15 @@
 import { pairingScope, SessionSummary, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
 import {
-  activeConversationRows, activityKey, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget,
+  activeConversationRows, AgentActivityRow, AgentNotice, AgentNotificationEvent, AgentTarget,
   agentActivityRows, agentNeedsYou, agentNotice, agentRunning, chatPaneKey, sessionIdForPane, copyAgentRow,
   currentAgentRows, NotificationCursor, notificationKey
 } from '../rpc/AgentActivity';
 import { RpcError } from '../rpc/RpcConnection';
 import { RuntimeRpc } from '../rpc/RuntimeRpc';
 import { HostSnapshot, OrcaClientService } from './OrcaClientService';
-import type { ReadChanges } from './ViewedActivity';
-import { catalogFreshMs } from './SharedCatalog';
+import { ReadChanges, ReadWatermarks } from './ViewedActivity';
+import { catalogFreshMs, PreviewCounters, PreviewStats } from './SharedCatalog';
 import { AgentAlert, requiresOwnerAction } from './AgentNotifyHint';
 
 interface PromptCause {
@@ -78,6 +78,7 @@ export interface VisibleAgentChat {
 
 interface ReconnectingRows {
   identity: string;
+  confirmed?: ReadWatermarks;
   rows: AgentActivityRow[];
   worktreeRows: AgentActivityRow[];
   active: AgentActivityRow[];
@@ -301,6 +302,7 @@ class OnlineHost {
   reload = false;
   readVersion = 0;
   readonly writes = new Map<string, Promise<void>>();
+  confirmed?: ReadWatermarks;
   unavailable = false;
   error = false;
   truncated = false;
@@ -312,7 +314,8 @@ class OnlineHost {
   queued: AgentNotificationEvent[] = [];
   seenDeliveries = new Set<string>();
 
-  constructor(host: HostSnapshot, rpc: RuntimeRpc) {
+  constructor(host: HostSnapshot, rpc: RuntimeRpc, confirmed?: ReadWatermarks) {
+    this.confirmed = confirmed;
     this.hostId = host.profile.hostId;
     this.name = host.profile.name;
     this.identity = pairingScope(host.profile);
@@ -327,6 +330,12 @@ function isMissingMethod(error: Error): boolean {
 }
 
 export class AgentFeed {
+  private readonly hits = new PreviewCounters();
+
+  cacheStats(): PreviewStats {
+    return this.hits.stats();
+  }
+
   private readonly online = new Map<string, OnlineHost>();
   private readonly reconnecting = new Map<string, ReconnectingRows>();
   private readonly previews = new Map<string, string>();
@@ -401,27 +410,33 @@ export class AgentFeed {
   cachedWorkspaceRows(hostId: string, epoch: number, identity: string): AgentActivityRow[] {
     const host = this.online.get(hostId);
     if (!host?.received || host.identity !== identity || host.epoch !== epoch || host.error ||
-      this.reconnecting.has(hostId) || Date.now() - host.lastSyncedAt >= catalogFreshMs('workspaces')) return [];
+      this.reconnecting.has(hostId) || Date.now() - host.lastSyncedAt >= catalogFreshMs('workspaces')) {
+      if (this.hits) this.hits.misses++;
+      return [];
+    }
+    if (this.hits) this.hits.warmHits++;
     return currentAgentRows(host.worktreeRows, Date.now(), false);
   }
 
   confirmedRows(hostId: string, epoch: number): AgentActivityRow[] | undefined {
     const host = this.online.get(hostId);
-    return host && host.epoch === epoch && !this.reconnecting.has(hostId) ?
-      (host.error ? [] : host.worktreeRows) : undefined;
+    return host?.received && !host.error && host.epoch === epoch && !this.reconnecting.has(hostId) ?
+      host.worktreeRows : undefined;
   }
 
   async markRead(target: AgentTarget, through: number, botId?: string): Promise<void> {
     const host = this.online.get(target.hostId);
-    if (target.previewPairing || !host || !host.received || host.error || this.reconnecting.has(target.hostId) || !target.paneKey || !Number.isFinite(through) || through <= 0) {
+    if (target.previewPairing || !host || !host.received || host.error || this.reconnecting.has(target.hostId) ||
+      !target.worktreeId || !target.paneKey || !Number.isFinite(through) || through <= 0) {
       throw new RpcError('disconnected', 'No confirmed activity to mark read');
     }
-    const key = JSON.stringify([target.paneKey, through]);
+    const key = JSON.stringify([target.worktreeId, target.paneKey, through]);
     const pending = host.writes.get(key);
     if (pending) {
       return pending;
     }
-    const request = this.writeRead(host, target, through, botId);
+    const request = this.writeRead(host, { hostId: target.hostId, worktreeId: target.worktreeId,
+      paneKey: target.paneKey }, through, botId);
     host.writes.set(key, request);
     try {
       await request;
@@ -435,15 +450,31 @@ export class AgentFeed {
     if (this.online.get(target.hostId) !== host) {
       return;
     }
-    // Keep newer turns unread and reconcile the host's verdict after the write.
-    const key = activityKey(target);
-    const markRow = (row: AgentActivityRow): AgentActivityRow =>
-      row.key === key && row.time > 0 && row.time <= through ? copyAgentRow(row, row.status, false) : row;
-    host.rows = host.rows.map(markRow);
-    host.worktreeRows = host.worktreeRows.map(markRow);
+    // The host may replay an older unread bit after a successful setRead.
+    if (!host.confirmed) host.confirmed = new ReadWatermarks();
+    if (!host.confirmed.confirm(target, through)) return;
+    host.rows = this.mergeConfirmed(host, host.rows);
+    host.worktreeRows = this.mergeConfirmed(host, host.worktreeRows);
     // A read receipt covers a pane, not every outstanding question in that pane.
     this.refreshAfterRead(target.hostId, host.epoch, target.worktreeId, botId);
     this.update();
+  }
+
+  private mergeConfirmed(host: OnlineHost, rows: AgentActivityRow[], previous?: AgentActivityRow[]): AgentActivityRow[] {
+    const confirmed = host.confirmed;
+    if (!confirmed) return rows;
+    const latest = new Map<string, AgentActivityRow>();
+    previous?.forEach(row => latest.set(row.key, row));
+    return rows.map(row => {
+      if (!(row.time > 0)) return row;
+      const through = confirmed.through(row);
+      if (through === undefined || row.time > through) return row;
+      // A post-write reconciliation can replay the old turn even when the
+      // newer one was already on screen before the acknowledgement arrived.
+      const prior = latest.get(row.key);
+      if (prior && prior.time > through) return prior;
+      return row.unread ? copyAgentRow(row, row.status, false) : row;
+    });
   }
 
   refreshAfterRead(hostId: string, epoch: number, worktreeId: string, botId?: string): void {
@@ -522,7 +553,9 @@ export class AgentFeed {
         // Keep display data only. Old callbacks, cursor reads and writes must
         // never target a host through its previous connection.
         if (retained.get(id) === host.identity && (host.rows.length || host.worktreeRows.length)) {
-          this.reconnecting.set(id, { identity: host.identity, rows: host.rows.map(row => unverified(row, host.identity)),
+          this.hits.warmHits++;
+          this.reconnecting.set(id, { identity: host.identity, confirmed: host.identity ? host.confirmed : undefined,
+            rows: host.rows.map(row => unverified(row, host.identity)),
             worktreeRows: host.worktreeRows.map(row => unverified(row, host.identity)),
             active: host.identity ? activeConversationRows(host.rows).map(row => unverified(row, host.identity)) : [] });
         }
@@ -549,7 +582,7 @@ export class AgentFeed {
       if (existing) {
         existing.name = snapshot.profile.name;
       } else {
-        const host = new OnlineHost(snapshot, this.service.rpcFor(id));
+        const host = new OnlineHost(snapshot, this.service.rpcFor(id), this.reconnecting.get(id)?.confirmed);
         this.online.set(id, host);
         this.loadRows(id, host);
         this.subscribe(id, host);
@@ -567,8 +600,15 @@ export class AgentFeed {
 
   private async restore(id: string, hostName: string, identity: string): Promise<void> {
     const page = await snapshots.read(id, snapshotKind('activity', identity));
-    if (!page?.payload.activity || this.previews.get(id) !== identity || this.online.get(id)?.received ||
-      this.reconnecting.has(id)) return;
+    if (this.previews.get(id) !== identity || this.online.get(id)?.received || this.reconnecting.has(id)) {
+      this.hits.discarded++;
+      return;
+    }
+    if (!page?.payload.activity) {
+      this.hits.misses++;
+      return;
+    }
+    this.hits.snapshotHits++;
     const rows: AgentActivityRow[] = [];
     const active: AgentActivityRow[] = [];
     page.payload.activity.forEach((entry, index) => {
@@ -598,9 +638,9 @@ export class AgentFeed {
         if (!Array.isArray(reply?.worktrees)) {
           throw new RpcError('protocol', 'Invalid agent activity reply');
         }
-        const incoming = agentActivityRows(id, host.name, reply);
+        const incoming = this.mergeConfirmed(host, agentActivityRows(id, host.name, reply), host.rows);
         host.rows = incoming;
-        host.worktreeRows = agentActivityRows(id, host.name, reply, true);
+        host.worktreeRows = this.mergeConfirmed(host, agentActivityRows(id, host.name, reply, true), host.worktreeRows);
         this.reconnecting.delete(id);
         host.received = true;
         host.lastSyncedAt = Date.now();
@@ -610,9 +650,10 @@ export class AgentFeed {
             time: row.time, active: active.has(row.key) })) });
         host.snapshotId = reply.snapshotId ?? null;
         host.truncated = reply.truncated === true;
-      } else {
-        host.received = true;
+      } else if (host.received && host.snapshotId !== null) {
         host.lastSyncedAt = Date.now();
+      } else {
+        throw new RpcError('protocol', 'Missing initial activity snapshot');
       }
       host.error = false;
     } catch (error) {

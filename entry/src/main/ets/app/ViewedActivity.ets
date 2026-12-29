@@ -53,6 +53,26 @@ export interface ViewedTarget extends AgentTarget {
   through: number;
 }
 
+// Owned by a single pairing (feed) or keyed by connection epoch (viewer).
+// Absence means unknown. Only an explicit confirmation can move a watermark.
+export class ReadWatermarks {
+  private readonly values = new Map<string, number>();
+
+  through(target: AgentTarget, epoch: number = 0): number | undefined {
+    return this.values.get(JSON.stringify([epoch, target.hostId, target.worktreeId, target.paneKey]));
+  }
+
+  confirm(target: AgentTarget, through: number, epoch: number = 0): boolean {
+    if (!target.hostId || !target.worktreeId || !target.paneKey || target.previewPairing ||
+      !Number.isFinite(through) || through <= (this.through(target, epoch) ?? 0)) return false;
+    const key = JSON.stringify([epoch, target.hostId, target.worktreeId, target.paneKey]);
+    this.values.delete(key);
+    this.values.set(key, through);
+    if (this.values.size > 512) this.values.delete(Array.from(this.values.keys())[0]);
+    return true;
+  }
+}
+
 const MAX_CONFIRM_RETRIES = 3;
 
 export class ViewedPane {
@@ -76,6 +96,7 @@ export class ViewedPane {
   cleanVersion = 0;
   attempted = 0;
   confirmedThrough = 0;
+  readPane = '';
   onReadConfirmed?: (through: number) => void;
   readFailedInExposure = false;
   readFailures = new Map<string, number>();
@@ -115,17 +136,24 @@ function positive(value?: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+function readPaneKey(view: ViewedPane): string {
+  const done = view.chat?.turnDone;
+  // turnDone can refer to the original session after a live replacement. Require the verified pair.
+  const original = typeof done?.paneKey === 'string' && view.chat && sessionIdForPane(done.paneKey) === view.chat.id;
+  return original && done ? done.paneKey : view.paneKey;
+}
+
 function paneEvidence(view: ViewedPane, rows: AgentActivityRow[], exposed: boolean,
   target?: ViewedTarget): ViewedTarget | undefined {
   const hostId = view.hostId;
   const worktreeId = view.worktreeId;
   const done = view.chat?.turnDone;
-  // turnDone can refer to the original session after a live replacement. Require the verified pair.
-  const original = typeof done?.paneKey === 'string' && view.chat && sessionIdForPane(done.paneKey) === view.chat.id;
-  const paneKey = original && done ? done.paneKey : view.paneKey;
-  const activity = rows.find(row => row.hostId === hostId && row.worktreeId === worktreeId && row.paneKey === paneKey);
+  const paneKey = view.readPane;
+  const activity = rows.find(row => !row.previewPairing && row.hostId === hostId &&
+    row.worktreeId === worktreeId && row.paneKey === paneKey);
   const times: number[] = [];
-  if (target && target.hostId === hostId && target.worktreeId === worktreeId && target.paneKey === paneKey) {
+  if (target && !target.previewPairing && target.hostId === hostId && target.worktreeId === worktreeId &&
+    target.paneKey === paneKey) {
     times.push(positive(target.through));
   }
   if (view.tab?.unread === true) {
@@ -160,6 +188,7 @@ export interface ViewActions {
 
 export class ViewedActivity {
   private active?: ViewedPane;
+  private readonly confirmed = new ReadWatermarks();
   private readonly pending = new Map<string, Promise<boolean>>();
   private checkTimer = -1;
 
@@ -184,6 +213,14 @@ export class ViewedActivity {
       return;
     }
     const exposed = view.visible && !view.covered && interactive;
+    const pane = readPaneKey(view);
+    if (pane !== view.readPane) {
+      if (view.cutoff) view.cleanVersion = view.version;
+      view.readPane = pane;
+      view.cutoff = undefined;
+      view.attempted = 0;
+      view.confirmedThrough = 0;
+    }
     if (view.version !== view.cleanVersion && (!view.cutoff || view.cutoff.through > view.attempted)) {
       const evidence = paneEvidence(view, rows, exposed, target);
       if (evidence && (!view.cutoff || evidence.through < view.cutoff.through)) {
@@ -205,25 +242,35 @@ export class ViewedActivity {
     }
     const cutoff = view.cutoff;
     if (cutoff && cutoff.through > view.attempted) {
-      const key = JSON.stringify([view.hostId, epoch, cutoff.paneKey, cutoff.through]);
+      const key = JSON.stringify([view.hostId, epoch, view.worktreeId, cutoff.paneKey, cutoff.through]);
       const priorFails = view.readFailures.get(key) ?? 0;
       if (priorFails < MAX_CONFIRM_RETRIES && (!view.readFailedInExposure || priorFails === 0)) {
         view.attempted = cutoff.through;
-        this.confirm(view, key, () => actions.read(cutoff), actions.failed, () => {
-          view.confirmedThrough = Math.max(view.confirmedThrough, cutoff.through);
+        const stillCurrent = (): boolean => view.readPane === cutoff.paneKey && view.attempted === cutoff.through;
+        const acknowledge = (): void => {
+          if ((this.confirmed.through(cutoff, epoch) ?? 0) > cutoff.through) return;
+          this.confirmed.confirm(cutoff, cutoff.through, epoch);
+          if (view.readPane !== cutoff.paneKey || cutoff.through <= view.confirmedThrough) return;
+          view.confirmedThrough = cutoff.through;
           view.readFailures.delete(key);
+          if (!stillCurrent()) return;
           view.readFailedInExposure = false;
           view.onReadConfirmed?.(view.confirmedThrough);
-        }, () => {
-          const count = (view.readFailures.get(key) ?? 0) + 1;
-          view.readFailures.set(key, count);
-          if (this.active === view) {
-            view.readFailedInExposure = true;
-          }
-          if (count < MAX_CONFIRM_RETRIES && view.attempted === cutoff.through) {
-            view.attempted = view.confirmedThrough;
-          }
-        });
+        };
+        if ((this.confirmed.through(cutoff, epoch) ?? 0) >= cutoff.through) {
+          acknowledge();
+        } else {
+          this.confirm(key, () => actions.read(cutoff), acknowledge, () => {
+            if (!stillCurrent() || (this.confirmed.through(cutoff, epoch) ?? 0) >= cutoff.through) return;
+            const count = (view.readFailures.get(key) ?? 0) + 1;
+            view.readFailures.set(key, count);
+            if (count < MAX_CONFIRM_RETRIES) view.attempted = view.confirmedThrough;
+            if (this.active === view) {
+              view.readFailedInExposure = true;
+              actions.failed();
+            }
+          });
+        }
       }
     }
     const chat = view.chat;
@@ -232,13 +279,14 @@ export class ViewedActivity {
       view.seen = true;
       const key = JSON.stringify([view.hostId, epoch, view.bot.id, chat.id, view.sessionId]);
       const ids = chat.id === view.sessionId ? [chat.id] : [chat.id, view.sessionId];
-      this.confirm(view, key, () => actions.seen(ids), actions.failed, () => {
+      this.confirm(key, () => actions.seen(ids), () => {
         view.seenFailures = 0;
         view.seenFailedInExposure = false;
       }, () => {
         view.seenFailures++;
         if (this.active === view) {
           view.seenFailedInExposure = true;
+          actions.failed();
         }
         if (view.seenFailures < MAX_CONFIRM_RETRIES) {
           view.seen = false;
@@ -259,31 +307,24 @@ export class ViewedActivity {
     }
   }
 
-  private async confirm(view: ViewedPane, key: string, write: () => Promise<boolean>, failed: () => void,
-    onSuccess?: () => void, onFailure?: () => void): Promise<void> {
+  private async confirm(key: string, write: () => Promise<boolean>,
+    onSuccess: () => void, onFailure: () => void): Promise<void> {
     let request = this.pending.get(key);
+    let confirmed = false;
     try {
       if (!request) {
         request = write();
         this.pending.set(key, request);
       }
-      if (await request) {
-        onSuccess?.();
-      } else {
-        onFailure?.();
-        if (this.active === view) {
-          failed();
-        }
-      }
+      confirmed = await request;
     } catch {
-      onFailure?.();
-      if (this.active === view) {
-        failed();
-      }
+      confirmed = false;
     } finally {
       if (this.pending.get(key) === request) {
         this.pending.delete(key);
       }
     }
+    if (confirmed) onSuccess();
+    else onFailure();
   }
 }
