@@ -43,6 +43,7 @@ export default class EntryAbility extends UIAbility {
     this.ui.setOrCreate('orcaForeground', 0);
     this.ui.setOrCreate('orcaAgentClick', '');
     this.ui.setOrCreate('orcaIsForeground', false);
+    AppStorage.setOrCreate('orcaIsForeground', false);
     this.ui.setOrCreate('orcaSecurityReady', false);
     this.ui.setOrCreate('orcaLocked', false);
     this.openSecurity();
@@ -78,6 +79,7 @@ export default class EntryAbility extends UIAbility {
     this.backgrounded = false;
     if (resume) this.client?.onForeground();
     this.ui.setOrCreate('orcaIsForeground', true);
+    AppStorage.setOrCreate('orcaIsForeground', true);
     this.ui.set('orcaForeground', (this.ui.get<number>('orcaForeground') ?? 0) + 1);
     this.maybeRequestNotifyPermission();
     this.safeArea?.refresh();
@@ -98,6 +100,7 @@ export default class EntryAbility extends UIAbility {
     this.launch?.background();
     this.client?.onBackground();
     this.ui.setOrCreate('orcaIsForeground', false);
+    AppStorage.setOrCreate('orcaIsForeground', false);
     this.appLock?.background();
     this.ui.set('orcaLocked', this.appLock?.isLocked() ?? false);
     this.client?.chatTails.flush().catch(() => {});

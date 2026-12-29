@@ -1923,7 +1923,7 @@ struct BotDetail {
                         Row({ space: 10 }) {
                           Stack({ alignContent: Alignment.Center }) {
                             if (agentRunning(row.status)) {
-                              WorkingSpinnerRing({ ringSize: 14 })
+                              WorkingSpinnerRing({ ringSize: 14, paused: !this.present || !this.chatsOpen })
                             } else {
                               SemanticStatusDot({ status: agentSemanticStatus(row.status), dotSize: 7 })
                             }
@@ -3935,7 +3935,7 @@ struct Index {
         Stack({ alignContent: Alignment.Center }) {
           if (agentRunning(row.status)) {
             WorkingSpinnerRing({ ringSize: 16, label: this.agentStatusText(row.status),
-              paused: !this.tabInteractive('agents') })
+              paused: !this.tabInteractive('agents') || !this.isForeground || !this.pageVisible })
           } else {
             SemanticStatusDot({
               status: agentSemanticStatus(row.status),

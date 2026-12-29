@@ -506,7 +506,7 @@ export struct HomePage {
   private searchResults() {
     Column({ space: 10 }) {
       if (this.matchingBots().length) {
-        HomeBotStrip({ items: this.matchingBots(), loaded: true, service: this.service,
+        HomeBotStrip({ items: this.matchingBots(), loaded: true, paused: this.inactive, service: this.service,
           onOpen: (key: string) => this.openStripItem(key) })
       }
       if (this.matchingAgents().length) {
@@ -594,7 +594,8 @@ export struct HomePage {
                     .padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 4 })
                 }
                 if (!this.catalogReady || this.stripItems.length) {
-                  HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady || this.stripItems.length > 0, service: this.service,
+                  HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady || this.stripItems.length > 0,
+                    paused: this.inactive, service: this.service,
                     onOpen: (key: string) => this.openStripItem(key) })
                 }
                 Column() {

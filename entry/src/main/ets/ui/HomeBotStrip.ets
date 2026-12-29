@@ -12,6 +12,7 @@ import { RADIUS } from './theme/Theme';
 struct StripButton {
   @ObjectLink item: DataRow<StripItem>;
   @Prop cellWidth: number = 0;
+  @Prop paused: boolean = false;
   service?: OrcaClientService;
   onOpen: (key: string) => void = () => {};
   @State private visible: boolean = false;
@@ -128,7 +129,7 @@ struct StripButton {
           .border({ width: 2.5, color: $r('app.color.orca_status_question') })
           .borderRadius(32)
       } else if (this.item.value.status === 'working') {
-        WorkingSpinnerRing({ ringSize: 64, strokeWidth: 2.5, paused: !this.visible })
+        WorkingSpinnerRing({ ringSize: 64, strokeWidth: 2.5, paused: !this.visible || this.paused })
       }
       this.badge()
     }.width(64).height(64)
@@ -171,6 +172,7 @@ struct StripButton {
 export struct HomeBotStrip {
   @Prop @Watch('reload') items: StripItem[] = [];
   @Prop @Watch('stopDelay') loaded: boolean = false;
+  @Prop paused: boolean = false;
   service?: OrcaClientService;
   onOpen: (key: string) => void = () => {};
   private readonly rows = new KeyedDataSource<StripItem>(item => item.key);
@@ -271,7 +273,7 @@ export struct HomeBotStrip {
       List({ scroller: this.scroller }) {
         LazyForEach(this.rows, (row: DataRow<StripItem>) => {
           ListItem() {
-            StripButton({ item: row, cellWidth: this.cellWidth(), service: this.service,
+            StripButton({ item: row, cellWidth: this.cellWidth(), paused: this.paused, service: this.service,
               onOpen: (key: string) => this.open(key) })
           }.width(this.cellWidth())
         }, (row: DataRow<StripItem>) => row.key)
@@ -309,7 +311,8 @@ export struct HomeBotStrip {
         }
       }
     })
-    .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+    .blendMode(this.items.length > 4 ? BlendMode.SRC_OVER : BlendMode.NONE,
+      this.items.length > 4 ? BlendApplyType.OFFSCREEN : BlendApplyType.FAST)
     .margin({ top: 8, bottom: 16 })
   }
 }

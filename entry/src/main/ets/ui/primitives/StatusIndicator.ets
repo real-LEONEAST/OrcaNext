@@ -22,10 +22,12 @@ export struct WorkingSpinnerRing {
   @Prop @Watch('syncAnimation') paused: boolean = false;
   @Prop @Watch('syncAnimation') forceStatic: boolean = false;
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) @Watch('syncAnimation') reducedEffects: boolean = false;
+  @StorageProp('orcaIsForeground') @Watch('syncAnimation') foreground: boolean = true;
   @Prop label: string = '';
 
   @State private angle: number = 0;
   private mounted: boolean = false;
+  private areaVisible: boolean = true;
   private running: boolean = false;
   private startFailures: number = 0;
 
@@ -36,10 +38,12 @@ export struct WorkingSpinnerRing {
   aboutToDisappear(): void {
     this.mounted = false;
     this.running = false;
+    this.angle = 0;
   }
 
   private isStatic(): boolean {
-    return !shouldAnimateMotion(this.reducedEffects || this.forceStatic, this.paused);
+    return !shouldAnimateMotion(this.reducedEffects || this.forceStatic,
+      this.paused || this.foreground === false || this.areaVisible === false);
   }
 
   private resolvedStroke(): number {
@@ -62,6 +66,7 @@ export struct WorkingSpinnerRing {
   }
 
   private visibilityChanged(visible: boolean): void {
+    this.areaVisible = visible;
     if (!visible) {
       if (this.mounted) {
         this.stopAnimation();
@@ -86,7 +91,10 @@ export struct WorkingSpinnerRing {
       return;
     }
     this.running = true;
-    this.angle = 0;
+    // Commit a 0-degree snapshot before restarting from 360 so ArkUI never elides a 360->360 no-op.
+    if (this.angle !== 0) {
+      this.resetAngle();
+    }
     try {
       this.getUIContext().animateTo({
         duration: SPINNER_CYCLE_MS,

@@ -102,7 +102,8 @@ test('WorkingSpinnerRing resets and restarts after paused and Visibility keep-al
   const shown = calls.length;
   ring.visibilityChanged(true);
   assert.equal(ring.running, true, 'a visible flip restarts even when a hidden callback was skipped');
-  assert.equal(calls.length, shown + 1);
+  assert.equal(calls.length, shown + 2, 'restarting from 360 commits a 0-degree reset before starting the infinite loop');
+  assert.equal(calls.at(-2).duration, 0);
   assert.equal(calls.at(-1).iterations, -1);
 
   ring.reducedEffects = true;
@@ -138,7 +139,7 @@ test('AgentFeedSection pauses its working spinner through ActiveConversationRow 
   const feed = readUI('AgentFeedSection');
   const strip = readUI('HomeBotStrip');
   const home = readUI('HomePage');
-  assert.match(strip, /WorkingSpinnerRing\(\{ ringSize: 64, strokeWidth: 2\.5, paused: !this\.visible \}\)/);
+  assert.match(strip, /WorkingSpinnerRing\(\{ ringSize: 64, strokeWidth: 2\.5, paused: !this\.visible \|\| this\.paused \}\)/);
 
   const row = feed.slice(feed.indexOf('export struct ActiveConversationRow'), feed.indexOf('export struct AgentFeedSection'));
   assert.match(row, /@Prop paused: boolean = false;/);

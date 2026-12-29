@@ -3829,7 +3829,7 @@ export struct ChatPane {
     Column({ space: SPACING.xxs }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: COMPACT_STATUS_GAP }) {
-          WorkingSpinnerRing({ ringSize: 14 })
+          WorkingSpinnerRing({ ringSize: 14, paused: !this.active })
           Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)))
             .fontSize(META.fontSize)
             .lineHeight(lineHeightFp(META))
