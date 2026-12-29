@@ -831,6 +831,7 @@ export class ChatTailCache {
     }
     entry.bytes = utf8(entry.encoded).length + 1;
     this.bytes += entry.bytes;
+    this.peekRevision++;
     this.markDirty(key);
     this.scheduleSave();
   }

@@ -3282,9 +3282,10 @@ struct Index {
 
   private homeSyncOptions(): HomeBotsSyncOptions {
     const selectedBotId = this.countRoute?.bot.id || this.chosenBot || this.botId;
-    if (this.tabInteractive('feed')) return this.feedViewport.options(selectedBotId);
-    if (this.tabInteractive('bot')) return this.botViewport.options(selectedBotId);
-    return { visibleBotIds: [], selectedBotId };
+    const selectedHostId = this.countRoute?.hostId || this.hostId;
+    if (this.tabInteractive('feed')) return this.feedViewport.options(selectedBotId, selectedHostId);
+    if (this.tabInteractive('bot')) return this.botViewport.options(selectedBotId, selectedHostId);
+    return { visibleBotIds: [], selectedBotId, selectedHostId };
   }
 
   private syncPreload(): void {
@@ -4286,6 +4287,7 @@ struct Index {
   feed() {
     HomePage({ service: this.client, readChanges: this.readChanges, shown: this.shown, inactive: !this.tabInteractive('feed') || !this.isForeground || !this.pageVisible,
       viewport: this.feedViewport, selectedBotId: this.countRoute?.bot.id || this.chosenBot || this.botId,
+      selectedHostId: this.countRoute?.hostId || this.hostId,
       gestureBottom: this.metrics.gestureBottom ?? 0, keyboardVisible: this.metrics.keyboardVisible,
       onRefresh: () => this.refreshHome(),
       sharedNeedsYou: this.sharedNeedsYou, chatRefreshSignal: this.chatRefreshSignal,

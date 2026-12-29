@@ -350,6 +350,7 @@ export struct ChatPane {
         warm.pairing === this.previewIdentity && (!this.botHome || warm.homeBotId === this.botId)) {
         cached = warm;
         this.warmPreviewEpoch = this.connectionEpoch;
+        this.stopWarmPreview?.();
         this.stopWarmPreview = this.service!.observeWarmTailReset(this.hostId, () => this.discardWarmTail());
       }
     }
@@ -381,6 +382,7 @@ export struct ChatPane {
 
   aboutToDisappear(): void {
     this.stopWarmPreview?.();
+    this.stopWarmPreview = undefined;
     if (this.reader.dragging || this.follow) this.rememberReading();
     this.publishAfterPreview?.();
     this.publishAfterPreview = undefined;

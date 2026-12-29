@@ -51,6 +51,8 @@ export interface HomeBotHost extends SyncState {
 // Optional eager live-summary bounds. Omitting options keeps the legacy
 // bounded default; passing options restricts reads to the visible or selected Bot.
 export interface HomeBotsSyncOptions {
+  visibleByHost?: Map<string, string[]>;
+  selectedHostId?: string;
   visibleBotIds?: string[];
   selectedBotId?: string;
   eagerChatTreeLimit?: number;
@@ -205,16 +207,18 @@ const DEFAULT_EAGER_CHAT_TREE_LIMIT = 4;
 const DEFAULT_WARM_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 function hasVisibilityOptions(options: HomeBotsSyncOptions): boolean {
-  return options.visibleBotIds !== undefined || options.selectedBotId !== undefined ||
+  return options.visibleByHost !== undefined || options.visibleBotIds !== undefined || options.selectedBotId !== undefined ||
     options.eagerChatTreeLimit !== undefined;
 }
 
-function copySyncOptions(options: HomeBotsSyncOptions): HomeBotsSyncOptions {
+export function hostSyncOptions(options: HomeBotsSyncOptions, hostId: string): HomeBotsSyncOptions {
   const copy: HomeBotsSyncOptions = {};
-  if (options.visibleBotIds !== undefined) {
+  if (options.visibleByHost) {
+    copy.visibleBotIds = options.visibleByHost.get(hostId)?.slice() ?? [];
+  } else if (options.visibleBotIds !== undefined) {
     copy.visibleBotIds = options.visibleBotIds.slice();
   }
-  if (options.selectedBotId !== undefined) {
+  if (options.selectedBotId !== undefined && (!options.selectedHostId || options.selectedHostId === hostId)) {
     copy.selectedBotId = options.selectedBotId;
   }
   if (options.eagerChatTreeLimit !== undefined) {
@@ -317,7 +321,7 @@ function orderedBots(bots: DesktopBot[], options?: HomeBotsSyncOptions): Desktop
 function validWarmTime(savedAt?: number, maxAgeMs: number = DEFAULT_WARM_MAX_AGE_MS): boolean {
   if (typeof savedAt !== 'number' || !Number.isFinite(savedAt) || savedAt <= 0) return false;
   const age = Date.now() - savedAt;
-  return age >= 0 && age <= maxAgeMs;
+  return age >= 0 && age < maxAgeMs;
 }
 
 function previewRowsFor(hostId: string, hostName: string, identity: string, listing?: DesktopBotList,
@@ -349,8 +353,8 @@ export class HomeBots {
   private sharedNeedsYou?: SharedNeedsYou;
 
   setSyncOptions(options?: HomeBotsSyncOptions): void {
-    this.catalogs.forEach(catalog => {
-      catalog.syncOptions = options ? copySyncOptions(options) : undefined;
+    this.catalogs.forEach((catalog, id) => {
+      catalog.syncOptions = options ? hostSyncOptions(options, id) : undefined;
       catalog.restrictedLive = options !== undefined;
     });
   }
@@ -396,7 +400,7 @@ export class HomeBots {
         prior.online === (host.state === ConnectionState.Connected);
       const catalog = same && prior ? prior : new BotCatalog(host, prior);
       if (options !== undefined) {
-        catalog.syncOptions = copySyncOptions(options);
+        catalog.syncOptions = hostSyncOptions(options, id);
         catalog.restrictedLive = true;
       }
       this.catalogs.set(id, catalog);
@@ -664,8 +668,6 @@ export class HomeBots {
     if (typeof peekFn !== 'function') return result;
     const maxAgeMs = typeof options.maxAgeMs === 'number' && Number.isFinite(options.maxAgeMs) &&
       options.maxAgeMs >= 0 ? options.maxAgeMs : DEFAULT_WARM_MAX_AGE_MS;
-    const syncOptions: HomeBotsSyncOptions | undefined = hasVisibilityOptions(options) ?
-      copySyncOptions(options) : undefined;
     const hosts: HomeBotsWarmHost[] = [];
     if (options.hosts !== undefined) {
       options.hosts.forEach(host => hosts.push(host));
@@ -744,7 +746,7 @@ export class HomeBots {
       const online = host.online ?? catalog?.online ?? false;
       const preview: WarmHomePreview = {
         hostId: host.hostId, identity: host.identity, epoch, savedAt, name: hostName, online,
-        listing, groups, options: syncOptions ? copySyncOptions(syncOptions) : undefined
+        listing, groups, options: hasVisibilityOptions(options) ? hostSyncOptions(options, host.hostId) : undefined
       };
       this.warmPreviews.set(key, preview);
       stored.push(key);

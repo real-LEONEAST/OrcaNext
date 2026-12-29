@@ -120,7 +120,7 @@ export function applyWarmupSnapshot(snapshot: WorkspaceWarmupSnapshot, guard: Wo
     guard.maxAgeMs : WORKSPACE_WARM_MAX_AGE_MS;
   if (typeof snapshot.savedAt !== 'number' || !Number.isFinite(snapshot.savedAt) || snapshot.savedAt <= 0) return false;
   const age = Date.now() - snapshot.savedAt;
-  if (age < 0 || age > maxAgeMs) return false;
+  if (age < 0 || age >= maxAgeMs) return false;
   if (!guard.current()) return false;
   let applied = false;
   if (snapshot.repos && guard.reposConfirmed !== true && typeof applyRepos === 'function' && guard.current()) {

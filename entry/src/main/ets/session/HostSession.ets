@@ -347,8 +347,7 @@ export class HostSession {
     // Foreground LAN checks disarm the timer. Periodic checks leave the fired
     // timer id in place. Only RpcConnection holds their outstanding probe id.
     if (this.probeTimer === -1) return true;
-    const socket: Object | undefined = this.connection;
-    return socket !== undefined && (socket as Record<string, Object>)['probeId'] !== undefined;
+    return this.connection?.isProbing === true;
   }
 
   get isFastDialing(): boolean {

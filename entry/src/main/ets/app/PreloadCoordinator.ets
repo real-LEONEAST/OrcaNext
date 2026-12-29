@@ -58,6 +58,9 @@ export interface PreloadRequest {
   readonly priority?: number;
   // Call valid() after any internal await. The RPC owns its actual timeout.
   readonly fetch: (valid: () => boolean) => Promise<PreloadResult>;
+  // Only a current job that actually settled reports an outcome. Retired jobs
+  // and requests never admitted to the queue leave the local preview alone.
+  readonly onSettled?: (published: boolean) => void;
 }
 
 export interface PreloadOptions {
@@ -288,6 +291,10 @@ export class PreloadCoordinator {
     return this.fresh(id)?.value;
   }
 
+  isCoolingDown(key: PreloadKey): boolean {
+    return (this.cooldown.get(keyOf(key)) ?? 0) > Date.now();
+  }
+
   stats(): PreloadStats {
     this.trimWindow();
     return {
@@ -423,7 +430,14 @@ export class PreloadCoordinator {
         this.charges.push({ at: Date.now(), bytes });
         this.spent += bytes;
       }
-      if (this.jobs.get(job.id) === job) this.jobs.delete(job.id);
+      if (this.jobs.get(job.id) === job) {
+        this.jobs.delete(job.id);
+        try {
+          request.onSettled?.(this.previews.get(job.id)?.serial === job.serial);
+        } catch {
+          // Optional consumers cannot interrupt ticket resolution or queue progress.
+        }
+      }
       job.finish();
       this.drain();
     }

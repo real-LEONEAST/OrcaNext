@@ -174,7 +174,7 @@ export struct BotConversationsPage {
       this.searchScope = '';
     }
     this.catalog?.sync(this.service!.listHostSnapshots(), refresh, true, !!this.onGroupOpen, true, undefined,
-      this.viewport?.options(this.botId));
+      this.viewport?.options(this.botId, this.hostId));
   }
 
   private syncCounts(): void {
@@ -198,7 +198,7 @@ export struct BotConversationsPage {
       (!this.acrossHosts() && id !== this.hostId)) return;
     if (change.catalog) {
       this.catalog?.sync(this.service!.listHostSnapshots(), true, true, !!this.onGroupOpen, true, id,
-        this.viewport?.options(this.botId));
+        this.viewport?.options(this.botId, this.hostId));
       if (this.hostId === id) this.loadBots(true);
     }
     const ids = change.chatBotIds;
@@ -911,7 +911,7 @@ export struct BotConversationsPage {
   private botVisibility(row: HomeBotRow | undefined, visible: boolean): void {
     if (!row || !this.catalog || !this.service) return;
     this.viewport?.change(row.hostId, row.bot.id, visible, this.botId, this.catalog, this.service,
-      () => this.visible && this.active && !!this.catalog);
+      () => this.visible && this.active && !!this.catalog, this.hostId);
   }
 
   @Builder

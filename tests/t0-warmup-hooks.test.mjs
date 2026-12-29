@@ -324,6 +324,32 @@ function workspaceModule() {
   return { ...module.exports, source: slice, fullSource: source };
 }
 
+test('chat, bot and workspace previews expire exactly at 14 days', async t => {
+  const now = 1700000000000;
+  const ttl = 14 * 86400000;
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const ws = workspaceModule();
+  const spec = ws.createWorkspaceWarmupSpec({ hostId: 'pc', identity, epoch: 1 });
+  const guard = { hostId: 'pc', identity, epoch: 1, current: () => true };
+  const catalog = new HomeBots({}, () => assert.fail('unexpected publication'));
+  const chat = { hostId: 'pc', identity, epoch: 1, botId: 'b', sessionId: 's',
+    savedAt: now - ttl + 1, data: {} };
+  assert.equal(injectBotWarmupPreview(chat, () => true), true);
+  for (const offset of [0, 1, 2]) {
+    t.mock.timers.setTime(now + offset);
+    const valid = offset === 0;
+    assert.equal(!!readBotWarmupPreview('pc', identity, 1, 'b', 's'), valid);
+    const result = await catalog.warmFromReadOnlyCache(async () => ({
+      savedAt: chat.savedAt, payload: { listing: { bots: [bot('b')] } }
+    }), { hosts: [guard] });
+    assert.equal(result.listings, Number(valid));
+    assert.equal(ws.applyWarmupSnapshot({ spec, savedAt: chat.savedAt, repos: { repos: [] } },
+      guard, () => {}), valid);
+  }
+  discardBotWarmupPreviews();
+  catalog.stop();
+});
+
 test('Workspace warmup spec matches page canonical parameters and reuses shared catalog readers', async () => {
   const ws = workspaceModule();
   const selected = ws.createWorkspaceWarmupSpec({ hostId: 'pc', identity, epoch: 1,

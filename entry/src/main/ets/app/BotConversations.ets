@@ -5,6 +5,7 @@ import { BOTS_MOBILE, botFolderWorktreeTarget, botMethodUnavailable, countRunnin
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeBotChatTreeRow, RuntimeRpc, SessionTab, SessionTabs } from '../rpc/RuntimeRpc';
 import { ChatTailCache } from '../storage/ChatTailCache';
+import { CACHE_AGE_MS } from '../storage/CachePolicy';
 
 export function cachedBotHome(cache: ChatTailCache, hostId: string, bot: DesktopBot,
   chat?: BotConversation, identity?: string): BotConversation | undefined {
@@ -569,9 +570,15 @@ export function injectBotWarmupPreview(entry: BotWarmupPreviewEntry, scopeCheck:
 
 export function readBotWarmupPreview(hostId: string, identity: string, epoch: number, botId: string,
   sessionId: string): BotWarmupPreviewEntry | undefined {
-  const entry = warmupPreviews.get(botWarmupPreviewKey(hostId, identity, epoch, botId, sessionId));
-  return entry && entry.identity === identity && entry.hostId === hostId && entry.epoch === epoch ?
-    entry : undefined;
+  const key = botWarmupPreviewKey(hostId, identity, epoch, botId, sessionId);
+  const entry = warmupPreviews.get(key);
+  if (!entry) return undefined;
+  const age = Date.now() - entry.savedAt;
+  if (!Number.isSafeInteger(entry.savedAt) || age < 0 || age >= CACHE_AGE_MS) {
+    warmupPreviews.delete(key);
+    return undefined;
+  }
+  return entry.identity === identity && entry.hostId === hostId && entry.epoch === epoch ? entry : undefined;
 }
 
 export function discardBotWarmupPreviews(hostId?: string, identity?: string): void {

@@ -213,6 +213,7 @@ export struct HostRow {
 export struct HomePage {
   viewport?: BotViewport;
   @Prop selectedBotId: string = '';
+  @Prop selectedHostId: string = '';
   @Require service?: OrcaClientService = undefined;
   readChanges?: ReadChanges;
   private stopReads?: () => void;
@@ -297,7 +298,7 @@ export struct HomePage {
       }
       if (this.inactive) this.refreshPending = true;
       else this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen, true, undefined,
-        this.viewport?.options(this.selectedBotId));
+        this.viewport?.options(this.selectedBotId, this.selectedHostId));
     });
     this.stopReads = this.readChanges?.observe(change => this.refreshRead(change));
   }
@@ -314,7 +315,7 @@ export struct HomePage {
   private botVisibility(hostId: string, botId: string, visible: boolean): void {
     if (!this.botCatalog || !this.service) return;
     this.viewport?.change(hostId, botId, visible, this.selectedBotId, this.botCatalog, this.service,
-      () => !this.inactive && !!this.botCatalog);
+      () => !this.inactive && !!this.botCatalog, this.selectedHostId);
   }
 
   private refreshRead(change: ReadChange): void {
@@ -346,7 +347,7 @@ export struct HomePage {
     if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
     if (change.catalog) {
       this.botCatalog.sync(this.hosts, true, true, !!this.onGroupOpen, true, change.hostId,
-        this.viewport?.options(this.selectedBotId));
+        this.viewport?.options(this.selectedBotId, this.selectedHostId));
     } else if (!change.chatBotIds || change.chatBotIds.length) {
       this.botCatalog.refreshLive(change.hostId, change.chatBotIds);
     }
@@ -361,7 +362,7 @@ export struct HomePage {
       this.refreshBots();
     } else {
       this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen, true, undefined,
-        this.viewport?.options(this.selectedBotId));
+        this.viewport?.options(this.selectedBotId, this.selectedHostId));
     }
   }
 
@@ -372,7 +373,7 @@ export struct HomePage {
     }
     this.refreshPending = false;
     this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen, true, undefined,
-      this.viewport?.options(this.selectedBotId));
+      this.viewport?.options(this.selectedBotId, this.selectedHostId));
   }
 
   private visibilityChanged(): void {
@@ -413,7 +414,7 @@ export struct HomePage {
       this.refreshPending = false;
       try {
         this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen, true, undefined,
-          this.viewport?.options(this.selectedBotId));
+          this.viewport?.options(this.selectedBotId, this.selectedHostId));
       } catch {
       }
       try {

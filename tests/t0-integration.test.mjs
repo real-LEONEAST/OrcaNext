@@ -9,7 +9,7 @@ import { files, times } from './platform/sealed.mjs';
 import { BotViewport, OrcaClientService } from '../entry/src/main/ets/app/OrcaClientService.ets';
 import { HostEventRouter } from '../entry/src/main/ets/app/HostEventRouter.ets';
 import { AgentFeed } from '../entry/src/main/ets/app/AgentFeed.ets';
-import { HomeBots } from '../entry/src/main/ets/app/HomeBots.ets';
+import { HomeBots, hostSyncOptions } from '../entry/src/main/ets/app/HomeBots.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { EncryptedChatArchive } from '../entry/src/main/ets/storage/EncryptedChatArchive.ets';
@@ -27,7 +27,7 @@ const createSpec = Function(ts.transpile(workspace.slice(workspace.indexOf('expo
 function handlers(file, names) {
   const code = source(file);
   const methods = names.map(name => {
-    const start = code.indexOf('  private ' + name + '(');
+    const start = code.indexOf((name === 'aboutToDisappear' ? '  ' : '  private ') + name + '(');
     assert.ok(start > 0, name);
     return code.slice(start, code.indexOf('\n  }', start) + 4);
   });
@@ -312,7 +312,7 @@ test('Index, HomePage and BotConversationsPage constrain real eager reads to vis
   home.botVisibility('pc', 'b7', false);
   home.botVisibility('pc', 'b6', true);
   home.botVisibility('pc', 'b6', true);
-  assert.deepEqual(page.homeSyncOptions(), { selectedBotId: 'b8', visibleBotIds: ['b6'] });
+  assert.deepEqual(hostSyncOptions(page.homeSyncOptions(), 'pc'), { selectedBotId: 'b8', visibleBotIds: ['b6'] });
   home.refreshBots();
   await flush();
   assert.deepEqual(calls, ['b8', 'b6']);
@@ -337,4 +337,167 @@ test('Index, HomePage and BotConversationsPage constrain real eager reads to vis
   assert.match(source('ui/HomeBotStrip'), /onVisibleAreaChange\(\[0\][^]*?onBotVisibility\?\.\(bot.hostId, bot.bot.id, visible\)/);
   viewport.clear();
   catalog.stop();
+});
+
+test('viewport drains 4 + 4 + 1 and drops rows that actually left before the next batch', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const viewport = new BotViewport();
+  const calls = [];
+  const catalog = { setSyncOptions() {}, refreshLive: (host, [id]) => calls.push([host, id]) };
+  const service = { getHostSnapshot: hostId => ({
+    profile: { hostId, publicKeyB64: 'key' }, state: ConnectionState.Connected, connectionEpoch: 1
+  }), catalog: { peekFresh: () => undefined } };
+  const change = (n, visible) => viewport.change(n % 2 ? 'A' : 'B', String(n), visible, '', catalog, service, () => true);
+  for (let n = 0; n < 10; n++) change(n, true);
+  t.mock.timers.tick(159);
+  assert.equal(calls.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(calls.length, 4);
+  change(5, false);
+  change(8, true);
+  t.mock.timers.tick(160);
+  assert.equal(calls.length, 8);
+  t.mock.timers.tick(160);
+  assert.deepEqual(calls, [0,1,2,3,4,6,7,8,9].map(n => [n % 2 ? 'A' : 'B', String(n)]));
+  change(10, true);
+  viewport.clear();
+  t.mock.timers.tick(1000);
+  assert.equal(calls.length, 9);
+});
+
+test('same Bot ids across hosts have separate eager quotas at sync and on viewport changes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const viewport = new BotViewport();
+  const hosts = ['A', 'B'].map(hostId => ({
+    profile: { hostId, publicKeyB64: hostId }, state: ConnectionState.Connected, connectionEpoch: 1
+  }));
+  const calls = [];
+  const bots = ['same', 'one', 'two', 'three', 'four', 'five'].map(id => ({ ...bot, id }));
+  const catalog = new HomeBots({ rpcFor: host => ({
+    listBots: async () => ({ bots }), status: async () => ({ capabilities: [BOTS_MOBILE] }),
+    readBotChatTree: async id => { calls.push(host + id); return { chats: [] }; }
+  }) }, () => {});
+  const show = (host, id) => viewport.change(host, id, true, 'same', catalog, {}, () => false, 'A');
+  show('A', 'one');
+  for (const id of ['two', 'three', 'four', 'five']) show('B', id);
+  catalog.sync(hosts, false, true, false, true, undefined, viewport.options('same', 'A'));
+  await flush();
+  assert.deepEqual(calls.sort(), ['Asame', 'Aone', 'Btwo', 'Bthree', 'Bfour', 'Bfive'].sort());
+  calls.length = 0;
+  show('A', 'five');
+  catalog.sync(hosts, true, true);
+  await flush();
+  assert.deepEqual(calls.sort(), ['Asame', 'Aone', 'Afive', 'Btwo', 'Bthree', 'Bfour', 'Bfive'].sort());
+  viewport.clear();
+  catalog.stop();
+});
+
+function warmFixture(t) {
+  const fixture = setup(t);
+  const { service, identity, tails } = fixture;
+  seedTree(service, identity);
+  service.setPreloadEnabled(false, 'directories');
+  tails.peekHomeMapping = async () => 's';
+  tails.peekChatTail = async () => ({ hostId: 'pc', pairing: identity, sessionId: 's', epoch: 'old',
+    items, savedAt: Date.now(), homeBotId: 'b' });
+  return { ...fixture, read: () => service.readWarmTail('pc', identity, 2, 'b', 's') };
+}
+
+test('failed or rejected tail retires the disk projection, including coalescing and cooldown', async t => {
+  for (const rejected of [true, false]) {
+    const { run, service, read, rpc } = warmFixture(t);
+    const response = Promise.withResolvers();
+    let count = 0;
+    rpc.readChat = () => { count++; return response.promise; };
+    await run();
+    assert.equal(read().epoch, 'old');
+    let resets = 0;
+    const stop = service.observeWarmTailReset('pc', () => resets++);
+    await run();
+    assert.equal(resets, 1, 'overwriting the projection notifies mounted consumers');
+    assert.equal(read().epoch, 'old');
+    if (rejected) response.reject(Error('offline'));
+    else response.resolve({ ok: true, page: { hasNewer: true, sessionId: 's', epoch: 'E', items } });
+    await flush();
+    assert.equal(resets, 2);
+    assert.equal(service.preloadStats().failures, 1);
+    assert.equal(read(), undefined);
+    await run();
+    assert.equal(count, 1);
+    assert.equal(read(), undefined, 'cooldown must not resurrect the old tail');
+    stop();
+    service.stopPreload();
+  }
+});
+
+test('expired or invalidated online tail cannot fall back to the prefetch disk projection', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  for (const expire of [true, false]) {
+    const { run, service, read, identity } = warmFixture(t);
+    await run();
+    await run();
+    assert.equal(read().epoch, 'E');
+    if (expire) {
+      t.mock.timers.setTime(Date.now() + 15000);
+      seedTree(service, identity);
+    } else service.coordinator.invalidateHost('pc');
+    assert.equal(read(), undefined);
+    service.stopPreload();
+  }
+});
+
+test('unadmitted or click-cancelled queued reads leave a valid disk preview intact', async t => {
+  const { service, session, run, read } = warmFixture(t);
+  session.isProbing = true;
+  await run();
+  assert.equal(service.preloadStats().dispatched, 0);
+  assert.equal(read().epoch, 'old');
+  session.isProbing = false;
+  const pending = Promise.withResolvers();
+  service.coordinator.enqueueIdle([{ key: service.preloadKey('pc', 'avatars', 'slot', ''),
+    upperBoundBytes: 1, freshMs: 100, fetch: () => pending.promise }]);
+  await run();
+  assert.equal(service.preloadStats().queued, 1);
+  service.notifyUserInteraction();
+  assert.equal(service.preloadStats().queued, 0);
+  assert.equal(read().epoch, 'old');
+  pending.resolve({ projection: 'done' });
+  await flush();
+});
+
+test('ChatPane unsubscribes before replacing a listener and clears it when disappearing', () => {
+  const actions = [];
+  const noop = () => {};
+  const pane = Object.assign(handlers('ui/ChatPane', ['showPreview', 'aboutToDisappear']), {
+    stopWarmPreview: () => actions.push('old'), visible: true, online: true, active: true, botId: 'b',
+    sessionId: 's', hostId: 'pc', previewIdentity: 'scope', connectionEpoch: 2, cacheCurrent: () => true,
+    draft: { mounted: 1, releasePreview: noop }, timeline: new ChatTimeline(), renderTimeline: noop,
+    reader: { restore: noop, cancel: noop }, tail: { cancel: noop }, dictation: { cancel: noop },
+    stopStream: noop, stopElapsedTimer: noop,
+    service: {
+      drafts: {}, chatTails: { localPreview: noop, flush: async () => {}, unpin: noop },
+      readWarmTail: () => ({ hostId: 'pc', sessionId: 's', pairing: 'scope', epoch: 'old', items }),
+      observeWarmTailReset() { actions.push('subscribe'); return () => actions.push('new'); }
+    }
+  });
+  pane.showPreview();
+  assert.deepEqual(actions, ['old', 'subscribe']);
+  pane.aboutToDisappear();
+  assert.deepEqual(actions, ['old', 'subscribe', 'new']);
+  assert.equal(pane.stopWarmPreview, undefined);
+});
+
+test('a malformed activity row does not suppress good rows or remaining warmups', async t => {
+  const { run, feed, identity, calls } = setup(t);
+  const kinds = [];
+  t.mock.method(snapshots, 'peekSnapshot', async (_host, kind) => {
+    kinds.push(kind);
+    if (kind === 'activity') return { payload: { activity: [
+      null, {}, { tree: {} }, { tree: { id: 'folder-a' }, sessionId: 's', time: 1, title: 'good' }
+    ] } };
+  });
+  await run();
+  assert.equal(feed.warmPreviewRows('pc', 2, identity).length, 1);
+  assert.deepEqual(kinds, ['activity', 'bots']);
+  assert.equal(calls[0][0], 'repo.list');
 });

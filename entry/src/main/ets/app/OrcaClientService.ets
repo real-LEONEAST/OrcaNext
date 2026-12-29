@@ -8,7 +8,7 @@ import {
 import type { HostEventRouter, HostInvalidationReason } from './HostEventRouter';
 import type { WorkspaceWarmupSpec } from '../ui/WorkspaceListPage';
 import type { AgentFeed } from './AgentFeed';
-import { HomeBots, HomeBotsSyncOptions } from './HomeBots';
+import { HomeBots, HomeBotsSyncOptions, hostSyncOptions } from './HomeBots';
 import {
   collectWarmupChatCandidates, discardBotWarmupPreviews, injectBotWarmupPreview, readBotWarmupPreview,
   WarmupChatCandidate, WarmupChatCandidateInput
@@ -168,39 +168,56 @@ export interface PreloadBindings {
 
 const PREVIEW_TTL_MS = 15000;
 
+interface VisibleBot {
+  hostId: string;
+  botId: string;
+}
+
 // One viewport per retained tab. Visibility may arrive after the directory
 // promise resolves, so reconcile newly exposed rows after scrolling settles.
 export class BotViewport {
-  private readonly rows = new Map<string, string>();
-  private readonly pending = new Map<string, string>();
+  private readonly rows = new Map<string, VisibleBot>();
+  private readonly pending = new Set<string>();
   private timer = -1;
 
-  options(selectedBotId: string = ''): HomeBotsSyncOptions {
-    return { visibleBotIds: Array.from(this.rows.values()), selectedBotId };
+  options(selectedBotId: string = '', selectedHostId: string = ''): HomeBotsSyncOptions {
+    const visibleByHost = new Map<string, string[]>();
+    this.rows.forEach(row => {
+      const ids = visibleByHost.get(row.hostId) ?? [];
+      ids.push(row.botId);
+      visibleByHost.set(row.hostId, ids);
+    });
+    return { visibleByHost, selectedBotId, selectedHostId };
   }
 
   change(host: string, bot: string, visible: boolean, selected: string, catalog: HomeBots,
-    service: OrcaClientService, active: () => boolean): void {
+    service: OrcaClientService, active: () => boolean, selectedHostId: string = ''): void {
     const key = JSON.stringify([host, bot]);
     if (!host || !bot || this.rows.has(key) === visible) return;
     if (visible) {
-      this.rows.set(key, bot);
-      this.pending.set(key, host);
+      this.rows.set(key, { hostId: host, botId: bot });
+      this.pending.add(key);
     } else {
       this.rows.delete(key);
       this.pending.delete(key);
     }
-    catalog.setSyncOptions(this.options(selected));
+    catalog.setSyncOptions(this.options(selected, selectedHostId));
+    this.scheduleBatch(catalog, service, active);
+  }
+
+  private scheduleBatch(catalog: HomeBots, service: OrcaClientService, active: () => boolean): void {
     if (this.timer !== -1) clearTimeout(this.timer);
+    this.timer = -1;
+    if (!this.pending.size) return;
     this.timer = setTimeout(() => {
       this.timer = -1;
-      const pending = new Map(this.pending);
-      this.pending.clear();
       if (!active()) return;
-      for (const row of Array.from(pending.keys()).slice(0, 4)) {
-        const id = this.rows.get(row);
-        const hostId = pending.get(row);
-        if (!id || !hostId) continue;
+      for (const key of Array.from(this.pending).slice(0, 4)) {
+        this.pending.delete(key);
+        const row = this.rows.get(key);
+        if (!row) continue;
+        const id = row.botId;
+        const hostId = row.hostId;
         const snapshot = service.getHostSnapshot(hostId);
         if (snapshot?.state !== ConnectionState.Connected || snapshot.fault?.action === 'pair') continue;
         const identity = pairingScope(snapshot.profile);
@@ -208,6 +225,7 @@ export class BotViewport {
           category: 'botConversations', identity, hostId, epoch: snapshot.connectionEpoch, scope: 'tree:' + id
         })) catalog.refreshLive(hostId, [id]);
       }
+      if (this.pending.size) this.scheduleBatch(catalog, service, active);
     }, 160);
   }
 
@@ -335,11 +353,13 @@ export class OrcaClientService {
       this.preloadBindings?.feed.discardWarmPreviews(id);
       this.warmBots.stop();
     }
-    if (!category || category === 'chatTail') {
-      if (!id || this.warmTail?.hostId === id) this.warmTail = undefined;
-      discardBotWarmupPreviews(id);
-      this.tailObservers.forEach(listener => listener(id));
-    }
+    if (!category || category === 'chatTail') this.resetWarmTail(id);
+  }
+
+  private resetWarmTail(id?: string): void {
+    if (!id || this.warmTail?.hostId === id) this.warmTail = undefined;
+    discardBotWarmupPreviews(id);
+    this.tailObservers.forEach(listener => listener(id));
   }
 
   observeWarmTailReset(hostId: string, reset: () => void): () => void {
@@ -457,13 +477,13 @@ export class OrcaClientService {
     const current = (): boolean => round === this.idleRound && this.viewReady() && bindings.idleAllowed?.() !== false &&
       this.preloadView?.hostId === id && !this.operations.has(id) &&
       pairingScope(this.getHostSnapshot(id)?.profile) === identity && this.getHostSnapshot(id)?.connectionEpoch === epoch;
-    const options = bindings.options();
+    const options = hostSyncOptions(bindings.options(), id);
     const dirs = !this.disabledPreloads.has('directories');
     const localScope = JSON.stringify([id, identity, epoch, options.visibleBotIds, options.selectedBotId]);
     if (dirs && this.lastWarmScope !== localScope) {
       const activity = await snapshots.peekSnapshot(id, 'activity', identity);
       if (!current()) return;
-      const rows = activity?.payload.activity?.map((item, index): AgentActivityRow => {
+      const rows = activity?.payload.activity?.filter(item => !!item?.tree?.id).map((item, index): AgentActivityRow => {
         return { hostId: id, hostName: host.profile.name, key: String(index), tree: item.tree,
           worktreeId: item.tree.id, title: item.title, time: item.time, status: 'unverifiable',
           paneKey: item.sessionId ? chatPaneKey(item.sessionId) : '', previewPairing: identity, unread: false };
@@ -509,11 +529,15 @@ export class OrcaClientService {
           if (tail && (!target.home || tail.homeBotId === target.botId) && this.chatStillCurrent(target, epoch)) {
             const key = this.preloadKey(id, 'chatTail', 'agentSession.history',
               JSON.stringify([target.botId, target.chatId, session, 'tail', CHAT_NETWORK_PAGE_SIZE]));
-            discardBotWarmupPreviews(id);
-            this.warmTail = key;
-            injectBotWarmupPreview({ hostId: id, identity, epoch, botId: target.botId, sessionId: session,
-              savedAt: tail.savedAt ?? 0, data: tail }, current);
-            requests.push(this.tailRequest(key, target));
+            if (this.warmTail) this.resetWarmTail(this.warmTail.hostId);
+            if (!this.coordinator.isCoolingDown(key)) {
+              this.warmTail = key;
+              if (this.coordinator.peekFresh(key) === undefined) {
+                injectBotWarmupPreview({ hostId: id, identity, epoch, botId: target.botId, sessionId: session,
+                  savedAt: tail.savedAt ?? 0, data: tail }, current);
+                requests.push(this.tailRequest(key, target));
+              }
+            }
           }
         }
       }
@@ -599,6 +623,12 @@ export class OrcaClientService {
   private tailRequest(key: PreloadKey, target: WarmupChatCandidate): PreloadRequest {
     return {
       key, upperBoundBytes: MAX_WINDOW_BYTES, freshMs: PREVIEW_TTL_MS, priority: 1,
+      onSettled: (published: boolean): void => {
+        // A coalesced round can hold a different key object for the same request.
+        if (this.warmTail?.hostId !== key.hostId || this.warmTail.canonicalParams !== key.canonicalParams) return;
+        if (!published) this.resetWarmTail(key.hostId);
+        else discardBotWarmupPreviews(key.hostId);
+      },
       fetch: async (valid): Promise<PreloadResult> => {
         if (!valid() || !this.chatStillCurrent(target, key.connectionEpoch)) return {};
         const result = await this.rpcFor(key.hostId).readChat({
@@ -626,13 +656,14 @@ export class OrcaClientService {
     const env = this.preloadSnapshot(key);
     if (!env?.hostPaired || env.rpcInstanceId !== key.rpcInstanceId || env.connectionEpoch !== epoch ||
       env.dataGen !== key.dataGen || env.privacyGen !== key.privacyGen) return undefined;
-    const entry = readBotWarmupPreview(hostId, identity, epoch, botId, session);
-    if (!entry) return undefined;
     const target = this.recentChat(hostId, identity, epoch);
     if (!target || target.botId !== botId || target.sessionId !== session ||
       key.canonicalParams !== JSON.stringify([botId, target.chatId, session, 'tail', CHAT_NETWORK_PAGE_SIZE])) return undefined;
     const value = this.coordinator.peekFresh(key);
-    return value ? JSON.parse(value) as CachedChatTail : entry.data as CachedChatTail;
+    if (value !== undefined) return JSON.parse(value) as CachedChatTail;
+    // A disk projection exists only until the online read settles. Expiry or
+    // eviction of a published result therefore cannot resurrect the disk tail.
+    return readBotWarmupPreview(hostId, identity, epoch, botId, session)?.data as CachedChatTail | undefined;
   }
 
   clearPathMemory(): void {

@@ -422,6 +422,9 @@ test('periodic probe is busy only after the timer fires, until RpcConnection fin
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
   const session = new HostSession({}, () => assert.fail('unexpected dial'), {}, {});
   const connection = Object.create(RpcConnection.prototype);
+  const getter = Object.getOwnPropertyDescriptor(RpcConnection.prototype, 'isProbing');
+  assert.equal(getter.set, undefined);
+  const probeReads = t.mock.getter(RpcConnection.prototype, 'isProbing');
   connection.transport = { type: 'lan' };
   connection.phase = 'open';
   let finish;
@@ -436,11 +439,16 @@ test('periodic probe is busy only after the timer fires, until RpcConnection fin
   session.connection = connection;
   session.enableReconnect('test');
   t.mock.timers.tick(14999);
+  assert.equal(connection.isProbing, false);
   assert.equal(session.isProbing, false);
   t.mock.timers.tick(1);
+  assert.equal(connection.isProbing, true);
+  const reads = probeReads.mock.callCount();
   assert.equal(session.isProbing, true);
+  assert.equal(probeReads.mock.callCount(), reads + 1);
   assert.equal(session.isStablyConnected, false);
   finish();
+  assert.equal(connection.isProbing, false);
   assert.equal(session.isProbing, false);
   assert.equal(session.isStablyConnected, true);
   session.onBackground();

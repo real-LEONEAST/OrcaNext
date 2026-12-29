@@ -298,6 +298,23 @@ test('bad tags, substituted ciphertext, invalid sizes and malformed records stay
   }
 });
 
+test('saving a changed reading position fences an already pending tail peek', async () => {
+  const { tails } = await seed();
+  const gate = Promise.withResolvers();
+  const occupied = snapshots.files.run(() => gate.promise);
+  const late = tails.peekChatTail(host, scope, session);
+  const revision = tails.peekRevision;
+  const point = { epoch: 'E', follow: false, itemId: 'm', part: 0, offset: -42, previous: '', next: '' };
+  tails.savePosition(host, scope, session, point);
+  tails.savePosition(host, scope, session, point);
+  gate.resolve();
+  await occupied;
+  assert.equal(tails.peekRevision, revision + 1);
+  assert.equal(await late, undefined);
+  await tails.flush();
+  assert.equal((await tails.peekChatTail(host, scope, session)).position.offset, -42);
+});
+
 test('ordinary work serializes peeks, queued removal or clear immediately fences all readers', async t => {
   for (const action of ['remove', 'forget', 'invalidate', 'clear', 'disable']) {
     files.clear();

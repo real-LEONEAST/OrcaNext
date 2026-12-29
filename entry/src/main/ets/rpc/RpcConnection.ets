@@ -130,6 +130,10 @@ export class RpcConnection {
     return this.phase === 'open';
   }
 
+  get isProbing(): boolean {
+    return this.probeId !== undefined;
+  }
+
   get transportType(): string {
     return this.transport.type;
   }
