@@ -22,7 +22,7 @@ import {
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { UiIcon } from './IconControls';
 import { GroupedCard, GroupedDivider } from './primitives/GroupedCard';
-import { SemanticStatusDot, UnreadBellIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { MonitoringWaveIcon, SemanticStatusDot, UnreadBellIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { localized, localizedArgs } from './models/Localized';
 import { PRESS_OPACITY } from './theme/Motion';
 import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMaterial';
@@ -136,7 +136,9 @@ struct WorkspaceRowView {
   @Builder
   private indicator() {
     Stack({ alignContent: Alignment.Center }) {
-      if (this.row.value.activity?.status === 'working') {
+      if (this.row.value.agent?.status === 'monitoring') {
+        MonitoringWaveIcon({ iconSize: 14, label: localized($r('app.string.ws_monitoring')) })
+      } else if (this.row.value.activity?.status === 'working') {
         WorkingSpinnerRing({ ringSize: 14 })
       } else if (this.row.value.activity?.sleeping) {
         SymbolGlyph($r('sys.symbol.moon')).fontSize(14).fontColor([$r('app.color.orca_muted')])

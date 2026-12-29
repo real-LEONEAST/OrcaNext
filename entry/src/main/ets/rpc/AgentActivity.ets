@@ -149,6 +149,14 @@ export function agentRunning(status: string): boolean {
   return status === 'working' || status === 'monitoring';
 }
 
+export function agentWorking(status: string): boolean {
+  return status === 'working';
+}
+
+export function agentMonitoring(status: string): boolean {
+  return status === 'monitoring';
+}
+
 export function copyAgentRow(row: AgentActivityRow, status: string, unread: boolean): AgentActivityRow {
   return {
     key: row.key, previewPairing: row.previewPairing, hostId: row.hostId, hostName: row.hostName, worktreeId: row.worktreeId, paneKey: row.paneKey,

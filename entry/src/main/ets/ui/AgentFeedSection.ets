@@ -1,4 +1,4 @@
-import { agentNeedsYou, agentRunning, AgentActivityRow, AgentNotice } from '../rpc/AgentActivity';
+import { agentMonitoring, agentNeedsYou, agentRunning, agentWorking, AgentActivityRow, AgentNotice } from '../rpc/AgentActivity';
 import { formatRelativeTime } from '../rpc/BotRpc';
 import { ActionIcon, actionFocus } from './Chrome';
 import { agentSemanticStatus } from './models/Batch1Polish';
@@ -6,7 +6,7 @@ import { localized, localizedArgs } from './models/Localized';
 import { worktreeTitle } from './models/RecentWorktrees';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { HarnessIcon } from './primitives/HarnessIcon';
-import { SemanticStatusDot, UnreadBellIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { MonitoringWaveIcon, SemanticStatusDot, UnreadBellIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
 import {
@@ -57,8 +57,10 @@ export struct ActiveConversationRow {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
-          if (agentRunning(this.row.status)) {
+          if (agentWorking(this.row.status)) {
             WorkingSpinnerRing({ ringSize: 16, paused: this.paused, label: this.statusLabel() })
+          } else if (agentMonitoring(this.row.status)) {
+            MonitoringWaveIcon({ iconSize: 15, label: this.statusLabel() })
           } else {
             SemanticStatusDot({ status: agentSemanticStatus(this.row.status), dotSize: 8, label: this.statusLabel() })
           }

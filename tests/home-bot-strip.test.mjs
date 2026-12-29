@@ -179,7 +179,8 @@ test('folds, folders, duplicates and stale pins do not suppress or repeat entrie
 test('exactly one status wins and folder activity stays scoped to a real workspace and its host', () => {
   const paused = { ...bot('x'), paused: true };
   const unread = agent('x', 'done', 3, { unread: true });
-  const running = agent('x', 'monitoring', 4);
+  const running = agent('x', 'working', 4);
+  const monitoring = agent('x', 'monitoring', 4);
   const status = (fields, agents = [], offline = false) => homeBotStrip([row('x', 'a', fields)], [], agents,
     pins(), new Set(offline ? ['a'] : []))[0].status;
   assert.equal(status({ needsYouCount: 2, workingCount: 1, bot: paused }, [unread], true), 'needs-you');
@@ -191,6 +192,9 @@ test('exactly one status wins and folder activity stays scoped to a real workspa
   assert.equal(status({ bot: paused }, [unread]), 'paused');
   assert.equal(status({}, [unread], true), 'offline');
   assert.equal(status({}, [unread]), 'unread');
+  assert.equal(status({}, [monitoring]), 'monitoring');
+  assert.equal(status({ bot: paused }, [monitoring]), 'paused');
+  assert.equal(status({}, [monitoring], true), 'offline');
   assert.equal(status({}, [agent('x', 'blocked', 1, { hostId: 'b' })]), 'idle');
   for (const id of [undefined, '', '  ']) {
     assert.equal(status({ bot: { ...bot('x'), folderWorkspaceId: id } }, [agent(String(id), 'waiting', 1)]), 'idle');

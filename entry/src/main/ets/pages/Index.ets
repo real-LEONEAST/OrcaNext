@@ -15,7 +15,7 @@ import {
 import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
 import { otherUnreadChats } from '../ui/models/HomeBotStrip';
-import { AgentActivityRow, AgentNotice, AgentTarget, agentNeedsYou, agentRunning, sessionIdForPane } from '../rpc/AgentActivity';
+import { AgentActivityRow, AgentNotice, AgentTarget, agentMonitoring, agentNeedsYou, agentRunning, agentWorking, sessionIdForPane } from '../rpc/AgentActivity';
 import { BOTS_ITEMS, BOTS_MOBILE, botFolderWorktreeTarget, formatRelativeTime } from '../rpc/BotRpc';
 import { BrowserRemoteTab, browserMethodUnavailable } from '../rpc/BrowserRpc';
 import {
@@ -111,7 +111,7 @@ import { WorkspaceFilters, WorkspaceListPage } from '../ui/WorkspaceListPage';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from '../ui/primitives/GroupedCard';
 import { HarnessIcon } from '../ui/primitives/HarnessIcon';
 import { SegmentedControl, SegmentOption } from '../ui/primitives/SegmentedControl';
-import { SemanticStatusDot, UnreadBellIcon, UnreadDotBadge, WorkingSpinnerRing } from '../ui/primitives/StatusIndicator';
+import { MonitoringWaveIcon, SemanticStatusDot, UnreadBellIcon, UnreadDotBadge, WorkingSpinnerRing } from '../ui/primitives/StatusIndicator';
 import {
   PANEL_MS,
   PRESS_OPACITY,
@@ -2359,8 +2359,10 @@ struct SessionActivityRowItem {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
-          if (agentRunning(this.row.status)) {
+          if (agentWorking(this.row.status)) {
             WorkingSpinnerRing({ ringSize: 16, label: this.statusText, paused: this.paused })
+          } else if (agentMonitoring(this.row.status)) {
+            MonitoringWaveIcon({ iconSize: 15, label: this.statusText })
           } else {
             SemanticStatusDot({
               status: agentSemanticStatus(this.row.status),

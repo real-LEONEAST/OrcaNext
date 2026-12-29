@@ -247,7 +247,7 @@ test('Typography and Motion constants and pure helpers match official scale and 
   assert.equal(ROW_RELEASE_MS, 150);
   assert.equal(PANEL_MS, 200);
   assert.equal(SEGMENT_MS, 180);
-  assert.equal(SPINNER_CYCLE_MS, 900);
+  assert.equal(SPINNER_CYCLE_MS, 1000);
 
   assert.equal(resolveMotionDuration(SEGMENT_MS, false), 180);
   assert.equal(resolveMotionDuration(SEGMENT_MS, true), 0);

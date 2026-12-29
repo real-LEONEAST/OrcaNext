@@ -5,7 +5,7 @@ import type { BotConversation, DesktopBot } from '../../rpc/RuntimeRpc';
 import { botFolderWorktreeTarget } from '../../rpc/BotRpc';
 import { homePinKey, HomePinState } from '../../storage/HomeBotPins';
 
-export type StripStatus = 'needs-you' | 'working' | 'paused' | 'offline' | 'unread' | 'idle';
+export type StripStatus = 'needs-you' | 'working' | 'monitoring' | 'paused' | 'offline' | 'unread' | 'idle';
 
 export interface StripFace {
   x: number;
@@ -50,6 +50,7 @@ class Activity {
   needsYou = false;
   ownWorking = false;
   monitoring = false;
+  latestMainSettledAt = 0;
   workerRunningCount = 0;
   readonly unread = new Set<string>();
   time = 0;
@@ -60,23 +61,30 @@ class Activity {
     const knownWorker = !!row?.workerPaneKeys?.length && !!agent.paneKey &&
       row.workerPaneKeys.includes(agent.paneKey);
     const isChildWorker = hasParent || knownWorker;
+    const agentAt = Math.max(
+      Number.isFinite(agent.time) && agent.time > 0 ? agent.time : 0,
+      typeof agent.stateStartedAt === 'number' && Number.isFinite(agent.stateStartedAt) && agent.stateStartedAt > 0 ?
+        agent.stateStartedAt : 0
+    );
     if (isChildWorker) {
       if (agentRunning(agent.status)) {
         this.workerRunningCount += 1;
       }
     } else if (agent.status === 'working') {
       const idleAt = agent.paneKey ? row?.idlePaneTimes?.[agent.paneKey] : undefined;
-      const agentAt = Math.max(
-        Number.isFinite(agent.time) && agent.time > 0 ? agent.time : 0,
-        typeof agent.stateStartedAt === 'number' && Number.isFinite(agent.stateStartedAt) && agent.stateStartedAt > 0 ?
-          agent.stateStartedAt : 0
-      );
       const supersededByIdle = typeof idleAt === 'number' && Number.isFinite(idleAt) && idleAt > 0 && agentAt <= idleAt;
       if (!supersededByIdle) {
         this.ownWorking = true;
       }
     } else if (agent.status === 'monitoring') {
       this.monitoring = true;
+      if (agentAt > this.latestMainSettledAt) {
+        this.latestMainSettledAt = agentAt;
+      }
+    } else if (agent.status === 'done' || agent.status === 'idle') {
+      if (agentAt > this.latestMainSettledAt) {
+        this.latestMainSettledAt = agentAt;
+      }
     }
     const agentUnread = row?.liveState !== undefined ? (agent.paneUnread !== false && agent.unread) : agent.unread;
     if (!isChildWorker && agentUnread && agent.paneKey) {
@@ -95,15 +103,19 @@ class Activity {
   }
 
   private replying(row?: HomeBotRow): boolean {
-    if (row) {
-      if (row.liveState === 'replying' || (row.workingCount ?? 0) > 0 || this.ownWorking) {
+    if (this.ownWorking) {
+      return true;
+    }
+    if (row && (row.liveState === 'replying' || (row.workingCount ?? 0) > 0)) {
+      // Stale replying from an older chatTree snapshot must not mask a fresher settled or monitoring verdict.
+      const staleReplying = this.latestMainSettledAt > 0 &&
+        typeof row.lastActiveAt === 'number' && Number.isFinite(row.lastActiveAt) && row.lastActiveAt > 0 &&
+        this.latestMainSettledAt > row.lastActiveAt;
+      if (!staleReplying) {
         return true;
       }
-      // Older hosts without a chatTree summary rely on worktree.ps monitoring status.
-      // When chatTree explicitly reports idle, monitoring reflects background workers, not the Bot replying.
-      return row.liveState === undefined && this.monitoring;
     }
-    return this.ownWorking || this.monitoring;
+    return false;
   }
 
   status(offline: boolean, row?: HomeBotRow): StripStatus {
@@ -120,7 +132,10 @@ class Activity {
       return 'offline';
     }
     // A group pane's unread flag belongs to the member session, not the room.
-    return this.hasUnread(offline, row) ? 'unread' : 'idle';
+    if (this.hasUnread(offline, row)) {
+      return 'unread';
+    }
+    return this.monitoring ? 'monitoring' : 'idle';
   }
 }
 

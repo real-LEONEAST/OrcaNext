@@ -19,16 +19,19 @@ export type UnreadBadgeTone = 'accent' | 'danger' | 'question';
 export struct WorkingSpinnerRing {
   @Prop ringSize: number = 14;
   @Prop strokeWidth: number = 0;
-  @Prop @Watch('syncAnimation') paused: boolean = false;
+  @Prop @Watch('resumeStateChanged') paused: boolean = false;
   @Prop @Watch('syncAnimation') forceStatic: boolean = false;
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) @Watch('syncAnimation') reducedEffects: boolean = false;
-  @StorageProp('orcaIsForeground') @Watch('syncAnimation') foreground: boolean = true;
+  @StorageProp('orcaIsForeground') @Watch('resumeStateChanged') foreground: boolean = true;
   @Prop label: string = '';
 
   @State private angle: number = 0;
   private mounted: boolean = false;
   private areaVisible: boolean = true;
   private running: boolean = false;
+  private stateActive: boolean = false;
+  private startCount: number = 0;
+  private stopCount: number = 0;
   private startFailures: number = 0;
 
   aboutToAppear(): void {
@@ -37,6 +40,7 @@ export struct WorkingSpinnerRing {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.stateActive = false;
     this.running = false;
     this.angle = 0;
   }
@@ -61,8 +65,26 @@ export struct WorkingSpinnerRing {
   }
 
   private stopAnimation(): void {
+    const wasRunning = this.running;
+    this.stateActive = false;
     this.running = false;
+    if (wasRunning) {
+      this.stopCount++;
+    }
     this.resetAngle();
+  }
+
+  private resumeStateChanged(): void {
+    if (!this.mounted) {
+      return;
+    }
+    if (this.isStatic()) {
+      this.stopAnimation();
+      return;
+    }
+    // Returning from pause or background must clear any stale running latch so ArkUI restarts cleanly.
+    this.running = false;
+    this.syncAnimation();
   }
 
   private visibilityChanged(visible: boolean): void {
@@ -71,6 +93,7 @@ export struct WorkingSpinnerRing {
       if (this.mounted) {
         this.stopAnimation();
       } else {
+        this.stateActive = false;
         this.running = false;
       }
       return;
@@ -87,6 +110,7 @@ export struct WorkingSpinnerRing {
       this.stopAnimation();
       return;
     }
+    this.stateActive = true;
     if (this.running) {
       return;
     }
@@ -103,6 +127,7 @@ export struct WorkingSpinnerRing {
       }, () => {
         this.angle = 360;
       });
+      this.startCount++;
     } catch {
       this.running = false;
       this.startFailures++;
@@ -238,5 +263,22 @@ export struct UnreadItemDot {
       .backgroundColor($r('app.color.orca_ink'))
       .flexShrink(0)
       .accessibilityLevel('no')
+  }
+}
+
+@Component
+export struct MonitoringWaveIcon {
+  @Prop iconSize: number = 15;
+  @Prop label: string = '';
+
+  build() {
+    Image($r('app.media.ui_activity'))
+      .width(this.iconSize)
+      .height(this.iconSize)
+      .objectFit(ImageFit.Contain)
+      .fillColor($r('app.color.orca_status_working'))
+      .flexShrink(0)
+      .accessibilityLevel(this.label ? 'auto' : 'no')
+      .accessibilityText(this.label)
   }
 }

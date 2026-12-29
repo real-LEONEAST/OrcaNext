@@ -235,7 +235,7 @@ test('WorkingSpinnerRing stops on background/hidden, flushes 0 before restart fr
   ring.aboutToAppear();
   ring.syncAnimation();
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].duration, 900);
+  assert.equal(calls[0].duration, 1000);
   assert.equal(calls[0].iterations, -1);
   assert.equal(ring.angle, 360);
 
@@ -247,7 +247,7 @@ test('WorkingSpinnerRing stops on background/hidden, flushes 0 before restart fr
   ring.visibilityChanged(true);
   assert.equal(calls.length, 3);
   assert.equal(calls[1].duration, 0);
-  assert.equal(calls[2].duration, 900);
+  assert.equal(calls[2].duration, 1000);
   assert.equal(calls[2].iterations, -1);
 
   // App backgrounding stops animation and resets angle
@@ -281,7 +281,7 @@ test('WorkingSpinnerRing stops on background/hidden, flushes 0 before restart fr
   assert.equal(ring.angle, 0);
 
   // Wiring checks: EntryAbility AppStorage foreground sync, conditional offscreen layer, ~1s/rev cycle
-  assert.equal(SPINNER_CYCLE_MS, 900);
+  assert.equal(SPINNER_CYCLE_MS, 1000);
   const ability = read('entry/src/main/ets/entryability/EntryAbility.ets');
   assert.match(ability, /AppStorage\.setOrCreate\('orcaIsForeground', true\)/);
   assert.match(ability, /AppStorage\.setOrCreate\('orcaIsForeground', false\)/);
@@ -470,14 +470,14 @@ test('confirmed worker pane ownership and fresher idle chatTree suppress stale w
   ]);
   assert.equal(homeBotStrip(rows, [], waitingStale, pin, new Set())[0].status, 'needs-you');
 
-  // 6) Legacy host (liveState === undefined) keeps fallback for monitoring and folder-level unread
+  // 6) Legacy host (liveState === undefined) keeps static monitoring waveform (never spins) and folder-level unread
   const legacyRow = { hostId: 'h2', hostName: 'OldPC', bot: { id: 'b', name: 'Old', folderWorkspaceId: 'f' }, needsYou: false, unread: false };
   const legacyMon = agentActivityRows('h2', 'OldPC', {
     worktrees: [{ worktreeId: 'folder:f', unread: false, repoId: 'r', path: '', displayName: 'f', agents: [
       { paneKey: chatPaneKey('s1'), state: 'working', activity: { listed: true, status: 'monitoring', unread: false, sortAt: 50 } }
     ] }]
   });
-  assert.equal(homeBotStrip([legacyRow], [], legacyMon, pin, new Set())[0].status, 'working');
+  assert.equal(homeBotStrip([legacyRow], [], legacyMon, pin, new Set())[0].status, 'monitoring');
   const legacyUnread = agentActivityRows('h2', 'OldPC', {
     worktrees: [{ worktreeId: 'folder:f', unread: true, repoId: 'r', path: '', displayName: 'f', agents: [
       { paneKey: chatPaneKey('s1'), state: 'done' }

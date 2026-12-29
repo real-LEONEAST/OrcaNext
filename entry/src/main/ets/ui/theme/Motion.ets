@@ -10,7 +10,7 @@ export const DISCLOSURE_MS = 160;
 export const ROW_RELEASE_MS = 150;
 export const PANEL_MS = 200;
 export const SEGMENT_MS = 180;
-export const SPINNER_CYCLE_MS = 900;
+export const SPINNER_CYCLE_MS = 1000;
 
 export const REDUCED_EFFECTS_STORAGE_KEY = 'orcaReducedEffects';
 

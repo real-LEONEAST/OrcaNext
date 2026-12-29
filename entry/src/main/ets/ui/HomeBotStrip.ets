@@ -5,7 +5,7 @@ import { actionFocus } from './Chrome';
 import { StripFace, StripItem, stripCellWidth, stripFadeStops, stripPlaceholders } from './models/HomeBotStrip';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { localized, localizedArgs } from './models/Localized';
-import { WorkingSpinnerRing } from './primitives/StatusIndicator';
+import { MonitoringWaveIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { RADIUS } from './theme/Theme';
 
 @Component
@@ -25,6 +25,7 @@ struct StripButton {
     switch (this.item.value.status) {
       case 'needs-you': return localized($r('app.string.bot_items_group_needs_you'));
       case 'working': return localized($r('app.string.agent_status_working'));
+      case 'monitoring': return localized($r('app.string.agent_status_monitoring'));
       case 'paused': return localized($r('app.string.queue_paused'));
       case 'offline': return localized($r('app.string.pres_not_connected'));
       case 'unread': return localized($r('app.string.unread'));
@@ -94,6 +95,15 @@ struct StripButton {
         .border({ width: 2.5, color: $r('app.color.orca_grouped') })
         .borderRadius(8)
         .position({ x: 44, y: 44 })
+    } else if (this.item.value.status === 'monitoring') {
+      Stack({ alignContent: Alignment.Center }) {
+        MonitoringWaveIcon({ iconSize: 12 })
+      }
+      .width(20).height(20)
+      .backgroundColor($r('app.color.orca_panel'))
+      .border({ width: 2, color: $r('app.color.orca_grouped') })
+      .borderRadius(10)
+      .position({ x: 42, y: 42 })
     } else if (this.item.value.status === 'needs-you' || this.dimmed()) {
       Stack() {
         if (this.item.value.status === 'needs-you') {
