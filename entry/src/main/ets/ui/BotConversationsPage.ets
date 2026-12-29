@@ -388,6 +388,18 @@ export struct BotConversationsPage {
     if (selected) {
       this.loadChats(true);
     }
+    if (this.active) {
+      const affected = (this.acrossHosts() ?
+        this.homeRows.filter(item => affectsBot(change, item.hostId, item.bot)).map(item => item.bot.id) :
+        this.bots.filter(item => affectsBot(change, this.hostId, item)).map(item => item.id));
+      if (affected.length) {
+        if (this.catalog) {
+          this.catalog.refreshLive?.(change.hostId, affected);
+        } else if (this.capabilities.includes(BOTS_MOBILE)) {
+          this.loadBotSummaries(this.bots, affected);
+        }
+      }
+    }
     if (!this.query.trim()) {
       return;
     }
@@ -903,11 +915,12 @@ export struct BotConversationsPage {
               .width(16).height(16).borderRadius(8)
               .backgroundColor($r('app.color.orca_panel'))
               .offset({ x: 3, y: 3 })
-            } else if (this.botUnread(bot, row)) {
+            } else if (!this.botHasNeedsYou(bot, row) && this.botUnread(bot, row)) {
               Row()
-                .width(12).height(12).borderRadius(6)
+                .width(12).height(12)
                 .backgroundColor($r('app.color.orca_status_done'))
                 .border({ width: 2, color: $r('app.color.orca_panel') })
+                .borderRadius(6)
                 .offset({ x: 2, y: 2 })
             }
           }.width(40).height(40).flexShrink(0)

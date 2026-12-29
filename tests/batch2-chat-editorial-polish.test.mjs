@@ -233,7 +233,7 @@ test('ChatMessage and ChatPane fix user bubble symmetry, inline turn status, and
   assert.doesNotMatch(beforeStack, /this\.turnElapsedBar\(\)/);
   const transcriptBody = pane.slice(pane.indexOf('  transcript() {'), pane.indexOf('  @Builder\n  turnElapsedBar()'));
   assert.match(transcriptBody, /this\.turnElapsedBar\(\)/);
-  assert.match(pane, /WorkingSpinnerRing\(\{ ringSize: 14 \}\)/);
+  assert.match(pane, /WorkingSpinnerRing\(\{ ringSize: 14, paused: !this\.active \}\)/);
 
   // A 44 vp minimum hit area uses a 22 vp radius after the material border.
   const subtasksBody = pane.slice(pane.indexOf('  runningSubtasksBar() {'), pane.indexOf('  build() {'));
