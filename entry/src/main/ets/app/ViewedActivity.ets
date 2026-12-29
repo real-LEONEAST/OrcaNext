@@ -53,6 +53,8 @@ export interface ViewedTarget extends AgentTarget {
   through: number;
 }
 
+const MAX_CONFIRM_RETRIES = 3;
+
 export class ViewedPane {
   readonly hostId: string;
   readonly epoch: number;
@@ -73,7 +75,12 @@ export class ViewedPane {
   firstFrame = true;
   cleanVersion = 0;
   attempted = 0;
+  confirmedThrough = 0;
+  readFailedInExposure = false;
+  readFailures = new Map<string, number>();
   seen = false;
+  seenFailedInExposure = false;
+  seenFailures = 0;
   checkedVersion = 0;
   refreshBot?: () => void;
 
@@ -156,6 +163,10 @@ export class ViewedActivity {
   private checkTimer = -1;
 
   leave(): void {
+    if (this.active) {
+      this.active.readFailedInExposure = false;
+      this.active.seenFailedInExposure = false;
+    }
     this.active = undefined;
     clearTimeout(this.checkTimer);
     this.checkTimer = -1;
@@ -193,16 +204,44 @@ export class ViewedActivity {
     }
     const cutoff = view.cutoff;
     if (cutoff && cutoff.through > view.attempted) {
-      view.attempted = cutoff.through;
       const key = JSON.stringify([view.hostId, epoch, cutoff.paneKey, cutoff.through]);
-      this.confirm(view, key, () => actions.read(cutoff), actions.failed);
+      const priorFails = view.readFailures.get(key) ?? 0;
+      if (priorFails < MAX_CONFIRM_RETRIES && (!view.readFailedInExposure || priorFails === 0)) {
+        view.attempted = cutoff.through;
+        this.confirm(view, key, () => actions.read(cutoff), actions.failed, () => {
+          view.confirmedThrough = Math.max(view.confirmedThrough, cutoff.through);
+          view.readFailures.delete(key);
+          view.readFailedInExposure = false;
+        }, () => {
+          const count = (view.readFailures.get(key) ?? 0) + 1;
+          view.readFailures.set(key, count);
+          if (this.active === view) {
+            view.readFailedInExposure = true;
+          }
+          if (count < MAX_CONFIRM_RETRIES && view.attempted === cutoff.through) {
+            view.attempted = view.confirmedThrough;
+          }
+        });
+      }
     }
     const chat = view.chat;
-    if (view.bot && chat?.unseen === true && !view.seen) {
+    if (view.bot && chat?.unseen === true && !view.seen && view.seenFailures < MAX_CONFIRM_RETRIES &&
+      (!view.seenFailedInExposure || view.seenFailures === 0)) {
       view.seen = true;
       const key = JSON.stringify([view.hostId, epoch, view.bot.id, chat.id, view.sessionId]);
       const ids = chat.id === view.sessionId ? [chat.id] : [chat.id, view.sessionId];
-      this.confirm(view, key, () => actions.seen(ids), actions.failed);
+      this.confirm(view, key, () => actions.seen(ids), actions.failed, () => {
+        view.seenFailures = 0;
+        view.seenFailedInExposure = false;
+      }, () => {
+        view.seenFailures++;
+        if (this.active === view) {
+          view.seenFailedInExposure = true;
+        }
+        if (view.seenFailures < MAX_CONFIRM_RETRIES) {
+          view.seen = false;
+        }
+      });
     }
     // If content beats the notification, coalesce streaming batches into one read after the last frame.
     // This timer never queues a write. Losing the route, connection or tail cancels it.
@@ -218,17 +257,24 @@ export class ViewedActivity {
     }
   }
 
-  private async confirm(view: ViewedPane, key: string, write: () => Promise<boolean>, failed: () => void): Promise<void> {
+  private async confirm(view: ViewedPane, key: string, write: () => Promise<boolean>, failed: () => void,
+    onSuccess?: () => void, onFailure?: () => void): Promise<void> {
     let request = this.pending.get(key);
     try {
       if (!request) {
         request = write();
         this.pending.set(key, request);
       }
-      if (!await request && this.active === view) {
-        failed();
+      if (await request) {
+        onSuccess?.();
+      } else {
+        onFailure?.();
+        if (this.active === view) {
+          failed();
+        }
       }
     } catch {
+      onFailure?.();
       if (this.active === view) {
         failed();
       }
