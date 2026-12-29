@@ -5,17 +5,22 @@ import { setImmediate as flush } from 'node:timers/promises';
 import ts from 'typescript';
 import { readBotConversations } from '../entry/src/main/ets/app/BotConversations.ets';
 import { HomeBots } from '../entry/src/main/ets/app/HomeBots.ets';
-import { chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
-import { BOTS_MOBILE, countRunningWorkers, summarizeBotLive } from '../entry/src/main/ets/rpc/BotRpc.ets';
+import { agentActivityRows, chatPaneKey } from '../entry/src/main/ets/rpc/AgentActivity.ets';
+import { BOTS_MOBILE, botFolderWorktreeTarget, collectBotLiveEvidence, countRunningWorkers, summarizeBotLive } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import {
   botDrawerTabCount,
+  botTabsNeedingYou,
+  buildBotDrawerInventory,
   closeFallbackTarget,
   drawerFabBottomPadding,
   drawerScrollBottomPadding,
+  isCurrentBotChat,
+  mergeDrawerWebTabs,
   partitionBotDrawerChats,
   safeGestureInset,
-  sheetGestureInset
+  sheetGestureInset,
+  tabBadgeText
 } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 import { homeBotStrip, stripCellWidth } from '../entry/src/main/ets/ui/models/HomeBotStrip.ets';
 import { SPINNER_CYCLE_MS } from '../entry/src/main/ets/ui/theme/Motion.ets';
@@ -386,4 +391,320 @@ test('Bot and Session multi-tab drawers immerse scroll content behind gesture ba
   const fab = read('entry/src/main/ets/ui/BotDrawerTabsSection.ets');
   assert.match(fab, /drawerFabBottomPadding\(this\.bottomInset\)/);
   assert.match(fab, /\.hitTestBehavior\(HitTestMode\.Transparent\)/);
+});
+
+test('confirmed worker pane ownership and fresher idle chatTree suppress stale working and legacy folder unread while keeping genuine replies and legacy hosts', async () => {
+  const bot = { id: 'b', name: 'Helper', folderWorkspaceId: 'f' };
+  const workerPane = chatPaneKey('job-1');
+  const waitingWorkerPane = chatPaneKey('job-2');
+  const homeIdle = {
+    origin: 'home',
+    chatId: 'catalog-main',
+    liveSessionId: 'live-main',
+    closed: false,
+    live: 'idle',
+    lastActiveAt: 200,
+    turnDone: { at: 240, paneKey: chatPaneKey('live-main') },
+    unread: false,
+    running: [{ state: 'running', paneKey: workerPane, worktreeId: 'folder:f' }],
+    runningTotal: 1
+  };
+  const evidence = collectBotLiveEvidence([
+    homeIdle,
+    { origin: 'side', chatId: 'old', closed: true, live: 'idle', lastActiveAt: 999, running: [{ state: 'running', paneKey: chatPaneKey('closed-worker') }] }
+  ]);
+  assert.deepEqual(evidence.workerPaneKeys, [workerPane]);
+  assert.equal(evidence.idlePaneTimes[chatPaneKey('live-main')], 240);
+  assert.equal(evidence.idlePaneTimes[chatPaneKey('catalog-main')], 240);
+  assert.equal(evidence.idlePaneTimes[chatPaneKey('old')], undefined);
+
+  let chats = [homeIdle];
+  let rows = [];
+  const host = { profile: { hostId: 'h1', name: 'PC', publicKeyB64: 'test-only' }, connectionEpoch: 2, state: ConnectionState.Connected };
+  const rpc = {
+    listBots: async () => ({ bots: [bot], botsEnabled: true, needsYou: {} }),
+    status: async () => ({ capabilities: [BOTS_MOBILE] }),
+    readBotChatTree: async () => ({ chats })
+  };
+  const catalog = new HomeBots({ getHostSnapshot: () => host, rpcFor: () => rpc }, next => { rows = next; });
+  catalog.sync([host], false, true);
+  await flush();
+  await flush();
+  assert.equal(rows.length, 1);
+
+  const feed = (agents, unread = false) => agentActivityRows('h1', 'PC', {
+    worktrees: [{ worktreeId: 'folder:f', unread, repoId: 'r', path: '', displayName: 'f', agents }]
+  });
+  const pin = { keys: [], folded: [] };
+
+  // 1) Worker pane without parentPaneKey must NOT mark Bot as working
+  const noParentWorker = feed([{ paneKey: workerPane, state: 'working', activity: { listed: true, status: 'working', unread: false, sortAt: 250 } }]);
+  const itemNoParent = homeBotStrip(rows, [], noParentWorker, pin, new Set())[0];
+  assert.equal(itemNoParent.status, 'idle');
+  assert.equal(itemNoParent.workerCount, 1);
+
+  // 2) Stale main-chat working row (sortAt <= idleAt 240) must be suppressed by fresher idle chatTree
+  const staleWorking = feed([
+    { paneKey: workerPane, parentPaneKey: chatPaneKey('live-main'), state: 'working', activity: { listed: true, status: 'working', unread: false, sortAt: 201 } },
+    { paneKey: chatPaneKey('live-main'), state: 'working', activity: { listed: true, status: 'working', unread: false, sortAt: 220 } }
+  ]);
+  assert.equal(homeBotStrip(rows, [], staleWorking, pin, new Set())[0].status, 'idle');
+
+  // 3) Genuinely newer Bot reply (sortAt > idleAt 240) MUST still spin immediately
+  const freshReply = feed([
+    { paneKey: chatPaneKey('live-main'), state: 'working', activity: { listed: true, status: 'working', unread: false, sortAt: 280 } }
+  ]);
+  assert.equal(homeBotStrip(rows, [], freshReply, pin, new Set())[0].status, 'working');
+
+  // 4) Legacy folder-only unread (paneUnread: false) must NOT override modern all-read chatTree
+  const legacyFolderUnread = feed([{ paneKey: chatPaneKey('live-main'), state: 'done' }], true);
+  assert.equal(homeBotStrip(rows, [], legacyFolderUnread, pin, new Set())[0].status, 'idle');
+
+  // 5) Waiting worker (needs-you) keeps needs-you status even with stale working activity
+  chats = [{ ...homeIdle, running: [{ state: 'needs-you', paneKey: waitingWorkerPane, worktreeId: 'folder:f' }] }];
+  catalog.refreshLive('h1', ['b']);
+  await flush();
+  const waitingStale = feed([
+    { paneKey: waitingWorkerPane, state: 'working', activity: { listed: true, status: 'working', unread: false, sortAt: 260 } },
+    { paneKey: chatPaneKey('live-main'), state: 'working', activity: { listed: true, status: 'working', unread: false, sortAt: 180 } }
+  ]);
+  assert.equal(homeBotStrip(rows, [], waitingStale, pin, new Set())[0].status, 'needs-you');
+
+  // 6) Legacy host (liveState === undefined) keeps fallback for monitoring and folder-level unread
+  const legacyRow = { hostId: 'h2', hostName: 'OldPC', bot: { id: 'b', name: 'Old', folderWorkspaceId: 'f' }, needsYou: false, unread: false };
+  const legacyMon = agentActivityRows('h2', 'OldPC', {
+    worktrees: [{ worktreeId: 'folder:f', unread: false, repoId: 'r', path: '', displayName: 'f', agents: [
+      { paneKey: chatPaneKey('s1'), state: 'working', activity: { listed: true, status: 'monitoring', unread: false, sortAt: 50 } }
+    ] }]
+  });
+  assert.equal(homeBotStrip([legacyRow], [], legacyMon, pin, new Set())[0].status, 'working');
+  const legacyUnread = agentActivityRows('h2', 'OldPC', {
+    worktrees: [{ worktreeId: 'folder:f', unread: true, repoId: 'r', path: '', displayName: 'f', agents: [
+      { paneKey: chatPaneKey('s1'), state: 'done' }
+    ] }]
+  });
+  assert.equal(homeBotStrip([legacyRow], [], legacyUnread, pin, new Set())[0].status, 'unread');
+  catalog.stop();
+});
+
+test('buildBotDrawerInventory unifies badge, closed-in-tree filtering, confirmed web close, split terminals and unsupported tabs', () => {
+  const home = { id: 'catalog-main', liveSessionId: 'live-main', home: true, closed: false, worktreeId: 'folder:f' };
+  const side = { id: 'side', liveSessionId: 'side', home: false, closed: false, worktreeId: 'folder:f' };
+  const old = { id: 'old', liveSessionId: 'old', home: false, closed: true, worktreeId: 'folder:f' };
+  const chats = [home, side, old];
+
+  // Directory already marks old closed while session snapshot lags: badge and active list both exclude old
+  const laggingSnapshot = {
+    worktree: 'folder:f',
+    publicationEpoch: 'live',
+    tabs: [
+      { id: 't-main', type: 'agent-session', sessionId: 'live-main', closed: false },
+      { id: 't-old', type: 'agent-session', sessionId: 'old', closed: false }
+    ]
+  };
+  const laggingInv = buildBotDrawerInventory('f', laggingSnapshot, [], chats, home);
+  assert.equal(laggingInv.count, 1);
+  assert.deepEqual(laggingInv.activeChats.map(c => c.id), ['catalog-main']);
+  assert.deepEqual(laggingInv.historyChats.map(c => c.id), ['side', 'old']);
+  assert.equal(botDrawerTabCount('f', laggingSnapshot, [], home, chats), 1);
+
+  // Confirmed web close suppresses stale browser tab in snapshot without waiting for session.tabs push
+  const webSnapshot = {
+    worktree: 'folder:f',
+    publicationEpoch: 'live',
+    tabs: [
+      { id: 't-main', type: 'agent-session', sessionId: 'live-main', closed: false },
+      { id: 't-web', type: 'browser', browserPageId: 'page-1', title: 'Docs', url: 'https://docs.example', closed: false }
+    ]
+  };
+  assert.equal(buildBotDrawerInventory('f', webSnapshot, [], chats, home, []).count, 2);
+  const afterClose = buildBotDrawerInventory('f', webSnapshot, [], chats, home, ['page-1']);
+  assert.equal(afterClose.count, 1);
+  assert.equal(afterClose.webTabs.length, 0);
+  assert.equal(botDrawerTabCount('f', webSnapshot, [], home, chats, ['page-1']), 1);
+
+  // Split terminal deduplication: 2 leaves with shared parentTabId collapse into 1 openable terminal entry
+  const splitTermSnapshot = {
+    worktree: 'folder:f',
+    publicationEpoch: 'live',
+    tabs: [
+      { id: 'leaf-1', parentTabId: 'split-1', type: 'terminal', title: 'Shell', terminal: null, closed: false },
+      { id: 'leaf-2', parentTabId: 'split-1', type: 'terminal', title: 'Shell', terminal: 'pty-2', closed: false }
+    ]
+  };
+  const splitInv = buildBotDrawerInventory('f', splitTermSnapshot, [], chats, home);
+  assert.equal(splitInv.count, 1);
+  assert.equal(splitInv.hasActiveEntries, true);
+  assert.equal(splitInv.activeChats.length, 0);
+  assert.equal(splitInv.otherTabs.length, 1);
+  assert.equal(splitInv.otherTabs[0].paneCount, 2);
+  assert.equal(splitInv.otherTabs[0].supported, true);
+  assert.equal(splitInv.otherTabs[0].terminal, 'pty-2');
+
+  // Pending terminal (no handle) and unsupported file tab stay counted and explicitly marked unavailable
+  const mixedOtherSnapshot = {
+    worktree: 'folder:f',
+    publicationEpoch: 'live',
+    tabs: [
+      { id: 't-pending', type: 'terminal', title: 'Build', terminal: null, closed: false },
+      { id: 't-file', type: 'file', title: 'README.md', closed: false }
+    ]
+  };
+  const mixedInv = buildBotDrawerInventory('f', mixedOtherSnapshot, [], chats, home);
+  assert.equal(mixedInv.count, 2);
+  assert.equal(mixedInv.hasActiveEntries, true);
+  assert.equal(mixedInv.otherTabs[0].supported, false);
+  assert.equal(mixedInv.otherTabs[0].reason, 'pending-terminal');
+  assert.equal(mixedInv.otherTabs[1].supported, false);
+  assert.equal(mixedInv.otherTabs[1].reason, 'unsupported');
+
+  // Confirmed empty snapshot reports 0 and hasActiveEntries === false
+  const emptyInv = buildBotDrawerInventory('f', { worktree: 'folder:f', publicationEpoch: 'live', tabs: [] }, [], chats, home);
+  assert.equal(emptyInv.count, 0);
+  assert.equal(emptyInv.hasActiveEntries, false);
+  assert.deepEqual(emptyInv.historyChats.map(c => c.id), ['catalog-main', 'side', 'old']);
+
+  // botTabsNeedingYou ignores closed-in-tree sessions
+  const needsYouLag = {
+    worktree: 'folder:f',
+    publicationEpoch: 'live',
+    tabs: [
+      { id: 't-old', type: 'agent-session', sessionId: 'old', chatStatus: { state: 'needs-you' }, closed: false }
+    ]
+  };
+  assert.equal(botTabsNeedingYou('f', needsYouLag, chats), 0);
+});
+
+test('isCurrentBotChat aligns liveSessionId with catalog id and enforces folder and closed boundaries', () => {
+  const bot = { id: 'b', name: 'Helper', folderWorkspaceId: 'f' };
+  const openedByLive = { id: 'live-main', liveSessionId: 'live-main', home: true, closed: false, worktreeId: 'folder:f' };
+  const catalogHome = { id: 'catalog-main', liveSessionId: 'live-main', home: true, closed: false, worktreeId: 'folder:f' };
+  const side = { id: 'side', liveSessionId: 'side', home: false, closed: false, worktreeId: 'folder:f' };
+  const closedOld = { id: 'old', liveSessionId: 'old', home: false, closed: true, worktreeId: 'folder:f' };
+  const foreignFolder = { id: 'catalog-main', liveSessionId: 'live-main', home: true, closed: false, worktreeId: 'folder:other' };
+  const directory = [catalogHome, side, closedOld];
+
+  // Live-opened home matches verified catalog home and rejects side/closed/foreign
+  assert.equal(isCurrentBotChat(bot, openedByLive, catalogHome, directory), true);
+  assert.equal(isCurrentBotChat(bot, openedByLive, side, directory), false);
+  assert.equal(isCurrentBotChat(bot, openedByLive, closedOld, directory), false);
+  assert.equal(isCurrentBotChat(bot, openedByLive, foreignFolder, directory), false);
+
+  // Reading a closed chat matches only that closed chat, never an open chat
+  assert.equal(isCurrentBotChat(bot, closedOld, closedOld, directory), true);
+  assert.equal(isCurrentBotChat(bot, closedOld, { ...closedOld, closed: false }, directory), false);
+});
+
+test('BotDetail real closeWebTab syncs badge immediately on confirmed close and retains tab on failed close', async () => {
+  const src = read('entry/src/main/ets/pages/Index.ets');
+  const slice = (startMark, endMark) => {
+    const start = src.indexOf(startMark);
+    const end = src.indexOf(endMark, start);
+    assert.ok(start >= 0 && end > start, `missing slice ${startMark}..${endMark}`);
+    return src.slice(start, end);
+  };
+  const body =
+    slice('  private applyBotTabs(', '  private tabOwner(') + '\n' +
+    slice('  private browserWorktreeId(', '  private browserUnavailable(') + '\n' +
+    slice('  private syncViewingTab(', '  private applySessionWebTabs(') + '\n' +
+    slice('  private async loadWebTabs(', '  private openNewTab(') + '\n' +
+    slice('  private tabsAction(', '  private otherTabTitle(');
+  const js = ts.transpileModule(`class Harness {\n${body}\n}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const Harness = Function(
+    'ConnectionState', 'botFolderWorktreeTarget', 'botDrawerTabCount', 'botTabsNeedingYou', 'buildBotDrawerInventory',
+    'isCurrentBotChat', 'closeFallbackTarget', 'mergeDrawerWebTabs', 'tabBadgeText', 'localized', 'localizedArgs', '$r',
+    'browserMethodUnavailable', 'friendlyError',
+    js + '\nreturn Harness;'
+  )(
+    ConnectionState, botFolderWorktreeTarget, botDrawerTabCount, botTabsNeedingYou, buildBotDrawerInventory,
+    isCurrentBotChat, closeFallbackTarget, mergeDrawerWebTabs, tabBadgeText, () => '', () => '', x => x,
+    () => false, (_e, msg) => msg
+  );
+
+  const bot = { id: 'b', name: 'Helper', folderWorkspaceId: 'f' };
+  const opened = { id: 'live-main', liveSessionId: 'live-main', home: true, closed: false, worktreeId: 'folder:f' };
+  const catalogHome = { id: 'catalog-main', liveSessionId: 'live-main', home: true, closed: false, worktreeId: 'folder:f' };
+  const web = { browserPageId: 'p1', index: 0, title: 'Docs', url: 'https://docs.example', active: true };
+  const snapshotWithWeb = {
+    worktree: 'folder:f',
+    publicationEpoch: 'live',
+    tabs: [
+      { id: 't-main', type: 'agent-session', sessionId: 'live-main', closed: false },
+      { id: 't-web', type: 'browser', browserPageId: 'p1', title: 'Docs', url: 'https://docs.example', closed: false }
+    ]
+  };
+
+  let closeReply = { supported: true, closed: false };
+  let listReply = { supported: true, tabs: [web] };
+  let refreshTabsCalls = 0;
+  let activateCalls = [];
+  const d = Object.assign(new Harness(), {
+    visible: true,
+    epoch: 2,
+    state: ConnectionState.Connected,
+    route: { bot, shown: true, hostId: 'h1' },
+    chat: opened,
+    botChats: [catalogHome],
+    botTabs: snapshotWithWeb,
+    webTabs: [web],
+    closedWebPages: [],
+    viewingPage: 'p1',
+    viewingTab: web,
+    viewingTerminal: '',
+    viewingTerminalTitle: '',
+    webTabsSupported: true,
+    webCloseSupported: true,
+    closingPage: '',
+    webTabsRequest: 0,
+    pushedFrames: 0,
+    reducedEffects: true,
+    chatsLoading: false,
+    webLoading: false,
+    isCurrentRoute: () => true,
+    onItemsChanged: () => {},
+    loadBotChats: () => {},
+    loadBotTabs: async () => { refreshTabsCalls++; },
+    syncTabOwner: () => {},
+    service: {
+      rpcFor: () => ({
+        activateSessionTab: async (wt, tabId) => { activateCalls.push([wt, tabId]); },
+        browser: {
+          closeTab: async () => closeReply,
+          listTabs: async () => listReply
+        }
+      })
+    }
+  });
+
+  // 1) Refused close MUST retain tab, viewingPage, and badge count 2
+  await d.closeWebTab(web);
+  assert.equal(d.tabsAction().badgeText, '2');
+  assert.equal(d.webTabs.length, 1);
+  assert.equal(d.closedWebPages.length, 0);
+  assert.equal(d.viewingPage, 'p1');
+  assert.equal(refreshTabsCalls, 0);
+
+  // 2) Confirmed close immediately drops badge to 1 even before session.tabs push arrives
+  closeReply = { supported: true, closed: true };
+  listReply = { supported: true, tabs: [] };
+  await d.closeWebTab(web);
+  assert.equal(d.tabsAction().badgeText, '1');
+  assert.equal(d.webTabs.length, 0);
+  assert.deepEqual(d.closedWebPages, ['p1']);
+  assert.equal(d.viewingPage, '');
+  assert.equal(refreshTabsCalls, 1);
+
+  // 3) Once desktop snapshot catches up without p1, closedWebPages cleans up automatically
+  d.applyBotTabs({ worktree: 'folder:f', publicationEpoch: 'live', tabs: [snapshotWithWeb.tabs[0]] });
+  assert.deepEqual(d.closedWebPages, []);
+  assert.equal(d.tabsAction().badgeText, '1');
+
+  // 4) Terminal tab opens inline and clears back to chat if desktop closes that terminal
+  d.applyBotTabs({ worktree: 'folder:f', publicationEpoch: 'live', tabs: [{ id: 't-shell', type: 'terminal', title: 'Shell', terminal: 'pty-9', closed: false }] });
+  assert.equal(d.switcherOtherTabs().length, 1);
+  d.showTerminalTab(d.switcherOtherTabs()[0]);
+  assert.equal(d.viewingTerminal, 'pty-9');
+  assert.deepEqual(activateCalls, [['id:folder:f', 't-shell']]);
+  d.applyBotTabs({ worktree: 'folder:f', publicationEpoch: 'live', tabs: [] });
+  assert.equal(d.viewingTerminal, '');
 });
