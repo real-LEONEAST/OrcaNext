@@ -4,7 +4,7 @@ import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AreaRect, decorHeightForRestore, desktopTitleDevice, desktopTitleEnabled, DesktopTitleLayout, drawableInsets,
-  EdgeInsets, resolveDesktopTitleLayout, safeWindow, TitleButtonArea, validTitleButtonRect
+  EdgeInsets, resolveDesktopTitleLayout, resolveGestureBottom, safeWindow, TitleButtonArea, validTitleButtonRect
 } from './WindowLayout';
 
 export class WindowSafeArea {
@@ -482,7 +482,8 @@ export class WindowSafeArea {
       keyboardVp);
     if (manualInsets) {
       const indicator = this.edges(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, drawableVp).bottom;
-      if (indicator > 0 && metrics.bottomSafeArea === indicator) metrics.gestureBottom = indicator;
+      const gestureBottom = resolveGestureBottom(metrics.bottomSafeArea, indicator, metrics.keyboardVisible, manualInsets);
+      if (gestureBottom > 0) metrics.gestureBottom = gestureBottom;
     }
     if (titleLayout) {
       metrics.desktopTitle = titleLayout;
@@ -494,7 +495,8 @@ export class WindowSafeArea {
     const routeChrome = AppStorage.get<string>('orcaChromeSurface') ?? 'orca_grouped';
     hilog.info(0x0000, 'OrcaNext',
       `window metrics w=${metrics.width} h=${metrics.height} top=${metrics.top} bottom=${metrics.bottom} ` +
-      `left=${metrics.left} right=${metrics.right} bottomSafeArea=${metrics.bottomSafeArea}${this.foldStatusLog()}`);
+      `left=${metrics.left} right=${metrics.right} bottomSafeArea=${metrics.bottomSafeArea} ` +
+      `gestureBottom=${metrics.gestureBottom ?? 0} keyboard=${metrics.keyboardVisible ? 1 : 0}${this.foldStatusLog()}`);
     hilog.info(0x0000, 'OrcaNext',
       `window chrome deviceType=${deviceInfo.deviceType} sdkApiVersion=${deviceInfo.sdkApiVersion} ` +
       `windowStatus=${status} titleButtonRect=${rectLog} rightInset=${rightInset} barHeight=${barHeight} ` +

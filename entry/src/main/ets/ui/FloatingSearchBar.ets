@@ -1,5 +1,6 @@
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
+import { withGestureBottom } from './models/Batch1Polish';
 import { localized } from './models/Localized';
 import { DISABLED_OPACITY, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
 import {
@@ -53,6 +54,8 @@ export struct FloatingSearchBar {
   @Prop addEnabled: boolean = true;
   @Prop readOnlyTrigger: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   onQueryChange: (value: string) => void = () => {};
@@ -204,6 +207,7 @@ export struct FloatingSearchBar {
       }
     }
     .width('100%').constraintSize({ maxWidth: 640 })
-    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 6, bottom: 10 + this.bottomInset })
+    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 6,
+      bottom: withGestureBottom(10 + this.bottomInset, this.gestureBottom, this.keyboardVisible) })
   }
 }

@@ -17,6 +17,7 @@ import { BotAvatar } from './BotAvatar';
 import { FloatingSearchBar, InlineSearchField } from './FloatingSearchBar';
 import { HomeBotList, homePinMenu, watchHomePins } from './HomeBotList';
 import { IconButton, UiIcon } from './IconControls';
+import { shouldShowCachedReadOnly, withGestureBottom } from './models/Batch1Polish';
 import { BotSearchCatalog, BotSearchRow, conversationTitle } from './models/BotSearch';
 import { BotListPosition } from './models/DetailState';
 import { HomeListItem } from './models/HomeBotList';
@@ -53,6 +54,8 @@ export struct BotConversationsPage {
   @Prop wide: boolean = false;
   @Prop showBack: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Link botId: string;
   onSelection?: (id: string) => void;
@@ -284,7 +287,10 @@ export struct BotConversationsPage {
       this.problem = '';
       this.loadBots(resume);
     } else {
-      this.problem = host?.lastError ? friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
+      const showError = !!host?.lastError && (this.state === ConnectionState.Failed ||
+        this.state === ConnectionState.Idle || host?.fault?.action === 'pair');
+      this.problem = showError && host?.lastError ?
+        friendlyError(host.lastError, localized($r('app.string.bot_connect_failed'))) : '';
     }
   }
 
@@ -1069,8 +1075,8 @@ export struct BotConversationsPage {
   @Builder
   private conversations(bot: DesktopBot) {
     Column() {
-      if (this.chats.length && this.chatStatus.phase !== 'ready' &&
-        this.chatStatus.phase !== 'loading' && this.chatStatus.phase !== 'slow') {
+      if (shouldShowCachedReadOnly(this.chats.length > 0, this.chatStatus.phase,
+        this.state === ConnectionState.Connected)) {
         Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
           .padding({ left: 16, right: 16, top: 6, bottom: 6 })
       } else if (this.botStatus.phase === 'ready') {
@@ -1134,7 +1140,8 @@ export struct BotConversationsPage {
           }
         }
       }.width('100%').constraintSize({ maxWidth: 640 })
-        .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 8, bottom: this.wide ? 16 : 74 + this.bottomInset })
+        .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: 8,
+          bottom: withGestureBottom(this.wide ? 16 : 74 + this.bottomInset, this.gestureBottom, this.keyboardVisible) })
     }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     .onAreaChange(() => this.restorePosition())
     .onDidScroll(() => {
@@ -1182,7 +1189,8 @@ export struct BotConversationsPage {
           Notice({ title: localized($r('app.string.bot_no_match')), action: localized($r('app.string.bot_clear_search')), onAction: () => this.changeQuery('') })
         }
       }
-    }.width('100%').layoutWeight(1).padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: this.wide ? 8 : 74 + this.bottomInset })
+    }.width('100%').layoutWeight(1).padding({ left: SCREEN_INSET, right: SCREEN_INSET,
+      bottom: withGestureBottom(this.wide ? 8 : 74 + this.bottomInset, this.gestureBottom, this.keyboardVisible) })
     .scrollBar(BarState.Off)
     .divider({ strokeWidth: 0.5, color: $r('app.color.orca_border_subtle'), startMargin: 16, endMargin: 16 })
   }
@@ -1276,8 +1284,8 @@ export struct BotConversationsPage {
       } else {
         if (this.acrossHosts() ? this.hasHomeRows() &&
           this.homeHosts.some(host => !host.syncing && (host.stale || (host.groupsStale && host.groups.length))) :
-          this.bots.length > 0 && this.botStatus.phase !== 'ready' &&
-          this.botStatus.phase !== 'loading' && this.botStatus.phase !== 'slow') {
+          shouldShowCachedReadOnly(this.bots.length > 0, this.botStatus.phase,
+            this.state === ConnectionState.Connected)) {
           Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
             .padding({ left: 16, right: 16, top: 6, bottom: 6 })
         }
@@ -1316,6 +1324,8 @@ export struct BotConversationsPage {
               filterBadgeCount: (this.needsOnly ? 1 : 0) + (!this.showPaused ? 1 : 0),
               showAdd: false,
               bottomInset: this.bottomInset,
+              gestureBottom: this.gestureBottom,
+              keyboardVisible: this.keyboardVisible,
               onQueryChange: (value: string) => this.changeQuery(value),
               onSubmit: () => this.clearSearchFocus(),
               onFilter: () => {

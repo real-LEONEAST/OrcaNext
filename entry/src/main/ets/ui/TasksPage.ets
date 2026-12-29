@@ -43,6 +43,8 @@ export struct TasksPage {
   @Prop root: boolean = false;
   @Prop wide: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   onBack: () => void = () => {};
   @State private online: boolean = false;
   @State private loading: boolean = false;
@@ -565,7 +567,9 @@ export struct TasksPage {
   }
 
   private bottomPadding(): number {
-    return this.wide ? 16 : 74 + Math.max(0, this.bottomInset);
+    const gesture = this.keyboardVisible ? 0 :
+      (Number.isFinite(this.gestureBottom) && this.gestureBottom > 0 ? this.gestureBottom : 0);
+    return (this.wide ? 16 : 74 + Math.max(0, this.bottomInset)) + gesture;
   }
 
   private checkSemantic(state: TaskCheckState): 'done' | 'failed' | 'idle' {
@@ -934,6 +938,8 @@ export struct TasksPage {
       filterActive: taskBadge(this.filters) > 0,
       filterBadgeCount: taskBadge(this.filters),
       bottomInset: this.wide ? 0 : Math.max(0, this.bottomInset),
+      gestureBottom: this.gestureBottom,
+      keyboardVisible: this.keyboardVisible,
       onQueryChange: (value: string) => this.editSearch(value),
       onSubmit: () => this.submitSearch(),
       onFilter: () => this.openFilters()
@@ -984,11 +990,10 @@ export struct TasksPage {
     if (this.result.loadedOnly) {
       Notice({ title: localized($r('app.string.tasks_filter_loaded_only')) })
     }
-    if (this.lastSyncedAt && (this.stale || this.loading)) {
-      Text(this.loading ? localized($r('app.string.cache_sync_updating')) :
-        localized($r('app.string.cache_sync_last')) + ' · ' + formatRelativeTime(this.lastSyncedAt))
+    if (this.lastSyncedAt && !this.online && (this.stale || this.loading)) {
+      Text(localized($r('app.string.cache_sync_last')) + ' · ' + formatRelativeTime(this.lastSyncedAt))
         .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
-    } else if (this.loading && this.result.total > 0) {
+    } else if (this.loading && this.result.total > 0 && !this.result.rows.length) {
       Text(localizedArgs($r('app.string.tasks_repo_progress'), this.result.completed, this.result.total))
         .fontSize(META.fontSize).fontColor($r('app.color.orca_muted'))
     }

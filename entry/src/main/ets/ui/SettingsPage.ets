@@ -19,6 +19,7 @@ import { setDiagnosticsRecording } from '../session/ConnectionDiagnostics';
 import { AppLock } from '../security/AppLock';
 import { SecurityPreferences } from '../security/SecurityPreferences';
 import { IconListRow, UiIcon } from './IconControls';
+import { effectiveGestureBottom, withGestureBottom } from './models/Batch1Polish';
 import { localized } from './models/Localized';
 import { t } from './models/Localizer';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
@@ -43,6 +44,8 @@ export struct SettingsPage {
   @Prop @Watch('resetDetail') active: boolean = true;
   @Prop listWidth: number = 280;
   @Prop titleInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @BuilderParam listDivider: () => void;
   @BuilderParam mediumNavigation: () => void;
   @Prop showBack: boolean = true;
@@ -561,10 +564,17 @@ export struct SettingsPage {
     }
   }
 
+  // The compact detail is hosted by a system sheet that already owns its bottom safe area.
+  private detailGestureBottom(): number {
+    return this.wide ? effectiveGestureBottom(this.gestureBottom, this.keyboardVisible) : 0;
+  }
+
   @Builder
   settingsContent() {
     if (this.detailKind === 'usage') {
-      AccountUsageSheet({ service: this.service, hostId: this.detailHostId })
+      AccountUsageSheet({ service: this.service, hostId: this.detailHostId,
+        gestureBottom: this.detailGestureBottom(),
+        keyboardVisible: this.wide ? this.keyboardVisible : false })
     } else if (this.detailKind === 'connection') {
       // Each diagnostics subscription is bound to the host that was current at mount.
       ForEach([this.detailHostId], (hostId: string) => {
@@ -580,7 +590,7 @@ export struct SettingsPage {
       Scroll() {
         Column() {
           this.simpleContent()
-        }.width('100%').constraintSize({ maxWidth: 640 })
+        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ bottom: this.detailGestureBottom() })
       }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
     } else {
       this.simpleContent()
@@ -710,7 +720,9 @@ export struct SettingsPage {
                 () => this.openSetting('privacy'))
             }
           }
-        }.width('100%').constraintSize({ maxWidth: 640 }).padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 20 })
+        }.width('100%').constraintSize({ maxWidth: 640 })
+          .padding({ left: SCREEN_INSET, right: SCREEN_INSET,
+            bottom: withGestureBottom(20, this.gestureBottom, this.keyboardVisible) })
           .alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }.width(this.wide ? this.listWidth : '100%').height('100%').padding({ top: this.titleInset })

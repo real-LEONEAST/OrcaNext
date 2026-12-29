@@ -30,6 +30,7 @@ import { BotDecisionSet, needsDecisionHistory, readDecisionPage, retainEarlierEv
 import {
   ACTIVITY_BATCH, activityFileKey, ItemActivity, ItemActivityRow, itemStatusText, projectItemActivity
 } from './models/BotItemActivity';
+import { effectiveGestureBottom, withGestureBottom } from './models/Batch1Polish';
 import {
   BotItemBuckets, BotItemGroupKey, formatShowMoreLabel, partitionBotItems,
   shouldShowItemsSyncBanner, sliceGroupOverflow
@@ -54,8 +55,8 @@ interface DisplayedItemRead {
   botId: string;
   epoch: number;
   uid: string;
-  othersLastEventId: string;
-  lastEventId: string;
+  othersLastEventId?: string;
+  lastEventId?: string;
 }
 
 @Component
@@ -83,6 +84,8 @@ export struct BotItemsPage {
   onNeedsOnly: (needs: boolean) => void = () => {};
   onDetail: (back?: () => void) => void = () => {};
   @Prop embedded: boolean = false;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   onBack: () => void = () => {};
   onChat: (chat: BotConversation) => void = () => {};
   onAutomations: (bot: DesktopBot) => void = () => {};
@@ -541,8 +544,8 @@ export struct BotItemsPage {
         botId: this.bot.id,
         epoch: this.epoch,
         uid: item.uid,
-        othersLastEventId: item.othersLastEventId ?? '',
-        lastEventId: item.lastEventId ?? ''
+        othersLastEventId: item.othersLastEventId,
+        lastEventId: item.lastEventId
       };
       this.confirmVisibleItemRead();
     } else {
@@ -566,7 +569,7 @@ export struct BotItemsPage {
       return;
     }
     if (this.service?.itemReads?.recordViewed(shown.identity, shown.hostId, shown.botId, shown.uid,
-      shown.othersLastEventId || undefined, shown.lastEventId || undefined)) {
+      shown.othersLastEventId, shown.lastEventId)) {
       this.localReadVersion++;
     }
   }
@@ -1857,6 +1860,10 @@ export struct BotItemsPage {
     }
   }
 
+  private listTailGesture(): number {
+    return this.uid ? 0 : effectiveGestureBottom(this.gestureBottom, this.keyboardVisible);
+  }
+
   @Builder
   detailComposer(item: BotItem) {
     if (this.caps.includes(ITEM_PLAIN_COMMENT) && (item.question || item.waitingAsk) && !this.pending) {
@@ -1925,6 +1932,7 @@ export struct BotItemsPage {
       Scroll(this.itemScroll) {
         Column({ space: this.uid ? 8 : 12 }) {
           if (shouldShowItemsSyncBanner(this.items.length, this.loading, this.online(), this.problem) === 'loading' &&
+            !(this.chatLoading && !this.uid && this.online() && !this.chatAsks.length) &&
             (!this.uid || !this.page)) {
             Text($r('app.string.bot_reading_items')).fontColor($r('app.color.orca_muted'))
           } else if (this.uid && this.loading && !this.page) {
@@ -2035,7 +2043,11 @@ export struct BotItemsPage {
             }
             this.itemAutomationsSection()
           }
-        }.width('100%').constraintSize({ maxWidth: 780 }).padding(16).alignItems(HorizontalAlign.Start)
+          if (this.listTailGesture() > 0) {
+            Row().width('100%').height(this.listTailGesture())
+          }
+        }.width('100%').constraintSize({ maxWidth: 780 }).padding(16)
+          .alignItems(HorizontalAlign.Start)
           .onSizeChange((_, size) => this.contentHeight = Number(size.height))
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
         .onSizeChange((_, size) => this.viewportHeight = Number(size.height))
@@ -2043,7 +2055,8 @@ export struct BotItemsPage {
       ForEach(this.detailItems(), (item: BotItem) => {
         Column() {
           this.detailComposer(item)
-        }.width('100%').constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 16, bottom: 8 })
+        }.width('100%').constraintSize({ maxWidth: 780 }).padding({ left: 16, right: 16,
+          bottom: withGestureBottom(8, this.gestureBottom, this.keyboardVisible) })
       }, (item: BotItem) => JSON.stringify([this.hostId, item.owner.botId, item.uid, !!item.question, !!item.waitingAsk]))
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
       .bindSheet($$this.previewOpen, this.attachmentPreview(), {

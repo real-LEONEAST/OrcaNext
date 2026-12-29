@@ -9,6 +9,7 @@ import { WorkspaceStatusChoice, WorktreeEdit } from '../rpc/WorkspaceRpc';
 import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
 import { ActionIcon, DisclosureArrow, HostSwitcher, LoadingSkeleton, Notice, ReadNotice, actionFocus } from './Chrome';
+import { shouldShowCachedReadOnly, withGestureBottom } from './models/Batch1Polish';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { PageRead, ReadState, nextReadPage } from './models/PageRead';
 import { distinctWorktreeBranch, worktreeTitle } from './models/RecentWorktrees';
@@ -265,6 +266,8 @@ export struct WorkspaceListPage {
   @Prop embedded: boolean = false;
   @Prop paused: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @Prop @Watch('syncHost') shown: number = 0;
   readChanges?: ReadChanges;
@@ -413,8 +416,12 @@ export struct WorkspaceListPage {
       if (identity) this.restoreWorkspace(identity);
     }
     this.transport = host?.connectionTransport;
-    this.needsPairing = host?.fault?.action === 'pair';
-    this.connectionProblem = host?.fault ? faultMessage(host.fault, localized($r('app.string.ws_connect_failed'))) : '';
+    const fault = host?.fault;
+    this.needsPairing = !!fault && fault.action === 'pair';
+    const recovering = this.state === ConnectionState.Connecting || this.state === ConnectionState.Reconnecting ||
+      this.state === ConnectionState.Connected;
+    this.connectionProblem = !!fault && (fault.action === 'pair' || !recovering) ?
+      faultMessage(fault, localized($r('app.string.ws_connect_failed'))) : '';
     if (this.state === ConnectionState.Connected && !this.needsPairing) {
       if (this.epoch !== host?.connectionEpoch) this.cancelReads();
       this.epoch = host?.connectionEpoch ?? 0;
@@ -1058,7 +1065,8 @@ export struct WorkspaceListPage {
           Text($r('app.string.ws_partial')).fontSize(12).fontColor($r('app.color.orca_muted'))
             .padding({ left: 16, right: 16, top: 4, bottom: 4 })
         }
-        if (this.rowCount > 0 && !this.treeConfirmed) {
+        if (shouldShowCachedReadOnly(this.rowCount > 0, this.treeStatus.phase,
+          this.state === ConnectionState.Connected)) {
           Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
         }
         if (this.rowCount === 0 && !this.hasWorktrees && (this.treeStatus.phase === 'loading' || this.treeStatus.phase === 'slow')) {
@@ -1092,7 +1100,7 @@ export struct WorkspaceListPage {
           }, (row: DataRow<WorkspaceRow>) => row.key)
         }
         .scrollBar(BarState.Off)
-        .width('100%').layoutWeight(1).cachedCount(3).padding({ bottom: 8 })
+        .width('100%').layoutWeight(1).cachedCount(3).padding({ bottom: withGestureBottom(8, this.gestureBottom, this.keyboardVisible) })
         Row({ space: 8 }) {
           Button({ type: ButtonType.Circle }) {
             UiIcon({ glyph: $r('app.media.ui_list_filter'), iconSize: 19,
@@ -1112,7 +1120,8 @@ export struct WorkspaceListPage {
             .focusBox(actionFocus(true)).hoverEffect(HoverEffect.Highlight)
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
             .onClick(() => { this.openCreate(); })
-        }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 8 })
+        }.width('100%').padding({ left: 12, right: 12, top: 4,
+          bottom: withGestureBottom(8, this.gestureBottom, this.keyboardVisible) })
       } else {
         Stack({ alignContent: Alignment.Bottom }) {
           List() {
@@ -1130,7 +1139,8 @@ export struct WorkspaceListPage {
             }, (row: DataRow<WorkspaceRow>) => row.key)
           }
           .scrollBar(BarState.Off)
-          .width('100%').height('100%').cachedCount(3).padding({ bottom: 68 + this.bottomInset })
+          .width('100%').height('100%').cachedCount(3)
+          .padding({ bottom: withGestureBottom(68 + Math.max(0, this.bottomInset), this.gestureBottom, this.keyboardVisible) })
           FloatingSearchBar({
             query: this.filters.query,
             placeholder: localized($r('app.string.ws_search_placeholder')),
@@ -1142,6 +1152,8 @@ export struct WorkspaceListPage {
             addLabel: localized($r('app.string.ws_new')),
             addEnabled: this.reposConfirmed && this.state === ConnectionState.Connected && this.repos.some(creatableRepo),
             bottomInset: this.bottomInset,
+            gestureBottom: this.gestureBottom,
+            keyboardVisible: this.keyboardVisible,
             onQueryChange: (value: string) => this.filters.query = value,
             onFilter: () => this.openFilters(),
             onAdd: () => this.openCreate()

@@ -1,11 +1,15 @@
 import { AgentActivityRow, agentMonitoring, agentNeedsYou, agentRunning, agentWorking } from '../rpc/AgentActivity';
 import { formatRelativeTime } from '../rpc/BotRpc';
-import { PageTitle, actionFocus } from './Chrome';
+import { LoadingSkeleton, PageTitle, actionFocus } from './Chrome';
 import { worktreeTitle } from './models/RecentWorktrees';
 import { localized } from './models/Localized';
 import { t } from './models/Localizer';
 import { UiIcon } from './IconControls';
-import { agentSemanticStatus } from './models/Batch1Polish';
+import {
+  agentSemanticStatus,
+  shouldShowActivityEmpty,
+  withGestureBottom
+} from './models/Batch1Polish';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { MonitoringWaveIcon, SemanticStatusDot, UnreadBellIcon, WorkingSpinnerRing } from './primitives/StatusIndicator';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, resolvePressScale } from './theme/Motion';
@@ -38,6 +42,9 @@ export struct ActivityPage {
   @Prop truncated: boolean = false;
   @Prop root: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop gestureBottom: number = 0;
+  @Prop keyboardVisible: boolean = false;
+  @Prop settled: boolean = true;
   onOpen: (row: AgentActivityRow) => void = () => {};
   onRead: (row: AgentActivityRow) => void = () => {};
   onBack: () => void = () => {};
@@ -95,13 +102,16 @@ export struct ActivityPage {
                   }.width('100%')
                 }, (row: AgentActivityRow) => row.key)
               }
+            } else if (!shouldShowActivityEmpty(this.settled, this.visibleRows().length)) {
+              LoadingSkeleton({ label: localized($r('app.string.loading')), rows: [0, 1] })
             } else {
               Text(this.unreadOnly ? $r('app.string.activity_no_unread') : (this.errors ? $r('app.string.activity_error') :
                 this.truncated ? $r('app.string.activity_truncated') : $r('app.string.activity_empty')))
                 .fontSize(13).fontColor($r('app.color.orca_muted')).padding({ left: 4, top: 12 })
             }
           }.width('100%').constraintSize({ maxWidth: 640 })
-            .padding({ left: 12, right: 12, bottom: 88 + this.bottomInset })
+            .padding({ left: 12, right: 12,
+              bottom: withGestureBottom(88 + this.bottomInset, this.gestureBottom, this.keyboardVisible) })
         }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
       }.width('100%').height('100%')
       Button({ type: ButtonType.Capsule }) {
@@ -116,7 +126,8 @@ export struct ActivityPage {
         .borderRadius(19).clip(true)
         .shadow(surfaceShadow('capsule', this.theme === 'dark'))
         .responseRegion({ x: 0, y: -3, width: '100%', height: 44 })
-        .margin({ right: 18, bottom: 18 + this.bottomInset })
+        .margin({ right: 18,
+          bottom: withGestureBottom(18 + this.bottomInset, this.gestureBottom, this.keyboardVisible) })
         .focusBox(actionFocus(this.unreadOnly)).hoverEffect(HoverEffect.Highlight)
         .stateStyles({
           pressed: {
