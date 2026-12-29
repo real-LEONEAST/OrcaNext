@@ -151,6 +151,70 @@ export function botTabsNeedingYou(workspaceId: string, snapshot?: SessionTabs): 
   }));
 }
 
+export interface BotDrawerChatPartition {
+  active: BotConversation[];
+  history: BotConversation[];
+}
+
+export function partitionBotDrawerChats(workspaceId: string, snapshot: SessionTabs | undefined,
+  chats: BotConversation[], current?: BotConversation): BotDrawerChatPartition {
+  const folder = botFolderWorktreeTarget(workspaceId);
+  const source: BotConversation[] = chats.length ? chats.slice() : (current?.id ? [current] : []);
+  const tabs = publishedBotTabs(workspaceId, snapshot);
+  const active: BotConversation[] = [];
+  const history: BotConversation[] = [];
+  const claimedTabIds = new Set<string>();
+  const matchesCurrent = (chat: BotConversation): boolean => {
+    if (!current?.id || current.closed) {
+      return false;
+    }
+    if (current.worktreeId && folder && botFolderWorktreeTarget(current.worktreeId) !== folder) {
+      return false;
+    }
+    return chat.id === current.id ||
+      (!!current.liveSessionId && (chat.liveSessionId === current.liveSessionId || chat.id === current.liveSessionId));
+  };
+  for (const chat of source) {
+    if (!chat?.id) {
+      continue;
+    }
+    if (chat.closed) {
+      history.push(chat);
+      continue;
+    }
+    if (tabs) {
+      const tab = botChatTab(workspaceId, snapshot, chat);
+      if (tab && !claimedTabIds.has(tab.id)) {
+        claimedTabIds.add(tab.id);
+        active.push(chat);
+      } else {
+        history.push(chat);
+      }
+    } else if (matchesCurrent(chat) && !active.length) {
+      active.push(chat);
+    } else {
+      history.push(chat);
+    }
+  }
+  if (current?.id && !source.some(chat => chat.id === current.id ||
+    (!!current.liveSessionId && chat.liveSessionId === current.liveSessionId))) {
+    if (current.closed) {
+      history.unshift(current);
+    } else if (tabs) {
+      const tab = botChatTab(workspaceId, snapshot, current);
+      if (tab && !claimedTabIds.has(tab.id)) {
+        active.unshift(current);
+      } else {
+        history.unshift(current);
+      }
+    } else if (!active.length && (!current.worktreeId || !folder ||
+      botFolderWorktreeTarget(current.worktreeId) === folder)) {
+      active.push(current);
+    }
+  }
+  return { active, history };
+}
+
 export function botDrawerTabCount(workspaceId: string, snapshot: SessionTabs | undefined,
   webTabs: DrawerWebTab[], current?: BotConversation): number {
   const tabs = publishedBotTabs(workspaceId, snapshot);

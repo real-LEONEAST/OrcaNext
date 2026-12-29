@@ -47,7 +47,7 @@ import { BrowserPane } from '../ui/BrowserPane';
 import { AutomationsPage } from '../ui/AutomationsPage';
 import { AgentFeedSection, AgentNoticeBanner } from '../ui/AgentFeedSection';
 import { ChatPane, ChatVisibleTailInfo } from '../ui/ChatPane';
-import { Notice, PageTitle, actionFocus } from '../ui/Chrome';
+import { DisclosureArrow, Notice, PageTitle, actionFocus } from '../ui/Chrome';
 import { FloatingSearchBar, InlineSearchField } from '../ui/FloatingSearchBar';
 import { IconButton, UiIcon } from '../ui/IconControls';
 import { ConnectionDiagnosticsSheet } from '../ui/ConnectionDiagnosticsSheet';
@@ -57,6 +57,7 @@ import { conversationTitle } from '../ui/models/BotSearch';
 import { BotTabResult } from '../ui/models/BotSideChatAgents';
 import { BotUpkeepScope, upkeepError } from '../ui/models/BotUpkeep';
 import {
+  BotDrawerChatPartition,
   BotTabOwner,
   DrawerSessionTabSource,
   DrawerWebTab,
@@ -68,6 +69,7 @@ import {
   drawerTabTitle,
   mergeDrawerWebTabs,
   normalizeNewTabUrl,
+  partitionBotDrawerChats,
   sameBotTabOwner,
   sessionBrowserTabs,
   tabBadgeText
@@ -912,6 +914,7 @@ struct BotDetail {
   @State private botChats: BotConversation[] = [];
   @State private supportsItems: boolean = true;
   @State @Watch('publishView') private chatsOpen: boolean = false;
+  @State private historyExpanded: boolean = false;
   @State @Watch('publishView') private newTabOpen: boolean = false;
   @State private newTabBusy: boolean = false;
   @State private botTabs?: SessionTabs = undefined;
@@ -1087,6 +1090,7 @@ struct BotDetail {
   private setChat(chat: BotConversation): void {
     if (this.chat.id && this.chat.id !== chat.id) {
       this.showChat();
+      this.historyExpanded = false;
       this.webTabsEpoch = -1;
       this.webTabsWorktree = '';
       this.webTabs = [];
@@ -1753,8 +1757,13 @@ struct BotDetail {
     };
   }
 
-  private setChatsOpen(open: boolean): void {
+  private setChatsOpen(open: boolean, revealHistory: boolean = false): void {
     if (open) {
+      const partition = this.switcherPartition();
+      const viewingHistory = !this.viewingPage && partition.history.some(item => item.id === this.chat.id);
+      const unreadHistory = revealHistory && !partition.active.some(item => item.id !== this.chat.id &&
+        item.activityUnread === true) && partition.history.some(item => item.activityUnread === true);
+      this.historyExpanded = viewingHistory || unreadHistory;
       this.onItemsChanged();
       this.loadBotChats(true);
       this.loadWebTabs(true);
@@ -1775,11 +1784,16 @@ struct BotDetail {
     }
   }
 
+  private switcherPartition(): BotDrawerChatPartition {
+    return partitionBotDrawerChats(this.route!.bot.folderWorkspaceId ?? '', this.botTabs, this.botChats, this.chat);
+  }
+
   private switcherRows(): BotConversation[] {
-    if (this.botChats.length) {
-      return this.botChats;
-    }
-    return this.chat.id ? [this.chat] : [];
+    return this.switcherPartition().active;
+  }
+
+  private switcherHistoryRows(): BotConversation[] {
+    return this.switcherPartition().history;
   }
 
   @LocalBuilder
@@ -1890,8 +1904,14 @@ struct BotDetail {
                 Notice({ title: localized($r('app.string.bot_loading_chats')) })
               }
               Column({ space: 2 }) {
-                BotChatRows({ hostId: this.route!.hostId, bot: this.route!.bot, chats: this.switcherRows(),
-                  inset: 10, chatContent: this.switcherChatRow })
+                if (this.switcherRows().length) {
+                  BotChatRows({ hostId: this.route!.hostId, bot: this.route!.bot, chats: this.switcherRows(),
+                    inset: 10, chatContent: this.switcherChatRow })
+                } else if (!this.chatsLoading && !this.webTabs.length) {
+                  Text($r('app.string.bot_drawer_no_active_tabs'))
+                    .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                    .fontColor($r('app.color.orca_muted')).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                }
               }.width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start)
 
@@ -1907,6 +1927,41 @@ struct BotDetail {
                 onOpenTab: (tab: DrawerWebTab) => this.showWebTab(tab),
                 onCloseTab: (tab: DrawerWebTab) => this.closeWebTab(tab)
               })
+            }
+
+            if (this.switcherHistoryRows().length) {
+              GroupedDivider({ insetStart: 8, insetEnd: 8 })
+              Column({ space: 4 }) {
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 8 }) {
+                    Text($r('app.string.bot_drawer_history'))
+                      .fontSize(SECTION_HEADER.fontSize).lineHeight(lineHeightFp(SECTION_HEADER))
+                      .fontWeight(SECTION_HEADER.fontWeight).fontColor($r('app.color.orca_secondary'))
+                    Text(this.switcherHistoryRows().length.toString())
+                      .fontSize(META.fontSize).lineHeight(lineHeightFp(META))
+                      .fontFeature(TABULAR_NUMS_FEATURE).fontColor($r('app.color.orca_muted'))
+                    Blank()
+                    if (!this.historyExpanded && this.switcherHistoryRows().some(item => item.activityUnread === true)) {
+                      UnreadDotBadge({ count: 1, showCount: false, tone: 'accent',
+                        label: localized($r('app.string.read_state_unread')) })
+                    }
+                    DisclosureArrow({ expanded: this.historyExpanded })
+                  }.width('100%').alignItems(VerticalAlign.Center)
+                }.width('100%').constraintSize({ minHeight: 40 }).padding({ left: 10, right: 10 })
+                  .borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+                  .accessibilityText(localized($r('app.string.bot_drawer_history')) + ' · ' +
+                    this.switcherHistoryRows().length.toString() + ' · ' +
+                    localized(this.historyExpanded ? $r('app.string.home_fold') : $r('app.string.home_expand')))
+                  .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                  .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+                  .onClick(() => { this.historyExpanded = !this.historyExpanded; })
+                if (this.historyExpanded) {
+                  Column({ space: 2 }) {
+                    BotChatRows({ hostId: this.route!.hostId, bot: this.route!.bot, chats: this.switcherHistoryRows(),
+                      inset: 10, chatContent: this.switcherChatRow })
+                  }.width('100%')
+                }
+              }.width('100%').alignItems(HorizontalAlign.Start)
             }
 
             if (drawerWorkspaceRows(this.activeTasks, this.route!.hostId, this.chat.worktreeId ?? '', 6).length) {
@@ -2011,7 +2066,7 @@ struct BotDetail {
         if (!this.viewingPage && this.homeReady && this.chat.home && this.verifiedEpoch === this.epoch &&
           otherUnreadChats(this.route!.hostId, this.route!.bot, this.chat, this.botChats, this.activeTasks)) {
           Notice({ title: localized($r('app.string.read_state_other_unread')),
-            action: localized($r('app.string.read_state_unread_chats')), onAction: () => this.setChatsOpen(true) })
+            action: localized($r('app.string.read_state_unread_chats')), onAction: () => this.setChatsOpen(true, true) })
         }
         if (this.viewingPage) {
           Row({ space: 8 }) {

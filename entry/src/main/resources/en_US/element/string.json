@@ -1847,6 +1847,8 @@
     { "name": "photo_collapse", "value": "Collapse" },
     { "name": "chat_cleanup_done", "value": "Local cleanup for this conversation is complete." },
     { "name": "chat_cleanup_pending", "value": "The conversation was deleted on the computer. Retry to finish cleaning up its remaining local data." },
-    { "name": "bot_workers_running", "value": "Workers running: %d" }
+    { "name": "bot_workers_running", "value": "Workers running: %d" },
+    { "name": "bot_drawer_history", "value": "History" },
+    { "name": "bot_drawer_no_active_tabs", "value": "No open tabs" }
   ]
 }
