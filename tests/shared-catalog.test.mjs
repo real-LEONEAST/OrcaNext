@@ -181,7 +181,7 @@ test('RuntimeRpc coalesces concurrent listBots, preserves botDefaults side-effec
   await flush();
   await rpc.updateBot('b1', { name: 'Bot v2' });
   slowRead.resolve({ botsEnabled: true, bots: [{ id: 'b1', name: 'Stale v1', agent: 'codex' }] });
-  await preMutation;
+  await assert.rejects(preMutation, { code: 'disconnected' });
   const afterMutation = await rpc.listBots();
   assert.equal(afterMutation.bots[0].name, 'Bot v2', 'post-mutation read must never receive stale pre-mutation listing');
 });

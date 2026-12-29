@@ -152,6 +152,11 @@ class DialAttempt {
       this.mode === DialMode.AlternateLan;
   }
 
+  get isBackingOff(): boolean {
+    return !this.canceled && (this.stopBackoff !== undefined ||
+      this.direct?.isBackingOff === true || this.alternate?.isBackingOff === true);
+  }
+
   check(): void {
     if (this.canceled) {
       throw new RpcError('disconnected', 'Connection attempt canceled');
@@ -334,6 +339,34 @@ export class HostSession {
 
   get retryNotBeforeMs(): number {
     return this.retryNotBefore;
+  }
+
+  get isProbing(): boolean {
+    if (this.networkProbe || this.resumeTimer !== -1) return true;
+    if (!this.automatic || !this.online || this.backgrounded || !this.activeTransport) return false;
+    // Foreground LAN checks disarm the timer. Periodic checks leave the fired
+    // timer id in place. Only RpcConnection holds their outstanding probe id.
+    if (this.probeTimer === -1) return true;
+    const socket: Object | undefined = this.connection;
+    return socket !== undefined && (socket as Record<string, Object>)['probeId'] !== undefined;
+  }
+
+  get isFastDialing(): boolean {
+    return this.attempt?.fast === true && !this.attempt.canceled;
+  }
+
+  get isBackingOff(): boolean {
+    return this.retryTimer !== -1 || this.attempt?.isBackingOff === true;
+  }
+
+  get isRateLimited(): boolean {
+    return this.retryNotBefore > Date.now();
+  }
+
+  get isStablyConnected(): boolean {
+    return this.activeTransport !== undefined && this.authenticatedEpoch > 0 && this.online &&
+      !this.stopped && !this.backgrounded && !this.pendingNetwork && !this.attempt &&
+      !this.isProbing && !this.isBackingOff && !this.isRateLimited;
   }
 
   get activeTransport(): TransportType | undefined {
