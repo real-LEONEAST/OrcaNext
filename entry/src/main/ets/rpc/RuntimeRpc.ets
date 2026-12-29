@@ -1,6 +1,7 @@
 import { BotFactsToolsRpc } from './BotFactsToolsRpc';
 import { BotGroupsRpc } from './BotGroupsRpc';
 import { CatalogCategory, SharedCatalog } from '../app/SharedCatalog';
+import { AVATAR_UPLOAD_BYTES } from '../storage/CachePolicy';
 import { SidebarOptions, WorkspaceVisibility } from './WorkspaceVisibility';
 import { AutomationRpc } from './AutomationRpc';
 import { rememberedWrite, RememberedWriteResult, requireConfirmed } from './RememberedWrite';
@@ -143,6 +144,8 @@ export interface WorktreeCreateResult {
 interface CatalogRequest<T> {
   epoch: number;
   requestId: number;
+  forced: boolean;
+  valid: () => boolean;
   result: Promise<T>;
 }
 
@@ -155,29 +158,33 @@ class CatalogReads<T> {
     return this.cache.get(key);
   }
 
-  read(key: string, session: HostSession, force: boolean, fetch: () => Promise<T>): Promise<T> {
+  read(key: string, session: HostSession, force: boolean, valid: () => boolean,
+    fetch: () => Promise<T>, publish: (value: T) => void): Promise<T> {
     const epoch = session.connectionEpoch;
     if (session.state !== ConnectionState.Connected) {
       return Promise.reject(new RpcError('disconnected', 'RPC connection is unavailable'));
     }
     const previous = this.pending.get(key);
-    if (!force && previous?.epoch === epoch) {
+    // Direct manual retries can replace a stuck normal read. Concurrent retries
+    // still join unless a mutation or a host event invalidated the first.
+    if (previous?.epoch === epoch && previous.valid() && (!force || previous.forced)) {
       return previous.result;
     }
     const requestId = ++this.nextRequestId;
     const current = (): boolean => this.pending.get(key)?.requestId === requestId;
     const result = fetch().then(value => {
-      if (!current() || session.connectionEpoch !== epoch || session.state !== ConnectionState.Connected) {
+      if (!current() || !valid() || session.connectionEpoch !== epoch || session.state !== ConnectionState.Connected) {
         throw new RpcError('disconnected', 'Catalog read was superseded');
       }
       this.cache.set(key, value);
+      publish(value);
       return value;
     }).finally(() => {
       if (current()) {
         this.pending.delete(key);
       }
     });
-    this.pending.set(key, { epoch, requestId, result });
+    this.pending.set(key, { epoch, requestId, forced: force, valid, result });
     return result;
   }
 }
@@ -719,8 +726,8 @@ interface RosterParams { withoutChats: boolean }
 interface MemoryUndoParams extends BotParams { id: string }
 interface TidyUpUndoParams extends BotParams { rowId: string }
 interface BotUpdateParams { botId: string; updates: BotUpdatePatch }
-interface BotAvatarReply { png: string | null }
-const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(2 * 1024 * 1024 / 3) * 4;
+interface BotAvatarReply { png: string | null; avatar?: string }
+const MAX_BOT_AVATAR_BASE64_LENGTH = Math.ceil(AVATAR_UPLOAD_BYTES / 3) * 4;
 interface BotItemsParams extends BotParams { summary?: boolean; closedCursor?: string; closedOnly?: boolean; seenEventId?: string }
 interface BotItemReadParams { item: string; newest: boolean; before?: string; botId?: string }
 interface BotItemSnoozeParams { items: BotItemSnoozeTarget[]; until: number | null }
@@ -1114,13 +1121,11 @@ export class RuntimeRpc {
       return this.listRepos();
     }
     const epoch = this.session.connectionEpoch;
-    return this.repoReads.read('', this.session, force, async () => {
-      const list = await this.listRepos();
-      if (epoch === this.session.connectionEpoch) {
-        this.catalog.seed<RepoList>('workspaces', this.catalogIdentity, this.catalogHostId, epoch, 'repos',
-          list, cloneRepoList);
-      }
-      return list;
+    const valid = this.catalog.guard({ category: 'workspaces', identity: this.catalogIdentity,
+      hostId: this.catalogHostId, epoch, scope: 'repos' });
+    return this.repoReads.read('', this.session, force, valid, () => this.listRepos(), list => {
+      this.catalog.seed<RepoList>('workspaces', this.catalogIdentity, this.catalogHostId, epoch, 'repos',
+        list, cloneRepoList);
     });
   }
 
@@ -1146,13 +1151,11 @@ export class RuntimeRpc {
     }
     const epoch = this.session.connectionEpoch;
     const scope = JSON.stringify(['worktrees', repo ?? '', undefined]);
-    return this.worktreeReads.read(repo ?? '', this.session, force, async () => {
-      const list = await this.listWorktrees(repo);
-      if (epoch === this.session.connectionEpoch) {
-        this.catalog.seed<WorktreeList>('workspaces', this.catalogIdentity, this.catalogHostId, epoch, scope,
-          list, cloneWorktreeList);
-      }
-      return list;
+    const valid = this.catalog.guard({ category: 'workspaces', identity: this.catalogIdentity,
+      hostId: this.catalogHostId, epoch, scope });
+    return this.worktreeReads.read(repo ?? '', this.session, force, valid, () => this.listWorktrees(repo), list => {
+      this.catalog.seed<WorktreeList>('workspaces', this.catalogIdentity, this.catalogHostId, epoch, scope,
+        list, cloneWorktreeList);
     });
   }
 
@@ -1392,28 +1395,31 @@ export class RuntimeRpc {
     }
   }
 
-  async readBotAvatar(botId: string, version: string): Promise<string | undefined> {
-    const key = JSON.stringify([this.session.connectionEpoch, botId, version]);
+  // Only share in-flight transfers here. The bounded thumbnail LRU belongs to
+  // the encrypted preview store, so clearing previews also drops warm hits.
+  async readBotAvatar(botId: string, version: string, hostId: string = this.catalogHostId,
+    identity: string = this.catalogIdentity): Promise<string | undefined> {
+    const epoch = this.session.connectionEpoch;
+    const current = (): boolean => hostId === this.catalogHostId && identity === this.catalogIdentity &&
+      epoch === this.session.connectionEpoch;
+    if (!current()) return undefined;
+    const key = JSON.stringify([hostId, identity, epoch, botId, version]);
     const cached = this.botAvatars.get(key);
     if (cached) {
       return cached;
     }
     const params: BotParams = { botId };
     const request = this.session.call('bots.avatar.read', params, this.readTimeout, false).then(reply => {
-      const png = (reply as BotAvatarReply)?.png;
+      const result = reply as BotAvatarReply;
+      if (!current() || (result?.avatar !== undefined && result.avatar !== version)) return undefined;
+      const png = result?.png;
       return typeof png === 'string' && png.startsWith('iVBORw0KGgo') && png.length <= MAX_BOT_AVATAR_BASE64_LENGTH ? png : undefined;
     });
     this.botAvatars.set(key, request);
-    // Only the home preview uses uploads; hold up to its three most recent images per host.
-    if (this.botAvatars.size > 3) {
-      this.botAvatars.delete(Array.from(this.botAvatars.keys())[0]);
-    }
-    let png: string | undefined;
     try {
-      png = await request;
-      return png;
+      return await request;
     } finally {
-      if (png === undefined && this.botAvatars.get(key) === request) {
+      if (this.botAvatars.get(key) === request) {
         this.botAvatars.delete(key);
       }
     }

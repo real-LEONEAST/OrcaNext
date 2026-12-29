@@ -1,6 +1,7 @@
 import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
 import type { SharedNeedsYou } from './BotItemCounts';
-import { bindBotDirectory } from './BotConversations';
+import { bindBotDirectory, botCapabilities } from './BotConversations';
+import { PreviewCounters, PreviewStats } from './SharedCatalog';
 import { agentNeedsYou, AgentActivityRow } from '../rpc/AgentActivity';
 import { BotGroup } from '../rpc/BotGroupsRpc';
 import { BOTS_MOBILE, BotLiveState, collectBotLiveEvidence, summarizeBotLive } from '../rpc/BotRpc';
@@ -146,6 +147,12 @@ const LIVE_SUMMARY_LIMIT = 8;
 const LIVE_SUMMARY_CONCURRENCY = 2;
 
 export class HomeBots {
+  private readonly previews = new PreviewCounters();
+
+  cacheStats(): PreviewStats {
+    return this.previews.stats();
+  }
+
   private readonly catalogs = new Map<string, BotCatalog>();
   private readonly client: OrcaClientService;
   private readonly publish: (rows: HomeBotRow[], hosts: HomeBotHost[], settled: boolean) => void;
@@ -217,12 +224,19 @@ export class HomeBots {
   }
 
   private preview(id: string, catalog: BotCatalog, includeGroups: boolean): void {
-    if (!catalog.listing) {
+    if (catalog.listing) {
+      this.previews.warmHits++;
+    } else {
       snapshots.read(id, snapshotKind('bots', catalog.identity)).then(page => {
-        if (this.catalogs.get(id) === catalog && !catalog.listing && page?.payload.listing) {
+        if (this.catalogs.get(id) !== catalog || catalog.listing) {
+          this.previews.discarded++;
+        } else if (page?.payload.listing) {
+          this.previews.snapshotHits++;
           catalog.listing = page.payload.listing;
           catalog.lastSyncedAt = page.savedAt;
           this.update();
+        } else {
+          this.previews.misses++;
         }
       });
     }
@@ -268,15 +282,6 @@ export class HomeBots {
     }
   }
 
-  private async readCapabilities(id: string): Promise<string[] | undefined> {
-    try {
-      const status = await this.client.rpcFor(id).status();
-      return status?.capabilities ?? [];
-    } catch {
-      return undefined;
-    }
-  }
-
   private async load(id: string, catalog: BotCatalog, generation: number, includeLive: boolean,
     force: boolean = false): Promise<DesktopBotList> {
     const current = (): boolean => this.catalogs.get(id) === catalog && generation === catalog.generation;
@@ -284,7 +289,7 @@ export class HomeBots {
       const rpc = this.client.rpcFor(id);
       // The background session inventory needs only bots.list. Interactive directories
       // also discover permissions, even when there are no conversations to summarize.
-      const statusRead = catalog.discovering ? this.readCapabilities(id) : undefined;
+      const statusRead = catalog.discovering ? botCapabilities(rpc) : undefined;
       const client = this.client;
       const identity = catalog.identity;
       const epoch = catalog.epoch;

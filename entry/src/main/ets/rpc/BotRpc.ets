@@ -462,13 +462,19 @@ export interface BotItemSnoozeTarget {
 }
 
 export function itemEventNumber(id: string): number {
-  return /^e[0-9]+$/.test(id) ? Number(id.slice(1)) : 0;
+  const value = typeof id === 'string' && /^e[0-9]+$/.test(id) ? Number(id.slice(1)) : 0;
+  return Number.isSafeInteger(value) ? value : 0;
+}
+
+export function itemOthersEventNumber(item: BotItemEvents): number {
+  // Only legacy hosts omit the field. An explicit empty value means no event by others.
+  const event = item.othersLastEventId === undefined ? item.lastEventId : item.othersLastEventId;
+  return itemEventNumber(event ?? '');
 }
 
 export function isBotItemUnread(item: BotItemEvents, seenEventId: string | number): boolean {
   const seen = typeof seenEventId === 'number' ? seenEventId : itemEventNumber(seenEventId);
-  const event = item.othersLastEventId === undefined ? item.lastEventId : item.othersLastEventId;
-  return itemEventNumber(event ?? '') > seen;
+  return itemOthersEventNumber(item) > seen;
 }
 
 export interface BotItemGroups {

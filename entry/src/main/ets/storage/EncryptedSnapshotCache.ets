@@ -10,11 +10,13 @@ import type { BotGroup, GroupMember } from '../rpc/BotGroupsRpc';
 import type { BotItem } from '../rpc/BotRpc';
 import type { BotConversation, BotSidebarFolder, DesktopBot, DesktopBotList, Repo, Worktree } from '../rpc/RuntimeRpc';
 import type { TaskRow } from '../ui/models/TaskSources';
+import { safeAvatarColor, safeAvatarOutfit, safeBotAvatar } from '../ui/models/BotAvatar';
 import type { BotItemReadEntry } from './BotItemReadStore';
 import type { HostProfile } from './HostStores';
 import { CachedChatTail, ChatTailCache } from './ChatTailCache';
 
-import { CACHE_AGE_MS, CACHE_TOTAL_BYTES, CHAT_DISK_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES, DRAFT_AGE_MS, DRAFT_TOTAL_BYTES } from './CachePolicy';
+import { AVATAR_DISK_LIMIT, CACHE_AGE_MS, CACHE_TOTAL_BYTES, CHAT_DISK_SESSION_LIMIT, CHAT_DISK_TOTAL_BYTES,
+  DRAFT_AGE_MS, DRAFT_TOTAL_BYTES } from './CachePolicy';
 
 const VERSION = 1;
 const MAX_AGE = CACHE_AGE_MS;
@@ -111,6 +113,8 @@ function project(kind: string, data: SnapshotPayload): SnapshotPayload | undefin
       if (!data.listing) return undefined;
       return { listing: { botsEnabled: data.listing.botsEnabled !== false,
         bots: data.listing.bots.map((bot): DesktopBot => ({ id: label(bot.id), name: label(bot.name),
+          avatar: safeBotAvatar(bot.avatar), avatarColor: safeAvatarColor(bot.avatarColor),
+          avatarOutfit: safeAvatarOutfit(bot.avatarOutfit),
           folderWorkspaceId: label(bot.folderWorkspaceId), paused: bot.paused === true })),
         botSidebarFolders: { folders: (data.listing.botSidebarFolders?.folders ?? []).map((folder): BotSidebarFolder =>
           ({ id: label(folder.id), name: label(folder.name), folded: folder.folded === true,
@@ -452,6 +456,7 @@ export class SealedDirectory {
     let total = size;
     let chats = this.chat(name) ? size : 0;
     let count = name.includes('-c2-') ? 1 : 0;
+    let avatars = name.includes('-a1-') ? 1 : 0;
     const victims: DiskEntry[] = [];
     for (const entry of Array.from(this.index.values())) {
       if (entry.name === name) continue;
@@ -467,6 +472,7 @@ export class SealedDirectory {
       total += entry.size;
       if (this.chat(entry.name)) chats += entry.size;
       if (entry.name.includes('-c2-')) count++;
+      if (entry.name.includes('-a1-')) avatars++;
       if (entry.name !== protect) victims.push(entry);
     }
     if (this.drafts) {
@@ -474,6 +480,13 @@ export class SealedDirectory {
       return;
     }
     victims.sort((a, b) => a.used - b.used);
+    for (const entry of victims) {
+      if (avatars <= AVATAR_DISK_LIMIT) break;
+      if (!entry.name.includes('-a1-')) continue;
+      await this.remove(entry.name);
+      total -= entry.size;
+      avatars--;
+    }
     for (const entry of victims) {
       if (chats <= CHAT_DISK_TOTAL_BYTES && count <= CHAT_DISK_SESSION_LIMIT) break;
       if (!this.chat(entry.name) || this.legacy.has(entry.name)) continue;
@@ -548,6 +561,7 @@ export class EncryptedSnapshotCache {
   private enabled = true;
   private readonly memory = new Map<string, MemoryEntry>();
   private readonly reading = new Map<string, Set<number>>();
+  private readonly clearListeners = new Set<(hostId?: string) => void>();
   private serial = 0;
   files = new SealedDirectory('');
 
@@ -558,6 +572,23 @@ export class EncryptedSnapshotCache {
     this.memory.clear();
     this.reading.clear();
     this.files = new SealedDirectory(directory);
+    this.notifyClear();
+  }
+
+  private notifyClear(hostId?: string): void {
+    this.clearListeners.forEach(listener => {
+      try {
+        listener(hostId);
+      } catch {
+        // A disappearing view cannot interrupt privacy cleanup.
+      }
+    });
+  }
+
+  // Sidecars must drop memory and fence deferred work before the disk barrier.
+  observeClear(listener: (hostId?: string) => void): () => void {
+    this.clearListeners.add(listener);
+    return () => { this.clearListeners.delete(listener); };
   }
 
   private queue(action: () => Promise<void>): Promise<void> {
@@ -685,10 +716,12 @@ export class EncryptedSnapshotCache {
   }
 
   removeHost(hostId: string): Promise<void> {
+    this.notifyClear(hostId);
     return this.erase(digest(hostId) + '-');
   }
 
   clearAll(): Promise<void> {
+    this.notifyClear();
     return this.erase('');
   }
 
