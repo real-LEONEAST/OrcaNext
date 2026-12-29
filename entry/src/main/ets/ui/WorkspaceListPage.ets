@@ -30,6 +30,154 @@ import { surfaceSheetBackground, surfaceSheetBlurStyle } from './theme/SurfaceMa
 import { RADIUS } from './theme/Theme';
 import { FloatingSearchBar, InlineSearchField } from './FloatingSearchBar';
 
+export interface WorkspaceWarmupParams {
+  hostId: string;
+  identity: string;
+  epoch: number;
+  repoIds?: string[];
+  forceRepos?: boolean;
+  forceWorktrees?: boolean;
+  cachedTruncated?: boolean;
+}
+
+export interface WorkspaceWarmupSpec {
+  hostId: string;
+  identity: string;
+  epoch: number;
+  repoIds: string[];
+  repoAll: boolean;
+  onlyRepo: string;
+  worktreeScope?: string;
+  worktreeAll: boolean;
+  forceRepos: boolean;
+  forceWorktrees: boolean;
+  canonicalKey: string;
+}
+
+export interface WorkspaceWarmupSnapshot {
+  spec: WorkspaceWarmupSpec;
+  savedAt: number;
+  repos?: RepoList;
+  worktrees?: WorktreeList;
+}
+
+export interface WorkspaceWarmupGuard {
+  hostId: string;
+  identity: string;
+  epoch: number;
+  current: () => boolean;
+  expected?: WorkspaceWarmupSpec;
+  reposConfirmed?: boolean;
+  treeConfirmed?: boolean;
+  maxAgeMs?: number;
+}
+
+export interface WorkspaceWarmupRpc {
+  cachedRepos?: () => RepoList | undefined;
+  cachedWorktrees?: (repo?: string) => WorktreeList | undefined;
+  readReposCatalog?: (force?: boolean) => Promise<RepoList>;
+  readWorktreesCatalog?: (repo?: string, limit?: number, force?: boolean) => Promise<WorktreeList>;
+}
+
+export interface WorkspaceWarmupReadOptions extends WorkspaceWarmupParams {
+  spec?: WorkspaceWarmupSpec;
+  current?: () => boolean;
+  repos?: boolean;
+  worktrees?: boolean;
+}
+
+const WORKSPACE_WARM_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+// Canonical warmup specification shared with the page's own catalog reads.
+export function createWorkspaceWarmupSpec(params: WorkspaceWarmupParams): WorkspaceWarmupSpec {
+  const repoIds: string[] = Array.isArray(params.repoIds) ? params.repoIds.slice() : [];
+  const repoAll = repoIds.length === 0;
+  const onlyRepo = repoIds.length === 1 ? repoIds[0] : '';
+  const worktreeScope = params.cachedTruncated === true && onlyRepo ? 'id:' + onlyRepo : undefined;
+  const forceRepos = params.forceRepos === true;
+  const forceWorktrees = params.forceWorktrees === true;
+  const canonicalKey = JSON.stringify([params.hostId, params.identity, params.epoch, repoIds, repoAll,
+    onlyRepo, worktreeScope ?? '']);
+  return {
+    hostId: params.hostId, identity: params.identity, epoch: params.epoch, repoIds, repoAll, onlyRepo,
+    worktreeScope, worktreeAll: !onlyRepo, forceRepos, forceWorktrees, canonicalKey
+  };
+}
+
+// Pure guard: a late cached snapshot may only be applied while host, pairing,
+// epoch and canonical parameters still match and no confirmed data exists.
+export function applyWarmupSnapshot(snapshot: WorkspaceWarmupSnapshot, guard: WorkspaceWarmupGuard,
+  applyRepos?: (catalog: RepoList) => void, applyWorktrees?: (listing: WorktreeList) => void): boolean {
+  if (!snapshot || !guard || typeof guard.current !== 'function') return false;
+  const spec = snapshot.spec;
+  if (!spec || !guard.hostId || !guard.identity || !Number.isFinite(guard.epoch) || guard.epoch <= 0) return false;
+  if (spec.hostId !== guard.hostId || spec.identity !== guard.identity || spec.epoch !== guard.epoch) return false;
+  if (guard.expected) {
+    if (guard.expected.hostId !== guard.hostId || guard.expected.identity !== guard.identity ||
+      guard.expected.epoch !== guard.epoch || guard.expected.canonicalKey !== spec.canonicalKey) return false;
+  }
+  const maxAgeMs = typeof guard.maxAgeMs === 'number' && Number.isFinite(guard.maxAgeMs) && guard.maxAgeMs >= 0 ?
+    guard.maxAgeMs : WORKSPACE_WARM_MAX_AGE_MS;
+  if (typeof snapshot.savedAt !== 'number' || !Number.isFinite(snapshot.savedAt) || snapshot.savedAt <= 0) return false;
+  const age = Date.now() - snapshot.savedAt;
+  if (age < 0 || age > maxAgeMs) return false;
+  if (!guard.current()) return false;
+  let applied = false;
+  if (snapshot.repos && guard.reposConfirmed !== true && typeof applyRepos === 'function' && guard.current()) {
+    applyRepos(snapshot.repos);
+    applied = true;
+  }
+  if (snapshot.worktrees && guard.treeConfirmed !== true && typeof applyWorktrees === 'function' && guard.current()) {
+    applyWorktrees(snapshot.worktrees);
+    applied = true;
+  }
+  return applied;
+}
+
+// Pure read helper: reuses the shared catalog readers and emits no page state,
+// Notice/Toast or snapshot writes. A failed read simply yields no value.
+export async function warmWorkspaceReadOnly(rpc: WorkspaceWarmupRpc,
+  options: WorkspaceWarmupReadOptions): Promise<WorkspaceWarmupSnapshot | undefined> {
+  const spec = options.spec ?? createWorkspaceWarmupSpec(options);
+  if (!spec.hostId || !spec.identity || !Number.isFinite(spec.epoch) || spec.epoch <= 0) return undefined;
+  const alive = (): boolean => typeof options.current !== 'function' || options.current();
+  if (!alive()) return undefined;
+  const wantRepos = options.repos !== false;
+  const wantWorktrees = options.worktrees !== false;
+  let repos: RepoList | undefined;
+  let worktrees: WorktreeList | undefined;
+  if (wantRepos) {
+    const cached = typeof rpc.cachedRepos === 'function' ? rpc.cachedRepos() : undefined;
+    if (cached) {
+      repos = cached;
+    } else if (typeof rpc.readReposCatalog === 'function') {
+      try {
+        repos = await rpc.readReposCatalog(spec.forceRepos);
+      } catch {
+        repos = undefined;
+      }
+    }
+    if (!alive()) return undefined;
+  }
+  if (wantWorktrees) {
+    const scoped = typeof rpc.cachedWorktrees === 'function' ? rpc.cachedWorktrees(spec.worktreeScope) : undefined;
+    const cached = scoped ?? (typeof rpc.cachedWorktrees === 'function' ? rpc.cachedWorktrees() : undefined);
+    if (cached) {
+      worktrees = cached;
+    } else if (typeof rpc.readWorktreesCatalog === 'function') {
+      try {
+        worktrees = await rpc.readWorktreesCatalog(spec.worktreeScope, undefined, spec.forceWorktrees);
+      } catch {
+        worktrees = undefined;
+      }
+    }
+    if (!alive()) return undefined;
+  }
+  if (!repos && !worktrees) return undefined;
+  const snapshot: WorkspaceWarmupSnapshot = { spec, savedAt: Date.now(), repos, worktrees };
+  return snapshot;
+}
+
 enum WorkspaceGrouping { Repository, Unread, None }
 enum WorkspaceOrder { Host, Activity, Name }
 
@@ -439,8 +587,10 @@ export struct WorkspaceListPage {
     }
     const rpc = this.service!.rpcFor(this.hostId);
     const all = rpc.cachedWorktrees();
-    const onlyRepo = this.filters.repoIds.length === 1 ? this.filters.repoIds[0] : '';
-    const scope = all?.truncated && onlyRepo ? 'id:' + onlyRepo : undefined;
+    const spec = createWorkspaceWarmupSpec({ hostId: this.hostId, identity: this.identity, epoch: this.epoch,
+      repoIds: this.filters.repoIds, forceWorktrees: force, cachedTruncated: all?.truncated === true });
+    const onlyRepo = spec.onlyRepo;
+    const scope = spec.worktreeScope;
     if (scope !== this.scope) {
       this.scope = scope;
       this.treeRead.cancel();
@@ -449,7 +599,7 @@ export struct WorkspaceListPage {
     if (cached && this.worktrees !== cached.worktrees) {
       this.applyWorktrees(cached);
     }
-    this.treeRead.ensure<WorktreeList>(this.pageId, 'worktree.list', this.epoch, !onlyRepo, force,
+    this.treeRead.ensure<WorktreeList>(this.pageId, 'worktree.list', this.epoch, spec.worktreeAll, spec.forceWorktrees,
       () => {
         const epoch = this.epoch;
         const host = this.hostId;
@@ -458,7 +608,7 @@ export struct WorkspaceListPage {
             this.updateRows();
           }
         }).catch(() => {});
-        return !scope && refreshed ? refreshed : rpc.readWorktreesCatalog(scope, undefined, force);
+        return !scope && refreshed ? refreshed : rpc.readWorktreesCatalog(scope, undefined, spec.forceWorktrees);
       }, listing => {
         this.treeConfirmed = true;
         if (!scope) {
@@ -477,12 +627,14 @@ export struct WorkspaceListPage {
       return;
     }
     const rpc = this.service!.rpcFor(this.hostId);
+    const spec = createWorkspaceWarmupSpec({ hostId: this.hostId, identity: this.identity, epoch: this.epoch,
+      repoIds: this.filters.repoIds, forceRepos: force });
     const cached = rpc.cachedRepos();
     if (cached && cached !== this.repoCatalog) {
       this.applyRepos(cached);
     }
-    this.repoRead.ensure<RepoList>(this.pageId, 'repo.list', this.epoch, this.filters.repoIds.length === 0, force,
-      () => rpc.readReposCatalog(force), listing => {
+    this.repoRead.ensure<RepoList>(this.pageId, 'repo.list', this.epoch, spec.repoAll, spec.forceRepos,
+      () => rpc.readReposCatalog(spec.forceRepos), listing => {
         this.reposConfirmed = true;
         snapshots.write(this.hostId, snapshotKind('repos', this.identity), { repos: listing.repos });
         this.applyRepos(listing);
