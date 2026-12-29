@@ -167,7 +167,7 @@ function attachmentPage() {
   const rpc={prepareChatMessage:(id,f,t,photos)=>({envelope:{clientOperationId:'one',sessionId:id},body:{blocks:photos.map(path=>({path,type:'image-ref'}))}}),
     sendChat:async()=>{calls.push('submit');return {ok:true};}};
   const actions={pick:async()=>[item('mock.jpg')],upload:async()=>({path:'mock'})};
-  const ui=handlers(pane,'imagesAllowed attachmentHint pickAttachments canPasteImages pasteImages preupload transferAttachment retryAttachment submitChat send settleSend rewindBinding loadChatOptions setChatOption',{
+  const ui=handlers(pane,'imagesAllowed attachmentHint pickAttachments canPasteImages pasteImages preupload transferAttachment retryAttachment submitChat send settleSend rewindBinding loadChatOptions syncChatOptions setChatOption',{
     visible:true,active:true,online:true,phoneAttachments:true,previewIdentity:identity,hostId:'h',sessionId:'chat',
     connectionEpoch:1,canWrite:true,generation:1,modelRevision:0,draft:new ChatDraft(),timeline:{fence:2,journalEpoch:'j',trackFence:noop},
     optionsRequest:0,optionsBinding:'',getUIContext:()=>({getHostContext:noop}),
@@ -209,6 +209,7 @@ test('D5 stale model replies, picker, transfer, retry and final image send canno
   rpc.readChatOptions=()=>options.promise;
   const waiting=ui.loadChatOptions(1);
   assert.equal(ui.imagesAllowed(),false);
+  ui.timeline.fence++; // Supersede the pending binding. Same-binding reads now share one request.
   rpc.readChatOptions=async()=>({current:{},acceptsImages:false});
   await ui.loadChatOptions(1);
   options.resolve({current:{},acceptsImages:true});
