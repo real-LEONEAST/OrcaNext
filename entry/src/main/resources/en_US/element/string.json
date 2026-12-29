@@ -197,6 +197,8 @@
     { "name": "session_pr_checks", "value": "PR checks" },
     { "name": "session_close_tab", "value": "Close tab" },
     { "name": "session_tabs", "value": "Session tabs" },
+    { "name": "session_drawer_source", "value": "Source Control" },
+    { "name": "session_drawer_checks", "value": "Checks" },
     { "name": "session_group_conversation", "value": "Conversation" },
     { "name": "session_group_tools", "value": "Tools" },
     { "name": "session_group_tabs", "value": "Tabs" },

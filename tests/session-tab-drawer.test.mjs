@@ -10,6 +10,7 @@ import { publishedSession } from '../entry/src/main/ets/ui/models/LaunchPlace.et
 import { publishedTabCount } from '../entry/src/main/ets/ui/models/OfficialParity.ets';
 import { tabBadgeText } from '../entry/src/main/ets/ui/models/DrawerTabs.ets';
 import * as management from '../entry/src/main/ets/ui/models/SessionManagement.ets';
+import * as drawer from '../entry/src/main/ets/ui/models/SessionDrawer.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 
 const read = path => readFileSync(new URL('../entry/src/main/ets/' + path + '.ets', import.meta.url), 'utf8').replaceAll('\r', '');
@@ -25,18 +26,19 @@ function pageFor(tabs = [chat, next, web]) {
   const names = ['setTabsOpen', 'drawerChanged', 'tabsAction', 'chooseTab', 'select', 'selectMode', 'publishView',
     'openNewTab', 'creationBusy', 'canLaunch', 'tabsClosed', 'cancelBrowserFocus', 'applyTabs', 'applyTabSnapshot',
     'missingSession', 'runSessionMenuAction', 'beginTabAction', 'tabScope', 'tabActionReason', 'canSubmitTabAction',
-    'submitTabAction', 'updatePresence', 'createdSession'];
+    'submitTabAction', 'updatePresence', 'createdSession', 'prepareDrawer', 'drawerActive', 'openDrawerTool', 'openTools'];
   const methods = names.map(name => session.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
   const js = ts.transpileModule('class Page {\n' + methods.join('\n') + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
-  const deps = { ...management, ConnectionState, ViewedPane, viewedTabPane, publishedTabCount, publishedSession,
+  const deps = { ...management, ...drawer, ConnectionState, ViewedPane, viewedTabPane, publishedTabCount, publishedSession,
     tabBadgeText, detailKey, RpcError, localized: String, localizedArgs: String, $r: String, friendlyError: String,
     PANEL_MS: 200, Curve: { EaseOut: 1 }, motionAnimateParam: ms => ms };
   const page = Function(...Object.keys(deps), js + 'return new Page();')(...Object.values(deps));
   Object.assign(page, {
     state: ConnectionState.Connected, present: true, visible: true, hostId: 'h', identity: 'pair', connectionEpoch: 1, version: -1,
     isCurrentRoute: () => true, connectedTo: () => true, worktree: { id: 'tree' }, exactSession: 'A',
+    service: { catalog: { peek() {} } },
     views: [], tabs: [], drafts: new Drafts(), selection: {}, selectionVersion: 0, unavailableWrites: [],
     onSelection() {}, onRestoreMissing() {}, launchDraft: {}, stopTabs() {}, browserFocusRequest: 0,
     bindDrawer(dismiss) { this.dismiss = dismiss; }, coverage: [], onView(view) { this.coverage.push(view?.covered); },
@@ -158,7 +160,7 @@ test('menu close is single-flight, retains the tab on refusal and allows explici
       if (++writes === 1) throw new Error('refused');
     }
   };
-  page.service = { rpcFor: () => rpc };
+  page.service.rpcFor = () => rpc;
   page.runSessionMenuAction({ id: 'close', enabled: true, tabId: 'a' });
   assert.equal(page.detailSheetOpen, true);
   await Promise.all([page.submitTabAction(), page.submitTabAction()]);
@@ -173,4 +175,47 @@ test('menu close is single-flight, retains the tab on refusal and allows explici
   page.tabsAction().action();
   page.chooseTab(next, 'chat');
   assert.equal(page.views[0].target, 'B');
+});
+
+test('a single chat can open existing tools without exposing its tail, GitHub checks require a current slug', async () => {
+  const page = pageFor([chat]);
+  page.worktree = { id: 'tree', repoId: 'project', displayName: 'main', branch: 'refs/heads/main' };
+  const repo = { id: 'project', displayName: 'Orca' };
+  page.service.catalog.peek = () => ({ repos: [repo] });
+  let probes = 0;
+  const rpc = { workspace: { async githubRepo(id) {
+    assert.equal(id, 'id:project');
+    if (++probes === 1) throw Error('offline');
+    return { owner: 'test', repo: 'Orca' };
+  } } };
+  page.service.rpcFor = () => rpc;
+  const button = page.tabsAction();
+  assert.equal(button.badgeText, '1');
+  button.action();
+  await new Promise(resolve => setImmediate(resolve));
+  page.openDrawerTool('pr');
+  assert.equal(page.detailSheetOpen, false);
+  page.dismiss();
+  for (const mode of ['git', 'files', 'pr']) {
+    button.action();
+    await new Promise(resolve => setImmediate(resolve));
+    page.coverage.length = 0;
+    page.openDrawerTool(mode);
+    page.openDrawerTool('files');
+    assert.equal(page.toolsMode, mode);
+    assert.equal(page.detailSheet, 'workspace');
+    assert.ok(page.detailSheetOpen && !page.tabsOpen && page.coverage.every(Boolean));
+    page.detailSheetOpen = false;
+  }
+  assert.equal(probes, 2);
+  assert.equal(drawer.drawerSubtitle(page.worktree, repo), 'Orca');
+  assert.equal(drawer.drawerSubtitle({ ...page.worktree, branch: 'refs/heads/topic' }, repo), 'topic');
+  assert.equal(drawer.drawerSubtitle(page.worktree, { displayName: 'main' }), '');
+  assert.equal(drawer.drawerFiles({ id: 'folder:abc' }), true);
+  assert.equal(drawer.drawerGit({ id: 'folder:abc', repoId: 'abc' }), false);
+  for (const tree of [{ id: 'global-floating-terminal', repoId: 'x' }, { id: 'runtime:temp', repoId: 'x' },
+    { id: 'orphan' }, { ...page.worktree, isArchived: true }]) {
+    assert.equal(drawer.drawerFiles(tree), false);
+    assert.equal(drawer.drawerGit(tree), false);
+  }
 });

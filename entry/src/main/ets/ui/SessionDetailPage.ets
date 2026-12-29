@@ -11,7 +11,7 @@ import { BOTS_ITEMS } from '../rpc/BotRpc';
 import {
   BROWSER_FLOATING_WORKSPACE, BROWSER_HISTORY, BROWSER_PAGE_PROMPTS, BROWSER_SCREENCAST, BROWSER_STOP
 } from '../rpc/BrowserProtocol';
-import { RuntimeRpc, SessionTab, SessionTabs, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
+import { Repo, RepoList, RuntimeRpc, SessionTab, SessionTabs, SessionTabsEvent, Worktree } from '../rpc/RuntimeRpc';
 import { TERMINAL_CREATE_REPLAY } from '../rpc/TerminalStream';
 import { RpcError } from '../rpc/RpcConnection';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
@@ -20,7 +20,8 @@ import { ChatPane } from './ChatPane';
 import { BrowserPane } from './BrowserPane';
 import { Notice, actionFocus } from './Chrome';
 import { DetailHeader, HeaderQuickAction } from './DetailHeader';
-import { IconButton } from './IconControls';
+import { IconButton, UiIcon } from './IconControls';
+import { drawerFiles, drawerGit, drawerSubtitle, drawerTitle } from './models/SessionDrawer';
 import { BotDrawerTabsFab } from './BotDrawerTabsSection';
 import { NewTabSheet } from './NewTabSheet';
 import { drawerScrollBottomPadding, safeGestureInset, tabBadgeText } from './models/DrawerTabs';
@@ -128,6 +129,9 @@ export struct SessionDetailPage {
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @State @Watch('drawerChanged') private tabsOpen: boolean = false;
+  @State private drawerRepo?: Repo = undefined;
+  @State private checksAvailable: boolean = false;
+  private checksScope = '';
   @State @Watch('publishView') private launchOpen: boolean = false;
   @State private launchDraft: AgentLaunchDraft = new AgentLaunchDraft();
   @State private agentOpen: boolean = false;
@@ -1064,6 +1068,43 @@ export struct SessionDetailPage {
   private drawerChanged(): void {
     this.publishView();
     this.bindDrawer?.(this.tabsOpen ? () => this.setTabsOpen(false) : undefined);
+    if (this.tabsOpen) this.prepareDrawer();
+  }
+
+  private prepareDrawer(): void {
+    const tree = this.worktree!;
+    const epoch = this.connectionEpoch;
+    const host = this.hostId;
+    if (!this.connectedTo(host, epoch)) return;
+    this.drawerRepo = this.service!.catalog.peek<RepoList>('workspaces', this.identity, host, epoch, 'repos')
+      ?.repos.find(repo => repo.id === tree.repoId);
+    if (!drawerGit(tree, this.drawerRepo) || tree.branch?.trim() === 'HEAD') return;
+    // The existing PR page supports GitHub only. Probe once per connected project, retry transient failures.
+    const scope = JSON.stringify([host, this.identity, epoch, tree.repoId]);
+    if (this.checksScope === scope) return;
+    this.checksScope = scope;
+    this.checksAvailable = false;
+    const rpc = this.service!.rpcFor(host);
+    rpc.workspace.githubRepo('id:' + tree.repoId).then(slug => {
+      if (this.checksScope === scope && this.connectedTo(host, epoch) && this.service!.rpcFor(host) === rpc) {
+        this.checksAvailable = !!slug?.owner?.trim() && !!slug.repo?.trim();
+      }
+    }).catch(() => {
+      if (this.checksScope === scope) this.checksScope = '';
+    });
+  }
+
+  private drawerActive(): boolean {
+    return this.tabsOpen && this.present && this.isCurrentRoute() && !this.detailSheetOpen && !this.launchOpen &&
+      this.connectedTo(this.hostId, this.connectionEpoch);
+  }
+
+  private openDrawerTool(mode: string): void {
+    if (!this.drawerActive() || !drawerFiles(this.worktree!) ||
+      (mode !== 'files' && !drawerGit(this.worktree!, this.drawerRepo)) ||
+      (mode === 'pr' && !this.checksAvailable)) return;
+    this.openTools(mode);
+    this.setTabsOpen(false);
   }
 
   private setTabsOpen(open: boolean): void {
@@ -1280,6 +1321,22 @@ export struct SessionDetailPage {
   }
 
   @Builder
+  drawerTool(mode: string, label: Resource, icon: Resource) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        UiIcon({ glyph: icon, iconSize: 20, tint: $r('app.color.orca_secondary') })
+        Text(label).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+          .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        UiIcon({ glyph: $r('app.media.ui_chevron_right'), iconSize: 15, tint: $r('app.color.orca_muted') })
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+      .backgroundColor(Color.Transparent).borderRadius(RADIUS.control).accessibilityText(localized(label))
+      .onClick(() => this.openDrawerTool(mode))
+      .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+  }
+
+  @Builder
   tabDrawer() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column().width('100%').height('100%')
@@ -1291,19 +1348,35 @@ export struct SessionDetailPage {
       Column({ space: 8 }) {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
-            Text(worktreeTitle(this.worktree!))
+            Text(drawerTitle(this.worktree!, localized($r('app.string.session_workspace'))))
               .fontSize(NAV_TITLE.fontSize).lineHeight(lineHeightFp(NAV_TITLE))
               .fontWeight(NAV_TITLE.fontWeight).fontColor($r('app.color.orca_ink'))
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text($r('app.string.session_tabs'))
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.state === ConnectionState.Connected ?
+              drawerSubtitle(this.worktree!, this.drawerRepo) || connectionLabel(this.state) : connectionLabel(this.state))
               .fontSize(NAV_SUBTITLE.fontSize).lineHeight(lineHeightFp(NAV_SUBTITLE))
               .fontColor($r('app.color.orca_secondary')).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           IconButton({ glyph: $r('app.media.ui_x'), label: localized($r('app.string.action_close')),
             action: () => this.setTabsOpen(false) })
         }.width('100%').padding({ left: 18, right: 8, top: 10, bottom: 4 }).alignItems(VerticalAlign.Center)
         Stack({ alignContent: Alignment.BottomEnd }) {
           List() {
+            if (this.state === ConnectionState.Connected && drawerFiles(this.worktree!)) {
+              ListItem() {
+                Column() {
+                  if (drawerGit(this.worktree!, this.drawerRepo)) {
+                    this.drawerTool('git', $r('app.string.session_drawer_source'), $r('app.media.ui_git_branch'))
+                  }
+                  this.drawerTool('files', $r('app.string.session_tab_file'), $r('app.media.repo_folder'))
+                  if (drawerGit(this.worktree!, this.drawerRepo) && this.checksAvailable) {
+                    this.drawerTool('pr', $r('app.string.session_drawer_checks'), $r('app.media.ui_list_checks'))
+                  }
+                  Divider().color($r('app.color.orca_outline')).margin({ top: 6, bottom: 6 })
+                }
+              }
+            }
             if (!this.tabsReady || !this.tabs.length) {
               ListItem() {
                 Text(this.tabsReady ? $r('app.string.session_empty') : this.problem ||

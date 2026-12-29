@@ -197,6 +197,8 @@
     { "name": "session_pr_checks", "value": "PR 检查" },
     { "name": "session_close_tab", "value": "关闭标签" },
     { "name": "session_tabs", "value": "会话标签" },
+    { "name": "session_drawer_source", "value": "源代码管理" },
+    { "name": "session_drawer_checks", "value": "检查项" },
     { "name": "session_group_conversation", "value": "会话" },
     { "name": "session_group_tools", "value": "工具" },
     { "name": "session_group_tabs", "value": "标签" },
