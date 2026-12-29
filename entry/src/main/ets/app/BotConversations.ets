@@ -135,9 +135,9 @@ function restoreAgent(rpc: RuntimeRpc, bot: DesktopBot, chat: BotConversation, s
 
 async function readChats(rpc: RuntimeRpc, bot: DesktopBot, mobile: boolean, force: boolean = false): Promise<BotConversation[]> {
   if (!mobile) {
-    return (await rpc.listBotConversations(bot.id, force)).chats;
+    return (await (force ? rpc.listBotConversations(bot.id, true) : rpc.listBotConversations(bot.id))).chats;
   }
-  const tree = await rpc.readBotChatTree(bot.id, force);
+  const tree = await (force ? rpc.readBotChatTree(bot.id, true) : rpc.readBotChatTree(bot.id));
   // "run" addresses a terminal. Only the desktop can certify a successful,
   // run-only conversation via foldableRunOf.
   return tree.chats.filter(row => !row.run).map((row: RuntimeBotChatTreeRow): BotConversation => {
