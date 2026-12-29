@@ -1,4 +1,6 @@
 import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnapshotCache';
+import type { Snapshot } from '../storage/EncryptedSnapshotCache';
+import type { AvatarTarget } from '../storage/BotAvatarCache';
 import type { SharedNeedsYou } from './BotItemCounts';
 import { bindBotDirectory, botCapabilities } from './BotConversations';
 import { PreviewCounters, PreviewStats } from './SharedCatalog';
@@ -8,6 +10,7 @@ import { BOTS_MOBILE, BotLiveState, collectBotLiveEvidence, summarizeBotLive } f
 import { RpcError } from '../rpc/RpcConnection';
 import { BotSidebarFolder, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { botCreateTarget, BotCreateTarget } from '../ui/models/BotCreateTargets';
+import { botAvatarAppearance } from '../ui/models/BotAvatar';
 import { ConnectionState } from '../session/HostSession';
 import { HostSnapshot, OrcaClientService } from './OrcaClientService';
 
@@ -43,6 +46,54 @@ export interface HomeBotHost extends SyncState {
   folders: BotSidebarFolder[];
   groups: BotGroup[];
   creation?: BotCreateTarget;
+}
+
+// Optional eager live-summary bounds. Omitting options keeps the legacy
+// bounded default; passing options restricts reads to the visible or selected Bot.
+export interface HomeBotsSyncOptions {
+  visibleBotIds?: string[];
+  selectedBotId?: string;
+  eagerChatTreeLimit?: number;
+}
+
+export interface HomeBotsWarmHost {
+  hostId: string;
+  identity: string;
+  epoch?: number;
+  name?: string;
+  online?: boolean;
+  current?: () => boolean;
+}
+
+export interface HomeBotsWarmOptions extends HomeBotsSyncOptions {
+  hosts?: HomeBotsWarmHost[];
+  current?: () => boolean;
+  includeGroups?: boolean;
+  maxAgeMs?: number;
+  maxAvatarTargets?: number;
+}
+
+export interface HomeBotsWarmResult {
+  rows: HomeBotRow[];
+  hosts: HomeBotHost[];
+  avatarTargets: AvatarTarget[];
+  listings: number;
+  groups: number;
+  discarded: number;
+}
+
+export type ReadOnlySnapshotPeek = (hostId: string, kind: string) => Promise<Snapshot | undefined>;
+
+interface WarmHomePreview {
+  hostId: string;
+  identity: string;
+  epoch: number;
+  savedAt: number;
+  name: string;
+  online: boolean;
+  listing?: DesktopBotList;
+  groups?: BotGroup[];
+  options?: HomeBotsSyncOptions;
 }
 
 interface BotLiveCache {
@@ -102,6 +153,8 @@ class BotCatalog {
   readonly liveQueue = new Set<string>();
   loadingLive = false;
   readonly live = new Map<string, BotLiveCache>();
+  syncOptions?: HomeBotsSyncOptions;
+  restrictedLive = false;
 
   constructor(host: HostSnapshot, prior?: BotCatalog) {
     this.identity = pairingScope(host.profile);
@@ -111,6 +164,8 @@ class BotCatalog {
     this.lastSyncedAt = prior?.lastSyncedAt;
     this.epoch = host.connectionEpoch;
     this.name = host.profile.name;
+    this.syncOptions = prior?.syncOptions;
+    this.restrictedLive = prior?.restrictedLive ?? false;
   }
 }
 
@@ -145,9 +200,143 @@ export function previewBots(bots: HomeBotRow[], agents: AgentActivityRow[]): Hom
 
 const LIVE_SUMMARY_LIMIT = 8;
 const LIVE_SUMMARY_CONCURRENCY = 2;
+const WARMUP_AVATAR_LIMIT = 4;
+const DEFAULT_EAGER_CHAT_TREE_LIMIT = 4;
+const DEFAULT_WARM_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+function hasVisibilityOptions(options: HomeBotsSyncOptions): boolean {
+  return options.visibleBotIds !== undefined || options.selectedBotId !== undefined ||
+    options.eagerChatTreeLimit !== undefined;
+}
+
+function copySyncOptions(options: HomeBotsSyncOptions): HomeBotsSyncOptions {
+  const copy: HomeBotsSyncOptions = {};
+  if (options.visibleBotIds !== undefined) {
+    copy.visibleBotIds = options.visibleBotIds.slice();
+  }
+  if (options.selectedBotId !== undefined) {
+    copy.selectedBotId = options.selectedBotId;
+  }
+  if (options.eagerChatTreeLimit !== undefined) {
+    copy.eagerChatTreeLimit = options.eagerChatTreeLimit;
+  }
+  return copy;
+}
+
+function validListingBots(bots: DesktopBot[]): DesktopBot[] {
+  const valid: DesktopBot[] = [];
+  const seen = new Set<string>();
+  bots.forEach(bot => {
+    if (typeof bot?.id === 'string' && bot.id && typeof bot.name === 'string' && bot.name.trim() &&
+      !seen.has(bot.id)) {
+      seen.add(bot.id);
+      valid.push(bot);
+    }
+  });
+  return valid;
+}
+
+function eagerLimit(value?: number, fallback: number = DEFAULT_EAGER_CHAT_TREE_LIMIT): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(LIVE_SUMMARY_LIMIT, Math.floor(value)));
+}
+
+export function selectEagerLiveBotIds(bots: DesktopBot[], requestedBotIds?: string[],
+  options?: HomeBotsSyncOptions): string[] {
+  const valid = validListingBots(bots);
+  if (requestedBotIds !== undefined) {
+    const wanted = new Set<string>();
+    requestedBotIds.forEach(id => {
+      if (typeof id === 'string' && id) wanted.add(id);
+    });
+    const requested: string[] = [];
+    const added = new Set<string>();
+    valid.forEach(bot => {
+      if (wanted.has(bot.id) && !added.has(bot.id)) {
+        added.add(bot.id);
+        requested.push(bot.id);
+      }
+    });
+    return requested.slice(0, LIVE_SUMMARY_LIMIT);
+  }
+  if (!options) {
+    return valid.slice(0, LIVE_SUMMARY_LIMIT).map(bot => bot.id);
+  }
+  const limit = eagerLimit(options.eagerChatTreeLimit);
+  if (limit <= 0) return [];
+  const selected = typeof options.selectedBotId === 'string' ? options.selectedBotId.trim() : '';
+  const visible = new Set<string>();
+  (options.visibleBotIds ?? []).forEach(id => {
+    if (typeof id === 'string' && id.trim()) visible.add(id.trim());
+  });
+  const byId = new Map<string, DesktopBot>();
+  valid.forEach(bot => byId.set(bot.id, bot));
+  const ordered: string[] = [];
+  const added = new Set<string>();
+  if (selected && byId.has(selected)) {
+    ordered.push(selected);
+    added.add(selected);
+  }
+  valid.forEach(bot => {
+    if (added.has(bot.id)) return;
+    if (bot.id === selected || visible.has(bot.id)) {
+      ordered.push(bot.id);
+      added.add(bot.id);
+    }
+  });
+  return ordered.slice(0, limit);
+}
+
+function orderedBots(bots: DesktopBot[], options?: HomeBotsSyncOptions): DesktopBot[] {
+  const valid = validListingBots(bots);
+  if (!options) return valid;
+  const selected = typeof options.selectedBotId === 'string' ? options.selectedBotId.trim() : '';
+  const visible = new Set<string>();
+  (options.visibleBotIds ?? []).forEach(id => {
+    if (typeof id === 'string' && id.trim()) visible.add(id.trim());
+  });
+  const byId = new Map<string, DesktopBot>();
+  valid.forEach(bot => byId.set(bot.id, bot));
+  const ordered: DesktopBot[] = [];
+  const added = new Set<string>();
+  const chosen = selected ? byId.get(selected) : undefined;
+  if (chosen) {
+    ordered.push(chosen);
+    added.add(selected);
+  }
+  valid.forEach(bot => {
+    if (added.has(bot.id)) return;
+    if (bot.id === selected || visible.has(bot.id)) {
+      ordered.push(bot);
+      added.add(bot.id);
+    }
+  });
+  return ordered;
+}
+
+function validWarmTime(savedAt?: number, maxAgeMs: number = DEFAULT_WARM_MAX_AGE_MS): boolean {
+  if (typeof savedAt !== 'number' || !Number.isFinite(savedAt) || savedAt <= 0) return false;
+  const age = Date.now() - savedAt;
+  return age >= 0 && age <= maxAgeMs;
+}
+
+function previewRowsFor(hostId: string, hostName: string, identity: string, listing?: DesktopBotList,
+  savedAt: number = 0): HomeBotRow[] {
+  if (!listing || listing.botsEnabled === false || !Array.isArray(listing.bots)) return [];
+  const rows: HomeBotRow[] = [];
+  validListingBots(listing.bots).forEach(bot => {
+    rows.push({
+      key: scopedKey(hostId, bot.id), hostId, pairing: identity, hostName, bot, stale: true,
+      syncing: false, lastSyncedAt: savedAt || undefined, needsYou: false, needsYouCount: 0,
+      workingCount: 0, unread: false
+    });
+  });
+  return rows;
+}
 
 export class HomeBots {
   private readonly previews = new PreviewCounters();
+  private readonly warmPreviews = new Map<string, WarmHomePreview>();
 
   cacheStats(): PreviewStats {
     return this.previews.stats();
@@ -158,6 +347,13 @@ export class HomeBots {
   private readonly publish: (rows: HomeBotRow[], hosts: HomeBotHost[], settled: boolean) => void;
   private syncing = false;
   private sharedNeedsYou?: SharedNeedsYou;
+
+  setSyncOptions(options?: HomeBotsSyncOptions): void {
+    this.catalogs.forEach(catalog => {
+      catalog.syncOptions = options ? copySyncOptions(options) : undefined;
+      catalog.restrictedLive = options !== undefined;
+    });
+  }
 
   setSharedNeedsYou(counts?: SharedNeedsYou): void {
     this.sharedNeedsYou = counts;
@@ -178,7 +374,8 @@ export class HomeBots {
   }
 
   sync(hosts: HostSnapshot[], refresh: boolean = false, includeLive: boolean = false,
-    includeGroups: boolean = false, discover: boolean = includeLive, refreshHostId?: string): void {
+    includeGroups: boolean = false, discover: boolean = includeLive, refreshHostId?: string,
+    options?: HomeBotsSyncOptions): void {
     this.catalogs.forEach((catalog, id) => {
       const host = hosts.find(value => value.profile.hostId === id);
       if (!host || host.fault?.action === 'pair' || pairingScope(host.profile) !== catalog.identity) {
@@ -198,6 +395,10 @@ export class HomeBots {
       const same = prior && prior.epoch === host.connectionEpoch &&
         prior.online === (host.state === ConnectionState.Connected);
       const catalog = same && prior ? prior : new BotCatalog(host, prior);
+      if (options !== undefined) {
+        catalog.syncOptions = copySyncOptions(options);
+        catalog.restrictedLive = true;
+      }
       this.catalogs.set(id, catalog);
       catalog.name = host.profile.name;
       if (!same && catalog.identity) this.preview(id, catalog, includeGroups);
@@ -252,6 +453,7 @@ export class HomeBots {
 
   stop(): void {
     this.catalogs.clear();
+    this.warmPreviews.clear();
     this.sharedNeedsYou = undefined;
   }
 
@@ -364,10 +566,10 @@ export class HomeBots {
 
   private async loadLiveSummaries(id: string, catalog: BotCatalog, current: () => boolean,
     botIds?: string[], forceLive: boolean = false): Promise<void> {
-    const bots = (catalog.listing?.bots ?? []).slice(0, LIVE_SUMMARY_LIMIT);
-    bots.forEach(bot => {
-      if (!botIds || botIds.includes(bot.id)) catalog.liveQueue.add(bot.id);
-    });
+    const bots = catalog.listing?.bots ?? [];
+    const eager = selectEagerLiveBotIds(bots, botIds,
+      catalog.restrictedLive ? catalog.syncOptions : undefined);
+    eager.forEach(botId => catalog.liveQueue.add(botId));
     if (catalog.loadingLive) return;
     catalog.loadingLive = true;
     let changed = false;
@@ -422,6 +624,154 @@ export class HomeBots {
     if (changed && current()) {
       this.update();
     }
+  }
+
+  // Read-only warmup: never publishes UI, writes snapshots, marks chats seen or
+  // adjusts unread/needs-you state. Callers decode at most one avatar at a time.
+  buildWarmupAvatarTargets(maxCount: number = WARMUP_AVATAR_LIMIT): AvatarTarget[] {
+    const limit = Math.max(0, Math.min(WARMUP_AVATAR_LIMIT,
+      Number.isFinite(maxCount) ? Math.floor(maxCount) : WARMUP_AVATAR_LIMIT));
+    if (limit <= 0) return [];
+    const targets: AvatarTarget[] = [];
+    const seen = new Set<string>();
+    const add = (hostId: string, identity: string, bot: DesktopBot): void => {
+      if (targets.length >= limit || !hostId || !identity || typeof bot?.id !== 'string' || !bot.id) return;
+      const upload = botAvatarAppearance(bot, hostId).upload;
+      if (!upload) return;
+      const key = JSON.stringify([hostId, identity, bot.id, upload]);
+      if (seen.has(key)) return;
+      seen.add(key);
+      targets.push({ hostId, identity, botId: bot.id, upload });
+    };
+    this.catalogs.forEach((catalog, hostId) => {
+      if (targets.length >= limit || !catalog.identity || !catalog.listing) return;
+      orderedBots(catalog.listing.bots, catalog.restrictedLive ? catalog.syncOptions : undefined)
+        .forEach(bot => add(hostId, catalog.identity, bot));
+    });
+    this.warmPreviews.forEach(preview => {
+      if (targets.length >= limit || !preview.listing) return;
+      orderedBots(preview.listing.bots, preview.options)
+        .forEach(bot => add(preview.hostId, preview.identity, bot));
+    });
+    return targets;
+  }
+
+  async warmFromReadOnlyCache(peekFn: ReadOnlySnapshotPeek,
+    options: HomeBotsWarmOptions = {}): Promise<HomeBotsWarmResult> {
+    const result: HomeBotsWarmResult = {
+      rows: [], hosts: [], avatarTargets: [], listings: 0, groups: 0, discarded: 0
+    };
+    if (typeof peekFn !== 'function') return result;
+    const maxAgeMs = typeof options.maxAgeMs === 'number' && Number.isFinite(options.maxAgeMs) &&
+      options.maxAgeMs >= 0 ? options.maxAgeMs : DEFAULT_WARM_MAX_AGE_MS;
+    const syncOptions: HomeBotsSyncOptions | undefined = hasVisibilityOptions(options) ?
+      copySyncOptions(options) : undefined;
+    const hosts: HomeBotsWarmHost[] = [];
+    if (options.hosts !== undefined) {
+      options.hosts.forEach(host => hosts.push(host));
+    } else {
+      this.catalogs.forEach((catalog, hostId) => {
+        hosts.push({ hostId, identity: catalog.identity, epoch: catalog.epoch, name: catalog.name,
+          online: catalog.online });
+      });
+    }
+    const stored: string[] = [];
+    for (const host of hosts) {
+      if (!host || typeof host.hostId !== 'string' || !host.hostId || typeof host.identity !== 'string' ||
+        !host.identity) {
+        continue;
+      }
+      const alive = (): boolean => {
+        if (typeof options.current === 'function' && !options.current()) return false;
+        if (typeof host.current === 'function' && !host.current()) return false;
+        const current = this.catalogs.get(host.hostId);
+        if (current && (current.identity !== host.identity ||
+          (host.epoch !== undefined && current.epoch !== host.epoch))) return false;
+        return true;
+      };
+      if (!alive()) {
+        result.discarded++;
+        continue;
+      }
+      let page: Snapshot | undefined;
+      try {
+        page = await peekFn(host.hostId, snapshotKind('bots', host.identity));
+      } catch {
+        result.discarded++;
+        continue;
+      }
+      if (!alive()) {
+        result.discarded++;
+        continue;
+      }
+      const listing = page?.payload?.listing;
+      if (!listing || !Array.isArray(listing.bots) ||
+        !validWarmTime(page?.savedAt, maxAgeMs)) {
+        result.discarded++;
+        continue;
+      }
+      const savedAt = typeof page?.savedAt === 'number' ? page.savedAt : 0;
+      const bots = validListingBots(listing.bots);
+      if (listing.bots.length && !bots.length) {
+        result.discarded++;
+        continue;
+      }
+      let groups: BotGroup[] | undefined;
+      if (options.includeGroups === true) {
+        try {
+          const groupPage = await peekFn(host.hostId, snapshotKind('groups', host.identity));
+          if (!alive()) {
+            result.discarded++;
+            continue;
+          }
+          if (groupPage?.payload?.groups && Array.isArray(groupPage.payload.groups) &&
+            validWarmTime(groupPage.savedAt, maxAgeMs)) {
+            groups = groupPage.payload.groups;
+          }
+        } catch {
+          groups = undefined;
+        }
+      }
+      const key = JSON.stringify([host.hostId, host.identity]);
+      const existing = this.warmPreviews.get(key);
+      if (existing && existing.savedAt > savedAt) {
+        result.discarded++;
+        continue;
+      }
+      const catalog = this.catalogs.get(host.hostId);
+      const hostName = host.name ?? catalog?.name ?? host.hostId;
+      const epoch = host.epoch ?? catalog?.epoch ?? 0;
+      const online = host.online ?? catalog?.online ?? false;
+      const preview: WarmHomePreview = {
+        hostId: host.hostId, identity: host.identity, epoch, savedAt, name: hostName, online,
+        listing, groups, options: syncOptions ? copySyncOptions(syncOptions) : undefined
+      };
+      this.warmPreviews.set(key, preview);
+      stored.push(key);
+      result.listings++;
+      if (groups) result.groups++;
+      previewRowsFor(host.hostId, hostName, host.identity, listing, savedAt)
+        .forEach(row => result.rows.push(row));
+      const hostRow: HomeBotHost = {
+        hostId: host.hostId, hostName, folders: listing.botSidebarFolders?.folders ?? [],
+        groups: groups ?? [], stale: true, syncing: false, lastSyncedAt: savedAt,
+        groupsStale: !groups
+      };
+      result.hosts.push(hostRow);
+    }
+    if (typeof options.current === 'function' && !options.current()) {
+      stored.forEach(key => this.warmPreviews.delete(key));
+      result.rows = [];
+      result.hosts = [];
+      result.avatarTargets = [];
+      result.discarded += result.listings;
+      result.listings = 0;
+      result.groups = 0;
+      return result;
+    }
+    const maxTargets = options.maxAvatarTargets !== undefined ? options.maxAvatarTargets : WARMUP_AVATAR_LIMIT;
+    result.avatarTargets = this.buildWarmupAvatarTargets(maxTargets);
+    return result;
   }
 
   private update(): void {

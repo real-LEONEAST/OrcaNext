@@ -84,6 +84,19 @@ interface ReconnectingRows {
   active: AgentActivityRow[];
 }
 
+export interface AgentWarmScope {
+  hostId?: string;
+  identity?: string;
+  epoch?: number;
+}
+
+interface ActivityWarmPreview {
+  hostId: string;
+  identity: string;
+  epoch: number;
+  rows: AgentActivityRow[];
+}
+
 export interface HostTaskSummary {
   hostId: string;
   hostName: string;
@@ -338,6 +351,7 @@ export class AgentFeed {
 
   private readonly online = new Map<string, OnlineHost>();
   private readonly reconnecting = new Map<string, ReconnectingRows>();
+  private readonly warmPreviews = new Map<string, ActivityWarmPreview>();
   private readonly previews = new Map<string, string>();
   private readonly cursors = new Map<string, NotificationCursor>();
   private notices: AgentNotice[] = [];
@@ -389,6 +403,7 @@ export class AgentFeed {
     this.previews.clear();
     this.online.clear();
     this.reconnecting.clear();
+    this.warmPreviews.clear();
     this.published = undefined;
   }
 
@@ -422,6 +437,81 @@ export class AgentFeed {
     const host = this.online.get(hostId);
     return host?.received && !host.error && host.epoch === epoch && !this.reconnecting.has(hostId) ?
       host.worktreeRows : undefined;
+  }
+
+  // Fill a discardable read-only preview only while the caller's scope and
+  // generation are valid. Never writes snapshots, changes read state, emits
+  // notifications or overrides a confirmed online host.
+  warmActivityFromReadOnly(rows: AgentActivityRow[], scopeCheck: () => boolean, scope?: AgentWarmScope): number {
+    if (typeof scopeCheck !== 'function' || !scopeCheck()) return 0;
+    const grouped = new Map<string, AgentActivityRow[]>();
+    const identities = new Map<string, string>();
+    rows.forEach((row, index) => {
+      if (!row || typeof row.hostId !== 'string' || !row.hostId) return;
+      if (scope?.hostId && row.hostId !== scope.hostId) return;
+      if (typeof row.worktreeId !== 'string' || !row.worktreeId) return;
+      if (!row.tree || typeof row.tree.id !== 'string' || row.tree.id !== row.worktreeId) return;
+      if (typeof row.paneKey !== 'string') return;
+      const session = sessionIdForPane(row.paneKey);
+      const identity = scope?.identity ?? row.previewPairing;
+      if (typeof identity !== 'string' || !identity) return;
+      const priorIdentity = identities.get(row.hostId);
+      if (priorIdentity && priorIdentity !== identity) return;
+      identities.set(row.hostId, identity);
+      const host = this.online.get(row.hostId);
+      if (host && (host.identity !== identity ||
+        (scope?.epoch !== undefined && host.epoch !== scope.epoch))) return;
+      if (host && host.received && !host.error && !this.reconnecting.has(row.hostId)) return;
+      if (this.previews.size > 0 && this.previews.get(row.hostId) !== identity) return;
+      const copy = copyAgentRow(row, row.status === 'done' ? 'done' : 'unverifiable', false);
+      copy.key = JSON.stringify([row.hostId, 'warm', identity, session || String(index)]);
+      copy.previewPairing = identity;
+      copy.paneKey = session ? chatPaneKey(session) : '';
+      copy.paneUnread = false;
+      copy.parentPaneKey = undefined;
+      const list = grouped.get(row.hostId) ?? [];
+      list.push(copy);
+      grouped.set(row.hostId, list);
+    });
+    if (!scopeCheck()) return 0;
+    let accepted = 0;
+    grouped.forEach((list, hostId) => {
+      const identity = identities.get(hostId) ?? '';
+      if (!identity || !list.length) return;
+      const host = this.online.get(hostId);
+      if (host && host.received && !host.error && !this.reconnecting.has(hostId)) return;
+      const epoch = scope?.epoch ?? host?.epoch ?? 0;
+      const existing = this.warmPreviews.get(hostId);
+      if (existing && existing.identity === identity && existing.epoch === epoch) {
+        let priorMax = 0;
+        existing.rows.forEach(item => { if (item.time > priorMax) priorMax = item.time; });
+        let nextMax = 0;
+        list.forEach(item => { if (item.time > nextMax) nextMax = item.time; });
+        if (priorMax > nextMax) return;
+      }
+      this.warmPreviews.set(hostId, { hostId, identity, epoch, rows: list });
+      accepted += list.length;
+    });
+    return accepted;
+  }
+
+  warmPreviewRows(hostId: string, epoch: number, identity: string): AgentActivityRow[] {
+    const entry = this.warmPreviews.get(hostId);
+    if (!entry || entry.identity !== identity || entry.epoch !== epoch) return [];
+    const host = this.online.get(hostId);
+    if (host && host.epoch === epoch && host.received && !host.error && !this.reconnecting.has(hostId)) return [];
+    return entry.rows.slice();
+  }
+
+  discardWarmPreviews(hostId?: string, identity?: string): void {
+    if (hostId === undefined) {
+      this.warmPreviews.clear();
+      return;
+    }
+    const entry = this.warmPreviews.get(hostId);
+    if (entry && (identity === undefined || entry.identity === identity)) {
+      this.warmPreviews.delete(hostId);
+    }
   }
 
   async markRead(target: AgentTarget, through: number, botId?: string): Promise<void> {
@@ -539,6 +629,9 @@ export class AgentFeed {
     this.previews.forEach((identity, id) => {
       if (retained.get(id) !== identity) this.previews.delete(id);
     });
+    this.warmPreviews.forEach((entry, id) => {
+      if (retained.get(id) !== entry.identity) this.warmPreviews.delete(id);
+    });
     this.reconnecting.forEach((cached, id) => {
       if (retained.get(id) !== cached.identity) {
         this.reconnecting.delete(id);
@@ -642,6 +735,7 @@ export class AgentFeed {
         host.rows = incoming;
         host.worktreeRows = this.mergeConfirmed(host, agentActivityRows(id, host.name, reply, true), host.worktreeRows);
         this.reconnecting.delete(id);
+        this.warmPreviews.delete(id);
         host.received = true;
         host.lastSyncedAt = Date.now();
         const active = new Set(activeConversationRows(incoming).map(row => row.key));
