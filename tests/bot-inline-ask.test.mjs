@@ -518,18 +518,22 @@ test('the complete bot_ask string set is referenced and translated with matching
 });
 
 function detailView(session, fetchItem, overrides = {}) {
-  return component('BotItemsPage', ['readItem', 'publishItem', 'detailAsk', 'select', 'resetDetail', 'cancelPosition', 'online',
+  const statusRpc = { status: async () => ({ capabilities: caps, runtimeId: 'rt' }) };
+  return component('BotItemsPage', ['readItem', 'publishItem', 'confirmVisibleItemRead', 'detailAsk', 'select', 'resetDetail', 'cancelPosition', 'online',
     'currentCard', 'currentDetail', 'canReply', 'mediaAvailable', 'submitDecisionReply',
-    'aboutToAppear', 'requestRefresh', 'refresh', 'currentRead', 'loadPartialAsks'], {
+    'aboutToAppear', 'requestRefresh', 'refresh', 'verifyCapabilities', 'currentRead', 'loadPartialAsks'], {
     BOTS_ITEMS, ConnectionState: { Connected: 'connected' },
     itemEventNumber, needsDecisionHistory: decisions.needsDecisionHistory, snapshots: { write() {} },
     pairingScope: profile => profile.hostId, snapshotKind: () => 'items', friendlyError: e => e.message,
     beginAskRead, projectItemActivity, retainEarlierEvents: decisions.retainEarlierEvents,
     $r: key => key, localized: key => key
-  }, { uid: item.uid, bot: { id: 'bot' }, hostId: 'host', epoch: 2, token: 7, visible: true,
-    caps, state: 'connected', mediaHost: 'host', mediaEpoch: 2, needsYouOpen: true,
+  }, { uid: item.uid, bot: { id: 'bot' }, hostId: 'host', scope: 'items', epoch: 2, token: 7, visible: true,
+    caps, capsEpoch: 0, state: 'connected', mediaHost: 'host', mediaEpoch: 2, needsYouOpen: true,
     itemScroll: { currentOffset: () => ({ yOffset: 0 }) },
-    service: { getHostSnapshot: () => ({ state: 'connected', profile: { hostId: 'host' }, connectionEpoch: 2 }) },
+    service: {
+      getHostSnapshot: () => ({ state: 'connected', profile: { hostId: 'host' }, connectionEpoch: 2 }),
+      rpcFor: () => statusRpc
+    },
     write: () => assert.fail('unexpected write'),
     askSession: () => session, fetchItem, positionAfterLayout() {}, ...overrides });
 }
@@ -712,13 +716,25 @@ test('list, detail, back and reread preserve the draft without sending and retir
   const state = session.state(item.uid);
   const [card] = askCards(state, 'host', 'bot', item.uid);
   let data = page;
-  const view = detailView(session, async () => data, { uid: '', listAsks: [state] });
+  const listRpc = {
+    status: async () => ({ capabilities: caps, runtimeId: 'rt' }),
+    readBotItems: async () => ({ items: [data.item], seenEventId: 'e10' })
+  };
+  const view = detailView(session, async () => data, {
+    uid: '', listAsks: [state], items: [], selected: [], seen: 0, active: true,
+    service: {
+      getHostSnapshot: () => ({ state: 'connected', profile: { hostId: 'host' }, connectionEpoch: 2 }),
+      rpcFor: () => listRpc
+    }
+  });
   assert.equal(view.currentCard(card, false), true);
   edit(state, 0, 'B');
   await view.select(item.uid);
   assert.equal(view.currentCard(card, false), false);
   assert.equal(view.currentCard(card, true), true);
   await view.select('');
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(view.detailAsk(), undefined);
   assert.equal(view.currentCard(card, true), false);
   assert.equal(view.currentCard(card, false), true);

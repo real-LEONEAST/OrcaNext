@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { agentNeedsYou, agentRunning } from '../entry/src/main/ets/rpc/AgentActivity.ets';
-import { groupBotItems, itemEventNumber } from '../entry/src/main/ets/rpc/BotRpc.ets';
+import { groupBotItems, isBotItemUnread, itemEventNumber } from '../entry/src/main/ets/rpc/BotRpc.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
 import { agentClearedKey, partitionAgentSessions } from '../entry/src/main/ets/ui/models/AgentSessionFilter.ets';
 import { filterAgentSessions } from '../entry/src/main/ets/ui/models/Batch1Polish.ets';
@@ -20,7 +20,7 @@ function part(source, start, end) {
 }
 function methods(code, prefix = '') {
   const deps = { $r: key => key, localized: key => key, agentNeedsYou, agentRunning, ConnectionState,
-    agentClearedKey, partitionAgentSessions, filterAgentSessions, groupBotItems, itemEventNumber };
+    agentClearedKey, partitionAgentSessions, filterAgentSessions, groupBotItems, isBotItemUnread, itemEventNumber };
   const js = ts.transpileModule(prefix + '\nclass Page {\n' + code + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
   }).outputText;
@@ -166,9 +166,10 @@ test('activity clears read rows independently of done, skips prompts, unknowns, 
 });
 
 test('needs-you and unread are independent and the automation action preserves any in-progress draft', () => {
-  const list = Object.assign(methods(part(items, '  private groupedItems()', '  private closedSummary()')), {
+  const list = Object.assign(methods(part(items, '  private itemUnread(', '  private itemBuckets()') + '\n' +
+    part(items, '  private groupedItems()', '  private closedSummary()')), {
     items: [{ uid: 'seen', status: 'needs_you', lastEventId: 'e1' }, { uid: 'new', status: 'working', lastEventId: 'e4' }],
-    filterMode: 'unread', seen: 2
+    filterMode: 'unread', seen: 2, localReadVersion: 0
   });
   assert.deepEqual(list.groupedItems().active.map(item => item.uid), ['new']);
   list.needsOnly = true;

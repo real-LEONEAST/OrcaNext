@@ -267,14 +267,14 @@ test('visible detail coalesces invalidations behind list, paging and write, reta
     markBotItemsOpened: () => calls.push('opened'), markBotThreadSeen: () => calls.push('seen'),
     setRead: () => calls.push('setRead')
   };
-  const page = component('BotItemsPage', ['requestRefresh', 'online', 'refresh', 'currentRead', 'readItem',
-    'fetchItem', 'publishItem', 'write', 'detailAsk'], {
+  const page = component('BotItemsPage', ['requestRefresh', 'online', 'refresh', 'verifyCapabilities', 'currentRead', 'currentDetail', 'mediaAvailable', 'readItem',
+    'fetchItem', 'publishItem', 'confirmVisibleItemRead', 'write', 'detailAsk'], {
     ...items, ...decisions, ConnectionState, pairingScope, snapshotKind, beginAskRead, projectItemActivity: () => ({}),
     snapshots: { write() {} }, friendlyError: e => e.message, localized: String, $r: String
   }, {
     service: { getHostSnapshot: () => current, rpcFor: () => rpc }, scope: snapshotKind('items', pairingScope(current.profile), bot.id),
     active: true, visible: true, token: 0, state: current.state, hostId: 'A', bot, epoch: 1, uid: 'uid',
-    seen: 0, items: [], selected: [], askSession: () => session, positionAfterLayout() {}
+    caps: [], capsEpoch: 0, seen: 0, items: [], selected: [], askSession: () => session, positionAfterLayout() {}
   });
   const initial = Promise.withResolvers();
   gates.push(initial);

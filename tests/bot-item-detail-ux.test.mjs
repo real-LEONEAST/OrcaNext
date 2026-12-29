@@ -17,7 +17,7 @@ const page = read('BotItemsPage');
 const row = read('BotItemAttachments').split('export struct BotItemAttachments {')[1];
 const root = '/host/agent-session-attachments/00000000-0000-0000-0000-000000000001/';
 const deps = { ACTIVITY_BATCH, projectItemActivity, beginAskRead, retainEarlierEvents, attachmentRpc,
-  ATTACHMENT_READ, ConnectionState, readUtf8, localized: String, $r: String };
+  ATTACHMENT_READ, ConnectionState, readUtf8, localized: String, friendlyError: e => e.message, $r: String };
 
 // Exercise the actual component methods with a manually advanced ArkUI layout pass.
 function component(source, methods, fields) {
@@ -43,7 +43,7 @@ function detail() {
     off(event, cb) { assert.equal(event, 'didLayout'); assert.ok(callbacks.delete(cb)); }
   };
   const moves = [];
-  const ui = component(page, ['publishItem', 'readItem', 'showEarlier', 'trackPosition', 'positionAfterLayout',
+  const ui = component(page, ['publishItem', 'confirmVisibleItemRead', 'readItem', 'showEarlier', 'trackPosition', 'positionAfterLayout',
     'cancelPosition', 'detailAsk', 'select', 'resetDetail'], {
     visible: true, uid: item.uid, bot: { id: 'bot' }, hostId: 'host', epoch: 3, token: 1,
     askSession: () => session, getUIContext: () => ({ getUIObserver: () => observer }),
@@ -173,6 +173,11 @@ function attachment(name) {
 
 test('returning to the list restores its own position instead of carrying over the detail offset', async () => {
   const ui = Object.assign(detail(), { uid: '', offset: 380, online: () => true, refresh() {},
+    caps: ['bots.items.v1'], capsEpoch: 3, mediaHost: 'host', mediaRpc: null,
+    service: { getHostSnapshot: () => ({ state: ConnectionState.Connected, profile: { hostId: 'host' }, connectionEpoch: 3 }),
+      rpcFor: () => null },
+    currentRead: () => true, currentDetail: () => ({ uid: item.uid }),
+    verifyCapabilities: async () => true,
     fetchItem: async () => ({ item, events }) });
   await ui.select(item.uid);
   ui.layout(2500);
