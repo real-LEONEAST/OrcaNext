@@ -5,7 +5,10 @@ import {
 import { RpcError } from '../../rpc/RpcConnection';
 import type { DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
 import { workspaceReference } from '../../rpc/WorkspaceRpc';
-import type { ChatDraftAttachment } from './AttachmentTransfer';
+import type { HostSnapshot } from '../../app/OrcaClientService';
+import { pairingScope } from '../../storage/EncryptedSnapshotCache';
+import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer, traceAttachment } from './AttachmentTransfer';
+export { attachmentNotice, selectAttachments, traceAttachment } from './AttachmentTransfer';
 
 interface RoomStatus extends ChatStatus { status?: string }
 
@@ -71,6 +74,28 @@ export interface GroupContact {
 
 export interface GroupAttachmentPaths { images: string[]; files: string[] }
 export const MAX_GROUP_DRAFT_ATTACHMENTS = GROUP_MAX_IMAGES;
+
+export function groupPairing(host?: HostSnapshot): string {
+  return host?.fault?.action === 'pair' ? '' : pairingScope(host?.profile);
+}
+
+export function groupAttachmentTarget(room: string, group?: BotGroup): string {
+  if (!group?.members[0]?.sessionId) return '';
+  return JSON.stringify([room, group.members.map(member => [member.botId, member.sessionId]),
+    (group.remoteMembers ?? []).map(member => [member.environmentId, member.botId, member.chatSessionId])]);
+}
+
+export function groupTransfer(items: ChatDraftAttachment[], uri: string, phase: AttachmentPhase,
+  percent: number = 0, stored?: UploadedChatAttachment): ChatDraftAttachment[] {
+  return items.map((item): ChatDraftAttachment => {
+    if (item.uri !== uri) return item;
+    const before = item.transfer;
+    // Group retries start a new upload. Only a held post can reuse an old receipt.
+    const reset = !before || (phase === 'uploading' && before.phase === 'ready');
+    const transfer = nextAttachmentTransfer(reset ? { phase: 'queued', percent: 0 } : before, phase, percent, stored);
+    return { uri: item.uri, image: item.image, name: item.name, destination: item.destination, transfer };
+  });
+}
 
 export function groupContacts(group: BotGroup, bots: DesktopBot[], unnamed: string = '未命名 Bot',
   other: string = '其他电脑'): GroupContact[] {
@@ -177,9 +202,11 @@ export function groupAcceptsAttachments(capabilities: string[], group?: BotGroup
 
 type UploadGroupAttachment = (rpc: RuntimeRpc, sessionId: string, item: ChatDraftAttachment,
   current: () => boolean) => Promise<UploadedChatAttachment>;
+type GroupUploadState = (uri: string, phase: AttachmentPhase, stored?: UploadedChatAttachment) => void;
 
 export async function uploadGroupAttachments(rpc: RuntimeRpc, group: BotGroup, capabilities: string[],
-  attachments: ChatDraftAttachment[], current: () => boolean, upload: UploadGroupAttachment): Promise<GroupAttachmentPaths> {
+  attachments: ChatDraftAttachment[], current: () => boolean, upload: UploadGroupAttachment,
+  update?: GroupUploadState): Promise<GroupAttachmentPaths> {
   const paths: GroupAttachmentPaths = { images: [], files: [] };
   if (!attachments.length) {
     return paths;
@@ -194,18 +221,29 @@ export async function uploadGroupAttachments(rpc: RuntimeRpc, group: BotGroup, c
     if (!current()) {
       throw new RpcError('disconnected', 'Group upload target changed');
     }
-    const stored = await upload(rpc, sessionId, item, current);
-    if (!isGroupStorePath(stored.path) || !Number.isSafeInteger(stored.byteLength) || stored.byteLength < 0) {
-      throw new RpcError('protocol', 'Invalid group attachment receipt');
-    }
-    if (item.image) {
-      imageBytes += stored.byteLength;
-      if (imageBytes > GROUP_MAX_IMAGE_BYTES) {
-        throw new RpcError('group_images_too_large', 'Group image total exceeds the host limit');
+    update?.(item.uri, 'uploading');
+    traceAttachment('upload-start', 1, attachments.length);
+    try {
+      const stored = await upload(rpc, sessionId, item, current);
+      if (!current()) throw new RpcError('disconnected', 'Group upload target changed');
+      if (!isGroupStorePath(stored.path) || !Number.isSafeInteger(stored.byteLength) || stored.byteLength < 0) {
+        throw new RpcError('protocol', 'Invalid group attachment receipt');
       }
-      paths.images.push(stored.path);
-    } else {
-      paths.files.push(stored.path);
+      if (item.image) {
+        imageBytes += stored.byteLength;
+        if (imageBytes > GROUP_MAX_IMAGE_BYTES) {
+          throw new RpcError('group_images_too_large', 'Group image total exceeds the host limit');
+        }
+        paths.images.push(stored.path);
+      } else {
+        paths.files.push(stored.path);
+      }
+      update?.(item.uri, 'ready', stored);
+      traceAttachment('upload-ready', 1, attachments.length);
+    } catch (error) {
+      if (current()) update?.(item.uri, 'failed');
+      traceAttachment(current() ? 'upload-failed' : 'interrupted', 1, attachments.length);
+      throw error as Error;
     }
   }
   if (!current()) {

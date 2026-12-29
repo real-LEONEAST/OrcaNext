@@ -13,6 +13,7 @@ import { MESSAGE_INPUT } from './theme/Typography';
 export struct ChatRichInput {
   @ObjectLink @Watch('syncReplacement') draft: ChatDraft;
   @Prop expanded: boolean = false;
+  @Prop compact: boolean = false;
   @Prop editable: boolean = true;
   @Prop placeholder: string = '';
   @StorageProp(SettingsKeys.chatEnterAction) private enterAction: string = DEFAULT_SETTINGS_PREFS.chatEnterAction;
@@ -133,13 +134,12 @@ export struct ChatRichInput {
         });
       }
     }
-    if (this.canPasteImages) {
-      const pictures: image.PixelMap[] = [];
-      for (const span of change.replacedImageSpans) {
-        if (span.valuePixelMap) pictures.push(span.valuePixelMap);
-      }
-      if (pictures.length) this.onImage(pictures);
+    const pictures: image.PixelMap[] = [];
+    for (const span of change.replacedImageSpans) {
+      if (this.canPasteImages && span.valuePixelMap) pictures.push(span.valuePixelMap);
     }
+    // The parent checks current permissions and reports any rejected images.
+    this.onImage(pictures);
     return false;
   }
 
@@ -202,7 +202,7 @@ export struct ChatRichInput {
       .enablePreviewText(true)
       .placeholder(this.placeholder || '随心输入', { fontColor: $r('app.color.orca_weak'), font: { size: MESSAGE_INPUT.fontSize } })
       .accessibilityText('对话消息').width('100%')
-      .constraintSize({ minHeight: 38, maxHeight: 136, minWidth: 0 })
+      .constraintSize({ minHeight: 38, maxHeight: this.compact ? 46 : 136, minWidth: 0 })
       .padding({ left: 6, right: 6, top: 8, bottom: 8 })
       .backgroundColor(Color.Transparent).borderRadius(10).focusBox(actionFocus())
       .copyOptions(CopyOptions.LocalDevice).enabled(this.editable)

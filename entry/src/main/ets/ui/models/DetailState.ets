@@ -2,7 +2,8 @@ import type { EncryptedDraftStore } from '../../storage/EncryptedDraftStore';
 import { CHAT_MEMORY_SESSION_LIMIT } from '../../storage/CachePolicy';
 import type { ChatSendParams, UploadedChatAttachment } from '../../rpc/RuntimeRpc';
 import type { ConversationCommand } from '../../rpc/ChatCommands';
-import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer } from './AttachmentTransfer';
+import { AttachmentEvent, AttachmentIssue, AttachmentPhase, AttachmentSelection, ChatDraftAttachment,
+  attachmentNotice, nextAttachmentTransfer, selectAttachments, traceAttachment } from './AttachmentTransfer';
 import type { MentionEdit } from './ChatMentions';
 
 export type PrimarySection = 'feed' | 'agents' | 'workspace' | 'bot' | 'usage' | 'automation' | 'activity' | 'tasks' | 'artifacts' | 'settings';
@@ -310,9 +311,31 @@ export class ChatDraft {
     });
   }
 
+  traceAttachment(event: AttachmentEvent, count: number = 0): void {
+    traceAttachment(event, count, this.attachments.length);
+  }
+
+  attachmentProblem(issue: AttachmentIssue): string {
+    this.traceAttachment(issue);
+    return attachmentNotice(issue);
+  }
+
+  addPicked(picked: ChatDraftAttachment[], limit: number, destination: string,
+    imageIssue?: AttachmentIssue, ticket?: number): AttachmentSelection {
+    const selection = selectAttachments(this.attachments, picked, limit, destination, imageIssue, ticket);
+    if (selection.added.length) {
+      selection.added.forEach(item => { item.attempt = ++this.transferSerial; });
+      this.attachments = [...this.attachments, ...selection.added];
+    }
+    return selection;
+  }
+
   interruptUploads(): void {
     this.attachments.forEach(item => {
-      if (item.transfer.phase === 'uploading') this.transfer(item.uri, 'queued');
+      if (item.transfer.phase === 'uploading') {
+        this.traceAttachment('interrupted');
+        this.transfer(item.uri, 'queued');
+      }
     });
   }
 
