@@ -16,7 +16,8 @@ import {
 import { BotItemCounts, BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotRow, HomeBots } from '../app/HomeBots';
 import { otherUnreadChats } from '../ui/models/HomeBotStrip';
-import { AgentActivityRow, AgentNotice, AgentTarget, agentMonitoring, agentNeedsYou, agentRunning, agentWorking, sessionIdForPane } from '../rpc/AgentActivity';
+import { AgentActivityRow, AgentNotice, AgentTarget, agentMonitoring, agentNeedsYou, agentRunning, agentWorking,
+  copyAgentRow, sessionIdForPane } from '../rpc/AgentActivity';
 import { BOTS_ITEMS, BOTS_MOBILE, botFolderWorktreeTarget, formatRelativeTime } from '../rpc/BotRpc';
 import { BrowserRemoteTab, browserMethodUnavailable } from '../rpc/BrowserRpc';
 import {
@@ -180,13 +181,17 @@ struct DetailPlaceholder {
   }
 }
 
+interface SessionListGroups extends AgentSessionGroups {
+  byKey: Map<string, AgentActivityRow>;
+}
+
 interface SessionListCache {
   rows: AgentActivityRow[];
   cleared: string[];
   host: string;
   query: string;
   sort: string;
-  groups: AgentSessionGroups;
+  groups: SessionListGroups;
 }
 
 class SessionRoute {
@@ -4269,7 +4274,7 @@ struct Index {
   }
 
   // Counts, menus and both ForEach lists share one sort per immutable feed/filter snapshot.
-  private sessionGroups(): AgentSessionGroups {
+  private sessionGroups(): SessionListGroups {
     const rows = this.agentRows;
     const cleared = this.clearedDoneKeys;
     const host = this.agentFilterHost;
@@ -4280,7 +4285,11 @@ struct Index {
       prior.query === query && prior.sort === sort) {
       return prior.groups;
     }
-    const groups = partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys);
+    const lists = partitionAgentSessions(this.agentsListed(), this.clearedDoneKeys);
+    const byKey = new Map<string, AgentActivityRow>();
+    lists.working.forEach(row => byKey.set(row.key, row));
+    lists.done.forEach(row => byKey.set(row.key, row));
+    const groups: SessionListGroups = { working: lists.working, done: lists.done, byKey };
     this.sessionCache = { rows, cleared, host, query, sort, groups };
     return groups;
   }
@@ -4301,17 +4310,35 @@ struct Index {
     this.runActivityBatch('clear-done', rows, true);
   }
 
+  private showSessionReadResult(confirmed: number, skipped: number, failed: number): void {
+    const message = localized($r('app.string.read_state_mark_read')) + ' ' + confirmed +
+      ' · ' + localized($r('app.string.pr_skipped')) + ' ' + skipped +
+      ' · ' + localized($r('app.string.pr_failure')) + ' ' + failed;
+    try {
+      this.getUIContext().getPromptAction().showToast({ message });
+    } catch {
+      // The page may have been detached while waiting for a receipt.
+    }
+  }
+
   private async runActivityBatch(action: ActivityBatch, rows: AgentActivityRow[], sessions: boolean = false): Promise<void> {
     if (this.batchBusy || !this.agentFeed || !this.client) return;
+    const sessionRead = sessions && action === 'mark-read';
+    // Count only visible unread panes. Already-read rows are not skipped writes.
+    const unread = sessionRead ? rows.filter(row => row.unread).length : 0;
     const targets = rows.filter(row => eligibleActivity(row, action));
-    if (!targets.length) return;
+    if (!targets.length) {
+      if (sessionRead) this.showSessionReadResult(0, unread, 0);
+      return;
+    }
     const epochs = new Map(this.client.listHostSnapshots().filter(host => host.state === ConnectionState.Connected)
       .map(host => [host.profile.hostId, host.connectionEpoch]));
     const request = this.navigationRequest;
     const cleared: string[] = [];
     const refresh = new Set<string>();
     this.batchBusy = true;
-    let failed = false;
+    let confirmed = 0;
+    let failed = 0;
     try {
       for (const row of targets) {
         if (request !== this.navigationRequest || (sessions && this.sessionSubTab !== 'sessions')) break;
@@ -4319,28 +4346,42 @@ struct Index {
         const current = this.agentFeed.confirmedRows(row.hostId, epoch ?? -1)?.find(item => item.key === row.key);
         if (epoch === undefined || this.client.getHostSnapshot(row.hostId)?.connectionEpoch !== epoch ||
           !current || row.time !== current.time || !eligibleActivity(current, action)) continue;
-        if (sessions && !this.sessionBatchRows().some(item => item.key === row.key && item.time === row.time)) continue;
+        if (sessions) {
+          const visible = this.sessionGroups().byKey.get(row.key);
+          if (!visible || visible.time !== row.time || !eligibleActivity(visible, action)) continue;
+        }
         try {
           if (action === 'mark-read') {
             await this.agentFeed.markRead(row, row.time);
+            if (sessionRead) {
+              const host = this.client.getHostSnapshot(row.hostId);
+              if (host?.state === ConnectionState.Connected && host.connectionEpoch === epoch) confirmed++;
+            }
             continue;
           }
           // A later event on another pane must never extend this pane's cutoff.
           const applied = await this.client.rpcFor(row.hostId).clearAgentActivity([row.paneKey], row.time);
           if (this.client.getHostSnapshot(row.hostId)?.connectionEpoch !== epoch) continue;
-          if (!applied && action === 'clear-done' && row.unread) {
+          if (!applied && action === 'clear-done' && eligibleActivity(row, 'mark-read') &&
+            eligibleActivity(current, 'mark-read')) {
             await this.agentFeed?.markRead(row, row.time);
           }
           cleared.push(agentClearedKey(row));
           if (applied) refresh.add(row.hostId);
         } catch {
-          failed = true;
+          failed++;
         }
       }
       if (action === 'clear-done') this.clearedDoneKeys = this.clearedDoneKeys.concat(cleared);
       if (action === 'clear-read') this.clearedActivityKeys = this.clearedActivityKeys.concat(cleared);
       refresh.forEach(hostId => this.agentFeed?.refreshHost(hostId));
-      if (failed) this.agentProblem = localized($r('app.string.activity_batch_failed'));
+      if (sessionRead) {
+        if (request === this.navigationRequest && this.sessionSubTab === 'sessions') {
+          this.showSessionReadResult(confirmed, unread - confirmed - failed, failed);
+        }
+      } else if (failed) {
+        this.agentProblem = localized($r('app.string.activity_batch_failed'));
+      }
     } finally {
       this.batchBusy = false;
     }
@@ -4364,7 +4405,13 @@ struct Index {
     })
   }
 
-  private sessionPreviewText(row: AgentActivityRow): string {
+  // ForEach retains its original argument. Only the identity is stable across feed publications.
+  private currentSessionRow(anchor: AgentActivityRow): AgentActivityRow {
+    return this.sessionGroups().byKey.get(anchor.key)!;
+  }
+
+  private sessionPreviewText(anchor: AgentActivityRow): string {
+    const row = this.currentSessionRow(anchor);
     const status = this.agentStatusText(row.status);
     const branch = row.tree.branch?.replace(/^refs\/heads\//, '') ?? '';
     const treeName = worktreeTitle(row.tree);
@@ -4374,8 +4421,8 @@ struct Index {
     return status;
   }
 
-  private sessionBot(row: AgentActivityRow): DesktopBot | undefined {
-    return resolveSessionBot(row, this.homeBots);
+  private sessionBot(anchor: AgentActivityRow): DesktopBot | undefined {
+    return resolveSessionBot(this.currentSessionRow(anchor), this.homeBots);
   }
 
   private sessionBotOrPlaceholder(row: AgentActivityRow): DesktopBot {
@@ -4389,10 +4436,10 @@ struct Index {
   @Builder
   sessionActivityRow(row: AgentActivityRow) {
     SessionActivityRowItem({
-      row,
+      row: this.currentSessionRow(row),
       bot: this.sessionBot(row),
       paused: !this.tabInteractive('agents') || !this.isForeground || !this.pageVisible,
-      statusText: this.agentStatusText(row.status),
+      statusText: this.agentStatusText(this.currentSessionRow(row).status),
       previewText: this.sessionPreviewText(row),
       service: this.client,
       onOpen: (target: AgentActivityRow) => this.openAgent(target, target.tree, target.time || undefined)
@@ -4996,7 +5043,10 @@ struct Index {
   }
 
   private agentsListed(): AgentActivityRow[] {
-    return filterAgentSessions(this.agentRows, this.agentFilterHost, this.sessionQuery, this.agentSortMode);
+    // Legacy hosts can mark a workspace unread without identifying any unread pane.
+    // Keep that hint on the shared feed, never on individual session rows or batch targets.
+    return filterAgentSessions(this.agentRows, this.agentFilterHost, this.sessionQuery, this.agentSortMode)
+      .map(row => row.unread && row.paneUnread !== true ? copyAgentRow(row, row.status, false) : row);
   }
 
   private agentStatusText(status: string): string {
@@ -5006,6 +5056,7 @@ struct Index {
       case 'permission': return localized($r('app.string.agent_status_permission'));
       case 'working': return localized($r('app.string.agent_status_working'));
       case 'monitoring': return localized($r('app.string.agent_status_monitoring'));
+      case 'done': return localized($r('app.string.agent_section_done'));
       default: return localized($r('app.string.agent_status_unknown'));
     }
   }
