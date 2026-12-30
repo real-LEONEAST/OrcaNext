@@ -11,7 +11,8 @@ import {
 import { BOTS_MOBILE } from '../rpc/BotRpc';
 import { ChatMediaSheet, decodeChatThumbnail } from './ChatMediaSheet';
 import {
-  ChatImageDecoded, ChatImageIdentity, ChatImageReads, chatImageWorktreeId, immutableChatAttachment, readScopedChatImage
+  ChatImageDecoded, ChatImageIdentity, ChatImageReads, chatImageWorktreeId, immutableChatAttachment, LocalChatPreview,
+  readScopedChatImage
 } from './models/ChatImageReads';
 import { attachmentRpc } from './models/AttachmentDelivery';
 import { PendingRewindNotice, RewindConfirmation } from './ChatRewindPanel';
@@ -69,10 +70,11 @@ import { META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
 import { ChatDraft, detailKey, DisclosureState } from './models/DetailState';
 import { AttachmentIssue, attachmentNotice, ChatDraftAttachment } from './models/AttachmentTransfer';
 import { chatTailIndex, FollowTail, isUserScroll } from './models/FollowTail';
-import { CHAT_NETWORK_PAGE_SIZE } from '../storage/CachePolicy';
+import { ANCHOR_PAGE_LIMIT, CHAT_NETWORK_PAGE_SIZE } from '../storage/CachePolicy';
 import { ChatCacheLocation } from '../storage/ChatTailCache';
 import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { ChatMediaRef, chatSections } from './models/ChatMarkdown';
+import type { PhotoGallery } from './models/PhotoLayout';
 import { ChatTimeline } from './models/ChatTimeline';
 import {
   botMentionRank, botMentionToken, ChatMention, chatMentionAt, editBotMentions, fileMentionLabel,
@@ -102,13 +104,13 @@ export interface ChatVisibleTailInfo {
 @Component
 export struct ChatPane {
   @Require service?: OrcaClientService = undefined;
-  @Prop @Watch('resetWorkflow') hostId: string = '';
-  @Prop @Watch('resetWorkflow') sessionId: string = '';
+  @Prop @Watch('onChatTargetChanged') hostId: string = '';
+  @Prop @Watch('onChatTargetChanged') sessionId: string = '';
   @Prop agent: string = '';
-  @Prop worktreeId: string = '';
+  @Prop @Watch('checkMediaTarget') worktreeId: string = '';
   @Prop botId: string = '';
   @Prop botHome: boolean = false;
-  @Prop botFolderWorkspaceId: string = '';
+  @Prop @Watch('checkMediaTarget') botFolderWorkspaceId: string = '';
   @Prop cacheTabId: string = '';
   @Prop canOpenBotItem: boolean = false;
   @Prop caps: string[] = [];
@@ -123,7 +125,7 @@ export struct ChatPane {
   onOpenTask: (row: AgentActivityRow) => void = () => {};
   @Prop @Watch('syncConnection') online: boolean = false;
   @Prop @Watch('syncConnection') connectionEpoch: number = 0;
-  @ObjectLink draft: ChatDraft;
+  @ObjectLink @Watch('checkMediaTarget') draft: ChatDraft;
   @Prop @Watch('openCommandMenu') commandMenuRequest: number = 0;
   @Require disclosures: DisclosureState = new DisclosureState();
   @Prop readOnly: boolean = false;
@@ -154,6 +156,9 @@ export struct ChatPane {
   @State private rewindBlocked: boolean = false;
   @State private optionsBinding: string = '';
   private optionsRequest = 0;
+  private optionsAttempt = '';
+  private optionsPending?: Promise<ChatOptions | undefined>;
+  @State private optionsLoading: boolean = false;
   @State private optionsFailed: boolean = false;
   private modelRevision = 0;
   private rewindItemId = '';
@@ -179,6 +184,7 @@ export struct ChatPane {
   @State private mcpCallback: string = '';
   private attachmentTicket: number = 0;
   @State private statusFailed: boolean = false;
+  @State private statusLoading: boolean = false;
   private statusRead = 0;
   @State @Watch('resumeQueuedPhotos') private phoneAttachments: boolean = false;
   @State private permissionModes: boolean = false;
@@ -243,8 +249,9 @@ export struct ChatPane {
   private afterOptionClose?: () => void;
   private pickerTarget?: () => boolean;
   @State private usageOpen: boolean = false;
-  @State private mediaOpen: boolean = false;
+  @State @Watch('checkMediaTarget') private mediaOpen: boolean = false;
   @State private media?: ChatMediaRef = undefined;
+  private gallery?: PhotoGallery;
   private mediaRpc?: RuntimeRpc;
   private mediaImageCurrent: () => boolean = () => false;
   private imageReads?: ChatImageReads<image.PixelMap> = undefined;
@@ -268,6 +275,10 @@ export struct ChatPane {
   private readonly scroller = new ListScroller();
   private readonly reader = new ReadingAnchor();
   private firstVisible = 0;
+  private lastVisible = -1;
+  private photoHistoryTimer = -1;
+  private photoHistoryPages = 0;
+  private photoCursor = -1;
   @State private unreadBelow: boolean = false;
   private readonly dockScroller = new Scroller();
   @State private dockHeight: number = COMPOSER_MIN_HEIGHT + SPACING.sm;
@@ -286,10 +297,10 @@ export struct ChatPane {
   private activeEpoch = 0;
   private cacheCurrent?: () => boolean;
   private previewIdentity = '';
+  private warmPreviewEpoch = 0;
+  private stopWarmPreview?: () => void;
   private previewPending = false;
   private publishAfterPreview?: () => void;
-  private slowTimer = -1;
-  @State private slow: boolean = false;
   @State private follow: boolean = true;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
@@ -329,8 +340,20 @@ export struct ChatPane {
   }
 
   private showPreview(): void {
-    const cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
+    let cached = this.service!.chatTails.localPreview(this.hostId, this.previewIdentity, this.sessionId,
       this.cacheTabId ? this.worktreeId : '', this.cacheTabId, this.botHome ? this.botId : '');
+    if (!cached && this.botId && !this.cacheTabId && this.active && this.visible && this.online &&
+      !this.timeline.journalEpoch && !this.canWrite && this.cacheCurrent?.() && !this.draft.retired) {
+      const warm = this.service!.readWarmTail(this.hostId, this.previewIdentity, this.connectionEpoch,
+        this.botId, this.sessionId);
+      if (warm && warm.hostId === this.hostId && warm.sessionId === this.sessionId &&
+        warm.pairing === this.previewIdentity && (!this.botHome || warm.homeBotId === this.botId)) {
+        cached = warm;
+        this.warmPreviewEpoch = this.connectionEpoch;
+        this.stopWarmPreview?.();
+        this.stopWarmPreview = this.service!.observeWarmTailReset(this.hostId, () => this.discardWarmTail());
+      }
+    }
     if (!cached) return;
     // A remote page owns all rows, cursors and the write fence. Late disk data
     // can only supply an untouched reading position in the same journal.
@@ -358,6 +381,8 @@ export struct ChatPane {
   }
 
   aboutToDisappear(): void {
+    this.stopWarmPreview?.();
+    this.stopWarmPreview = undefined;
     if (this.reader.dragging || this.follow) this.rememberReading();
     this.publishAfterPreview?.();
     this.publishAfterPreview = undefined;
@@ -365,6 +390,8 @@ export struct ChatPane {
     this.service!.drafts.storage?.flush();
     this.service!.chatTails.flush().catch(() => {});
     this.visible = false;
+    clearTimeout(this.photoHistoryTimer);
+    this.photoHistoryTimer = -1;
     this.draft.mounted = Math.max(0, this.draft.mounted - 1);
     this.draft.releasePreview();
     this.service!.chatTails.unpin(this.hostId, this.sessionId);
@@ -412,6 +439,7 @@ export struct ChatPane {
   }
 
   private stopStream(): void {
+    if (this.media?.kind === 'image') this.mediaOpen = false;
     this.resetWorkflow();
     this.invalidateTail();
     this.draft.interruptUploads?.();
@@ -427,6 +455,11 @@ export struct ChatPane {
     this.stopElapsedTimer();
     this.rewindBlocked = false;
     this.rewindOpen = false;
+    this.statusLoading = false;
+    this.optionsRequest++;
+    this.optionsAttempt = '';
+    this.optionsPending = undefined;
+    this.optionsLoading = false;
     this.optionsBinding = '';
     this.chatOptions = undefined;
     this.optionsFailed = false;
@@ -457,8 +490,6 @@ export struct ChatPane {
     this.skippingQuestion = false;
     this.rewindBusy = false;
     this.rewindStatusChecking = false;
-    clearTimeout(this.slowTimer);
-    this.slow = false;
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
     this.refreshPredictions = undefined;
@@ -470,17 +501,41 @@ export struct ChatPane {
     this.promptReady = false;
   }
 
-  private openMedia(media: ChatMediaRef): void {
+  private openMedia(media: ChatMediaRef, gallery?: PhotoGallery): void {
     if (this.online && this.visible) {
       const identity: ChatImageIdentity = { hostId: this.hostId, sessionId: this.sessionId,
-        connectionEpoch: this.connectionEpoch, worktreeId: this.imageWorktreeId(), source: media.source };
+        connectionEpoch: this.connectionEpoch, worktreeId: this.imageWorktreeId(), source: media.source,
+        allowOutsideWorktree: media.allowOutsideWorktree };
       const rpc = this.imageRpc(identity);
       if (!rpc) return;
       this.mediaRpc = rpc;
-      this.mediaImageCurrent = (): boolean => this.imageRpc(identity) === rpc;
+      const generation = this.generation;
+      this.mediaImageCurrent = (): boolean => this.mediaOpen && generation === this.generation &&
+        this.active !== false && this.mediaRpc === rpc && this.gallery === gallery &&
+        this.media?.source === identity.source && this.media?.allowOutsideWorktree === identity.allowOutsideWorktree &&
+        this.imageRpc(identity) === rpc;
+      this.gallery = gallery;
       this.media = media;
       this.mediaOpen = true;
     }
+  }
+
+  private checkMediaTarget(): void {
+    if (this.media?.kind === 'image' && !this.mediaImageCurrent()) {
+      if (this.mediaOpen) this.mediaOpen = false;
+      this.imageReads?.invalidateStale();
+    }
+  }
+
+  private onChatTargetChanged(): void {
+    if (this.warmPreviewEpoch) this.discardWarmTail();
+    this.checkMediaTarget();
+    this.resetWorkflow();
+  }
+
+  private mediaSheetTitle(): string {
+    if (this.gallery && this.gallery.images.length > 1) return localized($r('app.string.agent22_media_image'));
+    return this.media?.title ?? localized($r('app.string.agent22_media_title'));
   }
 
   private imageWorktreeId(): string {
@@ -488,10 +543,11 @@ export struct ChatPane {
   }
 
   private imageRpc(identity: ChatImageIdentity): RuntimeRpc | undefined {
+    const host = this.service!.getHostSnapshot(identity.hostId);
     if ((this.chatCurrent && !this.chatCurrent()) || this.draft.retired ||
       !this.visible || !this.online || this.hostId !== identity.hostId || this.sessionId !== identity.sessionId ||
       this.connectionEpoch !== identity.connectionEpoch || this.imageWorktreeId() !== identity.worktreeId ||
-      !this.previewIdentity || this.previewIdentity !== pairingScope(this.service!.getHostSnapshot(identity.hostId)?.profile)) {
+      host?.fault?.action === 'pair' || !this.previewIdentity || this.previewIdentity !== pairingScope(host?.profile)) {
       return undefined;
     }
     return attachmentRpc(this.service!, identity.hostId, identity.connectionEpoch);
@@ -500,7 +556,7 @@ export struct ChatPane {
   private createImageReads(): ChatImageReads<image.PixelMap> {
     return new ChatImageReads<image.PixelMap>({
       current: (identity: ChatImageIdentity): boolean => !!this.imageRpc(identity),
-      read: (identity: ChatImageIdentity, active: () => boolean): Promise<string> =>
+      read: (identity: ChatImageIdentity, active: () => boolean): Promise<string | LocalChatPreview> =>
         this.readChatImageSource(identity, active),
       decode: (data: string, active: () => boolean): Promise<ChatImageDecoded<image.PixelMap> | undefined> =>
         this.decodeChatThumbnailSource(data, active),
@@ -510,18 +566,19 @@ export struct ChatPane {
     });
   }
 
-  private async readChatImageSource(identity: ChatImageIdentity, active: () => boolean): Promise<string> {
+  private async readChatImageSource(identity: ChatImageIdentity, active: () => boolean): Promise<string | LocalChatPreview> {
     const rpc = this.imageRpc(identity);
     if (!rpc) return '';
     const current = (): boolean => active() && this.imageRpc(identity) === rpc;
+    const remote = (): Promise<string> =>
+      readScopedChatImage(rpc, identity.worktreeId, identity.source, current, identity.allowOutsideWorktree);
     if (immutableChatAttachment(identity.source)) {
       const local = await this.service!.sentImages.read(identity.hostId, this.previewIdentity, identity.sessionId,
-        identity.source, current);
+        identity.source, current).catch(() => '');
       if (!current()) return '';
-      if (local) return local;
+      if (local) return { preview: local, fallback: remote };
     }
-    return readScopedChatImage(rpc, identity.worktreeId, identity.source,
-      () => active() && this.imageRpc(identity) === rpc, identity.allowOutsideWorktree);
+    return remote();
   }
 
   private async decodeChatThumbnailSource(data: string,
@@ -530,7 +587,7 @@ export struct ChatPane {
     if (!decoded) {
       return undefined;
     }
-    return { pixel: decoded.picture, bytes: decoded.bytes };
+    return { pixel: decoded.picture, bytes: decoded.bytes, width: decoded.width, height: decoded.height };
   }
 
   private timelineReady(): boolean {
@@ -543,6 +600,10 @@ export struct ChatPane {
   }
 
   private syncConnection(): void {
+    if (this.warmPreviewEpoch && (!this.online || this.connectionEpoch !== this.warmPreviewEpoch ||
+      this.draft.retired || pairingScope(this.service?.getHostSnapshot(this.hostId)?.profile) !== this.previewIdentity)) {
+      this.discardWarmTail();
+    }
     if (this.activeEpoch !== this.connectionEpoch) {
       this.resetWorkflow();
     }
@@ -565,6 +626,16 @@ export struct ChatPane {
       this.canWrite = false;
       this.suggestionCleared = true;
     }
+  }
+
+  private discardWarmTail(): void {
+    this.stopWarmPreview?.();
+    this.stopWarmPreview = undefined;
+    this.warmPreviewEpoch = 0;
+    if (this.journalEpoch || this.timeline.fence) return;
+    this.timeline.restorePreview('', []);
+    this.reader.restore(undefined);
+    this.renderTimeline(false, true);
   }
 
   private async load(): Promise<void> {
@@ -595,14 +666,9 @@ export struct ChatPane {
       }
     };
     this.chatCurrent = current;
+    this.photoHistoryPages = 0;
+    this.photoCursor = -1;
     this.loading = !this.timeline.journalEpoch;
-    if (this.loading) {
-      this.slowTimer = setTimeout(() => {
-        if (generation === this.generation) {
-          this.slow = true;
-        }
-      }, 4000);
-    }
     this.loadingOlder = false;
     this.canWrite = false;
     this.problem = '';
@@ -631,6 +697,9 @@ export struct ChatPane {
         throw new RpcError('protocol', 'Invalid chat history window');
       }
       this.windowVersion++;
+      this.stopWarmPreview?.();
+      this.stopWarmPreview = undefined;
+      this.warmPreviewEpoch = 0;
       this.rememberPromptEpoch(result.page.epoch);
       this.replaceWorkState(result.page);
       this.submissions = result.page.submissions ?? [];
@@ -678,8 +747,6 @@ export struct ChatPane {
       }
     } finally {
       if (generation === this.generation) {
-        clearTimeout(this.slowTimer);
-        this.slow = false;
         this.loading = false;
       }
     }
@@ -715,6 +782,9 @@ export struct ChatPane {
       this.problem = error ? friendlyError(error, localized($r('app.string.chat_sync_failed'))) : localized($r('app.string.chat_sync_ended'));
       this.canWrite = false;
       this.rewindOpen = false;
+      this.optionsRequest++;
+      this.optionsPending = undefined;
+      this.optionsLoading = false;
       this.optionsBinding = '';
       this.promptReady = false;
       this.suggestionCleared = true;
@@ -762,6 +832,8 @@ export struct ChatPane {
     }
     if (event?.page) {
       this.windowVersion++;
+      // A snapshot supersedes an in-flight older page, even when it keeps the same cursor.
+      if (this.loadingOlder) this.photoCursor = -1;
       this.rememberPromptEpoch(event.page.epoch);
       this.loadingOlder = false;
       this.replaceWorkState(event.page);
@@ -804,6 +876,7 @@ export struct ChatPane {
     // A roster publication is independent of the transcript, including on an empty cursor revision.
     if (rosterOnly) {
       this.canWrite = !this.readOnly && this.timeline.fence > 0;
+      if (this.optionsAttempt) this.syncChatOptions();
       if (event?.working !== undefined || event?.latestTurn !== undefined || event?.actionablePromptIds !== undefined ||
         event?.contextUsage !== undefined || event?.batch?.submissions?.length || this.rewindOpen ||
         (this.optionsBinding && this.optionsBinding !== this.rewindBinding())) {
@@ -955,6 +1028,7 @@ export struct ChatPane {
         return;
       }
       this.timeline.trackFence(result?.fence);
+      if (this.optionsAttempt) this.syncChatOptions();
       if (result?.ok && result.value?.itemId === item.itemId && result.value.revision >= item.revision &&
         result.value.resolution?.state === 'resolved') {
         this.settledPrompts.set(item.itemId, item.revision);
@@ -998,6 +1072,7 @@ export struct ChatPane {
         this.stopTurnId || undefined);
       if (valid()) {
         this.timeline.trackFence(result?.fence);
+        if (this.optionsAttempt) this.syncChatOptions();
         if (result?.ok !== true) {
           this.sendProblem = localized($r('app.string.send_stop_failed'));
         }
@@ -1060,10 +1135,7 @@ export struct ChatPane {
     if (!preview && this.lastStatus?.awaitsQuestion) this.showQuestion(this.lastStatus);
     const liveTurn = !preview && !this.readOnly ? this.updateWork(ordered) : '';
     const display = transcriptRows(Array.from(next.values()), !!this.botId, !preview && this.working, liveTurn);
-    if (!preview && this.optionsBinding && this.optionsBinding !== this.rewindBinding()) {
-      this.optionsBinding = '';
-      this.loadChatOptions(this.generation).catch(() => {});
-    }
+    if (!preview && this.optionsAttempt) this.syncChatOptions();
     const eligible = this.rewindableIds(ordered);
     for (const row of display) {
       // A mixed input may project into more than one row. Offer just one action per journal ID.
@@ -1092,6 +1164,7 @@ export struct ChatPane {
     }
     this.streamingKey = streamingAssistantKey(display, this.working);
     this.hasOlder = this.timeline.olderCursor !== undefined;
+    if (this.lastVisible >= 0 && this.timeline.hasPreviews) this.schedulePhotoHistory();
     this.canWrite = !this.readOnly && this.timeline.fence > 0;
     if (this.visible && this.online && this.previewIdentity && this.activeEpoch === this.connectionEpoch) {
       const diagnostics = this.service!.diagnosticsFor(this.hostId);
@@ -1153,7 +1226,9 @@ export struct ChatPane {
     const rpc = this.service!.rpcFor(this.hostId);
     const session = this.sessionId;
     this.statusFailed = false;
+    this.statusLoading = true;
     const status = await rpc.status().catch(() => undefined);
+    if (request === this.statusRead && generation === this.generation) this.statusLoading = false;
     if ((this.chatCurrent && !this.chatCurrent()) ||
       request !== this.statusRead || generation !== this.generation || !this.visible || !this.online ||
       this.problem || this.sessionId !== session || this.service!.rpcFor(this.hostId) !== rpc) return;
@@ -1185,21 +1260,60 @@ export struct ChatPane {
     }
   }
 
-  private async loadChatOptions(generation: number): Promise<void> {
-    if (generation !== this.generation || (this.chatCurrent && !this.chatCurrent())) return;
-    const request = ++this.optionsRequest;
-    this.optionsFailed = false;
-    this.optionsBinding = '';
+  // A failed binding waits for an explicit retry. Repainting the timeline must never retry it.
+  private syncChatOptions(retry: boolean = false): void {
+    if (this.changingOption || this.readOnly || this.problem || !this.online || !this.visible) return;
     const binding = this.rewindBinding();
-    const rpc = this.service!.rpcFor(this.hostId);
-    const options = await rpc.readChatOptions(this.sessionId).catch(() => undefined);
-    if ((this.chatCurrent && !this.chatCurrent()) ||
-      generation !== this.generation || request !== this.optionsRequest || !this.visible || !this.online || this.problem) {
+    if (this.optionsBinding === binding || (!retry && this.optionsAttempt === binding)) return;
+    this.loadChatOptions(this.generation).catch(() => {});
+  }
+
+  private async loadChatOptions(generation: number): Promise<void> {
+    if (generation !== this.generation || !this.visible || !this.online || this.readOnly || this.problem ||
+      (this.chatCurrent && !this.chatCurrent())) return;
+    let binding = this.rewindBinding();
+    if (this.optionsAttempt === binding && this.optionsPending) {
+      await this.optionsPending;
       return;
     }
-    if (binding !== this.rewindBinding()) {
-      await this.loadChatOptions(generation);
-      return;
+    const request = ++this.optionsRequest;
+    const host = this.hostId;
+    const session = this.sessionId;
+    const epoch = this.connectionEpoch;
+    let options: ChatOptions | undefined = undefined;
+    // A fence can move before its repaint. Catch up once, never follow a different session.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      binding = this.rewindBinding();
+      this.optionsAttempt = binding;
+      this.optionsLoading = true;
+      this.optionsFailed = false;
+      this.optionsBinding = '';
+      try {
+        const rpc = this.service!.rpcFor(host);
+        this.optionsPending = rpc.readChatOptions(session).catch(() => undefined);
+        options = await this.optionsPending;
+      } catch {
+        options = undefined;
+      } finally {
+        if (request === this.optionsRequest) {
+          this.optionsPending = undefined;
+          this.optionsLoading = false;
+        }
+      }
+      if (generation !== this.generation || request !== this.optionsRequest || !this.visible || !this.online ||
+        this.problem || this.readOnly || this.hostId !== host || this.sessionId !== session ||
+        this.connectionEpoch !== epoch || (this.chatCurrent && !this.chatCurrent())) return;
+      if (binding === this.rewindBinding()) break;
+      if (attempt === 1 || !options) {
+        this.optionsFailed = true;
+        return;
+      }
+    }
+    if (!options?.current || typeof options.current !== 'object' ||
+      Array.isArray(options.current) || (options.acceptsImages !== undefined && typeof options.acceptsImages !== 'boolean')) {
+      options = undefined;
+    } else if (!Array.isArray(options.models)) {
+      options.models = [];
     }
     this.optionsBinding = options ? binding : '';
     this.optionsFailed = !options;
@@ -1545,6 +1659,7 @@ export struct ChatPane {
           code === 'agent_session_operation_in_progress') handled();
         if (current()) {
           this.timeline.trackFence(result.fence);
+          if (this.optionsAttempt) this.syncChatOptions();
           if (!result.ok) this.sendProblem = chatRefusalMessage(code);
         }
       }
@@ -1662,6 +1777,9 @@ export struct ChatPane {
     if (key === 'model') {
       this.modelRevision++;
       this.optionsRequest++;
+      this.optionsPending = undefined;
+      this.optionsLoading = false;
+      this.optionsFailed = false;
       this.optionsBinding = '';
       this.chatOptions = undefined;
     }
@@ -1691,6 +1809,8 @@ export struct ChatPane {
       if (generation === this.generation) this.changingOption = false;
       if (key === 'model' && valid() && !this.optionsBinding && !this.optionsFailed) {
         this.loadChatOptions(generation).catch(() => {});
+      } else if (valid() && this.optionsAttempt) {
+        this.syncChatOptions();
       }
     }
     return false;
@@ -2041,7 +2161,7 @@ export struct ChatPane {
     this.optionKind = page;
     this.optionOpen = true;
     this.sendProblem = '';
-    if (page === 'add' && this.optionsFailed) this.loadChatOptions(this.generation).catch(() => {});
+    if (page === 'add' && this.canWrite) this.syncChatOptions(true);
     if (page === 'add' && this.statusFailed) {
       this.loadCapabilities(this.generation).catch(() => {});
     } else if (page === 'files') {
@@ -2542,7 +2662,32 @@ export struct ChatPane {
     });
   }
 
-  private async older(restoring: boolean = false): Promise<void> {
+  // Sanitized history deliberately has no attachment paths. Only ask for previous
+  // pages while a visible photo still belongs to the unverified local prefix.
+  private schedulePhotoHistory(): void {
+    if (this.photoHistoryTimer !== -1 || !this.timeline.hasPreviews || !this.active || !this.online) return;
+    this.photoHistoryTimer = setTimeout(() => {
+      this.photoHistoryTimer = -1;
+      this.recoverPhotos();
+    }, 120);
+  }
+
+  private recoverPhotos(): void {
+    const cursor = this.timeline.olderCursor;
+    if (!cursor || !this.visible || !this.active || !this.online || !this.chatCurrent?.() ||
+      this.loadingOlder || this.problem || this.historyProblem || this.photoHistoryPages >= ANCHOR_PAGE_LIMIT ||
+      cursor.sequence === this.photoCursor) return;
+    const header = this.historyHeader();
+    if (this.lastVisible < header) return;
+    const rows = this.lastDisplayRows.slice(Math.max(0, this.firstVisible - header), this.lastVisible + 1 - header);
+    if (!rows.some(row => row.role === 'user' && !!row.itemId && this.timeline.isPreview(row.itemId) &&
+      row.sections.some(section => section.image && !section.media?.source))) return;
+    this.photoCursor = cursor.sequence;
+    this.photoHistoryPages++;
+    this.older(false, true);
+  }
+
+  private async older(restoring: boolean = false, photos: boolean = false): Promise<void> {
     const cursor = this.timeline.olderCursor;
     const current = this.chatCurrent;
     if (!cursor || this.loadingOlder || !this.online || (current && !current())) {
@@ -2552,11 +2697,13 @@ export struct ChatPane {
     const version = this.windowVersion;
     this.historyProblem = '';
     this.loadingOlder = true;
-    this.tail.pause();
-    this.follow = false;
-    if (!restoring && this.reader) this.rememberReading();
-    this.verifiedCompletedAt = undefined;
-    this.reportTail(false);
+    if (!photos) {
+      this.tail.pause();
+      this.follow = false;
+      if (!restoring && this.reader) this.rememberReading();
+      this.verifiedCompletedAt = undefined;
+      this.reportTail(false);
+    }
     try {
       const result = await this.service!.rpcFor(this.hostId).readChat(
         { sessionId: this.sessionId, direction: 'before', cursor, limit: CHAT_NETWORK_PAGE_SIZE });
@@ -2665,6 +2812,7 @@ export struct ChatPane {
   }
 
   private rememberReading(): void {
+    if (this.warmPreviewEpoch) return;
     if (!this.visible || !this.previewIdentity || this.draft.retired || (this.cacheCurrent && !this.cacheCurrent()) || !this.lastDisplayRows.length) return;
     const first = Math.max(this.firstVisible, this.historyHeader());
     let offset = 0;
@@ -2706,7 +2854,10 @@ export struct ChatPane {
   }
 
   private readingVisibility(): void {
+    if (!this.active && this.warmPreviewEpoch) this.discardWarmTail();
+    if (this.lastVisible >= 0) this.schedulePhotoHistory();
     if (!this.active) {
+      if (this.media?.kind === 'image') this.mediaOpen = false;
       if (this.reader.dragging || this.follow) this.rememberReading();
       this.reader.cancel();
       this.service!.chatTails.flush().catch(() => {});
@@ -2868,7 +3019,8 @@ export struct ChatPane {
         () => this.visible && this.online && this.connectionEpoch === epoch && (!current || current()));
     } catch (error) {
       if (this.visible && this.draft === draft && (!current || current())) {
-        this.sendProblem = friendlyError(error as Error, localized($r('app.string.attach_upload_failed')));
+        this.sendProblem = (error as Error).message === 'Chat attachment is too large' ?
+          draft.attachmentProblem('too-large') : friendlyError(error as Error, localized($r('app.string.attach_upload_failed')));
       }
     } finally {
       draft.busy = false;
@@ -2919,6 +3071,7 @@ export struct ChatPane {
         return false;
       }
       this.timeline.trackFence(result.fence);
+      if (this.optionsAttempt) this.syncChatOptions();
       if (!result.ok) {
         this.queueProblem = chatRefusalMessage(result.refusal?.code);
         return false;
@@ -3135,6 +3288,7 @@ export struct ChatPane {
       if (draft.retired || draft.pendingSend !== message) return;
       if (valid() && version === this.windowVersion && this.visible && this.online && this.connectionEpoch === epoch) {
         this.timeline.trackFence(result.fence);
+        if (this.optionsAttempt) this.syncChatOptions();
       }
       if (result.ok) {
         this.settleSend(message, draft, valid());
@@ -3513,7 +3667,10 @@ export struct ChatPane {
         }
         Column({ space: 2 }) {
           Text(label).fontSize(15).fontColor($r('app.color.orca_ink')).maxLines(2)
-          if (detail && !navigates) {
+          if (stage && this.attachmentHint(stage === AttachmentStage.Photo)) {
+            Text(this.attachmentHint(stage === AttachmentStage.Photo)).fontSize(12)
+              .fontColor($r('app.color.orca_muted')).maxLines(2)
+          } else if (detail && !navigates) {
             Text(detail).fontSize(12).fontColor($r('app.color.orca_muted')).maxLines(2)
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
@@ -3527,12 +3684,20 @@ export struct ChatPane {
         }
       }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
     }.width('100%').constraintSize({ minHeight: 44 }).padding(0).borderRadius(RADIUS.control)
-      .backgroundColor(Color.Transparent).enabled(enabled && (!stage || !this.attachmentHint(stage === AttachmentStage.Photo)))
-      .accessibilityText([label, detail, selected ? localized($r('app.string.option_current')) : ''].filter(value => value).join('，'))
+      .backgroundColor(Color.Transparent).enabled(stage ? this.attachmentEnabled(stage) : enabled)
+      .accessibilityText([label, stage ? this.attachmentHint(stage === AttachmentStage.Photo) : detail,
+        selected ? localized($r('app.string.option_current')) : ''].filter(value => value).join('，'))
       .onClick(action).focusBox(actionFocus())
       .onAppear(() => {
         if (stage) attachmentTiming.mark(this.attachmentTicket, stage);
       })
+  }
+
+  // Builder arguments are snapshots. Read the live gates from the row attributes and again on tap.
+  private attachmentEnabled(stage: AttachmentStage): boolean {
+    if (this.attachmentHint()) return false;
+    return stage === AttachmentStage.File || this.imagesAllowed() ||
+      (this.optionsFailed && !this.optionsLoading && !this.changingOption);
   }
 
   private attachmentHint(photo: boolean = false): string {
@@ -3542,11 +3707,11 @@ export struct ChatPane {
       return localized(this.loading ? $r('app.string.loading') : $r('app.string.state_unavailable'));
     }
     if (photo && this.online && this.phoneAttachments && !this.imagesAllowed()) {
-      return localized(this.optionsFailed ? $r('app.string.state_unavailable') : $r('app.string.loading'));
+      if (this.optionsLoading) return localized($r('app.string.loading'));
+      return localized(this.optionsFailed && !this.changingOption ? $r('app.string.action_retry') : $r('app.string.state_unavailable'));
     }
     if (this.phoneAttachments && this.online) return '';
-    return localized(this.capabilities || this.statusFailed || !this.online ?
-      $r('app.string.state_unavailable') : $r('app.string.loading'));
+    return localized(this.online && this.statusLoading ? $r('app.string.loading') : $r('app.string.state_unavailable'));
   }
 
   @Builder
@@ -3557,13 +3722,17 @@ export struct ChatPane {
   @Builder
   composerAddOptions() {
     Column() {
-      if (!this.optionsBinding || this.chatOptions?.acceptsImages !== false) {
-        this.optionRow(localized($r('app.string.attach_photo')), this.attachmentHint(true), this.online && this.phoneAttachments && this.imagesAllowed(),
-          () => this.closeOptionFor(() => this.pickAttachments(true)), false, $r('sys.symbol.picture'), false, AttachmentStage.Photo)
+      if (this.optionsBinding !== this.rewindBinding() || this.chatOptions?.acceptsImages !== false) {
+        this.optionRow(localized($r('app.string.attach_photo')), '', true, () => {
+          if (!this.attachmentEnabled(AttachmentStage.Photo)) return;
+          if (this.optionsFailed) this.syncChatOptions(true);
+          else this.closeOptionFor(() => this.pickAttachments(true));
+        }, false, $r('sys.symbol.picture'), false, AttachmentStage.Photo)
         this.optionDivider(44)
       }
-      this.optionRow(localized($r('app.string.attach_file')), this.attachmentHint(), this.online && this.phoneAttachments,
-        () => this.closeOptionFor(() => this.pickAttachments(false)), false, $r('sys.symbol.paperclip'), false, AttachmentStage.File)
+      this.optionRow(localized($r('app.string.attach_file')), '', true, () => {
+        if (this.attachmentEnabled(AttachmentStage.File)) this.closeOptionFor(() => this.pickAttachments(false));
+      }, false, $r('sys.symbol.paperclip'), false, AttachmentStage.File)
     }.width('100%').backgroundColor($r('app.color.orca_panel')).borderRadius(12).clip(true)
     if (this.chatOptions || this.contextText) {
       Column() {
@@ -3895,7 +4064,7 @@ export struct ChatPane {
               canQuote: !this.readOnly, onQuote: (text: string) => this.quoteMessage(text),
               canOpenItem: this.online && this.canOpenBotItem, botChat: !!this.botId,
               onOpenItem: this.onOpenItem,
-              canOpenMedia: this.online, onMedia: (media: ChatMediaRef) => this.openMedia(media),
+              canOpenMedia: this.online, onMedia: (media: ChatMediaRef, gallery?: PhotoGallery) => this.openMedia(media, gallery),
               online: this.online, hostId: this.hostId, sessionId: this.sessionId, worktreeId: this.imageWorktreeId(),
               connectionEpoch: this.connectionEpoch, imageReads: this.imageReads,
               service: this.service, botId: this.botId, caps: this.caps,
@@ -3931,7 +4100,11 @@ export struct ChatPane {
       this.scheduleBottom();
       this.alignReading();
     })
-    .onScrollIndex((first: number) => this.firstVisible = first)
+    .onScrollIndex((first: number, last: number) => {
+      this.firstVisible = first;
+      this.lastVisible = last;
+      this.schedulePhotoHistory();
+    })
     .alignListItem(ListItemAlign.Center).scrollBar(BarState.Off).maintainVisibleContentPosition(true)
     .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
       if (offset !== 0 && isUserScroll(source)) {
@@ -4259,9 +4432,6 @@ export struct ChatPane {
       if (this.problem && this.online) {
         Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
       }
-      if (this.slow) {
-        Notice({ title: localized($r('app.string.read_slow')), action: localized($r('app.string.retry_chat')), onAction: () => this.load() })
-      }
       Stack({ alignContent: Alignment.BottomEnd }) {
         if (this.messageCount > 0 || this.workflows.length > 0 || (this.hasOlder && this.online) || this.historyProblem) {
           this.transcript()
@@ -4320,10 +4490,11 @@ export struct ChatPane {
       backgroundColor: $r('app.color.orca_sheet_surface')
     })
     .bindSheet($$this.mediaOpen, this.mediaSheet(), {
-      title: { title: this.media?.title ?? localized($r('app.string.agent22_media_title')) }, height: SheetSize.LARGE, showClose: true,
+      title: { title: this.mediaSheetTitle() }, height: SheetSize.LARGE, showClose: true,
       backgroundColor: $r('app.color.orca_sheet_surface'),
       onDisappear: () => {
         this.media = undefined;
+        this.gallery = undefined;
         this.mediaRpc = undefined;
         this.mediaImageCurrent = () => false;
       }
@@ -4334,6 +4505,7 @@ export struct ChatPane {
   mediaSheet() {
     ChatMediaSheet({ rpc: this.mediaRpc, media: this.media, sessionId: this.sessionId,
       worktreeId: this.imageWorktreeId(), imageCurrent: this.mediaImageCurrent,
+      imageReads: this.imageReads, imageHost: this.hostId, gallery: this.gallery,
       online: this.online, connectionEpoch: this.connectionEpoch })
   }
 }

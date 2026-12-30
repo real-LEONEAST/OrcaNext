@@ -6,6 +6,9 @@ export const HOME_BOT_AUTO_REFRESH_MS = 3000;
 export const FALLBACK_RETRY_BASE_MS = 15000;
 export const FALLBACK_RETRY_MAX_MS = 60000;
 
+export type HostInvalidationReason = 'pairing' | 'removed' | 'epoch' | 'gap' | 'changed' | 'deleted' | 'clear';
+export type HostInvalidationListener = (hostId: string | undefined, reason: HostInvalidationReason) => void;
+
 export interface RoutedHostChange {
   hostId: string;
   epoch: number;
@@ -110,6 +113,7 @@ export function nextFallbackDelay(consecutiveFailures: number, baseMs: number = 
 
 export class HostEventRouter {
   private readonly slots = new Map<string, PendingHostSlot>();
+  private readonly invalidations = new Set<HostInvalidationListener>();
   private readonly catalog?: SharedCatalog;
   private readonly dispatch: (change: RoutedHostChange) => void;
   private readonly coalesceMs: number;
@@ -125,6 +129,25 @@ export class HostEventRouter {
     this.coalesceMs = Math.max(0, coalesceMs);
     this.homeAutoRefreshMs = Math.max(0, homeAutoRefreshMs);
     this.now = now;
+  }
+
+  observeInvalidation(listener: HostInvalidationListener): () => void {
+    this.invalidations.add(listener);
+    return () => {
+      this.invalidations.delete(listener);
+    };
+  }
+
+  // Pairing replacements, local deletes and explicit clears can precede (or
+  // never produce) a stream event. undefined denotes an application-wide clear.
+  invalidate(hostId: string | undefined, reason: HostInvalidationReason): void {
+    this.invalidations.forEach(listener => {
+      try {
+        listener(hostId, reason);
+      } catch {
+        // An optional preview consumer must never interrupt reconciliation.
+      }
+    });
   }
 
   setVisible(visible: boolean): void {
@@ -151,10 +174,13 @@ export class HostEventRouter {
 
   onChange(change: BotSyncChange, streamGap: boolean = false): void {
     this.markCatalogForChange(change, streamGap);
+    this.invalidate(change.hostId, streamGap ? 'gap' : 'changed');
     let slot = this.slots.get(change.hostId);
     if (!slot) {
       slot = new PendingHostSlot(change.hostId, change.epoch);
       this.slots.set(change.hostId, slot);
+    } else if (slot.epoch !== change.epoch) {
+      this.invalidate(change.hostId, 'epoch');
     }
     slot.merge(change, streamGap);
     if (!this.visible) {
@@ -199,6 +225,7 @@ export class HostEventRouter {
       slot = new PendingHostSlot(hostId, epoch);
       this.slots.set(hostId, slot);
     } else if (slot.epoch !== epoch) {
+      this.invalidate(hostId, 'epoch');
       slot.reset(epoch);
     }
     slot.inFlight = true;
@@ -239,11 +266,14 @@ export class HostEventRouter {
     if (!slot) {
       slot = new PendingHostSlot(hostId, epoch);
       this.slots.set(hostId, slot);
+    } else if (slot.epoch !== epoch) {
+      this.invalidate(hostId, 'epoch');
     }
     slot.lastHomeAutoRefreshAt = this.now();
   }
 
   dropHost(hostId: string): void {
+    this.invalidate(hostId, 'removed');
     const slot = this.slots.get(hostId);
     if (!slot) return;
     if (slot.timer !== -1) {
@@ -254,6 +284,8 @@ export class HostEventRouter {
   }
 
   stop(): void {
+    this.invalidate(undefined, 'clear');
+    this.invalidations.clear();
     this.slots.forEach(slot => {
       if (slot.timer !== -1) {
         clearTimeout(slot.timer);

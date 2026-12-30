@@ -934,6 +934,12 @@ function isValidChatStatusSnapshot(event?: ChatStatusEvent): boolean {
   return event.sessions.every(entry => !!entry && typeof entry.sessionId === 'string' && entry.sessionId.trim().length > 0);
 }
 
+export type UsageFirstFrame = 'snapshot' | 'unsupported' | 'failed' | 'timeout' | 'closed';
+
+export interface UsageSubscription extends SessionSubscription {
+  firstSnapshot: Promise<UsageFirstFrame>;
+}
+
 export class RuntimeRpc {
   private clientEvents?: ClientEvents;
   private readonly tabStreams = new Map<string, SharedTabStream>();
@@ -943,6 +949,8 @@ export class RuntimeRpc {
   readonly visibility = new WorkspaceVisibility();
   private viewRequest = 0;
   private readingStatus?: Promise<RuntimeStatus>;
+  private readingUsage?: Promise<HostUsage>;
+  private usageEpoch = -1;
   private readingEpoch = -1;
   private statusGeneration = 0;
   private chatStatusEpoch = -1;
@@ -2361,7 +2369,7 @@ export class RuntimeRpc {
 
   async readChatOptions(sessionId: string): Promise<ChatOptions> {
     const params: ChatParams = { sessionId };
-    return await this.session.call('agentSession.options', params) as ChatOptions;
+    return await this.session.call('agentSession.options', params, 12000, false) as ChatOptions;
   }
 
   async readCurrentRequests(marker: CurrentRequestsMarker, active: () => boolean): Promise<CurrentRequests | undefined> {
@@ -2588,31 +2596,67 @@ export class RuntimeRpc {
   }
 
   async hostUsage(refresh: boolean): Promise<HostUsage> {
-    const params: HostUsageParams = { refreshUsage: refresh, refreshStaleUsage: !refresh };
-    return await this.session.call('accounts.list', params, 45000) as HostUsage;
+    const epoch = this.session.connectionEpoch;
+    if (!refresh && this.readingUsage && this.usageEpoch === epoch) return this.readingUsage;
+    // Omitting either flag can trigger a desktop refresh. Only explicit user intent may do that.
+    const params: HostUsageParams = { refreshUsage: refresh, refreshStaleUsage: false };
+    const read = this.session.call('accounts.list', params, 45000) as Promise<HostUsage>;
+    if (refresh) return read;
+    this.usageEpoch = epoch;
+    this.readingUsage = read;
+    try {
+      return await read;
+    } finally {
+      if (this.readingUsage === read) this.readingUsage = undefined;
+    }
   }
 
-  subscribeUsage(listener: (snapshot: HostUsage) => void): SessionSubscription {
+  subscribeUsage(listener: (snapshot: HostUsage) => void): UsageSubscription {
     let subscriptionId = '';
     let readyEpoch = -1;
     let closing = false;
+    let timer = -1;
+    let settle: ((result: UsageFirstFrame) => void) | undefined;
+    const firstSnapshot = new Promise<UsageFirstFrame>(resolve => { settle = resolve; });
+    const finish = (result: UsageFirstFrame): void => {
+      if (!settle) return;
+      clearTimeout(timer);
+      settle(result);
+      settle = undefined;
+    };
+    const timeout = this.readTimeout;
     const stream = this.session.subscribe('accounts.subscribe', undefined, 'accounts.unsubscribe',
-      (_id: string): SubscriptionParams | undefined => subscriptionId ? { subscriptionId } : undefined,
-      (value?: Object) => {
+      (_id: string): SubscriptionParams | undefined => subscriptionId && readyEpoch === this.session.connectionEpoch ?
+        { subscriptionId } : undefined,
+      (value?: Object, error?: Error) => {
         const event = value as HostUsageEvent | undefined;
+        if (error || event?.type === 'end') {
+          const code = error instanceof RpcError ? error.code : '';
+          finish(code === 'timeout' ? 'timeout' :
+            ['method_not_found', 'METHOD_NOT_FOUND', 'unknown_method', 'method_not_supported',
+              'capability_missing', 'unsupported'].includes(code) ? 'unsupported' : 'failed');
+          return;
+        }
         if (event?.type === 'ready') {
           subscriptionId = event.subscriptionId ?? '';
           readyEpoch = this.session.connectionEpoch;
         }
-        if (closing && subscriptionId) {
+        if (closing && subscriptionId && readyEpoch === this.session.connectionEpoch) {
           stream.unsubscribe().catch(() => {});
         } else if (!closing && event?.snapshot?.rateLimits) {
+          finish('snapshot');
           listener(event.snapshot);
         }
-      }, this.readTimeout, false);
+      }, timeout, false, () => !closing);
+    // A ready-only frame cancels the RPC's first-message timer. Bound the wait for actual meters too.
+    if (settle) timer = setTimeout(() => finish('timeout'), timeout);
     return {
+      firstSnapshot,
       unsubscribe: async (): Promise<void> => {
+        if (closing) return;
         closing = true;
+        finish('closed');
+        // A late ready still supplies the server id needed to release this watcher on the original socket.
         if ((subscriptionId && readyEpoch === this.session.connectionEpoch) ||
           this.session.state !== ConnectionState.Connected) {
           await stream.unsubscribe();

@@ -7,6 +7,7 @@ import type { DesktopBot, RuntimeRpc, UploadedChatAttachment } from '../../rpc/R
 import { workspaceReference } from '../../rpc/WorkspaceRpc';
 import type { HostSnapshot } from '../../app/OrcaClientService';
 import { pairingScope } from '../../storage/EncryptedSnapshotCache';
+import { PHOTO_BYTES, PHOTO_MEMORY_LIMIT } from '../../storage/CachePolicy';
 import { AttachmentPhase, ChatDraftAttachment, nextAttachmentTransfer, traceAttachment } from './AttachmentTransfer';
 export { attachmentNotice, selectAttachments, traceAttachment } from './AttachmentTransfer';
 
@@ -86,15 +87,80 @@ export function groupAttachmentTarget(room: string, group?: BotGroup): string {
 }
 
 export function groupTransfer(items: ChatDraftAttachment[], uri: string, phase: AttachmentPhase,
-  percent: number = 0, stored?: UploadedChatAttachment): ChatDraftAttachment[] {
+  percent: number = 0, stored?: UploadedChatAttachment, thumbnail?: string): ChatDraftAttachment[] {
   return items.map((item): ChatDraftAttachment => {
     if (item.uri !== uri) return item;
     const before = item.transfer;
     // Group retries start a new upload. Only a held post can reuse an old receipt.
     const reset = !before || (phase === 'uploading' && before.phase === 'ready');
     const transfer = nextAttachmentTransfer(reset ? { phase: 'queued', percent: 0 } : before, phase, percent, stored);
-    return { uri: item.uri, image: item.image, name: item.name, destination: item.destination, transfer };
+    const ready = transfer.phase === 'ready' && item.image;
+    return { uri: item.uri, image: item.image, name: item.name, destination: item.destination, transfer,
+      thumbnail: ready ? (transfer === before ? item.thumbnail : thumbnail) : undefined };
   });
+}
+
+interface GroupPreview {
+  source: string;
+  pending: boolean;
+  thumbnail: boolean;
+}
+
+// Page-local data URLs only. ArkUI owns the decoded pixels. Budget two bytes per character.
+const GROUP_PREVIEW_BYTES = 16 * 1024 * 1024;
+
+export class GroupImagePreviews {
+  private readonly entries = new Map<string, GroupPreview>();
+  private bytes = 0;
+
+  key(scope: string, messageId: string, author: string, path: string): string {
+    return scope && messageId && isGroupStorePath(path) ? JSON.stringify([scope, messageId, author, path]) : '';
+  }
+
+  stage(scope: string, post: GroupPost, items: ChatDraftAttachment[]): void {
+    const pictures = items.filter(item => item.image);
+    if (pictures.length !== post.images?.length) return;
+    pictures.forEach((item, index) => {
+      const path = item.transfer.uploaded?.path;
+      const source = item.thumbnail;
+      if (item.transfer.phase !== 'ready' || !path || path !== post.images?.[index] ||
+        !source || source.length >= PHOTO_BYTES || !/^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i.test(source)) return;
+      this.put(this.key(scope, post.messageId, 'owner', path), { source, pending: true, thumbnail: true });
+    });
+  }
+
+  // Only called after send() or matchesGroupPost confirms the complete owner echo.
+  confirm(scope: string, post: GroupPost): void {
+    post.images?.forEach(path => {
+      const entry = this.entries.get(this.key(scope, post.messageId, 'owner', path));
+      if (entry) entry.pending = false;
+    });
+  }
+
+  get(key: string): GroupPreview | undefined {
+    const entry = this.entries.get(key);
+    if (!entry || entry.pending) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry;
+  }
+
+  put(key: string, entry: GroupPreview): void {
+    const size = entry.source.length * 2;
+    if (!key || !size || size > GROUP_PREVIEW_BYTES) return;
+    this.remove(key);
+    this.entries.set(key, entry);
+    this.bytes += size;
+    while (this.entries.size > PHOTO_MEMORY_LIMIT || this.bytes > GROUP_PREVIEW_BYTES) {
+      this.remove(Array.from(this.entries.keys())[0]);
+    }
+  }
+
+  remove(key: string): void {
+    const entry = this.entries.get(key);
+    if (entry) this.bytes -= entry.source.length * 2;
+    this.entries.delete(key);
+  }
 }
 
 export function groupContacts(group: BotGroup, bots: DesktopBot[], unnamed: string = '未命名 Bot',
@@ -202,7 +268,8 @@ export function groupAcceptsAttachments(capabilities: string[], group?: BotGroup
 
 type UploadGroupAttachment = (rpc: RuntimeRpc, sessionId: string, item: ChatDraftAttachment,
   current: () => boolean) => Promise<UploadedChatAttachment>;
-type GroupUploadState = (uri: string, phase: AttachmentPhase, stored?: UploadedChatAttachment) => void;
+type GroupUploadState = (uri: string, phase: AttachmentPhase, stored?: UploadedChatAttachment,
+  thumbnail?: string) => void;
 
 export async function uploadGroupAttachments(rpc: RuntimeRpc, group: BotGroup, capabilities: string[],
   attachments: ChatDraftAttachment[], current: () => boolean, upload: UploadGroupAttachment,
@@ -224,7 +291,11 @@ export async function uploadGroupAttachments(rpc: RuntimeRpc, group: BotGroup, c
     update?.(item.uri, 'uploading');
     traceAttachment('upload-start', 1, attachments.length);
     try {
-      const stored = await upload(rpc, sessionId, item, current);
+      // The picker mutates its argument after progress callbacks have replaced the draft row.
+      // Keep that derivative private to this attempt until the receipt passes validation.
+      const attempt: ChatDraftAttachment = { uri: item.uri, name: item.name, image: item.image,
+        bytes: item.bytes, transfer: item.transfer, destination: item.destination };
+      const stored = await upload(rpc, sessionId, attempt, current);
       if (!current()) throw new RpcError('disconnected', 'Group upload target changed');
       if (!isGroupStorePath(stored.path) || !Number.isSafeInteger(stored.byteLength) || stored.byteLength < 0) {
         throw new RpcError('protocol', 'Invalid group attachment receipt');
@@ -238,7 +309,7 @@ export async function uploadGroupAttachments(rpc: RuntimeRpc, group: BotGroup, c
       } else {
         paths.files.push(stored.path);
       }
-      update?.(item.uri, 'ready', stored);
+      update?.(item.uri, 'ready', stored, attempt.thumbnail);
       traceAttachment('upload-ready', 1, attachments.length);
     } catch (error) {
       if (current()) update?.(item.uri, 'failed');

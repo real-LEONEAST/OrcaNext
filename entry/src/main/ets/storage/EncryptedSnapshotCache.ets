@@ -42,6 +42,10 @@ export function snapshotKind(type: SnapshotType, identity: string, query: string
   return identity ? type + ':' + digest(JSON.stringify([identity, query])) : '';
 }
 
+export function chatName(host: string, scope: string, session: string): string {
+  return digest(host) + '-c2-' + digest(scope) + '-' + digest(session);
+}
+
 export interface SessionSummary {
   sessionId?: string;
   title: string;
@@ -173,7 +177,7 @@ function randomBytes(size: number): Uint8Array {
 // match the API 12+ names below, even inside canIUse. Keep the guards and
 // memory-only fallback, and scope the annotation to the two platform calls.
 @SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
-async function snapshotKey(): Promise<cryptoFramework.SymKey> {
+async function snapshotKey(create: boolean): Promise<cryptoFramework.SymKey> {
   const alias = utf8('orca-snapshot-aes-v1');
   const query: asset.AssetMap = new Map();
   query.set(asset.Tag.ALIAS, alias);
@@ -186,7 +190,7 @@ async function snapshotKey(): Promise<cryptoFramework.SymKey> {
       if (!(stored instanceof Uint8Array) || stored.length !== 32) throw new Error('Invalid cache key');
       secret = stored;
     } catch (error) {
-      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+      if (!create || (error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
       secret = randomBytes(32);
       const attributes: asset.AssetMap = new Map();
       attributes.set(asset.Tag.ALIAS, alias);
@@ -205,12 +209,12 @@ async function snapshotKey(): Promise<cryptoFramework.SymKey> {
 }
 
 @SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
-async function crypt(name: string, input: Uint8Array, encrypt: boolean): Promise<Uint8Array> {
+async function crypt(name: string, input: Uint8Array, encrypt: boolean, createKey: boolean = true): Promise<Uint8Array> {
   const nonce = encrypt ? randomBytes(IV_BYTES) : input.slice(0, IV_BYTES);
   const params: cryptoFramework.GcmParamsSpec = { algName: 'GcmParamsSpec', iv: { data: nonce },
     aad: { data: utf8(name) }, authTag: { data: encrypt ? new Uint8Array(TAG_BYTES) : input.slice(-TAG_BYTES) } };
   if (canIUse('SystemCapability.Security.CryptoFramework.Cipher')) {
-    const key = await snapshotKey();
+    const key = await snapshotKey(createKey);
     try {
       const cipher = cryptoFramework.createCipher('AES256|GCM|NoPadding');
       await cipher.init(encrypt ? cryptoFramework.CryptoMode.ENCRYPT_MODE : cryptoFramework.CryptoMode.DECRYPT_MODE,
@@ -234,7 +238,7 @@ interface DiskEntry {
 }
 
 // Rebuilt once per private directory from opaque names and file sizes, never by
-// decrypting all sessions. All methods except run() are used inside the lane.
+// decrypting all sessions. Peeks share the lane but never initialize this index.
 export class SealedDirectory {
   private readonly index = new Map<string, DiskEntry>();
   private readonly legacy = new Set<string>();
@@ -242,6 +246,10 @@ export class SealedDirectory {
   private readonly legacyByPrefix = new Map<string, string>();
   private indexed = false;
   private pending: Promise<void> = Promise.resolve();
+  private peekEnabled = true;
+  private generation = 0;
+  private barriers = 0;
+  private readonly failedClears = new Set<string>();
   private readonly directory: string;
   private readonly drafts: boolean;
 
@@ -254,6 +262,60 @@ export class SealedDirectory {
     const result = this.pending.then(action);
     this.pending = result.catch(() => {});
     return result;
+  }
+
+  setPeekEnabled(enabled: boolean): void {
+    this.peekEnabled = enabled;
+    if (!enabled) this.generation++;
+  }
+
+  peekGeneration(): number {
+    return this.directory && this.peekEnabled && !this.drafts && !this.barriers && !this.failedClears.size ?
+      this.generation : -1;
+  }
+
+  // Fence readers at enqueue time, even when a slow decrypt owns the lane.
+  runBarrier(action: () => Promise<void>): Promise<void> {
+    this.generation++;
+    this.barriers++;
+    return this.run(action).finally(() => { this.barriers--; });
+  }
+
+  clearQueued(prefix: string): Promise<void> {
+    return this.runBarrier(async () => {
+      this.failedClears.add(prefix);
+      await this.clear(prefix);
+      this.failedClears.forEach(key => { if (key.startsWith(prefix)) this.failedClears.delete(key); });
+    });
+  }
+
+  async hasMarker(marker: string): Promise<boolean> {
+    if (this.removals.has(marker)) return true;
+    try {
+      await fs.stat(this.path(marker));
+      return true;
+    } catch (error) {
+      // Only ENOENT proves absence. A permission or I/O failure is a miss.
+      return (error as BusinessError).code !== 13900002;
+    }
+  }
+
+  async peek(name: string, limit: number): Promise<string | undefined> {
+    const generation = this.peekGeneration();
+    if (generation < 0 || this.legacy.has(name)) return undefined;
+    let result: string | undefined;
+    await this.run(async () => {
+      if (generation !== this.peekGeneration()) return;
+      if (name.includes('-c2-') && await this.hasMarker(name.replace('-c2-', '-x2-'))) return;
+      try {
+        const stat = await fs.stat(this.path(name));
+        if (generation !== this.peekGeneration()) return;
+        result = await this.readSealed(name, stat.size, limit, false);
+      } catch {
+        // Missing, locked, corrupt or unauthenticated. Leave repair to normal reads.
+      }
+    });
+    return generation === this.peekGeneration() ? result : undefined;
   }
 
   registerLegacy(name: string, prefix: string, beforeDrop: (name: string) => Promise<void>): void {
@@ -295,7 +357,7 @@ export class SealedDirectory {
   }
 
   retryRemoval(marker: string): Promise<void> {
-    return this.run(async () => {
+    return this.runBarrier(async () => {
       const retry = this.removals.get(marker);
       if (retry) await retry();
     });
@@ -309,7 +371,7 @@ export class SealedDirectory {
 
   retryRemovals(): Promise<void> {
     if (!this.removals.size) return Promise.resolve();
-    return this.run(async () => {
+    return this.runBarrier(async () => {
       for (const retry of Array.from(this.removals.values())) {
         await retry().catch(() => {});
       }
@@ -440,8 +502,11 @@ export class SealedDirectory {
     await this.scan();
     const entry = this.index.get(name);
     if (!entry) return undefined;
-    const size = entry.size;
-    if (size <= IV_BYTES + TAG_BYTES || size > limit) throw new Error('Invalid record');
+    return this.readSealed(name, entry.size, limit, true);
+  }
+
+  private async readSealed(name: string, size: number, limit: number, createKey: boolean): Promise<string> {
+    if (!Number.isSafeInteger(size) || size <= IV_BYTES + TAG_BYTES || size > limit) throw new Error('Invalid record');
     const file = await fs.open(this.path(name), fs.OpenMode.READ_ONLY);
     const bytes = new ArrayBuffer(size);
     try {
@@ -449,7 +514,7 @@ export class SealedDirectory {
     } finally {
       await fs.close(file);
     }
-    return readUtf8(await crypt(name, new Uint8Array(bytes), false));
+    return readUtf8(await crypt(name, new Uint8Array(bytes), false, createKey));
   }
 
   private async reserve(name: string, size: number, protect: string): Promise<void> {
@@ -554,6 +619,23 @@ function validTime(time: number): boolean {
   return Number.isSafeInteger(time) && age >= 0 && age < MAX_AGE;
 }
 
+function matchesType(type: SnapshotType, payload: SnapshotPayload): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  switch (type) {
+    case 'bots': return Array.isArray(payload.listing?.bots);
+    case 'groups': return Array.isArray(payload.groups);
+    case 'repos': return Array.isArray(payload.repos);
+    case 'worktrees': return Array.isArray(payload.worktrees);
+    case 'activity': return Array.isArray(payload.activity);
+    case 'tasks': return Array.isArray(payload.tasks);
+    case 'items': return Array.isArray(payload.items);
+    case 'chats': return Array.isArray(payload.chats);
+    case 'home': return typeof payload.home === 'string' && payload.home.length <= 256;
+    case 'itemReads': return Array.isArray(payload.itemReads);
+    default: return false;
+  }
+}
+
 // One serial disk lane for atomic replacement, eviction and privacy barriers.
 // Memory is updated synchronously, so a slow decrypt cannot win a race with an online result.
 export class EncryptedSnapshotCache {
@@ -571,7 +653,9 @@ export class EncryptedSnapshotCache {
     this.directory = directory;
     this.memory.clear();
     this.reading.clear();
+    this.files.setPeekEnabled(false);
     this.files = new SealedDirectory(directory);
+    this.files.setPeekEnabled(this.enabled);
     this.notifyClear();
   }
 
@@ -617,6 +701,34 @@ export class EncryptedSnapshotCache {
     const entry = this.memory.get(digest(host) + '-' + digest(snapshotKind('home', scope, bot)));
     if (!entry) return undefined;
     return validTime(entry.savedAt) ? (JSON.parse(entry.text) as Snapshot).payload.home ?? '' : '';
+  }
+
+  // The authenticated filename binds the host, type, pairing fingerprint and query.
+  // Never expose the legacy aggregate, even when its outer snapshot is valid.
+  async peekSnapshot(hostId: string, type: SnapshotType, scope: string, query: string = ''): Promise<Snapshot | undefined> {
+    if (!this.enabled || !hostId || !/^[0-9a-f]{64}$/.test(scope) || type === 'tails') return undefined;
+    const files = this.files;
+    const generation = files.peekGeneration();
+    if (generation < 0) return undefined;
+    const name = digest(hostId) + '-' + digest(snapshotKind(type, scope, query));
+    try {
+      const text = await files.peek(name, ENTRY_BYTES);
+      if (!text || files !== this.files || generation !== files.peekGeneration()) return undefined;
+      const page = JSON.parse(text) as Snapshot;
+      if (page.version !== VERSION || !validTime(page.savedAt) || !matchesType(type, page.payload)) return undefined;
+      if (type === 'home' && page.payload.home) {
+        const marker = chatName(hostId, scope, page.payload.home).replace('-c2-', '-x2-');
+        let blocked = true;
+        await files.run(async () => {
+          if (generation === files.peekGeneration()) blocked = await files.hasMarker(marker);
+        });
+        if (blocked || generation !== files.peekGeneration() || !validTime(page.savedAt)) return undefined;
+      }
+      const cached = this.memory.get(name);
+      return cached && cached.text !== text ? undefined : page;
+    } catch {
+      return undefined;
+    }
   }
 
   async read(hostId: string, kind: string): Promise<Snapshot | undefined> {
@@ -708,7 +820,7 @@ export class EncryptedSnapshotCache {
       if (key.startsWith(prefix)) this.reading.delete(key);
     });
     if (!this.directory) return Promise.resolve();
-    return this.queue(() => this.files.clear(prefix));
+    return this.files.clearQueued(prefix);
   }
 
   invalidate(hostId: string, kind: string): Promise<void> {
@@ -727,6 +839,7 @@ export class EncryptedSnapshotCache {
 
   setEnabled(enabled: boolean): Promise<void> {
     this.enabled = enabled;
+    this.files.setPeekEnabled(enabled);
     return enabled ? Promise.resolve() : this.clearAll();
   }
 

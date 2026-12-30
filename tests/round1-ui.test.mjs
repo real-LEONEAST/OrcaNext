@@ -55,7 +55,7 @@ test('catalog reads are scoped by computer, repository, connection epoch and req
   assert.equal(otherDesktop.cachedWorktrees(), undefined);
 });
 
-test('catalog controller commits worktrees before repo and exposes a four-second independent retry', async t => {
+test('catalog controller commits worktrees before repo and keeps pending reads loading until failure', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const trees = new PageRead();
   const repos = new PageRead();
@@ -70,7 +70,7 @@ test('catalog controller commits worktrees before repo and exposes a four-second
   t.mock.timers.tick(3999);
   assert.equal(phases.at(-1)[1], 'ready');
   t.mock.timers.tick(1);
-  assert.deepEqual(phases.at(-1), ['repo.list', 'slow']);
+  assert.deepEqual(phases, [['repo.list', 'loading'], ['worktree.list', 'loading'], ['worktree.list', 'ready']]);
 
   const rejected = run(repos, 'repo.list', async () => { throw Error('fixture'); }, true);
   await rejected;

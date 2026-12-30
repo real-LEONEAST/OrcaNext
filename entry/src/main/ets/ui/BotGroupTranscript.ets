@@ -1,3 +1,7 @@
+import { image } from '@kit.ImageKit';
+import { PhotoDeck } from './PhotoDeck';
+import { ChatImageReads } from './models/ChatImageReads';
+import type { ChatMediaRef } from './models/ChatMarkdown';
 import { LengthMetrics } from '@kit.ArkUI';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import type { BotGroup, GroupImage, GroupMessage, GroupRemoteReply, GroupReply } from '../rpc/BotGroupsRpc';
@@ -12,6 +16,11 @@ import { DataRow, KeyedDataSource } from './models/KeyedDataSource';
 import { localized, localizedArgs } from './models/Localized';
 import { RADIUS } from './theme/Theme';
 
+export interface GroupImageSelection {
+  message: GroupMessage;
+  index: number;
+}
+
 @Component
 struct GroupPostView {
   @ObjectLink row: DataRow<GroupMessage>;
@@ -19,8 +28,16 @@ struct GroupPostView {
   @Prop hostName: string = '';
   @Prop bots: DesktopBot[] = [];
   @Prop previewEnabled: boolean = false;
+  @Prop cardEpoch: number = 0;
+  @Prop cardScope: string = '';
+  cardReads?: ChatImageReads<image.PixelMap>;
   service?: OrcaClientService;
-  preview: (image: GroupImage) => void = () => {};
+  preview: (image: GroupImageSelection) => void = () => {};
+
+  private openImage(index: number): void {
+    const image: GroupImageSelection = { message: this.row.value, index };
+    this.preview(image);
+  }
 
   private remoteText(ask: GroupRemoteReply): string {
     return groupRemoteReplyText(ask, {
@@ -52,17 +69,24 @@ struct GroupPostView {
   private post() {
     Column({ space: 6 }) {
       if (this.row.value.text) {
-        this.body(groupTranscriptText(this.row.value.text, localized($r('app.string.bg_attachment'))))
+        Column() {
+          this.body(groupTranscriptText(this.row.value.text, localized($r('app.string.bg_attachment'))))
+        }.padding(12).borderRadius(this.row.value.author.kind === 'owner' ? RADIUS.bubble : RADIUS.surface)
+          .backgroundColor(this.row.value.author.kind === 'owner' ? $r('app.color.orca_chat_user_surface') :
+            $r('app.color.orca_raised'))
       }
-      ForEach(this.row.value.images ?? [], (image: GroupImage) => {
-        Button(image.name, { type: ButtonType.Normal }).constraintSize({ minHeight: 44 }).borderRadius(RADIUS.control)
-          .accessibilityText(localizedArgs($r('app.string.bg_preview_image'), image.name)).focusBox(actionFocus())
-          .onClick(() => this.preview(image)).enabled(this.previewEnabled)
-      }, (image: GroupImage, index: number) => JSON.stringify([index, image.path, image.name, image.bytes]))
-    }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '88%' }).padding(12)
-      .borderRadius(this.row.value.author.kind === 'owner' ? RADIUS.bubble : RADIUS.surface)
-      .backgroundColor(this.row.value.author.kind === 'owner' ? $r('app.color.orca_chat_user_surface') :
-        $r('app.color.orca_raised'))
+      if (this.row.value.images?.length) {
+        PhotoDeck({ photos: this.row.value.images.map((item: GroupImage): ChatMediaRef =>
+          ({ kind: 'image', source: item.path, title: item.name })),
+          owner: JSON.stringify([this.cardScope, this.row.value.id, this.row.value.author.kind, this.row.value.author.id]),
+          imageReads: this.cardReads, hostId: this.hostId, sessionId: JSON.stringify([this.row.value.id, this.row.value.author.kind, this.row.value.author.id]),
+          worktreeId: this.cardScope, connectionEpoch: this.cardEpoch,
+          online: this.previewEnabled, canOpenMedia: this.previewEnabled,
+          open: (index: number, media: ChatMediaRef) => {
+            if (this.row.value.images?.[index]?.path === media.source) this.openImage(index);
+          } })
+      }
+    }.alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '88%' })
   }
 
   build() {
@@ -120,10 +144,13 @@ export struct BotGroupTranscript {
   @Prop canRead: boolean = false;
   @Prop ready: boolean = false;
   @Prop previewEnabled: boolean = false;
+  @Prop cardEpoch: number = 0;
+  @Prop cardScope: string = '';
+  cardReads?: ChatImageReads<image.PixelMap>;
   @State private unread: boolean = false;
   service?: OrcaClientService;
   earlier: () => void = () => {};
-  preview: (image: GroupImage) => void = () => {};
+  preview: (image: GroupImageSelection) => void = () => {};
   private readonly rows = new KeyedDataSource<GroupMessage>(message => message.id, sameGroupMessage);
   private readonly scroller = new ListScroller();
   private readonly tail = new FollowTail();
@@ -213,6 +240,7 @@ export struct BotGroupTranscript {
         LazyForEach(this.rows, (message: DataRow<GroupMessage>) => {
           ListItem() {
             GroupPostView({ row: message, service: this.service, hostId: this.hostId, hostName: this.hostName, bots: this.bots,
+              cardScope: this.cardScope, cardEpoch: this.cardEpoch, cardReads: this.cardReads,
               previewEnabled: this.previewEnabled, preview: this.preview })
           }
         }, (row: DataRow<GroupMessage>) => row.key)

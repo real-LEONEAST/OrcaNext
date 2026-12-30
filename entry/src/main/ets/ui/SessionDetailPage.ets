@@ -159,7 +159,6 @@ export struct SessionDetailPage {
   @State private loading: boolean = false;
   @State private problem: string = '';
   @State private connectionEpoch: number = 0;
-  @State private slow: boolean = false;
   @State private terminalBusy: boolean = false;
   @State private terminalCreateId: string = '';
   @State private terminalProblem: string = '';
@@ -195,7 +194,6 @@ export struct SessionDetailPage {
   private browserFocusTimer = -1;
   private visible = false;
   private startedEpoch = 0;
-  private slowTimer = -1;
   private stopObserving?: () => void;
   private stream?: SessionSubscription;
   private generation = 0;
@@ -404,14 +402,8 @@ export struct SessionDetailPage {
 
   private stopTabs(): void {
     this.generation++;
-    this.stopSlowTimer();
     this.stream?.unsubscribe().catch(() => {});
     this.stream = undefined;
-  }
-
-  private stopSlowTimer(): void {
-    clearTimeout(this.slowTimer);
-    this.slow = false;
   }
 
   private refresh(): void {
@@ -447,13 +439,6 @@ export struct SessionDetailPage {
     this.tabsReady = false;
     this.publishView();
     this.loading = this.views.length === 0;
-    if (this.loading) {
-      this.slowTimer = setTimeout(() => {
-        if (current()) {
-          this.slow = true;
-        }
-      }, 4000);
-    }
     this.problem = '';
     let received = false;
     try {
@@ -472,7 +457,6 @@ export struct SessionDetailPage {
           } else if (event && isPublishedTabSnapshot(event)) {
             received = true;
             this.applyTabs(event);
-            this.stopSlowTimer();
             this.loading = false;
             this.problem = '';
           }
@@ -495,7 +479,6 @@ export struct SessionDetailPage {
       }
     } finally {
       if (current()) {
-        this.stopSlowTimer();
         this.loading = false;
       }
     }
@@ -1915,8 +1898,8 @@ export struct SessionDetailPage {
             onAction: () => this.refresh()
           })
         }
-      } else if (this.slow || this.problem) {
-        Notice({ title: this.slow ? localized($r('app.string.read_slow')) : localized($r('app.string.session_sync_problem')), detail: this.problem,
+      } else if (this.problem) {
+        Notice({ title: localized($r('app.string.session_sync_problem')), detail: this.problem,
           action: localized($r('app.string.action_retry')), onAction: () => this.refresh() })
       }
       if (this.terminalProblem) {
@@ -1965,7 +1948,7 @@ export struct SessionDetailPage {
             }
           }, (view: SessionView) => view.key)
         }.width('100%').layoutWeight(1)
-      } else if (this.loading && !this.slow) {
+      } else if (this.loading && !this.problem) {
         // Parent Column already applies gestureInset while views is empty.
         CenteredLoadingState({ label: localized($r('app.string.session_read_tabs')), bottomInset: 0 })
       } else if (this.missingTarget) {
@@ -1973,9 +1956,9 @@ export struct SessionDetailPage {
           onAction: () => this.refresh() })
       } else if (this.selected) {
         Notice({ title: this.selected.type === 'terminal' ? localized($r('app.string.session_wait_terminal_ready')) : localized($r('app.string.session_tab_unsupported')) })
-      } else if (this.state === ConnectionState.Connected && !this.tabsReady && !this.problem && !this.slow) {
+      } else if (this.state === ConnectionState.Connected && !this.tabsReady && !this.problem) {
         Notice({ title: localized($r('app.string.session_wait_tabs_publish')), action: localized($r('app.string.action_refresh')), onAction: () => this.refresh() })
-      } else if (this.state === ConnectionState.Connected && !this.problem && !this.slow) {
+      } else if (this.state === ConnectionState.Connected && !this.problem) {
         Column({ space: 12 }) {
           Text($r('app.string.session_empty')).fontSize(15).fontColor($r('app.color.orca_muted'))
           if (this.canLaunch()) {

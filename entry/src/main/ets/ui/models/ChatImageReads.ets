@@ -20,16 +20,26 @@ export interface ChatImageIdentity {
 export interface ChatImageDecoded<P> {
   pixel: P;
   bytes: number;
+  width: number;
+  height: number;
+}
+
+export interface LocalChatPreview {
+  preview: string;
+  fallback?: () => Promise<string>;
 }
 
 export interface ChatImageSubscriber<P> {
-  onLoaded: (pixel: P) => void;
+  onLoaded: (pixel: P, width: number, height: number, original?: string) => void;
   onFailed: () => void;
+  onInvalidated?: () => void;
+  current?: () => boolean;
+  reuseVisible?: boolean;
 }
 
 export interface ChatImageReadAdapter<P> {
   current?: (identity: ChatImageIdentity) => boolean;
-  read: (identity: ChatImageIdentity, active: () => boolean) => Promise<string>;
+  read: (identity: ChatImageIdentity, active: () => boolean) => Promise<string | LocalChatPreview>;
   decode: (data: string, active: () => boolean) => Promise<ChatImageDecoded<P> | undefined>;
   release: (pixel: P) => void;
   maxConcurrent?: number;
@@ -83,15 +93,20 @@ class ChatImagePending<P> {
 class ChatImageClaim<P> {
   readonly pixel: P;
   readonly bytes: number;
+  readonly width: number;
+  readonly height: number;
   users: number = 0;
   cached: boolean = false;
   released: boolean = false;
-  key: string = '';
+  readonly key: string;
   stamp: number = 0;
 
-  constructor(pixel: P, bytes: number) {
-    this.pixel = pixel;
-    this.bytes = bytes;
+  constructor(key: string, decoded: ChatImageDecoded<P>) {
+    this.key = key;
+    this.pixel = decoded.pixel;
+    this.bytes = decoded.bytes;
+    this.width = decoded.width;
+    this.height = decoded.height;
   }
 }
 
@@ -176,6 +191,13 @@ export function allowedChatImageData(data: string): boolean {
   return imageDataSource(data) !== '';
 }
 
+// Preserve the type of a legacy upload even in a sanitized history row without its path.
+export function chatBlockType(kind: string, role: string, location: string): string {
+  if (kind === 'imageRef' || (kind === 'attachment' && role === 'user' &&
+    immutableChatAttachment(location) && allowedChatImageSource(location))) return 'image-ref';
+  return kind;
+}
+
 export function immutableChatAttachment(source: string): boolean {
   return botAttachmentFile(source) !== undefined;
 }
@@ -218,6 +240,7 @@ export class ChatImageReads<P> {
   private readonly pending = new Map<string, ChatImagePending<P>>();
   private readonly cache = new Map<string, ChatImageClaim<P>>();
   private readonly liveClaims = new Set<ChatImageClaim<P>>();
+  private readonly subscribers = new Set<ChatImageSubscription<P>>();
   private queue: ChatImagePending<P>[] = [];
   private running: number = 0;
   private cacheBytes: number = 0;
@@ -238,20 +261,23 @@ export class ChatImageReads<P> {
   request(identity: ChatImageIdentity, online: boolean, visible: boolean,
     listener: ChatImageSubscriber<P>): ChatImageTicket {
     if (!online || !visible || !allowedChatImageSource(identity.source) ||
-      (this.adapter.current && !this.adapter.current(identity))) {
+      (this.adapter.current && !this.adapter.current(identity)) || (listener.current && !listener.current())) {
       listener.onFailed();
       return new ChatImageTicket(() => {});
     }
     const key = chatImageKey(identity);
-    const cached = this.cache.get(key);
+    const sub = new ChatImageSubscription<P>(++this.sequence, listener, key);
+    this.subscribers.add(sub);
+    // A tapped workspace image may borrow its still-visible thumbnail, never cache a mutable path.
+    const cached = this.cache.get(key) ?? (listener.reuseVisible ?
+      Array.from(this.liveClaims).find(claim => claim.key === key && claim.users > 0) : undefined);
     if (cached && !cached.released) {
       cached.stamp = ++this.clock;
       cached.users++;
-      const hit = new ChatImageSubscription<P>(++this.sequence, listener, key);
-      hit.claim = cached;
-      listener.onLoaded(cached.pixel);
+      sub.claim = cached;
+      listener.onLoaded(cached.pixel, cached.width, cached.height);
       return new ChatImageTicket(() => {
-        this.cancelSubscription(hit);
+        this.cancelSubscription(sub);
       });
     }
     let load = this.pending.get(key);
@@ -260,7 +286,6 @@ export class ChatImageReads<P> {
       this.pending.set(key, load);
       this.queue.push(load);
     }
-    const sub = new ChatImageSubscription<P>(++this.sequence, listener, key);
     sub.pending = load;
     load.subscribers.set(sub.id, sub);
     this.pump();
@@ -269,8 +294,30 @@ export class ChatImageReads<P> {
     });
   }
 
+  // Only immutable neighbours can outlive a page. Leave room for the foreground preview.
+  preheat(identity: ChatImageIdentity, current: () => boolean, maxPreviewBytes: number): ChatImageTicket | undefined {
+    if (!immutableChatAttachment(identity.source) || this.maxEntries < 3 || this.maxBytes < 3 * maxPreviewBytes ||
+      this.queue.length > 0 || !current()) return undefined;
+    return this.request(identity, true, true, { current, onLoaded: () => {}, onFailed: () => {} });
+  }
+
+  invalidateStale(): void {
+    for (const sub of Array.from(this.subscribers)) {
+      if (!sub.canceled && sub.listener.current && !sub.listener.current()) {
+        sub.listener.onInvalidated?.();
+        this.cancelSubscription(sub);
+      }
+    }
+  }
+
   clear(): void {
     this.generation++;
+    // Detach all borrowed Image sources synchronously before releasing any remaining claim.
+    const subscribers = Array.from(this.subscribers);
+    for (const sub of subscribers) {
+      if (!sub.canceled) sub.listener.onInvalidated?.();
+    }
+    for (const sub of subscribers) this.cancelSubscription(sub);
     this.pending.forEach((load: ChatImagePending<P>) => {
       load.canceled = true;
       load.subscribers.forEach((sub: ChatImageSubscription<P>, _id: number) => {
@@ -293,6 +340,7 @@ export class ChatImageReads<P> {
       return;
     }
     sub.canceled = true;
+    this.subscribers.delete(sub);
     const load = sub.pending;
     if (load && !load.canceled) {
       load.subscribers.delete(sub.id);
@@ -333,21 +381,25 @@ export class ChatImageReads<P> {
 
   private async run(load: ChatImagePending<P>): Promise<void> {
     const generation = this.generation;
-    const active = (): boolean => !load.canceled && load.subscribers.size > 0 && generation === this.generation &&
-      (!this.adapter.current || this.adapter.current(load.identity));
+    const active = (): boolean => !load.canceled && generation === this.generation &&
+      (!this.adapter.current || this.adapter.current(load.identity)) &&
+      Array.from(load.subscribers.values()).some(sub => !sub.listener.current || sub.listener.current());
     try {
       if (!active()) {
         return;
       }
-      const data = await this.adapter.read(load.identity, active);
+      const source = await this.adapter.read(load.identity, active);
       if (!active()) {
         return;
       }
-      if (!allowedChatImageData(data)) {
-        this.fail(load);
-        return;
+      let original = typeof source === 'string' ? source : undefined;
+      const data = typeof source === 'string' ? source : source.preview;
+      let decoded = allowedChatImageData(data) ? await this.adapter.decode(data, active).catch(() => undefined) : undefined;
+      // A syntactically valid JPEG derivative can still fail native decoding.
+      if (!decoded && typeof source !== 'string' && source.fallback && active()) {
+        original = await source.fallback();
+        if (active() && allowedChatImageData(original)) decoded = await this.adapter.decode(original, active);
       }
-      const decoded = await this.adapter.decode(data, active);
       if (!active()) {
         if (decoded) {
           this.releasePixel(decoded.pixel);
@@ -358,7 +410,8 @@ export class ChatImageReads<P> {
         this.fail(load);
         return;
       }
-      this.deliver(load, decoded);
+      // Pass through the just-read original only for this delivery. Never cache full-resolution bytes.
+      this.deliver(load, decoded, original);
     } catch (_) {
       if (active()) {
         this.fail(load);
@@ -367,13 +420,17 @@ export class ChatImageReads<P> {
       this.running = Math.max(0, this.running - 1);
       if (this.pending.get(load.key) === load) {
         this.pending.delete(load.key);
+        for (const sub of Array.from(load.subscribers.values())) {
+          sub.listener.onInvalidated?.();
+          this.cancelSubscription(sub);
+        }
       }
       this.pump();
     }
   }
 
-  private deliver(load: ChatImagePending<P>, decoded: ChatImageDecoded<P>): void {
-    const claim = new ChatImageClaim<P>(decoded.pixel, decoded.bytes);
+  private deliver(load: ChatImagePending<P>, decoded: ChatImageDecoded<P>, original?: string): void {
+    const claim = new ChatImageClaim<P>(load.key, decoded);
     this.liveClaims.add(claim);
     if (immutableChatAttachment(load.identity.source)) {
       this.placeCache(load.key, claim);
@@ -392,7 +449,12 @@ export class ChatImageReads<P> {
     }
     for (const sub of subscribers) {
       if (!sub.canceled) {
-        sub.listener.onLoaded(claim.pixel);
+        if (sub.listener.current && !sub.listener.current()) {
+          sub.listener.onInvalidated?.();
+          this.cancelSubscription(sub);
+        } else {
+          sub.listener.onLoaded(claim.pixel, claim.width, claim.height, original);
+        }
       }
     }
   }
@@ -406,6 +468,7 @@ export class ChatImageReads<P> {
     }
     for (const sub of subscribers) {
       sub.pending = undefined;
+      this.subscribers.delete(sub);
       if (!sub.canceled) {
         sub.listener.onFailed();
       }
@@ -429,7 +492,6 @@ export class ChatImageReads<P> {
       }
     }
     claim.cached = true;
-    claim.key = key;
     claim.stamp = ++this.clock;
     this.cache.set(key, claim);
     this.cacheBytes += claim.bytes;

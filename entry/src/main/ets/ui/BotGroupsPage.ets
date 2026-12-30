@@ -1,9 +1,12 @@
+import { image } from '@kit.ImageKit';
+import { decodeChatThumbnail } from './ChatMediaSheet';
+import { ChatImageReads, ChatImageIdentity, ChatImageDecoded, LocalChatPreview } from './models/ChatImageReads';
 import { common } from '@kit.AbilityKit';
 import { KeyCode } from '@kit.InputKit';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupEditor } from './BotGroupEditor';
 import { BotGroupFaces } from './BotGroupFaces';
-import { BotGroupTranscript } from './BotGroupTranscript';
+import { BotGroupTranscript, GroupImageSelection } from './BotGroupTranscript';
 import { DIVIDER_INSET_AVATAR, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { GroupEntryMode, groupEditIssue, groupPortrait, GroupRosterBot, mergeGroupWindow,
   sameGroupMessage, topicChoices, TopicChoice } from './models/BotGroupPresentation';
@@ -30,8 +33,8 @@ import { localized, localizedArgs } from './models/Localized';
 import { AttachmentIssue, AttachmentPhase, ChatDraftAttachment } from './models/AttachmentTransfer';
 import { BotGroupPrompts, GroupPrompt } from './models/BotGroupPrompts';
 import { botMentionRank, chatMentionAt, editBotMentions } from './models/ChatMentions';
-import { GroupWorkFeed, GroupContact, groupAcceptsAttachments, groupContacts, groupPostHasAttachments, groupPostRefused,
-  attachmentNotice, groupAttachmentTarget, groupPairing, groupPostText, groupTranscriptText, groupTransfer,
+import { GroupWorkFeed, GroupContact, GroupImagePreviews, groupAcceptsAttachments, groupContacts, groupPostHasAttachments,
+  groupPostRefused, attachmentNotice, groupAttachmentTarget, groupPairing, groupPostText, groupTranscriptText, groupTransfer,
   selectAttachments, traceAttachment,
   MAX_GROUP_DRAFT_ATTACHMENTS, uploadGroupAttachments } from './models/BotGroupRoom';
 import { friendlyError } from './models/Presentation';
@@ -42,6 +45,11 @@ interface GroupDraft {
   contact?: GroupContact;
   post?: GroupPost;
   deferred?: GroupPost[];
+}
+
+interface GroupImageSize {
+  width: number;
+  height: number;
 }
 
 interface DraftSession {
@@ -136,6 +144,16 @@ export struct BotGroupsPage {
   private revisions = new Map<string, number>();
   private instanceGeneration = 0;
   private imagePath = '';
+  private previews?: GroupImagePreviews;
+  private cardReads?: ChatImageReads<image.PixelMap>;
+  @State private cardEpoch: number = 0;
+  private imageMessage?: GroupMessage;
+  private imageScope = '';
+  private imageIndex = 0;
+  private imageKey = '';
+  private imageThumbnail = false;
+  private imageFallback = '';
+  private swipeStart = -1;
   @State private deferred: GroupPost[] = [];
   private exiting = false;
   private statusRequest = 0;
@@ -147,7 +165,7 @@ export struct BotGroupsPage {
   private epoch = 0;
   private connection = 0;
   private roomGeneration = 0;
-  private preview = 0;
+  @State private preview: number = 0;
   private request = 0;
   @Prop @Watch('pollingChanged') active: boolean = true;
   private timer = -1;
@@ -196,6 +214,7 @@ export struct BotGroupsPage {
   }
 
   private pollingChanged(): void {
+    if (!this.active) this.clearPreviews();
     this.syncHost();
     this.syncTimer();
   }
@@ -224,6 +243,7 @@ export struct BotGroupsPage {
     if (!this.alive) {
       return;
     }
+    this.clearPreviews();
     this.interruptGroupUploads();
     this.saveDraft(this.boundHost);
     this.deferred = [];
@@ -276,7 +296,7 @@ export struct BotGroupsPage {
       if (this.editorOpen && !this.editing && this.busy) this.createUnknown = true;
       this.epoch = epoch;
       this.connection++;
-      this.preview++;
+      this.clearPreviews();
       this.request++;
       this.busy = false;
       this.picking = false;
@@ -354,6 +374,7 @@ export struct BotGroupsPage {
           capabilities.some(capability => !this.capabilities.includes(capability))) {
           this.closePrompts();
           this.capabilities = capabilities;
+          if (!capabilities.includes('agent-session.attachments.phone.v1')) this.clearPreviews();
         }
         this.syncPrompts();
       }
@@ -449,7 +470,13 @@ export struct BotGroupsPage {
       this.drafts.delete(key);
       return;
     }
-    this.drafts.set(key, { text: this.draft, attachments: this.attachments, contact: this.contact,
+    // Derivatives belong to this page, never to the session's shared draft.
+    const attachments = this.attachments.map((item): ChatDraftAttachment => {
+      if (!item.thumbnail) return item;
+      return { uri: item.uri, name: item.name, image: item.image, bytes: item.bytes, destination: item.destination,
+        transfer: item.transfer };
+    });
+    this.drafts.set(key, { text: this.draft, attachments, contact: this.contact,
       post: this.held, deferred: this.deferred });
   }
 
@@ -480,7 +507,7 @@ export struct BotGroupsPage {
     this.request++;
     this.roomGeneration++;
     this.connection++;
-    this.preview++;
+    this.clearPreviews();
     this.sheetBatch++;
     if (this.afterAttachmentSheet) {
       this.afterAttachmentSheet = undefined;
@@ -518,7 +545,7 @@ export struct BotGroupsPage {
     this.roomGeneration++;
     this.roomLoaded = false;
     this.syncProblem = '';
-    this.preview++;
+    this.clearPreviews();
     this.picking = false;
     this.roomReady = false;
     this.closePrompts();
@@ -583,6 +610,7 @@ export struct BotGroupsPage {
             throw new RpcError('protocol', 'Stale group revision');
           }
           this.roomReady = false;
+          this.clearPreviews();
           this.closePrompts();
           this.loading = false;
           // Retry once immediately. The regular poll handles persistent lag.
@@ -608,6 +636,7 @@ export struct BotGroupsPage {
           // Never allow a write to cancel the authoritative reload and use a
           // session that the earlier page just showed may no longer belong here.
           this.roomReady = false;
+          this.clearPreviews();
           this.closePrompts();
           this.roomGeneration++;
           this.picking = false;
@@ -619,6 +648,8 @@ export struct BotGroupsPage {
         }
         // Only a fresh tail read owns the revision, approval sessions and write gate.
         if (!older) {
+          if (this.group && groupAttachmentTarget(this.roomKey(), this.group) !==
+            groupAttachmentTarget(this.roomKey(), page.group)) this.clearPreviews();
           this.group = page.group;
           this.roomReady = true;
           this.roomLoaded = true;
@@ -628,14 +659,20 @@ export struct BotGroupsPage {
         if (this.messages.length !== window.messages.length ||
           this.messages.some((message, index) => !sameGroupMessage(message, window.messages[index]))) {
           this.messages = window.messages;
+          if (this.imageMessage && !this.currentAlbum()) this.clearPreviews();
         }
         this.hasEarlier = window.hasEarlier;
         const pending = this.held;
         if (this.deferred.length) {
-          this.deferred = this.deferred.filter(post => !page.messages.some(message => matchesGroupPost(post, message)));
+          this.deferred = this.deferred.filter(post => {
+            if (!page.messages.some(message => matchesGroupPost(post, message))) return true;
+            this.previews?.confirm(this.roomScope(), post);
+            return false;
+          });
           this.saveDraft(this.hostId);
         }
         if (pending && page.messages.some(message => matchesGroupPost(pending, message))) {
+          this.previews?.confirm(this.roomScope(), pending);
           this.clearDraft();
           this.problem = '';
         }
@@ -651,6 +688,7 @@ export struct BotGroupsPage {
         }
         if (group && !older) {
           this.roomReady = false;
+          this.clearPreviews();
           this.closePrompts();
         }
         this.syncProblem = friendlyError(error as Error, localized($r('app.string.bg_read_failed')));
@@ -711,6 +749,7 @@ export struct BotGroupsPage {
         }
         if (this.group && this.group.id === latest.id && this.observeRevision(latest.revision) > this.group.revision) {
           this.roomReady = false;
+          this.clearPreviews();
           this.closePrompts();
         }
         if (latest.revision !== group.revision) {
@@ -886,6 +925,7 @@ export struct BotGroupsPage {
     await this.perform(localized($r('app.string.bg_send_unconfirmed')), async () => {
       const confirmed = await this.rpc().send(saved);
       if (confirmed && current()) {
+        this.previews?.confirm(this.roomScope(), saved);
         this.deferred = this.deferred.filter(item => item.messageId !== saved.messageId);
         this.saveDraft(this.hostId);
       }
@@ -1048,8 +1088,8 @@ export struct BotGroupsPage {
               uploadPickedChatAttachment(target, sessionId, item, active, (received, total) => {
                 if (active()) this.attachments = groupTransfer(this.attachments, item.uri, 'uploading',
                   total ? Math.floor(received * 100 / total) : 99);
-              }), (uri: string, phase: AttachmentPhase, stored?: UploadedChatAttachment) => {
-              if (current()) this.attachments = groupTransfer(this.attachments, uri, phase, 0, stored);
+              }), (uri: string, phase: AttachmentPhase, stored?: UploadedChatAttachment, thumbnail?: string) => {
+              if (current()) this.attachments = groupTransfer(this.attachments, uri, phase, 0, stored, thumbnail);
             });
           if (!current()) {
             if (count) this.attachmentFeedback('target', !room());
@@ -1061,6 +1101,10 @@ export struct BotGroupsPage {
             throw new RpcError('invalid_argument', 'Group message is too long');
           }
           this.held = post;
+          if (this.pairing && this.attachments.some(item => !!item.thumbnail)) {
+            if (!this.previews) this.previews = new GroupImagePreviews();
+            this.previews.stage(this.roomScope(), post, this.attachments);
+          }
           // Publish the id before the RPC can time out or another page takes over.
           this.saveDraft(hostId);
         } catch (error) {
@@ -1079,9 +1123,10 @@ export struct BotGroupsPage {
         }
       }
       fallback = localized($r('app.string.bg_send_unconfirmed'));
+      const submitted = this.held!;
       try {
         if (count) traceAttachment('submit', count, count);
-        const confirmed = await rpc.groups.send(this.held!);
+        const confirmed = await rpc.groups.send(submitted);
         if (count) traceAttachment(confirmed ? 'confirmed' : 'unconfirmed', count, count);
         if (!confirmed) {
           return;
@@ -1096,6 +1141,7 @@ export struct BotGroupsPage {
         throw error as Error;
       }
       if (current()) {
+        this.previews?.confirm(this.roomScope(), submitted);
         this.clearDraft();
       }
     });
@@ -1140,6 +1186,7 @@ export struct BotGroupsPage {
       height: this.sheet === 'attachments' ? 190 : SheetSize.LARGE,
       onWillDismiss: (action: DismissSheetAction) => {
         if (!this.busy && batch === this.sheetBatch) {
+          if (this.sheet === 'image') this.clearViewer();
           action.dismiss();
         }
       },
@@ -1152,9 +1199,7 @@ export struct BotGroupsPage {
         if (!this.alive || batch !== this.sheetBatch) {
           return;
         }
-        this.imageSource = '';
-        this.preview++;
-        this.resetZoom();
+        if (this.sheet === 'image') this.clearViewer();
         if (this.sheet === 'contacts') {
           this.focusDraft();
         }
@@ -1162,44 +1207,202 @@ export struct BotGroupsPage {
     };
   }
 
-  private async previewImage(image: GroupImage): Promise<void> {
-    if (!this.alive || !this.online || !this.roomReady || !this.capabilities.includes('agent-session.attachments.phone.v1')) {
-      return;
+  private groupReads(): ChatImageReads<image.PixelMap> {
+    if (!this.cardReads) {
+      this.cardReads = new ChatImageReads<image.PixelMap>({
+        current: (id: ChatImageIdentity): boolean => !!this.cardMessage(id),
+        read: (id: ChatImageIdentity, active: () => boolean) => this.readCard(id, active),
+        decode: async (data: string, active: () => boolean): Promise<ChatImageDecoded<image.PixelMap> | undefined> => {
+          const decoded = await decodeChatThumbnail(data, active);
+          if (!decoded) return undefined;
+          return { pixel: decoded.picture, bytes: decoded.bytes, width: decoded.width, height: decoded.height };
+        },
+        release: (pixel: image.PixelMap): void => { pixel.release().catch(() => {}); },
+        maxBytes: 8 * 1024 * 1024
+      });
     }
-    const current = this.roomCurrent();
-    const preview = ++this.preview;
-    this.imagePath = image.path;
-    this.imageTitle = image.name;
+    return this.cardReads;
+  }
+
+  private cardMessage(id: ChatImageIdentity): GroupMessage | undefined {
+    if (!this.pairing || !this.canPreview() || id.hostId !== this.hostId || id.connectionEpoch !== this.cardEpoch ||
+      id.worktreeId !== this.roomScope()) return undefined;
+    return this.messages.find(row => JSON.stringify([row.id, row.author.kind, row.author.id]) === id.sessionId &&
+      row.groupId === this.group?.id &&
+      row.threadId === (this.thread || undefined) && row.images?.some(item => item.path === id.source));
+  }
+
+  private async readCard(id: ChatImageIdentity, active: () => boolean): Promise<string | LocalChatPreview> {
+    const row = this.cardMessage(id);
+    const item = row?.images?.find(file => file.path === id.source);
+    if (!row || !item || !active()) return '';
+    if (!this.previews) this.previews = new GroupImagePreviews();
+    const cache = this.previews;
+    const key = cache.key(id.worktreeId, row.id, row.author.kind, item.path);
+    if (!key) return '';
+    const rpc = this.rpc();
+    const remote = async (): Promise<string> => {
+      if (!active() || this.rpc() !== rpc) return '';
+      const source = await rpc.readImage(item);
+      if (!active() || this.rpc() !== rpc || this.cardMessage(id)?.author.kind !== row.author.kind) return '';
+      if (this.previews === cache) cache.put(key, { source, pending: false, thumbnail: false });
+      return source;
+    };
+    const hit = cache.get(key);
+    if (hit?.thumbnail) return { preview: hit.source, fallback: remote };
+    return hit?.source ?? await remote();
+  }
+
+  private clearPreviews(): void {
+    this.cardEpoch++;
+    this.cardReads?.clear();
+    this.clearViewer();
+  }
+
+  private clearViewer(): void {
+    this.previews = undefined;
+    for (const item of this.attachments) {
+      if (item.thumbnail) item.thumbnail = undefined;
+    }
+    if (this.sheet === 'image') this.sheetOpen = false;
+    this.preview++;
+    this.imageMessage = undefined;
+    this.imageScope = '';
+    this.imageIndex = 0;
+    this.imageKey = '';
+    this.imagePath = '';
+    this.imageTitle = '';
     this.imageSource = '';
+    this.imageThumbnail = false;
+    this.imageFallback = '';
     this.imageProblem = '';
     this.resetZoom();
-    this.showSheet('image');
+  }
+
+  private canPreview(): boolean {
+    const current = this.roomCurrent();
+    return this.active && current() && this.capabilities.includes('agent-session.attachments.phone.v1');
+  }
+
+  private currentAlbum(): boolean {
+    const message = this.imageMessage;
+    if (!message) return true;
+    const row = this.messages.find(item => item.id === message.id);
+    return !!row && this.imageScope === this.roomScope() && row.groupId === this.group?.id &&
+      row.threadId === (this.thread || undefined) && row.author.kind === message.author.kind &&
+      row.author.id === message.author.id &&
+      row.images?.length === message.images?.length &&
+      !!row.images?.every((image, index) => image.path === message.images?.[index].path);
+  }
+
+  private async openImages(selection: GroupImageSelection): Promise<void> {
+    const message = selection.message;
+    const image = message.images?.[selection.index];
+    if (!image || !this.canPreview() || !this.group || message.groupId !== this.group.id ||
+      message.threadId !== (this.thread || undefined) ||
+      !this.messages.some(row => row.id === message.id && sameGroupMessage(row, message))) return;
+    this.imageMessage = message;
+    this.imageScope = this.roomScope();
+    this.imageIndex = selection.index;
+    await this.previewImage(image);
+  }
+
+  private async previewImage(image: GroupImage): Promise<void> {
+    if (!this.canPreview() || !this.currentAlbum()) return;
+    const count = this.imageMessage?.images?.length ?? 1;
+    this.preview++;
+    this.imagePath = image.path;
+    this.imageTitle = (count > 1 ? (this.imageIndex + 1) + ' / ' + count + '  ' : '') + image.name;
+    this.imageSource = '';
+    this.imageFallback = '';
+    this.imageProblem = '';
+    this.resetZoom();
+    if (!this.imageMessage || !this.sheetOpen || this.sheet !== 'image') this.showSheet('image');
+    this.imageKey = '';
+    if (this.pairing && this.imageMessage) {
+      if (!this.previews) this.previews = new GroupImagePreviews();
+      this.imageKey = this.previews.key(this.imageScope, this.imageMessage.id, this.imageMessage.author.kind, image.path);
+    }
+    const hit = this.previews?.get(this.imageKey);
+    this.imageThumbnail = hit?.thumbnail ?? false;
+    if (hit) {
+      this.imageSource = hit.source;
+      return;
+    }
+    await this.readPreview(image);
+  }
+
+  private currentImage(preview: number, path: string): boolean {
+    return preview === this.preview && path === this.imagePath && this.sheetOpen && this.sheet === 'image' &&
+      this.canPreview() && this.currentAlbum();
+  }
+
+  private upgradeThumbnail(): void {
+    const image = this.imageMessage?.images?.[this.imageIndex];
+    if (!image || !this.imageThumbnail || this.zoom.scale <= MIN_SCALE ||
+      !this.currentImage(this.preview, image.path)) return;
+    this.imageThumbnail = false;
+    this.readPreview(image);
+  }
+
+  private async readPreview(image: GroupImage): Promise<void> {
+    const current = this.roomCurrent();
+    const preview = this.preview;
     try {
-      const source = await this.rpc().readImage(image);
-      if (current() && preview === this.preview && this.sheetOpen && this.sheet === 'image') {
+      const rpc = this.rpc();
+      const source = await rpc.readImage(image);
+      if (current() && this.currentImage(preview, image.path) && (!this.imageMessage || rpc === this.rpc())) {
+        this.imageFallback = this.imageSource;
+        this.previews?.put(this.imageKey, { source, pending: false, thumbnail: false });
+        this.imageProblem = '';
         this.imageSource = source;
       }
     } catch (_) {
-      if (current() && preview === this.preview && this.sheetOpen && this.sheet === 'image') {
-        this.imageProblem = localized($r('app.string.bg_image_preview_failed'));
+      if (current() && this.currentImage(preview, image.path)) {
+        if (this.imageSource) this.imageThumbnail = true;
+        else this.imageProblem = localized($r('app.string.bg_image_preview_failed'));
       }
     }
   }
 
+  private imageDecoded(preview: number, path: string): (size?: GroupImageSize) => void {
+    const source = this.imageSource;
+    return (size?: GroupImageSize) => {
+      if (!size || source !== this.imageSource || !this.currentImage(preview, path)) return;
+      this.imageW = size.width;
+      this.imageH = size.height;
+      this.setZoom(this.zoom.scale, this.zoom.offsetX, this.zoom.offsetY);
+    };
+  }
+
   private imageDecodeError(preview: number, path: string): () => void {
+    const source = this.imageSource;
     return () => {
-      if (this.alive && this.sheetOpen && this.sheet === 'image' && preview === this.preview &&
-        path === this.imagePath) {
-        this.imageProblem = localized($r('app.string.bg_image_failed'));
+      if (source === this.imageSource && this.currentImage(preview, path)) {
+        this.previews?.remove(this.imageKey);
+        const image = this.imageMessage?.images?.[this.imageIndex];
+        if (image && this.imageThumbnail) {
+          this.imageThumbnail = false;
+          this.imageSource = '';
+          this.readPreview(image);
+        } else if (this.imageFallback) {
+          this.imageSource = this.imageFallback;
+          this.imageFallback = '';
+          this.imageThumbnail = true;
+          this.previews?.put(this.imageKey, { source: this.imageSource, pending: false, thumbnail: true });
+        } else {
+          this.imageProblem = localized($r('app.string.bg_image_failed'));
+        }
       }
     };
   }
 
   private onImageSourceChanged(): void {
-    this.resetZoom();
+    if (!this.imageSource) this.resetZoom();
   }
 
   private resetZoom(): void {
+    this.swipeStart = -1;
     this.panStart = undefined;
     this.pinchStart = undefined;
     this.imageW = 0;
@@ -1226,9 +1429,11 @@ export struct BotGroupsPage {
     this.getUIContext().animateTo(motionAnimateParam(DISCLOSURE_MS, reduced), () => {
       this.zoom = next;
     });
+    this.upgradeThumbnail();
   }
 
   private beginPinch(event: GestureEvent): void {
+    this.swipeStart = -1;
     this.panStart = undefined;
     this.pinchStart = this.zoom;
     this.pinchX = event.pinchCenterX - this.viewportW / 2;
@@ -1245,10 +1450,31 @@ export struct BotGroupsPage {
   }
 
   private judgeGesture(info: GestureInfo): GestureJudgeResult {
-    if (info.type === GestureControl.GestureType.PAN_GESTURE && (this.zoom.scale <= MIN_SCALE || this.pinchStart)) {
-      return GestureJudgeResult.REJECT;
+    if (info.type === GestureControl.GestureType.PAN_GESTURE) {
+      const paging = info.tag === 'group-page';
+      if (this.pinchStart || (paging ? !this.canPage() : this.zoom.scale <= MIN_SCALE)) return GestureJudgeResult.REJECT;
     }
     return GestureJudgeResult.CONTINUE;
+  }
+
+  private canPage(): boolean {
+    return !this.pinchStart && this.zoom.scale === MIN_SCALE && (this.imageMessage?.images?.length ?? 0) > 1;
+  }
+
+  private beginSwipe(): void {
+    this.swipeStart = this.canPage() ? this.preview : -1;
+  }
+
+  private async endSwipe(event: GestureEvent): Promise<void> {
+    const start = this.swipeStart;
+    this.swipeStart = -1;
+    if (start !== this.preview || !this.canPage() || Math.abs(event.offsetX) < 36 ||
+      Math.abs(event.offsetX) <= Math.abs(event.offsetY) || !this.currentImage(start, this.imagePath)) return;
+    const next = this.imageIndex + (event.offsetX < 0 ? 1 : -1);
+    const image = this.imageMessage?.images?.[next];
+    if (!image) return;
+    this.imageIndex = next;
+    await this.previewImage(image);
   }
 
   private updatePan(event: GestureEvent): void {
@@ -1410,6 +1636,7 @@ export struct BotGroupsPage {
     if (this.editorOpen) {
       this.cancelEdit();
     } else if (this.sheetOpen) {
+      if (this.sheet === 'image') this.clearViewer();
       this.sheetOpen = false;
     } else if (this.group && (this.routeInvalidated || (this.entryMode !== 'room' && this.entryMode !== 'create'))) {
       this.pick();
@@ -1560,42 +1787,47 @@ export struct BotGroupsPage {
       if (this.imageProblem) {
         Notice({ title: this.imageProblem })
       } else if (this.imageSource) {
-        Stack() {
-          Image(this.imageSource).objectFit(ImageFit.Contain).width('100%').height('100%')
-            .draggable(false).hitTestBehavior(HitTestMode.None)
-            .accessibilityText(this.imageTitle).onError(this.imageDecodeError(this.preview, this.imagePath))
-            .onComplete((event) => {
-              if (event) {
-                this.imageW = event.width;
-                this.imageH = event.height;
-                this.setZoom(this.zoom.scale, this.zoom.offsetX, this.zoom.offsetY);
-              }
-            })
-            .scale({ x: this.zoom.scale, y: this.zoom.scale })
-            .translate({ x: this.zoom.offsetX, y: this.zoom.offsetY })
-        }.width('100%').layoutWeight(1).clip(true)
-        .onSizeChange((_, size) => this.resizeViewport(size))
-        .priorityGesture(GestureGroup(GestureMode.Parallel,
-          TapGesture({ count: 2 }).onAction((event: GestureEvent) => this.doubleTap(event)),
-          PinchGesture({ fingers: 2, distance: 1 })
-            .onActionStart((event: GestureEvent) => this.beginPinch(event))
-            .onActionUpdate((event: GestureEvent) => this.updatePinch(event))
-            .onActionEnd(() => this.pinchStart = undefined)
-            .onActionCancel(() => this.pinchStart = undefined),
-          PanGesture({ fingers: 1, direction: PanDirection.All, distance: 5 })
-            .onActionStart((event: GestureEvent) => {
-              this.panStart = this.zoom;
-              this.updatePan(event);
-            })
-            .onActionUpdate((event: GestureEvent) => this.updatePan(event))
-            .onActionEnd(() => this.panStart = undefined)
-            .onActionCancel(() => this.panStart = undefined)
-        ))
-        .onGestureJudgeBegin((info: GestureInfo) => this.judgeGesture(info))
+        // A duplicate path can yield an identical data URL. Give each page its own decode callbacks.
+        ForEach([this.preview], (_generation: number) => {
+          Stack() {
+            Image(this.imageSource).objectFit(ImageFit.Contain).width('100%').height('100%')
+              .draggable(false).hitTestBehavior(HitTestMode.None)
+              .accessibilityText(this.imageTitle).onError(this.imageDecodeError(this.preview, this.imagePath))
+              .onComplete(this.imageDecoded(this.preview, this.imagePath))
+              .scale({ x: this.zoom.scale, y: this.zoom.scale })
+              .translate({ x: this.zoom.offsetX, y: this.zoom.offsetY })
+          }.width('100%').layoutWeight(1).clip(true)
+          .onSizeChange((_, size) => this.resizeViewport(size))
+          .priorityGesture(GestureGroup(GestureMode.Parallel,
+            TapGesture({ count: 2 }).onAction((event: GestureEvent) => this.doubleTap(event)),
+            PinchGesture({ fingers: 2, distance: 1 })
+              .onActionStart((event: GestureEvent) => this.beginPinch(event))
+              .onActionUpdate((event: GestureEvent) => this.updatePinch(event))
+              .onActionEnd(() => {
+                this.pinchStart = undefined;
+                this.upgradeThumbnail();
+              })
+              .onActionCancel(() => this.pinchStart = undefined),
+            PanGesture({ fingers: 1, direction: PanDirection.All, distance: 5 })
+              .onActionStart((event: GestureEvent) => {
+                this.panStart = this.zoom;
+                this.updatePan(event);
+              })
+              .onActionUpdate((event: GestureEvent) => this.updatePan(event))
+              .onActionEnd(() => this.panStart = undefined)
+              .onActionCancel(() => this.panStart = undefined)
+          ))
+          .onGestureJudgeBegin((info: GestureInfo) => this.judgeGesture(info))
+        }, (generation: number) => generation.toString())
       } else {
         Notice({ title: localized($r('app.string.bg_reading_image')) })
       }
     }.width('100%').height('100%').padding(16)
+      .gesture(PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 12 }).tag('group-page')
+        .onActionStart(() => this.beginSwipe())
+        .onActionEnd((event: GestureEvent) => this.endSwipe(event))
+        .onActionCancel(() => this.swipeStart = -1))
+      .onGestureJudgeBegin((info: GestureInfo) => this.judgeGesture(info))
   }
 
   @Builder
@@ -1998,8 +2230,9 @@ export struct BotGroupsPage {
         threadTitle: this.thread ? this.currentTopic() : '',
         bots: this.bots, messages: this.messages, ready: this.roomReady, hasEarlier: this.hasEarlier,
         canRead: this.online && this.roomReady && !this.loading && !this.busy, earlier: () => this.load(true),
-        previewEnabled: this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'),
-        preview: (image: GroupImage) => this.previewImage(image) }).layoutWeight(1).width('100%')
+        cardScope: this.roomScope(), cardEpoch: this.cardEpoch, cardReads: this.groupReads(),
+        previewEnabled: this.active && this.online && this.roomReady && this.capabilities.includes('agent-session.attachments.phone.v1'),
+        preview: (image: GroupImageSelection) => this.openImages(image) }).layoutWeight(1).width('100%')
     }
     this.composer()
   }

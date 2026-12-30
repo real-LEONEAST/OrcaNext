@@ -3,7 +3,7 @@ import { pairingScope, snapshotKind, snapshots } from '../storage/EncryptedSnaps
 import type { BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
 import { affectsBot, ReadChange, ReadChanges } from '../app/ViewedActivity';
-import { OrcaClientService } from '../app/OrcaClientService';
+import { BotViewport, OrcaClientService } from '../app/OrcaClientService';
 import { BOTS_ITEMS, BOTS_MOBILE, BotLiveSummary, formatRelativeTime, summarizeBotLive } from '../rpc/BotRpc';
 import { BotConversation, DesktopBot, DesktopBotList } from '../rpc/RuntimeRpc';
 import { ConnectionState } from '../session/HostSession';
@@ -44,6 +44,7 @@ type SearchPhase = 'idle' | 'loading' | 'ready' | 'incomplete';
 
 @Component
 export struct BotConversationsPage {
+  viewport?: BotViewport;
   @Require service?: OrcaClientService = undefined;
   readChanges?: ReadChanges;
   private stopReads?: () => void;
@@ -148,6 +149,7 @@ export struct BotConversationsPage {
   aboutToDisappear(): void {
     this.visible = false;
     this.resetCreation();
+    this.viewport?.clear();
     clearTimeout(this.restoreTimer);
     this.stopObserving?.();
     this.stopReads?.();
@@ -171,7 +173,8 @@ export struct BotConversationsPage {
     if (refresh) {
       this.searchScope = '';
     }
-    this.catalog?.sync(this.service!.listHostSnapshots(), refresh, true, !!this.onGroupOpen);
+    this.catalog?.sync(this.service!.listHostSnapshots(), refresh, true, !!this.onGroupOpen, true, undefined,
+      this.viewport?.options(this.botId, this.hostId));
   }
 
   private syncCounts(): void {
@@ -194,7 +197,8 @@ export struct BotConversationsPage {
     if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch ||
       (!this.acrossHosts() && id !== this.hostId)) return;
     if (change.catalog) {
-      this.catalog?.sync(this.service!.listHostSnapshots(), true, true, !!this.onGroupOpen, true, id);
+      this.catalog?.sync(this.service!.listHostSnapshots(), true, true, !!this.onGroupOpen, true, id,
+        this.viewport?.options(this.botId, this.hostId));
       if (this.hostId === id) this.loadBots(true);
     }
     const ids = change.chatBotIds;
@@ -904,6 +908,12 @@ export struct BotConversationsPage {
     })
   }
 
+  private botVisibility(row: HomeBotRow | undefined, visible: boolean): void {
+    if (!row || !this.catalog || !this.service) return;
+    this.viewport?.change(row.hostId, row.bot.id, visible, this.botId, this.catalog, this.service,
+      () => this.visible && this.active && !!this.catalog, this.hostId);
+  }
+
   @Builder
   botRow(bot: DesktopBot, row?: HomeBotRow) {
     Row({ space: 4 }) {
@@ -996,6 +1006,8 @@ export struct BotConversationsPage {
       .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
     }.width('100%').padding({ right: 6 }).alignItems(VerticalAlign.Center)
+    .onVisibleAreaChange([0], (visible: boolean) => this.botVisibility(row, visible))
+    .onDisAppear(() => this.botVisibility(row, false))
   }
 
   @Builder
@@ -1079,8 +1091,8 @@ export struct BotConversationsPage {
       } else if (this.botStatus.phase === 'ready') {
         this.botActions(bot)
       }
-      ReadNotice({ read: this.chatStatus, subject: localized($r('app.string.bot_chats')), retry: () => this.loadChats(true) })
-      if (!this.chats.length && (this.chatStatus.phase === 'loading' || this.chatStatus.phase === 'slow')) {
+      ReadNotice({ read: this.chatStatus, retry: () => this.loadChats(true) })
+      if (!this.chats.length && this.chatStatus.phase === 'loading') {
         LoadingSkeleton({ label: localized($r('app.string.bot_loading_chats')), rows: [0, 1] })
       } else if (this.chatStatus.phase === 'ready' && !this.chats.length) {
         Notice({ title: localized($r('app.string.bot_no_chats')) })
@@ -1286,11 +1298,11 @@ export struct BotConversationsPage {
           Text($r('app.string.cache_sync_read_only')).fontSize(12).fontColor($r('app.color.orca_muted'))
             .padding({ left: 16, right: 16, top: 6, bottom: 6 })
         }
-        ReadNotice({ read: this.botStatus, subject: localized($r('app.string.nav_bots')), retry: () => this.refresh() })
+        ReadNotice({ read: this.botStatus, retry: () => this.refresh() })
         if (!this.acrossHosts() && !this.botsEnabled) {
           Notice({ title: localized($r('app.string.bot_pc_closed')) })
         } else if (this.acrossHosts() ? !this.hasHomeRows() : this.bots.length === 0) {
-          if (this.botStatus.phase === 'loading' || this.botStatus.phase === 'slow') {
+          if (this.botStatus.phase === 'loading') {
             LoadingSkeleton({ label: localized($r('app.string.bot_loading')) })
           } else if (this.botStatus.phase === 'ready') {
             Notice({ title: this.emptyMessage(), action: localized($r('app.string.action_retry')),

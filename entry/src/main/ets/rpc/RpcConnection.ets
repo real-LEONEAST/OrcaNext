@@ -4,6 +4,8 @@ import { RandomSource } from '../crypto/Random';
 import { Transport, TransportFrame, TransportType } from '../transport/Transport';
 import { RelayError, networkCode, transportCode } from '../transport/relay/RelayProtocol';
 import { LocalStorageError } from '../storage/HostStores';
+import type { ConnectionDiagnostics } from '../session/ConnectionDiagnostics';
+import { recoveryRecording } from '../session/RecoveryMetrics';
 
 const RELAY_HANDSHAKE_TIMEOUT_MS = 20000;
 
@@ -55,6 +57,7 @@ interface ChatEnvelope {
 export interface RpcObservation {
   sent: (operation: string) => void;
   reply: () => void;
+  diagnostics?: () => ConnectionDiagnostics;
 }
 
 interface StreamResult {
@@ -127,6 +130,10 @@ export class RpcConnection {
     return this.phase === 'open';
   }
 
+  get isProbing(): boolean {
+    return this.probeId !== undefined;
+  }
+
   get transportType(): string {
     return this.transport.type;
   }
@@ -165,7 +172,7 @@ export class RpcConnection {
           this.receive(frame);
         },
         onError: (error: Error) => this.fail(error),
-        onClose: (code: number, _reason: string) => this.socketClosed(code)
+        onClose: (code: number, _reason: string) => this.transportClosed(code)
       }, this.handshake.helloText());
       this.startRelayHandshake();
       return;
@@ -173,7 +180,7 @@ export class RpcConnection {
     await this.transport.connect({
       onFrame: (frame: TransportFrame) => this.receive(frame),
       onError: (error: Error) => this.socketClosed(1006, networkCode(error)),
-      onClose: (code: number, _reason: string) => this.socketClosed(code)
+      onClose: (code: number, _reason: string) => this.transportClosed(code)
     });
     if (this.phase === 'opening') {
       this.phase = 'ready';
@@ -241,7 +248,20 @@ export class RpcConnection {
     }
   }
 
+  private observeTiming(step: 'inbound' | 'dispatch' | 'close', code?: number): void {
+    try {
+      const log = this.observation?.diagnostics?.();
+      if (!log) return;
+      if (step === 'inbound') log.inbound(this);
+      else if (step === 'dispatch') log.probeDispatched(this);
+      else if (code !== undefined) log.transportClosed(this, code);
+    } catch {
+      // Timing is optional, including between sealing a frame and dispatching it.
+    }
+  }
+
   private receivedTraffic(): void {
+    if (recoveryRecording()) this.observeTiming('inbound');
     const id = this.probeId;
     if (id !== undefined) {
       const probe = this.pending.get(id);
@@ -285,7 +305,9 @@ export class RpcConnection {
     const send = this.outgoing.then(async () => {
       const channel = this.channel;
       if (this.isOpen && channel && this.pending.has(id)) {
-        const sending = this.transport.send(channel.sealText(JSON.stringify(request)));
+        const frame = channel.sealText(JSON.stringify(request));
+        if (id === this.probeId && recoveryRecording()) this.observeTiming('dispatch');
+        const sending = this.transport.send(frame);
         // Count dispatches, including uncertain delivery. Queued requests forgotten before this point never count.
         if (method === 'agentSession.send' && this.observation) {
           try {
@@ -383,6 +405,8 @@ export class RpcConnection {
     // must not mask a silent foreground probe.
     if (id !== this.probeId) {
       this.receivedTraffic();
+    } else if (recoveryRecording()) {
+      this.observeTiming('inbound');
     }
     if (pending.business) {
       try {
@@ -418,6 +442,11 @@ export class RpcConnection {
     } catch {
       // A UI callback cannot close the authenticated transport.
     }
+  }
+
+  private transportClosed(code: number): void {
+    if (recoveryRecording()) this.observeTiming('close', code);
+    this.socketClosed(code);
   }
 
   private socketClosed(code: number, nativeCode?: number): void {

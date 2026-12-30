@@ -185,7 +185,7 @@ test('release comparisons use SemVer including prerelease, build metadata and la
   }
 });
 
-test('About links match the project README and release notes are bounded plain text on a fixed origin', () => {
+test('About links stay fixed, README avoids store and release redirects, and release notes stay bounded', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.equal(APP_AUTHOR, 'real-LEONEAST');
   assert.equal(APP_AUTHOR_NAME, 'LEONEAST');
@@ -194,7 +194,10 @@ test('About links match the project README and release notes are bounded plain t
   assert.equal(APP_UPSTREAM_REPO, 'https://github.com/stablyai/orca');
   assert.equal(APP_QINGQI_STORE, 'qingqi-installer://app/690?preview=0');
   assert.match(read('ui/AboutSettings'), /Text\(APP_AUTHOR_NAME\)/);
-  assert.ok(readme.includes(APP_STORE) && readme.includes(APP_REPOSITORY));
+  assert.equal(APP_STORE, 'https://www.sydxky.cn/detail.php?id=1432');
+  assert.ok(readme.includes(APP_REPOSITORY) && readme.includes(APP_UPSTREAM_REPO));
+  assert.doesNotMatch(readme, /sydxky\.cn|releases\/(?:latest|tag\/)|OrcaNext-v\d|uninstall/i);
+  assert.ok(readme.includes('<unsigned.hap>') && readme.includes('SHA256SUMS.txt'));
   assert.equal(LATEST_RELEASE_API, 'https://api.github.com/repos/real-LEONEAST/OrcaNext/releases/latest');
   const moduleJson = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
   assert.deepEqual(moduleJson.module.querySchemes, ['qingqi-installer']);

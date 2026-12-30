@@ -1,6 +1,6 @@
 import { BotSyncChange, SharedNeedsYou } from '../app/BotItemCounts';
 import { HomeBotHost, HomeBotRow, HomeBots } from '../app/HomeBots';
-import { HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
+import { BotViewport, HostSnapshot, OrcaClientService } from '../app/OrcaClientService';
 import { affectsBot, ReadChange, ReadChanges } from '../app/ViewedActivity';
 import { AgentActivityRow } from '../rpc/AgentActivity';
 import { ConnectionState } from '../session/HostSession';
@@ -211,6 +211,9 @@ export struct HostRow {
 
 @Component
 export struct HomePage {
+  viewport?: BotViewport;
+  @Prop selectedBotId: string = '';
+  @Prop selectedHostId: string = '';
   @Require service?: OrcaClientService = undefined;
   readChanges?: ReadChanges;
   private stopReads?: () => void;
@@ -294,17 +297,25 @@ export struct HomePage {
         this.showFirstPairing = true;
       }
       if (this.inactive) this.refreshPending = true;
-      else this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
+      else this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen, true, undefined,
+        this.viewport?.options(this.selectedBotId, this.selectedHostId));
     });
     this.stopReads = this.readChanges?.observe(change => this.refreshRead(change));
   }
 
   aboutToDisappear(): void {
+    this.viewport?.clear();
     this.stopPins?.();
     this.stopReads?.();
     this.stopObserving?.();
     this.botCatalog?.stop();
     this.botCatalog = undefined;
+  }
+
+  private botVisibility(hostId: string, botId: string, visible: boolean): void {
+    if (!this.botCatalog || !this.service) return;
+    this.viewport?.change(hostId, botId, visible, this.selectedBotId, this.botCatalog, this.service,
+      () => !this.inactive && !!this.botCatalog, this.selectedHostId);
   }
 
   private refreshRead(change: ReadChange): void {
@@ -335,7 +346,8 @@ export struct HomePage {
     const host = this.hosts.find(row => row.profile.hostId === change.hostId);
     if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== change.epoch) return;
     if (change.catalog) {
-      this.botCatalog.sync(this.hosts, true, true, !!this.onGroupOpen, true, change.hostId);
+      this.botCatalog.sync(this.hosts, true, true, !!this.onGroupOpen, true, change.hostId,
+        this.viewport?.options(this.selectedBotId, this.selectedHostId));
     } else if (!change.chatBotIds || change.chatBotIds.length) {
       this.botCatalog.refreshLive(change.hostId, change.chatBotIds);
     }
@@ -349,7 +361,8 @@ export struct HomePage {
     if (this.refreshPending || !this.catalogReady || this.botHosts.some(host => host.stale)) {
       this.refreshBots();
     } else {
-      this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen);
+      this.botCatalog?.sync(this.hosts, false, true, !!this.onGroupOpen, true, undefined,
+        this.viewport?.options(this.selectedBotId, this.selectedHostId));
     }
   }
 
@@ -359,7 +372,8 @@ export struct HomePage {
       return;
     }
     this.refreshPending = false;
-    this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen);
+    this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen, true, undefined,
+      this.viewport?.options(this.selectedBotId, this.selectedHostId));
   }
 
   private visibilityChanged(): void {
@@ -399,7 +413,8 @@ export struct HomePage {
       }
       this.refreshPending = false;
       try {
-        this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen);
+        this.botCatalog?.sync(this.hosts, true, true, !!this.onGroupOpen, true, undefined,
+          this.viewport?.options(this.selectedBotId, this.selectedHostId));
       } catch {
       }
       try {
@@ -546,13 +561,15 @@ export struct HomePage {
     Column({ space: 10 }) {
       if (this.matchingBots().length) {
         HomeBotStrip({ items: this.matchingBots(), loaded: true, paused: this.inactive, service: this.service,
+          onBotVisibility: (host, bot, visible) => this.botVisibility(host, bot, visible),
           onOpen: (key: string) => this.openStripItem(key) })
       }
       if (this.matchingAgents().length) {
         GroupedCard() {
-          ForEach(this.matchingAgents(), (row: AgentActivityRow) => {
-            ActiveConversationRow({ row, paused: this.inactive, onOpen: (target: AgentActivityRow) => this.openAgent(target) })
-          }, (row: AgentActivityRow) => JSON.stringify([row.key, row.title, row.time, row.status, row.unread]))
+          ForEach(this.matchingAgents().map(row => row.key), (key: string) => {
+            ActiveConversationRow({ row: this.agentRows.find(row => row.key === key)!, paused: this.inactive,
+              onOpen: (target: AgentActivityRow) => this.openAgent(target) })
+          }, (key: string) => key)
         }
       }
       if (this.matchingHosts().length) {
@@ -659,6 +676,7 @@ export struct HomePage {
                 }
                 if (!this.catalogReady || this.stripItems.length) {
                   HomeBotStrip({ items: this.stripItems, loaded: this.catalogReady || this.stripItems.length > 0,
+                    onBotVisibility: (host, bot, visible) => this.botVisibility(host, bot, visible),
                     paused: this.inactive, service: this.service,
                     onOpen: (key: string) => this.openStripItem(key) })
                 }
@@ -721,8 +739,8 @@ export struct HomePage {
                       onAction: this.onAllActivity
                     })
                     GroupedCard() {
-                      ForEach(this.activeRows.map(row => row.key), (key: string, index: number) => {
-                        if (index > 0) {
+                      ForEach(this.activeRows.map(row => row.key), (key: string) => {
+                        if (this.activeRows[0]?.key !== key) {
                           GroupedDivider({ insetStart: 44 })
                         }
                         ActiveConversationRow({ row: this.activeRows.find(row => row.key === key)!, paused: this.inactive, onOpen: (target: AgentActivityRow) => this.openAgent(target) })

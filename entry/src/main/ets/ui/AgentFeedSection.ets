@@ -138,7 +138,8 @@ export struct AgentFeedSection {
   rowItem(row: AgentActivityRow) {
     Row({ space: 4 }) {
       Column() {
-        ActiveConversationRow({ row, paused: this.paused, onOpen: this.onOpen })
+        ActiveConversationRow({ row: this.rows.find(item => item.key === row.key) ?? row,
+          paused: this.paused, onOpen: this.onOpen })
       }.layoutWeight(1)
       if (row.unread && row.time > 0) {
         ActionIcon({ glyph: $r('sys.symbol.checkmark'), label: localizedArgs($r('app.string.agent_mark_read'), row.title),

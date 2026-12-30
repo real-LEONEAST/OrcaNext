@@ -1,6 +1,5 @@
 import {
   REDUCED_EFFECTS_STORAGE_KEY,
-  SPINNER_CYCLE_MS,
   shouldAnimateMotion
 } from '../theme/Motion';
 import { COUNT_BADGE, TABULAR_NUMS_FEATURE, lineHeightFp } from '../theme/Typography';
@@ -20,142 +19,47 @@ export struct WorkingSpinnerRing {
   @Prop ringSize: number = 14;
   @Prop strokeWidth: number = 0;
   @Prop @Watch('resumeStateChanged') paused: boolean = false;
-  @Prop @Watch('syncAnimation') forceStatic: boolean = false;
-  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) @Watch('syncAnimation') reducedEffects: boolean = false;
+  @Prop forceStatic: boolean = false;
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) reducedEffects: boolean = false;
   @StorageProp('orcaIsForeground') @Watch('resumeStateChanged') foreground: boolean = true;
   @Prop label: string = '';
+  @State private areaVisible: boolean = true;
 
-  @State private angle: number = 0;
-  private mounted: boolean = false;
-  private areaVisible: boolean = true;
-  private running: boolean = false;
-  private stateActive: boolean = false;
-  private startCount: number = 0;
-  private stopCount: number = 0;
-  private startFailures: number = 0;
-
-  aboutToAppear(): void {
-    this.mounted = true;
+  private resumeStateChanged(): void {
+    // A retained tab can resume without a second area callback.
+    if (this.foreground && !this.paused && !this.areaVisible) this.areaVisible = true;
   }
 
-  aboutToDisappear(): void {
-    this.mounted = false;
-    this.stateActive = false;
-    this.running = false;
-    this.angle = 0;
+  private visibilityChanged(visible: boolean): void {
+    if (this.areaVisible !== visible) this.areaVisible = visible;
   }
 
-  private isStatic(): boolean {
-    return !shouldAnimateMotion(this.reducedEffects || this.forceStatic,
-      this.paused || this.foreground === false || this.areaVisible === false);
+  private spinning(): boolean {
+    return shouldAnimateMotion(this.reducedEffects || this.forceStatic,
+      this.paused || !this.foreground || !this.areaVisible);
   }
 
   private resolvedStroke(): number {
     return this.strokeWidth > 0 ? this.strokeWidth : ringStrokeWidth(this.ringSize);
   }
 
-  private resetAngle(): void {
-    try {
-      this.getUIContext().animateTo({ duration: 0 }, () => {
-        this.angle = 0;
-      });
-    } catch {
-      this.angle = 0;
-    }
-  }
-
-  private stopAnimation(): void {
-    const wasRunning = this.running;
-    this.stateActive = false;
-    this.running = false;
-    if (wasRunning) {
-      this.stopCount++;
-    }
-    this.resetAngle();
-  }
-
-  private resumeStateChanged(): void {
-    if (!this.mounted) {
-      return;
-    }
-    if (this.isStatic()) {
-      this.stopAnimation();
-      return;
-    }
-    // Returning from pause or background must clear any stale running latch so ArkUI restarts cleanly.
-    this.running = false;
-    this.syncAnimation();
-  }
-
-  private visibilityChanged(visible: boolean): void {
-    this.areaVisible = visible;
-    if (!visible) {
-      if (this.mounted) {
-        this.stopAnimation();
-      } else {
-        this.stateActive = false;
-        this.running = false;
-      }
-      return;
-    }
-    this.running = false;
-    this.syncAnimation();
-  }
-
-  private syncAnimation(): void {
-    if (!this.mounted) {
-      return;
-    }
-    if (this.isStatic()) {
-      this.stopAnimation();
-      return;
-    }
-    this.stateActive = true;
-    if (this.running) {
-      return;
-    }
-    this.running = true;
-    // Commit a 0-degree snapshot before restarting from 360 so ArkUI never elides a 360->360 no-op.
-    if (this.angle !== 0) {
-      this.resetAngle();
-    }
-    try {
-      this.getUIContext().animateTo({
-        duration: SPINNER_CYCLE_MS,
-        curve: Curve.Linear,
-        iterations: -1
-      }, () => {
-        this.angle = 360;
-      });
-      this.startCount++;
-    } catch {
-      this.running = false;
-      this.startFailures++;
-      this.angle = 0;
-    }
-  }
-
   build() {
-    Blank()
-      .width(this.ringSize)
-      .height(this.ringSize)
-      .border({
-        width: this.resolvedStroke(),
-        color: this.isStatic()
-          ? $r('app.color.orca_status_working')
-          : {
-              top: $r('app.color.orca_status_working'),
-              right: $r('app.color.orca_status_working_track'),
-              bottom: $r('app.color.orca_status_working_track'),
-              left: $r('app.color.orca_status_working_track')
-            }
-      })
-      .borderRadius(this.ringSize / 2)
-      .rotate({ angle: this.isStatic() ? 0 : this.angle })
-      .onAppear(() => this.syncAnimation())
-      .onVisibleAreaChange([0], (visible: boolean) => {
-        this.visibilityChanged(visible);
-      })
+    Stack() {
+      // A stable track stays visible through native animation start, pause and resume.
+      Row().width(this.ringSize).height(this.ringSize)
+        .border({ width: this.resolvedStroke(), color: $r('app.color.orca_status_working') })
+        .borderRadius(this.ringSize / 2)
+        .opacity(this.spinning() ? 0.42 : 1)
+      if (this.spinning()) {
+        Progress({ value: 0, type: ProgressType.Ring })
+          .width(this.ringSize).height(this.ringSize)
+          .backgroundColor(Color.Transparent).color($r('app.color.orca_status_working'))
+          .style({ strokeWidth: this.resolvedStroke(), status: ProgressStatus.LOADING, shadow: false })
+          .accessibilityLevel('no')
+      }
+    }.width(this.ringSize).height(this.ringSize).flexShrink(0)
+      .onVisibleAreaChange([0], (visible: boolean) => this.visibilityChanged(visible))
+      .accessibilityGroup(true)
       .accessibilityLevel(this.label ? 'auto' : 'no')
       .accessibilityText(this.label)
   }

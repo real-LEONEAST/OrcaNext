@@ -6,7 +6,8 @@ import { attachmentReport, traceAttachment } from '../entry/src/main/ets/ui/mode
 import { setDiagnosticsRecording } from '../entry/src/main/ets/session/ConnectionDiagnostics.ets';
 import { AttachmentStage, attachmentTiming } from '../entry/src/main/ets/session/RecoveryMetrics.ets';
 import { ConnectionState } from '../entry/src/main/ets/session/HostSession.ets';
-import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
+import { SentImagePreviews } from '../entry/src/main/ets/storage/SentImagePreviews.ets';
+import { snapshots, pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { RpcError } from '../entry/src/main/ets/rpc/RpcConnection.ets';
 import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import * as room from '../entry/src/main/ets/ui/models/BotGroupRoom.ets';
@@ -399,4 +400,30 @@ test('only a room consumes the gesture inset and keyboard resize never stacks it
   assert.match(pane, /this\.composerFeedback\(\)\s+Scroll\(this\.dockScroller\)/);
   assert.match(pane, /this\.feedbackHeight \+ this\.gestureInset/);
   assert.match(source('ChatRichInput'), /maxHeight: this\.compact \? 46 : 136/);
+});
+
+test('new picker photo reopens from memory and a cold encrypted cache only after a confirmed send', async () => {
+  const { page, actions, rpc, calls } = fixture();
+  const { files } = await import('./platform/sealed.mjs');
+  snapshots.bind('/private/fixture');
+  const data = 'data:image/jpeg;base64,AAEC';
+  const sent = page.service.sentImages = new SentImagePreviews();
+  const read = store => store.read('h', page.previewIdentity, 's', receipt.path, () => true);
+  actions.upload = async (_rpc, _session, file) => { file.thumbnail = data; return receipt; };
+  const gate = Promise.withResolvers();
+  rpc.sendChat = () => gate.promise;
+  await page.pickAttachments(true);
+  await tick();
+  const send = page.send();
+  await tick();
+  assert.deepEqual(calls, ['picker','upload']);
+  assert.equal(await read(sent), data);
+  assert.equal(await read(new SentImagePreviews()), '');
+  gate.resolve({ ok: true });
+  await send;
+  assert.equal(page.draft.attachments.length, 0);
+  assert.equal(await read(sent), data);
+  assert.equal(await read(new SentImagePreviews()), data);
+  assert.equal(files.size, 1);
+  assert.equal([...files.values()][0].includes(data), false);
 });

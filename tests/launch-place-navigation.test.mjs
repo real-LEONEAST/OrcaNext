@@ -582,8 +582,11 @@ test('group picks report entry, topic, switch and exit without storing draft, to
   const route = page.stack[0].param;
   assert.equal(route.entryMode, 'room');
   const room = methods(part(groups, '  private roomKey()', '  private async load(') +
+    part(groups, '  private clearPreviews()', '  private canPreview()') +
+    part(groups, '  private resetZoom()', '  private setZoom(') +
     part(groups, '  private back()', '  @Builder'));
-  Object.assign(room, { hostId, drafts: new Map(), draft: 'never persist', held: { messageId: 'pending' },
+  Object.assign(room, { hostId, drafts: new Map(), attachments: [], preview: 0,
+    draft: 'never persist', held: { messageId: 'pending' },
     load() {}, closePrompts() {}, onSelection: id => page.groupSelected(route, id) });
   room.pick({ id: 'group' });
   room.pick({ id: 'group' }, 'topic');

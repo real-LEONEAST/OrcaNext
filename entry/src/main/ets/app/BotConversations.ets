@@ -5,6 +5,7 @@ import { BOTS_MOBILE, botFolderWorktreeTarget, botMethodUnavailable, countRunnin
 import { RpcError } from '../rpc/RpcConnection';
 import { BotConversation, DesktopBot, RuntimeBotChatTreeRow, RuntimeRpc, SessionTab, SessionTabs } from '../rpc/RuntimeRpc';
 import { ChatTailCache } from '../storage/ChatTailCache';
+import { CACHE_AGE_MS } from '../storage/CachePolicy';
 
 export function cachedBotHome(cache: ChatTailCache, hostId: string, bot: DesktopBot,
   chat?: BotConversation, identity?: string): BotConversation | undefined {
@@ -445,4 +446,149 @@ export async function readOrOpenBotHome(rpc: RuntimeRpc, bot: DesktopBot,
   current: () => boolean): Promise<BotConversation | undefined> {
   const result = await resolveBotHome(rpc, bot, current, true);
   return result.kind === 'ready' ? result.chat : undefined;
+}
+
+export interface WarmupChatCandidateInput {
+  hostId: string;
+  identity: string;
+  botId: string;
+  botFolderWorkspaceId?: string;
+  chat: BotConversation;
+  deleted?: boolean;
+  verified?: boolean;
+  ambiguous?: boolean;
+}
+
+export interface WarmupChatCandidate {
+  hostId: string;
+  identity: string;
+  botId: string;
+  chatId: string;
+  sessionId: string;
+  title: string;
+  lastActiveAt: number;
+  worktreeId?: string;
+  home: boolean;
+  readOnly: true;
+}
+
+interface WarmupCandidateBuild {
+  candidate: WarmupChatCandidate;
+  targetKey: string;
+}
+
+function warmupCandidateBuild(input: WarmupChatCandidateInput): WarmupCandidateBuild | undefined {
+  if (!input || input.deleted === true || input.ambiguous === true || input.verified !== true) return undefined;
+  const chat = input.chat;
+  if (!chat || chat.closed === true || input.hostId.trim() === '' || input.identity.trim() === '' ||
+    input.botId.trim() === '') return undefined;
+  const chatId = typeof chat.id === 'string' ? chat.id.trim() : '';
+  const live = typeof chat.liveSessionId === 'string' ? chat.liveSessionId.trim() : '';
+  const session = typeof chat.sessionId === 'string' ? chat.sessionId.trim() : '';
+  const sessionId = live || session || chatId;
+  if (!chatId || !sessionId) return undefined;
+  const folder = botFolderWorktreeTarget(input.botFolderWorkspaceId);
+  const chatFolder = botFolderWorktreeTarget(chat.worktreeId);
+  if (folder && chatFolder && folder !== chatFolder) return undefined;
+  if (!folder && chat.worktreeId) return undefined;
+  const lastActiveAt = typeof chat.lastActiveAt === 'number' && Number.isFinite(chat.lastActiveAt) &&
+    chat.lastActiveAt > 0 ? chat.lastActiveAt : 0;
+  const candidate: WarmupChatCandidate = {
+    hostId: input.hostId, identity: input.identity, botId: input.botId, chatId, sessionId,
+    title: typeof chat.title === 'string' ? chat.title : '', lastActiveAt,
+    worktreeId: typeof chat.worktreeId === 'string' && chat.worktreeId ? chat.worktreeId : undefined,
+    home: chat.home === true, readOnly: true
+  };
+  return { candidate, targetKey: JSON.stringify([input.botId, chatId, sessionId]) };
+}
+
+// Pure candidate selector: deleted, closed, ambiguous or unverified ownership
+// targets are excluded. Defaults to the single most recent certain chat.
+export function collectWarmupChatCandidates(inputs: WarmupChatCandidateInput[],
+  limit: number = 1): WarmupChatCandidate[] {
+  const count = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 1;
+  if (count <= 0 || !Array.isArray(inputs)) return [];
+  const builds: WarmupCandidateBuild[] = [];
+  inputs.forEach(input => {
+    const build = warmupCandidateBuild(input);
+    if (build) builds.push(build);
+  });
+  const groups = new Map<string, WarmupCandidateBuild[]>();
+  builds.forEach(build => {
+    const candidate = build.candidate;
+    const key = JSON.stringify([candidate.identity, candidate.hostId, candidate.sessionId]);
+    const list = groups.get(key) ?? [];
+    list.push(build);
+    groups.set(key, list);
+  });
+  const unique: WarmupChatCandidate[] = [];
+  groups.forEach(list => {
+    const targets = new Set<string>();
+    list.forEach(build => targets.add(build.targetKey));
+    if (list.length !== 1 || targets.size !== 1) return;
+    unique.push(list[0].candidate);
+  });
+  unique.sort((left, right) => right.lastActiveAt - left.lastActiveAt ||
+    Number(right.home) - Number(left.home) ||
+    left.sessionId.localeCompare(right.sessionId) || left.botId.localeCompare(right.botId));
+  return unique.slice(0, count);
+}
+
+export interface BotWarmupPreviewEntry {
+  hostId: string;
+  identity: string;
+  epoch: number;
+  botId: string;
+  sessionId: string;
+  savedAt: number;
+  data: Object;
+}
+
+const WARMUP_PREVIEW_LIMIT = 8;
+const warmupPreviews = new Map<string, BotWarmupPreviewEntry>();
+
+function botWarmupPreviewKey(hostId: string, identity: string, epoch: number, botId: string, sessionId: string): string {
+  return JSON.stringify([hostId, identity, epoch, botId, sessionId]);
+}
+
+// Discardable in-memory preview only. Never calls open/activate/seen or writes
+// snapshots; callers must still verify ownership before entering the chat.
+export function injectBotWarmupPreview(entry: BotWarmupPreviewEntry, scopeCheck: () => boolean): boolean {
+  if (!entry || typeof scopeCheck !== 'function' || !entry.hostId || !entry.identity || !entry.botId ||
+    !entry.sessionId || !Number.isFinite(entry.epoch) || entry.epoch <= 0 ||
+    !Number.isFinite(entry.savedAt) || entry.savedAt < 0 || entry.data === undefined) return false;
+  if (!scopeCheck()) return false;
+  const key = botWarmupPreviewKey(entry.hostId, entry.identity, entry.epoch, entry.botId, entry.sessionId);
+  warmupPreviews.delete(key);
+  warmupPreviews.set(key, entry);
+  if (warmupPreviews.size > WARMUP_PREVIEW_LIMIT) {
+    const oldest = warmupPreviews.keys().next();
+    if (!oldest.done) warmupPreviews.delete(oldest.value);
+  }
+  return true;
+}
+
+export function readBotWarmupPreview(hostId: string, identity: string, epoch: number, botId: string,
+  sessionId: string): BotWarmupPreviewEntry | undefined {
+  const key = botWarmupPreviewKey(hostId, identity, epoch, botId, sessionId);
+  const entry = warmupPreviews.get(key);
+  if (!entry) return undefined;
+  const age = Date.now() - entry.savedAt;
+  if (!Number.isSafeInteger(entry.savedAt) || age < 0 || age >= CACHE_AGE_MS) {
+    warmupPreviews.delete(key);
+    return undefined;
+  }
+  return entry.identity === identity && entry.hostId === hostId && entry.epoch === epoch ? entry : undefined;
+}
+
+export function discardBotWarmupPreviews(hostId?: string, identity?: string): void {
+  if (hostId === undefined) {
+    warmupPreviews.clear();
+    return;
+  }
+  const keys: string[] = [];
+  warmupPreviews.forEach((entry, key) => {
+    if (entry.hostId === hostId && (identity === undefined || entry.identity === identity)) keys.push(key);
+  });
+  keys.forEach(key => warmupPreviews.delete(key));
 }

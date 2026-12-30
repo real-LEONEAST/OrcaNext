@@ -123,6 +123,8 @@ export struct AutomationsPage {
   aboutToDisappear(): void {
     this.visible = false;
     this.revision++;
+    this.runsLoading = false;
+    this.epoch = 0;
     this.stopWatching?.();
   }
 
@@ -131,6 +133,9 @@ export struct AutomationsPage {
     this.epoch = 0;
     this.loading = false;
     this.automations = [];
+    this.projects = [];
+    this.allRuns = [];
+    this.runsLoading = false;
     this.selected = undefined;
     this.historyOnly = false;
     this.runRows = [];
@@ -154,8 +159,10 @@ export struct AutomationsPage {
       this.epoch = 0;
       this.revision++;
       this.loading = false;
+      this.runsLoading = false;
     } else if (host && host.connectionEpoch !== this.epoch) {
       this.epoch = host.connectionEpoch;
+      this.loading = false;
       this.refresh();
     }
   }
@@ -169,6 +176,7 @@ export struct AutomationsPage {
       return;
     }
     const revision = ++this.revision;
+    this.runsLoading = false;
     const id = this.selected?.id;
     this.loading = true;
     try {
@@ -246,22 +254,45 @@ export struct AutomationsPage {
     }.width('100%').constraintSize({ minHeight: 46 }).padding({ left: 16, right: 16 })
   }
 
+  private clearBotFilter(): void {
+    this.activeBotFilterId = '';
+    if (!this.loading) {
+      this.runsLoading = false;
+      this.loadAllRuns();
+    }
+  }
+
   private async loadAllRuns(): Promise<void> {
-    if (this.runsLoading) {
+    if (!this.visible || !this.online || this.runsLoading) {
       return;
     }
+    const hostId = this.hostId;
+    const epoch = this.epoch;
+    const revision = this.revision;
+    const filter = this.activeBotFilterId;
+    const current = (): boolean => this.visible && this.online && hostId === this.hostId &&
+      epoch === this.epoch && revision === this.revision && filter === this.activeBotFilterId;
     this.runsLoading = true;
-    const all: AutomationRun[] = [];
-    for (const row of this.filteredAutomations()) {
-      try {
-        const page = await this.rpc().runs(row.id);
-        all.push(...page.runs);
-      } catch {
-        // Skip a host that cannot list one automation's runs.
+    try {
+      const rpc = this.rpc();
+      const all: AutomationRun[] = [];
+      for (const row of this.filteredAutomations()) {
+        if (!current()) return;
+        try {
+          const page = await rpc.runs(row.id);
+          if (!current()) return;
+          all.push(...page.runs);
+        } catch {
+          if (!current()) return;
+          // One automation can be unavailable while others still have history.
+        }
       }
+      if (current()) this.allRuns = all.sort((left, right) => right.createdAt - left.createdAt);
+    } catch {
+      // The host may have been removed before the RPC was acquired.
+    } finally {
+      if (current()) this.runsLoading = false;
     }
-    this.allRuns = all.sort((left, right) => right.createdAt - left.createdAt);
-    this.runsLoading = false;
   }
 
   private automationName(id: string): string {
@@ -887,10 +918,7 @@ export struct AutomationsPage {
                     .borderRadius(RADIUS.control)
                     .backgroundColor($r('app.color.orca_soft_accent')).fontColor($r('app.color.orca_accent'))
                     .focusBox(actionFocus())
-                    .onClick(() => {
-                      this.activeBotFilterId = '';
-                      this.loadAllRuns();
-                    })
+                    .onClick(() => this.clearBotFilter())
                 }.width('100%').padding({ left: 12, right: 8, top: 6, bottom: 6 })
                   .borderRadius(12).backgroundColor($r('app.color.orca_panel'))
               }
@@ -934,10 +962,7 @@ export struct AutomationsPage {
               } else if (this.activeBotFilterId && !this.loading) {
                 Notice({ title: localized($r('app.string.auto_empty_for_bot')),
                   action: localized($r('app.string.auto_show_all')),
-                  onAction: () => {
-                    this.activeBotFilterId = '';
-                    this.loadAllRuns();
-                  } })
+                  onAction: () => this.clearBotFilter() })
               } else {
                 Notice({ title: this.loading ? localized($r('app.string.auto_loading')) : localized($r('app.string.auto_empty')) })
               }

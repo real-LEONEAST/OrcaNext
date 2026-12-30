@@ -52,6 +52,7 @@ interface Stream {
   listener: StreamListener;
   timeout?: number;
   extendOnKeepalive: boolean;
+  retainOnDisconnect?: () => boolean;
   requestId?: string;
 }
 
@@ -149,6 +150,11 @@ class DialAttempt {
   get fast(): boolean {
     return this.mode === DialMode.ForegroundRelay || this.mode === DialMode.AlternateRelay ||
       this.mode === DialMode.AlternateLan;
+  }
+
+  get isBackingOff(): boolean {
+    return !this.canceled && (this.stopBackoff !== undefined ||
+      this.direct?.isBackingOff === true || this.alternate?.isBackingOff === true);
   }
 
   check(): void {
@@ -335,6 +341,33 @@ export class HostSession {
     return this.retryNotBefore;
   }
 
+  get isProbing(): boolean {
+    if (this.networkProbe || this.resumeTimer !== -1) return true;
+    if (!this.automatic || !this.online || this.backgrounded || !this.activeTransport) return false;
+    // Foreground LAN checks disarm the timer. Periodic checks leave the fired
+    // timer id in place. Only RpcConnection holds their outstanding probe id.
+    if (this.probeTimer === -1) return true;
+    return this.connection?.isProbing === true;
+  }
+
+  get isFastDialing(): boolean {
+    return this.attempt?.fast === true && !this.attempt.canceled;
+  }
+
+  get isBackingOff(): boolean {
+    return this.retryTimer !== -1 || this.attempt?.isBackingOff === true;
+  }
+
+  get isRateLimited(): boolean {
+    return this.retryNotBefore > Date.now();
+  }
+
+  get isStablyConnected(): boolean {
+    return this.activeTransport !== undefined && this.authenticatedEpoch > 0 && this.online &&
+      !this.stopped && !this.backgrounded && !this.pendingNetwork && !this.attempt &&
+      !this.isProbing && !this.isBackingOff && !this.isRateLimited;
+  }
+
   get activeTransport(): TransportType | undefined {
     if (this.current !== ConnectionState.Connected || !this.connection?.isOpen) {
       return undefined;
@@ -449,6 +482,7 @@ export class HostSession {
 
   private cancelDial(): void {
     const attempt = this.attempt;
+    if (attempt?.fast && !attempt.canceled) this.diagnostics.fastDial('快拨取消', this.diagnosticRoute);
     this.attempt = undefined;
     this.dialWork = undefined;
     attempt?.cancel();
@@ -534,11 +568,13 @@ export class HostSession {
   }
 
   subscribe(method: string, params: Object | undefined, unsubscribeMethod: string, unsubscribeParams: UnsubscribeParams,
-    listener: StreamListener, timeout?: number, extendOnKeepalive: boolean = true): SessionSubscription {
+    listener: StreamListener, timeout?: number, extendOnKeepalive: boolean = true,
+    retainOnDisconnect?: () => boolean): SessionSubscription {
     if (this.stopped || this.current === ConnectionState.Failed) {
       throw new RpcError('disconnected', 'RPC session is closed');
     }
-    const stream: Stream = { method, params, unsubscribeMethod, unsubscribeParams, listener, timeout, extendOnKeepalive };
+    const stream: Stream = { method, params, unsubscribeMethod, unsubscribeParams, listener, timeout, extendOnKeepalive,
+      retainOnDisconnect };
     this.streams.add(stream);
     if (this.connection?.isOpen && this.current === ConnectionState.Connected) {
       this.attach(this.connection, stream);
@@ -554,6 +590,7 @@ export class HostSession {
     this.stopRetry();
     this.stopProbes();
     this.diagnostics.recovery.cancel();
+    if (this.attempt?.fast && !this.attempt.canceled) this.diagnostics.fastDial('快拨取消', this.diagnosticRoute);
     this.attempt?.cancel();
     const connection = this.connection;
     this.connection = undefined;
@@ -589,6 +626,7 @@ export class HostSession {
     }
     this.diagnosticRoute = attempt.fast && attempt.mode !== DialMode.AlternateLan ? DiagnosticChannel.Relay :
       diagnosticChannel(this.target.preference ?? TransportType.LAN);
+    if (attempt.fast) this.diagnostics.fastDial('快拨开始', this.diagnosticRoute);
     if (!this.connection) {
       this.setState(reconnecting || this.failures !== 0 ? ConnectionState.Reconnecting : ConnectionState.Connecting,
         this.connectionError);
@@ -618,6 +656,7 @@ export class HostSession {
       attempt.direct?.cancel();
       attempt.alternate?.cancel();
       if (!this.stopped && !attempt.canceled) {
+        if (attempt.fast) this.diagnostics.fastDial('快拨失败', this.diagnosticRoute);
         if (this.connection) {
           // A speculative refusal never tears down the still-live original.
           this.rememberRateLimit(problem);
@@ -638,6 +677,7 @@ export class HostSession {
   private activate(attempt: DialAttempt, connection: RpcConnection): void {
     this.stopRetry();
     const previous = this.connection;
+    if (this.attempt?.fast) this.diagnostics.fastDial('快拨胜出', attempt.route);
     if (previous) {
       this.stopProbes();
       this.connection = undefined;
@@ -988,6 +1028,7 @@ export class HostSession {
           this.diagnostics.record(attempt.route, DiagnosticStage.Handshake, DiagnosticCode.Started, attempt.started);
         }
       }, {
+        diagnostics: () => this.diagnostics,
         sent: operation => this.diagnostics.recovery.sent(operation),
         reply: () => {
           if (this.connection === connection) {
@@ -1004,6 +1045,8 @@ export class HostSession {
   private clearStreamIds(): void {
     this.streams.forEach((stream) => {
       stream.requestId = undefined;
+      // A watcher waiting only for its old server id must never register again on a replacement socket.
+      if (stream.retainOnDisconnect && !stream.retainOnDisconnect()) this.streams.delete(stream);
     });
   }
 
@@ -1125,9 +1168,20 @@ export class HostSession {
     }
     const timeout = foreground ? FOREGROUND_PROBE_MS : connection.transportType === TransportType.RELAY ? 20000 : 8000;
     const params: Probe = { probe: true };
+    try {
+      this.diagnostics.probeQueued(connection, foreground, switching);
+    } catch {
+      // Probing must still run if the diagnostic clock is unavailable.
+    }
     connection.probe(params, timeout, (error?: Error) => {
       if (this.connection !== connection || this.backgrounded) {
         return;
+      }
+      // close() reports a generic disconnect. Preserve the classified probe result before that callback runs.
+      try {
+        this.diagnostics.probeFinished(connection, error);
+      } catch {
+        // Never change the probe decision because of a diagnostic failure.
       }
       if (error) {
         connection.close();

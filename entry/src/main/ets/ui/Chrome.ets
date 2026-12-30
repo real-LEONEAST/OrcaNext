@@ -4,12 +4,14 @@ import { ConnectionState } from '../session/HostSession';
 import { HostProfile } from '../storage/HostStores';
 import { TransportType } from '../transport/Transport';
 import {
+  CONNECTION_BANNER_DELAY_MS,
   ConnectionDisplayPhase,
   connectionBannerColorName,
   connectionBannerIconName,
   connectionBannerShowsAction,
   connectionLabel,
-  sanitizeSingleLine
+  sanitizeSingleLine,
+  shouldDelayConnectionBanner
 } from './models/Presentation';
 import { hostSemanticStatus } from './models/Batch1Polish';
 import { localized } from './models/Localized';
@@ -319,13 +321,12 @@ export struct Notice {
 @Component
 export struct ReadNotice {
   @Require @Prop read: ReadState = new ReadState();
-  @Prop subject: string = '';
   retry: () => void = () => {};
 
   build() {
-    if (this.read.phase === 'slow' || this.read.phase === 'failed') {
+    if (this.read.phase === 'failed') {
       Row({ space: 8 }) {
-        Text(this.read.phase === 'slow' ? localized($r('app.string.read_slow')) + ' · ' + this.subject : this.read.problem)
+        Text(this.read.problem)
           .fontSize(13).fontColor($r('app.color.orca_muted')).layoutWeight(1)
         Button(localized($r('app.string.action_retry')), { type: ButtonType.Normal }).height(44).fontSize(13)
           .borderRadius(RADIUS.control)
@@ -340,13 +341,43 @@ export struct ReadNotice {
 // Compact single-line banner aligned with official HostOfflineBanner.
 @Component
 export struct ConnectionBanner {
-  @Prop phase: ConnectionDisplayPhase = 'offline';
+  @Prop @Watch('syncReveal') phase: ConnectionDisplayPhase = 'offline';
   @Prop message: string = '';
   @Prop asOf: string = '';
   @Prop actionLabel: string = '';
   @Prop showAction: boolean = false;
   @Prop showBorder: boolean = true;
   onAction: () => void = () => {};
+
+  @State private revealed: boolean = false;
+  private reveal: DelayedReveal = new DelayedReveal();
+  private recovering: boolean = false;
+
+  aboutToAppear(): void {
+    this.syncReveal();
+  }
+
+  private syncReveal(): void {
+    if (shouldDelayConnectionBanner(this.phase)) {
+      // Keep one delay across a continuous connection attempt.
+      if (this.recovering) return;
+      this.recovering = true;
+      this.revealed = false;
+      this.reveal.start(CONNECTION_BANNER_DELAY_MS, () => {
+        this.revealed = true;
+      });
+    } else {
+      this.reveal.cancel();
+      this.recovering = false;
+      this.revealed = this.phase !== 'connected';
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.reveal.cancel();
+    this.recovering = false;
+    this.revealed = false;
+  }
 
   private hasAction(): boolean {
     return this.showAction && this.actionLabel.length > 0 && connectionBannerShowsAction(this.phase);
@@ -369,6 +400,13 @@ export struct ConnectionBanner {
   }
 
   build() {
+    if (this.revealed) {
+      this.bannerRow()
+    }
+  }
+
+  @Builder
+  private bannerRow() {
     Row({ space: 8 }) {
       if (connectionBannerIconName(this.phase) === 'spinner') {
         LoadingProgress()

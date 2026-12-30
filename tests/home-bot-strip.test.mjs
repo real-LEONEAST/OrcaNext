@@ -315,62 +315,21 @@ test('refresh retains a verifiable Bot working while the last live summary is pe
   directory.stop();
 });
 
-test('working ring merges duplicate starts and retries after a failed animation start when visible again', () => {
-  const source = readFileSync(new URL('../entry/src/main/ets/ui/primitives/StatusIndicator.ets', import.meta.url), 'utf8');
-  const body = source.split('export struct WorkingSpinnerRing {')[1];
-  const methods = body.slice(body.indexOf('  aboutToAppear()'), body.indexOf('  build() {'));
-  const js = ts.transpileModule('class Ring { ' + methods + ' }', {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 }
-  }).outputText;
-  const calls = [];
-  let fail = false;
-  const animateTo = (options, action) => {
-    calls.push(options);
-    if (fail) {
-      fail = false;
-      throw Error('animation unavailable');
-    }
-    action();
-  };
-  const Ring = Function('shouldAnimateMotion', 'SPINNER_CYCLE_MS', 'Curve', js + ';return Ring;')(
-    (reduced, paused) => !reduced && !paused, 900, {});
-  const ring = Object.assign(new Ring(), {
-    mounted: false, running: false, startFailures: 0, angle: 0, paused: false, forceStatic: false,
-    reducedEffects: false, ringSize: 64, strokeWidth: 2.5, getUIContext: () => ({ animateTo })
-  });
-  ring.aboutToAppear();
-  ring.syncAnimation();
-  ring.syncAnimation();
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].iterations, -1);
-  assert.equal(ring.running, true);
-  assert.equal(ring.angle, 360);
-
-  ring.reducedEffects = true;
-  ring.syncAnimation();
-  assert.equal(calls.at(-1).duration, 0);
-  assert.equal(ring.running, false);
-  assert.equal(ring.angle, 0);
-
-  ring.reducedEffects = false;
-  fail = true;
-  ring.syncAnimation();
-  assert.equal(ring.running, false);
-  assert.equal(ring.angle, 0);
-  assert.equal(ring.startFailures, 1);
-  ring.syncAnimation();
-  assert.equal(ring.running, true);
-  assert.equal(ring.angle, 360);
-  assert.equal(calls.at(-1).iterations, -1);
-
-  ring.paused = true;
-  ring.syncAnimation();
-  assert.equal(calls.at(-1).duration, 0);
-  assert.equal(ring.running, false);
-  ring.paused = false;
-  ring.syncAnimation();
-  assert.equal(ring.running, true);
-  assert.match(source, /\.onVisibleAreaChange\(\[0\], \(visible: boolean\) => \{\s*this\.visibilityChanged\(visible\);\s*\}\)/);
+test('a retained strip resumes after tab visibility changes and a hidden callback', () => {
+  const source = readUI('HomeBotStrip');
+  const body = source.match(/  private resumeStrip\(\)[^]*?\n  }/)[0];
+  const js = ts.transpile('class Button { '+body+' }', {target: ts.ScriptTarget.ES2022});
+  const button = Function(js+';return new Button()')();
+  button.paused = true;
+  button.visible = false;
+  button.resumeStrip();
+  assert.equal(button.visible,false);
+  button.paused = false;
+  button.resumeStrip();
+  assert.equal(button.visible,true);
+  assert.match(source, /@Watch\('resumeStrip'\) paused/);
+  assert.match(source, /LazyForEach\(this.rows[^]*?=> row.key\)/);
+  assert.match(source, /ringSize: 64, strokeWidth: 2.5, paused: !this.visible \|\| this.paused/);
 });
 
 test('a tap resolves the latest row by host, kind and id after refresh or a host switch; the first load stays settled', async () => {
