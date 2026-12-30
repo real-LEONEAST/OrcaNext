@@ -1,3 +1,5 @@
+中文 | [English](README.en.md)
+
 <div align="center">
   <img src="AppScope/resources/base/media/app_icon.png" width="88" height="88" alt="OrcaNext 图标">
   <h1>OrcaNext</h1>
@@ -6,6 +8,7 @@
     <a href="#核心功能">核心功能</a> ·
     <a href="#鸿蒙原生体验与优化">鸿蒙原生体验与优化</a> ·
     <a href="#快速开始">快速开始</a> ·
+    <a href="#安装方式">安装方式</a> ·
     <a href="#界面示意图">界面示意图</a>
   </p>
 </div>
@@ -34,9 +37,18 @@ OrcaNext 是用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 原生伴侣客户端�
 
 需要一台运行 [Orca 桌面版](https://github.com/stablyai/orca/releases) 的电脑，以及一台 HarmonyOS 5.0.1（API 13）或更高版本的手机、折叠屏、平板或二合一设备。Bot 事项、记忆和网页标签等功能取决于电脑端 Orca 提供的接口。
 
-### 1. 安装与校验
+### 安装方式
 
-前往本仓库的 **Releases** 页面获取最新未签名 HAP 与 `SHA256SUMS.txt`。**未签名 HAP 需要自行签名后才能安装。**
+| 渠道 | 如何安装 |
+| --- | --- |
+| [华为应用市场](https://appgallery.huawei.com/app/detail?id=com.leoneast.orcanext)（正式版，推荐） | 在应用详情页直接安装。开启应用市场的自动更新后即可自动获取新版。 |
+| [华为邀请测试](https://appgallery.huawei.com/link/invite-test-wap?taskId=68689fb18dd1665b5bc7d420bd17e22f)（抢先体验） | 仅限已加入本轮测试群组的华为账号。用 HarmonyOS NEXT 系统浏览器打开链接，点「开始测试」进入应用市场安装。每轮测试有名额和期限限制，链接到期后可改用正式版。 |
+| [HAP Store（轻启商店）](https://www.sydxky.cn/detail.php?id=1432)（第三方商店） | 在详情页查看收录版本，按页面说明安装。 |
+| [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest)（自签安装） | 下载最新的未签名 HAP 和 `SHA256SUMS.txt`，按下方步骤校验并签名。 |
+
+#### 校验并签名 GitHub 下载包
+
+**未签名 HAP 需要自行签名后才能安装。**
 
 在下载目录用 PowerShell 计算校验值，将 `<unsigned.hap>` 替换为实际文件名。
 
@@ -46,7 +58,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '<unsigned.hap>'
 
 确认结果与 `SHA256SUMS.txt` 中同名文件的值一致，再用匹配目标设备的签名材料和 SDK 的 `hap-sign-tool.jar sign-app` 签名，最后用 `hdc install <signed.hap>` 安装签名后的文件。
 
-### 2. 配对电脑
+### 配对电脑
 
 1. 在电脑的 Orca 设置里打开移动端配对。
 2. 在 OrcaNext 点「扫码配对」或粘贴完整配对码，核对电脑信息后点「配对并连接」。不支持扫码的设备会直接展开输入框。

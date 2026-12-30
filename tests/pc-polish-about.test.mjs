@@ -185,8 +185,7 @@ test('release comparisons use SemVer including prerelease, build metadata and la
   }
 });
 
-test('About links stay fixed, README avoids store and release redirects, and release notes stay bounded', () => {
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+test('About links stay fixed, both READMEs use evergreen install links, and release notes stay bounded', () => {
   assert.equal(APP_AUTHOR, 'real-LEONEAST');
   assert.equal(APP_AUTHOR_NAME, 'LEONEAST');
   assert.equal(APP_AUTHOR_URL, 'https://github.com/real-LEONEAST');
@@ -195,9 +194,16 @@ test('About links stay fixed, README avoids store and release redirects, and rel
   assert.equal(APP_QINGQI_STORE, 'qingqi-installer://app/690?preview=0');
   assert.match(read('ui/AboutSettings'), /Text\(APP_AUTHOR_NAME\)/);
   assert.equal(APP_STORE, 'https://www.sydxky.cn/detail.php?id=1432');
-  assert.ok(readme.includes(APP_REPOSITORY) && readme.includes(APP_UPSTREAM_REPO));
-  assert.doesNotMatch(readme, /sydxky\.cn|releases\/(?:latest|tag\/)|OrcaNext-v\d|uninstall/i);
-  assert.ok(readme.includes('<unsigned.hap>') && readme.includes('SHA256SUMS.txt'));
+  for (const file of ['README.md', 'README.en.md']) {
+    const readme = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+    assert.ok(readme.includes(APP_REPOSITORY) && readme.includes(APP_UPSTREAM_REPO), file);
+    const store = '](' + APP_STORE + ')';
+    const latest = '](' + APP_RELEASES + '/latest)';
+    assert.ok(readme.includes(store) && readme.includes(latest), file);
+    assert.doesNotMatch(readme.replace(store, '').replace(latest, ''),
+      /sydxky\.cn|releases\/(?:latest|tag\/|download\/)|OrcaNext-v\d|uninstall|invitationCode=/i, file);
+    assert.ok(readme.includes('<unsigned.hap>') && readme.includes('SHA256SUMS.txt'), file);
+  }
   assert.equal(LATEST_RELEASE_API, 'https://api.github.com/repos/real-LEONEAST/OrcaNext/releases/latest');
   const moduleJson = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
   assert.deepEqual(moduleJson.module.querySchemes, ['qingqi-installer']);
