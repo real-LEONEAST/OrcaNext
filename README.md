@@ -3,9 +3,8 @@
   <h1>OrcaNext</h1>
   <p>在鸿蒙手机、折叠屏、平板和 MateBook 上接手电脑里的 Orca 任务。</p>
   <p>
-    <a href="https://github.com/real-LEONEAST/OrcaNext">项目仓库</a> ·
-    <a href="https://www.sydxky.cn/detail.php?id=1432">HAP Store</a> ·
-    <a href="https://github.com/real-LEONEAST/OrcaNext/releases/latest">GitHub Releases</a> ·
+    <a href="#核心功能">核心功能</a> ·
+    <a href="#鸿蒙原生体验与优化">鸿蒙原生体验与优化</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#界面示意图">界面示意图</a>
   </p>
@@ -13,32 +12,39 @@
 
 OrcaNext 是用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 原生伴侣客户端，参考了上游 [Orca](https://github.com/stablyai/orca) 的移动版。工作区和文件保存在配对电脑上，Agent 也在那里运行。客户端通过局域网直连或 Orca 官方中转（Relay）与电脑通信，配对后采用端到端加密。
 
-## 当前版本 v0.4.1
+## 核心功能
 
-- **「任务」默认打开「为你」**，汇总当前电脑上所有可用 Git 仓库中等你审查的 PR、你提交的 PR 和指派给你的 Issue。在「筛选」里可勾选多个仓库或开启「全部类型」。不同仓库的同号 PR 各自显示检查结果。
-- **「Issues」和「Pull requests」支持电脑端搜索**，停止输入 300 ms 后自动查询。「为你」只搜索已加载的内容。旧版电脑端不支持相应筛选时，页面会提示可用范围。
-- 同一轮交替出现的**工具活动和文件变更可折叠成一行**，展开仍能逐项查看输出和补丁。Bot 定时触发、事项变更和协作汇报也有单行摘要。有计时记录时，历史对话会显示「工作了 X 秒」。
-- Bot 派工消息在聊天和缓存预览中都能正确显示来源。复制和回退按钮移到气泡外侧靠右下方，只有符合条件的消息才显示回退按钮。**回退只影响对话，保留工作区文件。**
-- 修复了部分**自动化对话读完后蓝点仍不消失**的问题。只有当前对话的最新消息在前台显示后，客户端才会确认已读。
-- 电脑端提供工作流数据时，可在聊天里展开**只读工作流摘要**，查看阶段进度、失败详情和已结束的运行记录。
+- **连接多台电脑**。扫码或粘贴配对码后，可为每台电脑选择「自动」「仅局域网」或「仅中转」。短暂重连时会延迟显示提示，需要你处理的故障会立即显示。手动开启连接诊断后，可查看脱敏的连接和页面加载耗时。
+- **动态与会话**。动态页汇总活跃对话、Bot 头像和每台电脑的活跃数量，支持置顶 Bot、群聊和文件夹。首次加载时显示骨架屏，也可以下拉刷新。在会话页打开右侧抽屉即可切换标签、项目工具和同一台电脑上的工作区。「已完成」状态、未读标记和批量标读结果会原地更新。会话支持全部 47 个启动标识，包括 Pi。
+- **Bot 对话、群聊与事项**。在聊天或事项页直接回答「需要你决定」的单题和多题卡片，切换列表与详情时保留草稿。可以管理群聊成员、编辑 Bot 记忆事实、查看记忆历史和只读工具清单。
+- **多图与大图浏览**。同一条消息里的多张照片会叠成一副扑克牌，可左右滑动翻看或展开为双列网格。单聊和群聊都支持在 1× 下横滑切图，放大后拖动可平移图片。支持从剪贴板批量粘贴、预上传照片和复用已发送图片的本地预览。历史照片只有摘要时会按需补读。
+- **工作区、项目工具与终端**。可浏览和编辑工作区文件，保存前检查冲突。支持查看 Git 改动、PR 检查和聊天中的只读工作流摘要，在「任务」里按多个仓库筛选或通过电脑端搜索。终端支持中文输入、整行发送和直接输入，宽窗可并排显示两个终端。Bot 聊天的右侧抽屉可管理远程网页标签。
+- **用量、自动化与分级预加载**。「用量」优先显示订阅返回的首份数据，记住「已用 / 剩余」偏好，页面隐藏、应用切到后台或锁定时自动退订。同一自动化任务的连续运行记录可折叠查看。应用在前台可见、已同意隐私政策、已解锁且连接稳定时，利用空闲时间预加载只读数据。预加载按通道限流，点击操作优先。目录、头像和最近对话的预加载可在服务层分别关闭或统一关闭。
 
-配对面板在手机上半屏弹出，在电脑上居中显示。通用版（GitHub 版）的「关于 OrcaNext」新增上游仓库、作者主页和轻启商店入口。全应用已隐藏列表和滚动区域的粗滚动条，仍可照常滚动。
+## 鸿蒙原生体验与优化
+
+- **ArkTS 与 ArkUI 原生界面**。业务界面使用原生组件，仅终端网格（`xterm.js`）和禁用网络的静态可视化预览按需使用 `Web` 组件。
+- **分层桌面图标与独立启动图**。桌面图标的前景和不透明背景均保留 1024×1024 原始分辨率，冷启动过渡页单独使用 256×256 图标。
+- **折叠屏与多窗口**。页面统一避让状态栏、挖孔、底部手势条和软键盘，避免重复留出键盘高度。折叠屏切换形态时布局随之调整，二合一设备支持自定义标题栏和窗口控制键。
+- **安全存储**。通过 Asset Store 管理密钥，用 AES-256-GCM 加密本地快照、会话归档、128×128 头像缩略图和保留 30 天的输入草稿。清理数据或更换配对时，共享删除屏障会阻止旧的读取结果重新显示。
+- **系统能力**。支持系统相册、文件选择器、系统分享、扫码配对和本地语音听写。应用锁可通过指纹、人脸或锁屏密码验证。界面支持中英文、深浅色和减少动效。
+- **滚动与状态反馈**。列表和滚动区域隐藏粗滚动条，仍可正常滚动。原生进度环（`ProgressType.Ring`）表示任务正在运行，静态波形表示监控状态。切换页面时顶部栏颜色随页面调整。
 
 ## 快速开始
 
 需要一台运行 [Orca 桌面版](https://github.com/stablyai/orca/releases) 的电脑，以及一台 HarmonyOS 5.0.1（API 13）或更高版本的手机、折叠屏、平板或二合一设备。Bot 事项、记忆和网页标签等功能取决于电脑端 Orca 提供的接口。
 
-### 1. 安装客户端
+### 1. 安装与校验
 
-可在 [HAP Store](https://www.sydxky.cn/detail.php?id=1432) 查看上架版本和安装说明。也可以从 [GitHub Releases 的 v0.4.1 页面](https://github.com/real-LEONEAST/OrcaNext/releases/tag/v0.4.1)下载未签名 HAP 和 `SHA256SUMS.txt`。**GitHub 的 HAP 需要自行签名后才能安装。**
+前往本仓库的 **Releases** 页面获取最新未签名 HAP 与 `SHA256SUMS.txt`。**未签名 HAP 需要自行签名后才能安装。**
 
-在下载目录用 PowerShell 计算校验值。
+在下载目录用 PowerShell 计算校验值，将 `<unsigned.hap>` 替换为实际文件名。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath OrcaNext-v0.4.1-unsigned.hap
+Get-FileHash -Algorithm SHA256 -LiteralPath '<unsigned.hap>'
 ```
 
-确认结果与 `SHA256SUMS.txt` 中同名文件的值一致，再用匹配目标设备的签名材料和 SDK 的 `hap-sign-tool.jar sign-app` 签名，最后用 `hdc install <signed.hap>` 安装签名后的文件。可参考华为的[命令行签名说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/ide-command-line-building-app/)。
+确认结果与 `SHA256SUMS.txt` 中同名文件的值一致，再用匹配目标设备的签名材料和 SDK 的 `hap-sign-tool.jar sign-app` 签名，最后用 `hdc install <signed.hap>` 安装签名后的文件。
 
 ### 2. 配对电脑
 
@@ -52,7 +58,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath OrcaNext-v0.4.1-unsigned.hap
 
 ## 界面示意图
 
-以下为 v0.4.0 脱敏界面示意图，按项目布局、主题色和图标绘制，电脑、项目和对话均为虚构。手机示例将「会话」移到了「Bots」前面。
+以下为脱敏界面示意图（实际界面以最新版为准），电脑、项目和对话均为虚构。手机示例将「会话」移到了「Bots」前面。
 
 | 动态与活跃对话 | Bot 事项与单题回答 | 深色模式下的多题回答 |
 | :---: | :---: | :---: |
@@ -62,19 +68,9 @@ Get-FileHash -Algorithm SHA256 -LiteralPath OrcaNext-v0.4.1-unsigned.hap
 
 <img src="docs/screenshots/desktop-immersive.png" width="920" alt="深色宽屏分栏，动态列表与 Bot 聊天并排显示，标题栏右侧为窗口控制键">
 
-打开 **设置 → 关于 OrcaNext**，宽屏在右栏显示详情，手机打开二级页面。通用版可从这里访问[项目仓库](https://github.com/real-LEONEAST/OrcaNext)、[上游 Orca](https://github.com/stablyai/orca) 和作者 [LEONEAST 的 GitHub 主页](https://github.com/real-LEONEAST)。点「轻启商店」会优先打开应用，未安装时自动打开 [HAP Store 网页版](https://www.sydxky.cn/detail.php?id=1432)。也可以直接打开网页版或点「检查更新」查询 GitHub 最新正式版。
+打开 **设置 → 关于 OrcaNext**，宽屏在右栏显示详情，手机打开二级页面。通用版可从这里访问[项目仓库](https://github.com/real-LEONEAST/OrcaNext)、[上游 Orca](https://github.com/stablyai/orca) 和作者 [LEONEAST 的 GitHub 主页](https://github.com/real-LEONEAST)。点「检查更新」可查询 GitHub 最新正式版。
 
-<img src="docs/screenshots/desktop-about.png" width="920" alt="浅色设置双栏，关于 OrcaNext 显示版本 0.4.0、作者、GitHub 仓库、HAP Store 和检查更新按钮">
-
-## 还能做什么
-
-- 在**动态**里置顶常用 Bot、群聊和文件夹，在「更多」里拖动调整导航顺序。重新打开应用时会尝试恢复上次的页面。
-- 遇到「需要你决定」时，**直接在聊天里回答 Bot**。多题可以逐题填写，切到事项页还能接着写。点回复末尾的「已完成 2 个事项 ›」可查看本轮改动。
-- 在**会话与工作区**里新建工作区和会话、审批请求、编辑重发、停止或继续生成。工作区列表改为扁平布局，会话旁显示对应的 Bot 头像或 Agent 图标，支持 Orca 1.4.323 的全部 47 个启动标识，包括 Pi。
-- 在 **Bot 详情** 的「事项」「聊天」「文件」三页，点顶部齿轮就能查看记忆历史、编辑事实、定期整理记忆或撤销上次整理。工具清单只读。同一自动化任务的连续运行记录可以折叠查看。
-- **聊天图片**以圆角缩略图显示，Markdown 表格里单独占一格的图片可以点开放大。Bot 事项中的 HAP 等文件支持分块读取、另存为和系统分享。悬浮输入栏会为最后一条消息留出空间。
-- 可浏览和编辑**工作区文件**，保存前检查冲突，也能查看 Git 改动和 PR 检查结果。终端支持中文输入、整行发送和直接输入，宽窗可以并排显示两个终端。
-- 在 Bot 聊天的右侧抽屉可以新建、切换或关闭**网页标签**。终端、聊天和浏览器各有独立的偏好设置。「用量」会记住上次选择的「已用」或「剩余」。
+<img src="docs/screenshots/desktop-about.png" width="920" alt="浅色设置双栏，关于 OrcaNext 展示项目信息与检查更新入口">
 
 ## 已知限制
 
@@ -109,6 +105,6 @@ npm --prefix tests test
 
 ## 文档、反馈与许可
 
-- [协议与配对流程](docs/protocol-checklist.md) · [Orca 1.4.322 / 1.4.323 接口对照与验收清单](docs/week4-contract-and-device-checklist.md) · [界面设计与分轮验收](docs/ui-top-down-redesign.md) · [官方移动版功能差异记录](docs/official-feature-parity-gap.md)
+- [协议与配对流程](docs/protocol-checklist.md) · [Orca 接口对照与验收清单](docs/week4-contract-and-device-checklist.md) · [界面设计与分轮验收](docs/ui-top-down-redesign.md) · [官方移动版功能差异记录](docs/official-feature-parity-gap.md)
 - 欢迎[提交 Issue](https://github.com/real-LEONEAST/OrcaNext/issues/new/choose)。请说明版本、设备类型和复现步骤，提交前去掉配对码、密钥和私人会话信息。
 - 本项目采用 [MIT License](LICENSE)，随附的上游素材、图标及第三方组件保留各自许可证。
