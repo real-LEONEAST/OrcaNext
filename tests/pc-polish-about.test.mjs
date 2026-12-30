@@ -194,14 +194,16 @@ test('About links stay fixed, both READMEs use evergreen install links, and rele
   assert.equal(APP_QINGQI_STORE, 'qingqi-installer://app/690?preview=0');
   assert.match(read('ui/AboutSettings'), /Text\(APP_AUTHOR_NAME\)/);
   assert.equal(APP_STORE, 'https://www.sydxky.cn/detail.php?id=1432');
+  const invite = '](https://appgallery.huawei.com/link/invite-test-wap?' +
+    'taskId=68689fb18dd1665b5bc7d420bd17e22f&invitationCode=8xFkyN8GjfU)';
   for (const file of ['README.md', 'README.en.md']) {
     const readme = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
     assert.ok(readme.includes(APP_REPOSITORY) && readme.includes(APP_UPSTREAM_REPO), file);
     const store = '](' + APP_STORE + ')';
     const latest = '](' + APP_RELEASES + '/latest)';
-    assert.ok(readme.includes(store) && readme.includes(latest), file);
-    assert.doesNotMatch(readme.replace(store, '').replace(latest, ''),
-      /sydxky\.cn|releases\/(?:latest|tag\/|download\/)|OrcaNext-v\d|uninstall|invitationCode=/i, file);
+    assert.ok(readme.includes(store) && readme.includes(latest) && readme.includes(invite), file);
+    assert.doesNotMatch(readme.replace(store, '').replace(latest, '').replace(invite, ''),
+      /sydxky\.cn|releases\/(?:latest|tag\/|download\/)|OrcaNext-v\d|uninstall|invite-test-wap|invitationCode=/i, file);
     assert.ok(readme.includes('<unsigned.hap>') && readme.includes('SHA256SUMS.txt'), file);
   }
   assert.equal(LATEST_RELEASE_API, 'https://api.github.com/repos/real-LEONEAST/OrcaNext/releases/latest');

@@ -42,7 +42,7 @@ You’ll need a computer running [Orca desktop](https://github.com/stablyai/orca
 | Channel | How to install |
 | --- | --- |
 | [Huawei AppGallery](https://appgallery.huawei.com/app/detail?id=com.leoneast.orcanext) (stable, recommended) | Install directly from the app listing. You can also enable automatic updates in AppGallery. |
-| [Huawei invitation-only beta](https://appgallery.huawei.com/link/invite-test-wap?taskId=68689fb18dd1665b5bc7d420bd17e22f) (early access) | Your HUAWEI ID must already be in the test group for this round. Open the link in the system browser on HarmonyOS NEXT and tap **Start testing** (开始测试) to install through AppGallery. Each round has limited places and a closing date. If the link expires, use the stable release. |
+| [Huawei AppGallery Invite Test](https://appgallery.huawei.com/link/invite-test-wap?taskId=68689fb18dd1665b5bc7d420bd17e22f&invitationCode=8xFkyN8GjfU) (early access) | Open the link in the system browser on HarmonyOS NEXT and tap **Start testing** (开始测试). If this is your first time, accept the invitation to join the test group, then install the app through AppGallery. When testing ends, you can switch to the stable release. |
 | [HAP Store (Qingqi Store)](https://www.sydxky.cn/detail.php?id=1432) (third-party store) | Check the version listed on the store page and follow its installation instructions. |
 | [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest) (self-signing) | Download the latest unsigned HAP and `SHA256SUMS.txt`, then verify and sign the package as described below. |
 

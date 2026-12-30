@@ -42,7 +42,7 @@ OrcaNext 是用 ArkTS 和 ArkUI 开发的 HarmonyOS NEXT 原生伴侣客户端�
 | 渠道 | 如何安装 |
 | --- | --- |
 | [华为应用市场](https://appgallery.huawei.com/app/detail?id=com.leoneast.orcanext)（正式版，推荐） | 在应用详情页直接安装。开启应用市场的自动更新后即可自动获取新版。 |
-| [华为邀请测试](https://appgallery.huawei.com/link/invite-test-wap?taskId=68689fb18dd1665b5bc7d420bd17e22f)（抢先体验） | 仅限已加入本轮测试群组的华为账号。用 HarmonyOS NEXT 系统浏览器打开链接，点「开始测试」进入应用市场安装。每轮测试有名额和期限限制，链接到期后可改用正式版。 |
+| [华为邀请测试](https://appgallery.huawei.com/link/invite-test-wap?taskId=68689fb18dd1665b5bc7d420bd17e22f&invitationCode=8xFkyN8GjfU)（抢先体验） | 用 HarmonyOS NEXT 系统浏览器打开链接，点「开始测试」。首次参与时，按提示同意加入测试群组，再到应用市场安装。测试结束后可改用正式版。 |
 | [HAP Store（轻启商店）](https://www.sydxky.cn/detail.php?id=1432)（第三方商店） | 在详情页查看收录版本，按页面说明安装。 |
 | [GitHub Releases](https://github.com/real-LEONEAST/OrcaNext/releases/latest)（自签安装） | 下载最新的未签名 HAP 和 `SHA256SUMS.txt`，按下方步骤校验并签名。 |
 
