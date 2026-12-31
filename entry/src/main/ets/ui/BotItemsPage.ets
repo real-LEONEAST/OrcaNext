@@ -1470,10 +1470,14 @@ export struct BotItemsPage {
     }
   }
 
+  private previewTitle(): string {
+    return this.previewMedia?.title.trim() || localized($r('app.string.agent22_media_title'));
+  }
+
   @Builder
   attachmentPreview() {
     if (this.previewMedia?.kind === 'image') {
-      ChatMediaSheet({ media: this.previewMedia, rpc: this.mediaRpc, online: this.mediaAvailable(),
+      ChatMediaSheet({ media: this.previewMedia, hostTitle: this.previewTitle(), rpc: this.mediaRpc, online: this.mediaAvailable(),
         connectionEpoch: this.mediaEpoch })
     } else {
       Scroll() {
@@ -2060,7 +2064,7 @@ export struct BotItemsPage {
       }, (item: BotItem) => JSON.stringify([this.hostId, item.owner.botId, item.uid, !!item.question, !!item.waitingAsk]))
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
       .bindSheet($$this.previewOpen, this.attachmentPreview(), {
-        title: { title: this.previewMedia?.title ?? '' }, height: SheetSize.LARGE, showClose: true,
+        title: { title: this.previewTitle() }, height: SheetSize.LARGE, showClose: true,
         backgroundColor: $r('app.color.orca_sheet_surface'),
         onDisappear: () => {
           this.previewRequest++;

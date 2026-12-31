@@ -62,6 +62,7 @@ export function decodeChatThumbnail(data: string,
 
 @Component
 export struct ChatMediaSheet {
+  @Prop hostTitle: string = '';
   rpc?: RuntimeRpc;
   @Prop @Watch('onMediaChanged') media?: ChatMediaRef = undefined;
   sessionId: string = '';
@@ -459,13 +460,21 @@ export struct ChatMediaSheet {
     return localized($r('app.string.agent22_media_image'));
   }
 
+  private showMediaTitle(): boolean {
+    return (this.gallery?.images.length ?? 0) > 1 || this.hostTitle !== this.mediaTitle();
+  }
+
   build() {
     Column() {
-      if (this.media && this.media.kind !== 'file') {
+      if (this.media && this.media.kind !== 'file' && (this.showMediaTitle() || (this.preview && !this.picture))) {
         Row({ space: 8 }) {
-          Text(this.mediaTitle()).fontSize(16).fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.orca_ink')).layoutWeight(1).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.showMediaTitle()) {
+            Text(this.mediaTitle()).fontSize(16).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_ink')).layoutWeight(1).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          } else {
+            Blank()
+          }
           if (this.gallery && this.gallery.images.length > 1) {
             Text((this.photoIndex + 1).toString() + ' / ' + this.gallery.images.length.toString())
               .fontSize(14).fontColor($r('app.color.orca_secondary'))
@@ -561,9 +570,14 @@ export struct BotItemPicture {
   @State private visible: boolean = false;
   @State private expanded: boolean = false;
 
+  private previewTitle(): string {
+    return this.media.title.trim() || localized($r('app.string.agent22_media_image'));
+  }
+
   @Builder
   preview() {
-    ChatMediaSheet({ media: this.media, rpc: this.rpc, online: true, connectionEpoch: this.connectionEpoch })
+    ChatMediaSheet({ media: this.media, rpc: this.rpc, online: true, connectionEpoch: this.connectionEpoch,
+      hostTitle: this.previewTitle() })
   }
 
   build() {
@@ -576,7 +590,7 @@ export struct BotItemPicture {
       .onVisibleAreaChange([0], (visible: boolean) => this.visible = visible)
       .onClick(() => this.expanded = true)
       .bindSheet($$this.expanded, this.preview(), {
-        title: { title: this.media.title }, height: SheetSize.LARGE, showClose: true
+        title: { title: this.previewTitle() }, height: SheetSize.LARGE, showClose: true
       })
   }
 }

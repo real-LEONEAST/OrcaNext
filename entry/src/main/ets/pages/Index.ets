@@ -4256,7 +4256,7 @@ struct Index {
 
   @Builder
   diagnosticsContent() {
-    ConnectionDiagnosticsSheet({ service: this.client, hostId: this.diagnosticHost })
+    ConnectionDiagnosticsSheet({ service: this.client, hostId: this.diagnosticHost, hostProvidesTitle: true })
   }
 
   @Builder
@@ -5617,6 +5617,7 @@ struct Index {
       blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark')
     })
     .bindSheet($$this.diagnosticsOpen, this.diagnosticsContent(), {
+      title: { title: $r('app.string.aux_diagnostics_title') },
       height: SheetSize.LARGE, showClose: true,
       onDisappear: () => {
         const hostId = this.pairAfterDiagnostics;
@@ -5671,6 +5672,7 @@ struct Index {
       }
       if (this.privacyChecked && !this.privacyAgreed) {
         PrivacyConsentPage({ bottomSafeArea: this.metrics.bottomSafeArea,
+          topSafeArea: Math.max(this.metrics.top, this.metrics.desktopTitle?.height ?? 0),
           onAgree: () => this.acceptPrivacy(), onDecline: () => this.declinePrivacy() })
       }
       if (this.locked && this.appLock) {

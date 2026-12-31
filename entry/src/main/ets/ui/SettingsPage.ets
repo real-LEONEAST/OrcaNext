@@ -744,7 +744,7 @@ export struct SettingsPage {
         Column() {
           this.categories()
         }.width('100%').height('100%')
-        .bindSheet($$this.sheetOpen, this.settingsContent(), { title: { title: this.detailTitle() },
+        .bindSheet($$this.sheetOpen, this.settingsContent(), { title: { title: this.detailTitle().trim() || localized($r('app.string.settings_title')) },
           height: this.sheetHeight(), showClose: true, preferType: SheetType.BOTTOM,
           blurStyle: surfaceSheetBlurStyle(),
           backgroundColor: surfaceSheetBackground(this.theme === 'dark'), onDisappear: () => this.sheetClosed()

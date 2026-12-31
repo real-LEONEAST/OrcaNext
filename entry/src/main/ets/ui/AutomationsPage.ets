@@ -597,18 +597,20 @@ export struct AutomationsPage {
       Row({ space: 8 }) {
         Button(localized($r('app.string.action_cancel')), { type: ButtonType.Normal })
           .backgroundColor(Color.Transparent).fontColor($r('app.color.orca_accent'))
-          .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+          .height(44).flexShrink(0).constraintSize({ maxWidth: '40%' }).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
           .focusBox(actionFocus())
           .onClick(() => this.formOpen = false)
         Column({ space: 2 }) {
           Text(this.editing ? localized($r('app.string.auto_edit_title')) : localized($r('app.string.auto_new')))
             .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.formName || localized($r('app.string.auto_new'))).fontSize(12).fontColor($r('app.color.orca_muted'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Center)
-        Button(this.pendingCreate ? localized($r('app.string.auto_retry_original')) :
+        Button(this.pendingCreate ? localized($r('app.string.action_retry')) :
           localized($r('app.string.auto_save_short')), { type: ButtonType.Normal })
-          .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
+          .accessibilityText(this.pendingCreate ? $r('app.string.auto_retry_original') : $r('app.string.auto_save_short'))
+          .height(44).flexShrink(0).constraintSize({ maxWidth: '40%' }).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
           .backgroundColor(Color.Transparent).fontWeight(FontWeight.Medium)
           .fontColor(this.online && !this.busy && !!this.formName.trim() && !!this.formPrompt.trim() ?
             $r('app.color.orca_accent') : $r('app.color.orca_muted'))

@@ -1182,7 +1182,7 @@ export struct BotGroupsPage {
 
   private sheetOptions(batch: number): SheetOptions {
     return {
-      title: { title: this.sheetTitle() },
+      title: { title: this.sheetTitle().trim() || localized($r('app.string.bg_attachments')) },
       height: this.sheet === 'attachments' ? 190 : SheetSize.LARGE,
       onWillDismiss: (action: DismissSheetAction) => {
         if (!this.busy && batch === this.sheetBatch) {

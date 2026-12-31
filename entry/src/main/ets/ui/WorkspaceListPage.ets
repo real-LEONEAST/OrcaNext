@@ -1050,9 +1050,6 @@ export struct WorkspaceListPage {
               .height(44).padding({ left: 8, right: 8 }).borderRadius(RADIUS.control)
               .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
               .focusBox(actionFocus()).onClick(() => this.projectPickerOpen = false)
-            Text(localized($r('app.string.ws_search_projects'))).fontSize(16).fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.orca_ink')).layoutWeight(1).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }.width('100%').alignItems(VerticalAlign.Center)
           TextInput({ text: this.projectQuery, placeholder: localized($r('app.string.ws_search_projects')) }).height(44).width('100%')
             .padding({ left: 14, right: 14 }).fontColor($r('app.color.orca_ink'))
@@ -1095,8 +1092,6 @@ export struct WorkspaceListPage {
   filterOverview() {
     Scroll() {
       Column({ space: 12 }) {
-        Text($r('app.string.ws_filter_title')).fontSize(18).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.orca_ink')).width('100%')
         GroupedCard() {
           Column() {
             Button(this.filters.repoIds.length ?
@@ -1312,7 +1307,9 @@ export struct WorkspaceListPage {
     }
     .alignItems(HorizontalAlign.Start).width('100%').height('100%')
     .backgroundColor($r('app.color.orca_grouped'))
-    .bindSheet($$this.filterOpen, this.filtersSheet(), { height: SheetSize.LARGE, showClose: true,
+    .bindSheet($$this.filterOpen, this.filtersSheet(), {
+      title: { title: this.projectPickerOpen ? $r('app.string.ws_search_projects') : $r('app.string.ws_filter_title') },
+      height: SheetSize.LARGE, showClose: true,
       blurStyle: surfaceSheetBlurStyle(),
       backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
     .bindSheet($$this.createOpen, this.createSheet(), {

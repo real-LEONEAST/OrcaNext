@@ -62,7 +62,7 @@ function fixture(isGroup = false) {
     capabilities: ['agent-session.attachments.phone.v1', 'bots.group-attachments.v1'],
     group: { id: 'room', revision: 1, members: [{ botId: 'bot', sessionId: 'member' }] },
     thread: '', attachments: [], bots: [], drafts: new Map(), deferred: [], roomReady: true, roomGeneration: 1,
-    connection: 1, request: 0, sheetBatch: 1, sheet: 'attachments', sheetTitle: noop, resetZoom: noop,
+    connection: 1, request: 0, sheetBatch: 1, sheet: 'attachments', sheetTitle: () => ' ', resetZoom: noop,
     focusDraft: noop, load: noop
   });
   if (!isGroup) page.optionsBinding = page.rewindBinding();
@@ -284,6 +284,7 @@ test('diagnostics respect opt-in and contain stages and counts only', async t =>
 test('group picker follows sheet dismissal, previews once per URI and waits for Send to upload', async () => {
   const { page, actions, calls } = fixture(true);
   const sheet = page.sheetOptions(1);
+  assert.equal(sheet.title.title, 'app.string.bg_attachments');
   actions.pick = async () => [item(), item()];
   page.chooseAttachment(true);
   assert.deepEqual(calls, []);

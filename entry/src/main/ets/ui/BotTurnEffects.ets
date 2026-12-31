@@ -145,7 +145,7 @@ export struct BotTurnEffects {
       .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
       .onClick(() => { this.sheetOpen = true; })
       .bindSheet($$this.sheetOpen, this.changes(), {
-        title: { title: this.effects.length === 1 ? this.sheetTitle() : localized($r('app.string.bot_turn_changes')) },
+        title: { title: (this.effects.length === 1 ? this.sheetTitle().trim() : '') || localized($r('app.string.bot_turn_changes')) },
         preferType: SheetType.BOTTOM, height: SheetSize.MEDIUM, showClose: true,
         onDisappear: () => this.sheetClosed()
       })

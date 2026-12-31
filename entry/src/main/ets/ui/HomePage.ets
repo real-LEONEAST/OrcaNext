@@ -245,7 +245,8 @@ export struct HomePage {
   @State private startOpen: boolean = false;
   @State private creatingBot: boolean = false;
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
-  private workspaceAfterDismiss = false;
+  private createBusy = false;
+  private afterStart?: 'bot' | 'workspace';
   onSettings: () => void = () => {};
   onDiagnostics: (id: string) => void = () => {};
   @Prop @Watch('syncCounts') sharedNeedsYou: SharedNeedsYou = {};
@@ -485,7 +486,7 @@ export struct HomePage {
       this.onWorkspace();
       return;
     }
-    this.creatingBot = false;
+    this.afterStart = undefined;
     this.startOpen = true;
   }
 
@@ -525,35 +526,40 @@ export struct HomePage {
 
   @Builder
   private startSheet() {
-    if (this.creatingBot) {
-      BotCreateSheet({ service: this.service, hosts: this.botHosts, onCancel: () => this.startOpen = false,
-        onCreated: (row: HomeBotRow) => {
-          this.startOpen = false;
-          this.refreshBots();
-          this.onBotOpen(row);
-        } })
-    } else {
-      Scroll() {
-        Column({ space: 10 }) {
-          if (this.online()) {
-            this.startButton(localized($r('app.string.ws_new')), () => {
-              this.workspaceAfterDismiss = true;
-              this.startOpen = false;
-            })
-          }
-          if (createTargets(this.botHosts, 'bot').length) {
-            this.startButton(localized($r('app.string.bot_create_new')), () => this.creatingBot = true)
-          }
-          if (this.sideChats().length) {
-            Text($r('app.string.home_start_side')).fontSize(14).fontColor($r('app.color.orca_secondary'))
-            ForEach(this.sideChats(), (row: HomeBotRow) => {
-              this.startButton(this.sideChatLabel(row), () => this.startSideChat(row))
-            }, (row: HomeBotRow) => JSON.stringify([row.key, row.bot.name, row.hostName]))
-          }
-        }.width('100%').constraintSize({ maxWidth: 640 }).padding(SCREEN_INSET)
-          .alignItems(HorizontalAlign.Start)
-      }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
-    }
+    Scroll() {
+      Column({ space: 10 }) {
+        if (this.online()) {
+          this.startButton(localized($r('app.string.ws_new')), () => {
+            this.afterStart = 'workspace';
+            this.startOpen = false;
+          })
+        }
+        if (createTargets(this.botHosts, 'bot').length) {
+          this.startButton(localized($r('app.string.bot_create_new')), () => {
+            this.afterStart = 'bot';
+            this.startOpen = false;
+          })
+        }
+        if (this.sideChats().length) {
+          Text($r('app.string.home_start_side')).fontSize(14).fontColor($r('app.color.orca_secondary'))
+          ForEach(this.sideChats(), (row: HomeBotRow) => {
+            this.startButton(this.sideChatLabel(row), () => this.startSideChat(row))
+          }, (row: HomeBotRow) => JSON.stringify([row.key, row.bot.name, row.hostName]))
+        }
+      }.width('100%').constraintSize({ maxWidth: 640 }).padding(SCREEN_INSET)
+        .alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+  }
+
+  @Builder
+  private createBotSheet() {
+    BotCreateSheet({ service: this.service, hosts: this.botHosts, onCancel: () => this.creatingBot = false,
+      onBusy: (busy: boolean) => this.createBusy = busy,
+      onCreated: (row: HomeBotRow) => {
+        this.creatingBot = false;
+        this.refreshBots();
+        this.onBotOpen(row);
+      } })
   }
 
   @Builder
@@ -640,6 +646,12 @@ export struct HomePage {
           .padding({ left: SCREEN_INSET })
         IconButton({ glyph: $r('app.media.ui_settings'), label: localized($r('app.string.action_settings')), action: this.onSettings })
       }.height(56).width('100%').padding({ right: 8 }).alignItems(VerticalAlign.Center)
+        // Keep the creation form on a separate target so no system title survives the transition.
+        .bindSheet($$this.creatingBot, this.createBotSheet(), {
+          height: SheetSize.LARGE, showClose: false, preferType: SheetType.BOTTOM,
+          blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
+          onWillDismiss: (action: DismissSheetAction) => { if (!this.createBusy) action.dismiss(); }
+        })
       if (this.wide) {
         Divider().strokeWidth(0.5).color($r('app.color.orca_border_subtle'))
       }
@@ -835,12 +847,17 @@ export struct HomePage {
       }
     }.width('100%').height('100%').backgroundColor($r('app.color.orca_grouped'))
       .bindSheet($$this.startOpen, this.startSheet(), {
-        title: { title: localized(this.creatingBot ? $r('app.string.bot_create_new') : $r('app.string.home_start')) },
-        height: SheetSize.LARGE, showClose: !this.creatingBot, preferType: SheetType.BOTTOM,
+        title: { title: localized($r('app.string.home_start')) },
+        height: SheetSize.LARGE, showClose: true, preferType: SheetType.BOTTOM,
         blurStyle: surfaceSheetBlurStyle(), backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
         onDisappear: () => {
-          if (this.workspaceAfterDismiss) {
-            this.workspaceAfterDismiss = false;
+          const next = this.afterStart;
+          this.afterStart = undefined;
+          if (this.inactive || this.startOpen) return;
+          if (next === 'bot') {
+            this.createBusy = false;
+            this.creatingBot = true;
+          } else if (next === 'workspace') {
             this.onWorkspace();
           }
         }

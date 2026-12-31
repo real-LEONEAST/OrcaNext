@@ -535,7 +535,7 @@ export struct ChatPane {
 
   private mediaSheetTitle(): string {
     if (this.gallery && this.gallery.images.length > 1) return localized($r('app.string.agent22_media_image'));
-    return this.media?.title ?? localized($r('app.string.agent22_media_title'));
+    return this.media?.title.trim() || localized($r('app.string.agent22_media_title'));
   }
 
   private imageWorktreeId(): string {
@@ -4503,7 +4503,7 @@ export struct ChatPane {
 
   @Builder
   mediaSheet() {
-    ChatMediaSheet({ rpc: this.mediaRpc, media: this.media, sessionId: this.sessionId,
+    ChatMediaSheet({ rpc: this.mediaRpc, media: this.media, hostTitle: this.mediaSheetTitle(), sessionId: this.sessionId,
       worktreeId: this.imageWorktreeId(), imageCurrent: this.mediaImageCurrent,
       imageReads: this.imageReads, imageHost: this.hostId, gallery: this.gallery,
       online: this.online, connectionEpoch: this.connectionEpoch })

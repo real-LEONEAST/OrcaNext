@@ -2,6 +2,7 @@ import { localized } from './models/Localized';
 
 @Component
 export struct PrivacyConsentPage {
+  @Prop topSafeArea: number = 0;
   @Prop bottomSafeArea: number = 0;
   onAgree: () => void = () => {};
   onDecline: () => void = () => {};
@@ -18,7 +19,7 @@ export struct PrivacyConsentPage {
           .fontSize(24).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink'))
         Text($r('app.string.consent_intro'))
           .fontSize(14).fontColor($r('app.color.orca_muted'))
-      }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 8, bottom: 12 })
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 12 })
 
       Scroll() {
         Text($r('app.string.consent_body'))
@@ -41,7 +42,7 @@ export struct PrivacyConsentPage {
       Text($r('app.string.consent_footer'))
         .fontSize(12).fontColor($r('app.color.orca_muted')).margin({ top: 10 })
     }
-    .width('100%').height('100%').padding({ left: 20, right: 20, top: 24, bottom: this.bottomPadding() })
+    .width('100%').height('100%').padding({ left: 20, right: 20, top: Math.max(32, this.topSafeArea), bottom: this.bottomPadding() })
     .backgroundColor($r('app.color.orca_background'))
   }
 }

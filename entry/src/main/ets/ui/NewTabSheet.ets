@@ -313,10 +313,6 @@ export struct NewTabSheet {
             }
           }
         }
-        Button(localized($r('app.string.action_close')), { type: ButtonType.Normal })
-          .width('100%').height(46).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-          .enabled(!this.submitting && !this.busy).fontColor($r('app.color.orca_ink'))
-          .focusBox(actionFocus()).onClick(() => this.onClose())
       }.width('100%').padding(16).alignItems(HorizontalAlign.Start)
     }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
   }

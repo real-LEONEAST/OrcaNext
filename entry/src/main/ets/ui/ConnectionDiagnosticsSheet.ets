@@ -20,6 +20,7 @@ import {
 @Component
 export struct ConnectionDiagnosticsSheet {
   @Require service?: OrcaClientService = undefined;
+  @Prop hostProvidesTitle: boolean = false;
   @Prop hostId: string = '';
   @LocalStorageLink('diagnosticPairRequest') diagnosticPairRequest: string = '';
   @State private host?: HostSnapshot = undefined;
@@ -220,16 +221,28 @@ export struct ConnectionDiagnosticsSheet {
   }
 
   build() {
-    Scroll() {
-      Column({ space: 12 }) {
+    Column() {
+      if (!this.hostProvidesTitle || this.host) {
         Row({ space: 8 }) {
-          Text(localized($r('app.string.aux_diagnostics_title')))
-            .fontSize(22).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+          if (!this.hostProvidesTitle) {
+            Text(localized($r('app.string.aux_diagnostics_title')))
+              .fontSize(22).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_ink')).layoutWeight(1)
+          }
           if (this.host) {
-            IconButton({ glyph: $r('app.media.ui_clipboard_list'),
+            IconButton({ glyph: $r('app.media.ui_clipboard_list'), showLabel: this.hostProvidesTitle,
               label: localized($r('app.string.aux_copy_diagnostics')), action: () => this.copy() })
           }
-        }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 20, right: 20, top: 8 })
+          .alignItems(VerticalAlign.Center).justifyContent(FlexAlign.Start)
+      }
+      this.details()
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private details() {
+    Scroll() {
+      Column({ space: 12 }) {
         if (this.host) {
           GroupedCard() {
             this.infoRow(t('chat_ui_diag_status', '状态'), this.statusValue(), false)
@@ -305,6 +318,6 @@ export struct ConnectionDiagnosticsSheet {
         }
       }.width('100%').constraintSize({ maxWidth: 560 }).padding({ left: 20, right: 20, top: 8, bottom: 24 })
         .alignItems(HorizontalAlign.Start)
-    }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
   }
 }

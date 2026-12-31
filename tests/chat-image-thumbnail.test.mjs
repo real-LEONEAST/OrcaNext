@@ -471,7 +471,7 @@ test('shared decode keeps the 512 px thumbnail bound while the viewer keeps its 
   assert.match(pane, /this\.activeEpoch = this\.connectionEpoch;\s*this\.imageReads\?\.clear\(\);\s*this\.load\(\);/);
   assert.match(pane, /this\.activeEpoch = 0;\s*this\.imageReads\?\.clear\(\);/);
   assert.match(pane, /private openMedia\(media: ChatMediaRef, gallery\?: PhotoGallery\): void \{[\s\S]*?this\.mediaRpc = rpc;[\s\S]*?this\.mediaOpen = true;/);
-  assert.match(pane, /ChatMediaSheet\(\{ rpc: this\.mediaRpc, media: this\.media, sessionId: this\.sessionId,\s*worktreeId: this\.imageWorktreeId\(\), imageCurrent: this\.mediaImageCurrent/);
+  assert.match(pane, /ChatMediaSheet\(\{ rpc: this\.mediaRpc, media: this\.media, hostTitle: this\.mediaSheetTitle\(\), sessionId: this\.sessionId,\s*worktreeId: this\.imageWorktreeId\(\), imageCurrent: this\.mediaImageCurrent/);
 });
 
 test('inline ask inputs reach BotItemChatCard and canAnswer waits for the real timeline', () => {
