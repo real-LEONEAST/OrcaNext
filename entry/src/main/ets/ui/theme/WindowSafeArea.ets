@@ -18,8 +18,7 @@ export class WindowSafeArea {
   private context?: UIContext;
   private enabled = false;
   private bound = false;
-  private foldBound = false;
-  private titleBound = false;
+  private readonly unsubscribers = new Map<string, () => void>();
   private decorApplied = false;
   private decorOriginalVisible = true;
   private decorOriginalHeight = 0;
@@ -49,27 +48,35 @@ export class WindowSafeArea {
   }
 
   start(immersive: boolean): void {
-    this.context = this.mainWindow.getUIContext();
-    this.context.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    if (this.bound) {
+      return;
+    }
+    try {
+      const context = this.mainWindow.getUIContext();
+      context.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+      this.context = context;
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'window context setup failed code=%{public}d',
+        (error as BusinessError)?.code ?? -1);
+      return;
+    }
     this.enabled = immersive;
     this.bound = true;
-    this.mainWindow.on('avoidAreaChange', this.onAvoid);
-    this.mainWindow.on('windowSizeChange', this.onSize);
-    this.mainWindow.on('windowStatusChange', this.onStatus);
+    this.listen('avoidAreaChange', () => this.mainWindow.on('avoidAreaChange', this.onAvoid),
+      () => this.mainWindow.off('avoidAreaChange', this.onAvoid));
+    this.listen('windowSizeChange', () => this.mainWindow.on('windowSizeChange', this.onSize),
+      () => this.mainWindow.off('windowSizeChange', this.onSize));
+    this.listen('windowStatusChange', () => this.mainWindow.on('windowStatusChange', this.onStatus),
+      () => this.mainWindow.off('windowStatusChange', this.onStatus));
     if (canIUse('SystemCapability.Window.SessionManager')) {
       if (desktopTitleDevice(deviceInfo.deviceType) && deviceInfo.sdkApiVersion >= 11) {
-        try {
-          this.mainWindow.on('windowTitleButtonRectChange', this.onTitle);
-          this.titleBound = true;
-        } catch (error) {
-          hilog.warn(0x0000, 'OrcaNext', 'window title rect tracking unsupported code=%{public}d',
-            (error as BusinessError).code);
-        }
+        this.listen('windowTitleButtonRectChange', () => this.mainWindow.on('windowTitleButtonRectChange', this.onTitle),
+          () => this.mainWindow.off('windowTitleButtonRectChange', this.onTitle));
       }
       try {
         if (display.isFoldable()) {
-          display.on('foldDisplayModeChange', this.onFold);
-          this.foldBound = true;
+          this.listen('foldDisplayModeChange', () => display.on('foldDisplayModeChange', this.onFold),
+            () => display.off('foldDisplayModeChange', this.onFold));
         }
       } catch (error) {
         hilog.warn(0x0000, 'OrcaNext', 'window fold tracking unsupported code=%{public}d',
@@ -81,30 +88,42 @@ export class WindowSafeArea {
     this.refresh();
   }
 
-  stop(): void {
-    this.clearTitleReassert();
-    this.titleRectFailures = 0;
-    this.correctingFullScreen = false;
-    if (this.decorApplied) {
-      this.restoreDesktopDecor();
-      this.decorApplied = false;
+  private listen(name: string, subscribe: () => void, unsubscribe: () => void): void {
+    try {
+      subscribe();
+      this.unsubscribers.set(name, unsubscribe);
+    } catch (error) {
+      hilog.warn(0x0000, 'OrcaNext', 'on %{public}s failed code=%{public}d', name, (error as BusinessError)?.code ?? -1);
     }
+  }
+
+  stop(): void {
     if (!this.bound) {
       return;
     }
     this.bound = false;
-    this.mainWindow.off('avoidAreaChange', this.onAvoid);
-    this.mainWindow.off('windowSizeChange', this.onSize);
-    this.mainWindow.off('windowStatusChange', this.onStatus);
-    if (this.titleBound) {
-      this.mainWindow.off('windowTitleButtonRectChange', this.onTitle);
-      this.titleBound = false;
-    }
-    if (this.foldBound) {
-      display.off('foldDisplayModeChange', this.onFold);
-      this.foldBound = false;
-    }
     this.context = undefined;
+    this.clearTitleReassert();
+    this.titleRectFailures = 0;
+    this.correctingFullScreen = false;
+    if (this.decorApplied) {
+      this.decorApplied = false;
+      this.restoreDesktopDecor();
+    }
+    // A late stop can see an already destroyed native window. Still detach independent display listeners.
+    this.unsubscribers.forEach((unsubscribe, name) => {
+      try {
+        unsubscribe();
+      } catch (error) {
+        const code = (error as BusinessError)?.code ?? -1;
+        if (code === 1300002) {
+          hilog.debug(0x0000, 'OrcaNext', 'window gone during off %{public}s code=%{public}d', name, code);
+        } else {
+          hilog.warn(0x0000, 'OrcaNext', 'off %{public}s failed code=%{public}d', name, code);
+        }
+      }
+    });
+    this.unsubscribers.clear();
   }
 
   refresh(): void {
@@ -126,7 +145,7 @@ export class WindowSafeArea {
   }
 
   contentResized(): void {
-    if (this.titleBound || this.decorApplied) {
+    if (this.unsubscribers.has('windowTitleButtonRectChange') || this.decorApplied) {
       setTimeout(() => this.publish(), 0);
     }
   }

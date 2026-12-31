@@ -149,11 +149,20 @@ export default class EntryAbility extends UIAbility {
     this.safeArea?.refresh();
   }
 
-  onWindowStageDestroy(): void {
-    this.launch?.dispose();
+  onWindowStageWillDestroy(_windowStage: window.WindowStage): void {
+    // Cancel pending layout/loadContent callbacks and detach while the native window is still valid.
+    this.stopWindowTracking();
+  }
+
+  private stopWindowTracking(): void {
     this.stageGeneration++;
     this.safeArea?.stop();
     this.safeArea = undefined;
+  }
+
+  onWindowStageDestroy(): void {
+    this.launch?.dispose();
+    this.stopWindowTracking();
     this.theme?.bindWindow();
     this.ui.delete('orcaWindowSafeArea');
     this.ui.delete('orcaWindow');
