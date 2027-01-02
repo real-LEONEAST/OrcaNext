@@ -1,6 +1,7 @@
 import { localized } from './models/Localized';
 import { webview } from '@kit.ArkWeb';
 import { image } from '@kit.ImageKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { fromBase64, toBase64, utf8 } from '../protocol/Bytes';
 import type { OrcaClientService } from '../app/OrcaClientService';
 import { BotAttachmentFile, botAttachmentFile } from '../rpc/BotItemAttachments';
@@ -104,6 +105,7 @@ export struct ChatMediaSheet {
   private request = 0;
   private visible = false;
   private readonly web = new webview.WebviewController();
+  private pageAttempts = 0;
 
   aboutToAppear(): void {
     this.visible = true;
@@ -236,6 +238,7 @@ export struct ChatMediaSheet {
       } else if (media.kind === 'visual') {
         const html = await rpc.readChatVisual(this.sessionId, media.source, active);
         if (active() && html) {
+          this.pageAttempts = 0;
           this.page = toBase64(utf8(visualDocument(html, media.title)));
         } else if (active()) {
           this.problem = localized($r('app.string.agent22_media_empty_visual'));
@@ -434,7 +437,13 @@ export struct ChatMediaSheet {
     this.setZoom(start.scale, start.offsetX + event.offsetX, start.offsetY + event.offsetY);
   }
 
+  // The initial about:blank can finish after the controller attaches and replace the preview,
+  // so load once more when that blank page ends.
   private showPage(): void {
+    if (!this.page || this.pageAttempts >= 2) {
+      return;
+    }
+    this.pageAttempts++;
     try {
       this.web.loadData(this.page, 'text/html', 'base64');
     } catch {
@@ -501,13 +510,26 @@ export struct ChatMediaSheet {
           .width('100%').layoutWeight(1).javaScriptAccess(false).blockNetwork(true).fileAccess(false)
           .domStorageAccess(false).allowWindowOpenMethod(false).multiWindowAccess(false)
           .geolocationAccess(false)
-          .onLoadIntercept(event => !visualNavigationAllowed(event?.data.getRequestUrl() ?? '', this.page))
+          .onLoadIntercept(event => {
+            const url = event?.data.getRequestUrl() ?? '';
+            const blocked = !visualNavigationAllowed(url, this.page);
+            if (blocked) {
+              hilog.warn(0x0000, 'OrcaNext', 'visual load blocked url=%{public}s length=%{public}d',
+                url.slice(0, 40), url.length);
+            }
+            return blocked;
+          })
           .onOverrideUrlLoading(request => !visualNavigationAllowed(request.getRequestUrl(), this.page))
           .onRenderExited(() => {
             this.page = '';
             this.problem = localized($r('app.string.agent22_media_open_error'));
           })
           .onControllerAttached(() => this.showPage())
+          .onPageEnd(event => {
+            if ((event?.url ?? '').startsWith('about:blank')) {
+              this.showPage();
+            }
+          })
       } else if (this.picture && this.imageLimit === CHAT_THUMBNAIL_LIMIT) {
         // Inline BotItemPicture keeps its parent tap and list scrolling.
         Image(this.picture).objectFit(ImageFit.Contain).width('100%').height('100%').layoutWeight(1)

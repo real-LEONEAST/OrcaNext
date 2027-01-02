@@ -542,3 +542,10 @@ test('inline ask inputs reach BotItemChatCard and canAnswer waits for the real t
     }
   }
 });
+
+test('visual preview reloads after the initial about:blank finishes and logs blocked loads', () => {
+  assert.match(mediaSheet, /\.onControllerAttached\(\(\) => this\.showPage\(\)\)\s*\.onPageEnd\(event => \{\s*if \(\(event\?\.url \?\? ''\)\.startsWith\('about:blank'\)\) \{\s*this\.showPage\(\);/);
+  assert.match(mediaSheet, /private showPage\(\): void \{\s*if \(!this\.page \|\| this\.pageAttempts >= 2\) \{\s*return;\s*\}\s*this\.pageAttempts\+\+;/);
+  assert.match(mediaSheet, /this\.pageAttempts = 0;\s*this\.page = toBase64\(utf8\(visualDocument\(html, media\.title\)\)\);/);
+  assert.match(mediaSheet, /const blocked = !visualNavigationAllowed\(url, this\.page\);[\s\S]*?hilog\.warn\([\s\S]*?return blocked;/);
+});
