@@ -47,7 +47,11 @@ function fakeTimers() {
 }
 
 test('multiple native rings keep their tracks and resume independently after scroll, tab or background changes', () => {
-  const source = readPrimitive('StatusIndicator').split('export struct SemanticStatusDot')[0];
+  const [dots, source] = readPrimitive('StatusIndicator').split('export struct SemanticStatusDot')[0]
+    .split('export struct WorkingSpinnerRing');
+  assert.match(dots, /WorkingDotGrid[^]*?PlayMode.Alternate/);
+  assert.doesNotMatch(dots, /setTimeout|setInterval/);
+  assert.match(source, /this.dots && this.spinning\(\)[^]*?WorkingDotGrid/);
   assert.match(source, /Row\(\)\.width\(this\.ringSize\)[^]*?\.opacity\(this\.spinning\(\) \? 0\.42 : 1\)[^]*?if \(this\.spinning\(\)\)[^]*?ProgressType\.Ring[^]*?ProgressStatus\.LOADING/);
   assert.doesNotMatch(source, /animateTo|iterations|\.rotate\(|\bBlank\(|setTimeout|setInterval/);
   assert.match(source, /onVisibleAreaChange\(\[0\].*this\.visibilityChanged\(visible\)/);
@@ -112,7 +116,7 @@ test('AgentFeedSection pauses its working spinner through ActiveConversationRow 
 
   const row = feed.slice(feed.indexOf('export struct ActiveConversationRow'), feed.indexOf('export struct AgentFeedSection'));
   assert.match(row, /@Prop paused: boolean = false;/);
-  assert.match(row, /WorkingSpinnerRing\(\{ ringSize: 16, paused: this\.paused, label: this\.statusLabel\(\) \}\)/);
+  assert.match(row, /WorkingSpinnerRing\(\{ dots: true, ringSize: 16, paused: this\.paused, label: this\.statusLabel\(\) \}\)/);
 
   const section = feed.slice(feed.indexOf('export struct AgentFeedSection'));
   assert.match(section, /@Prop paused: boolean = false;/);
@@ -251,4 +255,21 @@ test('HomePage pull-to-refresh clears the spinner when sync throws, when hidden,
   assert.equal(hanging.pullTimer, -1);
   never.resolve({ bots: [] });
   await hangingRun;
+});
+
+test('last successful Bot stays scoped to the right computer and never promotes a paused or stale entry', () => {
+  const source = readUI('HomePage');
+  const method = source.slice(source.indexOf('  private sideChats()'), source.indexOf('  private start():'));
+  const Page = Function(ts.transpile('class Page {' + method + '}', { target: ts.ScriptTarget.ES2022 }) + ';return Page;')();
+  const page = new Page();
+  page.botHosts = ['host1','host2'].map(hostId => ({hostId,creation:{mobile:true}}));
+  page.catalogRows = page.botHosts.map(({hostId}) => ({hostId,key:JSON.stringify([hostId,'bot']),bot:{id:'bot'}}));
+  page.lastSentBot = page.catalogRows[1].key;
+  assert.deepEqual(page.sideChats().map(row => row.hostId), ['host2','host1']);
+  assert.equal(page.catalogRows[0].hostId, 'host1');
+  page.catalogRows[1].bot.paused = true;
+  assert.deepEqual(page.sideChats(), [page.catalogRows[0]]);
+  page.catalogRows[1].bot.paused = false;
+  page.catalogRows[1].stale = true;
+  assert.deepEqual(page.sideChats(), [page.catalogRows[0]]);
 });

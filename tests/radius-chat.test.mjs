@@ -59,21 +59,19 @@ test('message actions and body copy have their own corners while code stays clip
 test('elapsed title and details use the same compact transparent layout at the tail and in the empty state', () => {
   const elapsed = section(pane, '  turnElapsedBar() {', '  runningSubtasksBar() {');
   const title = button(elapsed, 'chat_working_elapsed');
-  const padding = /\.padding\(\{ left: SPACING\.xs, right: SPACING\.xs, top: SPACING\.xxs, bottom: SPACING\.xxs \}\)/;
   assert.match(title, /\.width\('100%'\)\.constraintSize\(\{ minHeight: COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT \}\)/);
   assert.match(ui('primitives/CompactStatusRow'), /COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT = 32/);
-  assert.match(title, padding);
+  assert.match(title, /\.padding\(\{ left: SPACING\.sm, right: SPACING\.sm, top: 0, bottom: 0 \}\)/);
   assert.match(title, tile);
   assert.match(title, /backgroundColor\(Color\.Transparent\)/);
   assert.doesNotMatch(elapsed, /orca_code_block_surface|\.border\(|\.shadow\(/);
   assert.match(title, feedback);
   assert.match(title, /focusBox\(actionFocus\(\)\)/);
   assert.match(elapsed, /chat_turn_details[^]*?\.onClick\(\(\) => this\.turnDetailsOpen = !this\.turnDetailsOpen\)/);
-  assert.match(elapsed, /WorkingSpinnerRing\(\{ ringSize: 14, paused: !this\.active \}\)[^]*?fontSize\(META\.fontSize\)[^]*?TABULAR_NUMS_FEATURE[^]*?\.maxLines\(1\)/);
-  assert.match(elapsed, /\.layoutWeight\(1\)\s+DisclosureArrow\(\{ expanded: this\.turnDetailsOpen \}\)\s+\}\.width\('100%'\)/);
+  assert.match(elapsed, /CompactStatusRow\(\{[\s\S]*?showChevron: true,[\s\S]*?expanded: this\.turnDetailsOpen,[\s\S]*?WorkingSpinnerRing\(\{ ringSize: 14, paused: !this\.active \}\)/);
   const detail = section(elapsed, 'if (this.turnDetailsOpen)', 'maxWidth: 780');
   assert.match(detail, /\}\s*\.width\('100%'\)/);
-  assert.match(detail, padding);
+  assert.match(detail, /\.padding\(\{ left: SPACING\.sm, right: SPACING\.sm, top: SPACING\.xxs, bottom: SPACING\.xxs \}\)/);
   assert.match(detail, /Text\(this\.contextText\)[^]*?this\.turnToolSummary\(\)/);
   assert.match(elapsed, /maxWidth: 780[^]*?\.padding\(\{ top: SPACING\.xxs, bottom: SPACING\.xxs \}\)/);
   assert.match(section(pane, '  transcript() {', '  turnElapsedBar() {'), /this\.turnElapsedBar\(\)/);

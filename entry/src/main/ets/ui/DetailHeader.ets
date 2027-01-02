@@ -45,6 +45,7 @@ export struct DetailHeader {
   @Prop quickActions: HeaderQuickAction[] = [];
   // With a tab button, the preceding slot holds either the Bot action or the workspace menu.
   @Prop tabAction?: HeaderQuickAction = undefined;
+  @Prop newTabAction?: HeaderQuickAction = undefined;
   onBack: () => void = () => {};
   onRefresh: () => void = () => {};
   @State private infoOpen: boolean = false;
@@ -153,6 +154,23 @@ export struct DetailHeader {
         normal: { .scale({ x: 1, y: 1 }).opacity(1) }
       })
       .onClick(() => item.action())
+  }
+
+  @Builder
+  newTabButton() {
+    Button({ type: ButtonType.Normal }) {
+      UiIcon({ glyph: this.newTabAction?.glyph ?? $r('app.media.ui_plus'), iconSize: 20, tint: $r('app.color.orca_ink') })
+    }.width(44).height(44).padding(0).borderRadius(10).backgroundColor(Color.Transparent).flexShrink(0)
+      .enabled(this.newTabAction?.enabled !== false).opacity(this.newTabAction?.enabled === false ? DISABLED_OPACITY : 1)
+      .accessibilityText(this.newTabAction?.label ?? '').focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+      .stateStyles({
+        pressed: {
+          .scale({ x: resolvePressScale(true, this.reducedEffects), y: resolvePressScale(true, this.reducedEffects) })
+          .opacity(PRESS_OPACITY)
+        },
+        normal: { .scale({ x: 1, y: 1 }).opacity(1) }
+      })
+      .onClick(() => { const action = this.newTabAction?.action; if (action) { action(); } })
   }
 
   @Builder
@@ -266,6 +284,9 @@ export struct DetailHeader {
         } else if (!this.readOnly && !this.quickActions.length && !this.tabAction) {
           Blank().width(44)
         }
+      }
+      if (this.newTabAction) {
+        this.newTabButton()
       }
       if (this.tabAction) {
         this.tabCountButton()

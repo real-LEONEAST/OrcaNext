@@ -52,7 +52,7 @@ import {
   BotAgentChoicesResult, BotConversation, BotCreateParams, BotCreateResult, BotResetHomeResult, BotRoster,
   BotChatTree, BotChatTreeRow, BotItemComment, BotItemCommentReceipt, BotItemPage, BotItemsList, BotItemSnoozeTarget,
   BotItemStatusWrite, BotMemoryHistoryReply, BotMemoryUndoReply, botMethodUnavailable, BotSession,
-  BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotUpdatePatch, decodeBotAgentChoices, isBotAgent
+  BotTidyUpReply, BotTidyUpStartReply, BotTidyUpUndoReply, BotUpdatePatch, decodeBotAgentChoices, isBotAgent, customBotId
 } from './BotRpc';
 import { readUsageSummary, UsageSummary } from './UsageStatsRpc';
 
@@ -975,6 +975,10 @@ export class RuntimeRpc {
   private readonly botDefaults = new Map<string, DesktopBot>();
   private readonly selectedAgents = new Map<string, string>();
   private botDefaultsEpoch = -1;
+  private botChoiceEpoch = -1;
+  private botChoiceRequest = 0;
+  private customCreateIds: string[] = [];
+  private customChatIds: string[] = [];
   private botDefaultsGeneration = 0;
   private selectedEpoch = -1;
   private readonly worktreeReads = new CatalogReads<WorktreeList>();
@@ -1315,13 +1319,23 @@ export class RuntimeRpc {
   }
 
   async readBotAgentChoices(botId?: string): Promise<BotAgentChoicesResult> {
-    // The 1.4.323 read is host-scoped. botId selects the narrower fallback locally.
+    const epoch = this.session.connectionEpoch;
+    const request = ++this.botChoiceRequest;
+    let reply: BotAgentChoicesResult;
     try {
       const result = await this.session.call('bots.agentChoices', undefined, this.readTimeout, false);
-      return decodeBotAgentChoices(result, !!botId);
+      reply = decodeBotAgentChoices(result, !!botId);
     } catch {
-      return decodeBotAgentChoices(undefined, !!botId);
+      reply = decodeBotAgentChoices(undefined, !!botId);
     }
+    if (epoch !== this.session.connectionEpoch) return decodeBotAgentChoices(undefined, !!botId);
+    if (request === this.botChoiceRequest) {
+      const custom = !reply.failed && reply.newChatAgents ? reply.agents.filter(customBotId) : [];
+      this.customCreateIds = custom.filter(id => !reply.unavailable.includes(id));
+      this.customChatIds = custom.filter(id => reply.newChatAgents!.includes(id) && !reply.newChatUnavailable?.[id]);
+      this.botChoiceEpoch = epoch;
+    }
+    return reply;
   }
 
   async readBotRoster(): Promise<BotRoster> {
@@ -1344,7 +1358,8 @@ export class RuntimeRpc {
   async createBotResult(params: BotCreateParams): Promise<RememberedWriteResult<BotCreateResult>> {
     const name = params.name.trim();
     const seed = params.seed?.trim();
-    if (!name || name.length > 64 || /\p{Cc}/u.test(name) || !isBotAgent(params.agent) || (seed?.length ?? 0) > 1000) {
+    if (!name || name.length > 64 || /\p{Cc}/u.test(name) || (!isBotAgent(params.agent) &&
+      !(this.botChoiceEpoch === this.session.connectionEpoch && this.customCreateIds.includes(params.agent))) || (seed?.length ?? 0) > 1000) {
       throw new RpcError('invalid_params', 'Invalid Bot name, agent or identity');
     }
     const request: BotCreateRequest = { name, agent: params.agent };
@@ -1537,7 +1552,7 @@ export class RuntimeRpc {
     const bot = this.botDefaultsEpoch === epoch ? this.botDefaults.get(botId) : undefined;
     const params: BotStartParams = { botId };
     if (agent?.trim() && agent !== bot?.agent) {
-      if (!isBotAgent(agent)) {
+      if (!isBotAgent(agent) && !(this.botChoiceEpoch === epoch && this.customChatIds.includes(agent))) {
         throw new RpcError('invalid_params', 'Unknown Bot agent');
       }
       params.agent = agent;

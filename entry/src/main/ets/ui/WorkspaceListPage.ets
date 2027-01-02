@@ -18,7 +18,7 @@ import { isDetailSelected } from './models/UiPolish';
 import { WorkspaceCreateDraft, WorkspaceCreateSheet, WorkspaceIntent, creatableRepo } from './WorkspaceCreateSheet';
 import { workspaceConversationRows, workspaceVisible } from './models/WorkspaceConversationRows';
 import {
-  WorkspaceActivity, WorkspaceExpansion, sameWorkspaceActivity, workspaceActivity, workspaceAgentsByTree
+  WorkspaceActivity, WorkspaceExpansion, sameWorkspaceActivity, workspaceActivity, workspaceAgentsByTree, workspaceUnread
 } from './models/WorkspacePresentation';
 import { HarnessMark, ProjectMark } from './WorkspaceIdentity';
 import { UiIcon } from './IconControls';
@@ -206,6 +206,7 @@ export class WorkspaceFilters {
   showBranch: boolean = true;
   showBadges: boolean = true;
   readonly expansion = new WorkspaceExpansion();
+  readonly manualUnread = new Set<string>();
 }
 
 interface WorkspaceRow {
@@ -434,6 +435,7 @@ export struct WorkspaceListPage {
   private readonly pageId = nextReadPage();
   private readonly repoRead = new PageRead();
   private readonly treeRead = new PageRead();
+  private readonly unreadIds = new Set<string>();
   private readonly rows = new KeyedDataSource<WorkspaceRow>(row => row.key,
     (left, right) => left.title === right.title && left.collapsed === right.collapsed &&
       left.worktree === right.worktree && left.repo === right.repo && left.agent === right.agent &&
@@ -501,6 +503,7 @@ export struct WorkspaceListPage {
     this.visible = true;
     this.stopReads = this.readChanges?.observe(change => {
       if (change.hostId === this.hostId && change.epoch === this.epoch) {
+        if (this.filters.manualUnread.delete(this.manualKey(change.worktreeId))) this.updateRows();
         this.loadWorktrees(true, change.worktrees);
       }
     });
@@ -668,6 +671,9 @@ export struct WorkspaceListPage {
 
   private applyWorktrees(listing: WorktreeList): void {
     if (this.hasWorktrees && this.worktrees === listing.worktrees && this.truncated === listing.truncated) return;
+    for (const tree of listing.worktrees) {
+      if (tree.isUnread === false) this.filters.manualUnread.delete(this.manualKey(tree.id));
+    }
     this.worktrees = listing.worktrees;
     this.hasWorktrees = true;
     this.truncated = listing.truncated;
@@ -705,6 +711,10 @@ export struct WorkspaceListPage {
     }
   }
 
+  private manualKey(id: string): string {
+    return JSON.stringify([this.hostId, this.identity, id]);
+  }
+
   private updateRows(): void {
     const now = Date.now();
     const groups = new Map<string, Worktree[]>();
@@ -715,8 +725,10 @@ export struct WorkspaceListPage {
     this.filters.expansion.begin(this.hostId, query);
     const visibility = this.hostId && this.state === ConnectionState.Connected ?
       this.service?.rpcFor(this.hostId).visibility : undefined;
+    this.unreadIds.clear();
     for (const tree of this.worktrees) {
-      const unread = tree.isUnread || conversations.get(tree.id)?.some(row => row.unread);
+      const unread = workspaceUnread(conversations.get(tree.id) ?? [], tree, this.filters.manualUnread.has(this.manualKey(tree.id)));
+      if (unread) this.unreadIds.add(tree.id);
       if (this.filters.status !== 'archived' && visibility && !visibility.visible(this.epoch, tree)) {
         continue;
       }
@@ -769,7 +781,8 @@ export struct WorkspaceListPage {
           rows.push({ key: 'tree:' + tree.id, title: worktreeTitle(tree), worktree: tree,
             repo: repo ? undefined : repos.get(tree.repoId), collapsed, childCount,
             branch: this.filters.showBranch ? distinctWorktreeBranch(tree) : '',
-            showBadges: this.filters.showBadges, activity: workspaceActivity(agents, now, tree) });
+            showBadges: this.filters.showBadges, activity: workspaceActivity(agents, now, tree,
+              this.filters.manualUnread.has(this.manualKey(tree.id))) });
           if (childCount && !collapsed) {
             workspaceConversationRows(agents).forEach(row => rows.push({
               key: 'agent:' + row.agent.key, title: row.agent.title, agent: row.agent,
@@ -845,8 +858,8 @@ export struct WorkspaceListPage {
         if (action === 'pin') {
           params.isPinned = !current.isPinned;
         } else if (action === 'read') {
-          params.isUnread = !current.isUnread;
-          params.acknowledgeAttention = current.isUnread ? true : undefined;
+          params.isUnread = !this.unreadIds.has(current.id);
+          params.acknowledgeAttention = params.isUnread ? undefined : true;
         } else if (action === 'rename' && this.organizeName.trim()) {
           params.displayName = this.organizeName.trim();
         } else if (action === 'status' && status && this.workspaceStatuses.some(choice => choice.id === status)) {
@@ -856,6 +869,11 @@ export struct WorkspaceListPage {
         }
         const updated = await rpc.updateWorktree(params);
         if (this.visible && this.hostId === host && updated?.id === current.id) {
+          if (action === 'read') {
+            const key = this.manualKey(current.id);
+            if (params.isUnread) this.filters.manualUnread.add(key);
+            else this.filters.manualUnread.delete(key);
+          }
           this.worktrees = this.worktrees.map(row => row.id === updated.id ? updated : row);
           this.updateRows();
         }
@@ -880,7 +898,7 @@ export struct WorkspaceListPage {
   swipeButton(tree: Worktree, action: string) {
     Button(action === 'pin' ? (tree.isPinned ? localized($r('app.string.ws_unpin')) :
       localized($r('app.string.ws_pin'))) :
-      (tree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread'))),
+      (this.unreadIds.has(tree.id) ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread'))),
       { type: ButtonType.Normal })
       .height('100%').padding(12).borderRadius(RADIUS.control).backgroundColor($r('app.color.orca_soft_accent'))
       .fontColor($r('app.color.orca_ink')).enabled(this.treeConfirmed && !this.organizeBusy && this.state === ConnectionState.Connected)
@@ -910,7 +928,7 @@ export struct WorkspaceListPage {
               GroupedDivider({ insetStart: 14 })
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 10 }) {
-                  Text(this.organizeTree.isUnread ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread')))
+                  Text(this.unreadIds.has(this.organizeTree.id) ? localized($r('app.string.ws_mark_read')) : localized($r('app.string.ws_mark_unread')))
                     .fontSize(15).fontColor($r('app.color.orca_ink')).layoutWeight(1)
                   UiIcon({ glyph: $r('app.media.ui_check'), iconSize: 18, tint: $r('app.color.orca_muted') })
                 }.width('100%')
@@ -1166,8 +1184,11 @@ export struct WorkspaceListPage {
 
 
   build() {
-    Column() {
-      if (!this.embedded) {
+    // Each sheet needs its own stable ArkUI host node; chaining multiple bindSheets on one node overwrites earlier ones.
+    Stack() {
+      Column() {
+        Column() {
+          if (!this.embedded) {
         Row() {
           if (this.showBack) {
             ActionIcon({ glyph: $r('sys.symbol.chevron_left'), label: localized($r('app.string.action_back')), action: this.onBack })
@@ -1304,23 +1325,27 @@ export struct WorkspaceListPage {
           })
         }.width('100%').layoutWeight(1)
       }
-    }
-    .alignItems(HorizontalAlign.Start).width('100%').height('100%')
-    .backgroundColor($r('app.color.orca_grouped'))
-    .bindSheet($$this.filterOpen, this.filtersSheet(), {
-      title: { title: this.projectPickerOpen ? $r('app.string.ws_search_projects') : $r('app.string.ws_filter_title') },
-      height: SheetSize.LARGE, showClose: true,
-      blurStyle: surfaceSheetBlurStyle(),
-      backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
-    .bindSheet($$this.createOpen, this.createSheet(), {
-      title: { title: localized($r('app.string.ws_new')) }, height: SheetSize.MEDIUM, showClose: true,
-      backgroundColor: $r('app.color.orca_panel'),
-      onWillDismiss: (action: DismissSheetAction) => {
-        if (!this.createDraft.busy) {
-          action.dismiss();
         }
+        .alignItems(HorizontalAlign.Start).width('100%').height('100%')
+        .backgroundColor($r('app.color.orca_grouped'))
+        .bindSheet($$this.filterOpen, this.filtersSheet(), {
+          title: { title: this.projectPickerOpen ? $r('app.string.ws_search_projects') : $r('app.string.ws_filter_title') },
+          height: SheetSize.LARGE, showClose: true,
+          blurStyle: surfaceSheetBlurStyle(),
+          backgroundColor: surfaceSheetBackground(this.theme === 'dark') })
       }
-    })
+      .width('100%').height('100%')
+      .bindSheet($$this.createOpen, this.createSheet(), {
+        title: { title: localized($r('app.string.ws_new')) }, height: SheetSize.MEDIUM, showClose: true,
+        backgroundColor: $r('app.color.orca_panel'),
+        onWillDismiss: (action: DismissSheetAction) => {
+          if (!this.createDraft.busy) {
+            action.dismiss();
+          }
+        }
+      })
+    }
+    .width('100%').height('100%')
     .bindSheet($$this.organizeOpen, this.organizeSheet(), { title: { title: localized($r('app.string.ws_organize')) }, height: SheetSize.MEDIUM,
       showClose: true, backgroundColor: $r('app.color.orca_panel') })
   }

@@ -131,7 +131,7 @@ test('Index.ets removes native Select from agentsSection, migrates segments to S
   assert.match(agentsCode, /sessionFilterSheet\(/);
 
   assert.match(index, /botSegmentBar\(\)[\s\S]{0,300}SegmentedControl\(/);
-  assert.match(index, /sessionSegmentBar\(\)[\s\S]{0,300}SegmentedControl\(/);
+  assert.doesNotMatch(index, /sessionSegmentBar\(/);
 
   const rowItemStart = index.indexOf('struct SessionActivityRowItem');
   const rowItemEnd = index.indexOf('@Entry({ useSharedStorage: true })');

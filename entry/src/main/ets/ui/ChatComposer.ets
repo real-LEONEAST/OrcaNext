@@ -1,8 +1,16 @@
 import { attachmentTiming, AttachmentStage } from '../session/RecoveryMetrics';
 import { LengthMetrics } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
 import { IconListRow, UiIcon } from './IconControls';
+import { HarnessIcon } from './primitives/HarnessIcon';
+import {
+  ComposerModelDisplay,
+  ContextUsageTone,
+  formatComposerModelDisplay
+} from './models/ChatComposerDisplay';
 import { actionFocus } from './Chrome';
-import { ChatModelChoice } from '../rpc/ChatComposerOptions';
+import { ChatModelChoice, ChatOptionChoice, ChatPermissionChoice } from '../rpc/ChatComposerOptions';
 import { ChatDraftAttachment, traceAttachment } from './models/AttachmentTransfer';
 import { ChatDraft } from './models/DetailState';
 import { acceptsSwipe } from './models/OfficialParity';
@@ -24,6 +32,7 @@ const COMPOSER_BUTTON_SIZE: number = 38;
 const COMPOSER_BUTTON_RADIUS: number = 19;
 const COMPOSER_PILL_PADDING: number = 8;
 const COMPOSER_IDLE_HEIGHT: number = 56;
+export const SHOW_COMPOSER_PERMISSION_BUTTON_KEY: string = 'orcaShowComposerPermissionButton';
 
 @Component
 export struct AttachmentChip {
@@ -170,9 +179,19 @@ export struct ChatAttachmentBar {
 export struct ChatComposer {
   @ObjectLink draft: ChatDraft;
   @Prop models: ChatModelChoice[] = [];
+  @Prop harness: string = '';
   @Prop modelId: string = '';
+  @Prop effortLabel: string = '';
+  @Prop effortValue: string = '';
+  @Prop effortOptions: ChatOptionChoice[] = [];
   @Prop permissionLabel: string = '';
+  @Prop permissionValue: string = '';
+  @Prop permissionOptions: ChatPermissionChoice[] = [];
+  @Prop permissionWarning: boolean = false;
+  @Prop canChangeOptions: boolean = false;
   @Prop contextText: string = '';
+  @Prop contextPercent: number = 0;
+  @Prop contextTone: ContextUsageTone = 'empty';
   @Prop compact: boolean = false;
   @Prop canAdd: boolean = false;
   @Prop canOptions: boolean = false;
@@ -181,8 +200,25 @@ export struct ChatComposer {
   @Prop canChooseDelivery: boolean = false;
   @State private deliveryOpen: boolean = false;
   @State private focused: boolean = false;
+  @State private activeInlinePicker: '' | 'model' | 'effort' | 'permission' = '';
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
+  @StorageProp(SHOW_COMPOSER_PERMISSION_BUTTON_KEY) private showPermissionButton: boolean = false;
+
+  aboutToAppear(): void {
+    if (!AppStorage.has(SHOW_COMPOSER_PERMISSION_BUTTON_KEY)) {
+      try {
+        const prefs = preferences.getPreferencesSync(
+          this.getUIContext().getHostContext() as common.UIAbilityContext,
+          { name: 'agent-view' }
+        );
+        const saved = prefs.getSync(SHOW_COMPOSER_PERMISSION_BUTTON_KEY, false);
+        AppStorage.setOrCreate<boolean>(SHOW_COMPOSER_PERMISSION_BUTTON_KEY, saved === true);
+      } catch {
+        AppStorage.setOrCreate<boolean>(SHOW_COMPOSER_PERMISSION_BUTTON_KEY, false);
+      }
+    }
+  }
   @Prop showStop: boolean = false;
   @Prop canStop: boolean = false;
   @Prop picking: boolean = false;
@@ -191,17 +227,46 @@ export struct ChatComposer {
   @Prop suggestion: string = '';
   onAdd: () => void = () => {};
   onOptions: () => void = () => {};
+  onModel: () => void = () => {};
+  onSelectModel: (id: string) => void = () => {};
+  onSelectEffort: (value: string) => void = () => {};
+  onSelectPermission: (value: string) => void = () => {};
   onInput: (text: string, caret: number) => void = () => {};
   @Prop canPasteImages: boolean = false;
   onImage: (pictures: image.PixelMap[]) => void = () => {};
   onPasteImages: () => void = () => {};
   onDictate: () => void = () => {};
+  onContext: () => void = () => {};
   onSend: (queue?: boolean) => void = () => {};
   onStop: () => void = () => {};
   onAcceptSuggestion: (token: string) => void = () => {};
 
-  private currentModelLabel(): string {
-    return this.models.find(model => model.id === this.modelId)?.label || this.modelId || localized($r('app.string.composer_model'));
+  private modelDisplay(): ComposerModelDisplay {
+    const label = this.models.find(model => model.id === this.modelId)?.label || '';
+    return formatComposerModelDisplay(label, this.modelId, this.harness, this.effortLabel,
+      localized($r('app.string.composer_model')));
+  }
+
+  private contextArcValue(): number {
+    if (this.contextTone === 'empty') {
+      return 0;
+    }
+    return Math.max(0, Math.min(100, this.contextPercent));
+  }
+
+  private contextTrackColor(): ResourceColor {
+    return this.theme === 'dark' ? '#3F3F46' : '#D4D4D8';
+  }
+
+  private contextArcColor(): ResourceColor {
+    switch (this.contextTone) {
+      case 'danger':
+        return $r('app.color.orca_status_failed');
+      case 'warning':
+        return $r('app.color.orca_status_working');
+      default:
+        return this.theme === 'dark' ? '#D4D4D8' : '#52525B';
+    }
   }
 
   private draftCanSend(): boolean {
@@ -210,7 +275,26 @@ export struct ChatComposer {
   }
 
   private expanded(): boolean {
-    return !this.compact && (this.focused || this.draft.text.length > 0 || this.draft.attachments.length > 0);
+    return !this.compact && (this.focused || this.activeInlinePicker !== '' ||
+      this.draft.text.length > 0 || this.draft.attachments.length > 0);
+  }
+
+  private setInlinePicker(next: '' | 'model' | 'effort' | 'permission'): void {
+    if (this.activeInlinePicker === next) {
+      return;
+    }
+    const duration = resolveMotionDuration(SEGMENT_MS, this.reducedEffects);
+    if (duration <= 0) {
+      this.activeInlinePicker = next;
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({ duration, curve: Curve.EaseOut }, () => {
+        this.activeInlinePicker = next;
+      });
+    } catch {
+      this.activeInlinePicker = next;
+    }
   }
 
   private setFocused(next: boolean): void {
@@ -269,79 +353,373 @@ export struct ChatComposer {
 
   @Builder
   addControl() {
-    if (this.canAdd || this.picking) {
+    Button({ type: ButtonType.Normal }) {
+      UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 18, tint: $r('app.color.orca_ink') })
+    }
+    .width(COMPOSER_BUTTON_SIZE)
+    .height(COMPOSER_BUTTON_SIZE)
+    .padding(0)
+    .borderRadius(COMPOSER_BUTTON_RADIUS)
+    .backgroundColor($r('app.color.orca_raised'))
+    .enabled(this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand)
+    .opacity(this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand ? 1 : DISABLED_OPACITY)
+    .accessibilityText(localized($r('app.string.composer_add')))
+    .onClick(this.onAdd)
+    .hoverEffect(HoverEffect.Highlight)
+    .focusBox(actionFocus())
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+  }
+
+  private modelPillLabel(model: ChatModelChoice): string {
+    return formatComposerModelDisplay(model.label, model.id, this.harness, '', model.id).name;
+  }
+
+  @Builder
+  inlinePickerTray() {
+    if (this.activeInlinePicker === 'model' && this.models.length > 0) {
+      Scroll() {
+        Row({ space: 4 }) {
+          ForEach(this.models, (model: ChatModelChoice) => {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                HarnessIcon({ harness: this.harness, model: model.id, iconSize: 14 })
+                  .flexShrink(0)
+                Text(this.modelPillLabel(model))
+                  .fontSize(CHAT_META.fontSize)
+                  .lineHeight(lineHeightFp(CHAT_META))
+                  .fontWeight(model.id === this.modelId ? FontWeight.Medium : FontWeight.Regular)
+                  .fontColor(model.id === this.modelId ? $r('app.color.orca_on_primary') : $r('app.color.orca_ink'))
+                  .maxLines(1)
+              }.alignItems(VerticalAlign.Center)
+            }
+            .height(32)
+            .padding({ left: 10, right: 12 })
+            .borderRadius(16)
+            .backgroundColor(model.id === this.modelId ? $r('app.color.orca_accent') : Color.Transparent)
+            .focusable(false)
+            .focusOnTouch(false)
+            .accessibilitySelected(model.id === this.modelId)
+            .onClick(() => {
+              this.setInlinePicker('');
+              if (this.canChangeOptions) {
+                this.onSelectModel(model.id);
+              }
+            })
+            .hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+          }, (model: ChatModelChoice) => model.id + ':' + (model.id === this.modelId ? '1' : '0'))
+        }
+        .focusable(false)
+        .focusOnTouch(false)
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .align(Alignment.Start)
+      .padding(4)
+      .margin({ top: 6 })
+      .borderRadius(20)
+      .backgroundColor($r('app.color.orca_raised'))
+      .focusable(false)
+      .focusOnTouch(false)
+    } else if (this.activeInlinePicker === 'effort' && this.effortOptions.length > 0) {
+      Scroll() {
+        Row({ space: 4 }) {
+          ForEach(this.effortOptions, (choice: ChatOptionChoice) => {
+            Button({ type: ButtonType.Normal }) {
+              Text(choice.label || choice.value)
+                .fontSize(CHAT_META.fontSize)
+                .lineHeight(lineHeightFp(CHAT_META))
+                .fontWeight(choice.value === this.effortValue ? FontWeight.Medium : FontWeight.Regular)
+                .fontColor(choice.value === this.effortValue ? $r('app.color.orca_on_primary') : $r('app.color.orca_ink'))
+                .maxLines(1)
+            }
+            .height(32)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(16)
+            .backgroundColor(choice.value === this.effortValue ? $r('app.color.orca_accent') : Color.Transparent)
+            .focusable(false)
+            .focusOnTouch(false)
+            .accessibilitySelected(choice.value === this.effortValue)
+            .onClick(() => {
+              this.setInlinePicker('');
+              if (this.canChangeOptions) {
+                this.onSelectEffort(choice.value);
+              }
+            })
+            .hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+          }, (choice: ChatOptionChoice) => choice.value + ':' + (choice.value === this.effortValue ? '1' : '0'))
+        }
+        .focusable(false)
+        .focusOnTouch(false)
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .align(Alignment.Start)
+      .padding(4)
+      .margin({ top: 6 })
+      .borderRadius(20)
+      .backgroundColor($r('app.color.orca_raised'))
+      .focusable(false)
+      .focusOnTouch(false)
+    } else if (this.activeInlinePicker === 'permission' && this.permissionOptions.length > 0) {
+      Scroll() {
+        Row({ space: 4 }) {
+          ForEach(this.permissionOptions, (choice: ChatPermissionChoice) => {
+            Button({ type: ButtonType.Normal }) {
+              Text(choice.label)
+                .fontSize(CHAT_META.fontSize)
+                .lineHeight(lineHeightFp(CHAT_META))
+                .fontWeight(choice.value === this.permissionValue ? FontWeight.Medium : FontWeight.Regular)
+                .fontColor(choice.value === this.permissionValue ?
+                  $r('app.color.orca_on_primary') :
+                  (choice.value === 'full-access' ? $r('app.color.orca_status_working') : $r('app.color.orca_ink')))
+                .maxLines(1)
+            }
+            .height(32)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(16)
+            .backgroundColor(choice.value === this.permissionValue ?
+              (choice.value === 'full-access' ? $r('app.color.orca_status_working') : $r('app.color.orca_accent')) :
+              Color.Transparent)
+            .focusable(false)
+            .focusOnTouch(false)
+            .accessibilitySelected(choice.value === this.permissionValue)
+            .onClick(() => {
+              this.setInlinePicker('');
+              if (this.canChangeOptions) {
+                this.onSelectPermission(choice.value);
+              }
+            })
+            .hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+          }, (choice: ChatPermissionChoice) => choice.value + ':' + (choice.value === this.permissionValue ? '1' : '0'))
+        }
+        .focusable(false)
+        .focusOnTouch(false)
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .align(Alignment.Start)
+      .padding(4)
+      .margin({ top: 6 })
+      .borderRadius(20)
+      .backgroundColor($r('app.color.orca_raised'))
+      .focusable(false)
+      .focusOnTouch(false)
+    }
+  }
+
+  @Builder
+  modelOnlyControl() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 6 }) {
+        HarnessIcon({ harness: this.harness, model: this.modelId, iconSize: 16 })
+          .flexShrink(0)
+        Text(this.modelDisplay().name)
+          .fontSize(CHAT_META.fontSize)
+          .lineHeight(lineHeightFp(CHAT_META))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.activeInlinePicker === 'model' ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
+      }.alignItems(VerticalAlign.Center)
+    }
+    .height(COMPOSER_BUTTON_SIZE)
+    .constraintSize({ minWidth: COMPOSER_BUTTON_SIZE })
+    .padding({ left: 10, right: 10 })
+    .borderRadius(COMPOSER_BUTTON_SIZE / 2)
+    .backgroundColor(this.activeInlinePicker === 'model' ? $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
+    .flexShrink(1)
+    .focusable(false)
+    .focusOnTouch(false)
+    .opacity(this.models.length === 0 || this.canChangeOptions ? 1 : 0.65)
+    .accessibilityText([
+      localized($r('app.string.option_model')),
+      this.modelDisplay().name
+    ].filter(part => part).join('，'))
+    .onClick(() => {
+      if (this.models.length > 0) {
+        if (this.activeInlinePicker === 'model') {
+          this.setInlinePicker('');
+        } else if (this.canChangeOptions) {
+          this.setInlinePicker('model');
+        }
+      } else {
+        this.setInlinePicker('');
+        this.onModel();
+      }
+    })
+    .hoverEffect(HoverEffect.Highlight)
+    .focusBox(actionFocus())
+    .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+  }
+
+  @Builder
+  effortControl() {
+    if (this.effortOptions.length > 0) {
       Button({ type: ButtonType.Normal }) {
-        UiIcon({ glyph: $r('app.media.ui_plus'), iconSize: 18, tint: $r('app.color.orca_ink') })
+        Text(this.modelDisplay().effort || this.effortValue || localized($r('app.string.option_effort')))
+          .fontSize(CHAT_META.fontSize)
+          .lineHeight(lineHeightFp(CHAT_META))
+          .fontWeight(this.activeInlinePicker === 'effort' ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.activeInlinePicker === 'effort' ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
+          .maxLines(1)
+      }
+      .height(COMPOSER_BUTTON_SIZE)
+      .constraintSize({ minWidth: COMPOSER_BUTTON_SIZE })
+      .padding({ left: 10, right: 10 })
+      .borderRadius(COMPOSER_BUTTON_SIZE / 2)
+      .backgroundColor(this.activeInlinePicker === 'effort' ? $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
+      .flexShrink(0)
+      .focusable(false)
+      .focusOnTouch(false)
+      .opacity(this.canChangeOptions ? 1 : 0.65)
+      .accessibilityText([
+        localized($r('app.string.option_effort')),
+        this.modelDisplay().effort || this.effortValue
+      ].filter(part => part).join('，'))
+      .onClick(() => {
+        if (this.activeInlinePicker === 'effort') {
+          this.setInlinePicker('');
+        } else if (this.canChangeOptions) {
+          this.setInlinePicker('effort');
+        }
+      })
+      .hoverEffect(HoverEffect.Highlight)
+      .focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+    } else if (this.modelDisplay().effort) {
+      Button({ type: ButtonType.Normal }) {
+        Text(this.modelDisplay().effort)
+          .fontSize(CHAT_META.fontSize)
+          .lineHeight(lineHeightFp(CHAT_META))
+          .fontWeight(FontWeight.Regular)
+          .fontColor($r('app.color.orca_muted'))
+          .maxLines(1)
+      }
+      .height(COMPOSER_BUTTON_SIZE)
+      .constraintSize({ minWidth: COMPOSER_BUTTON_SIZE })
+      .padding({ left: 10, right: 10 })
+      .borderRadius(COMPOSER_BUTTON_SIZE / 2)
+      .backgroundColor($r('app.color.orca_raised'))
+      .flexShrink(0)
+      .focusable(false)
+      .focusOnTouch(false)
+      .accessibilityText([
+        localized($r('app.string.option_effort')),
+        this.modelDisplay().effort
+      ].filter(part => part).join('，'))
+      .onClick(() => {
+        this.setInlinePicker('');
+        this.onModel();
+      })
+      .hoverEffect(HoverEffect.Highlight)
+      .focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+    }
+  }
+
+  @Builder
+  permissionControl() {
+    if (!this.showPermissionButton) {
+      // Hidden by default; toggle in Settings ("输入框权限按钮").
+    } else if (this.permissionOptions.length > 0) {
+      Button({ type: ButtonType.Normal }) {
+        UiIcon({
+          glyph: this.permissionWarning ? $r('app.media.ui_shield_alert') : $r('app.media.ui_shield'),
+          iconSize: 16,
+          tint: this.permissionWarning ?
+            $r('app.color.orca_status_working') :
+            (this.activeInlinePicker === 'permission' ? $r('app.color.orca_accent') : $r('app.color.orca_muted'))
+        })
+      }
+      .width(COMPOSER_BUTTON_SIZE)
+      .height(COMPOSER_BUTTON_SIZE)
+      .padding(0)
+      .borderRadius(COMPOSER_BUTTON_RADIUS)
+      .backgroundColor(this.activeInlinePicker === 'permission' ? $r('app.color.orca_soft_accent') : $r('app.color.orca_raised'))
+      .flexShrink(0)
+      .focusable(false)
+      .focusOnTouch(false)
+      .opacity(this.canChangeOptions ? 1 : 0.65)
+      .accessibilityText([
+        localized($r('app.string.permission')),
+        this.permissionLabel
+      ].filter(part => part).join('，'))
+      .onClick(() => {
+        if (this.activeInlinePicker === 'permission') {
+          this.setInlinePicker('');
+        } else if (this.canChangeOptions) {
+          this.setInlinePicker('permission');
+        }
+      })
+      .hoverEffect(HoverEffect.Highlight)
+      .focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+    } else if (this.permissionLabel) {
+      Button({ type: ButtonType.Normal }) {
+        UiIcon({
+          glyph: this.permissionWarning ? $r('app.media.ui_shield_alert') : $r('app.media.ui_shield'),
+          iconSize: 16,
+          tint: this.permissionWarning ? $r('app.color.orca_status_working') : $r('app.color.orca_muted')
+        })
       }
       .width(COMPOSER_BUTTON_SIZE)
       .height(COMPOSER_BUTTON_SIZE)
       .padding(0)
       .borderRadius(COMPOSER_BUTTON_RADIUS)
       .backgroundColor($r('app.color.orca_raised'))
-      .enabled(this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand)
-      .opacity(this.canAdd && !this.draft.busy && !this.picking && !this.draft.pendingSend && !this.draft.pendingCommand ? 1 : DISABLED_OPACITY)
-      .accessibilityText(localized($r('app.string.composer_add')))
-      .onClick(this.onAdd)
-      .hoverEffect(HoverEffect.Highlight)
-      .focusBox(actionFocus())
-      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-    }
-  }
-
-  @Builder
-  modelControl(compact: boolean) {
-    if (this.canOptions) {
-      Button({ type: ButtonType.Normal }) {
-        if (compact) {
-          UiIcon({ glyph: $r('app.media.ui_sliders_horizontal'), iconSize: 16, tint: $r('app.color.orca_muted') })
-        } else {
-          Row({ space: 6 }) {
-            if (this.permissionLabel) {
-              UiIcon({ glyph: $r('app.media.ui_shield_alert'), iconSize: 15, tint: $r('app.color.orca_status_working') })
-            }
-            Text(this.currentModelLabel())
-              .fontSize(CHAT_META.fontSize)
-              .lineHeight(lineHeightFp(CHAT_META))
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.orca_ink'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            UiIcon({ glyph: $r('app.media.ui_chevron_down'), iconSize: 14, tint: $r('app.color.orca_muted') })
-          }.alignItems(VerticalAlign.Center)
-        }
-      }
-      .height(COMPOSER_BUTTON_SIZE)
-      .constraintSize({ minWidth: COMPOSER_BUTTON_SIZE, maxWidth: compact ? COMPOSER_BUTTON_SIZE : '52%' })
-      .padding({ left: compact ? 0 : 12, right: compact ? 0 : 10 })
-      .borderRadius(COMPOSER_BUTTON_SIZE / 2)
-      .backgroundColor(compact ? Color.Transparent : $r('app.color.orca_raised'))
-      .accessibilityText([localized($r('app.string.composer_settings')), this.currentModelLabel(), this.permissionLabel, this.contextText]
-        .filter(part => part).join('，'))
-      .onClick(this.onOptions)
-      .hoverEffect(HoverEffect.Highlight)
-      .focusBox(actionFocus())
-      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
-    }
-  }
-
-  @Builder
-  microphone() {
-    Button({ type: ButtonType.Normal }) {
-      UiIcon({
-        glyph: $r('app.media.ui_mic'),
-        iconSize: 18,
-        tint: this.dictating ? $r('app.color.orca_danger') : $r('app.color.orca_muted')
+      .flexShrink(0)
+      .focusable(false)
+      .focusOnTouch(false)
+      .accessibilityText([
+        localized($r('app.string.permission')),
+        this.permissionLabel
+      ].filter(part => part).join('，'))
+      .onClick(() => {
+        this.setInlinePicker('');
+        this.onOptions();
       })
+      .hoverEffect(HoverEffect.Highlight)
+      .focusBox(actionFocus())
+      .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
+    }
+  }
+
+  @Builder
+  contextRingControl() {
+    Button({ type: ButtonType.Normal }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Row()
+          .width(20)
+          .height(20)
+          .border({ width: 2.8, color: this.contextTrackColor() })
+          .borderRadius(10)
+          .accessibilityLevel('no')
+        if (this.contextArcValue() > 0) {
+          Progress({ value: this.contextArcValue(), total: 100, type: ProgressType.Ring })
+            .width(20)
+            .height(20)
+            .backgroundColor(Color.Transparent)
+            .color(this.contextArcColor())
+            .style({ strokeWidth: 2.8, shadow: false, enableScanEffect: false })
+            .accessibilityLevel('no')
+        }
+      }.width(20).height(20)
     }
     .width(COMPOSER_BUTTON_SIZE)
     .height(COMPOSER_BUTTON_SIZE)
     .padding(0)
     .borderRadius(COMPOSER_BUTTON_RADIUS)
-    .backgroundColor(this.dictating ? $r('app.color.orca_danger_surface') : $r('app.color.orca_raised'))
-    .accessibilityText(this.dictating ? localized($r('app.string.composer_stop_recording')) : localized($r('app.string.composer_dictate')))
-    .enabled(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking)
-    .opacity(!this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand && !this.picking ? 1 : DISABLED_OPACITY)
-    .onClick(this.onDictate)
+    .backgroundColor($r('app.color.orca_raised'))
+    .flexShrink(0)
+    .accessibilityText([this.contextText, localized($r('app.string.context_detail_a11y'))].filter(part => part).join('，'))
+    .onClick(this.onContext)
     .hoverEffect(HoverEffect.Highlight)
     .focusBox(actionFocus())
     .stateStyles({ pressed: { .opacity(PRESS_OPACITY) } })
@@ -445,24 +823,39 @@ export struct ChatComposer {
           suggestionAvailable: this.suggestionVisible(),
           onAcceptSuggestion: this.onAcceptSuggestion,
           onInput: (raw: string, caret: number) => {
+            if (this.activeInlinePicker !== '') {
+              this.setInlinePicker('');
+            }
             this.draft.editText(raw, caret);
             this.onInput(raw, caret);
           },
           onEditingFocus: (focused: boolean) => this.setFocused(focused),
           canPasteImages: this.canPasteImages, onImage: this.onImage, onPasteImages: this.onPasteImages,
-          onSend: () => { if (this.draftCanSend()) { this.onSend(); } }
+          onSend: () => {
+            if (this.activeInlinePicker !== '') {
+              this.setInlinePicker('');
+            }
+            if (this.draftCanSend()) { this.onSend(); }
+          }
         }).width(this.expanded() ? '100%' : 0).flexGrow(this.expanded() ? 0 : 1)
           .flexShrink(this.expanded() ? 0 : 1)
         if (this.expanded()) {
-          Row({ space: 8 }) {
+          if (this.activeInlinePicker !== '') {
+            this.inlinePickerTray()
+          }
+          Row({ space: 6 }) {
             this.addControl()
-            this.modelControl(false)
+            if (this.canOptions) {
+              this.modelOnlyControl()
+              this.effortControl()
+              this.permissionControl()
+            }
             Blank()
-            this.microphone()
+            this.contextRingControl()
             this.deliveryControl()
           }.width('100%').flexShrink(0).padding({ top: 6 }).alignItems(VerticalAlign.Center)
         } else {
-          this.microphone()
+          this.contextRingControl()
           this.deliveryControl()
         }
       }.width('100%')

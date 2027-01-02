@@ -7,10 +7,13 @@ import {
   DEFAULT_USAGE_DISPLAY_MODE,
   USAGE_DISPLAY_PREF_KEY,
   USAGE_DISPLAY_STORAGE_KEY,
+  formatResetCountdownText,
   parseUsageDisplayMode,
   resolveUsageDisplay,
-  serializeUsageDisplayMode
+  serializeUsageDisplayMode,
+  visibleUsageProviders
 } from '../entry/src/main/ets/ui/models/UsageDisplay.ets';
+import { usageMeters } from '../entry/src/main/ets/rpc/ChatCommands.ets';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
@@ -24,17 +27,17 @@ test('usage display resolves used and remaining values with a single rounding st
   assert.deepEqual(resolveUsageDisplay(0, 'used'),
     { mode: 'used', usedPercent: 0, percent: 0, fillFromEnd: false, tone: 'ok' });
   assert.deepEqual(resolveUsageDisplay(0, 'remaining'),
-    { mode: 'remaining', usedPercent: 0, percent: 100, fillFromEnd: true, tone: 'ok' });
+    { mode: 'remaining', usedPercent: 0, percent: 100, fillFromEnd: false, tone: 'ok' });
   assert.deepEqual(resolveUsageDisplay(74.5, 'used'),
     { mode: 'used', usedPercent: 75, percent: 75, fillFromEnd: false, tone: 'warning' });
   assert.deepEqual(resolveUsageDisplay(74.5, 'remaining'),
-    { mode: 'remaining', usedPercent: 75, percent: 25, fillFromEnd: true, tone: 'warning' });
+    { mode: 'remaining', usedPercent: 75, percent: 25, fillFromEnd: false, tone: 'warning' });
   assert.deepEqual(resolveUsageDisplay(85, 'used'),
     { mode: 'used', usedPercent: 85, percent: 85, fillFromEnd: false, tone: 'danger' });
   assert.deepEqual(resolveUsageDisplay(85, 'remaining'),
-    { mode: 'remaining', usedPercent: 85, percent: 15, fillFromEnd: true, tone: 'danger' });
+    { mode: 'remaining', usedPercent: 85, percent: 15, fillFromEnd: false, tone: 'danger' });
   assert.deepEqual(resolveUsageDisplay(100, 'remaining'),
-    { mode: 'remaining', usedPercent: 100, percent: 0, fillFromEnd: true, tone: 'danger' });
+    { mode: 'remaining', usedPercent: 100, percent: 0, fillFromEnd: false, tone: 'danger' });
   assert.equal(resolveUsageDisplay(74.5, 'remaining').percent + resolveUsageDisplay(74.5, 'used').percent, 100);
 });
 
@@ -184,4 +187,63 @@ test('ThemeStore persists usage display mode in appearance preferences with late
   const restarted = new ThemeStore(context);
   await restarted.open();
   assert.equal(app.get(USAGE_DISPLAY_STORAGE_KEY), 'remaining');
+});
+
+test('visibleUsageProviders keeps only providers with meters or active fetches, with empty-all fallback', () => {
+  const meterWindow = { usedPercent: 50, windowMinutes: 300, resetsAt: null };
+  const codex = { id: 'codex', title: 'Codex', readings: [{ key: 'active', label: '当前登录', fetching: false,
+    rateLimits: { provider: 'codex', status: 'ok', session: meterWindow } }] };
+  const claudeError = { id: 'claude', title: 'Claude Code', readings: [{ key: 'active', label: '当前登录', fetching: false,
+    rateLimits: { provider: 'claude', status: 'error' } }] };
+  const agy = { id: 'antigravity', title: 'Antigravity', readings: [{ key: 'active', label: '当前登录', fetching: false,
+    rateLimits: { provider: 'antigravity', status: 'ok', session: meterWindow } }] };
+  const cursorEmpty = { id: 'cursor', title: 'Cursor', readings: [{ key: 'active', label: '当前登录', fetching: false,
+    rateLimits: { provider: 'cursor', status: 'ok' } }] };
+  const grokFetching = { id: 'grok', title: 'Grok', readings: [{ key: 'active', label: '当前登录', fetching: true }] };
+
+  assert.deepEqual(visibleUsageProviders([codex, claudeError, agy, cursorEmpty]).map(p => p.id), ['codex', 'antigravity']);
+  assert.deepEqual(visibleUsageProviders([claudeError, grokFetching]).map(p => p.id), ['grok']);
+  assert.deepEqual(visibleUsageProviders([claudeError, cursorEmpty]).map(p => p.id), ['claude', 'cursor']);
+  assert.deepEqual(visibleUsageProviders([]), []);
+});
+
+test('AccountUsageSheet keys provider and reading cards by timestamp and meter values so refresh repaints', () => {
+  const sheet = read('entry/src/main/ets/ui/AccountUsageSheet.ets');
+  assert.match(sheet, /private providerRenderKey\(provider: UsageProvider\): string/);
+  assert.match(sheet, /\(provider: UsageProvider\) => this\.providerRenderKey\(provider\)/);
+  assert.match(sheet, /row\.rateLimits\?\.updatedAt/);
+});
+
+test('usageMeters deduplicates period labels into concise Chinese, groups by model, and sorts shorter first', () => {
+  const meters = usageMeters({
+    provider: 'antigravity',
+    status: 'ok',
+    buckets: [
+      { name: 'Gemini Models · Weekly', windowName: 'Weekly Limit', usedPercent: 11, windowMinutes: 0, resetsAt: 1799024997000, resetDescription: null },
+      { name: 'Gemini Models · Five Hour', windowName: 'Five Hour Limit', usedPercent: 41, windowMinutes: 0, resetsAt: 1798869837000, resetDescription: null },
+      { name: 'Claude and GPT models · Weekly', windowName: 'Weekly', usedPercent: 50, windowMinutes: 10080, resetsAt: 1799385216000, resetDescription: null },
+      { name: 'Claude and GPT models · Five Hour', windowName: 'Five Hour', usedPercent: 0, windowMinutes: 300, resetsAt: null, resetDescription: null }
+    ]
+  });
+  assert.deepEqual(meters.map(m => m.label), [
+    'Gemini Models · 5 小时',
+    'Gemini Models · 每周',
+    'Claude and GPT models · 5 小时',
+    'Claude and GPT models · 每周'
+  ]);
+  assert.equal(meters[0].resetsAt, 1798869837000);
+  assert.equal(meters[2].resetsAt, undefined);
+});
+
+test('formatResetCountdownText formats relative reset countdown cleanly', () => {
+  const now = 1000000000000;
+  assert.equal(formatResetCountdownText(now + 30 * 1000, '天', '小时', '分钟', now), '');
+  assert.equal(formatResetCountdownText(now - 5000, '天', '小时', '分钟', now), '');
+  assert.equal(formatResetCountdownText(now + 45 * 60000, '天', '小时', '分钟', now), '45 分钟');
+  assert.equal(formatResetCountdownText(now + 2 * 3600000, '天', '小时', '分钟', now), '2 小时');
+  assert.equal(formatResetCountdownText(now + (2 * 60 + 15) * 60000, '天', '小时', '分钟', now), '2 小时 15 分钟');
+  assert.equal(formatResetCountdownText(now + 3 * 86400000, '天', '小时', '分钟', now), '3 天');
+  assert.equal(formatResetCountdownText(now + (2 * 24 + 5) * 3600000, '天', '小时', '分钟', now), '2 天 5 小时');
+  assert.equal(formatResetCountdownText(Number.NaN, '天', '小时', '分钟', now), undefined);
+  assert.equal(formatResetCountdownText(0, '天', '小时', '分钟', now), undefined);
 });

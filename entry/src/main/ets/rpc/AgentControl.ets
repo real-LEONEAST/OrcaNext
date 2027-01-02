@@ -242,6 +242,7 @@ export function agentTitle(agent: string): string {
     case 'claude': return 'Claude Code';
     case 'opencode': return 'OpenCode';
     case 'antigravity': return 'Antigravity';
+    case 'dsh': return 'DeepSeek Harness';
     default: return agent;
   }
 }

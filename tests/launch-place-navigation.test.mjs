@@ -785,6 +785,7 @@ test('ordinary session subscribes only while shown, drops retired frames and res
     connectionDisplay: hostConnectionDisplay(),
     state: ConnectionState.Connected, generation: 0, startedEpoch: 0, connectionEpoch: 4, capabilityRequest: 0,
     selectionVersion: 0, isCurrentRoute: () => shown, tabsClosed() {}, readCapabilities() {}, cancelBrowserFocus() {},
+    resolveProjectRepo() {},
     publishView() {}, views: [{ kind: 'chat', target: 'wanted' }], applyTabs: event => frames.push(event),
     applyTabSnapshot: () => assert.fail('late list') });
   view.ensureTabs();

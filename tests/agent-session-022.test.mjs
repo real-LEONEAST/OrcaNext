@@ -16,6 +16,8 @@ import { ChatTimeline } from '../entry/src/main/ets/ui/models/ChatTimeline.ets';
 import { offeredRestartIds, workspaceRestartOffers } from '../entry/src/main/ets/ui/models/AgentRestart.ets';
 import { canReleaseRewind, restoreRewindDraft } from '../entry/src/main/ets/ui/models/ChatRewind.ets';
 import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
+import { extractChatTurnAnchors, scrubberActiveTurnFromRow } from '../entry/src/main/ets/ui/models/ChatTurnScrubber.ets';
+import { firstUserMessageTitle } from '../entry/src/main/ets/ui/models/SessionHeader.ets';
 
 function mockRpc(handler) {
   const calls = [];
@@ -193,13 +195,14 @@ test('paged and live submission evidence merges within one epoch and never promo
 
 // Execute ChatPane's actual projection, offer and confirm handlers without rendering or writing to a host.
 const paneSource = readFileSync(new URL('../entry/src/main/ets/ui/ChatPane.ets', import.meta.url), 'utf8');
-const methods = ['renderTimeline', 'rewindBinding', 'rewindableIds', 'canRewind', 'timelineReady', 'canChangeOption',
+const methods = ['renderTimeline', 'historyHeader', 'rewindBinding', 'rewindableIds', 'canRewind', 'timelineReady', 'canChangeOption',
   'offerRewind', 'rewindStamp', 'currentRewindItem', 'rewind'].map(name =>
   paneSource.match(new RegExp('^  private (?:async )?' + name + '\\([^]*?^  }', 'm'))[0]);
 const code = ts.transpileModule('class Pane {\n' + methods.join('\n') + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText;
 const dependencies = { rewindFloor, rewindTargets, PHONE_REWIND, REWIND_FILES, chatSections, transcriptRows,
+  extractChatTurnAnchors, scrubberActiveTurnFromRow, firstUserMessageTitle,
   CHAT_NETWORK_PAGE_SIZE: 50, streamingAssistantKey: () => '', localized: key => key, $r: key => key,
   chatRefusalMessage: code => code };
 const Pane = Function(...Object.keys(dependencies), code + '\nreturn Pane;')(...Object.values(dependencies));
@@ -211,6 +214,7 @@ function paneFixture() {
   const ui = Object.assign(new Pane(), { timeline, messages: new Map(), rows: { replace() {} }, hostId: 'host',
     sessionId: 'chat', connectionEpoch: 2, generation: 1, journalEpoch: 'e', online: true, visible: true,
     rewindScope: 0, queued: [], draft: {}, prompts: [], promptReady: true, capabilities: [PHONE_REWIND],
+    turnAnchors: [], currentTurnIndex: 0, firstVisible: 0,
     chatOptions: { rewind: { supported: true } }, service: { chatTails: { write() {} }, rpcFor: () => rpc },
     updateWork() {}, updateGoal() {}, updateContext() {}, settlePublishedSend() {}, async load() {} });
   ui.optionsBinding = ui.rewindBinding();

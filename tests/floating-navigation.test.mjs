@@ -6,7 +6,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import {
   DEFAULT_REORDERABLE_TABS, moveTabOrderItem, normalizeTabOrder, parseHiddenTabs, parseTabOrder,
-  resolveCompactBottomTabs, resolveMoreSheetTabs, serializeTabOrder
+  resolveCompactBottomTabs, resolveMoreSheetTabs, serializeTabOrder, tabNeedsYou
 } from '../entry/src/main/ets/ui/models/TabOrder.ets';
 import { BOTTOM_NAV_HEIGHT, NAV_BAR_HEIGHT, NAV_BAR_GAP, surfaceShadow } from '../entry/src/main/ets/ui/theme/SurfaceMaterial.ets';
 
@@ -44,7 +44,7 @@ test('floating navigation reserves its own height, gutters, and the live bottom 
   }
 });
 
-test('default Settings label fits the fixed button and nine destinations can overflow only the scroll area', () => {
+test('default Settings label fits the fixed button and ten destinations can overflow only the scroll area', () => {
   const button = index.slice(index.indexOf('  sideNavButton('), index.indexOf('  primaryNavItems() {'));
   assert.match(button, /Column\(\{ space: 3 \}\)[^]*?this\.navIcon[^]*?\.fontSize\(11\)\.lineHeight\('15fp'\)[^]*?\.maxLines\(1\)/);
   assert.match(button, /\.height\(54\)\.padding\(\{ top: 6, bottom: 6/);
@@ -54,8 +54,8 @@ test('default Settings label fits the fixed button and nine destinations can ove
   assert.match(rail, /Column\(\{ space: 4 \}\)\s+{\s+Scroll\(\)[^]*?\.layoutWeight\(1\)\.align\(Alignment\.Top\)/);
   assert.match(rail, /padding\(\{ top: 8, left: 5, right: 5, bottom: 8 \}\)[^]*?border\(\{ width: 0\.5/);
   const scrollHeight = h => h - 2 * (29.5 + .5 + 8) - 4 - 54;
-  assert.ok(scrollHeight(480 + 37) > 54 && scrollHeight(480 + 37) < 9 * 54 + 8 * 4);
-  assert.ok(scrollHeight(800) >= 9 * 54 + 8 * 4);
+  assert.ok(scrollHeight(480 + 37) > 54 && scrollHeight(480 + 37) < 10 * 54 + 9 * 4);
+  assert.ok(scrollHeight(800) >= 10 * 54 + 9 * 4);
 });
 
 function handlers(source, methods, imports = {}) {
@@ -119,10 +119,10 @@ test('More has a dedicated sheet host, stable height, and commits a drag and arr
   page.dismissMore({ reason: DismissReason.SLIDE_DOWN, dismiss: assert.fail });
   assert.equal(page.moreOpen, true);
   const view = dragView(false, order => { page.moreDraft = order; }, dragging => { page.moreDragging = dragging; });
-  view.startDrag(4, -2);
+  view.startDrag(5, -2);
   assert.equal(page.moreDragging, true);
   page.dismissMore({ reason: DismissReason.PRESS_BACK, dismiss: assert.fail });
-  view.finishDrag(4, -156);
+  view.finishDrag(5, -208);
   assert.equal(page.moreDragging, false);
   view.move(1, 0);
   assert.equal(page.moreDraft[0], 'automation');
@@ -155,8 +155,8 @@ function dragView(rail, change = () => {}, onDragging = () => {}) {
 test('touch and mouse/trackpad button pans cross every slot, while wheel scrolling and cancellation never reorder', () => {
   for (const rail of [false, true]) {
     for (const [source, id] of [[2, 0], [1, 1001]]) {
-      for (let from = 0; from < 7; from++) {
-        for (let to = 0; to < 7; to++) {
+      for (let from = 0; from < DEFAULT_REORDERABLE_TABS.length; from++) {
+        for (let to = 0; to < DEFAULT_REORDERABLE_TABS.length; to++) {
           const view = dragView(rail);
           const dy = (to - from) * 52;
           const mouse = source === 1;
@@ -202,8 +202,8 @@ test('touch and mouse/trackpad button pans cross every slot, while wheel scrolli
 });
 
 test('the More badge follows a hidden Bots entry on the phone and never duplicates the rail badge', () => {
-  const page = handlers(index, ['bottomTabBadge']);
-  Object.assign(page, { botsBadgeCount: 7, moreSheetTabs: () => ['bot'], expanded: () => false });
+  const page = handlers(index, ['bottomTabBadge'], {tabNeedsYou});
+  Object.assign(page, { botsBadgeCount: 7, threadsBadgeCount: 3, moreSheetTabs: () => ['bot'], expanded: () => false });
   assert.equal(page.bottomTabBadge('more'), 7);
   page.expanded = () => true;
   assert.equal(page.bottomTabBadge('more'), 7, 'hidden Bots still routes its badge to More on the rail');

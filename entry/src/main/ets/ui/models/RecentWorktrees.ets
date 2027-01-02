@@ -55,7 +55,7 @@ export function recentWorktrees(catalogs: FeedCatalog[]): RecentWorktree[] {
     Number(!!right.worktree.isUnread) - Number(!!left.worktree.isUnread)).slice(0, 5);
 }
 
-function repoNameFromPath(tree: Worktree): string {
+export function repoNameFromPath(tree: Worktree): string {
   const parts = (tree.path ?? '').split(/[\\/]+/).filter(part => part && !/^[a-z]:$/i.test(part));
   // The primary checkout's path is the repository itself.
   return parts[parts.length - (tree.isMainWorktree ? 1 : 2)] ?? '';

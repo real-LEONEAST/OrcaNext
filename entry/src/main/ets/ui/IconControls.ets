@@ -32,18 +32,22 @@ export struct IconButton {
   @Prop filled: boolean = false;
   @Prop danger: boolean = false;
   @Prop showLabel: boolean = false;
+  @Prop muted: boolean = false;
+  @Prop iconSize: number = 19;
   @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   action: () => void = () => {};
 
   build() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 6 }) {
-        UiIcon({ glyph: this.glyph, iconSize: 19, tint: this.solid ? $r('app.color.orca_send_ink') :
-          this.danger ? $r('app.color.orca_danger') : $r('app.color.orca_ink') })
+        UiIcon({ glyph: this.glyph, iconSize: this.iconSize, tint: this.solid ? $r('app.color.orca_send_ink') :
+          this.danger ? $r('app.color.orca_danger') :
+          this.muted ? $r('app.color.orca_muted') : $r('app.color.orca_ink') })
         if (this.showLabel) {
           Text(this.label).fontSize(13).maxLines(1).fontWeight(FontWeight.Medium)
             .fontColor(this.solid ? $r('app.color.orca_send_ink') :
-              this.danger ? $r('app.color.orca_danger') : $r('app.color.orca_ink'))
+              this.danger ? $r('app.color.orca_danger') :
+              this.muted ? $r('app.color.orca_muted') : $r('app.color.orca_ink'))
         }
       }.justifyContent(FlexAlign.Center)
     }.constraintSize({ minWidth: 44, minHeight: 44 }).padding({ left: this.showLabel ? 10 : 0,

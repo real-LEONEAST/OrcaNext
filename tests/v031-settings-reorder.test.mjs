@@ -15,7 +15,7 @@ import {
 
 const readUi = file => readFileSync(new URL('../entry/src/main/ets/ui/' + file + '.ets', import.meta.url), 'utf8');
 
-const NEW_DEFAULT_TABS = ['bot', 'agents', 'activity', 'usage', 'automation', 'tasks', 'artifacts'];
+const NEW_DEFAULT_TABS = ['bot', 'agents', 'workspace', 'activity', 'usage', 'automation', 'tasks', 'artifacts'];
 const LEGACY_DEFAULT_TABS = ['bot', 'agents', 'usage', 'activity', 'automation', 'tasks', 'artifacts'];
 
 const defaults = {
@@ -66,8 +66,8 @@ test('preferences round-trip, discard unknown fields and recover from malformed 
 test('tab order uses new defaults only without valid preferences and fills short orders in legacy order', () => {
   assert.deepEqual(DEFAULT_REORDERABLE_TABS, NEW_DEFAULT_TABS);
   assert.equal(isDefaultTabOrder(), true);
-  assert.deepEqual(resolveCompactBottomTabs(), ['feed', 'bot', 'agents', 'activity', 'more']);
-  assert.deepEqual(resolveMoreSheetTabs(), ['usage', 'automation', 'tasks', 'artifacts']);
+  assert.deepEqual(resolveCompactBottomTabs(), ['feed', 'bot', 'agents', 'workspace', 'more']);
+  assert.deepEqual(resolveMoreSheetTabs(), ['activity', 'usage', 'automation', 'tasks', 'artifacts']);
 
   for (const raw of [undefined, null, '', '  ', '[]', '["feed","more","bogus"]', ['feed', 'more']]) {
     assert.deepEqual(parseTabOrder(raw), NEW_DEFAULT_TABS);
@@ -75,21 +75,21 @@ test('tab order uses new defaults only without valid preferences and fills short
   assert.deepEqual(normalizeTabOrder(), NEW_DEFAULT_TABS);
   assert.deepEqual(normalizeTabOrder([]), NEW_DEFAULT_TABS);
 
-  assert.deepEqual(parseTabOrder(JSON.stringify(LEGACY_DEFAULT_TABS)), LEGACY_DEFAULT_TABS);
-  assert.deepEqual(normalizeTabOrder(LEGACY_DEFAULT_TABS), LEGACY_DEFAULT_TABS);
+  assert.deepEqual(parseTabOrder(JSON.stringify(LEGACY_DEFAULT_TABS)), [...LEGACY_DEFAULT_TABS, 'workspace']);
+  assert.deepEqual(normalizeTabOrder(LEGACY_DEFAULT_TABS), [...LEGACY_DEFAULT_TABS, 'workspace']);
   assert.equal(isDefaultTabOrder(LEGACY_DEFAULT_TABS), false);
   assert.deepEqual(resolveCompactBottomTabs(LEGACY_DEFAULT_TABS), ['feed', 'bot', 'agents', 'usage', 'more']);
-  assert.deepEqual(resolveMoreSheetTabs(LEGACY_DEFAULT_TABS), ['activity', 'automation', 'tasks', 'artifacts']);
+  assert.deepEqual(resolveMoreSheetTabs(LEGACY_DEFAULT_TABS), ['activity', 'automation', 'tasks', 'artifacts', 'workspace']);
 
   const customOrder = ['artifacts', 'tasks', 'automation', 'activity', 'usage', 'agents', 'bot'];
-  assert.deepEqual(parseTabOrder(JSON.stringify(customOrder)), customOrder);
+  assert.deepEqual(parseTabOrder(JSON.stringify(customOrder)), [...customOrder, 'workspace']);
   assert.deepEqual(resolveCompactBottomTabs(customOrder), ['feed', 'artifacts', 'tasks', 'automation', 'more']);
-  assert.deepEqual(resolveMoreSheetTabs(customOrder), ['activity', 'usage', 'agents', 'bot']);
+  assert.deepEqual(resolveMoreSheetTabs(customOrder), ['activity', 'usage', 'agents', 'bot', 'workspace']);
 
   assert.deepEqual(parseTabOrder('["tasks","bot"]'),
-    ['tasks', 'bot', 'agents', 'usage', 'activity', 'automation', 'artifacts']);
+    ['tasks', 'bot', 'agents', 'usage', 'activity', 'automation', 'artifacts', 'workspace']);
   assert.deepEqual(normalizeTabOrder(['activity', 'tasks']),
-    ['activity', 'tasks', 'bot', 'agents', 'usage', 'automation', 'artifacts']);
+    ['activity', 'tasks', 'bot', 'agents', 'usage', 'automation', 'artifacts', 'workspace']);
 });
 
 test('ThemeStore restores, merges and queues edits without clobbering appearance or tab order', async t => {
@@ -153,11 +153,11 @@ test('ThemeStore restores, merges and queues edits without clobbering appearance
   assert.equal(app.get('orcaReducedEffects'), true);
   assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), normalizeTabOrder(['tasks', 'bot']));
   assert.deepEqual(JSON.parse(app.get('orcaTabOrder')),
-    ['tasks', 'bot', 'agents', 'usage', 'activity', 'automation', 'artifacts']);
+    ['tasks', 'bot', 'agents', 'usage', 'activity', 'automation', 'artifacts', 'workspace']);
 
   const lateTabs = new ThemeStore(context);
   await Promise.all([lateTabs.setTabOrder(['activity', 'usage']), lateTabs.open()]);
-  const lateExpected = ['activity', 'usage', 'bot', 'agents', 'automation', 'tasks', 'artifacts'];
+  const lateExpected = ['activity', 'usage', 'bot', 'agents', 'automation', 'tasks', 'artifacts', 'workspace'];
   assert.deepEqual(JSON.parse(app.get('orcaTabOrder')), lateExpected);
   assert.equal(saved.get('tabOrder'), JSON.stringify(lateExpected));
   const restartedTabs = new ThemeStore(context);
@@ -232,7 +232,7 @@ test('ThemeStore restores the new default across restarts when no tab order is s
   assert.equal(saved.has('tabOrder'), false);
 });
 
-test('every insertion preserves the other six positions in order and the locked compact slots', () => {
+test('every insertion preserves the other positions in order and the locked compact slots', () => {
   const order = Object.freeze([...DEFAULT_REORDERABLE_TABS]);
   for (let from = 0; from < order.length; from++) {
     for (let to = 0; to < order.length; to++) {

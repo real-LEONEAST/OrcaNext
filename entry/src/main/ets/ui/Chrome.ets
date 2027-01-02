@@ -26,6 +26,13 @@ import {
   resolveDisclosureAngle,
   resolvePressScale
 } from './theme/Motion';
+import {
+  resolveSurfaceMaterialForPreference,
+  surfaceBlurOptions,
+  surfaceBlurStyle,
+  surfaceBorder,
+  surfaceShadow
+} from './theme/SurfaceMaterial';
 import { RADIUS, SCREEN_INSET, SPACING } from './theme/Theme';
 import {
   EMPTY_BODY,
@@ -347,8 +354,11 @@ export struct ConnectionBanner {
   @Prop actionLabel: string = '';
   @Prop showAction: boolean = false;
   @Prop showBorder: boolean = true;
+  @Prop floating: boolean = false;
   onAction: () => void = () => {};
 
+  @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
+  @StorageProp(REDUCED_EFFECTS_STORAGE_KEY) private reducedEffects: boolean = false;
   @State private revealed: boolean = false;
   private reveal: DelayedReveal = new DelayedReveal();
   private recovering: boolean = false;
@@ -401,8 +411,93 @@ export struct ConnectionBanner {
 
   build() {
     if (this.revealed) {
-      this.bannerRow()
+      if (this.floating) {
+        this.floatingBanner()
+      } else {
+        this.bannerRow()
+      }
     }
+  }
+
+  @Builder
+  private floatingBanner() {
+    Row() {
+      Row({ space: 8 }) {
+        if (connectionBannerIconName(this.phase) === 'spinner') {
+          LoadingProgress()
+            .width(14)
+            .height(14)
+            .color($r('app.color.orca_secondary'))
+            .flexShrink(0)
+            .accessibilityLevel('no')
+        } else {
+          Image(this.iconResource())
+            .width(14)
+            .height(14)
+            .objectFit(ImageFit.Contain)
+            .fillColor(this.iconTint())
+            .flexShrink(0)
+            .accessibilityLevel('no')
+        }
+        Column({ space: 2 }) {
+          Text(sanitizeSingleLine(this.message))
+            .fontSize(13)
+            .lineHeight('17fp')
+            .fontColor($r('app.color.orca_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (sanitizeSingleLine(this.asOf).length > 0) {
+            Text(sanitizeSingleLine(this.asOf))
+              .fontSize(12)
+              .lineHeight('16fp')
+              .fontColor($r('app.color.orca_muted'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .constraintSize({ minWidth: 0, maxWidth: this.hasAction() ? 240 : 320 })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Start)
+        .accessibilityGroup(true)
+        .accessibilityText(sanitizeSingleLine(this.asOf).length > 0 ?
+          sanitizeSingleLine(this.message) + '，' + sanitizeSingleLine(this.asOf) : sanitizeSingleLine(this.message))
+        if (this.hasAction()) {
+          Button({ type: ButtonType.Normal }) {
+            Text(this.actionLabel)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.orca_accent'))
+              .maxLines(1)
+          }
+          .constraintSize({ minWidth: 44, minHeight: 36 })
+          .padding({ left: 8, right: 8 })
+          .flexShrink(0)
+          .borderRadius(RADIUS.control)
+          .backgroundColor(Color.Transparent)
+          .hoverEffect(HoverEffect.Highlight)
+          .focusBox(actionFocus())
+          .accessibilityText(this.actionLabel)
+          .stateStyles({ pressed: { .opacity(PRESS_OPACITY) }, normal: { .opacity(1) } })
+          .onClick(() => this.onAction())
+        }
+      }
+      .constraintSize({ minHeight: this.hasAction() ? 42 : 36, maxWidth: 460 })
+      .alignItems(VerticalAlign.Center)
+      .padding(this.hasAction() ? { left: 14, right: 4, top: 2, bottom: 2 } : { left: 14, right: 14, top: 8, bottom: 8 })
+      .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
+      .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
+      .border(surfaceBorder('capsule', this.theme === 'dark'))
+      .borderRadius(RADIUS.floating)
+      .clip(true)
+      .shadow(surfaceShadow('capsule', this.theme === 'dark'))
+      .hitTestBehavior(this.hasAction() ? HitTestMode.Default : HitTestMode.None)
+      .transition(this.reducedEffects ? TransitionEffect.IDENTITY :
+        TransitionEffect.OPACITY.animation(motionAnimateParam(LOADING_FADE_MS, false, Curve.EaseOut)))
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.sm })
+    .hitTestBehavior(HitTestMode.None)
   }
 
   @Builder

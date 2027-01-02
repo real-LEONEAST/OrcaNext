@@ -290,7 +290,8 @@ test('Bot item references preserve markup, tables and ordinary links, and use on
   const spans = parseInline('看 **' + link + '** 和 [另一个](item:7) [site](https://example.com)');
   assert.deepEqual(spans.filter(span => span.itemNumber).map(span => [span.text, span.itemNumber, span.bold]),
     [[label, 166, true], ['另一个', 7, false]]);
-  assert.ok(spans.at(-1).text.includes('[site](https://example.com)'));
+  assert.deepEqual({ text: spans.at(-1).text, link: spans.at(-1).link, itemNumber: spans.at(-1).itemNumber },
+    { text: 'site', link: 'https://example.com', itemNumber: undefined });
   const table = parseMarkdown('| 标题 | 数值 |\n| --- | --- |\n| ' + link + ' | 1 |')[0].table;
   assert.equal(table.rows[0][0].spans[0].itemNumber, 166);
   const calls = [];

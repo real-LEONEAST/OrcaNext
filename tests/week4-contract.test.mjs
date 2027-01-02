@@ -10,6 +10,7 @@ import { ChatDraft } from '../entry/src/main/ets/ui/models/DetailState.ets';
 import { pairingScope } from '../entry/src/main/ets/storage/EncryptedSnapshotCache.ets';
 import { PromptSuggestions, PROMPT_SUGGESTION, acceptPromptSuggestion, acceptsSwipe,
   canShowPromptSuggestion } from '../entry/src/main/ets/ui/models/OfficialParity.ets';
+import { emptyContextDetails } from '../entry/src/main/ets/ui/models/ChatComposerDisplay.ets';
 
 const src = file => readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8');
 const pane = src('ui/ChatPane');
@@ -72,9 +73,11 @@ const js = ts.transpileModule('class Pane {\n' + methods.join('\n') + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 }
 }).outputText;
 const Pane = Function('workflowSummary', 'CHAT_NETWORK_PAGE_SIZE', 'localized', '$r', 'friendlyError', 'RpcError',
-  'PROMPT_SUGGESTION', 'acceptPromptSuggestion', 'canShowPromptSuggestion', 'pairingScope', 'ConnectionState', 'CHAT_STATUS_FEED',
+  'PROMPT_SUGGESTION', 'acceptPromptSuggestion', 'canShowPromptSuggestion', 'pairingScope', 'ConnectionState',
+  'CHAT_STATUS_FEED', 'emptyContextDetails',
   js + '\nreturn Pane;')(workflowSummary, 50, key => key, key => key, error => error.message, Error,
-  PROMPT_SUGGESTION, acceptPromptSuggestion, canShowPromptSuggestion, pairingScope, { Connected: 'ready' }, 'status');
+  PROMPT_SUGGESTION, acceptPromptSuggestion, canShowPromptSuggestion, pairingScope, { Connected: 'ready' },
+  'status', emptyContextDetails);
 const noop = () => {};
 const random = { bytes: n => new Uint8Array(n) };
 
@@ -105,6 +108,7 @@ function fixture() {
     online: true, visible: true, activeEpoch: 1, connectionEpoch: 1, sessionId, hostId: 'A', follow: true, tailEpoch: 0,
     tail: { pause: noop }, messageCount: 1, settledPrompts: new Map(), contentVersion: 0, readOnly: false,
     closeQueueEdit: noop, cancelSheetSearch: noop, clearMentions: noop, stopElapsedTimer: noop,
+    scheduleHistoryBackfill: noop, cancelHistoryBackfill: noop,
     draft: { text: 'do not replace' }, onReady: noop, loadChatOptions: async () => {},
     renderTimeline(scroll) { renders.push(scroll); this.canWrite = this.timeline.fence > 0; },
     onVisibleTail: info => visible.push(info)

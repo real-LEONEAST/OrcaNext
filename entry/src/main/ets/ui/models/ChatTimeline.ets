@@ -1,6 +1,15 @@
 import { ChatBatch, ChatHistory, ChatItem, JournalCursor } from '../../rpc/RuntimeRpc';
 import type { ChatSubmissionState } from '../../rpc/AgentControl';
 
+function sameChatItem(left: ChatItem, right: ChatItem): boolean {
+  return left === right || (left.itemId === right.itemId && left.sequence === right.sequence &&
+    left.sequenceIndex === right.sequenceIndex && left.revision === right.revision &&
+    left.observedAt === right.observedAt && left.turnScope?.turnItemId === right.turnScope?.turnItemId &&
+    left.shortened === right.shortened && left.previewSource === right.previewSource &&
+    (left.previewMail === right.previewMail || JSON.stringify(left.previewMail) === JSON.stringify(right.previewMail)) &&
+    (left.body === right.body || JSON.stringify(left.body) === JSON.stringify(right.body)));
+}
+
 export class ChatTimeline {
   private readonly items = new Map<string, ChatItem>();
   private readonly removed = new Set<string>();
@@ -12,6 +21,7 @@ export class ChatTimeline {
   private live?: JournalCursor;
   private before?: JournalCursor;
   private currentFence = 0;
+  private gapThrough?: number;
 
   get liveCursor(): JournalCursor | undefined {
     return this.live;
@@ -35,6 +45,14 @@ export class ChatTimeline {
 
   get hasPreviews(): boolean {
     return this.previews.size > 0;
+  }
+
+  get hasItems(): boolean {
+    return this.items.size > 0;
+  }
+
+  get hasGap(): boolean {
+    return this.gapThrough !== undefined;
   }
 
   isPreview(id: string): boolean {
@@ -72,6 +90,7 @@ export class ChatTimeline {
     this.live = undefined;
     this.before = undefined;
     this.currentFence = 0;
+    this.gapThrough = undefined;
     items.forEach(item => {
       this.items.set(item.itemId, item);
       this.previews.add(item.itemId);
@@ -79,6 +98,8 @@ export class ChatTimeline {
   }
 
   reset(page: ChatHistory, fence?: number): void {
+    const sameEpoch = page.epoch === this.epoch;
+    const prior = sameEpoch && this.items.size > 0 ? new Map<string, ChatItem>(this.items) : undefined;
     this.submissions.clear();
     this.pageStarts.clear();
     this.mergeSubmissions(page.submissions);
@@ -90,8 +111,12 @@ export class ChatTimeline {
     this.remoteWindow = true;
     this.live = page.liveCursor ?? page.window?.nextCursor;
     this.currentFence = fence ?? page.fence ?? 0;
+    this.gapThrough = undefined;
     this.setOlderCursor(page);
-    page.items.forEach(item => this.merge(item));
+    page.items.forEach(item => {
+      const existing = prior?.get(item.itemId);
+      this.merge(existing && sameChatItem(existing, item) ? existing : item);
+    });
   }
 
   refreshTail(page: ChatHistory, fence?: number): void {
@@ -102,6 +127,17 @@ export class ChatTimeline {
     this.mergeSubmissions(page.submissions);
     this.markPage(page);
     const oldest = page.window?.oldest?.sequence ?? page.items[0]?.sequence;
+    let hasOverlap = false;
+    let priorOlderMax: number | undefined = undefined;
+    if (oldest !== undefined) {
+      this.items.forEach(item => {
+        if (item.sequence >= oldest) {
+          hasOverlap = true;
+        } else if (priorOlderMax === undefined || item.sequence > priorOlderMax) {
+          priorOlderMax = item.sequence;
+        }
+      });
+    }
     if (oldest !== undefined || page.hasOlder === false) {
       const incoming = new Set(page.items.map(item => item.itemId));
       this.items.forEach((item, id) => {
@@ -111,8 +147,16 @@ export class ChatTimeline {
         }
       });
     }
-    if (!this.remoteWindow || page.hasOlder === false) {
+    const disjointGap = page.hasOlder !== false && oldest !== undefined && priorOlderMax !== undefined &&
+      !hasOverlap && (this.live === undefined || this.live.sequence < oldest);
+    if (disjointGap) {
       this.setOlderCursor(page);
+      this.gapThrough = this.gapThrough !== undefined ? Math.max(this.gapThrough, priorOlderMax!) : priorOlderMax;
+    } else if (!this.remoteWindow || page.hasOlder === false) {
+      this.setOlderCursor(page);
+      if (page.hasOlder === false) {
+        this.gapThrough = undefined;
+      }
     }
     this.remoteWindow = true;
     this.live = page.liveCursor ?? page.window?.nextCursor;
@@ -139,7 +183,27 @@ export class ChatTimeline {
       }
     });
     this.setOlderCursor(page);
+    if (this.gapThrough !== undefined && (page.hasOlder === false || (first !== undefined && first <= this.gapThrough))) {
+      this.gapThrough = undefined;
+    }
     return true;
+  }
+
+  discardDisconnectedBeforeGap(): boolean {
+    if (this.gapThrough === undefined) {
+      return false;
+    }
+    const boundary = this.gapThrough;
+    this.gapThrough = undefined;
+    let removedAny = false;
+    this.items.forEach((item, id) => {
+      if (item.sequence <= boundary) {
+        this.items.delete(id);
+        this.previews.delete(id);
+        removedAny = true;
+      }
+    });
+    return removedAny;
   }
 
   apply(batch: ChatBatch, fence?: number): boolean {
@@ -187,7 +251,13 @@ export class ChatTimeline {
   private merge(item: ChatItem): void {
     const current = this.items.get(item.itemId);
     const preview = this.previews.delete(item.itemId);
-    if (!this.removed.has(item.itemId) && (preview || !current || item.revision > current.revision)) {
+    if (this.removed.has(item.itemId)) {
+      return;
+    }
+    if (current && sameChatItem(current, item)) {
+      return;
+    }
+    if (preview || !current || item.revision > current.revision) {
       this.items.set(item.itemId, item);
     }
   }

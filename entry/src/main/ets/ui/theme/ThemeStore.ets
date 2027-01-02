@@ -42,6 +42,7 @@ export class ThemeStore {
   private userChoice = false;
   private reducedChoice = false;
   private tabOrderChoice = false;
+  private recentBot = '';
   private usageDisplayChoice = false;
   private preference: ThemeMode = 'system';
   private reducedEffects: boolean = false;
@@ -63,6 +64,13 @@ export class ThemeStore {
   async open(): Promise<void> {
     this.store = await preferences.getPreferences(this.context, { name: 'appearance' });
     this.restoreSettingsPrefs(this.store);
+    try {
+      const recent = await this.store.get('lastSentBot', '');
+      if (!this.recentBot && typeof recent === 'string') {
+        this.recentBot = recent;
+        AppStorage.setOrCreate<string>('orcaLastSentBot', recent);
+      }
+    } catch {}
     const mode = parseThemeMode(await this.store.get('mode', 'system') as string);
     try {
       const reduced = await this.store.get('reducedEffects', false) as boolean;
@@ -193,6 +201,19 @@ export class ThemeStore {
       }
     });
     return this.writes;
+  }
+
+  rememberSentBot(host: string, bot: string): void {
+    if (!host || !bot) return;
+    const key = JSON.stringify([host, bot]);
+    if (this.recentBot === key) return;
+    this.recentBot = key;
+    AppStorage.setOrCreate<string>('orcaLastSentBot', key);
+    this.writes = this.writes.catch(() => {}).then(async () => {
+      if (!this.store) this.store = await preferences.getPreferences(this.context, { name: 'appearance' });
+      await this.store.put('lastSentBot', key);
+      await this.store.flush();
+    }).catch(() => {});
   }
 
   async resetTabOrder(): Promise<void> {

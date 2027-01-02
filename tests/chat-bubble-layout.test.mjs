@@ -72,7 +72,7 @@ test('only available actions sit under the colored bubble, with compact desktop 
 
 test('hidden chat scrollbars preserve the three horizontal viewports, history position and nested scrolls', () => {
   const pane = read('ui/ChatPane.ets');
-  for (const [source, count] of [[markdown, 3], [message, 2], [pane, 7]]) {
+  for (const [source, count] of [[markdown, 3], [message, 2], [pane, 11]]) {
     assert.equal(source.match(/\.scrollBar\(BarState\.Off\)/g)?.length, count);
     assert.doesNotMatch(source, /\.scrollBar\(BarState\.(?:Auto|On)\)/);
   }
@@ -81,10 +81,10 @@ test('hidden chat scrollbars preserve the three horizontal viewports, history po
   assert.match(pane, /\.scrollBar\(BarState\.Off\)\.maintainVisibleContentPosition\(true\)/);
 });
 
-test('only real sync status occupies height, gesture strip blocks hit-through without a recognizer', () => {
+test('sync status does not occupy content height, gesture strip blocks hit-through without a recognizer', () => {
   const pane = read('ui/ChatPane.ets');
   assert.doesNotMatch(pane,/SYNC_NOTICE_HEIGHT/);
-  assert.match(pane,/if \(this\.messageCount && !this\.canWrite && !this\.readOnly && !this\.problem\) \{\s*Text/);
+  assert.doesNotMatch(pane,/cache_sync_updating|cache_sync_read_only/);
   assert.match(pane,/if \(this\.problem && this\.online\) \{\s*Notice/);
   assert.match(pane,/height\(this\.gestureInset\)\.backgroundColor\(Color\.Transparent\)\s*\.hitTestBehavior\(HitTestMode\.Block\)/);
 });

@@ -1,6 +1,6 @@
 import { BotDirectory, readBotDirectory } from '../../app/BotConversations';
 import { agentTitle } from '../../rpc/AgentControl';
-import { BotAgentChoice, BotAgentChoicesResult, BotConversation, isBotAgent } from '../../rpc/BotRpc';
+import { BotAgentChoice, BotAgentChoicesResult, BotConversation, isBotAgent, customBotId } from '../../rpc/BotRpc';
 import type { DesktopBot, RuntimeRpc } from '../../rpc/RuntimeRpc';
 import { uncertainCreateError } from './OfficialParity';
 
@@ -11,7 +11,8 @@ export function botSideChatAgents(own: string, result?: BotAgentChoicesResult): 
   const seen = new Set<string>();
   for (const id of ids) {
     const isSelf = id === own;
-    if (!id || seen.has(id) || (!isSelf && !isBotAgent(id))) {
+    const custom = modern && customBotId(id) && result?.agents.includes(id);
+    if (!id || seen.has(id) || (!isSelf && !isBotAgent(id) && !custom)) {
       continue;
     }
     seen.add(id);
@@ -69,7 +70,7 @@ export interface BotTabResult {
 export async function launchBotTab(request: BotTabRequest, action: BotTabAction, agent: string,
   current: () => boolean): Promise<BotTabResult | undefined> {
   if (!current() || !request.hostId || !request.botId ||
-    (action === 'side' && (!agent || (agent !== request.botAgent && !isBotAgent(agent))))) {
+    (action === 'side' && (!agent || (agent !== request.botAgent && !isBotAgent(agent) && !customBotId(agent))))) {
     return undefined;
   }
   const rpc = request.client;

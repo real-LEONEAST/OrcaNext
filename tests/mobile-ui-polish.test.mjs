@@ -21,7 +21,7 @@ test('desktop provider counters read direct Antigravity, legacy account buckets 
 
   const agy = rows.find(row => row.id === 'antigravity');
   assert.equal(agy.readings[0].rateLimits, reading);
-  assert.equal(usageMeters(agy.readings[1].rateLimits)[0].label, 'Gemini quota · 5h · 5 小时');
+  assert.equal(usageMeters(agy.readings[1].rateLimits)[0].label, 'Gemini quota · 5 小时');
   assert.equal(rows.find(row => row.id === 'cursor').readings[0].rateLimits.monthly, window);
   assert.equal(rows.find(row => row.id === 'opencode-go').readings[0].rateLimits.status, 'fetching');
   assert.equal(rows.find(row => row.id === 'codex').readings[0].label, 'Work');

@@ -18,9 +18,11 @@ import {
   UsageDisplayMode,
   UsageDisplayResult,
   USAGE_DISPLAY_STORAGE_KEY,
+  formatResetCountdownText,
   parseUsageDisplayMode,
   resolveUsageDisplay,
-  serializeUsageDisplayMode
+  serializeUsageDisplayMode,
+  visibleUsageProviders
 } from './models/UsageDisplay';
 import { DIVIDER_INSET_TEXT, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { HarnessIcon } from './primitives/HarnessIcon';
@@ -72,6 +74,24 @@ struct UsageReadingCard {
     const key: Resource = value.mode === 'remaining' ?
       $r('app.string.aux_usage_percent_remaining_a11y') : $r('app.string.aux_usage_percent_used_a11y');
     return localizedArgs(key, meter.label, value.percent.toString());
+  }
+
+  private resetLabel(meter: UsageMeter): string {
+    if (meter.resetsAt !== undefined) {
+      const duration = formatResetCountdownText(
+        meter.resetsAt,
+        localized($r('app.string.time_days_unit')),
+        localized($r('app.string.time_hours_unit')),
+        localized($r('app.string.time_minutes_unit'))
+      );
+      if (duration === '') {
+        return localized($r('app.string.aux_usage_reset_soon'));
+      }
+      if (duration !== undefined) {
+        return localizedArgs($r('app.string.aux_usage_reset_in'), duration);
+      }
+    }
+    return localizedArgs($r('app.string.aux_usage_reset'), meter.reset);
   }
 
   private meterColor(usedPercent: number): Resource {
@@ -154,7 +174,7 @@ struct UsageReadingCard {
             .accessibilityGroup(true)
             .accessibilityText(this.percentAccessibilityLabel(meter, this.displayValue(meter)))
             if (meter.reset) {
-              Text(localizedArgs($r('app.string.aux_usage_reset'), meter.reset))
+              Text(this.resetLabel(meter))
                 .fontSize(META.fontSize)
                 .lineHeight(lineHeightFp(META))
                 .fontFeature(TABULAR_NUMS_FEATURE)
@@ -225,7 +245,9 @@ struct UsageProviderCard {
               GroupedDivider({ insetStart: DIVIDER_INSET_TEXT })
             }
             UsageReadingCard({ reading: row, providerId: this.provider.id, displayMode: this.displayMode }).padding(16)
-          }, (row: UsageReading) => row.key)
+          }, (row: UsageReading) => row.key + ':' + (row.rateLimits?.updatedAt ?? 0).toString() + ':' +
+            (row.rateLimits?.status ?? '') + ':' + (row.fetching ? '1' : '0') + ':' +
+            usageMeters(row.rateLimits).map(m => m.percent.toString()).join(','))
         } else if (this.current()) {
           UsageReadingCard({ reading: this.current()!, providerId: this.provider.id, showAccount: true, preview: true,
             displayMode: this.displayMode }).padding(16)
@@ -392,12 +414,27 @@ export struct AccountUsageSheet {
             first === 'unsupported' ? '不支持订阅，回退读取' : '订阅失败，回退读取');
         }
         const data = await rpc.hostUsage(refresh);
-        if (this.currentRequest(request, host) && streamUpdates === this.streamUpdates) {
-          this.providers = usageProviders(data);
+        const next = usageProviders(data);
+        const latestTs = (rows: UsageProvider[]): number => {
+          let max = 0;
+          for (const provider of rows) {
+            for (const row of provider.readings) {
+              const ts = row.rateLimits?.updatedAt;
+              if (typeof ts === 'number' && Number.isFinite(ts) && ts > max) {
+                max = ts;
+              }
+            }
+          }
+          return max;
+        };
+        if (this.currentRequest(request, host) &&
+          (streamUpdates === this.streamUpdates ||
+            (refresh && latestTs(next) > latestTs(this.providers)))) {
+          this.providers = next;
         }
       }
     } catch (error) {
-      if (this.currentRequest(request, host) && !this.providers.length) {
+      if (this.currentRequest(request, host) && (refresh || !this.providers.length)) {
         this.problem = friendlyError(error as Error, localized($r('app.string.aux_usage_read_failed')));
       }
     }
@@ -424,6 +461,17 @@ export struct AccountUsageSheet {
         this.onLoadingChange(false);
       }
     }
+  }
+
+  private providerRenderKey(provider: UsageProvider): string {
+    const parts: string[] = [provider.id, this.displayMode()];
+    for (const row of provider.readings) {
+      const ts = row.rateLimits?.updatedAt ?? 0;
+      const status = row.rateLimits?.status ?? '';
+      const meters = usageMeters(row.rateLimits).map(m => m.percent.toString()).join(',');
+      parts.push(row.key + ':' + ts.toString() + ':' + status + ':' + (row.fetching ? '1' : '0') + ':' + meters);
+    }
+    return parts.join('|');
   }
 
   private displayMode(): UsageDisplayMode {
@@ -530,9 +578,9 @@ export struct AccountUsageSheet {
             }).padding(16)
           }
         } else if (!this.sessionId) {
-          ForEach(this.providers, (provider: UsageProvider) => {
+          ForEach(visibleUsageProviders(this.providers), (provider: UsageProvider) => {
             UsageProviderCard({ provider, displayMode: this.displayMode() })
-          }, (provider: UsageProvider) => provider.id)
+          }, (provider: UsageProvider) => this.providerRenderKey(provider))
         }
       }.width('100%').constraintSize({ maxWidth: 700 })
         .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: this.showHeader ? 4 : 6,

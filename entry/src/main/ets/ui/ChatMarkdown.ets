@@ -1,13 +1,14 @@
 import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
+import { common, Want } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { ChatImageThumbnail } from './ChatMediaSheet';
 import type { ChatImageReads } from './models/ChatImageReads';
-import type { ChatMediaRef } from '../rpc/ChatMedia';
-import { DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, MarkdownTable, MarkdownTableCell,
-  markdownBlockHasText, parseMarkdown } from './models/ChatMarkdown';
+import { safeHttpUrl } from './models/Batch3Routes';
+import { ChatMediaRef, DiffLine, parseDiffLines, MarkdownBlock, MarkdownSpan, MarkdownTable, MarkdownTableCell,
+  markdownBlockHasText, parseMarkdown, resolveLocalImageFileLink } from './models/ChatMarkdown';
 import { CodeTokenKind, SyntaxToken, highlightCode } from './models/CodeHighlight';
 import { PRESS_OPACITY } from './theme/Motion';
 import { RADIUS } from './theme/Theme';
@@ -83,10 +84,7 @@ function listMarkerText(marker: string, level: number): string {
   if (marker !== '•') {
     return marker;
   }
-  if (level >= 2) {
-    return '▪';
-  }
-  return level === 1 ? '◦' : '•';
+  return level >= 2 ? '◦' : '•';
 }
 
 function syntaxTokenColor(kind: CodeTokenKind): Resource {
@@ -111,6 +109,23 @@ export async function copyChatText(context: UIContext, text: string): Promise<vo
   } catch {
     context.getPromptAction().showToast({ message: localized($r('app.string.md_clipboard_failed')) });
   }
+}
+
+function openMarkdownLink(context: UIContext, rawUrl: string): void {
+  const httpUrl = safeHttpUrl(rawUrl);
+  if (httpUrl) {
+    try {
+      const host = context.getHostContext() as common.UIAbilityContext;
+      const want: Want = { action: 'ohos.want.action.viewData', uri: httpUrl };
+      host.startAbility(want).catch(() => {
+        context.getPromptAction().showToast({ message: localized($r('app.string.about_open_failed')) });
+      });
+    } catch {
+      context.getPromptAction().showToast({ message: localized($r('app.string.about_open_failed')) });
+    }
+    return;
+  }
+  copyChatText(context, rawUrl);
 }
 
 @Component
@@ -275,6 +290,7 @@ export struct MarkdownText {
   onMedia: (media: ChatMediaRef) => void = () => {};
   @Prop canOpenItem: boolean = false;
   onItem: (number: number) => void = () => {};
+  onOpenFile: (url: string) => boolean = () => false;
   @State private blocks: MarkdownBlock[] = [];
   @State private tableWidths: number[][] = [];
   @State private firstContent: number = -1;
@@ -287,8 +303,30 @@ export struct MarkdownText {
     const blocks = parseMarkdown(this.source);
     this.tableWidths = blocks.map((block: MarkdownBlock): number[] =>
       block.table ? computeTableColumnWidths(block.table) : []);
-    this.firstContent = blocks.findIndex(markdownBlockHasText);
+    this.firstContent = blocks.findIndex((block: MarkdownBlock): boolean =>
+      block.kind !== 'hr' && markdownBlockHasText(block));
     this.blocks = blocks;
+  }
+
+  private blockGap(index: number): number {
+    if (index <= 0 || index >= this.blocks.length) {
+      return 0;
+    }
+    const prev = this.blocks[index - 1];
+    const curr = this.blocks[index];
+    if (curr.kind === 'heading') {
+      return 14;
+    }
+    if (prev.kind === 'heading') {
+      return 6;
+    }
+    if (curr.kind === 'hr' || prev.kind === 'hr') {
+      return 8;
+    }
+    if (prev.kind === 'list' && curr.kind === 'list') {
+      return curr.level > 0 || curr.level > prev.level ? 4 : 6;
+    }
+    return 12;
   }
 
   private cellImageReady(cell: MarkdownTableCell): boolean {
@@ -300,7 +338,7 @@ export struct MarkdownText {
   }
 
   private inlineCodeBackground(): ResourceColor {
-    return this.isDocumentPreview ? $r('app.color.orca_code_inline_surface') : Color.Transparent;
+    return $r('app.color.orca_code_inline_surface');
   }
 
   private itemAvailable(span: MarkdownSpan): boolean {
@@ -310,6 +348,29 @@ export struct MarkdownText {
 
   private openItem(span: MarkdownSpan): void {
     if (this.itemAvailable(span)) this.onItem(span.itemNumber!);
+  }
+
+  private openLink(url: string): void {
+    if (!url) {
+      return;
+    }
+    if (/^file:\/\//i.test(url)) {
+      if (this.onOpenFile(url)) {
+        return;
+      }
+      if (this.canOpenMedia && this.online) {
+        const localImage = resolveLocalImageFileLink(url);
+        if (localImage) {
+          this.onMedia(localImage);
+          return;
+        }
+      }
+    }
+    openMarkdownLink(this.getUIContext(), url);
+  }
+
+  private inlineSpanText(span: MarkdownSpan): string {
+    return span.itemNumber ? '[' + span.text + '](item:' + span.itemNumber + ')' : span.text;
   }
 
   @Builder
@@ -326,8 +387,21 @@ export struct MarkdownText {
       ForEach(block.spans, (span: MarkdownSpan) => {
         if (this.itemAvailable(span)) {
           this.itemLink(span)
+        } else if (span.link) {
+          Span(span.text)
+            .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontWeight(span.bold ? 700 : (block.kind === 'heading' ? headingSpec(block.level).fontWeight : 400))
+            .fontSize(span.code ? CODE.fontSize : (block.kind === 'heading' ? headingSpec(block.level).fontSize : CHAT_BODY.fontSize))
+            .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
+            .fontColor($r('app.color.orca_brand_accent'))
+            .decoration({ type: TextDecorationType.Underline, color: $r('app.color.orca_brand_accent') })
+            .textBackgroundStyle({
+              color: span.code ? this.inlineCodeBackground() : Color.Transparent,
+              radius: span.code ? RADIUS.mark : 0
+            })
+            .onClick(() => this.openLink(span.link!))
         } else {
-          Span(span.itemNumber ? '[' + span.text + '](item:' + span.itemNumber + ')' : span.text)
+          Span(this.inlineSpanText(span))
             .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
             .fontWeight(span.bold ? 700 : (block.kind === 'heading' ? headingSpec(block.level).fontWeight : 400))
             .fontSize(span.code ? CODE.fontSize : (block.kind === 'heading' ? headingSpec(block.level).fontSize : CHAT_BODY.fontSize))
@@ -335,10 +409,10 @@ export struct MarkdownText {
             .fontColor(secondary ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
             .textBackgroundStyle({
               color: span.code ? this.inlineCodeBackground() : Color.Transparent,
-              radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
+              radius: span.code ? RADIUS.mark : 0
             })
         }
-      }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code, span.itemNumber]))
+      }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code, span.itemNumber, span.link]))
     }
     .width(this.compactWidth ? undefined : '100%')
     .constraintSize({ maxWidth: '100%' })
@@ -370,8 +444,21 @@ export struct MarkdownText {
           ForEach(cell.spans, (span: MarkdownSpan) => {
             if (this.itemAvailable(span)) {
               this.itemLink(span)
+            } else if (span.link) {
+              Span(span.text)
+                .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+                .fontWeight(span.bold || header ? FontWeight.Medium : FontWeight.Regular)
+                .fontSize(span.code ? CODE_DENSE.fontSize : (header ? 15 : 16))
+                .fontFamily(span.code ? MONO_FONT_FAMILY : 'sans-serif')
+                .fontColor($r('app.color.orca_brand_accent'))
+                .decoration({ type: TextDecorationType.Underline, color: $r('app.color.orca_brand_accent') })
+                .textBackgroundStyle({
+                  color: span.code ? this.inlineCodeBackground() : Color.Transparent,
+                  radius: span.code ? RADIUS.mark : 0
+                })
+                .onClick(() => this.openLink(span.link!))
             } else {
-              Span(span.itemNumber ? '[' + span.text + '](item:' + span.itemNumber + ')' : span.text)
+              Span(this.inlineSpanText(span))
                 .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
                 .fontWeight(span.bold || header ? FontWeight.Medium : FontWeight.Regular)
                 .fontSize(span.code ? CODE_DENSE.fontSize : (header ? 15 : 16))
@@ -379,10 +466,10 @@ export struct MarkdownText {
                 .fontColor(header ? $r('app.color.orca_secondary') : $r('app.color.orca_chat_ink'))
                 .textBackgroundStyle({
                   color: span.code ? this.inlineCodeBackground() : Color.Transparent,
-                  radius: span.code && this.isDocumentPreview ? RADIUS.mark : 0
+                  radius: span.code ? RADIUS.mark : 0
                 })
             }
-          }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code, span.itemNumber]))
+          }, (span: MarkdownSpan, index?: number) => JSON.stringify([index, span.text, span.bold, span.italic, span.code, span.itemNumber, span.link]))
         }
         .width('100%')
         .fontSize(header ? 15 : 16)
@@ -456,43 +543,58 @@ export struct MarkdownText {
       .padding({ left: 14, right: 0, top: 2, bottom: 2 })
       .backgroundColor(Color.Transparent)
       .border({ width: { left: 3 }, color: $r('app.color.orca_markdown_rule') })
+    } else if (block.kind === 'hr') {
+      Divider()
+        .width('100%')
+        .strokeWidth(0.5)
+        .color($r('app.color.orca_markdown_rule'))
+        .margin({ top: 4, bottom: 4 })
     } else if (block.kind === 'list') {
       Row({ space: 8 }) {
         Text(listMarkerText(block.marker, block.level))
           .fontSize(CHAT_BODY.fontSize)
           .lineHeight(lineHeightFp(CHAT_BODY))
-          .fontColor($r('app.color.orca_secondary'))
-          .constraintSize({ minWidth: block.marker === '•' ? 12 : 20 })
+          .fontColor($r('app.color.orca_chat_ink'))
+          .constraintSize({ minWidth: block.marker === '•' ? 10 : 20 })
           .textAlign(TextAlign.End)
         Column() { this.prose(block) }.layoutWeight(1)
       }
       .width('100%')
       .alignItems(VerticalAlign.Top)
-      .padding({ left: 2 + block.level * 16 })
+      .padding({ left: 2 + block.level * 14 })
     } else if (block.kind === 'heading') {
       Column() {
         this.prose(block)
       }
       .width('100%')
-      .padding({ top: index > 0 ? 4 : 0 })
     } else {
       this.prose(block)
     }
   }
 
   build() {
-    Column({ space: 12 }) {
+    Column() {
       ForEach(this.blocks, (block: MarkdownBlock, index: number) => {
         if (!this.compactWidth && index === this.firstContent && this.messageCopy.trim()) {
           Row({ space: 4 }) {
             Column() { this.content(block, index) }.layoutWeight(1)
             CopyTextButton({ text: this.messageCopy, label: localized($r('app.string.md_copy_body')) })
           }.width('100%').alignItems(VerticalAlign.Top)
+            .margin({ top: this.blockGap(index) })
         } else {
-          this.content(block, index)
+          Column() {
+            this.content(block, index)
+          }
+          .width(this.compactWidth ? undefined : '100%')
+          .constraintSize({ maxWidth: '100%' })
+          .alignItems(HorizontalAlign.Start)
+          .margin({ top: this.blockGap(index) })
         }
-      }, (block: MarkdownBlock, index?: number) => JSON.stringify([index, block.kind, block.text, block.language,
-        block.level, block.marker]))
+      }, (block: MarkdownBlock, index?: number) => {
+        const prev = index && index > 0 ? this.blocks[index - 1] : undefined;
+        return JSON.stringify([index, block.kind, block.text, block.language,
+          block.level, block.marker, prev?.kind ?? '', prev?.level ?? -1]);
+      })
     }.width(this.compactWidth ? undefined : '100%').constraintSize({ maxWidth: '100%' }).alignItems(HorizontalAlign.Start)
   }
 }

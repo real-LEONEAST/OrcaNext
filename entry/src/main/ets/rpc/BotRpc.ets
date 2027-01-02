@@ -96,7 +96,7 @@ export interface BotAgentChoicesResult {
   newChatUnavailable?: Record<string, string>;
 }
 
-// Orca 1.4.323 BOT_AGENTS. Display aliases and terminal-only programs are not wire IDs.
+// Built-in BOT_AGENTS. Display aliases and terminal-only programs are not wire IDs.
 const botAgents: string[] = [
   'claude', 'codex', 'antigravity', 'grok', 'opencode', 'omp', 'pi', 'cursor', 'hermes',
   'copilot', 'opencode2', 'kimi', 'kiro', 'aug', 'goose', 'kilo', 'mimo-code', 'gemini',
@@ -105,6 +105,13 @@ const botAgents: string[] = [
 
 export function isBotAgent(id: string): boolean {
   return botAgents.includes(id);
+}
+
+// v1.4.328 advertises user-defined ACP ids in the host's Bot catalog.
+// Syntax alone never authorizes a launch.
+export function customBotId(id: string): boolean {
+  return typeof id === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id) &&
+    !isBotAgent(id) && !['dsb', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'].includes(id);
 }
 
 interface ChatAgentRow {
@@ -127,6 +134,13 @@ export function decodeBotAgentChoices(value: Object | undefined, sideChat: boole
   // Keep an unknown self ID for the side-chat policy, but never offer it for manual creation.
   const agents = failed ? (sideChat ? [] : botAgents.slice()) : sideChat ?
     reply.agents!.filter(id => typeof id === 'string' && !!id.trim()) : botAgents.filter(id => reply.agents!.includes(id));
+  const custom: string[] = [];
+  if (hasChats && !failed) {
+    for (const id of reply.agents!) {
+      if (customBotId(id) && !custom.includes(id)) custom.push(id);
+    }
+    if (!sideChat) agents.push(...custom);
+  }
   const result: BotAgentChoicesResult = { agents, unavailable: [] };
   if (reply?.failed === true || (failed && !(sideChat && hasChats))) {
     result.failed = true;
@@ -139,10 +153,10 @@ export function decodeBotAgentChoices(value: Object | undefined, sideChat: boole
   }
   const absent = reply?.unavailable;
   if (Array.isArray(absent)) {
-    result.unavailable = absent.filter(isBotAgent);
+    result.unavailable = absent.filter(id => isBotAgent(id) || custom.includes(id));
   } else if (absent && typeof absent === 'object') {
     result.unavailableReasons = {};
-    for (const id of botAgents) {
+    for (const id of botAgents.concat(custom)) {
       if (typeof absent[id] === 'string') {
         result.unavailable.push(id);
         result.unavailableReasons[id] = absent[id];
@@ -160,7 +174,7 @@ export function decodeBotAgentChoices(value: Object | undefined, sideChat: boole
       ids.push(id);
       if (typeof row === 'string' && result.unavailable.includes(id)) {
         reasons[id] = result.unavailableReasons?.[id] ?? 'unavailable';
-      } else if (typeof row !== 'string' && isBotAgent(id) && typeof row.unavailable === 'string' && row.unavailable) {
+      } else if (typeof row !== 'string' && (isBotAgent(id) || custom.includes(id)) && typeof row.unavailable === 'string' && row.unavailable) {
         reasons[id] = row.unavailable;
       }
     }

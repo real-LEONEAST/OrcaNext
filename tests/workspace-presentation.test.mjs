@@ -38,6 +38,20 @@ test('workspace summaries isolate hosts and siblings and use only valid activity
   assert.equal(workspaceActivity([], now, { lastActivityAt: NaN }).time, '');
 });
 
+test('a stale workspace flag cannot relight five read conversations', () => {
+  const stale = { ...tree, isUnread: true };
+  const rows = Array.from({ length: 5 }, () => agent('done'));
+  const summary = workspaceActivity(rows, now, stale);
+  assert.equal(summary.status, 'idle');
+  assert.equal(summary.unread, false);
+  assert.equal(workspaceActivity(rows, now, stale, true).unread, true);
+  assert.equal(workspaceActivity([], now, stale).unread, true);
+  assert.equal(workspaceActivity([agent('unverifiable', { previewPairing: 'cached' })], now, stale).unread, true);
+  rows[4].unread = true;
+  assert.equal(workspaceActivity(rows, now, tree).status, 'done');
+  assert.equal(workspaceActivity(rows, now, tree).unread, true);
+});
+
 test('attention takes priority over running and unread while unknown rows stay neutral', () => {
   for (const state of ['working', 'monitoring']) {
     assert.equal(workspaceActivity([agent(state, { unread: true })], now).status, 'working');
@@ -154,4 +168,13 @@ test('both docks keep the search capsule and create a workspace directly, existi
   assert.match(page, /FloatingSearchBar\(\{[^]*?addLabel: localized\(\$r\('app.string.ws_new'\)\)[^]*?onAdd: \(\) => this\.openCreate\(\)/);
   assert.match(page, /organizeSheet\(\)[^]*?ws_new_tab[^]*?this\.organizeTree[^]*?this\.onNewTab\(tree\)/);
   assert.doesNotMatch(page, /newTabSheet\(|newTabOpen/);
+});
+
+test('filter, create and organize sheets each mount on a separate ArkUI host node', () => {
+  const build = page.slice(page.indexOf('  build() {'));
+  assert.equal(build.match(/\.bindSheet\(/g)?.length, 3);
+  assert.match(build, /\.bindSheet\(\$\$this\.filterOpen,/);
+  assert.match(build, /\.bindSheet\(\$\$this\.createOpen,/);
+  assert.match(build, /\.bindSheet\(\$\$this\.organizeOpen,/);
+  assert.doesNotMatch(build, /\.bindSheet\([^]*?\}\)\s*\.bindSheet\(/);
 });

@@ -2,6 +2,7 @@ import { t } from './Localizer';
 import type { ChatContentFields, ChatItemBody } from '../../rpc/RuntimeRpc';
 import { visibleBotMentions } from './ChatMentions';
 import { ChatMediaRef as RpcChatMediaRef, visualDirective } from '../../rpc/ChatMedia';
+import { workspacePath } from '../../rpc/WorkspaceRpc';
 import { allowedChatImageSource, chatBlockType, immutableChatAttachment } from './ChatImageReads';
 
 // Access scope is assigned when projecting host blocks, never read from the wire.
@@ -15,6 +16,7 @@ export interface MarkdownSpan {
   italic: boolean;
   code: boolean;
   itemNumber?: number;
+  link?: string;
 }
 
 export interface MarkdownTableCell {
@@ -53,9 +55,98 @@ export interface ChatSection {
   toolDiff?: boolean;
 }
 
-export function parseInline(text: string, bold: boolean = false, italic: boolean = false): MarkdownSpan[] {
+function isSafeDisplayLink(href: string): boolean {
+  if (/[\u0000-\u001f\u007f]/.test(href)) {
+    return false;
+  }
+  return /^(?:https?:\/\/|file:\/\/|mailto:)/i.test(href);
+}
+
+function normalizeFileUriPath(rawUrl: string): string {
+  if (!/^file:\/\//i.test(rawUrl)) {
+    return '';
+  }
+  const withoutHash = rawUrl.split('#')[0].split('?')[0];
+  let pathPart = withoutHash.replace(/^file:\/\//i, '');
+  if (/^localhost\//i.test(pathPart)) {
+    pathPart = pathPart.slice('localhost'.length);
+  }
+  try {
+    pathPart = decodeURIComponent(pathPart);
+  } catch {
+    // Keep raw text when percent-encoding is malformed.
+  }
+  if (/\[(?:长凭证已省略|凭证已省略|密钥或证书已省略|配对凭证已省略)\]/.test(pathPart)) {
+    return '';
+  }
+  pathPart = pathPart.replace(/\\/g, '/');
+  if (/^\/[a-z]:\//i.test(pathPart)) {
+    pathPart = pathPart.slice(1);
+  }
+  return pathPart;
+}
+
+export function resolveWorkspaceFileLink(rawUrl: string, worktreePath: string): string {
+  const pathPart = normalizeFileUriPath(rawUrl);
+  if (!pathPart || !worktreePath) {
+    return '';
+  }
+  let root = worktreePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (/^[a-z]:$/i.test(root)) {
+    root = root + '/';
+  }
+  if (!root) {
+    return '';
+  }
+  const prefix = root.endsWith('/') ? root : root + '/';
+  const windows = /^[a-z]:\//i.test(prefix) && /^[a-z]:\//i.test(pathPart);
+  const matched = windows
+    ? pathPart.toLowerCase().startsWith(prefix.toLowerCase())
+    : pathPart.startsWith(prefix);
+  if (!matched) {
+    return '';
+  }
+  return workspacePath(pathPart.slice(prefix.length));
+}
+
+export function resolveWorkspaceDiffPath(rawPath: string, worktreePath: string): string {
+  const relative = workspacePath(rawPath);
+  if (relative) {
+    return relative;
+  }
+  if (!rawPath || !worktreePath) {
+    return '';
+  }
+  const normalized = rawPath.replace(/\\/g, '/');
+  if (/^file:\/\//i.test(normalized)) {
+    return resolveWorkspaceFileLink(normalized, worktreePath);
+  }
+  const absolute = /^\/[a-z]:\//i.test(normalized) ? normalized.slice(1) : normalized;
+  if (!/^(?:[a-z]:\/|\/)/i.test(absolute)) {
+    return '';
+  }
+  return resolveWorkspaceFileLink('file://' + (absolute.startsWith('/') ? '' : '/') + absolute, worktreePath);
+}
+
+export function resolveLocalImageFileLink(rawUrl: string): ChatMediaRef | undefined {
+  const pathPart = normalizeFileUriPath(rawUrl);
+  if (!pathPart || !/^(?:[a-z]:\/|\/)/i.test(pathPart)) {
+    return undefined;
+  }
+  if (pathPart.split('/').some(part => part === '..' || part === '.')) {
+    return undefined;
+  }
+  if (!/\.(?:png|jpe?g|webp|gif|bmp)$/i.test(pathPart) || !allowedChatImageSource(pathPart)) {
+    return undefined;
+  }
+  const parts = pathPart.split('/');
+  const title = parts[parts.length - 1] ?? pathPart;
+  return { kind: 'image', source: pathPart, title, allowOutsideWorktree: true };
+}
+
+export function parseInline(text: string, bold: boolean = false, italic: boolean = false, link?: string): MarkdownSpan[] {
   const spans: MarkdownSpan[] = [];
-  const inline = /\\([\\`*_])|(`+)([^\n]+?)\2(?!`)|(\*\*\*|___|\*\*|__|\*|_)(\S(?:.*?\S)??)\4|\[([^\[\]\n]{1,512})\]\(item:([1-9]\d{0,9})\)/g;
+  const inline = /\\([\\`*_])|(`+)([^\n]+?)\2(?!`)|(\*\*\*|___|\*\*|__|\*|_)(\S(?:.*?\S)??)\4|\[([^\[\]\n]{1,512})\]\((item:[1-9]\d{0,9}|[^\s()<>]+)\)/g;
   let offset = 0;
   let match = inline.exec(text);
   while (match) {
@@ -64,30 +155,58 @@ export function parseInline(text: string, bold: boolean = false, italic: boolean
     if (mark.startsWith('_') && (/\w/.test(text.charAt(match.index - 1)) ||
       /\w/.test(text.charAt(inline.lastIndex)))) {
       inline.lastIndex = match.index + mark.length;
+    } else if (match[6] && text.charAt(match.index - 1) === '!') {
+      // Leave image syntax intact inside the surrounding plain-text span.
     } else {
       if (match.index > offset) {
-        spans.push({ text: text.slice(offset, match.index), bold, italic, code: false });
+        const plain: MarkdownSpan = { text: text.slice(offset, match.index), bold, italic, code: false };
+        if (link) {
+          plain.link = link;
+        }
+        spans.push(plain);
       }
       if (match[6]) {
+        const previous = text.charAt(match.index - 1);
+        const target = match[7] ?? '';
+        const itemMatch = /^item:([1-9]\d{0,9})$/.exec(target);
         // Local item links carry only a number. Images, escaped syntax and
         // arbitrary URLs never acquire navigation privileges.
-        const previous = text.charAt(match.index - 1);
-        if (previous === '!' || previous === '\\' || !match[6].trim()) {
-          spans.push({ text: match[0], bold, italic, code: false });
+        if (previous === '\\' || !match[6].trim()) {
+          const literal: MarkdownSpan = { text: match[0], bold, italic, code: false };
+          if (link) {
+            literal.link = link;
+          }
+          spans.push(literal);
+        } else if (itemMatch) {
+          spans.push({ text: match[6], bold, italic, code: false, itemNumber: Number(itemMatch[1]) });
+        } else if (isSafeDisplayLink(target)) {
+          spans.push(...parseInline(match[6], bold, italic, target));
         } else {
-          spans.push({ text: match[6], bold, italic, code: false, itemNumber: Number(match[7]) });
+          const literal: MarkdownSpan = { text: match[0], bold, italic, code: false };
+          if (link) {
+            literal.link = link;
+          }
+          spans.push(literal);
         }
       } else if (match[1] || match[2]) {
-        spans.push({ text: match[1] ?? match[3], bold, italic, code: !!match[2] });
+        const token: MarkdownSpan = { text: match[1] ?? match[3], bold, italic, code: !!match[2] };
+        if (link) {
+          token.link = link;
+        }
+        spans.push(token);
       } else {
-        spans.push(...parseInline(match[5], bold || mark.length >= 2, italic || mark.length % 2 === 1));
+        spans.push(...parseInline(match[5], bold || mark.length >= 2, italic || mark.length % 2 === 1, link));
       }
       offset = inline.lastIndex;
     }
     match = inline.exec(text);
   }
   if (offset < text.length) {
-    spans.push({ text: text.slice(offset), bold, italic, code: false });
+    const tail: MarkdownSpan = { text: text.slice(offset), bold, italic, code: false };
+    if (link) {
+      tail.link = link;
+    }
+    spans.push(tail);
   }
   return spans;
 }
@@ -272,7 +391,11 @@ function safeTableCellSpans(text: string): MarkdownSpan[] {
     }
     const cleaned = withoutUnsafeImages(span.text);
     if (cleaned) {
-      spans.push({ text: cleaned, bold: span.bold, italic: span.italic, code: false });
+      const next: MarkdownSpan = { text: cleaned, bold: span.bold, italic: span.italic, code: false };
+      if (span.link) {
+        next.link = span.link;
+      }
+      spans.push(next);
     }
   }
   if (!spans.length) {
@@ -311,6 +434,7 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const paragraph: string[] = [];
+  const listIndents: number[] = [];
   const flush = (): void => {
     if (paragraph.length) {
       blocks.push(prose('paragraph', paragraph.join('\n')));
@@ -326,6 +450,7 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
     const fence = /^ {0,3}(`{3,}|~{3,})\s*([^\s`~]*)\s*.*$/.exec(line);
     const heading = /^ {0,3}(#{1,6})[ \t]+(.+)$/.exec(line);
     const quote = /^ {0,3}>[ \t]?(.*)$/.exec(line);
+    const rule = /^ {0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/.test(line);
     const list = /^([ \t]*)([-+*]|\d{1,9}[.)])[ \t]+(.+)$/.exec(line);
     let tableHeader: string[] = [];
     let tableDivider: string[] = [];
@@ -337,6 +462,7 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
     }
     if (fence) {
       flush();
+      listIndents.length = 0;
       const code: string[] = [];
       const close = new RegExp('^ {0,3}' + fence[1].charAt(0) + '{' + fence[1].length.toString() + ',}\\s*$');
       while (index + 1 < lines.length && !close.test(lines[index + 1])) {
@@ -349,6 +475,7 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
         marker: '', language: fence[2], spans: [] });
     } else if (isTableDivider(tableDivider, tableHeader.length)) {
       flush();
+      listIndents.length = 0;
       const tableStart = index;
       const aligns = tableDivider.map(tableAlign);
       const header = buildTableRow(tableHeader, aligns, tableHeader.length);
@@ -373,9 +500,11 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
       index = end - 1;
     } else if (heading) {
       flush();
+      listIndents.length = 0;
       blocks.push(prose('heading', heading[2].replace(/[ \t]+#+[ \t]*$/, ''), heading[1].length));
     } else if (quote) {
       flush();
+      listIndents.length = 0;
       const quoted = [quote[1]];
       let next = /^ {0,3}>[ \t]?(.*)$/.exec(lines[index + 1] ?? '');
       while (next) {
@@ -384,11 +513,23 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
         next = /^ {0,3}>[ \t]?(.*)$/.exec(lines[index + 1] ?? '');
       }
       blocks.push(prose('quote', quoted.join('\n')));
+    } else if (rule) {
+      flush();
+      listIndents.length = 0;
+      blocks.push({ kind: 'hr', text: '', level: 0, marker: '', language: '', spans: [] });
     } else if (list) {
       flush();
+      const indent = list[1].replace(/\t/g, '  ').length;
+      while (listIndents.length && listIndents[listIndents.length - 1] > indent) {
+        listIndents.pop();
+      }
+      if (!listIndents.length || indent > listIndents[listIndents.length - 1]) {
+        listIndents.push(indent);
+      }
       const marker = list[2].length === 1 ? '•' : list[2];
-      blocks.push(prose('list', list[3], Math.min(Math.floor(list[1].replace(/\t/g, '  ').length / 2), 3), marker));
+      blocks.push(prose('list', list[3], Math.min(listIndents.length - 1, 3), marker));
     } else {
+      listIndents.length = 0;
       paragraph.push(line);
     }
   }
@@ -407,6 +548,9 @@ function spansHaveText(spans: MarkdownSpan[]): boolean {
 }
 
 export function markdownBlockHasText(block: MarkdownBlock): boolean {
+  if (block.kind === 'hr') {
+    return true;
+  }
   if (block.kind === 'code') {
     return spansHaveText([{ text: block.text, bold: false, italic: false, code: true }]);
   }

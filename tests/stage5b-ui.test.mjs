@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { activityHeader, sameTranscriptMessage, transcriptRows } from '../entry/src/main/ets/ui/models/ChatTranscript.ets';
-import { chatSections, parseInline, parseMarkdown } from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
+import { chatSections, parseInline, parseMarkdown, resolveLocalImageFileLink, resolveWorkspaceFileLink }
+  from '../entry/src/main/ets/ui/models/ChatMarkdown.ets';
+import { ChatTailCache } from '../entry/src/main/ets/storage/ChatTailCache.ets';
 import { parseThemeMode, themeLabel } from '../entry/src/main/ets/ui/theme/Theme.ets';
 import { widthClass } from '../entry/src/main/ets/ui/theme/WindowLayout.ets';
 
@@ -17,6 +19,80 @@ test('Markdown identifies title levels, lists, quotes and blank-line-separated p
     ['list', 0, '3.', '三'],
     ['quote', 0, '', '甲\n乙']
   ]);
+});
+
+test('Markdown parses thematic breaks and display links including inline code inside links', () => {
+  const blocks = parseMarkdown('上文\n---\n- - -\n***\n___\n下文');
+  assert.deepEqual(blocks.map(block => block.kind), ['paragraph', 'hr', 'hr', 'hr', 'hr', 'paragraph']);
+  assert.deepEqual(parseMarkdown('--- a/file.ets').map(block => block.kind), ['paragraph']);
+  assert.deepEqual(parseMarkdown('| A | B |\n| --- | --- |').map(block => block.kind), ['table']);
+  const spans = parseInline('见 [Index.ets](file:///D:/repo/Index.ets) 和 [`.sign/sign-config.json5`](file:///D:/repo/.sign/sign-config.json5) 及 **[官网](https://example.com)**');
+  assert.deepEqual(
+    spans.filter(span => span.link).map(({ text, code, bold, link }) => ({ text, code, bold, link })),
+    [
+      { text: 'Index.ets', code: false, bold: false, link: 'file:///D:/repo/Index.ets' },
+      { text: '.sign/sign-config.json5', code: true, bold: false, link: 'file:///D:/repo/.sign/sign-config.json5' },
+      { text: '官网', code: false, bold: true, link: 'https://example.com' }
+    ]
+  );
+  assert.deepEqual(
+    parseMarkdown('1. 一级\n    - 四空格二级\n      - 三级\n2. 回到一级\n   - 三空格二级')
+      .map(({ level, marker }) => [level, marker]),
+    [[0, '1.'], [1, '•'], [2, '•'], [0, '2.'], [1, '•']]
+  );
+  assert.equal(spans.some(span => span.itemNumber !== undefined), false);
+});
+
+test('resolveWorkspaceFileLink maps in-workspace file URIs to safe relative paths and rejects escapes', () => {
+  assert.equal(
+    resolveWorkspaceFileLink('file:///D:/project/OrcaNext/entry/src/main/ets/ui/ChatPane.ets#L10-L20', 'D:\\project\\OrcaNext'),
+    'entry/src/main/ets/ui/ChatPane.ets'
+  );
+  assert.equal(
+    resolveWorkspaceFileLink('file:///d%3A/project/OrcaNext/tests/stage5b-ui.test.mjs?line=36', 'D:/project/OrcaNext/'),
+    'tests/stage5b-ui.test.mjs'
+  );
+  assert.equal(resolveWorkspaceFileLink('file:///Users/dev/repo/src/app.ts', '/Users/dev/repo'), 'src/app.ts');
+  assert.equal(resolveWorkspaceFileLink('file:///D:/project/OrcaNext2/a.ets', 'D:\\project\\OrcaNext'), '');
+  assert.equal(resolveWorkspaceFileLink('file:///C:/other/cap.jpeg', 'D:\\project\\OrcaNext'), '');
+  assert.equal(resolveWorkspaceFileLink('file:///D:/project/OrcaNext/../secret.txt', 'D:\\project\\OrcaNext'), '');
+  assert.equal(resolveWorkspaceFileLink('https://example.com/a.ts', 'D:\\project\\OrcaNext'), '');
+});
+
+test('resolveLocalImageFileLink allows explicit local image URIs and rejects non-images or escapes', () => {
+  assert.deepEqual(
+    resolveLocalImageFileLink('file:///C:/Users/changan/scratch/cap_final.jpeg'),
+    { kind: 'image', source: 'C:/Users/changan/scratch/cap_final.jpeg', title: 'cap_final.jpeg', allowOutsideWorktree: true }
+  );
+  assert.deepEqual(
+    resolveLocalImageFileLink('file:///C:/Users/changan/My%20Shot/%E6%88%AA%E5%9B%BE.PNG#preview'),
+    { kind: 'image', source: 'C:/Users/changan/My Shot/截图.PNG', title: '截图.PNG', allowOutsideWorktree: true }
+  );
+  assert.equal(resolveLocalImageFileLink('file:///C:/Users/changan/secret.env'), undefined);
+  assert.equal(resolveLocalImageFileLink('file:///C:/Users/../cap.jpeg'), undefined);
+  assert.equal(resolveLocalImageFileLink('file:///C:/[长凭证已省略].jpeg'), undefined);
+  assert.equal(resolveLocalImageFileLink('https://example.com/cap.jpeg'), undefined);
+  assert.equal(resolveLocalImageFileLink('file://relative/cap.jpeg'), undefined);
+});
+
+test('ChatTailCache preserves long file:// links while still redacting bare long credentials', async () => {
+  const longFile = 'file:///C:/Users/changan/AppData/Roaming/orca/agy-sessions/63d1023a0f834d1197c8ba94ea9eec5a/brain/c6dda23c-4225-4668-82a9-211862bbdccf/scratch/cap_final.jpeg';
+  const bareSecret = 'A'.repeat(56);
+  let saved = '';
+  const cache = new ChatTailCache('', async value => { saved = value; });
+  cache.restore([{
+    hostId: 'host', pairing: 'pair', sessionId: 'chat', epoch: 'e1',
+    items: [{
+      itemId: 'm1', sequence: 1, revision: 1,
+      body: { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text: `[cap_final.jpeg](${longFile}) ${bareSecret}` }] }
+    }]
+  }]);
+  const body = cache.read('host', 'chat').items[0].body;
+  const text = body.blocks?.[0]?.text ?? body.text ?? '';
+  assert.ok(text.includes(longFile));
+  assert.ok(!text.includes(bareSecret));
+  assert.ok(text.includes('[长凭证已省略]'));
+  assert.equal(saved, '');
 });
 
 test('Markdown highlights emphasis and code without removing unmatched or escaped markers', () => {
@@ -168,7 +244,7 @@ test('neither hidden boundaries nor uncertain work can join file and tool groups
     { kind: 'tool-result', callId: 'a', state: 'completed' }]));
   assert.equal(split.length, 3);
   const [mixed] = transcriptRows(projectWork([{ ...completed, state: 'running' }, { ...completed, exitCode: 1 }]));
-  assert.deepEqual([mixed.runningCount, mixed.failedCount, mixed.defaultExpanded], [1, 1, true]);
+  assert.deepEqual([mixed.runningCount, mixed.failedCount, mixed.defaultExpanded], [1, 1, false]);
 });
 
 test('chat keeps approval, standalone diffs, and tool work from different turns separate', () => {

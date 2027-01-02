@@ -37,7 +37,7 @@ function fixture(t, initial = record(agents)) {
 }
 
 test('logical tab ids survive rearrangement and More routes, unrelated pages only keep a safe root', () => {
-  for (const tab of ['feed', 'agents', 'activity', 'bot', 'usage', 'tasks', 'automation', 'artifacts']) {
+  for (const tab of ['feed', 'agents', 'workspace', 'activity', 'bot', 'usage', 'tasks', 'automation', 'artifacts']) {
     assert.equal(launchTab(tab, []), tab);
     const place = record(launchRoot(tab, 'h'));
     assert.deepEqual(decode(place), place);
@@ -47,7 +47,8 @@ test('logical tab ids survive rearrangement and More routes, unrelated pages onl
     assert.equal(launchTab('feed', [name, 'session']), tab);
     assert.equal(launchTab(tab, []), tab);
   }
-  assert.equal(launchTab('workspace', ['settings']), 'feed');
+  assert.equal(launchTab('workspace', ['settings']), 'workspace');
+  assert.equal(launchTab('settings', ['other']), 'feed');
   assert.deepEqual(launchRoot('tasks', ''), feed);
   assert.deepEqual(launchRoot('agents', 'ignored'), agents);
   for (const route of [chat, session, { tab: 'bot', kind: 'bot', hostId: 'one', botId: 'a' },
@@ -67,7 +68,7 @@ test('read and write both reject unknown fields, one-shot params, extra identifi
   for (const bad of [{ ...feed, hostId: 'extra' }, { ...agents, botId: 'x' }, { ...chat, kind: 'bot' },
     { ...chat, tab: 'more' }, { ...chat, tab: 1 }, { ...chat, kind: 'bot-items' },
     { ...session, hostId: undefined }, { ...chat, chatId: null }, { ...feed, kind: 'group' },
-    { ...agents, tab: 'workspace' }, { ...agents, tab: 'settings' }, { ...agents, tab: 'tasks' }]) {
+    { ...agents, tab: 'settings' }, { ...agents, tab: 'tasks' }]) {
     assert.equal(decode(record(bad)), undefined);
   }
   assert.equal(decodeLaunchPlace('{"__proto__":{},"tab":"feed","kind":"tab","leftAt":0,"attempts":0}'), undefined);
