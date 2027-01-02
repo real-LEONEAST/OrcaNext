@@ -100,6 +100,10 @@ export struct WorkspaceTools {
     if (this.requestedDiff && this.mode === 'git') {
       this.path = this.requestedDiff;
       this.openDiff(this.requestedDiff);
+    } else if (this.requestedDiff && this.mode === 'files') {
+      const cut = this.requestedDiff.lastIndexOf('/');
+      this.folder = cut > 0 ? this.requestedDiff.slice(0, cut) : '';
+      this.preview(this.requestedDiff);
     } else {
       this.load();
     }

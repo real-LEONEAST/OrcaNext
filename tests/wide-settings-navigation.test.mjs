@@ -64,8 +64,8 @@ function preferences(wide) {
 
 test('rail and More track the current order, including a tab moved across the three-slot boundary', () => {
   const initial = resolveCompactBottomTabs();
-  assert.deepEqual(initial, ['feed', 'bot', 'agents', 'activity', 'more']);
-  const order = moveTabOrderItem([...initial.slice(1, -1), ...resolveMoreSheetTabs()], 5, 0);
+  assert.deepEqual(initial, ['feed', 'bot', 'agents', 'workspace', 'more']);
+  const order = moveTabOrderItem([...initial.slice(1, -1), ...resolveMoreSheetTabs()], 6, 0);
   assert.deepEqual(resolveCompactBottomTabs(order), ['feed', 'tasks', 'bot', 'agents', 'more']);
   const overflow = resolveMoreSheetTabs(order);
   const active = (section, route = '', open = false, rail = true) =>
@@ -76,13 +76,13 @@ test('rail and More track the current order, including a tab moved across the th
   assert.equal(active('activity', '', false, false), 'more');
   assert.equal(active('feed', 'agent-activity', false, false), 'more');
   assert.deepEqual(resolveRailTabs(order), ['feed', ...order, 'more']);
-  assert.deepEqual(resolveRailTabs(), ['feed', 'bot', 'agents', 'activity', 'usage', 'automation', 'tasks', 'artifacts', 'more']);
+  assert.deepEqual(resolveRailTabs(), ['feed', 'bot', 'agents', 'workspace', 'activity', 'usage', 'automation', 'tasks', 'artifacts', 'more']);
   const old = Object.freeze(parseTabOrder('artifacts,tasks,usage'));
   assert.deepEqual(resolveCompactBottomTabs(old), ['feed', 'artifacts', 'tasks', 'usage', 'more']);
-  assert.deepEqual(resolveRailTabs(old), ['feed', 'artifacts', 'tasks', 'usage', 'bot', 'agents', 'activity', 'automation', 'more']);
+  assert.deepEqual(resolveRailTabs(old), ['feed', 'artifacts', 'tasks', 'usage', 'bot', 'agents', 'activity', 'automation', 'workspace', 'more']);
   assert.equal(active('feed', 'tasks'), 'tasks');
   assert.equal(active('feed', 'bot-chat'), 'bot');
-  assert.equal(active('feed', 'workspace'), 'agents');
+  assert.equal(active('feed', 'workspace'), 'workspace');
   assert.equal(active('agents', 'session'), 'agents');
   assert.equal(active('activity', 'settings'), 'settings');
   assert.equal(active('activity', 'settings', true), 'more');
@@ -316,4 +316,17 @@ test('default agent view has its own 16 vp top margin and retains internal spaci
   assert.match(card, /Column\(\) \{\s+GroupedCard\(\) \{\s+Column\(\{ space: 10 \}\)[^]*?智能体默认视图/);
   assert.match(card, /this\.setAgentDefaultView\(value\)[^]*?padding\(14\)\s+}\s+}\.width\('100%'\)\.margin\(\{ top: 16 \}\)/);
   assert.match(settings, /prefs\?\.putSync\(AGENT_VIEW_PREFERENCE_KEY, next\)/);
+});
+
+test('328 upgrades untouched defaults and avoids double counting asks in More', async () => {
+  const { tabNeedsYou } = await import('../entry/src/main/ets/ui/models/TabOrder.ets');
+  const old = ['bot', 'agents', 'activity', 'usage', 'automation', 'tasks', 'artifacts'];
+  assert.deepEqual(resolveCompactBottomTabs(parseTabOrder(JSON.stringify(old))), ['feed','bot','agents','workspace','more']);
+  assert.deepEqual(parseTabOrder(JSON.stringify({order:old, hidden:['bot']})), [...old,'workspace']);
+  assert.equal(tabNeedsYou('agents', 2, 3), 3);
+  assert.equal(tabNeedsYou('bot', 2, 3), 2);
+  assert.equal(tabNeedsYou('activity', 2, 3), 5);
+  assert.equal(tabNeedsYou('more', 2, 3, ['agents','bot','activity']), 5);
+  assert.equal(tabNeedsYou('more', 2, 3, ['bot']), 2);
+  assert.equal(tabNeedsYou('more', 2, 3, []), 0);
 });

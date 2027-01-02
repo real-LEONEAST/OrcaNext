@@ -311,7 +311,8 @@ function previewText(text: string): string {
     .replace(/\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{16,}|github_pat_[\w]{16,}|xox[baprs]-[\w-]{12,}|AKIA[A-Z0-9]{16}|AIza[\w-]{30,})\b/g,
       '[凭证已省略]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[凭证已省略]')
-    .replace(/\b[A-Za-z0-9+/_=-]{48,}\b/g, '[长凭证已省略]');
+    .replace(/file:\/\/[^\s<>"'\x60)]+|\b[A-Za-z0-9+/_=-]{48,}\b/g,
+      (match: string): string => /^file:\/\//i.test(match) ? match : '[长凭证已省略]');
   return safe.length > TEXT_LIMIT ? safe.slice(0, TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/, '') + '…' : safe;
 }
 

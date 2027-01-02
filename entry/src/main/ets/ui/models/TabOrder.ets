@@ -6,6 +6,7 @@ export type LockedTabId = 'feed' | 'more';
 export type ReorderableTabId =
   | 'bot'
   | 'agents'
+  | 'workspace'
   | 'usage'
   | 'activity'
   | 'automation'
@@ -21,6 +22,7 @@ export const COMPACT_CUSTOM_SLOT_COUNT = 3;
 export const DEFAULT_REORDERABLE_TABS: readonly ReorderableTabId[] = [
   'bot',
   'agents',
+  'workspace',
   'activity',
   'usage',
   'automation',
@@ -37,7 +39,8 @@ const LEGACY_FALLBACK_TABS: readonly ReorderableTabId[] = [
   'activity',
   'automation',
   'tasks',
-  'artifacts'
+  'artifacts',
+  'workspace'
 ];
 
 export function isReorderableTabId(value: string): boolean {
@@ -189,6 +192,16 @@ export function parseHiddenTabs(raw?: string): ReorderableTabId[] {
   }
 }
 
+export function tabNeedsYou(id: string, bots: number, threads: number, overflow: readonly string[] = []): number {
+  if (id === 'bot') return bots;
+  if (id === 'agents') return threads;
+  if (id === 'activity') return bots + threads;
+  if (id !== 'more') return 0;
+  // Activity already contains the same asks as Bots and Threads.
+  return Math.max(overflow.includes('activity') ? bots + threads : 0,
+    (overflow.includes('bot') ? bots : 0) + (overflow.includes('agents') ? threads : 0));
+}
+
 export function parseTabOrder(raw: Object | string | null | undefined): ReorderableTabId[] {
   if (Array.isArray(raw)) {
     return normalizeTabOrder(raw.map((entry: Object) => String(entry)));
@@ -206,6 +219,9 @@ export function parseTabOrder(raw: Object | string | null | undefined): Reordera
       return normalizeTabOrder((parsed as SavedTabs).order);
     }
     if (Array.isArray(parsed)) {
+      if (JSON.stringify(parsed) === '["bot","agents","activity","usage","automation","tasks","artifacts"]') {
+        return normalizeTabOrder();
+      }
       return normalizeTabOrder(parsed.map((entry: Object) => String(entry)));
     }
   } catch {

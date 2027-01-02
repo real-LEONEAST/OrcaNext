@@ -3,7 +3,7 @@ import { actionFocus } from './Chrome';
 import { UiIcon } from './IconControls';
 import { localized } from './models/Localized';
 import {
-  BottomTabId,
+  BottomTabId, tabNeedsYou,
   DEFAULT_REORDERABLE_TABS,
   ReorderableTabId,
   isDefaultTabOrder,
@@ -26,6 +26,7 @@ function tabTitle(id: BottomTabId): Resource {
     case 'feed': return $r('app.string.nav_activity');
     case 'bot': return $r('app.string.nav_bots');
     case 'agents': return $r('app.string.nav_sessions');
+    case 'workspace': return $r('app.string.nav_workspace');
     case 'usage': return $r('app.string.nav_usage_full');
     case 'activity': return $r('app.string.nav_activity_feed');
     case 'automation': return $r('app.string.nav_automation');
@@ -40,6 +41,7 @@ function tabGlyph(id: BottomTabId): Resource {
     case 'feed': return $r('app.media.nav_feed');
     case 'bot': return $r('app.media.nav_bots');
     case 'agents': return $r('app.media.nav_agents');
+    case 'workspace': return $r('app.media.repo_folder');
     case 'usage': return $r('app.media.nav_usage');
     case 'activity': return $r('app.media.ui_bell');
     case 'automation': return $r('app.media.nav_automation');
@@ -57,6 +59,7 @@ export struct MoreTabReorderView {
   @Prop @Watch('cancelDrag') hidden: ReorderableTabId[] = [];
   onVisibility: (order: ReorderableTabId[], hidden: ReorderableTabId[]) => void = () => {};
   @Prop botBadge: number = 0;
+  @Prop threadBadge: number = 0;
   onOpen: (id: BottomTabId) => void = () => {};
   onDragging: (dragging: boolean) => void = () => {};
   onChange: (order: ReorderableTabId[]) => void = () => {};
@@ -218,8 +221,8 @@ export struct MoreTabReorderView {
             .fontColor($r('app.color.orca_muted'))
           SymbolGlyph($r('sys.symbol.lock')).fontSize(15)
             .fontColor([$r('app.color.orca_muted')]).accessibilityLevel('no')
-        } else if (id === 'bot' && this.botBadge > 0) {
-          UnreadDotBadge({ count: this.botBadge, showCount: true, tone: 'danger' })
+        } else if (tabNeedsYou(id, this.botBadge, this.threadBadge) > 0) {
+          UnreadDotBadge({ count: tabNeedsYou(id, this.botBadge, this.threadBadge), showCount: true, tone: 'danger' })
         }
       }.width('100%')
     }.layoutWeight(1).height(ROW_HEIGHT).padding({ left: this.narrow ? 8 : 16, right: id === 'feed' ? 16 : 0 })

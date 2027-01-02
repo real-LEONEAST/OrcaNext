@@ -72,7 +72,7 @@ test('only available actions sit under the colored bubble, with compact desktop 
 
 test('hidden chat scrollbars preserve the three horizontal viewports, history position and nested scrolls', () => {
   const pane = read('ui/ChatPane.ets');
-  for (const [source, count] of [[markdown, 3], [message, 2], [pane, 7]]) {
+  for (const [source, count] of [[markdown, 3], [message, 2], [pane, 10]]) {
     assert.equal(source.match(/\.scrollBar\(BarState\.Off\)/g)?.length, count);
     assert.doesNotMatch(source, /\.scrollBar\(BarState\.(?:Auto|On)\)/);
   }

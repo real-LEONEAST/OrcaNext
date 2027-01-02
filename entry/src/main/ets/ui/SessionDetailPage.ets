@@ -47,6 +47,7 @@ import { closableCompletedTabs, publishedTabCount } from './models/OfficialParit
 import { TerminalPane } from './TerminalPane';
 import { WorkspaceTools } from './WorkspaceTools';
 import { workspacePath, workspaceReference } from '../rpc/WorkspaceRpc';
+import { resolveWorkspaceFileLink } from './models/ChatMarkdown';
 import { localized, localizedArgs } from './models/Localized';
 import { AGENT_VIEW_PREFERENCE_KEY, parseAgentViewPreference } from './models/Batch3aModels';
 import { PANEL_MS, PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY, motionAnimateParam } from './theme/Motion';
@@ -709,6 +710,18 @@ export struct SessionDetailPage {
     this.requestedDiff = relative;
     this.detailSheet = 'workspace';
     this.detailSheetOpen = true;
+  }
+
+  private openWorkspaceFileLink(rawUrl: string): boolean {
+    if (!this.worktree?.path || this.state !== ConnectionState.Connected) {
+      return false;
+    }
+    const relative = resolveWorkspaceFileLink(rawUrl, this.worktree.path);
+    if (!relative) {
+      return false;
+    }
+    this.openTools('files', relative);
+    return true;
   }
 
   private referenceFile(path: string): void {
@@ -1919,6 +1932,7 @@ export struct SessionDetailPage {
                 gestureInset: this.gestureInset, draft: this.activeDraft, disclosures: this.disclosures,
                 worktreeId: this.worktree!.id, cacheTabId: this.selected?.id ?? this.selectedId,
                 onDiff: (path: string) => this.openTools('git', path),
+                onOpenFile: (url: string): boolean => this.openWorkspaceFileLink(url),
                 onReplace: (id: string) => {
                   if (this.visible && this.views[0]?.key === view.key) {
                     this.createdSession(id, this.selected ? tabAgent(this.selected) : '');

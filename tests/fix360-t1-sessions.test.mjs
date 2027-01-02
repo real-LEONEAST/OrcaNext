@@ -28,7 +28,7 @@ const bell = item.match(/if \(([^\n]+)\) \{\n\s+UnreadBellIcon\(/)[1];
 const label = part(item, '.accessibilityText(', ')\n    .onClick').slice('.accessibilityText('.length);
 const eligible = part(read('ets/ui/ActivityPage.ets'), 'export function eligibleActivity', '@Component')
   .replace('export ', '');
-const methods = part(index, '  private sessionBatchRows()', '  private sessionSegmentOptions()') +
+const methods = part(index, '  private sessionBatchRows()', '  private currentSessionRow(') +
   part(index, '  private currentSessionRow(', '  @Builder\n  sessionFilterOptionRow(')
     .replace('  @Builder\n', '').replace('SessionActivityRowItem({', 'return ({') +
   part(index, '  private agentsListed()', '  // The first button centre');
@@ -51,7 +51,7 @@ function fixture(agents, workspaceUnread = false) {
   } }, {});
   const client = { listHostSnapshots: () => [host], getHostSnapshot: () => host, rpcFor: () => rpc };
   const page = Object.assign(new Page(), { client, agentFilterHost: '', sessionQuery: '', agentSortMode: 'recent',
-    sessionSubTab: 'sessions', clearedDoneKeys: [], navigationRequest: 1, homeBots: [], tabInteractive: () => true,
+    clearedDoneKeys: [], navigationRequest: 1, homeBots: [], tabInteractive: () => true,
     getUIContext: () => ({ getPromptAction: () => ({ showToast: ({ message }) => messages.push(message) }) }) });
   const feed = page.agentFeed = new AgentFeed(client, snapshot => { page.agentRows = snapshot.rows; });
   const rows = agentActivityRows('pc', 'Desktop', { worktrees: [

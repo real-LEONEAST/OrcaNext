@@ -58,7 +58,7 @@ export struct ActiveConversationRow {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
           if (agentWorking(this.row.status)) {
-            WorkingSpinnerRing({ ringSize: 16, paused: this.paused, label: this.statusLabel() })
+            WorkingSpinnerRing({ dots: true, ringSize: 16, paused: this.paused, label: this.statusLabel() })
           } else if (agentMonitoring(this.row.status)) {
             MonitoringWaveIcon({ iconSize: 15, label: this.statusLabel() })
           } else {

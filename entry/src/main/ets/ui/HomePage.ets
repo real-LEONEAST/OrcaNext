@@ -244,6 +244,7 @@ export struct HomePage {
   @State private query: string = '';
   @State private startOpen: boolean = false;
   @State private creatingBot: boolean = false;
+  @StorageProp('orcaLastSentBot') private lastSentBot: string = '';
   @StorageProp('orcaEffectiveTheme') private theme: string = 'light';
   private createBusy = false;
   private afterStart?: 'bot' | 'workspace';
@@ -476,8 +477,11 @@ export struct HomePage {
   }
 
   private sideChats(): HomeBotRow[] {
-    return this.catalogRows.filter(row => !row.stale && !row.bot.paused &&
+    const rows = this.catalogRows.filter(row => !row.stale && !row.bot.paused &&
       this.botHosts.some(host => host.hostId === row.hostId && host.creation?.mobile));
+    const recent = rows.findIndex(row => row.key === this.lastSentBot);
+    if (recent > 0) rows.unshift(rows.splice(recent, 1)[0]);
+    return rows;
   }
 
   private start(): void {
@@ -492,7 +496,8 @@ export struct HomePage {
 
   private sideChatLabel(row: HomeBotRow): string {
     const duplicate = this.botHosts.some(host => host.hostName === row.hostName && host.hostId !== row.hostId);
-    return row.bot.name + ' · ' + row.hostName + (duplicate ? ' · ' + row.hostId.slice(-6) : '');
+    const prefix = row.key === this.lastSentBot ? localized($r('app.string.bot_recent_chat')) + ' · ' : '';
+    return prefix + row.bot.name + ' · ' + row.hostName + (duplicate ? ' · ' + row.hostId.slice(-6) : '');
   }
 
   private startSideChat(row: HomeBotRow): void {
@@ -518,10 +523,11 @@ export struct HomePage {
   }
 
   @Builder
-  private startButton(label: string, action: () => void) {
+  private startButton(label: string, action: () => void, preferred: boolean = false) {
     Button(label, { type: ButtonType.Normal }).width('100%').constraintSize({ minHeight: 52 })
-      .borderRadius(RADIUS.control).fontColor($r('app.color.orca_ink')).backgroundColor($r('app.color.orca_raised'))
-      .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(action)
+      .borderRadius(RADIUS.control).fontColor(preferred ? $r('app.color.orca_on_primary') : $r('app.color.orca_ink'))
+      .backgroundColor(preferred ? $r('app.color.orca_accent') : $r('app.color.orca_raised'))
+      .defaultFocus(preferred).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).onClick(action)
   }
 
   @Builder
@@ -543,8 +549,8 @@ export struct HomePage {
         if (this.sideChats().length) {
           Text($r('app.string.home_start_side')).fontSize(14).fontColor($r('app.color.orca_secondary'))
           ForEach(this.sideChats(), (row: HomeBotRow) => {
-            this.startButton(this.sideChatLabel(row), () => this.startSideChat(row))
-          }, (row: HomeBotRow) => JSON.stringify([row.key, row.bot.name, row.hostName]))
+            this.startButton(this.sideChatLabel(row), () => this.startSideChat(row), row.key === this.lastSentBot)
+          }, (row: HomeBotRow) => JSON.stringify([row.key, row.bot.name, row.hostName, row.key === this.lastSentBot]))
         }
       }.width('100%').constraintSize({ maxWidth: 640 }).padding(SCREEN_INSET)
         .alignItems(HorizontalAlign.Start)

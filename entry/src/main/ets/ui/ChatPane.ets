@@ -39,7 +39,7 @@ import {
 import {
   ChatContextUsage, ChatModelChoice, ChatOptionChoice, ChatOptions, ChatPermissionChoice, chatContextLabel,
   chatPermissionLabel,
-  chatPermissions, mergeChatContext
+  chatPermissions, mergeChatContext, modelEfforts, modelSections, ModelSection
 } from '../rpc/ChatComposerOptions';
 import { workspaceReference } from '../rpc/WorkspaceRpc';
 import { ConnectionState, SessionSubscription } from '../session/HostSession';
@@ -109,6 +109,7 @@ export struct ChatPane {
   @Prop agent: string = '';
   @Prop @Watch('checkMediaTarget') worktreeId: string = '';
   @Prop botId: string = '';
+  onBotSent?: (host: string, bot: string) => void;
   @Prop botHome: boolean = false;
   @Prop @Watch('checkMediaTarget') botFolderWorkspaceId: string = '';
   @Prop cacheTabId: string = '';
@@ -120,6 +121,7 @@ export struct ChatPane {
   @Prop @Watch('syncElapsedTimer') activeTasks: AgentActivityRow[] = [];
   @Prop canOpenTask: boolean = false;
   onDiff: (path: string) => void = () => {};
+  onOpenFile: (url: string) => boolean = () => false;
   onReplace: (id: string) => void = () => {};
   onOpenItem: OpenChatItem = () => {};
   onOpenTask: (row: AgentActivityRow) => void = () => {};
@@ -280,6 +282,7 @@ export struct ChatPane {
   private photoHistoryPages = 0;
   private photoCursor = -1;
   @State private unreadBelow: boolean = false;
+  private readonly modelScroller = new ListScroller();
   private readonly dockScroller = new Scroller();
   @State private dockHeight: number = COMPOSER_MIN_HEIGHT + SPACING.sm;
   @State private dockContentHeight: number = 0;
@@ -1822,7 +1825,7 @@ export struct ChatPane {
 
   private effortChoices(): ChatOptionChoice[] {
     const model = this.models().find(row => row.id === this.chatOptions?.current.model);
-    return (model?.efforts ?? []).concat(model?.chatEfforts ?? []);
+    return modelEfforts(model);
   }
 
   private filteredSlashChoices(query: string = composerToken(this.draft.text)?.query ?? '', kind: string = ''): SlashCommand[] {
@@ -2286,10 +2289,72 @@ export struct ChatPane {
     }
   }
 
-  private optionModels(): ChatModelChoice[] {
-    const query = this.optionQuery.trim().toLowerCase();
-    return this.models().filter(model => model.label.toLowerCase().includes(query) ||
-      model.id.toLowerCase().includes(query));
+  private modelGroups(): ModelSection[] {
+    return modelSections(this.models(), this.optionQuery, localized($r('app.string.model_group_other')));
+  }
+
+  @Builder
+  modelHeading(title: string) {
+    Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.orca_secondary'))
+      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      .padding({ left: 12, right: 12, top: 8, bottom: 8 }).backgroundColor($r('app.color.orca_raised'))
+  }
+
+  @Builder
+  modelPicker() {
+    if (this.effortChoices().length > 0) {
+      Column({ space: 6 }) {
+        Text($r('app.string.model_effort_title')).fontSize(13).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.orca_secondary'))
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach(this.effortChoices(), (choice: ChatOptionChoice) => {
+              Button(choice.label || choice.value, { type: ButtonType.Normal })
+                .fontSize(14).height(38).borderRadius(10).padding({ left: 12, right: 12 })
+                .backgroundColor(choice.value === this.chatOptions?.current.effort ?
+                  $r('app.color.orca_accent') : $r('app.color.orca_raised'))
+                .fontColor(choice.value === this.chatOptions?.current.effort ?
+                  $r('app.color.orca_on_primary') : $r('app.color.orca_ink'))
+                .enabled(this.canChangeOption()).accessibilitySelected(choice.value === this.chatOptions?.current.effort)
+                .onClick(() => this.chooseOption('effort', choice.value, false))
+            }, (choice: ChatOptionChoice) => JSON.stringify([choice.value, choice.label]))
+          }
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(12).borderRadius(12)
+        .backgroundColor($r('app.color.orca_panel'))
+    }
+    if (this.catalogLoading) {
+      this.optionNote(localized($r('app.string.agent22_model_loading')))
+    } else if (!this.modelGroups().length) {
+      this.optionNote(localized($r('app.string.no_matching_models')))
+    }
+    Row({ space: 6 }) {
+      List({ scroller: this.modelScroller }) {
+        ForEach(this.modelGroups(), (group: ModelSection) => {
+          ListItemGroup({ header: this.modelHeading(group.title) }) {
+            ForEach(group.items, (model: ChatModelChoice) => {
+              ListItem() {
+                this.optionRow(model.label || model.id, model.label !== model.id ? model.id : '', this.canChangeOption(),
+                  () => this.chooseOption('model', model.id, false), model.id === this.chatOptions?.current.model)
+              }
+            }, (model: ChatModelChoice) => model.id)
+          }.divider({ strokeWidth: 0.5, color: $r('app.color.orca_outline'), startMargin: 12 })
+        }, (group: ModelSection) => JSON.stringify(group) + (this.chatOptions?.current.model ?? ''))
+      }.sticky(StickyStyle.Header).layoutWeight(1).height('100%').borderRadius(12).clip(true)
+        .scrollBar(BarState.Off).backgroundColor($r('app.color.orca_panel'))
+      if (this.modelGroups().length > 1) {
+        Scroll() {
+          Column({ space: 4 }) {
+            ForEach(this.modelGroups(), (group: ModelSection, index: number) => {
+              Button(group.title, { type: ButtonType.Normal }).width(68).height(40).fontSize(12)
+                .padding({ left: 3, right: 3 }).borderRadius(10).backgroundColor($r('app.color.orca_raised'))
+                .fontColor($r('app.color.orca_accent')).accessibilityText(group.title)
+                .onClick(() => this.modelScroller.scrollToIndex(index, false, ScrollAlign.START))
+            }, (group: ModelSection, index: number) => index.toString() + ':' + group.title)
+          }
+        }.height('100%').width(68).scrollBar(BarState.Off).align(Alignment.Top)
+      }
+    }.layoutWeight(1).width('100%')
   }
 
   private chooseComposerCommand(command: SlashCommand): void {
@@ -2305,6 +2370,9 @@ export struct ChatPane {
     const owner = this.chatCurrent;
     const text = draft.text;
     if (await this.setChatOption(key, value) && (!owner || owner()) && draft === this.draft) {
+      if (key === 'model' && !close && this.optionOpen && this.optionKind === 'model') {
+        this.loadModelCatalog();
+      }
       if (close) {
         this.optionOpen = false;
       }
@@ -3283,6 +3351,8 @@ export struct ChatPane {
     this.draft.sending = true;
     try {
       if (draft.attachments.length) draft.traceAttachment('submit', draft.attachments.length);
+      const sentHost = this.hostId;
+      const sentBot = this.botId;
       const result = await rpc.sendChat(message);
       if (draft.attachments.length) draft.traceAttachment(result.ok ? 'confirmed' : 'unconfirmed');
       if (draft.retired || draft.pendingSend !== message) return;
@@ -3291,6 +3361,7 @@ export struct ChatPane {
         if (this.optionsAttempt) this.syncChatOptions();
       }
       if (result.ok) {
+        if (sentBot && valid()) this.onBotSent?.(sentHost, sentBot);
         this.settleSend(message, draft, valid());
         if (valid()) this.sendProblem = '';
       } else {
@@ -3954,69 +4025,60 @@ export struct ChatPane {
       if (this.sendProblem) {
         this.optionNote(this.sendProblem)
       }
-      Scroll() {
-        Column({ space: this.optionKind === 'add' || this.optionKind === 'settings' ? 10 : 0 }) {
-          if (this.optionKind === 'add') {
-            this.composerAddOptions()
-          } else if (this.optionKind === 'settings') {
-            this.composerSessionSettings()
-          } else if (this.optionKind === 'goal') {
-            this.goalSettings()
-          } else if (this.optionKind === 'mcp') {
-            this.mcpSettings()
-          } else if (this.optionKind === 'model') {
-            ForEach(this.optionModels(), (model: ChatModelChoice, index: number) => {
-              if (index > 0) {
-                this.optionDivider(12)
+      if (this.optionKind === 'model') {
+        this.modelPicker()
+      } else {
+        Scroll() {
+          Column({ space: this.optionKind === 'add' || this.optionKind === 'settings' ? 10 : 0 }) {
+            if (this.optionKind === 'add') {
+              this.composerAddOptions()
+            } else if (this.optionKind === 'settings') {
+              this.composerSessionSettings()
+            } else if (this.optionKind === 'goal') {
+              this.goalSettings()
+            } else if (this.optionKind === 'mcp') {
+              this.mcpSettings()
+            } else if (this.optionKind === 'effort') {
+              ForEach(this.effortChoices(), (choice: ChatOptionChoice, index: number) => {
+                if (index > 0) {
+                  this.optionDivider(12)
+                }
+                this.optionRow(choice.label || choice.value, '', this.canChangeOption(),
+                  () => this.chooseOption('effort', choice.value), choice.value === this.chatOptions?.current.effort)
+              }, (choice: ChatOptionChoice) => choice.value)
+            } else if (this.optionKind === 'files') {
+              ForEach(this.sheetFiles, (path: string, index: number) => {
+                if (index > 0) {
+                  this.optionDivider(12)
+                }
+                this.optionRow(path, '', this.online, () => this.addSheetFile(path))
+              }, (path: string) => path)
+              if (this.sheetLoading || this.sheetStatus || this.sheetFiles.length === 0) {
+                this.optionNote(this.sheetLoading ? localized($r('app.string.loading_workspace_files')) : this.sheetStatus || localized($r('app.string.no_matching_files')))
               }
-              this.optionRow(model.label || model.id, model.label !== model.id ? model.id : '', this.canChangeOption(),
-                () => this.chooseOption('model', model.id), model.id === this.chatOptions?.current.model)
-            }, (model: ChatModelChoice) => model.id + ':' + (model.id === this.chatOptions?.current.model))
-            if (this.catalogLoading) {
-              this.optionNote(localized($r('app.string.agent22_model_loading')))
-            } else if (this.optionModels().length === 0) {
-              this.optionNote(localized($r('app.string.no_matching_models')))
-            }
-          } else if (this.optionKind === 'effort') {
-            ForEach(this.effortChoices(), (choice: ChatOptionChoice, index: number) => {
-              if (index > 0) {
-                this.optionDivider(12)
+            } else {
+              if (!this.canInsertSlash()) {
+                this.optionNote(localized($r('app.string.insert_after_draft')))
               }
-              this.optionRow(choice.label || choice.value, '', this.canChangeOption(),
-                () => this.chooseOption('effort', choice.value), choice.value === this.chatOptions?.current.effort)
-            }, (choice: ChatOptionChoice) => choice.value)
-          } else if (this.optionKind === 'files') {
-            ForEach(this.sheetFiles, (path: string, index: number) => {
-              if (index > 0) {
-                this.optionDivider(12)
+              ForEach(this.slashChoices(this.optionQuery.trim().toLowerCase(),
+                this.optionKind === 'skills' ? 'skill' : 'command', 100), (command: SlashCommand, index: number) => {
+                if (index > 0) {
+                  this.optionDivider(12)
+                }
+                this.optionRow('/' + command.name, command.description ?? '', this.canInsertSlash(),
+                  () => this.chooseComposerCommand(command))
+              }, (command: SlashCommand) => command.name)
+              if (this.slashChoices(this.optionQuery.trim().toLowerCase(),
+                this.optionKind === 'skills' ? 'skill' : 'command', 100).length === 0) {
+                this.optionNote(this.commandsLoading ? localized($r('app.string.loading_session_options')) : localized($r('app.string.no_matching_options')))
               }
-              this.optionRow(path, '', this.online, () => this.addSheetFile(path))
-            }, (path: string) => path)
-            if (this.sheetLoading || this.sheetStatus || this.sheetFiles.length === 0) {
-              this.optionNote(this.sheetLoading ? localized($r('app.string.loading_workspace_files')) : this.sheetStatus || localized($r('app.string.no_matching_files')))
             }
-          } else {
-            if (!this.canInsertSlash()) {
-              this.optionNote(localized($r('app.string.insert_after_draft')))
-            }
-            ForEach(this.slashChoices(this.optionQuery.trim().toLowerCase(),
-              this.optionKind === 'skills' ? 'skill' : 'command', 100), (command: SlashCommand, index: number) => {
-              if (index > 0) {
-                this.optionDivider(12)
-              }
-              this.optionRow('/' + command.name, command.description ?? '', this.canInsertSlash(),
-                () => this.chooseComposerCommand(command))
-            }, (command: SlashCommand) => command.name)
-            if (this.slashChoices(this.optionQuery.trim().toLowerCase(),
-              this.optionKind === 'skills' ? 'skill' : 'command', 100).length === 0) {
-              this.optionNote(this.commandsLoading ? localized($r('app.string.loading_session_options')) : localized($r('app.string.no_matching_options')))
-            }
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start)
-          .backgroundColor(this.optionKind === 'add' || this.optionKind === 'settings' ?
-            Color.Transparent : $r('app.color.orca_panel')).borderRadius(12).clip(true)
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
-        .scrollBar(BarState.Off)
+          }.width('100%').alignItems(HorizontalAlign.Start)
+            .backgroundColor(this.optionKind === 'add' || this.optionKind === 'settings' ?
+              Color.Transparent : $r('app.color.orca_panel')).borderRadius(12).clip(true)
+        }.width('100%').layoutWeight(1).align(Alignment.Top)
+          .scrollBar(BarState.Off)
+      }
     }.width('100%').height('100%').padding({ left: 16, right: 16, top: 0, bottom: 12 })
   }
 
@@ -4070,7 +4132,7 @@ export struct ChatPane {
               service: this.service, botId: this.botId, caps: this.caps,
               canAnswer: this.canAnswerItems(),
               onItemsChanged: this.onItemsChanged, onSourceChat: (chatId: string) => this.onSourceChat(chatId),
-              canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff })
+              canOpenDiff: !!this.worktreeId && this.online, onDiff: this.onDiff, onOpenFile: this.onOpenFile })
           }.width('100%').justifyContent(FlexAlign.Center)
             .onSizeChange((before, after) => {
               if (before.height && before.height !== after.height) {

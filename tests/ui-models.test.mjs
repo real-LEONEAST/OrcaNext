@@ -502,3 +502,16 @@ test('late approval success and failure cannot settle, refence or restart a repl
     feed.close();
   }
 });
+
+test('model picker groups provider IDs, deduplicates choices and searches labels', async () => {
+  const { modelSections, modelEfforts } = await import('../entry/src/main/ets/rpc/ChatComposerOptions.ets');
+  const models = ['gpt-5', 'custom/m1', 'custom/m2', 'plain', 'plain', 'claude-x'].map(id => ({id,label:id}));
+  models[2].label = 'Fast';
+  const groups = modelSections(models, '', 'Other');
+  assert.deepEqual(groups.map(g => [g.title,g.items.length]), [['OpenAI',1],['custom',2],['Other',1],['Claude',1]]);
+  assert.deepEqual(modelSections(models, ' FAST ', 'Other')[0].items, [models[2]]);
+  assert.deepEqual(modelSections(models, 'absent', 'Other'), []);
+  const medium = {value:'medium', label:'Medium'}, high = {value:'high',label:'High'};
+  assert.deepEqual(modelEfforts({efforts:[medium],chatEfforts:[medium,high]}),[medium,high]);
+  assert.deepEqual(modelEfforts(),[]);
+});

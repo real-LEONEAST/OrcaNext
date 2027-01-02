@@ -135,7 +135,7 @@ import {
   resolveCompactBottomTabs,
   resolveMoreSheetTabs,
   resolveRailTabs,
-  serializeTabOrder
+  serializeTabOrder, tabNeedsYou
 } from '../ui/models/TabOrder';
 import { LIST_DIVIDER_WIDTH, NavigationTab, RAIL_WIDTH, selectedNavigationTab, wideLayout } from '../ui/models/WideNavigation';
 import { MoreTabReorderView } from '../ui/MoreTabReorderView';
@@ -2348,6 +2348,8 @@ struct BotDetail {
         } else {
           ForEach([this.chat.liveSessionId ?? this.chat.id], (sessionId: string) => {
             ChatPane({ service: this.service, hostId: this.route!.hostId,
+              onBotSent: (host: string, bot: string) =>
+                this.getUIContext().getSharedLocalStorage()?.get<ThemeStore>('orcaThemeStore')?.rememberSentBot(host, bot),
               gestureInset: this.gestureInset, sessionId, agent: this.chat.agent ?? '', onReplace: this.onReplace, botId: this.route!.bot.id,
               botHome: this.chat.home, botFolderWorkspaceId: this.route!.bot.folderWorkspaceId ?? '',
               worktreeId: this.chat.worktreeId ?? '', draft: this.draft, readOnly: this.readOnly(),
@@ -2404,7 +2406,7 @@ struct SessionActivityRowItem {
       Row({ space: 12 }) {
         Stack({ alignContent: Alignment.Center }) {
           if (agentWorking(this.row.status)) {
-            WorkingSpinnerRing({ ringSize: 16, label: this.statusText, paused: this.paused })
+            WorkingSpinnerRing({ dots: true, ringSize: 16, label: this.statusText, paused: this.paused })
           } else if (agentMonitoring(this.row.status)) {
             MonitoringWaveIcon({ iconSize: 15, label: this.statusText })
           } else {
@@ -2516,7 +2518,6 @@ struct Index {
   @State private workspaceDraft: WorkspaceCreateDraft = new WorkspaceCreateDraft();
   private readonly workspaceDrafts = new Map<string, WorkspaceCreateDraft>();
   private workspaceRequest = 0;
-  @State private sessionSubTab: string = 'sessions';
   @State private clearedDoneKeys: string[] = [];
   @State private clearedActivityKeys: string[] = [];
   @State private batchBusy: boolean = false;
@@ -2530,6 +2531,7 @@ struct Index {
   @State private moreDragging: boolean = false;
   @State private moreHidden: ReorderableTabId[] = [];
   @State private moreDraft: ReorderableTabId[] = [];
+  @State private threadsBadgeCount: number = 0;
   @State private botsBadgeCount: number = 0;
   @State @Watch('syncVisibleChat') private diagnosticsOpen: boolean = false;
   @State private diagnosticHost: string = '';
@@ -3179,6 +3181,7 @@ struct Index {
           this.feedSettled = snapshot.settled;
           this.activeAgentRows = snapshot.activeRows;
           this.hostActiveCounts = snapshot.summary.activeByHost;
+          this.threadsBadgeCount = snapshot.summary.needsYouCount;
           this.activeTotalCount = snapshot.summary.runningCount + snapshot.summary.needsYouCount;
           // Dismissing one banner must not rebuild the session list or resync the status notification.
           if (publishedRows === snapshot.rows && publishedWorktrees === snapshot.worktreeRows) return;
@@ -4402,7 +4405,7 @@ struct Index {
     let failed = 0;
     try {
       for (const row of targets) {
-        if (request !== this.navigationRequest || (sessions && this.sessionSubTab !== 'sessions')) break;
+        if (request !== this.navigationRequest) break;
         const epoch = epochs.get(row.hostId);
         const current = this.agentFeed.confirmedRows(row.hostId, epoch ?? -1)?.find(item => item.key === row.key);
         if (epoch === undefined || this.client.getHostSnapshot(row.hostId)?.connectionEpoch !== epoch ||
@@ -4437,7 +4440,7 @@ struct Index {
       if (action === 'clear-read') this.clearedActivityKeys = this.clearedActivityKeys.concat(cleared);
       refresh.forEach(hostId => this.agentFeed?.refreshHost(hostId));
       if (sessionRead) {
-        if (request === this.navigationRequest && this.sessionSubTab === 'sessions') {
+        if (request === this.navigationRequest) {
           this.showSessionReadResult(confirmed, unread - confirmed - failed, failed);
         }
       } else if (failed) {
@@ -4446,24 +4449,6 @@ struct Index {
     } finally {
       this.batchBusy = false;
     }
-  }
-
-  private sessionSegmentOptions(): SegmentOption[] {
-    return [
-      { value: 'sessions', label: localized($r('app.string.sessions_tab_sessions')) },
-      { value: 'workspaces', label: localized($r('app.string.sessions_tab_workspaces')) }
-    ];
-  }
-
-  @Builder
-  sessionSegmentBar() {
-    SegmentedControl({
-      options: this.sessionSegmentOptions(),
-      selected: this.sessionSubTab,
-      onChange: (value: string) => {
-        this.sessionSubTab = value;
-      }
-    })
   }
 
   // ForEach retains its original argument. Only the identity is stable across feed publications.
@@ -4651,22 +4636,13 @@ struct Index {
     Column() {
       Row() {
         PageTitle({ title: localized($r('app.string.nav_sessions')), showBack: false }).layoutWeight(1)
-        if (this.sessionSubTab === 'sessions') {
-          Button({ type: ButtonType.Normal }) {
-            UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
-          }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
-            .accessibilityText($r('app.string.detail_more_actions')).enabled(!this.batchBusy)
-            .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).bindMenu(this.sessionMenu())
-        }
+        Button({ type: ButtonType.Normal }) {
+          UiIcon({ glyph: $r('app.media.ui_ellipsis'), iconSize: 20, tint: $r('app.color.orca_ink') })
+        }.width(44).height(44).padding(0).borderRadius(RADIUS.control).backgroundColor(Color.Transparent)
+          .accessibilityText($r('app.string.detail_more_actions')).enabled(!this.batchBusy)
+          .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight).bindMenu(this.sessionMenu())
       }.width('100%').padding({ right: 8 })
-      Column() {
-        this.sessionSegmentBar()
-      }.width('100%').padding({ left: SCREEN_INSET, right: SCREEN_INSET, bottom: 10 })
-      if (this.sessionSubTab === 'workspaces') {
-        Column() {
-          this.workspace(false, true)
-        }.width('100%').layoutWeight(1)
-      } else if (!this.compact()) {
+      if (!this.compact()) {
         Row({ space: 8 }) {
           IconButton({
             glyph: $r('app.media.ui_list_filter'),
@@ -4832,6 +4808,7 @@ struct Index {
       case 'feed': return $r('app.string.nav_activity');
       case 'bot': return $r('app.string.nav_bots');
       case 'agents': return $r('app.string.nav_sessions');
+      case 'workspace': return $r('app.string.nav_workspace');
       case 'usage': return $r('app.string.nav_usage_full');
       case 'activity': return $r('app.string.nav_activity_feed');
       case 'automation': return $r('app.string.nav_automation');
@@ -4846,6 +4823,7 @@ struct Index {
       case 'feed': return $r('app.media.nav_feed');
       case 'bot': return $r('app.media.nav_bots');
       case 'agents': return $r('app.media.nav_agents');
+      case 'workspace': return $r('app.media.repo_folder');
       case 'usage': return $r('app.media.nav_usage');
       case 'activity': return $r('app.media.ui_bell');
       case 'automation': return $r('app.media.nav_automation');
@@ -4860,6 +4838,7 @@ struct Index {
       case 'feed': return $r('app.media.nav_feed_solid');
       case 'bot': return $r('app.media.nav_bots_solid');
       case 'agents': return $r('app.media.nav_agents_solid');
+      case 'workspace': return $r('app.media.repo_folder');
       case 'usage': return $r('app.media.nav_usage_solid');
       case 'activity': return $r('app.media.nav_activity_solid');
       case 'automation': return $r('app.media.nav_automation_solid');
@@ -4932,8 +4911,8 @@ struct Index {
   }
 
   private bottomTabBadge(tabKey: string): number {
-    return tabKey === 'bot' || (tabKey === 'more' && this.moreSheetTabs().includes('bot')) ?
-      this.botsBadgeCount : 0;
+    return tabNeedsYou(tabKey, this.botsBadgeCount, this.threadsBadgeCount,
+      tabKey === 'more' ? this.moreSheetTabs() : []);
   }
 
   private navAccessibilityText(title: Resource, tabKey: NavigationTab): string {
@@ -5018,7 +4997,7 @@ struct Index {
               this.moreHidden = hidden;
             },
             rail: this.expanded(),
-            botBadge: this.botsBadgeCount,
+            botBadge: this.botsBadgeCount, threadBadge: this.threadsBadgeCount,
             onOpen: (tabId: BottomTabId) => this.openMoreTab(tabId),
             onDragging: (dragging: boolean) => { this.moreDragging = dragging; },
             onChange: (next: ReorderableTabId[]) => { this.moreDraft = next; },

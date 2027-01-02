@@ -33,7 +33,7 @@ export function selectedNavigationTab(section: PrimarySection, topRoute: string,
   if (active === 'settings') {
     return hasRail ? 'settings' : 'more';
   }
-  let tab: BottomTabId = active === 'workspace' ? 'agents' : active;
+  let tab: BottomTabId = active;
   if (topRoute === 'agent-activity') {
     tab = 'activity';
   } else if (topRoute === 'tasks' || topRoute === 'artifacts') {

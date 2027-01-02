@@ -118,8 +118,8 @@ function batchFixture() {
   }
   add('a', 'no-time', 0, 'done', true);
   const eligible = part(activity, 'export function eligibleActivity', '@Component').replace('export ', '');
-  const page = Object.assign(methods(part(index, '  private activityRows()', '  private sessionSegmentOptions()'), eligible), {
-    agentRows: rows, agentFilterHost: 'a', sessionQuery: 'match', sessionSubTab: 'sessions',
+  const page = Object.assign(methods(part(index, '  private activityRows()', '  private currentSessionRow('), eligible), {
+    agentRows: rows, agentFilterHost: 'a', sessionQuery: 'match',
     agentsListed() { return filterAgentSessions(rows, this.agentFilterHost, this.sessionQuery, 'recent'); },
     clearedActivityKeys: [], clearedDoneKeys: [], navigationRequest: 0,
     client: {
@@ -143,7 +143,7 @@ test('sessions scope both batch commands to the current query and computer with 
   assert.deepEqual(actions.slice(1), [['clear', 'a', ['done'], 200], ['clear', 'a', ['read'], 75]]);
   assert.equal(page.clearedDoneKeys.length, 2);
   assert.equal(page.clearedActivityKeys.length, 0);
-  assert.doesNotMatch(part(index, '  private async runActivityBatch', '  private sessionSegmentOptions'),
+  assert.doesNotMatch(part(index, '  private async runActivityBatch', '  private currentSessionRow'),
     /delete|terminate|answer|approve|closeSession/i);
 });
 

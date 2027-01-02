@@ -646,7 +646,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       row.activityCount = activityCount;
       row.failedCount = failed;
       row.runningCount = running;
-      row.defaultExpanded = attention;
+      row.defaultExpanded = false;
       row.activityTitle = fileChanges ? '文件变更' : tools.length ? '工具活动' : '思考过程';
     }
     if (safe && group && group.turn === runTurn) {

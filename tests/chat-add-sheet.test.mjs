@@ -87,9 +87,11 @@ test('group dividers sit only between rows and align with the text start of each
   const afterPermission = settings.slice(settings.indexOf('permissionChoices().length) {', settings.indexOf('ForEach(this.permissionChoices')));
   assert.doesNotMatch(afterPermission, /optionDivider/, 'standalone usage, MCP and goal rows are not a visual group');
 
-  assert.equal((pane.match(/if \(index > 0\) \{\s*this\.optionDivider/g) ?? []).length, 5, 'model, effort, files, slash and permission lists keep dividers between rows');
+  assert.equal((pane.match(/if \(index > 0\) \{\s*this\.optionDivider/g) ?? []).length, 4, 'effort, files, slash and permission lists keep dividers between rows');
   const sheet = section(pane, '@Builder\n  optionSheet() {', '@Builder\n  chatUsageSheet()');
-  for (const list of ['optionModels()', 'effortChoices()', 'sheetFiles', 'slashChoices(']) {
+  assert.match(sheet, /this\.modelPicker\(\)/);
+  assert.match(pane, /ListItemGroup\(\{ header: this\.modelHeading[^]*?\.divider\([^]*?sticky\(StickyStyle.Header/);
+  for (const list of ['effortChoices()', 'sheetFiles', 'slashChoices(']) {
     const at = sheet.indexOf(`ForEach(this.${list}`);
     assert.ok(at > 0, `missing list ${list}`);
     const next = sheet.slice(at, at + 260);

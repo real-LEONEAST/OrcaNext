@@ -40,6 +40,7 @@ struct ChatDisclosure {
   @Prop @Watch('revealPatch') reviewPatch: boolean = false;
   @Prop canOpenDiff: boolean = false;
   onDiff: (path: string) => void = () => {};
+  onOpenFile: (url: string) => boolean = () => false;
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
   @State private expanded: boolean = false;
@@ -156,7 +157,7 @@ struct ChatDisclosure {
       }
     } else if (section.kind === 'reasoning' && section.detail.trim()) {
       Column() {
-        MarkdownText({ source: section.detail })
+        MarkdownText({ source: section.detail, onOpenFile: this.onOpenFile })
       }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 10 })
     } else if (section.kind === 'tool' && section.detail.trim()) {
       Column({ space: 8 }) {
@@ -272,6 +273,7 @@ struct ChatActivity {
   @Prop conversation: string = '';
   @Prop canOpenDiff: boolean = false;
   onDiff: (path: string) => void = () => {};
+  onOpenFile: (url: string) => boolean = () => false;
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
   @State private expanded: boolean = false;
@@ -346,7 +348,7 @@ struct ChatActivity {
           Column({ space: 4 }) {
             ForEach((this.row.value.activities ?? []).map((_entry, index) => index), (index: number) => {
               ChatDisclosure({ section: activityHeader(this.row.value.activities![index]), details: this.row.value.activities![index].sections,
-                disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+                disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, onOpenFile: this.onOpenFile,
                 canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
                 disclosureKey: JSON.stringify([this.conversation, this.row.value.activities![index].key, 'activity-entry']) })
             }, (index: number) => JSON.stringify([index, this.row.value.activities![index].key]))
@@ -368,6 +370,7 @@ struct ChatMailRow {
   @Prop conversation: string = '';
   @Prop canOpenDiff: boolean = false;
   onDiff: (path: string) => void = () => {};
+  onOpenFile: (url: string) => boolean = () => false;
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef) => void = () => {};
   @Prop canOpenItem: boolean = false;
@@ -455,7 +458,7 @@ struct ChatMailRow {
   mailActivity() {
     ForEach((this.row.value.activities ?? []).map((_entry, index) => index), (index: number) => {
       ChatDisclosure({ section: activityHeader(this.row.value.activities![index]), details: this.row.value.activities![index].sections,
-        disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+        disclosures: this.disclosures, canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, onOpenFile: this.onOpenFile,
         canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
         disclosureKey: JSON.stringify([this.disclosureKey(), this.row.value.activities![index].key]) })
     }, (index: number) => JSON.stringify([index, this.row.value.activities![index].key]))
@@ -553,6 +556,7 @@ export struct ChatMessage {
   @Prop canRewind: boolean = false;
   onRewind: (id: string) => void = () => {};
   onDiff: (path: string) => void = () => {};
+  onOpenFile: (url: string) => boolean = () => false;
   @Prop canOpenMedia: boolean = false;
   onMedia: (media: ChatMediaRef, gallery?: PhotoGallery) => void = () => {};
   @Prop streaming: boolean = false;
@@ -750,6 +754,7 @@ export struct ChatMessage {
           compactWidth: this.row.value.role === 'user',
           canOpenItem: this.botChat && !!this.botId && this.canOpenItem,
           onItem: (number: number) => this.onOpenItem(number),
+          onOpenFile: this.onOpenFile,
           imageReads: this.imageReads,
           hostId: this.hostId,
           sessionId: this.sessionId,
@@ -779,7 +784,7 @@ export struct ChatMessage {
           .onClick(() => this.onMedia(this.row.value.sections[index].media!))
       } else {
         ChatDisclosure({ section: this.row.value.sections[index], disclosures: this.disclosures,
-          canOpenDiff: this.canOpenDiff, onDiff: this.onDiff,
+          canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, onOpenFile: this.onOpenFile,
           canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
           disclosureKey: JSON.stringify([this.conversation, this.row.key, this.row.value.sections[index].kind, index]) })
       }
@@ -831,7 +836,7 @@ export struct ChatMessage {
       this.automationRow()
     } else if (this.row.value.mail) {
       ChatMailRow({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
-        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
+        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, onOpenFile: this.onOpenFile, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia,
         imageReads: this.imageReads, online: this.online, worktreeId: this.worktreeId,
         canOpenItem: this.canOpenItem, botChat: this.botChat, onOpenItem: this.onOpenItem,
         service: this.service, hostId: this.hostId, botId: this.botId, sessionId: this.sessionId,
@@ -842,11 +847,11 @@ export struct ChatMessage {
         reviewPatch: this.row.value.reviewPatch === true,
         details: this.row.value.activities[0].sections, disclosures: this.disclosures,
         disclosureKey: JSON.stringify([this.conversation, this.row.value.activities[0].key, 'activity-entry']),
-        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
+        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, onOpenFile: this.onOpenFile, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
         .constraintSize({ maxWidth: 780 }).margin({ top: this.row.value.gap })
     } else if (this.row.value.activities) {
       ChatActivity({ row: this.row, conversation: this.conversation, disclosures: this.disclosures,
-        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
+        canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, onOpenFile: this.onOpenFile, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
     } else if (this.row.value.sections.length) {
       this.message()
     }

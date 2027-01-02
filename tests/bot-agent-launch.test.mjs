@@ -326,3 +326,24 @@ test('failed, invalid or stale file stat closes the file without starting a chat
   await assert.rejects(send(), { code: 'disconnected', message: 'Attachment upload canceled' });
   assert.deepEqual(calls, [['close', 7]]);
 });
+
+test('custom ACP offers are scoped to the host connection and to the operation', async () => {
+  const reply = { agents: ['codex', 'Local_Acp', 'disabled', 'bad id', 'constructor', 'Local_Acp'],
+    unavailable: { disabled: 'off' }, defaultAgent: 'Local_Acp',
+    newChatAgents: [{ agent: 'Local_Acp' }, { agent: 'disabled', unavailable: 'off' }, { agent: 'bad id' }] };
+  const { session, client, calls } = fixture({ 'bots.agentChoices': () => reply });
+  const create = agent => client.createBot({ name: 'Test', agent });
+  await assert.rejects(create('Local_Acp'), { code: 'invalid_params' });
+  const choices = await client.readBotAgentChoices();
+  assert.equal(choices.defaultAgent, 'Local_Acp');
+  assert.deepEqual(choices.agents, ['codex', 'Local_Acp', 'disabled']);
+  assert.deepEqual(rows(reply), [['Local_Acp', true], ['disabled', false]]);
+  await create('Local_Acp');
+  await client.startBotConversation('bot', 'Local_Acp');
+  assert.equal(calls.at(-1)[1].agent, 'Local_Acp');
+  await assert.rejects(create('disabled'), { code: 'invalid_params' });
+  await assert.rejects(client.startBotConversation('bot', 'disabled'), { code: 'invalid_params' });
+  session.connectionEpoch++;
+  await assert.rejects(create('Local_Acp'), { code: 'invalid_params' });
+  await assert.rejects(client.startBotConversation('bot', 'Local_Acp'), { code: 'invalid_params' });
+});

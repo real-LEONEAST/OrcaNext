@@ -31,12 +31,20 @@ interface ActivityTree extends Worktree {
   status?: string;
 }
 
-export function workspaceActivity(agents: AgentActivityRow[], now: number, tree?: Worktree): WorkspaceActivity {
+// The catalog can replay an old unread bit after the last pane was read.
+// Cached previews alone cannot establish that all conversations were read.
+export function workspaceUnread(agents: AgentActivityRow[], tree?: Worktree, manual: boolean = false): boolean {
+  if (agents.some(agent => agent.unread)) return true;
+  return tree?.isUnread === true && (manual || !agents.some(agent => !agent.previewPairing));
+}
+
+export function workspaceActivity(agents: AgentActivityRow[], now: number, tree?: Worktree,
+  manual: boolean = false): WorkspaceActivity {
   let latest = tree?.lastActivityAt ?? 0;
   if (!Number.isFinite(latest)) {
     latest = 0;
   }
-  let unread = tree?.isUnread === true;
+  const unread = workspaceUnread(agents, tree, manual);
   let needsYou = false;
   let running = false;
   let working = false;
@@ -48,7 +56,6 @@ export function workspaceActivity(agents: AgentActivityRow[], now: number, tree?
     if (Number.isFinite(agent.time)) {
       latest = Math.max(latest, agent.time);
     }
-    unread = unread || agent.unread === true;
     needsYou = needsYou || agentNeedsYou(agent.status);
     running = running || agentRunning(agent.status);
     working = working || agentWorking(agent.status);

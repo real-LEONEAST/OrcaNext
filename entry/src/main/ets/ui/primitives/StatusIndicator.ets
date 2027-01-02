@@ -15,8 +15,27 @@ export { SemanticStatus, formatUnreadCount, ringStrokeWidth, statusColorName };
 export type UnreadBadgeTone = 'accent' | 'danger' | 'question';
 
 @Component
+struct WorkingDotGrid {
+  @Prop gridSize: number = 14;
+  @State private lit: boolean = false;
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach([0, 1, 2, 3, 4, 5, 6, 7], (n: number) => {
+        Row().width(this.gridSize * 0.2).height(this.gridSize * 0.2).borderRadius(this.gridSize)
+          .backgroundColor($r('app.color.orca_status_working'))
+          .position({ x: this.gridSize * (n < 4 ? 0.22 : 0.58), y: this.gridSize * (0.025 + (n < 4 ? n : 7 - n) * 0.25) })
+          .opacity(this.lit ? 1 : 0.16)
+          .animation({ duration: 420, delay: n * 105, iterations: -1, playMode: PlayMode.Alternate, curve: Curve.EaseInOut })
+      })
+    }.width(this.gridSize).height(this.gridSize).onAppear(() => this.lit = true)
+  }
+}
+
+@Component
 export struct WorkingSpinnerRing {
   @Prop ringSize: number = 14;
+  @Prop dots: boolean = false;
   @Prop strokeWidth: number = 0;
   @Prop @Watch('resumeStateChanged') paused: boolean = false;
   @Prop forceStatic: boolean = false;
@@ -45,17 +64,24 @@ export struct WorkingSpinnerRing {
 
   build() {
     Stack() {
-      // A stable track stays visible through native animation start, pause and resume.
-      Row().width(this.ringSize).height(this.ringSize)
-        .border({ width: this.resolvedStroke(), color: $r('app.color.orca_status_working') })
-        .borderRadius(this.ringSize / 2)
-        .opacity(this.spinning() ? 0.42 : 1)
-      if (this.spinning()) {
-        Progress({ value: 0, type: ProgressType.Ring })
-          .width(this.ringSize).height(this.ringSize)
-          .backgroundColor(Color.Transparent).color($r('app.color.orca_status_working'))
-          .style({ strokeWidth: this.resolvedStroke(), status: ProgressStatus.LOADING, shadow: false })
-          .accessibilityLevel('no')
+      if (this.dots && this.spinning()) {
+        WorkingDotGrid({ gridSize: this.ringSize })
+      } else if (this.dots) {
+        Row().width(this.ringSize * 0.6).height(this.ringSize * 0.6).borderRadius(this.ringSize)
+          .backgroundColor($r('app.color.orca_status_working'))
+      } else {
+        // A stable track stays visible through native animation start, pause and resume.
+        Row().width(this.ringSize).height(this.ringSize)
+          .border({ width: this.resolvedStroke(), color: $r('app.color.orca_status_working') })
+          .borderRadius(this.ringSize / 2)
+          .opacity(this.spinning() ? 0.42 : 1)
+        if (this.spinning()) {
+          Progress({ value: 0, type: ProgressType.Ring })
+            .width(this.ringSize).height(this.ringSize)
+            .backgroundColor(Color.Transparent).color($r('app.color.orca_status_working'))
+            .style({ strokeWidth: this.resolvedStroke(), status: ProgressStatus.LOADING, shadow: false })
+            .accessibilityLevel('no')
+        }
       }
     }.width(this.ringSize).height(this.ringSize).flexShrink(0)
       .onVisibleAreaChange([0], (visible: boolean) => this.visibilityChanged(visible))

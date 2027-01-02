@@ -13,6 +13,54 @@ export interface ChatOptionChoice {
   label: string;
 }
 
+export interface ModelSection {
+  title: string;
+  items: ChatModelChoice[];
+}
+
+function modelFamily(id: string, other: string): string {
+  const slash = id.indexOf('/');
+  if (slash > 0) return id.slice(0, slash);
+  const lower = id.toLowerCase();
+  if (/^(gpt|o[1-9]|codex)([-._:]|$)/.test(lower)) return 'OpenAI';
+  if (lower.startsWith('claude')) return 'Claude';
+  if (lower.startsWith('gemini')) return 'Gemini';
+  if (lower.startsWith('deepseek')) return 'DeepSeek';
+  if (lower.startsWith('qwen')) return 'Qwen';
+  if (lower.startsWith('glm')) return 'GLM';
+  if (lower.startsWith('kimi')) return 'Kimi';
+  if (lower.startsWith('grok')) return 'Grok';
+  return other;
+}
+
+export function modelSections(models: ChatModelChoice[], query: string, other: string): ModelSection[] {
+  const sections = new Map<string, ModelSection>();
+  const seen = new Set<string>();
+  const needle = query.trim().toLowerCase();
+  for (const model of models) {
+    if (!model.id || seen.has(model.id)) continue;
+    const title = modelFamily(model.id, other);
+    if (needle && !(title + ' ' + model.id + ' ' + model.label).toLowerCase().includes(needle)) continue;
+    seen.add(model.id);
+    let section = sections.get(title);
+    if (!section) {
+      section = { title, items: [] };
+      sections.set(title, section);
+    }
+    section.items.push(model);
+  }
+  return Array.from(sections.values());
+}
+
+export function modelEfforts(model?: ChatModelChoice): ChatOptionChoice[] {
+  const seen = new Set<string>();
+  return (model?.efforts ?? []).concat(model?.chatEfforts ?? []).filter(choice => {
+    if (seen.has(choice.value)) return false;
+    seen.add(choice.value);
+    return true;
+  });
+}
+
 export interface ChatOptionValues {
   model?: string;
   permissionMode?: string;

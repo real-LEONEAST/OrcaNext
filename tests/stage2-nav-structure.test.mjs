@@ -52,15 +52,15 @@ test('Stage 2 separates lightweight Bot chat from 3-segment detail page and righ
   assert.doesNotMatch(botDetailCode, /botSegmentBar\(/);
 });
 
-test('Stage 2 adds Sessions|Workspaces segmented tab and real setRead-backed done clear', () => {
+test('Sessions and Workspaces have distinct destinations and real setRead-backed done clear', () => {
   const index = read('entry/src/main/ets/pages/Index.ets');
-  assert.match(index, /sessionSegmentBar\(/);
+  assert.doesNotMatch(index, /sessionSegmentBar\(/);
   assert.match(index, /sessions_tab_sessions/);
-  assert.match(index, /sessions_tab_workspaces/);
+  assert.match(index, /case 'workspace': return .*nav_workspace/);
   assert.match(index, /sessions_clear_done/);
   assert.match(index, /clearDoneSessions\(/);
   assert.match(index, /this\.agentFeed\?\.markRead\(row, row\.time\)/);
-  assert.match(index, /if \(this.sessionSubTab === 'sessions'\)[^]*?\.bindMenu\(this.sessionMenu\(\)\)/);
+  assert.match(index, /agentsSection\([^]*?\.bindMenu\(this.sessionMenu\(\)\)/);
   assert.match(index, /sessionBatchRows\(\)[^]*?partitionAgentSessions\(this.agentsListed\(\), this.clearedDoneKeys\)/);
   assert.equal(index.match(/(?:onAdd|action): \(\) => this.startWorkspace\(this.agentFilterHost\)/g).length, 2);
   assert.doesNotMatch(index, /onAdd:[^\n]+this\.sessionSubTab = 'workspaces'/);
