@@ -6,9 +6,11 @@ import { hasAuthoritativeTabRead } from './models/SessionManagement';
 import { ConnectionState } from '../session/HostSession';
 import { Notice, actionFocus } from './Chrome';
 import { GroupedCard } from './primitives/GroupedCard';
+import { HarnessIcon } from './primitives/HarnessIcon';
 import { RADIUS } from './theme/Theme';
 import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
+import { loadWorkspaceAgentChoices } from './models/WorkspaceAgentChoices';
 
 @Observed
 export class AgentLaunchDraft {
@@ -23,6 +25,8 @@ export struct AgentLaunchSheet {
   @Prop @Watch('load') hostId: string = '';
   @Prop @Watch('load') worktreeId: string = '';
   @Prop @Watch('load') connectionGeneration: number = 0;
+  @Prop initialAgent: string = '';
+  @Prop autoSubmit: boolean = false;
   isCurrent: () => boolean = () => true;
   @ObjectLink draft: AgentLaunchDraft;
   onCreated: (sessionId: string, agent: string) => void = () => {};
@@ -35,6 +39,13 @@ export struct AgentLaunchSheet {
 
   aboutToAppear(): void {
     this.visible = true;
+    if (this.initialAgent && !this.draft.pending && this.autoSubmit) {
+      this.selected = this.initialAgent;
+      this.choices = [{ agent: this.initialAgent }];
+      this.loading = false;
+      this.submit();
+      return;
+    }
     this.load();
   }
 
@@ -70,26 +81,20 @@ export struct AgentLaunchSheet {
     this.catalogProblem = '';
     try {
       bound = this.service!.rpcFor(hostId);
-      const result = await bound.agentCatalog();
+      this.choices = await loadWorkspaceAgentChoices(bound, worktree, current);
       if (!current()) {
         return;
       }
-      if (!Array.isArray(result?.agents)) {
-        throw new RpcError('protocol', 'Invalid agent catalog');
-      }
-      this.choices = result.agents.filter(choice => typeof choice.agent === 'string' && choice.agent.length > 0);
     } catch (error) {
       if (!current()) {
         return;
       }
-      if (error instanceof RpcError && ['method_not_found', 'unknown_method', 'method_not_supported'].includes(error.code)) {
-        this.choices = [{ agent: 'codex' }, { agent: 'claude' }];
-      } else {
-        this.catalogProblem = friendlyError(error as Error, localized($r('app.string.aux_agents_unreadable')));
-      }
+      this.catalogProblem = friendlyError(error as Error, localized($r('app.string.aux_agents_unreadable')));
     } finally {
       if (current()) {
-        this.selected = this.draft.pending?.agent ?? this.choices[0]?.agent ?? '';
+        this.selected = this.draft.pending?.agent ??
+          (this.initialAgent && this.choices.some(choice => choice.agent === this.initialAgent) ?
+            this.initialAgent : this.choices[0]?.agent ?? '');
         this.loading = false;
       }
     }
@@ -214,15 +219,27 @@ export struct AgentLaunchSheet {
                   .onClick(() => this.load())
               }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
             } else if (this.choices.length) {
-              Column({ space: 6 }) {
-                Text(localized($r('app.string.aux_select_agent'))).fontSize(13)
-                  .fontColor($r('app.color.orca_muted')).width('100%')
-                Select(this.choices.map((choice): SelectOption => ({ value: agentTitle(choice.agent) })))
-                  .selected(this.choices.findIndex(choice => choice.agent === this.selected))
-                  .value(agentTitle(this.selected)).width('100%').accessibilityText(localized($r('app.string.aux_select_agent')))
-                  .enabled(!this.draft.busy).focusBox(actionFocus())
-                  .onSelect(index => this.selected = this.choices[index].agent)
-              }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
+              Column() {
+                ForEach(this.choices, (choice: AgentChoice) => {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 12 }) {
+                      HarnessIcon({ harness: choice.agent, iconSize: 20 })
+                      Text(agentTitle(choice.agent)).fontSize(16)
+                        .fontColor(this.selected === choice.agent ? $r('app.color.orca_accent') : $r('app.color.orca_ink'))
+                        .fontWeight(this.selected === choice.agent ? FontWeight.Medium : FontWeight.Regular)
+                        .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }.width('100%')
+                  }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                    .borderRadius(RADIUS.control)
+                    .backgroundColor(this.selected === choice.agent ? $r('app.color.orca_soft_accent') : Color.Transparent)
+                    .enabled(!this.draft.busy).focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
+                    .accessibilityText(agentTitle(choice.agent))
+                    .onClick(() => {
+                      this.selected = choice.agent;
+                      this.draft.problem = '';
+                    })
+                }, (choice: AgentChoice) => choice.agent)
+              }.width('100%').alignItems(HorizontalAlign.Start)
             } else {
               Row() {
                 Text($r('app.string.aux_no_agents')).fontSize(14).fontColor($r('app.color.orca_muted'))

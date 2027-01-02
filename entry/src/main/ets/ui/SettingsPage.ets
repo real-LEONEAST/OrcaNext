@@ -25,6 +25,7 @@ import { t } from './models/Localizer';
 import { DIVIDER_INSET_ICON, GroupedCard, GroupedDivider } from './primitives/GroupedCard';
 import { ROW_SUBTITLE, ROW_TITLE, SECTION_HEADER, lineHeightFp } from './theme/Typography';
 import { AGENT_VIEW_PREFERENCE_KEY, AgentViewMode, parseAgentViewPreference } from './models/Batch3aModels';
+import { SHOW_COMPOSER_PERMISSION_BUTTON_KEY } from './ChatComposer';
 import { SegmentedControl, SegmentOption } from './primitives/SegmentedControl';
 import { SettingsPrefsGroup } from './models/SettingsPrefs';
 import { SettingsPrefsSheet, settingsPrefsTitle } from './SettingsPrefsSheet';
@@ -121,6 +122,8 @@ export struct SettingsPage {
     }
   }
 
+  @StorageProp(SHOW_COMPOSER_PERMISSION_BUTTON_KEY) private showPermissionButton: boolean = false;
+
   private readAgentDefaultView(): void {
     const prefs = this.agentViewPreferences();
     let saved: Object | null | undefined = undefined;
@@ -132,6 +135,24 @@ export struct SettingsPage {
     const mode = parseAgentViewPreference(saved);
     this.agentDefaultView = mode;
     AppStorage.setOrCreate<AgentViewMode>(AGENT_VIEW_PREFERENCE_KEY, mode);
+    try {
+      const showShield = prefs?.getSync(SHOW_COMPOSER_PERMISSION_BUTTON_KEY, false);
+      AppStorage.setOrCreate<boolean>(SHOW_COMPOSER_PERMISSION_BUTTON_KEY, showShield === true);
+    } catch {
+      AppStorage.setOrCreate<boolean>(SHOW_COMPOSER_PERMISSION_BUTTON_KEY, false);
+    }
+  }
+
+  private togglePermissionButton(): void {
+    const next = !this.showPermissionButton;
+    AppStorage.setOrCreate<boolean>(SHOW_COMPOSER_PERMISSION_BUTTON_KEY, next);
+    try {
+      const prefs = this.agentViewPreferences();
+      prefs?.putSync(SHOW_COMPOSER_PERMISSION_BUTTON_KEY, next);
+      prefs?.flush().catch(() => {});
+    } catch {
+      // Keep the in-memory choice if the preferences store is unavailable.
+    }
   }
 
   private setAgentDefaultView(mode: string): void {
@@ -641,6 +662,10 @@ export struct SettingsPage {
               detail: this.diagnosticsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')),
               arrow: this.wide, selected: this.selected('diagnosticsLog'),
               action: () => this.chooseSwitch('diagnosticsLog', () => this.toggleDiagnostics()) })
+            this.line()
+            IconListRow({ glyph: $r('app.media.ui_shield'), label: localized($r('app.string.settings_composer_permission_button')),
+              detail: this.showPermissionButton ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')),
+              arrow: false, action: () => this.togglePermissionButton() })
             this.line()
             IconListRow({ glyph: $r('app.media.ui_shield'), label: localized($r('app.string.settings_local_snapshots')),
               detail: this.previewsEnabled ? localized($r('app.string.state_on')) : localized($r('app.string.state_off')),

@@ -109,6 +109,25 @@ export function resolveWorkspaceFileLink(rawUrl: string, worktreePath: string): 
   return workspacePath(pathPart.slice(prefix.length));
 }
 
+export function resolveWorkspaceDiffPath(rawPath: string, worktreePath: string): string {
+  const relative = workspacePath(rawPath);
+  if (relative) {
+    return relative;
+  }
+  if (!rawPath || !worktreePath) {
+    return '';
+  }
+  const normalized = rawPath.replace(/\\/g, '/');
+  if (/^file:\/\//i.test(normalized)) {
+    return resolveWorkspaceFileLink(normalized, worktreePath);
+  }
+  const absolute = /^\/[a-z]:\//i.test(normalized) ? normalized.slice(1) : normalized;
+  if (!/^(?:[a-z]:\/|\/)/i.test(absolute)) {
+    return '';
+  }
+  return resolveWorkspaceFileLink('file://' + (absolute.startsWith('/') ? '' : '/') + absolute, worktreePath);
+}
+
 export function resolveLocalImageFileLink(rawUrl: string): ChatMediaRef | undefined {
   const pathPart = normalizeFileUriPath(rawUrl);
   if (!pathPart || !/^(?:[a-z]:\/|\/)/i.test(pathPart)) {

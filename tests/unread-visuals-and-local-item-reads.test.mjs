@@ -68,11 +68,12 @@ test('List surfaces eliminate unread text labels, use bell/dot icons + bold titl
   assert.match(feed, /this\.row\.unread \? FontWeight\.Bold : FontWeight\.Medium/);
   assert.match(feed, /ForEach\(rows\.map\(row => row\.key\),[\s\S]*?\(key: string\) => key\)/);
 
-  // Sessions use SessionActivityRowItem with stable sessionRowKey (omits unread) + bell icon + SemiBold title
+  // Sessions use SessionActivityRowItem with stable sessionRowKey (omits unread) + dot/check + Bold/Regular title (no bell icon)
   const keyFn = index.slice(index.indexOf('private sessionRowKey('), index.indexOf('sessionActivityRow('));
   assert.doesNotMatch(keyFn, /unread/, 'sessionRowKey must stay stable across unread-only changes so WorkingSpinnerRing is not rebuilt');
-  assert.match(index, /struct SessionActivityRowItem[\s\S]*?UnreadBellIcon\(/);
-  assert.match(index, /struct SessionActivityRowItem[\s\S]*?this\.row\.unread \? FontWeight\.Bold : FontWeight\.Medium/);
+  const sessionRowItem = index.slice(index.indexOf('struct SessionActivityRowItem'), index.indexOf('@Entry({ useSharedStorage: true })'));
+  assert.doesNotMatch(sessionRowItem, /UnreadBellIcon\(/);
+  assert.match(sessionRowItem, /this\.row\.unread \? FontWeight\.Bold : FontWeight\.Regular/);
 
   // ActivityPage uses ActivityRowItem with stable key + bell icon + SemiBold title + preserves unread filter & menu
   assert.match(activity, /struct ActivityRowItem[\s\S]*?UnreadBellIcon\(/);

@@ -26,7 +26,7 @@ const frame = (tabs, snapshotVersion = 1) => ({ worktree: 'tree', publicationEpo
 
 // Run production handlers with synchronous ArkUI watch/animation callbacks and no host.
 function pageFor(tabs = [chat, next, web]) {
-  const names = ['setTabsOpen', 'drawerChanged', 'tabsAction', 'chooseTab', 'select', 'selectMode', 'publishView',
+  const names = ['setTabsOpen', 'drawerChanged', 'tabsAction', 'chooseTab', 'canCloseDrawerTab', 'closeDrawerTab', 'select', 'selectMode', 'publishView',
     'openNewTab', 'creationBusy', 'canLaunch', 'tabsClosed', 'cancelBrowserFocus', 'applyTabs', 'applyTabSnapshot',
     'missingSession', 'runSessionMenuAction', 'beginTabAction', 'tabScope', 'tabActionReason', 'canSubmitTabAction',
     'submitTabAction', 'updatePresence', 'createdSession', 'prepareDrawer', 'drawerActive', 'openDrawerTool', 'openTools',
@@ -391,4 +391,53 @@ test('narrow and wide return policies retain the original navigation owner and g
   }
   assert.match(session, /hitTestBehavior\(this.tabsOpen \? HitTestMode.None[^]*?no-hide-descendants/);
   assert.match(session, /drawerTool\('git'[^]*?drawerTool\('files'[^]*?drawerTool\('pr'[^]*?ForEach\(this.drawerRows[^]*?ForEach\(this.otherWorkspaces/);
+});
+
+test('drawer rows use a neutral active pill without checkmark and show muted close buttons on closable tabs', async () => {
+  assert.doesNotMatch(session, /sys\.symbol\.checkmark/);
+  assert.match(session, /if \(this\.canCloseDrawerTab\(tab\)\) \{\s*IconButton\(\{\s*glyph: \$r\('app\.media\.ui_x'\),\s*iconSize: 16,\s*muted: true,[^]*?this\.closeDrawerTab\(tab\)/);
+  assert.match(session, /rgba\(0, 0, 0, 0\.08\)/);
+  assert.match(session, /rgba\(255, 255, 255, 0\.12\)/);
+  const page = pageFor([chat, next]);
+  const toasts = [];
+  page.getUIContext = () => ({
+    getFocusController: () => ({ clearFocus: () => page.focusClears++ }),
+    animateTo: (ms, change) => { page.animations.push(ms); change(); },
+    getPromptAction: () => ({ showToast: ({ message }) => toasts.push(message) })
+  });
+  let writes = 0;
+  let closed = false;
+  const rpc = {
+    listTabs: async () => closed ? frame([next], 2) : frame([chat, next]),
+    async closeSessionTab(tree, id) {
+      assert.deepEqual([tree, id], ['id:tree', 'a']);
+      if (++writes === 1) throw new Error('refused');
+      closed = true;
+    }
+  };
+  page.service.rpcFor = () => rpc;
+  page.tabsAction().action();
+  assert.equal(page.canCloseDrawerTab(chat), true);
+  assert.equal(page.canCloseDrawerTab(next), true);
+  assert.equal(page.canCloseDrawerTab({ ...chat, isPinned: true }), false);
+  await Promise.all([page.closeDrawerTab(chat), page.closeDrawerTab(chat)]);
+  assert.equal(writes, 1);
+  assert.equal(toasts.length, 1);
+  assert.equal(page.tabsAction().badgeText, '2');
+  assert.equal(page.views[0].target, 'A');
+  await page.closeDrawerTab(chat);
+  assert.equal(writes, 2);
+  assert.equal(page.tabsAction().badgeText, '1');
+  assert.equal(page.tabsOpen, true);
+  assert.deepEqual(page.views, []);
+  page.chooseTab(next, 'chat');
+  assert.equal(page.views[0].target, 'B');
+});
+
+test('drawer tab badge uses dot spinner for working, waveform for monitoring, muted check for read done, and semantic dot otherwise', () => {
+  const tabMark = session.slice(session.indexOf('  tabMark('), session.indexOf('  @Builder\n  tabRow('));
+  assert.match(tabMark, /if \(agentWorking\(state\)\)[^]*?WorkingSpinnerRing\(\{ dots: true, ringSize: 10, paused: !this\.visible \|\| !this\.tabsOpen \}\)/);
+  assert.match(tabMark, /else if \(agentMonitoring\(state\)\)[^]*?MonitoringWaveIcon\(\{ iconSize: 10 \}\)/);
+  assert.match(tabMark, /else if \(agentSemanticStatus\(state\) === 'done' && !unread\)[^]*?app\.media\.ui_check/);
+  assert.match(tabMark, /else if \(agentSemanticStatus\(state\) !== 'idle'\)[^]*?SemanticStatusDot\(\{ status: agentSemanticStatus\(state\), dotSize: 8 \}\)/);
 });

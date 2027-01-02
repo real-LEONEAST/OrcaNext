@@ -30,6 +30,7 @@ import { mailItems } from '../rpc/AgentMail';
 import { BotItemChatCard, OpenChatItem } from './BotItemChatCard';
 import { BotTurnEffects } from './BotTurnEffects';
 import { canRouteBotItem } from './models/BotTurnEffects';
+import { TurnChangedFilesCard } from './TurnChangedFilesCard';
 
 @Component
 struct ChatDisclosure {
@@ -829,7 +830,8 @@ export struct ChatMessage {
       .margin({ top: this.row.value.gap })
   }
 
-  build() {
+  @Builder
+  rowContent() {
     if (this.row.value.elapsed) {
       this.elapsedRow()
     } else if (this.row.value.automation) {
@@ -854,6 +856,21 @@ export struct ChatMessage {
         canOpenDiff: this.canOpenDiff, onDiff: this.onDiff, onOpenFile: this.onOpenFile, canOpenMedia: this.canOpenMedia, onMedia: this.onMedia })
     } else if (this.row.value.sections.length) {
       this.message()
+    }
+  }
+
+  build() {
+    if (this.row.value.changedFiles?.length) {
+      Column({ space: 0 }) {
+        this.rowContent()
+        TurnChangedFilesCard({
+          files: this.row.value.changedFiles,
+          canOpenDiff: this.canOpenDiff,
+          onDiff: this.onDiff
+        })
+      }.width('100%').alignItems(HorizontalAlign.Center)
+    } else {
+      this.rowContent()
     }
   }
 }

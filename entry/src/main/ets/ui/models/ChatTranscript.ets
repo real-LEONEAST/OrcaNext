@@ -5,8 +5,21 @@ import { workspacePath } from '../../rpc/WorkspaceRpc';
 import { BotTurnEffect, projectBotTurnEffects, replyContent } from './BotTurnEffects';
 import { AutomationMessage, hasPrompt, readAutomationMessage } from './AutomationMessage';
 import type { ChatSection } from './ChatMarkdown';
+import { parseDiffLines } from './ChatMarkdown';
 import { t } from './Localizer';
 import { transcriptGap } from './UiPolish';
+
+export interface TurnFileChange {
+  path: string;
+  fileName: string;
+  dirPath: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+  truncated?: boolean;
+}
+
+const MAX_TURN_FILE_PATCH_CHARS = 32000;
 
 export interface TranscriptItem {
   item: ChatItem;
@@ -43,6 +56,7 @@ export interface TranscriptMessage {
   runningCount?: number;
   mail?: AgentMail;
   turnEffects?: BotTurnEffect[];
+  changedFiles?: TurnFileChange[];
 }
 
 // Each ChatPane owns its list. Bind the session when mounting the stateful row in ChatMessage.
@@ -97,8 +111,22 @@ export function activityHeader(entry: ActivityEntry): ChatSection {
     detail: first.detail };
 }
 
+function sameSection(left: ChatSection, right: ChatSection): boolean {
+  if (left === right) {
+    return true;
+  }
+  const lm = left.media;
+  const rm = right.media;
+  const sameMedia = lm === rm || (!!lm && !!rm && lm.kind === rm.kind && lm.source === rm.source &&
+    lm.title === rm.title && lm.allowOutsideWorktree === rm.allowOutsideWorktree);
+  return left.kind === right.kind && left.title === right.title && left.summary === right.summary &&
+    left.detail === right.detail && left.toolName === right.toolName && left.toolType === right.toolType &&
+    left.toolStatus === right.toolStatus && left.callId === right.callId && left.toolDiff === right.toolDiff &&
+    sameMedia;
+}
+
 function sameSections(left: ChatSection[], right: ChatSection[]): boolean {
-  return left.length === right.length && left.every((section, index) => section === right[index]);
+  return left.length === right.length && left.every((section, index) => sameSection(section, right[index]));
 }
 
 function sameMail(left?: AgentMail, right?: AgentMail): boolean {
@@ -122,6 +150,25 @@ function sameAutomation(left?: AutomationMessage, right?: AutomationMessage): bo
     left.text === right.text);
 }
 
+function sameTurnFileChanges(left?: TurnFileChange[], right?: TurnFileChange[]): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (!left || !right || left.length !== right.length) {
+    return false;
+  }
+  for (let i = 0; i < left.length; i++) {
+    const a = left[i];
+    const b = right[i];
+    if (a.path !== b.path || a.fileName !== b.fileName || a.dirPath !== b.dirPath ||
+      a.additions !== b.additions || a.deletions !== b.deletions || a.patch !== b.patch ||
+      !!a.truncated !== !!b.truncated) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function sameTranscriptMessage(left: TranscriptMessage, right: TranscriptMessage): boolean {
   const activities = left.activities ?? [];
   const updated = right.activities ?? [];
@@ -136,6 +183,7 @@ export function sameTranscriptMessage(left: TranscriptMessage, right: Transcript
     sameSections(left.sections, right.sections) &&
     left.copyText === right.copyText && sameMail(left.mail, right.mail) &&
     (left.turnEffects === right.turnEffects || JSON.stringify(left.turnEffects) === JSON.stringify(right.turnEffects)) &&
+    sameTurnFileChanges(left.changedFiles, right.changedFiles) &&
     activities.length === updated.length && activities.every((row, index) =>
       row.key === updated[index].key && sameSections(row.sections, updated[index].sections));
 }
@@ -319,9 +367,114 @@ function appendEditPatch(member: ActivityEntry, raw?: ChatContentFields): void {
   const text = patch.hunks.map(hunk => '@@ -' + hunk.oldStart + ',' + hunk.oldLines + ' +' +
     hunk.newStart + ',' + hunk.newLines + ' @@\n' + hunk.lines.join('\n')).join('\n');
   if (text || patch.cut) {
-    member.sections.push({ kind: 'diff', toolDiff: true, title: '文件变更', summary: patch.filePath ?? '',
+    const filePath = patch.filePath || (typeof raw?.path === 'string' ? raw.path : '');
+    member.sections.push({ kind: 'diff', toolDiff: true, title: '文件变更', summary: filePath,
       detail: text + (patch.cut ? '\n…' : '') });
   }
+}
+
+interface TurnFileParts {
+  path: string;
+  key: string;
+  fileName: string;
+  dirPath: string;
+}
+
+function splitChangedFilePath(raw: string): TurnFileParts {
+  const normalized = raw.trim().replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  const fileName = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+  const dirPath = slash >= 0 ? normalized.slice(0, slash + 1) : '';
+  const key = /^\/?[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized;
+  return { path: normalized, key, fileName: fileName || normalized, dirPath };
+}
+
+function recordTurnFileChange(buckets: Map<string, Map<string, TurnFileChange>>, turnKey: string,
+  section: ChatSection): void {
+  if (!turnKey || section.kind !== 'diff') {
+    return;
+  }
+  const rawPath = (section.summary ?? '').trim();
+  if (!rawPath) {
+    return;
+  }
+  const parts = splitChangedFilePath(rawPath);
+  const detail = section.detail ?? '';
+  let additions = 0;
+  let deletions = 0;
+  if (detail) {
+    const lines = parseDiffLines(detail);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].kind === 'addition') {
+        additions++;
+      } else if (lines[i].kind === 'deletion') {
+        deletions++;
+      }
+    }
+  }
+  const clipped = /\n…$|…$/.test(detail);
+  let files = buckets.get(turnKey);
+  if (!files) {
+    files = new Map<string, TurnFileChange>();
+    buckets.set(turnKey, files);
+  }
+  const existing = files.get(parts.key);
+  if (existing) {
+    existing.additions += additions;
+    existing.deletions += deletions;
+    if (clipped) {
+      existing.truncated = true;
+    }
+    if (detail) {
+      const combined = existing.patch ? existing.patch + '\n' + detail : detail;
+      if (combined.length > MAX_TURN_FILE_PATCH_CHARS) {
+        existing.patch = combined.slice(0, MAX_TURN_FILE_PATCH_CHARS);
+        existing.truncated = true;
+      } else {
+        existing.patch = combined;
+      }
+    }
+    return;
+  }
+  const overLimit = detail.length > MAX_TURN_FILE_PATCH_CHARS;
+  files.set(parts.key, {
+    path: parts.path,
+    fileName: parts.fileName,
+    dirPath: parts.dirPath,
+    additions,
+    deletions,
+    patch: overLimit ? detail.slice(0, MAX_TURN_FILE_PATCH_CHARS) : detail,
+    truncated: overLimit || clipped ? true : undefined
+  });
+}
+
+function recordActivitiesChanges(buckets: Map<string, Map<string, TurnFileChange>>, turnKey: string,
+  activities?: ActivityEntry[], skipDiffs?: Set<string>): void {
+  if (!turnKey || !activities?.length) {
+    return;
+  }
+  for (let i = 0; i < activities.length; i++) {
+    const entry = activities[i];
+    for (let j = 0; j < entry.sections.length; j++) {
+      const section = entry.sections[j];
+      if (section.kind === 'diff' && (section.toolDiff || !skipDiffs?.has(entry.key))) {
+        recordTurnFileChange(buckets, turnKey, section);
+      }
+    }
+  }
+}
+
+function isRealDiffSource(body: ChatItemBody, section: ChatSection): boolean {
+  if (section.kind !== 'diff' || body.role === 'user') {
+    return false;
+  }
+  if (section.toolDiff || body.kind === 'diff' || body.kind === 'patch') {
+    return true;
+  }
+  if (body.kind === 'message' && Array.isArray(body.blocks)) {
+    return body.blocks.some(block => !!block && /^(?:diff|patch)$/i.test(block.type));
+  }
+  return false;
 }
 
 // A raw prompt or MCP interaction can be invisible in chatSections. It still ends a work summary.
@@ -585,32 +738,47 @@ function remainingMail(mail: AgentMail, collapsed: Set<string>): AgentMail | und
 export function transcriptRows(items: TranscriptItem[], botChat: boolean = false,
   working: boolean = false, liveTurn: string = ''): TranscriptMessage[] {
   const rows: TranscriptMessage[] = [];
+  const rowTurns: string[] = [];
+  const turnChanges = new Map<string, Map<string, TurnFileChange>>();
+  const skipProseDiffs = new Set<string>();
+  const timedKeyToTurn = new Map<string, string>();
   const collaboration = botMailProjection(items, botChat, working, liveTurn);
   const effects = projectBotTurnEffects(items, collaboration, working, liveTurn);
   const timings = timedTurns(items, collaboration, liveTurn);
+  let fallbackSegment = 0;
+  let activeTurnKey = '';
+  const pushRow = (row: TranscriptMessage, turnKey: string): void => {
+    rows.push(row);
+    rowTurns.push(turnKey);
+  };
   let previous = '';
   let run: ActivityEntry[] = [];
   let runTurn = '';
+  let runTurnKey = '';
   let group: WorkGroup | undefined;
+  let groupTurnKey = '';
   let blocked = false;
   let review = false;
   let last: ActivityEntry | undefined;
   const afterActivity: TranscriptMessage[] = [];
+  const afterActivityTurns: string[] = [];
   const awaiting = new Map<string, ActivityEntry>();
   let unnamed: ActivityEntry[] = [];
   let unnamedResult = 0;
 
-  const publishMail = (row: TranscriptMessage): void => {
+  const publishMail = (row: TranscriptMessage, turnKey: string): void => {
     const prominent = mailItems(row.mail).some(item => pendingItemQuestion(item) || item.entries?.some(entry =>
       entry.images?.length || /agent-session-attachments[\\/]/i.test(entry.text ?? '')));
     const kind = prominent ? 'item-card' : 'mail';
     row.gap = transcriptGap(previous, kind);
-    rows.push(row);
+    recordActivitiesChanges(turnChanges, turnKey, row.activities, skipProseDiffs);
+    pushRow(row, turnKey);
     previous = kind;
   };
 
-  const publishElapsed = (turn: TimedTurn): void => {
-    rows.push({ key: turn.key, role: '', sections: [], elapsed: turn, gap: transcriptGap(previous, 'elapsed') });
+  const publishElapsed = (turn: TimedTurn, turnKey: string): void => {
+    const resolved = timedKeyToTurn.get(turn.key) ?? turnKey;
+    pushRow({ key: turn.key, role: '', sections: [], elapsed: turn, gap: transcriptGap(previous, 'elapsed') }, resolved);
     previous = 'elapsed';
   };
 
@@ -618,6 +786,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
   const flush = (continueWork: boolean = false): void => {
     if (!run.length) {
       group = undefined;
+      groupTurnKey = '';
       return;
     }
     const key = run[0].key;
@@ -649,24 +818,37 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       row.defaultExpanded = false;
       row.activityTitle = fileChanges ? '文件变更' : tools.length ? '工具活动' : '思考过程';
     }
+    const effectiveTurnKey = runTurnKey || (runTurn ? 'turn:' + runTurn : activeTurnKey);
+    recordActivitiesChanges(turnChanges, effectiveTurnKey, run, skipProseDiffs);
     if (safe && group && group.turn === runTurn) {
       combineWork(group, run, tools.length, files);
+      if (effectiveTurnKey && !groupTurnKey) {
+        groupTurnKey = effectiveTurnKey;
+      }
     } else {
-      rows.push(row);
+      pushRow(row, effectiveTurnKey);
       group = safe ? { turn: runTurn, row, members: run } : undefined;
+      groupTurnKey = safe ? effectiveTurnKey : '';
     }
-    if (!continueWork) group = undefined;
+    if (!continueWork) {
+      group = undefined;
+      groupTurnKey = '';
+    }
     previous = kind;
     run = [];
     runTurn = '';
+    runTurnKey = '';
     blocked = false;
     review = false;
     awaiting.clear();
     unnamed = [];
     unnamedResult = 0;
     last = undefined;
-    afterActivity.forEach(publishMail);
+    for (let i = 0; i < afterActivity.length; i++) {
+      publishMail(afterActivity[i], afterActivityTurns[i]);
+    }
     afterActivity.length = 0;
+    afterActivityTurns.length = 0;
   };
 
   for (const entry of items) {
@@ -674,6 +856,17 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     const body = item.body;
     const turn = item.turnScope?.kind === 'turn' && typeof item.turnScope.turnItemId === 'string' &&
       item.turnScope.turnItemId.trim() ? item.turnScope.turnItemId : '';
+    const humanTurnOpener = !collaboration.mail.has(item.itemId) && userMessage(entry) &&
+      body.origin !== 'card-answer' && body.origin !== 'automation-run' && body.origin !== 'bot-created';
+    if (humanTurnOpener) {
+      fallbackSegment++;
+      activeTurnKey = turn ? 'turn:' + turn : 'seg:' + fallbackSegment.toString();
+    } else if (turn) {
+      activeTurnKey = 'turn:' + turn;
+    } else if (!activeTurnKey) {
+      activeTurnKey = 'seg:' + fallbackSegment.toString();
+    }
+    const itemTurnKey = turn ? 'turn:' + turn : activeTurnKey;
     const interactive = interactiveWork(body);
     if (entry.pageStart || turnRecord(body) || (run.length && turn !== runTurn) || interactive ||
       (turn && !entry.sections.length && !collaboration.mail.has(item.itemId)) ||
@@ -681,9 +874,12 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       flush();
     }
     const timing = timings.get(item.itemId);
+    if (timing && !timedKeyToTurn.has(timing.key)) {
+      timedKeyToTurn.set(timing.key, itemTurnKey);
+    }
     if (timing?.beforeItem === item.itemId) {
       flush();
-      publishElapsed(timing);
+      publishElapsed(timing, itemTurnKey);
     }
     let mail = collaboration.mail.get(item.itemId);
     const collapsed = effects.collapsed.get(item.itemId);
@@ -703,12 +899,13 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
       }
       if (run.length) {
         afterActivity.push(row);
+        afterActivityTurns.push(itemTurnKey);
       } else {
-        publishMail(row);
+        publishMail(row, itemTurnKey);
       }
       if (timing && timing.beforeItem !== item.itemId) {
         flush();
-        publishElapsed(timing);
+        publishElapsed(timing, itemTurnKey);
       }
       continue;
     }
@@ -719,18 +916,21 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     const automation = collaboration.automations.get(item.itemId);
     if (automation) {
       flush();
-      rows.push({ key: JSON.stringify(['automation-run', item.itemId]), itemId: item.itemId, role: 'user',
+      const autoRow: TranscriptMessage = { key: JSON.stringify(['automation-run', item.itemId]), itemId: item.itemId, role: 'user',
         automation, gap: transcriptGap(previous, 'automation-run'),
         sections: entry.sections.filter(section => section.kind !== 'markdown'),
-        activities: collaboration.folded.get(item.itemId) });
+        activities: collaboration.folded.get(item.itemId) };
+      recordActivitiesChanges(turnChanges, itemTurnKey, autoRow.activities, skipProseDiffs);
+      pushRow(autoRow, itemTurnKey);
       previous = 'automation-run';
-      if (timing) publishElapsed(timing);
+      if (timing) publishElapsed(timing, itemTurnKey);
       continue;
     }
     const silent = botChat && silentBotReply(item.body);
     if (!entry.sections.length || silent) {
       if (run.length) blocked = true;
       group = undefined;
+      groupTurnKey = '';
     }
     const requiresReview = !!item.shortened || unsafeChange(body) ||
       (Array.isArray(body.blocks) && body.blocks.some(block => !!block && (unsafeChange(block) ||
@@ -744,13 +944,13 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     const publishProse = (): void => {
       if (prose.length) {
         if (timing?.replyIndex !== undefined && timing.replyIndex >= proseStart &&
-          timing.replyIndex < proseStart + prose.length) publishElapsed(timing);
+          timing.replyIndex < proseStart + prose.length) publishElapsed(timing, itemTurnKey);
         const copyText = prose.filter(section => section.kind === 'markdown').map(section => section.detail).join('\n\n');
         const row: TranscriptMessage = { key: JSON.stringify(['message', item.itemId, proseStart]),
           itemId: source ? undefined : item.itemId, inputSource: source || undefined,
           role: source ? '' : item.body.role ?? '', sections: prose, gap: transcriptGap(previous, prose[0].kind),
           copyText: copyText.trim() ? copyText : undefined };
-        rows.push(row);
+        pushRow(row, itemTurnKey);
         if (turnEffects && prose.some(replyContent)) {
           reply = row;
         }
@@ -786,6 +986,7 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
         flush(true);
       }
       runTurn = turn;
+      runTurnKey = itemTurnKey;
       blocked = blocked || interactive || !!entry.preview;
       review = review || requiresReview;
       if (toolDiff && last) {
@@ -805,7 +1006,11 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
         last = paired;
         return;
       }
-      const member: ActivityEntry = { key: JSON.stringify(['activity', item.itemId, index]), sections: [section] };
+      const memberKey = JSON.stringify(['activity', item.itemId, index]);
+      if (section.kind === 'diff' && !isRealDiffSource(body, section)) {
+        skipProseDiffs.add(memberKey);
+      }
+      const member: ActivityEntry = { key: memberKey, sections: [section] };
       if (raw && !entry.sections[index + 1]?.toolDiff) appendEditPatch(member, raw);
       run.push(member);
       last = member;
@@ -820,12 +1025,32 @@ export function transcriptRows(items: TranscriptItem[], botChat: boolean = false
     publishProse();
     if (timing && timing.replyIndex === undefined) {
       flush();
-      publishElapsed(timing);
+      publishElapsed(timing, itemTurnKey);
     }
     if (reply) {
       reply.turnEffects = turnEffects;
     }
   }
   flush();
+  if (turnChanges.size) {
+    const anchors = new Map<string, number>();
+    for (let i = 0; i < rows.length; i++) {
+      const turnKey = rowTurns[i];
+      if (!turnKey || !turnChanges.has(turnKey)) {
+        continue;
+      }
+      const row = rows[i];
+      if (row.role === 'user' && !row.automation) {
+        continue;
+      }
+      anchors.set(turnKey, i);
+    }
+    anchors.forEach((rowIndex, turnKey) => {
+      const fileMap = turnChanges.get(turnKey);
+      if (fileMap && fileMap.size > 0) {
+        rows[rowIndex].changedFiles = Array.from(fileMap.values());
+      }
+    });
+  }
   return rows;
 }

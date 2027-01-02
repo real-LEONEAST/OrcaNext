@@ -47,6 +47,13 @@ import {
   packClipboardImage, pickChatAttachments, readClipboardImages, uploadPickedChatAttachment
 } from './ChatAttachmentPicker';
 import { ChatAttachmentBar, ChatComposer } from './ChatComposer';
+import {
+  ChatContextDetails,
+  chatContextDetails,
+  emptyContextDetails,
+  formatContextClock,
+  formatExactTokens
+} from './models/ChatComposerDisplay';
 import { AccountUsageSheet } from './AccountUsageSheet';
 import { ChatDictation } from './ChatDictation';
 import { localized, localizedArgs } from './models/Localized';
@@ -55,15 +62,27 @@ import { ChatMessage } from './ChatMessage';
 import { WorkflowRun, workflowSummary } from './models/WorkflowSummary';
 import { WorkflowSummaryCard } from './WorkflowSummaryCard';
 import { ChatPromptCard } from './ChatPromptCard';
+import { ChatTurnScrubber } from './ChatTurnScrubber';
+import {
+  ChatTurnAnchor,
+  MAX_HISTORY_BACKFILL_PAGES,
+  extractChatTurnAnchors,
+  needsHistoryBackfill,
+  scrubberActiveTurnFromRow,
+  shouldShowTurnScrubber
+} from './models/ChatTurnScrubber';
 import type { OpenChatItem } from './BotItemChatCard';
 import { activeTurnStartedAt, formatElapsedClock, formatQuoteDraft, interruptedTurnToContinue, latestChatTurn,
   legacyPendingPrompts, runningSubtasksForChat, streamingAssistantKey } from './models/ChatActions';
 import { sameTranscriptMessage, TranscriptItem, TranscriptMessage, transcriptRows } from './models/ChatTranscript';
-import { ActionIcon, DisclosureArrow, LoadingSkeleton, Notice, actionFocus } from './Chrome';
+import { firstUserMessageTitle } from './models/SessionHeader';
+import { ActionIcon, LoadingSkeleton, Notice, actionFocus } from './Chrome';
 import { IconButton, UiIcon } from './IconControls';
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { WorkingSpinnerRing } from './primitives/StatusIndicator';
-import { COMPACT_STATUS_GAP, COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT } from './primitives/CompactStatusRow';
+import {
+  COMPACT_STATUS_ICON_SIZE, COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT, CompactStatusRow
+} from './primitives/CompactStatusRow';
 import { PRESS_OPACITY, REDUCED_EFFECTS_STORAGE_KEY } from './theme/Motion';
 import { RADIUS, SCREEN_INSET, SPACING } from './theme/Theme';
 import { META, TABULAR_NUMS_FEATURE, lineHeightFp } from './theme/Typography';
@@ -134,8 +153,11 @@ export struct ChatPane {
   @Prop gestureInset: number = 0;
   @Prop hostWorking: boolean = false;
   @Prop hostInterrupted: boolean = false;
+  @Prop @Watch('onOpenUnreadChanged') openUnread: boolean = false;
   onReady: () => void = () => {};
   onVisibleTail?: (info: ChatVisibleTailInfo) => void;
+  onFirstUserMessage?: (sessionId: string, title: string) => void;
+  private reportedTitleKey: string = '';
   @State private messageCount: number = 0;
   private messages = new Map<string, TranscriptItem>();
   private readonly rows = new KeyedDataSource<TranscriptMessage>(message => message.key, sameTranscriptMessage);
@@ -192,6 +214,9 @@ export struct ChatPane {
   @State private permissionModes: boolean = false;
   @State private permissionOwn: boolean = false;
   @State private contextText: string = '';
+  @State private contextDetails: ChatContextDetails = emptyContextDetails();
+  @State private contextOpen: boolean = false;
+  private openUsageAfterContext = false;
   @State @Watch('resumeQueuedPhotos') private changingOption: boolean = false;
   @State private picking: boolean = false;
   @State private dictating: boolean = false;
@@ -281,7 +306,12 @@ export struct ChatPane {
   private photoHistoryTimer = -1;
   private photoHistoryPages = 0;
   private photoCursor = -1;
+  private backfillTimer = -1;
+  private backfillPages = 0;
+  private backfillCursor = -1;
   @State private unreadBelow: boolean = false;
+  @State private turnAnchors: ChatTurnAnchor[] = [];
+  @State private currentTurnIndex: number = 0;
   private readonly modelScroller = new ListScroller();
   private readonly dockScroller = new Scroller();
   @State private dockHeight: number = COMPOSER_MIN_HEIGHT + SPACING.sm;
@@ -320,6 +350,9 @@ export struct ChatPane {
     this.previewIdentity = host?.state === ConnectionState.Failed || host?.fault?.action === 'pair' ?
       '' : pairingScope(host?.profile);
     this.cacheCurrent = this.service!.chatTails.lease(this.hostId, this.sessionId);
+    if (this.openUnread) {
+      this.forceUnreadToTail();
+    }
     this.showPreview();
     const hostId = this.hostId;
     const session = this.sessionId;
@@ -361,7 +394,7 @@ export struct ChatPane {
     // A remote page owns all rows, cursors and the write fence. Late disk data
     // can only supply an untouched reading position in the same journal.
     if (this.timeline.journalEpoch) {
-      if (this.follow && !this.reader.point && !this.reader.dragging && cached.position &&
+      if (!this.openUnread && this.follow && !this.reader.point && !this.reader.dragging && cached.position &&
         !cached.position.follow && cached.epoch === this.timeline.journalEpoch &&
         cached.position.epoch === cached.epoch && this.chatCurrent?.()) {
         this.reader.restore(cached.position);
@@ -372,10 +405,15 @@ export struct ChatPane {
         }
       }
     } else {
-      this.reader.restore(cached.position);
-      if (this.reader.point && !this.reader.point.follow) {
-        this.tail.pause();
-        this.follow = false;
+      if (!this.openUnread) {
+        this.reader.restore(cached.position);
+        if (this.reader.point && !this.reader.point.follow) {
+          this.tail.pause();
+          this.follow = false;
+        }
+      }
+      if (cached.hasOlder !== undefined) {
+        this.hasOlder = cached.hasOlder;
       }
       this.timeline.restorePreview(cached.epoch, cached.items);
       this.renderTimeline(false, true);
@@ -395,6 +433,8 @@ export struct ChatPane {
     this.visible = false;
     clearTimeout(this.photoHistoryTimer);
     this.photoHistoryTimer = -1;
+    clearTimeout(this.backfillTimer);
+    this.backfillTimer = -1;
     this.draft.mounted = Math.max(0, this.draft.mounted - 1);
     this.draft.releasePreview();
     this.service!.chatTails.unpin(this.hostId, this.sessionId);
@@ -458,6 +498,9 @@ export struct ChatPane {
     this.stopElapsedTimer();
     this.rewindBlocked = false;
     this.rewindOpen = false;
+    this.openUsageAfterContext = false;
+    this.contextOpen = false;
+    this.contextDetails = emptyContextDetails();
     this.statusLoading = false;
     this.optionsRequest++;
     this.optionsAttempt = '';
@@ -502,6 +545,10 @@ export struct ChatPane {
     this.requestMarker = undefined;
     this.requestItems = undefined;
     this.promptReady = false;
+    clearTimeout(this.backfillTimer);
+    this.backfillTimer = -1;
+    this.backfillPages = 0;
+    this.backfillCursor = -1;
   }
 
   private openMedia(media: ChatMediaRef, gallery?: PhotoGallery): void {
@@ -531,6 +578,7 @@ export struct ChatPane {
   }
 
   private onChatTargetChanged(): void {
+    this.reportedTitleKey = '';
     if (this.warmPreviewEpoch) this.discardWarmTail();
     this.checkMediaTarget();
     this.resetWorkflow();
@@ -671,6 +719,10 @@ export struct ChatPane {
     this.chatCurrent = current;
     this.photoHistoryPages = 0;
     this.photoCursor = -1;
+    clearTimeout(this.backfillTimer);
+    this.backfillTimer = -1;
+    this.backfillPages = 0;
+    this.backfillCursor = -1;
     this.loading = !this.timeline.journalEpoch;
     this.loadingOlder = false;
     this.canWrite = false;
@@ -707,7 +759,8 @@ export struct ChatPane {
       this.replaceWorkState(result.page);
       this.submissions = result.page.submissions ?? [];
       this.updateQueue(result.page, true);
-      if (this.follow && !this.timeline.hasPreviews) {
+      const preserveSameEpoch = this.timeline.journalEpoch === result.page.epoch && this.timeline.hasItems;
+      if (this.follow && !this.timeline.hasPreviews && !preserveSameEpoch) {
         this.timeline.reset(result.page, result.fence);
       } else {
         this.timeline.refreshTail(result.page, result.fence);
@@ -837,6 +890,10 @@ export struct ChatPane {
       this.windowVersion++;
       // A snapshot supersedes an in-flight older page, even when it keeps the same cursor.
       if (this.loadingOlder) this.photoCursor = -1;
+      clearTimeout(this.backfillTimer);
+      this.backfillTimer = -1;
+      this.backfillPages = 0;
+      this.backfillCursor = -1;
       this.rememberPromptEpoch(event.page.epoch);
       this.loadingOlder = false;
       this.replaceWorkState(event.page);
@@ -846,7 +903,9 @@ export struct ChatPane {
         this.requestMarker = undefined;
         this.requestItems = undefined;
       }
-      if (this.follow && !this.timeline.hasPreviews) {
+      const preserveSameEpoch = event.type !== 'reset' && this.timeline.journalEpoch === event.page.epoch &&
+        this.timeline.hasItems;
+      if (this.follow && !this.timeline.hasPreviews && !preserveSameEpoch) {
         this.timeline.reset(event.page, event.fence);
       } else {
         this.timeline.refreshTail(event.page, event.fence);
@@ -1149,13 +1208,45 @@ export struct ChatPane {
     if (this.rewindOpen && !this.currentRewindItem(this.rewindItemId, this.rewindVersion)) {
       this.rewindOpen = false;
     }
-    if (!preview && !this.follow && scroll && display.length && this.lastDisplayRows?.length &&
-      this.lastDisplayRows[this.lastDisplayRows.length - 1].key !== display[display.length - 1].key) {
+    const prevRows = this.lastDisplayRows;
+    const prevHeader = this.historyHeader();
+    if (!preview && !this.follow && scroll && display.length && prevRows?.length &&
+      prevRows[prevRows.length - 1].key !== display[display.length - 1].key) {
       this.unreadBelow = true;
     }
     this.lastDisplayRows = display;
     this.rows.replace(display);
     this.messageCount = display.length;
+    if (!preview) {
+      this.hasOlder = this.timeline.olderCursor !== undefined;
+    }
+    const nextAnchors = extractChatTurnAnchors(display, {
+      image: localized($r('app.string.chat_scrubber_image_title')),
+      attachment: localized($r('app.string.chat_scrubber_attachment_title')),
+      fallback: localized($r('app.string.chat_scrubber_fallback_title'))
+    });
+    if (nextAnchors.length !== this.turnAnchors.length ||
+      nextAnchors.some((anchor, idx) => anchor.key !== this.turnAnchors[idx]?.key ||
+        anchor.index !== this.turnAnchors[idx]?.index || anchor.title !== this.turnAnchors[idx]?.title)) {
+      this.turnAnchors = nextAnchors;
+    }
+    if (this.follow) {
+      this.currentTurnIndex = Math.max(0, nextAnchors.length - 1);
+    } else {
+      const prevRowIndex = Math.max(0, this.firstVisible - prevHeader);
+      const prevKey = prevRows?.[prevRowIndex]?.key ?? '';
+      const shifted = prevKey ? display.findIndex(row => row.key === prevKey) : -1;
+      const rowIndex = shifted >= 0 ? shifted : Math.max(0, this.firstVisible - this.historyHeader());
+      this.currentTurnIndex = scrubberActiveTurnFromRow(nextAnchors, rowIndex);
+    }
+    if (this.onFirstUserMessage && !preview) {
+      const derivedTitle = firstUserMessageTitle(display, !this.hasOlder);
+      const titleKey = this.sessionId + '\0' + derivedTitle;
+      if (titleKey !== this.reportedTitleKey) {
+        this.reportedTitleKey = titleKey;
+        this.onFirstUserMessage(this.sessionId, derivedTitle);
+      }
+    }
     if (this.reader?.point && !this.follow) this.alignReading();
     if (preview) {
       this.streamingKey = '';
@@ -1166,8 +1257,8 @@ export struct ChatPane {
       this.updateGoal(ordered);
     }
     this.streamingKey = streamingAssistantKey(display, this.working);
-    this.hasOlder = this.timeline.olderCursor !== undefined;
     if (this.lastVisible >= 0 && this.timeline.hasPreviews) this.schedulePhotoHistory();
+    this.scheduleHistoryBackfill?.();
     this.canWrite = !this.readOnly && this.timeline.fence > 0;
     if (this.visible && this.online && this.previewIdentity && this.activeEpoch === this.connectionEpoch) {
       const diagnostics = this.service!.diagnosticsFor(this.hostId);
@@ -1186,7 +1277,7 @@ export struct ChatPane {
           snapshots.homeTarget(this.hostId, this.previewIdentity, this.botId) : undefined;
         const publishHome = this.botHome && !this.readOnly && !!this.botId && home === this.sessionId;
         this.service!.chatTails.write(this.hostId, this.sessionId, this.timeline.journalEpoch,
-          ordered, location, publishHome ? this.botId : undefined, this.previewIdentity);
+          ordered, location, publishHome ? this.botId : undefined, this.previewIdentity, this.hasOlder);
       };
       if (this.previewPending) {
         const current = this.chatCurrent;
@@ -1221,6 +1312,64 @@ export struct ChatPane {
       usage = mergeChatContext(usage, this.liveContext);
     }
     this.contextText = chatContextLabel(usage);
+    this.contextDetails = chatContextDetails(usage);
+  }
+
+  private currentEffortLabel(): string {
+    const effort = this.chatOptions?.current.effort?.trim() ?? '';
+    if (!effort) {
+      return '';
+    }
+    const matched = this.effortChoices().find(choice => choice.value === effort);
+    return (matched?.label || effort).trim();
+  }
+
+  private contextSheetTrackColor(): ResourceColor {
+    return this.theme === 'dark' ? '#3F3F46' : '#D4D4D8';
+  }
+
+  private contextSheetArcColor(): ResourceColor {
+    switch (this.contextDetails.tone) {
+      case 'danger':
+        return $r('app.color.orca_status_failed');
+      case 'warning':
+        return $r('app.color.orca_status_working');
+      default:
+        return this.theme === 'dark' ? '#D4D4D8' : '#52525B';
+    }
+  }
+
+  private canQueueCompact(): boolean {
+    return this.queueWhileBusy() && this.capabilities?.includes(QUEUED_COMMANDS) === true;
+  }
+
+  private showCompactAction(): boolean {
+    return !this.readOnly && this.chatOptions?.conversationCommands?.includes('compact') === true;
+  }
+
+  private canCompactNow(): boolean {
+    return this.showCompactAction() && this.online && this.canWrite && this.active !== false &&
+      !this.draft.retired && !this.draft.busy && !this.draft.pendingSend && !this.draft.pendingCommand &&
+      !this.rewindBusy && !this.goalBusy && this.service !== undefined &&
+      (!this.chatCurrent || this.chatCurrent()) &&
+      (this.canQueueCompact() || (!this.working && !this.hostWorking && !this.prompts.length));
+  }
+
+  private triggerCompactFromContext(): void {
+    if (!this.canCompactNow()) {
+      return;
+    }
+    const queue = this.canQueueCompact() && (this.working || this.hostWorking || this.prompts.length > 0);
+    const rpc = this.service!.rpcFor(this.hostId);
+    const command = rpc.prepareConversationCommand(this.sessionId, this.timeline.fence, 'compact', undefined, queue);
+    this.sendProblem = '';
+    this.contextOpen = false;
+    try {
+      this.getUIContext().getPromptAction().showToast({
+        message: localized(queue ? $r('app.string.context_detail_compact_queued') : $r('app.string.context_detail_compact_started'))
+      });
+    } catch {}
+    this.submitCommand(command, false);
   }
 
   private async loadCapabilities(generation: number): Promise<void> {
@@ -1784,7 +1933,6 @@ export struct ChatPane {
       this.optionsLoading = false;
       this.optionsFailed = false;
       this.optionsBinding = '';
-      this.chatOptions = undefined;
     }
     this.sendProblem = '';
     try {
@@ -2459,7 +2607,7 @@ export struct ChatPane {
     return true;
   }
 
-  private async submitCommand(command: ConversationCommand): Promise<void> {
+  private async submitCommand(command: ConversationCommand, clearDraft: boolean = true): Promise<void> {
     const draft = this.draft;
     if (draft.retired || this.readOnly || (this.chatCurrent && !this.chatCurrent()) ||
       draft.busy || !this.online || !this.canWrite || command.envelope.sessionId !== this.sessionId) {
@@ -2472,7 +2620,7 @@ export struct ChatPane {
     const retry = draft.pendingCommand !== undefined;
     if (retry && draft.pendingCommand !== command) return;
     const epoch = this.connectionEpoch;
-    if (!retry) draft.commandVersion = draft.version;
+    if (!retry) draft.commandVersion = clearDraft ? draft.version : -1;
     if (!valid()) return;
     draft.pendingCommand = command;
     draft.busy = true;
@@ -2730,6 +2878,70 @@ export struct ChatPane {
     });
   }
 
+  // Backfill earlier pages silently when a disjoint tail gap exists, when a long latest turn
+  // cut off its user opener, or when fewer than two turns are loaded while older history exists.
+  private scheduleHistoryBackfill(): void {
+    if (this.backfillTimer !== -1 || !this.visible || !this.active || !this.online ||
+      this.problem || this.historyProblem || this.loadingOlder ||
+      !needsHistoryBackfill(this.timeline.olderCursor !== undefined, this.timeline.hasGap,
+        this.turnAnchors.length, this.lastDisplayRows.length)) {
+      return;
+    }
+    this.backfillTimer = setTimeout(() => {
+      this.backfillTimer = -1;
+      this.backfillHistory();
+    }, 0);
+  }
+
+  private async backfillHistory(): Promise<void> {
+    const cursor = this.timeline.olderCursor;
+    const current = this.chatCurrent;
+    if (!cursor || !this.visible || !this.active || !this.online || !this.timelineReady() ||
+      this.problem || this.historyProblem || this.loadingOlder || (current && !current()) ||
+      !needsHistoryBackfill(true, this.timeline.hasGap, this.turnAnchors.length, this.lastDisplayRows.length)) {
+      return;
+    }
+    if (this.backfillPages >= MAX_HISTORY_BACKFILL_PAGES || cursor.sequence === this.backfillCursor) {
+      if (this.timeline.hasGap && this.timeline.discardDisconnectedBeforeGap()) {
+        this.renderTimeline(this.follow);
+      }
+      return;
+    }
+    const generation = this.generation;
+    const version = this.windowVersion;
+    this.backfillCursor = cursor.sequence;
+    this.backfillPages++;
+    this.loadingOlder = true;
+    let advanced = false;
+    try {
+      const result = await this.service!.rpcFor(this.hostId).readChat(
+        { sessionId: this.sessionId, direction: 'before', cursor, limit: CHAT_NETWORK_PAGE_SIZE });
+      if (generation !== this.generation || version !== this.windowVersion || (current && !current())) {
+        return;
+      }
+      if (result.ok && (!result.page.sessionId || result.page.sessionId === this.sessionId) &&
+        this.timeline.prepend(result.page)) {
+        advanced = true;
+        this.renderTimeline(this.follow);
+      }
+    } catch {
+      // Keep silent on background backfill errors; the user can still trigger manual load_earlier.
+    } finally {
+      if (generation === this.generation && version === this.windowVersion) {
+        this.loadingOlder = false;
+        if (advanced && needsHistoryBackfill(this.timeline.olderCursor !== undefined, this.timeline.hasGap,
+          this.turnAnchors.length, this.lastDisplayRows.length)) {
+          if (this.backfillPages < MAX_HISTORY_BACKFILL_PAGES &&
+            this.timeline.olderCursor?.sequence !== this.backfillCursor) {
+            this.scheduleHistoryBackfill();
+          } else if (this.timeline.hasGap && this.timeline.discardDisconnectedBeforeGap()) {
+            this.renderTimeline(this.follow);
+          }
+        }
+      }
+    }
+  }
+
   // Sanitized history deliberately has no attachment paths. Only ask for previous
   // pages while a visible photo still belongs to the unverified local prefix.
   private schedulePhotoHistory(): void {
@@ -2876,7 +3088,7 @@ export struct ChatPane {
   }
 
   private historyHeader(): number {
-    return (this.hasOlder && this.online ? 1 : 0) + (this.historyProblem ? 1 : 0);
+    return (this.hasOlder ? 1 : 0) + (this.historyProblem ? 1 : 0);
   }
 
   private rememberReading(): void {
@@ -2899,6 +3111,18 @@ export struct ChatPane {
     if (this.follow) this.unreadBelow = false;
   }
 
+  private isAlignedAt(listIndex: number, targetOffset: number): boolean {
+    if (listIndex < this.firstVisible || listIndex > this.lastVisible) {
+      return false;
+    }
+    try {
+      const rect = this.scroller.getItemRect(listIndex);
+      return rect.height > 0 && Math.abs(rect.y - targetOffset) <= 2;
+    } catch {
+      return false;
+    }
+  }
+
   private alignReading(): void {
     const epoch = this.timeline.journalEpoch;
     if (this.reader.point && this.reader.point.epoch !== epoch) {
@@ -2913,7 +3137,11 @@ export struct ChatPane {
       const more = this.online && !!this.timeline.olderCursor && !this.historyProblem;
       const target = this.reader.locate(this.lastDisplayRows, epoch, more);
       if (target) {
-        this.scroller.scrollToIndex(target.index + this.historyHeader(), false, ScrollAlign.START,
+        const listIndex = target.index + this.historyHeader();
+        if (this.isAlignedAt(listIndex, target.offset)) {
+          return;
+        }
+        this.scroller.scrollToIndex(listIndex, false, ScrollAlign.START,
           { extraOffset: LengthMetrics.vp(-target.offset) });
       } else if (more && !this.loadingOlder && this.reader.requestPage()) {
         this.older(true);
@@ -2933,6 +3161,7 @@ export struct ChatPane {
       this.alignReading();
       this.scheduleBottom();
       this.resumeQueuedPhotos();
+      this.scheduleHistoryBackfill();
     }
     this.syncElapsedTimer();
   }
@@ -2972,14 +3201,60 @@ export struct ChatPane {
   }
 
   private tailIndex(): number {
-    return chatTailIndex(this.messageCount, this.hasOlder && this.online, !!this.historyProblem);
+    return chatTailIndex(this.messageCount, this.hasOlder, !!this.historyProblem);
+  }
+
+  private onOpenUnreadChanged(): void {
+    if (this.openUnread && !this.reader.userInteracted && !this.reader.dragging) {
+      this.forceUnreadToTail();
+    }
+  }
+
+  private forceUnreadToTail(): void {
+    this.reader.clear();
+    this.tail.resume();
+    this.follow = true;
+    this.unreadBelow = false;
+    this.currentTurnIndex = Math.max(0, (this.turnAnchors?.length ?? 0) - 1);
+    this.scheduleBottom();
   }
 
   private bottom(): void {
     this.tail.resume();
     this.follow = true;
+    this.currentTurnIndex = Math.max(0, (this.turnAnchors?.length ?? 0) - 1);
     this.rememberReading();
     this.scheduleBottom();
+  }
+
+  private jumpToTurn(anchor: ChatTurnAnchor): void {
+    if (!this.visible || !this.lastDisplayRows.length || anchor.index < 0 || anchor.index >= this.lastDisplayRows.length) {
+      return;
+    }
+    const header = this.historyHeader();
+    const targetListIndex = anchor.index + header;
+    this.tail.pause();
+    this.follow = false;
+    this.reader.begin();
+    this.firstVisible = targetListIndex;
+    const found = this.turnAnchors.findIndex(item => item.key === anchor.key);
+    this.currentTurnIndex = found >= 0 ? found : scrubberActiveTurnFromRow(this.turnAnchors, anchor.index);
+    const point = capturePosition(this.lastDisplayRows, this.timeline.journalEpoch, anchor.index, 12, false);
+    if (point) {
+      this.reader.stop(point);
+      if (!this.warmPreviewEpoch && this.previewIdentity && !this.draft.retired) {
+        this.service!.chatTails.savePosition(this.hostId, this.previewIdentity, this.sessionId, point);
+      }
+    } else {
+      this.reader.stop();
+    }
+    this.reportTail(false);
+    this.scroller.scrollToIndex(targetListIndex, false, ScrollAlign.START,
+      { extraOffset: LengthMetrics.vp(-12) });
+  }
+
+  private scrubberBottomInset(): number {
+    return this.transcriptEndInset() + (this.follow ? SPACING.sm : 56);
   }
 
   // Re-entry, the tail fence, status and model options may arrive in any order.
@@ -4083,6 +4358,193 @@ export struct ChatPane {
   }
 
   @Builder
+  contextDetailRow(label: string, value: string) {
+    Row({ space: 12 }) {
+      Text(label)
+        .fontSize(15)
+        .fontColor($r('app.color.orca_secondary'))
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(value)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontFeature(TABULAR_NUMS_FEATURE)
+        .fontColor($r('app.color.orca_ink'))
+        .maxLines(1)
+        .flexShrink(0)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  contextDetailSheet() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Row()
+              .width(64)
+              .height(64)
+              .border({ width: 6, color: this.contextSheetTrackColor() })
+              .borderRadius(32)
+              .accessibilityLevel('no')
+            if (this.contextDetails.hasData && this.contextDetails.hasWindow && this.contextDetails.percent > 0) {
+              Progress({ value: this.contextDetails.percent, total: 100, type: ProgressType.Ring })
+                .width(64)
+                .height(64)
+                .backgroundColor(Color.Transparent)
+                .color(this.contextSheetArcColor())
+                .style({ strokeWidth: 6, shadow: false, enableScanEffect: false })
+                .accessibilityLevel('no')
+            }
+            Text(this.contextDetails.rawPercent !== undefined
+              ? this.contextDetails.rawPercent.toString() + '%'
+              : (this.contextDetails.hasData ? this.contextDetails.usedLabel : '--'))
+              .fontSize(this.contextDetails.rawPercent !== undefined ? 15 : 13)
+              .fontWeight(FontWeight.Medium)
+              .fontFeature(TABULAR_NUMS_FEATURE)
+              .fontColor($r('app.color.orca_ink'))
+              .maxLines(1)
+          }
+          .width(64)
+          .height(64)
+          .flexShrink(0)
+
+          Column({ space: 4 }) {
+            Text(this.contextDetails.hasData
+              ? this.contextDetails.summaryLabel
+              : localized($r('app.string.context_detail_waiting')))
+              .fontSize(18)
+              .fontWeight(FontWeight.Medium)
+              .fontFeature(TABULAR_NUMS_FEATURE)
+              .fontColor($r('app.color.orca_ink'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.contextDetails.hasData
+              ? (this.contextDetails.isEstimate
+                ? localized($r('app.string.context_detail_estimate'))
+                : localized($r('app.string.context_detail_exact')))
+              : localized($r('app.string.context_detail_empty_hint')))
+              .fontSize(META.fontSize)
+              .lineHeight(lineHeightFp(META))
+              .fontColor($r('app.color.orca_muted'))
+              .maxLines(3)
+            if (this.contextDetails.hasWindow && this.contextDetails.hasData) {
+              Text(localizedArgs($r('app.string.context_detail_remaining_short'), this.contextDetails.remainingLabel))
+                .fontSize(META.fontSize)
+                .lineHeight(lineHeightFp(META))
+                .fontFeature(TABULAR_NUMS_FEATURE)
+                .fontColor($r('app.color.orca_secondary'))
+                .maxLines(1)
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          if (this.showCompactAction()) {
+            Button({ type: ButtonType.Capsule }) {
+              Text(localized($r('app.string.context_detail_compact')))
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.orca_accent'))
+                .maxLines(1)
+            }
+            .height(34)
+            .padding({ left: 14, right: 14 })
+            .backgroundColor($r('app.color.orca_soft_accent'))
+            .flexShrink(0)
+            .enabled(this.canCompactNow())
+            .opacity(this.canCompactNow() ? 1 : 0.45)
+            .accessibilityText(localized($r('app.string.context_detail_compact_a11y')))
+            .hoverEffect(HoverEffect.Highlight)
+            .focusBox(actionFocus())
+            .stateStyles({ pressed: { .scale({ x: 0.97, y: 0.97 }) } })
+            .onClick(() => this.triggerCompactFromContext())
+          }
+        }
+        .width('100%')
+        .padding(16)
+        .borderRadius(16)
+        .backgroundColor($r('app.color.orca_sheet_group'))
+        .alignItems(VerticalAlign.Center)
+
+        if (this.contextDetails.hasData || this.contextDetails.hasWindow) {
+          Column() {
+            if (this.contextDetails.usedTokens !== undefined) {
+              this.contextDetailRow(localized($r('app.string.context_detail_used')),
+                formatExactTokens(this.contextDetails.usedTokens) + ' tokens')
+            }
+            if (this.contextDetails.windowTokens !== undefined) {
+              if (this.contextDetails.usedTokens !== undefined) {
+                this.optionDivider(14)
+              }
+              this.contextDetailRow(localized($r('app.string.context_detail_window')),
+                formatExactTokens(this.contextDetails.windowTokens) + ' tokens')
+            } else if (this.contextDetails.hasData) {
+              this.optionDivider(14)
+              this.contextDetailRow(localized($r('app.string.context_detail_window')),
+                localized($r('app.string.context_detail_unknown')))
+            }
+            if (this.contextDetails.remainingTokens !== undefined) {
+              this.optionDivider(14)
+              this.contextDetailRow(localized($r('app.string.context_detail_remaining')),
+                formatExactTokens(this.contextDetails.remainingTokens) + ' tokens')
+            }
+            if (this.contextDetails.inputTokens !== undefined) {
+              this.optionDivider(14)
+              this.contextDetailRow(localized($r('app.string.context_detail_input')),
+                formatExactTokens(this.contextDetails.inputTokens) + ' tokens')
+            }
+            if (this.contextDetails.cacheReadInputTokens !== undefined && this.contextDetails.cacheReadInputTokens > 0) {
+              this.optionDivider(14)
+              this.contextDetailRow(localized($r('app.string.context_detail_cache_read')),
+                formatExactTokens(this.contextDetails.cacheReadInputTokens) + ' tokens')
+            }
+            if (this.contextDetails.cacheCreationInputTokens !== undefined && this.contextDetails.cacheCreationInputTokens > 0) {
+              this.optionDivider(14)
+              this.contextDetailRow(localized($r('app.string.context_detail_cache_write')),
+                formatExactTokens(this.contextDetails.cacheCreationInputTokens) + ' tokens')
+            }
+            if (this.contextDetails.capturedAt !== undefined && formatContextClock(this.contextDetails.capturedAt)) {
+              this.optionDivider(14)
+              this.contextDetailRow(localized($r('app.string.context_detail_updated')),
+                formatContextClock(this.contextDetails.capturedAt))
+            }
+          }
+          .width('100%')
+          .borderRadius(16)
+          .clip(true)
+          .backgroundColor($r('app.color.orca_sheet_group'))
+        }
+
+        if (this.canReadUsage()) {
+          Column() {
+            this.optionRow(localized($r('app.string.session_usage')), '', this.online, () => {
+              this.openUsageAfterContext = true;
+              this.contextOpen = false;
+            }, false, undefined, true)
+          }
+          .width('100%')
+          .borderRadius(16)
+          .clip(true)
+          .backgroundColor($r('app.color.orca_sheet_group'))
+        }
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 4, bottom: 20 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .height('100%')
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+  }
+
+  @Builder
   chatUsageSheet() {
     AccountUsageSheet({ service: this.service, hostId: this.hostId, sessionId: this.sessionId })
   }
@@ -4104,11 +4566,14 @@ export struct ChatPane {
   @Builder
   transcript() {
     List({ scroller: this.scroller, initialIndex: this.follow ? this.tailIndex() : 0 }) {
-      if (this.hasOlder && this.online) {
+      if (this.hasOlder) {
         ListItem() {
           Button(this.loadingOlder ? localized($r('app.string.loading')) : this.historyProblem ? localized($r('app.string.retry_history')) : localized($r('app.string.load_earlier')))
             .height(40).fontColor($r('app.color.orca_accent')).backgroundColor($r('app.color.orca_soft_accent'))
-            .enabled(!this.loadingOlder).onClick(() => this.historyExpired ? this.load() : this.older())
+            .enabled(this.online && !this.loadingOlder)
+            .visibility(this.online ? Visibility.Visible : Visibility.Hidden)
+            .accessibilityLevel(this.online ? 'auto' : 'no')
+            .onClick(() => this.historyExpired ? this.load() : this.older())
             .hoverEffect(HoverEffect.Highlight).focusBox(actionFocus())
             .stateStyles({ pressed: { .scale({ x: 0.985, y: 0.985 }) } })
         }
@@ -4165,6 +4630,17 @@ export struct ChatPane {
     .onScrollIndex((first: number, last: number) => {
       this.firstVisible = first;
       this.lastVisible = last;
+      if (this.turnAnchors.length) {
+        let atEnd = false;
+        try {
+          atEnd = this.scroller.isAtEnd();
+        } catch {
+          atEnd = false;
+        }
+        this.currentTurnIndex = (this.follow || atEnd) ?
+          Math.max(0, this.turnAnchors.length - 1) :
+          scrubberActiveTurnFromRow(this.turnAnchors, Math.max(0, first - this.historyHeader()));
+      }
       this.schedulePhotoHistory();
     })
     .alignListItem(ListItemAlign.Center).scrollBar(BarState.Off).maintainVisibleContentPosition(true)
@@ -4203,21 +4679,22 @@ export struct ChatPane {
   turnElapsedBar() {
     Column({ space: SPACING.xxs }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: COMPACT_STATUS_GAP }) {
-          WorkingSpinnerRing({ ringSize: 14, paused: !this.active })
-          Text(localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)))
-            .fontSize(META.fontSize)
-            .lineHeight(lineHeightFp(META))
-            .fontFeature(TABULAR_NUMS_FEATURE)
-            .fontColor($r('app.color.orca_secondary'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          DisclosureArrow({ expanded: this.turnDetailsOpen })
-        }.width('100%').alignItems(VerticalAlign.Center)
+        CompactStatusRow({
+          useIconSlot: true,
+          prominentTitle: false,
+          title: localizedArgs($r('app.string.chat_working_elapsed'), this.formatElapsedLabel(this.turnStartedAt)),
+          showChevron: true,
+          expanded: this.turnDetailsOpen,
+          interactive: true
+        }) {
+          Row() {
+            WorkingSpinnerRing({ ringSize: 14, paused: !this.active })
+          }.width(COMPACT_STATUS_ICON_SIZE).height(COMPACT_STATUS_ICON_SIZE)
+            .justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center).flexShrink(0)
+        }
       }
       .width('100%').constraintSize({ minHeight: COMPACT_STATUS_MIN_INTERACTIVE_HEIGHT })
-      .padding({ left: SPACING.xs, right: SPACING.xs, top: SPACING.xxs, bottom: SPACING.xxs })
+      .padding({ left: SPACING.sm, right: SPACING.sm, top: 0, bottom: 0 })
       .borderRadius(RADIUS.tile)
       .backgroundColor(Color.Transparent)
       .focusBox(actionFocus())
@@ -4244,7 +4721,7 @@ export struct ChatPane {
             .width('100%')
         }
         .width('100%')
-        .padding({ left: SPACING.xs, right: SPACING.xs, top: SPACING.xxs, bottom: SPACING.xxs })
+        .padding({ left: SPACING.sm, right: SPACING.sm, top: SPACING.xxs, bottom: SPACING.xxs })
       }
     }.width('100%').constraintSize({ maxWidth: 780 }).alignItems(HorizontalAlign.Start)
       .padding({ top: SPACING.xxs, bottom: SPACING.xxs })
@@ -4435,16 +4912,52 @@ export struct ChatPane {
             }
             ChatComposer({
               draft: this.draft, models: this.models(),
+              harness: this.agent,
               modelId: this.chatOptions?.current?.model ?? '',
+              effortLabel: this.currentEffortLabel(),
+              effortValue: this.chatOptions?.current?.effort ?? '',
+              effortOptions: this.effortChoices(),
               permissionLabel: this.chatOptions?.current.permissionMode ?
                 chatPermissionLabel(this.chatOptions.current.permissionMode) : '',
+              permissionValue: this.chatOptions?.current?.permissionMode ?? '',
+              permissionOptions: this.permissionChoices(),
+              permissionWarning: this.chatOptions?.current.permissionMode === 'full-access',
+              canChangeOptions: this.canChangeOption(),
               contextText: this.contextText,
+              contextPercent: this.contextDetails.percent,
+              contextTone: this.contextDetails.tone,
               canOptions: !!this.chatOptions || !!this.contextText,
               compact: this.compactDock && !!this.feedbackHeight,
               canAdd: this.online && !this.dictating,
               onAdd: () => this.openOptionPage('add'),
               onOptions: () => this.openOptionPage('settings'),
-              canSend: this.online && this.canWrite && !this.draft.busy && !this.changingOption && !this.rewindBusy && !this.goalBusy &&
+              onModel: () => {
+                if (this.models().length || this.capabilities?.includes(MODEL_CATALOG)) {
+                  this.openOptionPage('model');
+                } else {
+                  this.openOptionPage('settings');
+                }
+              },
+              onSelectModel: (id: string) => {
+                if (id !== this.chatOptions?.current.model) {
+                  this.chooseOption('model', id, false);
+                }
+              },
+              onSelectEffort: (value: string) => {
+                if (value !== this.chatOptions?.current.effort) {
+                  this.chooseOption('effort', value, false);
+                }
+              },
+              onSelectPermission: (value: string) => {
+                if (value !== this.chatOptions?.current.permissionMode) {
+                  this.chooseOption('permissionMode', value, false);
+                }
+              },
+              onContext: () => {
+                this.getUIContext().getFocusController().clearFocus();
+                this.contextOpen = true;
+              },
+              canSend: this.online && this.canWrite && !this.draft.busy && !this.rewindBusy && !this.goalBusy &&
                 !this.draft.pendingSend && !this.draft.pendingCommand,
               queueSend: this.queueWhileBusy(),
               canChooseDelivery: this.queueWhileBusy() && (this.working || this.hostWorking) &&
@@ -4485,17 +4998,12 @@ export struct ChatPane {
   }
 
   build() {
-    Column({ space: 8 }) {
-      if (this.messageCount && !this.canWrite && !this.readOnly && !this.problem) {
-        Text(this.online ? $r('app.string.cache_sync_updating') : $r('app.string.cache_sync_read_only'))
-          .fontSize(12).lineHeight('16fp').fontColor($r('app.color.orca_muted'))
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).hitTestBehavior(HitTestMode.None)
-      }
-      if (this.problem && this.online) {
-        Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
-      }
+    Column() {
+      Column() {
+        Column() {
+          Column() {
       Stack({ alignContent: Alignment.BottomEnd }) {
-        if (this.messageCount > 0 || this.workflows.length > 0 || (this.hasOlder && this.online) || this.historyProblem) {
+        if (this.messageCount > 0 || this.workflows.length > 0 || this.hasOlder || this.historyProblem) {
           this.transcript()
           if (!this.follow) {
             Row() {
@@ -4512,6 +5020,15 @@ export struct ChatPane {
               .borderRadius(RADIUS.floating)
               .shadow(surfaceShadow('capsule', this.theme === 'dark'))
           }
+          if (shouldShowTurnScrubber(this.turnAnchors.length)) {
+            ChatTurnScrubber({
+              anchors: this.turnAnchors,
+              activeIndex: this.currentTurnIndex,
+              topInset: SPACING.md,
+              bottomInset: this.scrubberBottomInset(),
+              onJump: (anchor: ChatTurnAnchor) => this.jumpToTurn(anchor)
+            })
+          }
         } else {
           Column() {
             if (this.loading) {
@@ -4523,6 +5040,16 @@ export struct ChatPane {
             }
           }.width('100%').height('100%').alignItems(HorizontalAlign.Center)
             .padding({ left: SCREEN_INSET, right: SCREEN_INSET, top: SPACING.md, bottom: this.transcriptEndInset() })
+        }
+        if (this.problem && this.online) {
+          Notice({ title: localized($r('app.string.chat_sync_failed_title')), detail: this.problem, action: localized($r('app.string.action_retry')), onAction: () => this.load() })
+            .width('calc(100% - ' + (SCREEN_INSET * 2).toString() + 'vp)')
+            .position({ x: SCREEN_INSET, y: SPACING.sm })
+            .backgroundColor(resolveSurfaceMaterialForPreference('capsule', this.theme === 'dark', this.reducedEffects).backgroundColor)
+            .backgroundBlurStyle(surfaceBlurStyle('capsule'), surfaceBlurOptions())
+            .border(surfaceBorder('capsule', this.theme === 'dark'))
+            .borderRadius(RADIUS.surface).clip(true)
+            .shadow(surfaceShadow('capsule', this.theme === 'dark'))
         }
         if (!this.readOnly || this.sendProblem) {
           this.composerDock()
@@ -4541,24 +5068,47 @@ export struct ChatPane {
         title: { title: localized($r('app.string.pending_requests')) }, height: SheetSize.LARGE, showClose: true,
         backgroundColor: $r('app.color.orca_background')
       })
+          }
+          .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor($r('app.color.orca_chat_canvas'))
+          // Each bindSheet is keyed by its host node; keep media, rewind, usage and context on separate hosts.
+          .bindSheet($$this.mediaOpen, this.mediaSheet(), {
+            title: { title: this.mediaSheetTitle() }, height: SheetSize.LARGE, showClose: true,
+            backgroundColor: $r('app.color.orca_sheet_surface'),
+            onDisappear: () => {
+              this.media = undefined;
+              this.gallery = undefined;
+              this.mediaRpc = undefined;
+              this.mediaImageCurrent = () => false;
+            }
+          })
+        }
+        .width('100%').height('100%')
+        .bindSheet($$this.rewindOpen, this.rewindSheet(), {
+          title: { title: localized($r('app.string.agent22_rewind_title')) }, height: '48%', showClose: true,
+          backgroundColor: $r('app.color.orca_sheet_surface')
+        })
+      }
+      .width('100%').height('100%')
+      .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
+        title: { title: localized($r('app.string.session_usage')) }, height: SheetSize.LARGE, showClose: true,
+        backgroundColor: $r('app.color.orca_grouped')
+      })
     }
-    .width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor($r('app.color.orca_chat_canvas'))
-    .bindSheet($$this.usageOpen, this.chatUsageSheet(), {
-      title: { title: localized($r('app.string.session_usage')) }, height: SheetSize.LARGE, showClose: true,
-      backgroundColor: $r('app.color.orca_grouped')
-    })
-    .bindSheet($$this.rewindOpen, this.rewindSheet(), {
-      title: { title: localized($r('app.string.agent22_rewind_title')) }, height: '48%', showClose: true,
-      backgroundColor: $r('app.color.orca_sheet_surface')
-    })
-    .bindSheet($$this.mediaOpen, this.mediaSheet(), {
-      title: { title: this.mediaSheetTitle() }, height: SheetSize.LARGE, showClose: true,
-      backgroundColor: $r('app.color.orca_sheet_surface'),
+    .width('100%').height('100%')
+    .bindSheet($$this.contextOpen, this.contextDetailSheet(), {
+      title: { title: localized($r('app.string.context_detail_title')) },
+      height: '48%',
+      preferType: SheetType.BOTTOM,
+      blurStyle: surfaceSheetBlurStyle(),
+      backgroundColor: surfaceSheetBackground(this.theme === 'dark'),
+      showClose: true,
       onDisappear: () => {
-        this.media = undefined;
-        this.gallery = undefined;
-        this.mediaRpc = undefined;
-        this.mediaImageCurrent = () => false;
+        if (this.openUsageAfterContext) {
+          this.openUsageAfterContext = false;
+          if (this.visible) {
+            this.usageOpen = true;
+          }
+        }
       }
     })
   }

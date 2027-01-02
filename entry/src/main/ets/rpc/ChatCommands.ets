@@ -181,37 +181,160 @@ export interface UsageMeter {
   label: string;
   percent: number;
   reset: string;
+  resetsAt?: number;
+}
+
+interface SortableUsageMeter {
+  meter: UsageMeter;
+  groupOrder: number;
+  minutes: number;
+  order: number;
+}
+
+function formatWindowPeriodLabel(window: RateLimitWindow, hint: string): string {
+  const duration = window.windowMinutes;
+  if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) {
+    if (duration === 1440) {
+      return '每天';
+    }
+    if (duration === 10080) {
+      return '每周';
+    }
+    if (duration === 43200) {
+      return '每月';
+    }
+    if (duration % 1440 === 0) {
+      return (duration / 1440).toString() + ' 天';
+    }
+    if (duration % 60 === 0) {
+      return (duration / 60).toString() + ' 小时';
+    }
+    return duration.toString() + ' 分钟';
+  }
+  const text = hint.toLowerCase();
+  if (text.includes('five hour') || text.includes('5 hour') || text.includes('5h') || text.includes('5 小时') ||
+    text.includes('5小时')) {
+    return '5 小时';
+  }
+  if (text.includes('daily') || text.includes('24h') || text.includes('1d') || text.includes('每日') ||
+    text.includes('每天')) {
+    return '每天';
+  }
+  if (text.includes('weekly') || text.includes('7d') || text.includes('week') || text.includes('每周')) {
+    return '每周';
+  }
+  if (text.includes('monthly') || text.includes('30d') || text.includes('month') || text.includes('每月')) {
+    return '每月';
+  }
+  if (text.includes('session') || text.includes('会话')) {
+    return '会话';
+  }
+  return hint.trim();
+}
+
+function isPeriodSegment(segment: string): boolean {
+  const text = segment.trim().toLowerCase();
+  if (!text) {
+    return false;
+  }
+  return /^(five\s*hour|5\s*hour|5\s*h|5\s*小时|hourly|1\s*h|daily|24\s*h|1\s*d|weekly|7\s*d|week|monthly|30\s*d|month|session|会话|每天|每日|每周|每月)(\s*(limit|quota|window|额度|限额))?$/i.test(text);
+}
+
+interface BucketGroupInfo {
+  group: string;
+  windowHint: string;
+}
+
+function parseBucketGroup(name: string, windowName?: string): BucketGroupInfo {
+  const parts = name.split(/\s*[·•|/]\s*/).map(part => part.trim()).filter(part => part.length > 0);
+  let removedHint = '';
+  while (parts.length > 1 && isPeriodSegment(parts[parts.length - 1])) {
+    removedHint = parts.pop()!;
+  }
+  const group = parts.join(' · ').trim() || name.trim();
+  const windowHint = windowName?.trim() || removedHint;
+  return { group, windowHint };
+}
+
+function usageWindowSortMinutes(window: RateLimitWindow, label: string): number {
+  const duration = window.windowMinutes;
+  if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) {
+    return duration;
+  }
+  const text = label.toLowerCase();
+  if (text.includes('five hour') || text.includes('5 hour') || text.includes('5h') || text.includes('5 小时') ||
+    text.includes('5小时') || text.includes('session') || text.includes('会话')) {
+    return 300;
+  }
+  if (text.includes('daily') || text.includes('24h') || text.includes('1d') || text.includes('day') ||
+    text.includes('每日') || text.includes('每天')) {
+    return 1440;
+  }
+  if (text.includes('weekly') || text.includes('7d') || text.includes('week') || text.includes('每周')) {
+    return 10080;
+  }
+  if (text.includes('monthly') || text.includes('30d') || text.includes('month') || text.includes('每月')) {
+    return 43200;
+  }
+  return Number.MAX_SAFE_INTEGER;
 }
 
 export function usageMeters(usage: RateLimits | undefined | null): UsageMeter[] {
   if (!usage) {
     return [];
   }
-  const result: UsageMeter[] = [];
-  const add = (window: RateLimitWindow | undefined | null, label: string): void => {
+  const sortable: SortableUsageMeter[] = [];
+  const groupOrders = new Map<string, number>();
+  const add = (window: RateLimitWindow | undefined | null, label: string, groupKey: string,
+    sortHint: string = label): void => {
     if (!window || !Number.isFinite(window.usedPercent) || window.usedPercent < 0 || window.usedPercent > 100) {
       return;
     }
-    const duration = window.windowMinutes;
-    const time = duration > 0 ? ' · ' + (duration % 1440 === 0 ? (duration / 1440).toString() + ' 天' :
-      duration % 60 === 0 ? (duration / 60).toString() + ' 小时' : duration.toString() + ' 分钟') : '';
+    const normalizedGroup = groupKey.toLowerCase();
+    let groupOrder = groupOrders.get(normalizedGroup);
+    if (groupOrder === undefined) {
+      groupOrder = groupOrders.size;
+      groupOrders.set(normalizedGroup, groupOrder);
+    }
     const reset = window.resetsAt && Number.isFinite(window.resetsAt) ?
       new Date(window.resetsAt).toLocaleString() : window.resetDescription ?? '';
-    result.push({ label: label + time, percent: window.usedPercent, reset });
+    const meter: UsageMeter = { label, percent: window.usedPercent, reset };
+    if (window.resetsAt && Number.isFinite(window.resetsAt)) {
+      meter.resetsAt = window.resetsAt;
+    }
+    sortable.push({ meter, groupOrder, minutes: usageWindowSortMinutes(window, sortHint), order: sortable.length });
   };
   usage.buckets?.forEach(bucket => {
     if (typeof bucket?.name === 'string' && bucket.name) {
-      add(bucket, bucket.windowName && !bucket.name.includes(bucket.windowName)
-        ? bucket.name + ' · ' + bucket.windowName : bucket.name);
+      const parsed = parseBucketGroup(bucket.name, bucket.windowName);
+      const period = formatWindowPeriodLabel(bucket, parsed.windowHint);
+      const label = period && !parsed.group.toLowerCase().includes(period.toLowerCase())
+        ? parsed.group + ' · ' + period : parsed.group;
+      add(bucket, label, parsed.group, parsed.windowHint || bucket.name);
     }
   });
-  if (result.length === 0) {
-    add(usage.session, '会话额度');
-    add(usage.weekly, '每周额度');
-    add(usage.fableWeekly, 'Fable 每周额度');
-    add(usage.monthly, '每月额度');
+  if (sortable.length === 0) {
+    const addDefault = (window: RateLimitWindow | undefined | null, title: string): void => {
+      if (!window) {
+        return;
+      }
+      const duration = window.windowMinutes;
+      const time = duration > 0 ? ' · ' + (duration % 1440 === 0 ? (duration / 1440).toString() + ' 天' :
+        duration % 60 === 0 ? (duration / 60).toString() + ' 小时' : duration.toString() + ' 分钟') : '';
+      add(window, title + time, '', title);
+    };
+    addDefault(usage.session, '会话额度');
+    addDefault(usage.weekly, '每周额度');
+    addDefault(usage.fableWeekly, 'Fable 每周额度');
+    addDefault(usage.monthly, '每月额度');
   }
-  return result;
+  sortable.sort((a, b) => {
+    if (a.groupOrder !== b.groupOrder) {
+      return a.groupOrder - b.groupOrder;
+    }
+    return a.minutes !== b.minutes ? a.minutes - b.minutes : a.order - b.order;
+  });
+  return sortable.map(item => item.meter);
 }
 
 export interface ComposerToken {

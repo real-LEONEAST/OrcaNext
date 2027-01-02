@@ -50,6 +50,16 @@ export class ReadingAnchor {
   private revision = 0;
   private timer = -1;
 
+  get userInteracted(): boolean {
+    return this.interacted;
+  }
+
+  clear(): void {
+    this.cancel();
+    this.point = undefined;
+    this.remaining = 0;
+  }
+
   restore(p?: ReadingPosition): void {
     if (!this.interacted && !this.point) this.point = p;
   }

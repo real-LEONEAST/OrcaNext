@@ -1,4 +1,5 @@
 import { OrcaClientService } from '../app/OrcaClientService';
+import { agentTitle } from '../rpc/AgentControl';
 import { BotAgentChoice, BotAgentChoicesResult } from '../rpc/BotRpc';
 import { ConnectionState } from '../session/HostSession';
 import { actionFocus } from './Chrome';
@@ -9,6 +10,7 @@ import {
 import { normalizeNewTabUrl } from './models/DrawerTabs';
 import { localized } from './models/Localized';
 import { friendlyError } from './models/Presentation';
+import { loadWorkspaceAgentChoices } from './models/WorkspaceAgentChoices';
 import { GroupedCard } from './primitives/GroupedCard';
 import { HarnessIcon } from './primitives/HarnessIcon';
 import { RADIUS } from './theme/Theme';
@@ -26,6 +28,7 @@ export struct NewTabSheet {
   @Prop busy: boolean = false;
   @Prop webCreateSupported: boolean = false;
   @Prop terminalPending: boolean = false;
+  @Prop hasPendingWorkspaceAgent: boolean = false;
   @Prop @Watch('reload') agentChoices?: BotAgentChoicesResult = undefined;
   service?: OrcaClientService;
   isCurrent: () => boolean = () => true;
@@ -35,6 +38,7 @@ export struct NewTabSheet {
   onResetBotHome?: () => void;
   onOpenWeb?: (url: string) => void;
   onOpenWorkspaceAgent?: () => void;
+  onSelectWorkspaceAgent?: (agent: string) => void;
   onCreateTerminal?: () => void;
   onCreateBlankWeb?: () => void;
   onClose: () => void = () => {};
@@ -94,7 +98,14 @@ export struct NewTabSheet {
     this.loading = false;
     this.setSubmitting(false);
     this.choices = [];
-    if (!this.visible || this.mode !== 'bot' || !this.connected || !this.botId) {
+    if (!this.visible || !this.connected) {
+      return;
+    }
+    if (this.mode === 'workspace') {
+      this.reloadWorkspaceAgents(this.requestSeq);
+      return;
+    }
+    if (!this.botId) {
       return;
     }
     const request = this.request();
@@ -190,6 +201,83 @@ export struct NewTabSheet {
     this.onOpenWeb(address);
   }
 
+  private async reloadWorkspaceAgents(sequence: number): Promise<void> {
+    if (!this.visible || this.mode !== 'workspace' || !this.connected || !this.service ||
+      !this.hostId || !this.workspaceId || !this.onSelectWorkspaceAgent || this.hasPendingWorkspaceAgent) {
+      return;
+    }
+    const hostId = this.hostId;
+    const workspaceId = this.workspaceId;
+    const epoch = this.connectionGeneration;
+    const host = this.service.getHostSnapshot(hostId);
+    if (host?.state !== ConnectionState.Connected || host.connectionEpoch !== epoch) {
+      return;
+    }
+    const rpc = this.service.rpcFor(hostId);
+    const current = (): boolean => {
+      const snap = this.service?.getHostSnapshot(hostId);
+      return this.visible && this.isCurrent() && this.mode === 'workspace' && sequence === this.requestSeq &&
+        this.hostId === hostId && this.workspaceId === workspaceId && this.connectionGeneration === epoch &&
+        snap?.state === ConnectionState.Connected && snap.connectionEpoch === epoch &&
+        this.service?.rpcFor(hostId) === rpc;
+    };
+    if (!current()) {
+      return;
+    }
+    this.loading = true;
+    try {
+      const result = await loadWorkspaceAgentChoices(rpc, workspaceId, current);
+      if (current()) {
+        this.choices = result.map((choice): BotAgentChoice => ({
+          id: choice.agent,
+          label: agentTitle(choice.agent),
+          available: true
+        }));
+      }
+    } catch (error) {
+      if (current()) {
+        this.problem = friendlyError(error as Error, localized($r('app.string.aux_agents_unreadable')));
+      }
+    } finally {
+      if (current()) {
+        this.loading = false;
+      }
+    }
+  }
+
+  @Builder
+  workspaceActions() {
+    if (this.hasPendingWorkspaceAgent && this.onOpenWorkspaceAgent) {
+      GroupedCard({ onSheet: true }) {
+        IconListRow({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.aux_check_create')),
+          available: this.canSubmit(), action: () => this.onOpenWorkspaceAgent?.() })
+      }
+    } else if (this.onSelectWorkspaceAgent && this.service) {
+      GroupedCard({ onSheet: true }) {
+        if (this.loading) {
+          Text($r('app.string.aux_reading_agents')).fontSize(14).fontColor($r('app.color.orca_secondary')).padding(14)
+        } else if (this.problem && !this.choices.length) {
+          Button(localized($r('app.string.aux_retry_read')), { type: ButtonType.Normal })
+            .height(44).padding({ left: 14, right: 14 }).borderRadius(RADIUS.control)
+            .fontSize(14).fontColor($r('app.color.orca_accent')).backgroundColor(Color.Transparent)
+            .enabled(this.canSubmit()).focusBox(actionFocus())
+            .onClick(() => this.reload())
+        } else if (!this.choices.length) {
+          Text($r('app.string.aux_no_agents')).fontSize(14).fontColor($r('app.color.orca_secondary')).padding(14)
+        } else {
+          ForEach(this.choices, (choice: BotAgentChoice) => {
+            this.agentRow(choice)
+          }, (choice: BotAgentChoice) => JSON.stringify(choice))
+        }
+      }
+    } else if (this.onOpenWorkspaceAgent) {
+      GroupedCard({ onSheet: true }) {
+        IconListRow({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.session_new_agent')),
+          available: this.canSubmit(), action: () => this.onOpenWorkspaceAgent?.() })
+      }
+    }
+  }
+
   private agentStatus(choice: BotAgentChoice): string {
     return !choice.available ? localized($r('app.string.session_new_tab_unavailable')) :
       choice.isSelf ? localized($r('app.string.session_new_tab_default')) : '';
@@ -212,7 +300,15 @@ export struct NewTabSheet {
       .enabled(this.canSubmit() && choice.available).opacity(choice.available ? 1 : 0.5)
       .accessibilityText([choice.label ?? choice.id, this.agentStatus(choice)].filter(part => part).join(' · '))
       .focusBox(actionFocus()).hoverEffect(HoverEffect.Highlight)
-      .onClick(() => this.submitBot('side', choice.id))
+      .onClick(() => {
+        if (this.mode === 'workspace') {
+          if (this.canSubmit() && this.isCurrent()) {
+            this.onSelectWorkspaceAgent?.(choice.id);
+          }
+        } else {
+          this.submitBot('side', choice.id);
+        }
+      })
   }
 
   @Builder
@@ -286,11 +382,8 @@ export struct NewTabSheet {
           if (this.mode === 'bot' && this.botId) {
             this.botActions()
           }
-          if (this.mode === 'workspace' && this.onOpenWorkspaceAgent) {
-            GroupedCard({ onSheet: true }) {
-              IconListRow({ glyph: $r('app.media.ui_message_square_plus'), label: localized($r('app.string.session_new_agent')),
-                available: this.canSubmit(), action: () => this.onOpenWorkspaceAgent?.() })
-            }
+          if (this.mode === 'workspace') {
+            this.workspaceActions()
           }
           if (this.onCreateTerminal || (this.webCreateSupported && (this.onOpenWeb || this.onCreateBlankWeb))) {
             GroupedCard({ onSheet: true }) {

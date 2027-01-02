@@ -24,7 +24,6 @@ function part(text, start, end) {
 // display expressions against its returned props, without an ArkUI renderer.
 const item = part(index, 'struct SessionActivityRowItem', '@Entry({ useSharedStorage: true })');
 const weight = part(item, '.fontWeight(', ')\n').slice('.fontWeight('.length);
-const bell = item.match(/if \(([^\n]+)\) \{\n\s+UnreadBellIcon\(/)[1];
 const label = part(item, '.accessibilityText(', ')\n    .onClick').slice('.accessibilityText('.length);
 const eligible = part(read('ets/ui/ActivityPage.ets'), 'export function eligibleActivity', '@Component')
   .replace('export ', '');
@@ -33,10 +32,10 @@ const methods = part(index, '  private sessionBatchRows()', '  private currentSe
     .replace('  @Builder\n', '').replace('SessionActivityRowItem({', 'return ({') +
   part(index, '  private agentsListed()', '  // The first button centre');
 const deps = { agentNeedsYou, agentRunning, copyAgentRow, ConnectionState, agentClearedKey, partitionAgentSessions,
-  filterAgentSessions, worktreeTitle, resolveSessionBot, FontWeight: { Bold: 'bold', Medium: 'medium' },
+  filterAgentSessions, worktreeTitle, resolveSessionBot, FontWeight: { Bold: 'bold', Medium: 'medium', Regular: 'regular' },
   localized: key => strings.get(key), $r: key => key.replace('app.string.', '') };
 const js = ts.transpileModule(eligible + '\nclass Page {\n' + methods + '\n}\n' +
-  'function render() { return { weight: ' + weight + ', bell: ' + bell + ', label: ' + label + ' }; }',
+  'function render() { return { weight: ' + weight + ', label: ' + label + ' }; }',
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const { Page, render } = Function(...Object.keys(deps), js + '\nreturn {Page, render}')(...Object.values(deps));
 
@@ -70,11 +69,14 @@ test('已完成 64 keeps the done indicator and updates the same row props and a
   const anchors = page.sessionGroups().done;
   assert.equal(anchors.length, 64);
   assert.equal(page.agentStatusText('other'), '状态待确认');
+  assert.doesNotMatch(item, /UnreadBellIcon\(/);
+  assert.match(item, /this\.row\.status === 'done' && !this\.row\.unread\)/);
+  assert.match(item, /app\.media\.ui_check/);
   assert.match(item, /SemanticStatusDot\(\{\s+status: agentSemanticStatus\(this.row.status\),[^]*?label: this.statusText/);
   for (const row of anchors) {
     const props = page.sessionActivityRow(row);
-    assert.equal(props.previewText, '已完成 · main');
-    assert.deepEqual(render.call(props), { weight: 'bold', bell: true, label: row.title + ' · 已完成 · 项目 · 未读' });
+    assert.equal(props.previewText, 'main');
+    assert.deepEqual(render.call(props), { weight: 'bold', label: row.title + ' · 已完成 · 项目 · 未读' });
   }
   await page.sessionMenu()[0].action();
   assert.deepEqual(writes, anchors.map(row => ({ method: 'agentActivity.setRead', paneKeys: [row.paneKey],
@@ -87,8 +89,8 @@ test('已完成 64 keeps the done indicator and updates the same row props and a
     assert.notEqual(props.row, anchor);
     assert.equal(page.sessionRowKey(props.row), page.sessionRowKey(anchor));
     assert.equal(agentSemanticStatus(props.row.status), 'done');
-    assert.equal(props.previewText, '已完成 · main');
-    assert.deepEqual(render.call(props), { weight: 'medium', bell: false, label: anchor.title + ' · 已完成 · 项目' });
+    assert.equal(props.previewText, 'main');
+    assert.deepEqual(render.call(props), { weight: 'regular', label: anchor.title + ' · 已完成 · 项目' });
   }
 });
 
@@ -99,7 +101,7 @@ test('legacy workspace unread stays on the shared feed, with no pane bells, menu
   assert.equal(page.sessionMenu()[0].enabled, false);
   for (const row of page.sessionGroups().done) {
     assert.equal(row.paneUnread, false);
-    assert.equal(render.call(page.sessionActivityRow(row)).bell, false);
+    assert.equal(render.call(page.sessionActivityRow(row)).weight, 'regular');
   }
   await page.sessionMenu()[0].action();
   assert.deepEqual(writes, []);
@@ -120,7 +122,7 @@ test('mixed batch counts only unread panes, skips pending prompts, invalid times
   await page.sessionMenu()[0].action();
   assert.deepEqual(writes.map(w => w.paneKeys[0]), ['ok', 'failed']);
   assert.deepEqual(messages, ['标为已读 1 · 已跳过 3 · 失败 1']);
-  assert.equal(render.call(page.sessionActivityRow(working)).bell, false);
+  assert.equal(render.call(page.sessionActivityRow(working)).weight, 'regular');
   assert.equal(page.sessionGroups().done.find(row => row.paneKey === 'failed').unread, true);
   assert.equal(page.batchBusy, false);
 });
@@ -136,6 +138,20 @@ test('late replies never clear a newer event or count a different connection as 
   assert.equal(writes.length, 1);
   assert.deepEqual(messages, ['标为已读 0 · 已跳过 3 · 失败 0']);
   const props = page.sessionActivityRow(anchor);
-  assert.equal(props.previewText, '已完成 · new');
-  assert.deepEqual(render.call(props), { weight: 'bold', bell: true, label: '更新 · 已完成 · 项目 · 未读' });
+  assert.equal(props.previewText, 'new');
+  assert.deepEqual(render.call(props), { weight: 'bold', label: '更新 · 已完成 · 项目 · 未读' });
+});
+
+test('done sessions omit redundant status preview when branch matches worktree title or is empty', () => {
+  const { page } = fixture([
+    pane('same', 100, false, 'done'),
+    pane('empty', 90, false, 'done')
+  ]);
+  const rows = page.sessionGroups().done;
+  const same = rows.find(r => r.paneKey === 'same');
+  const empty = rows.find(r => r.paneKey === 'empty');
+  same.tree = { ...same.tree, displayName: 'main', branch: 'refs/heads/main' };
+  empty.tree = { ...empty.tree, displayName: '杂项', branch: '' };
+  assert.equal(page.sessionActivityRow(same).previewText, '');
+  assert.equal(page.sessionActivityRow(empty).previewText, '');
 });

@@ -67,7 +67,8 @@ test('turn elapsed helpers and running subtask filter use real timestamps and ex
 test('ChatComposer keeps idle bar minimal while preserving settings in the + menu and expanded bar', () => {
   const composer = read('entry/src/main/ets/ui/ChatComposer.ets');
   assert.doesNotMatch(composer, /this\.modelControl\(true\)/);
-  assert.match(composer, /this\.modelControl\(false\)/);
+  assert.match(composer, /this\.modelOnlyControl\(\)/);
+  assert.match(composer, /this\.effortControl\(\)/);
   assert.match(composer, /surfaceBlurStyle\('capsule'\)/);
   assert.match(composer, /surfaceBorder\('capsule'/);
 

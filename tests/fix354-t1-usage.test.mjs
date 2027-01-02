@@ -274,3 +274,27 @@ test('automation history never continues on a different host or overwrites a new
     }
   }
 });
+
+test('manual refresh keeps newer hostUsage reply after stale stream push and surfaces errors', async t => {
+  const { sheet, session, streams } = fixture(t);
+  const delayed = Promise.withResolvers();
+  sheet.aboutToAppear();
+  streams[0].emit({ type: 'ready', subscriptionId: 'id', snapshot: snapshot(10) });
+  await flush();
+  assert.equal(reading(sheet), 10);
+
+  session.result = delayed.promise;
+  sheet.refreshToken = 1;
+  sheet.externalRefresh();
+  streams[0].emit({ type: 'snapshot', snapshot: snapshot(10) });
+  delayed.resolve(snapshot(25));
+  await flush();
+  assert.equal(reading(sheet), 25);
+
+  session.result = Promise.reject(new RpcError('timeout', 'late'));
+  sheet.refreshToken = 2;
+  sheet.externalRefresh();
+  await flush();
+  assert.equal(sheet.problem, 'app.string.aux_usage_read_failed');
+  assert.equal(reading(sheet), 25);
+});
